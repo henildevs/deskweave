@@ -57,6 +57,8 @@ pub struct Known {
     /// This computer can control others. If not, nothing speaks of its keys, and "Try it" begins there.
     pub controls: bool,
     pub devices: Vec<Device>,
+    /// What the open device has copied last, if it is a picture and here.
+    pub picture: slint::Image,
     /// The device that has the pointer. Empty: it is here.
     pub pointer: String,
     pub sending: Option<Sending>,
@@ -92,6 +94,8 @@ pub struct Device {
     pub problem: Option<Problem>,
     /// The last files that came from it.
     pub received: Vec<Line>,
+    /// What has just come. It is not in `received` yet.
+    pub arrived: Vec<Line>,
     pub message: Option<Message>,
     /// What was copied last, if it came from there.
     pub copied: Vec<Line>,
@@ -212,6 +216,7 @@ pub struct Part {
     pub messages: Vec<Line>,
     pub copied: Vec<Line>,
     pub received: Vec<Line>,
+    pub arrived: Vec<Line>,
     pub files: Vec<File>,
     /// The buttons that a message brought along.
     pub theirs: Vec<Press>,
@@ -559,10 +564,13 @@ fn answer(message: &Message, device: &Device) -> Part {
 /// One device, everyday.
 fn one(known: &Known, device: &Device) -> Part {
     let name = w::shown(&device.name);
-    let said = |title, text: String| Part {
-        copied: device.copied.clone(),
-        received: device.received.clone(),
-        ..said(title, text)
+    let said = |title, text: String| {
+        let mut part = said(title, text);
+        part.copied.clone_from(&device.copied);
+        part.received.clone_from(&device.received);
+        part.arrived.clone_from(&device.arrived);
+        part.said.picture = known.picture.clone();
+        part
     };
     if known.paused {
         return said(name, w::OFF_THERE.into());
@@ -597,9 +605,7 @@ fn one(known: &Known, device: &Device) -> Part {
         ..line(&m.title, m.text.replace('\n', " "), LineKind::Button)
     };
     part.messages = device.message.iter().map(message).collect();
-    if let Some(problem) = &device.problem {
-        part.said.problem = problem.clone();
-    }
+    part.said.problem = device.problem.clone().unwrap_or_default();
     if device.emergency {
         let button = Press {
             of: "control on".into(),

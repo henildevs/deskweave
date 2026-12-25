@@ -335,16 +335,32 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ("coming", &[ALL, ("Stop", "Stop ")]),
     ("not-sent", &[ALL, ("Send the rest", "Rest "), SEND, FOLDER]),
     (
+        "arrived",
+        &[
+            ALL,
+            ("Show", "Reveal Invoice March.pdf"),
+            SEND,
+            FOLDER,
+            ("Show", "Reveal site.old"),
+            ("Show", "Reveal IMG_2041.jpg"),
+        ],
+    ),
+    (
         "received",
         &[
             ALL,
             SEND,
             FOLDER,
             ("Show", "Reveal Invoice March.pdf"),
+            ("Show", "Reveal site.old"),
             ("Show", "Reveal IMG_2041.jpg"),
         ],
     ),
     ("copied", &[ALL, SEND, FOLDER, ("Hide", "Copied ")]),
+    ("picture", &[ALL, SEND, FOLDER]),
+    ("picture-tall", &[ALL, SEND, FOLDER]),
+    ("picture-tiny", &[ALL, SEND, FOLDER]),
+    ("picture-unseen", &[ALL, SEND, FOLDER]),
     (
         "problem",
         &[ALL, ("Turn on", "Choice control on"), SEND, FOLDER],
@@ -1391,7 +1407,7 @@ fn every_part_is_found() {
         let count = |kind: &str| c.any(kind).len();
         let both = |has: fn(&deskweave_ui::state::Part) -> usize| has(&v.left) + has(&v.right);
         let groups = |p: &deskweave_ui::state::Part| {
-            [&p.lines, &p.received, &p.copied, &p.messages].map(Vec::len)
+            [&p.lines, &p.received, &p.arrived, &p.copied, &p.messages].map(Vec::len)
         };
         let lines = groups(&v.left).into_iter().chain(groups(&v.right));
         if c.scrolls() {

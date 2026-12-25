@@ -340,10 +340,10 @@ fn no_row_is_stretched() {
         for row in c.any("LineView") {
             rows.set(rows.get() + 1);
             // A text of another device needs as many lines as it needs.
-            let most = if c.what.contains("copied") || c.what.contains("messages") {
-                200.0
-            } else {
-                100.0
+            let most = match c.name {
+                "copied" | "messages" => 200.0,
+                "picture" | "picture-tall" | "picture-tiny" => 240.0,
+                _ => 100.0,
             };
             assert!(
                 (52.0..most).contains(&row.size().height),
@@ -354,6 +354,76 @@ fn no_row_is_stretched() {
         }
     });
     assert!(rows.get() > 300);
+}
+
+/// Each of its pixels is one of the screen, it stands above its words, and the room for it is really there.
+#[test]
+fn a_copied_picture_is_whole() {
+    let mut fields = Vec::new();
+    for name in ["picture", "picture-tall", "picture-tiny", "picture-unseen"] {
+        for (width, _) in SIZES {
+            // High enough that nothing has to be scrolled.
+            let c = open(name, Theme::Light, (width, 1100));
+            let row = c.any("LineView").last().map(Rect::of);
+            let row = row.expect("the row of it");
+            let room = c.app.get_picture_width();
+            assert!(near(row.right - row.x - 28.0, room), "{}: {room}", c.what);
+            let [seen] = &c.by_id("PictureView::seen")[..] else {
+                assert_eq!(name, "picture-unseen");
+                continue;
+            };
+            let small = c.app.get_right().picture.size();
+            assert_eq!(seen.size().width, small.width as f32, "{}", c.what);
+            assert_eq!(seen.size().height, small.height as f32, "{}", c.what);
+            let field = Rect::of(&c.by_id("PictureView::field")[0]);
+            let seen = Rect::of(seen);
+            assert!(near(field.x, row.x + 14.0), "{}: {field:?}", c.what);
+            assert!(field.right <= row.x + 14.0 + room, "{}: {field:?}", c.what);
+            assert!(field.x <= seen.x && seen.right <= field.right, "{}", c.what);
+            assert!(
+                field.y <= seen.y && seen.bottom <= field.bottom,
+                "{}",
+                c.what
+            );
+            let words = Rect::of(c.by_id("LineView::name").last().expect("its name"));
+            assert!(
+                field.bottom <= words.y && near(field.x, words.x),
+                "{}",
+                c.what
+            );
+            fields.push(field.right - field.x);
+        }
+    }
+    assert_eq!(fields.len(), 18);
+    assert!(
+        fields.contains(&56.0) && fields.contains(&266.0),
+        "{fields:?}"
+    );
+}
+
+/// The one that is there is as wide as the side was. It says when another one is needed.
+#[test]
+fn a_copied_picture_stays_in_its_row_when_the_side_changes() {
+    let (mut known, open) = made_up::situation("picture").expect("it is in the list");
+    let small = deskweave_ui::picture::small(&made_up::a_picture(1200, 400)[..], (347, 165));
+    known.picture = slint::Image::from_rgb8(small.expect("it is whole"));
+    let c = open_this("picture", &known, &open, Theme::Light, (413, 1100));
+    let resized = Rc::new(RefCell::new(0));
+    let count = resized.clone();
+    c.app.on_resized(move || *count.borrow_mut() += 1);
+    let seen = || Rect::of(&c.by_id("PictureView::seen")[0]);
+    let width = || seen().right - seen().x;
+    let window = c.app.window();
+    assert_eq!((width(), *resized.borrow()), (347.0, 0));
+    window.set_size(PhysicalSize::new(1060, 1100));
+    mock_elapsed_time(Duration::from_millis(600));
+    assert_eq!((width(), *resized.borrow()), (294.0, 1));
+    // One of its pixels is one of the screen.
+    let scale_factor = 2.0;
+    window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
+    window.set_size(PhysicalSize::new(2120, 2200));
+    mock_elapsed_time(Duration::from_millis(600));
+    assert_eq!((width(), *resized.borrow()), (173.5, 2));
 }
 
 #[test]
@@ -1274,7 +1344,8 @@ fn with_names_that_hurt(sizes: &[(u32, u32)]) {
             {
                 it.name.clone_from(name);
             }
-            for file in known.devices.iter_mut().flat_map(|d| &mut d.received) {
+            let files = known.devices.iter_mut();
+            for file in files.flat_map(|d| d.received.iter_mut().chain(&mut d.arrived)) {
                 file.name = words::shown(name).into();
             }
             let messages = known.devices.iter_mut().filter_map(|d| d.message.as_mut());

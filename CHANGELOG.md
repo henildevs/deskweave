@@ -2,6 +2,10 @@
 
 ## Next
 
+- Files that you drag to a Linux computer are no longer easy to miss: each drag has its own pop-up, right away and also over a film that
+  fills the screen. It says how far a large file is. And when you drag files from Linux, it says when they were sent.
+  On a Mac, Downloads jumps in the Dock when files have come. With the app open, what has just come stands where its progress was, with
+  "Show".
 - The screens on your desk have a new picture: one ribbon of five bands that runs from one computer into the next.
 - A computer now has the same colour on every screen. You change it in the settings on that computer. For this, all computers need the
   new version.
@@ -14,6 +18,8 @@
 - Weave has a new logo: a W with five bands woven through it. The icon in the panel or beside the clock is a W, too, and what is below it says how
   things are.
 - Installing looks nicer: on a Mac a ribbon leads from Weave to Applications, and software centres on Linux show pictures of Weave.
+- A picture that you copied on another computer is shown, small, below "Last copied". Before, only its size in pixels stood there.
+- A folder that came in is shown as one, with a folder sign and the word "Folder". It looked like a file.
 
 ## 0.1.1
 

@@ -169,7 +169,12 @@ pub const NAMES: &[&str] = &[
     "drag-side",
     "no-folders",
     "received",
+    "arrived",
     "copied",
+    "picture",
+    "picture-tall",
+    "picture-tiny",
+    "picture-unseen",
     "problem",
     "nothing-on",
     "paused",
@@ -428,8 +433,27 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             }];
             mac()
         }
-        "received" => {
-            let line = |name: &str, text: String| Line {
+        "picture" | "picture-tall" | "picture-tiny" | "picture-unseen" => {
+            known.devices[0].copied = vec![Line {
+                name: w::PICTURE.into(),
+                text: "just now".into(),
+                ..Line::default()
+            }];
+            let (width, height) = match name {
+                "picture" => (1200, 700),
+                "picture-tall" => (300, 2400),
+                "picture-tiny" => (12, 5),
+                _ => return Some((known, mac())),
+            };
+            let file = a_picture(width, height);
+            // As large as it can be in the smallest side.
+            let small = deskweave_ui::picture::small(&file[..], (266, 165));
+            known.picture = slint::Image::from_rgb8(small.expect("it is whole"));
+            mac()
+        }
+        "received" | "arrived" => {
+            let line = |icon: &str, name: &str, text: String| Line {
+                icon: icon.into(),
                 name: name.into(),
                 text: text.into(),
                 kind: LineKind::Button,
@@ -443,14 +467,24 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             };
             known.devices[0].received = vec![
                 line(
+                    "files",
                     "Invoice March.pdf",
-                    deskweave_ui::words::came(1, "1.2 MB", "just now"),
+                    w::came(false, 1, "1.2 MB", "just now"),
                 ),
                 line(
+                    "folder",
+                    "site.old",
+                    w::came(true, 1, "3.1 MB", "7 minutes ago"),
+                ),
+                line(
+                    "files",
                     "IMG_2041.jpg",
-                    deskweave_ui::words::came(12, "48.0 MB", "2 hours ago"),
+                    w::came(false, 12, "48.0 MB", "2 hours ago"),
                 ),
             ];
+            if name == "arrived" {
+                known.devices[0].arrived = vec![known.devices[0].received.remove(0)];
+            }
             mac()
         }
         "problem" => {
@@ -488,6 +522,34 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
         _ => return None,
     };
     Some((known, open))
+}
+
+/// A PNG with something to recognise: a coloured field with a frame, and lines on it as of a text. The lower right
+/// is see-through.
+pub fn a_picture(width: u32, height: u32) -> Vec<u8> {
+    let mut file = Vec::new();
+    let mut png = png::Encoder::new(&mut file, width, height);
+    png.set_color(png::ColorType::Rgba);
+    png.set_depth(png::BitDepth::Eight);
+    let pixel = |x: u32, y: u32| {
+        let (across, down) = (x * 100 / width, y * 100 / height);
+        let edge = (width.min(height) / 40).max(1);
+        let is_frame = x < edge || y < edge || x + edge >= width || y + edge >= height;
+        let is_line = down % 12 > 7 && (10..80 - down % 7 * 4).contains(&across);
+        match () {
+            () if is_frame => [30, 60, 90, 255],
+            () if across > 70 && down > 70 => [0, 0, 0, 0],
+            () if is_line => [255, 255, 255, 255],
+            () => [40 + across as u8, 120, 190 - down as u8, 255],
+        }
+    };
+    let pixels: Vec<u8> = (0..height)
+        .flat_map(|y| (0..width).flat_map(move |x| pixel(x, y)))
+        .collect();
+    let mut writer = png.write_header().expect("a header");
+    writer.write_image_data(&pixels).expect("written");
+    writer.finish().expect("written");
+    file
 }
 
 /// A window that is only calculated, with real letters. The short start functions of the testing

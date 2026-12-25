@@ -58,6 +58,8 @@ export component PartView inherits VerticalLayout {
             Button { tall: 34px; pad: 14px; once: true; press: root.part.stop; ink: root.ink; }
         }
     }
+    // For a moment, where they were on their way.
+    if part.arrived.length > 0: Lines { lines: root.part.arrived; ink: root.ink; }
     if part.problem.title != "": ProblemView { problem: root.part.problem; ink: root.ink; }
     if part.send.text != "": VerticalLayout {
         spacing: 8px;
@@ -83,7 +85,7 @@ export component PartView inherits VerticalLayout {
     if part.copied.length > 0: VerticalLayout {
         spacing: 8px;
         Words { text: Say.copied; ink: root.ink.text; font-weight: 650; }
-        Lines { lines: root.part.copied; ink: root.ink; }
+        Lines { lines: root.part.copied; picture: root.part.picture; ink: root.ink; }
     }
     if part.received.length > 0: VerticalLayout {
         spacing: 8px;

@@ -325,10 +325,13 @@ pub fn not_sent(files: usize) -> String {
         _ => format!("{files} were not sent"),
     }
 }
-pub fn came(files: u64, size: &str, when: &str) -> String {
-    match files {
-        0 | 1 => format!("{size}, {when}"),
-        _ => format!("and {} more, {size}, {when}", files - 1),
+pub fn came(is_folder: bool, files: u64, size: &str, when: &str) -> String {
+    let more = files.max(1) - 1;
+    match (is_folder, more) {
+        (false, 0) => format!("{size}, {when}"),
+        (true, 0) => format!("Folder, {size}, {when}"),
+        (false, _) => format!("and {more} more, {size}, {when}"),
+        (true, _) => format!("Folder and {more} more, {size}, {when}"),
     }
 }
 /// This desktop cannot show a file, but it can be said where it is.
@@ -732,9 +735,9 @@ pub const HIDDEN: &str = "Something secret";
 pub const OTHER_KIND: &str = "Something that cannot be shown";
 pub const HIDE: &str = "Hide";
 pub const NOT_COPIED: &str = "Something else was copied since then.";
-pub fn image(width: u64, height: u64) -> String {
-    format!("Image, {width} by {height}")
-}
+pub const PICTURE: &str = "Picture";
+/// Files and folders, on the page of a device.
+pub const CAME: &str = "Received";
 pub const RECEIVED: &str = "Received files";
 pub const CHANGE: &str = "Change";
 pub const LOOK: &str = "Look";

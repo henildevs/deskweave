@@ -183,6 +183,7 @@ impl MacosBackend {
                 text,
                 image_png,
                 concealed,
+                ..Change::default()
             };
         }
     }
@@ -205,6 +206,17 @@ impl MacosBackend {
         let png_type = unsafe { NSPasteboardTypePNG };
         let _ = pb.setData_forType(Some(&ns_data), png_type);
         self.last_change_count = pb.changeCount();
+    }
+
+    /// The picture that is there, if nothing has changed since we looked or wrote.
+    pub fn read_again(&self) -> Option<Vec<u8>> {
+        let pb = NSPasteboard::generalPasteboard();
+        if pb.changeCount() != self.last_change_count {
+            return None;
+        }
+        // SAFETY: `NSPasteboardTypePNG` is a constant `NSString` defined by AppKit.
+        let png = pb.dataForType(unsafe { NSPasteboardTypePNG })?;
+        (png.len() <= self.image_cfg.load(Relaxed)).then(|| png.to_vec())
     }
 }
 
