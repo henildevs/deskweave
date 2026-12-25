@@ -360,7 +360,7 @@ lets go can stay pressed here until it is pressed again. On GNOME neither happen
 
 If the desktop of the computer that is controlled hangs, on GNOME and KDE, what you type arrives when it goes on, if that takes less than 5 seconds.
 After that your pointer comes back, so that nothing lands in another program later, and what you typed meanwhile may be lost. Go over the edge again
-when it works.
+when it works. It may also be lost if another computer that controlled this one before goes away during the hang.
 
 On GNOME 46 (Ubuntu 24.04), do not add or remove a keyboard layout while `be-controlled` is allowed for a device: GNOME can crash then, and with it all programs that are
 open. It does that with other programs for remote control, too. Changing between your layouts is safe, and newer versions of GNOME do not have this error.

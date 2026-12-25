@@ -793,6 +793,8 @@ impl KvmManager {
         }
         if let Some(mut peer) = self.peers.remove(device_id) {
             let ops = peer.receiver.end_session();
+            // Also what another computer typed after it: the queue does not know who sent what, and
+            // nothing may arrive from a computer that was just refused.
             if peer.receiver.has_come_in() {
                 self.backend.forget_waiting();
             }
