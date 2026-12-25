@@ -22,7 +22,6 @@ use super::edge_portal::{
     CALL, Options, PATH, RELEASE, START, answer, ask, call, connect_input, find_portal, is_from,
     read, session_in, take, text,
 };
-use super::hangs;
 use super::lane::ScrollAxis;
 use super::late::{Late, Reader};
 use super::receiver::{InjectOp, ScreenRect};
