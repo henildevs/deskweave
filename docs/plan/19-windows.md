@@ -89,7 +89,7 @@ Lines are guesses, with tests. Bytes are what the daemon grows, also guesses whe
 | **19g3** Caps Lock agrees | capitals come out right although Caps Lock was on at one computer and off at the other; see part 5 | `kvm/{windows,mod,sending,receiver,x11,x11_capture,macos}.rs`, `protocol.md` | `GetKeyState` | 100, tests 260 | 0.5 KB, measured |
 | **19h0** One core for "we hold the keyboard" | nothing new for people; Mac and Windows share the rules | `kvm/hold_core.rs` (new), `kvm/{mac_core,macos_capture}.rs` | none | 350, about as many go | 0 |
 | **19h1** Driving, the rules | the part of Windows without Windows: decides for each event; tested on Linux, too | `kvm/windows_core.rs` (new), `kvm/{windows_keys,hold_core,mac_core}.rs` | none | 380, tests 520 | 0; it comes in with 19h2 |
-| **19h2** Driving others | the pointer leaves over the edge and comes home; no old step goes across; killed and hanging programs free the mouse. **The switch is still not there** | `kvm/{capture,windows_capture}.rs` | raw input, `SetWindowsHookExW`, a tiny window | 600 | 25 KB |
+| **19h2** Driving others | the pointer leaves over the edge and comes home; no old step goes across; killed and hanging programs free the mouse. **The switch is still not there** | `kvm/{windows_capture,windows_input}.rs` (new), `kvm/capture.rs` | raw input, `SetWindowsHookExW`, a tiny window | 750, tests 830 | 31 KB |
 | **19h3** Always home | a lost hook, more rights, lock, sleep, our own menu, fast mice. **Then the switch for driving others appears** | `kvm/{windows_capture,windows_watch}.rs`, `features.rs` | none new: the news of 19g2 | 450 | 10 KB |
 | **19i** Installer and release | a double click installs, updates and removes it | `packaging/windows.nsi`, `scripts/try-windows.ps1`, `release.yml`, `release.py`, `install.md` | none | 400 | 0 |
 | **19j** Dragging files over the edge | later, after the first Windows release; begins with a try, like 07c | `kvm/windows_drag.rs` | `RegisterDragDrop` | 450 | 20 KB |
@@ -232,9 +232,12 @@ tokio sleeps in one call of Windows, and a message loop in another. They cannot 
 |---|---|---|
 | `windows` (19d2) | the icon is on | a hidden window: icon and its menu, end of the session. It only wakes the daemon |
 | `clipboard` (19e) | a paired device may use the clipboard, as on Linux, also while it is away | a window that only gets messages: hears of changes, reads, writes, makes pictures |
-| `input` (19g2) | a neighbour is open or this computer is driven | raw input, the hooks, and all news that brings the mouse home: program in front, desktop, lock, sleep, change of screens. Nothing else, because all input of the computer waits for it |
+| `input` (19g2, 19h2) | a neighbour is open, the pointer is away, or this computer is driven | raw input, the hooks, and all news that brings the mouse home: program in front, desktop, lock. Nothing else, because all input of the computer waits for it |
 
 `SendInput` is called on the thread of the daemon, never on `input` and never inside a hook: all input of the computer would wait for our own.
+
+**`input` is two threads that take turns** (19h2): one while this computer is driven, one while it may drive. They hear different things: who is driven looks for a hand and the emergency keys, who drives needs the hooks and hears no keys at home. They never live at the same time,
+because Windows gives the raw input of a mouse to one window of each program. So the next one waits until the last one has given it back. Both use `kvm/windows_input.rs`. *Test:* driving and being driven change 100 times (tried; 10 times in CI).
 
 **Why three.** The shell can be slow to answer about the icon: meanwhile the mouse would stand still, and the news would come too late. The clipboard can hang: the program that copied has to
 answer, and it may not. Revision 2 had the clipboard on `windows`, and reading in the blocking pool. With a thread of its own the icon never waits for it, a program that pastes never waits for the
@@ -318,8 +321,9 @@ The window of `windows` is a real one, because a "message-only" window gets no b
 **At home** there is no hook. Raw input tells of motion, and only motion; it works in the background (R3). At the edge the pointer stands still, and the step
 still says how hard somebody pushes (R3). So a hanging Weave cannot slow the mouse down at home, and no key is seen.
 If `GetCursorPos` does not say where the pointer is, nothing crosses.
-Each step wakes the thread, with a fast mouse 8000 times a second. So after a wake it reads all steps at once and then waits 8 ms. Limit in 19h2: **at most 2 % of one
-processor core** with 8000 steps a second, nothing while the mouse is still, and the daemon is only woken at an edge.
+Each step wakes the thread, with a fast mouse 8000 times a second. So after a wake it reads all steps at once and then waits 10 ms. Limit in 19h2: **at most 2 % of one
+processor core** with 8000 steps a second, nothing while the mouse is still, and the daemon is only woken at an edge. *Measured:* 0.4 to 2.3 % on x64, 1.6 to 3.5 % on ARM (a machine of GitHub that others use, too; injected steps), and 0 while the mouse is still. An office mouse has
+125 steps a second, a fast one 1000. CI has the limit 5 %.
 
 **19h0: one core for "we hold the keyboard".** `mac_core.rs` decides for the Mac: when we take over, what is passed on, what is held back at the end, and when everything is given back because the daemon is silent. Windows needs
 the same. So before 19h1 these rules get a file of their own, `kvm/hold_core.rs`, that knows only "key down", "button up", "moved", "a sign of life" and the time.
@@ -334,9 +338,9 @@ the same. So before 19h1 these rules get a file of their own, `kvm/hold_core.rs`
 *As built:*
 - *At the edge:* `mac_core.rs` had the rules for a push at home. Windows needs the same, so they are in `hold_core.rs` now, `at_edges`, moved and not changed.
 - *A repeated key:* one that is down already. So 19h2 reads which keys are down after the hooks are in and before the first event is taken, and gives their numbers to `prepare`, with `GetAsyncKeyState`. Windows has one number for two keys (an arrow and 4 on the number pad, both Enters), so a key
-  with such a number counts as the one from home until it is let go. *Limit:* with Num Lock, Shift changes the number of a held key of the number pad; then that key is taken for a new one.
-- *AltGr:* the left Ctrl that Windows adds has the place `0x21D`, and the real one `0x1D`. Known from reports, Microsoft does not describe it: 19h2 has to see it on a real layout. It never goes across. If AltGr was held while
-  crossing, it looked like Ctrl and Alt that are held, and the shared code for hot keys counted them; so its release is told there. The same mark is on the Shift that Windows lets go for an arrow on the number pad.
+  with such a number counts as the one from home until it is let go. *Limit:* with Num Lock, Shift changes the number of a held key of the number pad; then that key is taken for a new one, and stays down at home until it is pressed again.
+- *AltGr:* the left Ctrl that Windows adds has the place `0x21D`, and the real one `0x1D`. Microsoft does not describe it; seen on the German layout (R18). It never goes across. If AltGr was held while
+  crossing, it looked like Ctrl and Alt that are held, and the shared code for hot keys counted them; so its release is told there. The same mark is on the Shift that Windows lets go for an arrow on the number pad (`0x22A`), but not when it presses it again (`0x2A`).
 - *Hot keys:* the emergency keys are Ctrl, Alt, **Super** and Escape. No hot key is Ctrl, Alt and one more key, and a test says so.
 - *Japan and Korea:* Windows may never say that a key was let go that switches how one types. Such a key would repeat on the other computer for ever, because the driving computer repeats what is held. So each press of these keys is one stroke.
   Keyboards from Korea only report that Hangul and Hanja are let go; Windows makes a press of that. Only injected input has shown this so far. **By hand, in 19h3: a real Korean keyboard.**
@@ -348,18 +352,30 @@ the same. So before 19h1 these rules get a file of their own, `kvm/hold_core.rs`
 - *Accepted:* key 255, which is no real key, may be reported without a release. Then the next crossing has to wait for 3 s.
 - *Old steps:* the decision is here, too, see below. 19h2 only gives the time.
 - *A lost hook* is no part of it: 19h3 decides that with what raw input tells.
-- It is built in tests only, until 19h2 uses it. So the program is as large as before.
 
 **Steps from before the crossing (19h2; the decision and its test are in 19h1).** *Noticed otherwise:* the pointer jumps on the other computer, or comes home and leaves again at once. A fast mouse has more steps waiting when we decide to cross, and they were meant for
 the old place. *How:* when both hooks are in and the pointer is in the middle, the time is taken (`GetTickCount`). **Motion** that the hook reports with the [same or an earlier time](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-msllhookstruct) is not sent. Keys and buttons are
 never dropped by this rule, else a letter typed at the crossing would reach nobody. The same time counts as old, because [this clock moves in steps of 10 to 16 ms](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-gettickcount): at most that much
-motion is lost. How fine the time in the hook is, nobody says; the first try measures it. The
-numbers start again at 0 after 49 days, so the difference is taken without looking at overflow. Raw input that is read many steps at once has no time for each; so when coming home, what is waiting there is read and thrown away before the edge counts again. *Test:* in the pure part, with times before, equal, after and across the zero, and a key at an equal time that goes across; in CI 200 steps are sent
-at once over the edge, and the first one there starts at the entry. *By hand:* a mouse with 1000 steps a second or more.
+motion is lost. *Measured (R18):* the time in the hook has the same steps, of 15 or 16 ms. Windows takes the next step only when the hook is done with the one before, so exactly one was on its way, with an equal time. `SetCursorPos` makes no step. The
+numbers start again at 0 after 49 days, so the difference is taken without looking at overflow. Raw input that is read many steps at once has no time for each; so when coming home, what is waiting there is read and thrown away before the edge counts again. *Test:* in the pure part, with times before, equal, after and across the zero, and a key at an equal time that goes across; in CI 50 steps at once
+go over the edge again and again, and the first one there starts at the entry. *By hand:* a mouse with 1000 steps a second or more.
+
+**The same at home (19h2).** *Noticed otherwise:* now and then the pointer comes home in the middle of the screen (seen in the second try, in one of 20 times). Windows moves the pointer after the hook has answered. So a step that was let through right before the pointer was put to the edge brought it back to the middle.
+*How:* from the end of driving until the pointer is at the edge no step passes, and after that none with the same or an earlier time. *Test:* 20 times in CI while the mouse moves, 150 times tried.
 
 **Clipboard at the crossing (19h2).** When the pointer leaves, `look_again` of 19e is called, before `enter` goes out. So what was copied a moment ago is there.
 
-**Swapped buttons (19h2).** The same rule as in 19g1: the meaning goes out. Whether the hook reports the button or its meaning is measured with `SwapMouseButton`, in the first test.
+**Swapped buttons (19h2).** The same rule as in 19g1: the meaning goes out. The hook reports the meaning (R18), so nothing has to be done.
+
+**Scroll Lock at home (19h2).** On Linux its key locks the pointer. Windows does not tell us which keys are pressed at home, so there it counts whether Scroll Lock is on, as its light shows. While driving it is the key, as everywhere.
+
+**19h2 as built.** `windows_capture.rs` is the part with Windows, `windows_input.rs` the thread.
+- The thread takes everything in one go, without reading a message in between: hooks in, held keys, pointer to the middle, tiny window, time. So no event can come between two of these steps.
+- The pointer comes home, and the hooks stay 20 ms longer, or until what is held is let go. Then they are out, and raw input counts again.
+- While driving, the thread also looks each 0.5 s who is in front, because Windows does not always tell of a program with more rights.
+- If the hooks of a hanging thread were taken out, driving stays off until somebody changes who may be controlled, or Weave starts again, as with a capture that ends on Linux.
+- *Not in it, for 19h3:* that nothing crosses while our own program is in front. We listen to raw input of the mouse only, and then the keyboard hook hears everything also in that case (R18). The rule is needed as soon as raw keys are used to notice a lost hook.
+- *Not in it, for 19h3:* words for the window. If driving ends because of the lock or a program with more rights here, the log says it, but `lastEnd` only says `lost`: `raised` and `locked` there mean the other computer.
 
 **Keys held while crossing.** Ctrl is pressed at home, the pointer crosses, Ctrl is released: a hook that keeps this release leaves Ctrl pressed at home until somebody presses it again (R10). So
 19h1 takes the states that 19h0 has made common, with "leaving" of [04c](04c-kvm-macos.md): at the crossing it reads which keys are held; the release of a key from home is passed on at home, too;
@@ -372,8 +388,8 @@ pixels, nearly transparent, stands under it and shows no pointer: it is gone, th
 | What goes wrong | What happens | Seen |
 |---|---|---|
 | The daemon is killed | mouse and keyboard are free after 1 to 3 ms | R1, both systems |
-| The daemon hangs, its input thread lives | that thread takes everything back after 1.5 s: it owns hooks and window | same rule as on the Mac; test in 19h2 |
-| The input thread hangs | Windows holds **each** step for 330 ms: the mouse can hardly be used. So while driving the daemon asks that thread for a sign of life each 0.5 s. After three questions without an answer the process ends itself, and all is free at once. Opening the window starts it again. Questions are counted, not time, so waking up from sleep is no alarm | R9, both systems |
+| The daemon hangs, its input thread lives | that thread takes everything back after 1.5 s: it owns hooks and window | both systems, 1.5 to 1.6 s with a moving mouse (19h2) |
+| The input thread hangs | Windows holds **each** step for 330 ms: the mouse can hardly be used. So while driving the daemon asks that thread for a sign of life each 0.5 s. After three questions without an answer the thread of the daemon takes the hooks out, and all is free at once. Windows allows that also while their own thread hangs in one (12 of 12 times, R18). Being connected, clipboard and files go on. Only if Windows refuses, the process ends itself, with a line in the log before. Questions are counted, not time, so waking up from sleep is no alarm | R9, R18, both systems: a step took 300 ms, and after 2 s the mouse was free (19h2) |
 | Windows throws out the hook of the mouse | raw input hears motion also when the hook keeps it (R3). Several steps in a row there that the hook did not see: come home. Which of the two comes first was not measured, so one step says nothing | R3; we did not see Windows do it in 28 late answers |
 | Windows throws out only the hook of the keyboard | typing would land in the program here. With keys it is the other way round: raw input hears a key **only if no hook kept it**. So while driving a key in raw input means: come home. Not counted: the release of a key from home, which our hook lets through and remembers; the code for "too many keys" and key 255, which are no real keys. Not tried: whether arrows with Num Lock, Print Screen, Pause or AltGr send such records past the hook. By hand, on a real keyboard, in 19h3. At most that one key lands here | R9, R10, both systems |
 | A window of the daemon itself is in front (the menu of the icon) | its own keyboard hook then hears nothing, as long as it listens to raw keys (R10). To close its menu properly, the daemon puts its hidden window in front, and that may stay in front afterwards. So the question is not "is the menu open?" but "is the program in front our own process?". If it is, nothing crosses. When its menu closes, the daemon gives the front back, else nothing would cross until somebody clicks elsewhere. Test in 19h3: open the menu, close it, and the pointer does cross. The window of Weave is another program and does no harm | R10 |
@@ -382,8 +398,9 @@ pixels, nearly transparent, stands under it and shows no pointer: it is gone, th
 | "Do you want to allow", sleep, other user | the same, and see part 11 | not tried, by hand |
 
 - The callback only takes one lock, decides in `windows_core.rs` and wakes the daemon. No log, no disk, no call into the shell.
-- On layouts with AltGr, Windows adds a left Ctrl that nobody pressed. It must not reach the other computer. Known from others, a test in 19h3. For the same reason no key combination of ours is Ctrl, Alt and one more key: the emergency keys have Super, too.
+- On layouts with AltGr, Windows adds a left Ctrl that nobody pressed. It must not reach the other computer (R18). For the same reason no key combination of ours is Ctrl, Alt and one more key: the emergency keys have Super, too.
 - While the pointer is away, the wheel scrolls nothing here. The daemon does not raise its own priority.
+- 19h3, by hand: a real Korean, Japanese and German keyboard, and a real fast mouse. Injected input begins behind the driver.
 - 19h3, by hand, besides the table: "Do you want to allow" is answered with this computer's mouse, and then the pointer crosses again; an old black console in front, with capitals; a film that fills the screen, and the bar at the bottom does not
   come up; one screen at 100 and one at 200 percent; sleep 20 times, and then mouse, keys and clipboard work; `powercfg /requests` does not name Weave.
 - 19h3, in CI: after 1000 crossings as many handles as before.
@@ -509,6 +526,7 @@ A build without a feature has none of its code, calls or crates. The switches, t
 | with the icon, too (19d, measured without `files`) | 2.08 MB; private 2.1 to 2.2 MB, 12.3 MB with shared pages; 0 ms; with the icon off private 1.4 MB, 7.9 MB with shared pages. On ARM: 1.85 MB; private 2.6 MB, 11.5 to 14.7 MB with shared pages; off 1.6 MB and 9.2 to 9.8 MB | 2.29 MB with files, start at login and waking from sleep: these add 84 KB (2,101,248 bytes instead of 2,017,280), rounded up to the next 32 KiB; private 2.4 MB, 13 MB; with the icon off as before |
 | with being driven (19g1) | 2.42 MB: 164 KB more; memory as before. While a device may drive it (tried in a program of our own, because the switch is not there yet; icon off): private 1.6 MB instead of 1.4, 9.4 MB with shared pages instead of 8.3; 0 ms | 2.46 MB: the measured size, rounded up to the next 32 KiB, and one such step more |
 | and with folders (19f2), with everything above | 2.68 MB: 26 KB more (2,680,320 bytes instead of 2,654,720); memory as before | as before, 2,719,744 bytes |
+| and with driving others (19h2), with everything above | 2.74 MB: 31 KB more (2,740,224 bytes instead of 2,708,992); memory as before | 2,752,512 bytes: the measured size, rounded up to the next 32 KiB |
 | Everything | 2.7 to 3.0 MB, a guess | 3.5 MB |
 | Command | 0.30 MB, without `files` (R6); 0.32 MB with half of the C runtime inside (19c1) | 0.33 MB for now, 0.6 MB in the end |
 | Window, with its service (19c2) | 5.94 MB; private 6.9 MB, 25 MB with shared pages; 0 or 16 ms at rest | 6.3 MB; private 8 MB, 28 MB; 35 ms |
@@ -547,7 +565,7 @@ permission, so everything runs with high rights; a program with a lower label sh
 | clipboard: text, picture, marks of secrets, a program that hangs, news that does not come | screens with different scale, plugged in and out |
 | files: forbidden names, swap of a folder, mark of the web, full disk | lock, "Do you want to allow", sleep, change of user, remote desktop |
 | driven: each pixel, keys, wheel, swapped buttons, Shift of a hand here stays down, a refused step, a hand here takes over, the reason in `return` | after a real login: the icon is there once, the window stays closed; the icon at 100 to 200 percent; sleep 20 times, short and long, and all is connected again; log out, restart and shut down without being held up |
-| driving: cross, old steps stay here, 150 times home, killed, hanging daemon, hanging thread, each hook gone, administrator in front, Ctrl held while crossing | AltGr and other layouts, arrows with Num Lock, Print Screen, Pause, a password manager, Office and Paint for pictures |
+| driving: cross, old steps stay here, 20 times home with a moving mouse, killed, hanging daemon, hanging thread, administrator in front, another desktop, a box around the pointer, keys and buttons held on both sides, Scroll Lock, in turn with being driven; in 19h3 each hook gone | AltGr and other layouts, arrows with Num Lock, Print Screen, Pause, a password manager, Office and Paint for pictures |
 | icon: menu, clicks, Explorer killed, a thread that hangs or ends, end of the session, no icon left after quitting; the news after sleep; a pop-up, once "do not disturb" is off (seen in 19d2) | "Turn off" in the Task Manager and what the window says then |
 | installer: install; update and remove **while daemon and window run**; the login value is gone | Windows 10 |
 | a refused port 1716; several files over a short break (all systems) | a computer without a mouse; the light of Caps Lock |
@@ -619,6 +637,12 @@ For 19f2, on 2026-12-24, on Windows Server 2025 and on Windows 11, ARM, with the
 | R15 | 51621474613 | how Windows tells of a reset |
 | R16 | 51625688437 | reading files of a cloud drive in pieces of different size: 25 files each time, eight ways |
 | R17 | 51642378488 | the same with an even and an uneven place in memory: 150 files each time, eight ways, on ARM. Afterwards 4,000 files on both without a failure (51645386753) |
+
+For 19h2, on 2026-12-25, on the same two:
+
+| | Run | What |
+|---|---|---|
+| R18 | 51697520555, 51697822092, 51698185489, 51698688344 | what the hooks report: AltGr, the number pad, Korean and Japanese layouts, swapped buttons, the time of a step, steps on their way, another program that injects; taking hooks out while their thread hangs |
 
 **Only read, not tried:** all that Windows shows at the first start, signing, the desktop of "Do you want to allow", change of user, remote desktop, sleep of both kinds, a computer without a mouse, ports that are set aside,
 a hook that Windows itself throws out (we took it away ourselves), all of it with a real mouse and keyboard.
