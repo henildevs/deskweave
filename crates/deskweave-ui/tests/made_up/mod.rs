@@ -167,6 +167,7 @@ pub const NAMES: &[&str] = &[
     "drag-side",
     "no-folders",
     "received",
+    "arrived",
     "copied",
     "picture",
     "picture-tall",
@@ -447,7 +448,7 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             known.picture = slint::Image::from_rgb8(small.expect("it is whole"));
             mac()
         }
-        "received" => {
+        "received" | "arrived" => {
             let line = |icon: &str, name: &str, text: String| Line {
                 icon: icon.into(),
                 name: name.into(),
@@ -478,6 +479,9 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
                     w::came(false, 12, "48.0 MB", "2 hours ago"),
                 ),
             ];
+            if name == "arrived" {
+                known.devices[0].arrived = vec![known.devices[0].received.remove(0)];
+            }
             mac()
         }
         "problem" => {

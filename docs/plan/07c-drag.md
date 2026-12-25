@@ -309,6 +309,19 @@ plan 18; Finder does not come up by itself, it could take the keys that somebody
 - A folder counts as a file until it has arrived: the sender knows only paths, and says only how many.
 - Moved to part 2: as the sender, a pop-up with the reason when a drag did not cross. Before that nobody could see it.
 
+**Changed with #124,** because somebody dragged three times and saw nothing. Tried on a real GNOME Shell 46:
+
+- GNOME keeps at most three pop-ups waiting. One that comes when they are three goes only into its list, and *later changes of that
+  one never come on the screen either*. We used one pop-up for all drags, so all later ones were silent, too. Now each drag has its own.
+- While a program fills the screen, only urgent ones are shown. What the user holds is urgent now, and also the first word if the drag is
+  over by then. The next one is ordinary, else it would stay until it is closed. It is said twice: GNOME without animations reads how
+  urgent a change is only after it has decided how long it stays.
+- Another drag waits 1 s, not 10. The last eight are known, and each has its own transfer. "On the way" comes after 0.3 s, with how far it
+  is, once a second for ten seconds: longer than that, GNOME would keep it on the screen.
+- A notification service that does not answer within 3 s is asked for a new pop-up. When the old one comes after all, it is closed.
+- The hint `resident` with our app in front was a suspicion, too. It is not the cause: for GNOME these pop-ups belong to no app.
+- On Linux the sender is told as well. On a Mac the folder jumps in the Dock (`files/macos.rs`).
+
 ## On the wire
 
 A drop is a normal `kdeconnect.share.request`, or `deskweave.files.folder` of 07d. Part 3 adds one optional field, which others
@@ -323,7 +336,8 @@ sender says it with the same field in a `deskweave.kvm.ping`: 0 for "none will c
 - Who gets a drag can end it with `return`, and then nothing is sent. It cannot ask for a file, and until the drop it
   learns only how many come.
 - 10 000 paths, 4 MiB, as in 07. A folder counts as one; its limits are in 07d. `Files::check` never looks into a folder.
-- Pop-ups: one that each drag uses again, and another drag in it only after 10 s. Logs never have a name.
+- Pop-ups: one for each drag, at most one each second. About ten in a row may be urgent, then one each ten seconds; the others come as
+  ordinary ones. Logs never have a name.
 
 ## Switch
 

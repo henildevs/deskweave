@@ -1340,7 +1340,8 @@ fn with_names_that_hurt(sizes: &[(u32, u32)]) {
             {
                 it.name.clone_from(name);
             }
-            for file in known.devices.iter_mut().flat_map(|d| &mut d.received) {
+            let files = known.devices.iter_mut();
+            for file in files.flat_map(|d| d.received.iter_mut().chain(&mut d.arrived)) {
                 file.name = words::shown(name).into();
             }
             let messages = known.devices.iter_mut().filter_map(|d| d.message.as_mut());

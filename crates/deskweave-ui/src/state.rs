@@ -81,6 +81,8 @@ pub struct Device {
     pub problem: Option<Problem>,
     /// The last files that came from it.
     pub received: Vec<Line>,
+    /// What has just come. It is not in `received` yet.
+    pub arrived: Vec<Line>,
     pub message: Option<Message>,
     /// What was copied last, if it came from there.
     pub copied: Vec<Line>,
@@ -201,6 +203,7 @@ pub struct Part {
     pub messages: Vec<Line>,
     pub copied: Vec<Line>,
     pub received: Vec<Line>,
+    pub arrived: Vec<Line>,
     pub files: Vec<File>,
     /// The buttons that a message brought along.
     pub theirs: Vec<Press>,
@@ -550,6 +553,7 @@ fn one(known: &Known, device: &Device) -> Part {
         let mut part = said(title, text);
         part.copied.clone_from(&device.copied);
         part.received.clone_from(&device.received);
+        part.arrived.clone_from(&device.arrived);
         part.said.picture = known.picture.clone();
         part
     };
@@ -586,9 +590,7 @@ fn one(known: &Known, device: &Device) -> Part {
         ..line(&m.title, m.text.replace('\n', " "), LineKind::Button)
     };
     part.messages = device.message.iter().map(message).collect();
-    if let Some(problem) = &device.problem {
-        part.said.problem = problem.clone();
-    }
+    part.said.problem = device.problem.clone().unwrap_or_default();
     if device.emergency {
         let button = Press {
             of: "control on".into(),

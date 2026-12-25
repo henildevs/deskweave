@@ -8,6 +8,8 @@
 mod dir;
 pub mod disk;
 mod folder;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(target_os = "linux")]
 mod menus;
 pub mod name;
@@ -171,11 +173,16 @@ struct Received {
 #[cfg(all(target_os = "linux", feature = "icon", feature = "drag"))]
 #[cfg_attr(test, derive(Clone))]
 pub struct Dropped {
+    /// The number of the transfer.
+    pub id: u64,
     pub progress: Progress,
     pub error: Option<Reason>,
     /// How many the sender has said, and how many are here.
     pub files: u64,
     pub done: u64,
+    /// As far as it is known.
+    pub bytes: Option<u64>,
+    pub bytes_done: u64,
     /// Those that are here, or the last ones of many, and how many of them are folders.
     pub paths: Vec<PathBuf>,
     pub folders: u64,
@@ -204,6 +211,8 @@ struct Batch {
     skipped: u64,
     /// The bytes in each folder that is sent, in their order, as soon as they are counted.
     folders: Vec<u64>,
+    /// How many of them there were, also when it has ended.
+    sent_folders: u64,
     /// All of a folder is on the way, and the other side still saves it.
     is_saving: bool,
     /// When the last file ended, or the batch itself, or when it began.
@@ -392,7 +401,13 @@ impl State {
 
     /// See [`Files::dropped`].
     #[cfg(all(target_os = "linux", feature = "icon", feature = "drag"))]
-    fn dropped(&self, device: &str, let_go: Instant) -> Result<Dropped, Option<Instant>> {
+    fn dropped(
+        &self,
+        device: &str,
+        direction: Direction,
+        let_go: Instant,
+        after: u64,
+    ) -> Result<Dropped, Option<Instant>> {
         // The device sends one job after the other: the time runs only while no other one goes on.
         let mut until = Some(let_go + DROP_WAIT);
         let mut first: Option<(&Transfer, &Batch)> = None;
@@ -400,10 +415,10 @@ impl State {
             let What::Files(batch) = &t.what else {
                 continue;
             };
-            if t.direction != In || t.device != device {
+            if t.direction != direction || t.device != device {
                 continue;
             }
-            if t.begin < let_go {
+            if t.begin < let_go || t.id <= after {
                 until = match t.progress.is_active() {
                     true => None,
                     false => until.map(|until| until.max(batch.last_end + DROP_WAIT)),
@@ -416,13 +431,29 @@ impl State {
         let in_time = |(t, _): &(&Transfer, _)| until.is_none_or(|until| t.begin < until);
         let (t, batch) = first.filter(in_time).ok_or(until)?;
         Ok(Dropped {
+            id: t.id,
             progress: t.progress,
             error: t.error.clone(),
             files: batch.files,
             done: batch.files_done,
+            bytes: batch.bytes,
+            bytes_done: batch.bytes_done,
             paths: batch.received.iter().map(|r| r.path.clone()).collect(),
-            folders: batch.received.iter().map(|r| u64::from(r.is_folder)).sum(),
+            folders: match direction {
+                In => batch.received.iter().map(|r| u64::from(r.is_folder)).sum(),
+                Out => batch.sent_folders,
+            },
         })
+    }
+
+    /// All of its files are here.
+    #[cfg(any(
+        target_os = "macos",
+        all(test, target_os = "linux", feature = "icon", feature = "drag")
+    ))]
+    fn is_done(&self, id: u64) -> bool {
+        let is_it = |t: &Transfer| t.id == id && t.progress == Progress::Done;
+        self.transfers.iter().any(is_it)
     }
 
     /// One file of a batch has ended.
@@ -482,6 +513,7 @@ fn new_batch(files: u64, bytes: Option<u64>) -> Batch {
         left_out: 0,
         skipped: 0,
         folders: Vec::new(),
+        sent_folders: 0,
         is_saving: false,
         last_end: Instant::now(),
     }
@@ -897,8 +929,15 @@ impl Files {
                 Ok(file) => info!("files: received {} bytes from {device}", file.bytes),
                 Err(e) => warn!("files: a file or folder from {device} failed: {}", e.text),
             }
+            #[cfg(target_os = "macos")]
+            let path = result.as_ref().ok().map(|file| file.path.clone());
             let mut state = self.state.borrow_mut();
             state.file_ended(id, result);
+            #[cfg(target_os = "macos")]
+            if let (Some(path), true) = (path, state.is_done(id)) {
+                let job = move || macos::say_arrived(&path);
+                disk::spawn(&Handle::current(), Box::new(job));
+            }
             if state.open_batch(&device).is_some_and(|(_, b)| b.is_idle()) {
                 let (changes, gap) = (state.changes.clone(), self.batch_gap);
                 let end = Task::spawn(async move {
@@ -1157,14 +1196,21 @@ impl Files {
         active.map(about).collect()
     }
 
-    /// The files that were let go here at `let_go`: what this device began to send first after that.
+    /// The files that were let go at `let_go`, here if they come `from_there`, or else on this device: what began
+    /// first after that. The drag before it has the transfer `after`.
     /// `Err`: nothing yet, and until when it can still come. `None`: that is open, because the device still sends
     /// something else.
     #[cfg(all(target_os = "linux", feature = "icon", feature = "drag"))]
-    pub fn dropped(&self, device: &str, let_go: Instant) -> Result<Dropped, Option<Instant>> {
+    pub fn dropped(
+        &self,
+        device: &str,
+        from_there: bool,
+        let_go: Instant,
+        after: u64,
+    ) -> Result<Dropped, Option<Instant>> {
         let mut state = self.state.borrow_mut();
         state.end_overdue(self.batch_gap);
-        state.dropped(device, let_go)
+        state.dropped(device, if from_there { In } else { Out }, let_go, after)
     }
 
     /// Where received files go now. It asks the disk.
@@ -1370,7 +1416,7 @@ mod tests {
                 }
             }
             state.add("a", In, Progress::Done, What::Link(String::new()));
-            let dropped = state.dropped("a", let_go);
+            let dropped = state.dropped("a", In, let_go, 0);
             dropped
                 .map(|dropped| dropped.files)
                 .map_err(|until| until.map(|until| until.duration_since(let_go).as_secs()))
@@ -1387,6 +1433,18 @@ mod tests {
         // The first one, also when the second has not ended.
         let first = ("a", In, 1, Some(2), 3);
         assert_eq!(drop(&[first, ("a", In, 2, None, 4)]), Ok(3));
+        // Of two drags each has its own, also if both were let go before the first one began.
+        let mut state = State::default();
+        let now = Instant::now();
+        for files in [3, 4] {
+            let batch = What::Files(new_batch(files, None));
+            state.add("a", In, Progress::Waiting, batch);
+        }
+        let files = |after| {
+            let dropped = state.dropped("a", In, now, after);
+            dropped.map(|d| (d.id, d.files)).map_err(|_| ())
+        };
+        assert_eq!([0, 1, 2].map(files), [Ok((1, 3)), Ok((2, 4)), Err(())]);
         // Behind something else the time begins when that has ended.
         let large = ("a", In, -9, Some(60), 1);
         assert_eq!(drop(&[("a", In, -9, None, 1)]), Err(None));
@@ -1409,7 +1467,7 @@ mod tests {
         state.transfers[0].begin -= Duration::from_secs(1);
         state.file_ended(id, Err("a test".into()));
         assert_eq!(state.transfers.len(), 2);
-        assert_eq!(state.dropped("a", let_go).err(), Some(None));
+        assert_eq!(state.dropped("a", In, let_go, 0).err(), Some(None));
         // It ends long after its last file did, and only then the time begins.
         for t in &mut state.transfers {
             if let What::Files(batch) = &mut t.what {
@@ -1417,7 +1475,7 @@ mod tests {
             }
         }
         state.end(id + 1, Progress::Done, None);
-        let until = state.dropped("a", let_go).err().flatten();
+        let until = state.dropped("a", In, let_go, 0).err().flatten();
         assert!(until > Some(let_go + DROP_WAIT));
     }
 
@@ -1445,16 +1503,18 @@ mod tests {
             state.end_stopped("a", BATCH_GAP);
             let open = state.open_batch("a").map(|(id, _)| id);
             assert_eq!(open, goes_on.then_some(id), "{idle} {waiting}");
+            assert!(!goes_on || !state.is_done(id));
             if goes_on {
                 // The last two, and then the one that was dropped.
                 for _ in 0..2 {
                     state.file_ended(id, Ok(received()));
                 }
                 assert!(state.open_batch("a").is_none());
+                assert!(state.is_done(id));
             }
             let batch = What::Files(new_batch(1, None));
             state.add("a", In, Progress::Waiting, batch);
-            let dropped = state.dropped("a", let_go).ok();
+            let dropped = state.dropped("a", In, let_go, 0).ok();
             assert_eq!(dropped.map(|dropped| dropped.files), Some(1));
         }
     }

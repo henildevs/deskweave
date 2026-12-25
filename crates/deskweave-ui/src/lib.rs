@@ -246,6 +246,7 @@ fn part(old: Part, new: state::Part) -> Part {
         lines: filled(old.lines, new.lines),
         messages: filled(old.messages, new.messages),
         copied: filled(old.copied, new.copied),
+        arrived: filled(old.arrived, new.arrived),
         received: filled(old.received, new.received),
         files: filled(old.files, new.files),
         theirs: filled(old.theirs, new.theirs),

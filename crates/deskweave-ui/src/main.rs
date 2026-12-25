@@ -63,6 +63,8 @@ const MAX_LOOKS: u32 = 50;
 /// How long a word stands there, and one about something that went wrong.
 const SAID: Duration = Duration::from_secs(10);
 const WARNED: Duration = Duration::from_secs(30);
+/// So long what has come stands where its progress was.
+const ARRIVED: Duration = Duration::from_secs(10);
 
 /// A switch that was pressed.
 struct Busy {
@@ -123,6 +125,8 @@ struct Desk {
     covered: bool,
     /// Whose files did not arrive, and when that was said last.
     failed: HashMap<String, Instant>,
+    /// Who the last files came from, the path of one, and when. Gone after a moment.
+    came: Option<(String, String, Instant)>,
     /// We asked the other computer, not it us.
     asked: bool,
     /// The code that the user said yes to.
@@ -654,6 +658,7 @@ impl Desk {
             said: None,
             covered: false,
             failed: HashMap::new(),
+            came: None,
             asked: false,
             yes: String::new(),
             turned: Instant::now(),
@@ -783,6 +788,7 @@ impl Desk {
             .map(|it| (it.id, it.name))
             .collect();
         let not_got = answers::not_got(&self.all);
+        let newest = answers::newest(&self.all);
         for (command, answer) in answers {
             let is_old = asked < self.since
                 && ["devices", "kvm", "notifications"].contains(&command)
@@ -827,6 +833,16 @@ impl Desk {
             let is_new = |t: &Value| old.iter().all(|old| old["id"] != t["id"]);
             if let Some(failed) = new.into_iter().find(is_new) {
                 self.not_got(failed);
+            }
+            let now = answers::newest(&self.all).filter(|now| Some(now) != newest.as_ref());
+            if let Some((_, from, path)) = now {
+                let came = Some((from, path, Instant::now()));
+                self.came.clone_from(&came);
+                later(ARRIVED, move |desk| {
+                    if desk.came == came {
+                        desk.came = None;
+                    }
+                });
             }
         }
         // Without the switch the daemon forgets the messages, and so does this window.
@@ -2088,6 +2104,13 @@ impl Desk {
         let now = UNIX_EPOCH.elapsed().map_or(0, |t| t.as_secs());
         let mut known = answers::known(&all, now);
         known.devices.retain(|d| !self.hidden.contains(&d.id));
+        if let Some((from, path, _)) = &self.came {
+            for device in known.devices.iter_mut().filter(|d| d.id == *from) {
+                // Not always the first one: of the next files some can be here already.
+                let is_it = |line: &mut Line| line.press.of == path.as_str();
+                device.arrived = device.received.extract_if(.., is_it).collect();
+            }
+        }
         for busy in self.busy.iter().filter(|b| b.until.is_none()) {
             let device = known.devices.iter_mut().find(|d| d.id == busy.id);
             let choices = device.into_iter().flat_map(|d| &mut d.choices);
@@ -2938,6 +2961,73 @@ mod tests {
         let bar = desk.bar.expect("it says so").text;
         assert!(bar.starts_with("It was refused there"));
         assert_eq!(desk.sent.len(), 1, "it can be sent again");
+    }
+
+    #[test]
+    fn what_has_just_come_stands_where_its_progress_was() {
+        let mut device = asks("");
+        (device["paired"], device["connected"]) = (json!(true), json!(true));
+        let mut other = device.clone();
+        other["id"] = json!("c");
+        let mut desk = desk(Step::Looking, device);
+        desk.all["devices"]["devices"] = json!([desk.all["devices"]["devices"][0], other]);
+        desk.all["files"] = Value::Null;
+        on_the_clock(desk);
+        let transfer = |id: u64, from: &str, way: &str, kind: &str, state: &str| {
+            json!({ "id": id, "direction": way, "device": from, "kind": kind, "files": 2,
+                "state": state, "name": "a", "received": [{ "path": format!("/x/{id}") }] })
+        };
+        let file = |id, from, state| transfer(id, from, "in", "file", state);
+        let hear = |all: &[&Value]| {
+            let files = json!({ "transfers": all });
+            with(|desk| desk.take(Answers(Instant::now(), vec![("files", files)])));
+        };
+        // What has just come, and the list below.
+        let page = |of: &str| {
+            let known = DESK.with_borrow(|desk| desk.as_ref().expect("a desk").known());
+            let part = view(&known, &Open::Device(of.into())).right;
+            [part.arrived, part.received].map(|lines| {
+                let names = lines.iter().map(|line| line.name.to_string());
+                names.collect::<Vec<_>>().join(" ")
+            })
+        };
+        let first = file(1, "b", "done");
+        hear(&[&first]);
+        assert_eq!(page("b"), ["", "1"], "not new");
+        hear(&[&file(2, "b", "running"), &first]);
+        assert_eq!(page("b"), ["", "2 1"], "it is on its way");
+        // Of the next ones the first is here already, and that one stays below.
+        let second = file(2, "b", "done");
+        // From another one, with the same name, and moved away since.
+        let mut same = file(7, "c", "done");
+        same["received"] = second["received"].clone();
+        for state in ["running", "failed"] {
+            hear(&[&file(3, "b", state), &second, &same, &first]);
+            assert_eq!(page("b"), ["2", "3 1"], "{state}");
+            assert_eq!(page("c"), ["", "2"], "it is from another one");
+        }
+        let sent = transfer(4, "b", "out", "file", "done");
+        let mut text = transfer(5, "b", "in", "text", "done");
+        text["received"] = json!([]);
+        for no_file in [&sent, &text] {
+            hear(&[no_file, &second, &first]);
+            assert_eq!(page("b"), ["2", "1"], "{no_file}");
+        }
+        after(6);
+        let next = file(6, "c", "done");
+        hear(&[&next, &second, &first]);
+        assert_eq!([page("b"), page("c")], [["", "2 1"], ["6", ""]]);
+        after(6);
+        assert_eq!(
+            page("c"),
+            ["6", ""],
+            "only the time of the one before is over"
+        );
+        after(5);
+        assert_eq!(page("c"), ["", "6"]);
+        with(|desk| desk.all["files"] = Value::Null);
+        hear(&[&first]);
+        assert_eq!(page("b"), ["", "1"], "after a new start");
     }
 
     /// From the button to its end, with what is in it.

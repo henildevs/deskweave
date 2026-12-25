@@ -58,6 +58,8 @@ export component PartView inherits VerticalLayout {
             Button { tall: 34px; pad: 14px; once: true; press: root.part.stop; ink: root.ink; }
         }
     }
+    // For a moment, where they were on their way.
+    if part.arrived.length > 0: Lines { lines: root.part.arrived; ink: root.ink; }
     if part.problem.title != "": ProblemView { problem: root.part.problem; ink: root.ink; }
     if part.send.text != "": VerticalLayout {
         spacing: 8px;
