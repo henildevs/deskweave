@@ -20,6 +20,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use super::*;
 
+#[path = "windows_drives.rs"]
+mod drives;
+
 const LEFT: u16 = 272;
 const RIGHT: u16 = 273;
 const SHIFT: u16 = 42;
@@ -1047,6 +1050,35 @@ fn a_program_with_fewer_rights() {
     }
 }
 
+/// The program whose window has the keyboard.
+fn in_front() -> u32 {
+    let mut id = 0;
+    // SAFETY: they only ask.
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut id) };
+    id
+}
+
+/// It ends when it is dropped, because its input ends then.
+fn ordinary_in_front(folder: &std::path::Path) -> std::process::Child {
+    // It closes the start menu, which has more rights, too.
+    drop(Screen::open());
+    let tests = std::env::current_exe().expect("this program");
+    let ordinary = Command::new(with_fewer_rights(&tests, folder))
+        .args(["--exact", "by_windows::a_program_with_fewer_rights"])
+        .env(PROGRAM, "1")
+        .stdin(std::process::Stdio::piped())
+        // Its lines would get between those of the tests, which CI counts.
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("start");
+    wait_until("the ordinary program is in front", || {
+        in_front() == ordinary.id()
+    });
+    // SAFETY: takes numbers. Now a window may come to the front without a click, which would be a hand here.
+    unsafe { SystemParametersInfoW(SPI_SETFOREGROUNDLOCKTIMEOUT, 0, null_mut(), 0) };
+    ordinary
+}
+
 #[test]
 fn a_program_with_more_rights_gives_the_pointer_back() {
     let Some(_guard) = on_windows("windows_raised") else {
@@ -1060,28 +1092,7 @@ fn a_program_with_more_rights_gives_the_pointer_back() {
         ..DaemonOptions::default()
     });
     let mut driver = Driver::new(&daemon);
-    // It closes the start menu, which has more rights, too.
-    drop(Screen::open());
-    let tests = std::env::current_exe().expect("this program");
-    let mut ordinary = Command::new(with_fewer_rights(&tests, folder.path()))
-        .args(["--exact", "by_windows::a_program_with_fewer_rights"])
-        .env(PROGRAM, "1")
-        .stdin(std::process::Stdio::piped())
-        // Its lines would get between those of the tests, which CI counts.
-        .stdout(std::process::Stdio::null())
-        .spawn()
-        .expect("start");
-    // SAFETY: they only ask.
-    let in_front = || unsafe {
-        let mut id = 0;
-        GetWindowThreadProcessId(GetForegroundWindow(), &mut id);
-        id
-    };
-    wait_until("the ordinary program is in front", || {
-        in_front() == ordinary.id()
-    });
-    // SAFETY: takes numbers. Now a window may come to the front without a click, which would be a hand here.
-    unsafe { SystemParametersInfoW(SPI_SETFOREGROUNDLOCKTIMEOUT, 0, null_mut(), 0) };
+    let mut ordinary = ordinary_in_front(folder.path());
     driver.enter("left", 0.5);
     driver.key(SHIFT, true);
     driver.done();

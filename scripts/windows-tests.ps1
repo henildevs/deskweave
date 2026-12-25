@@ -42,7 +42,7 @@ cargo test -p deskweave --locked --no-default-features --features $Features --te
 if ($LASTEXITCODE) { exit 1 }
 Remove-Item env:DESKWEAVE_TEST_KVM
 $passed = @($driven -match '^test by_windows::\S+ \.\.\. ok$').Count
-$there = @(Select-String '^#\[test\]' crates/deskweave/tests/kvm/windows.rs).Count
+$there = @(Select-String '^#\[test\]' crates/deskweave/tests/kvm/windows*.rs).Count
 if ($driven -match 'skipped \(' -or !$there -or $passed -ne $there) { throw "not everything was tested: $passed of $there" }
 
 # All programs share one clipboard. So its tests run alone, one after the other.
