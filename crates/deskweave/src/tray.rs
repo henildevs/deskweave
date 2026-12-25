@@ -113,7 +113,7 @@ fn view(app: &AppState) -> Option<icon::View> {
     }
     #[cfg(all(feature = "drag", target_os = "linux"))]
     {
-        (view.note, view.again) = crate::dropped::note(app);
+        (view.notes, view.again) = crate::dropped::notes(app);
     }
     Some(view)
 }

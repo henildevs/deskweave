@@ -38,9 +38,9 @@ pub struct View {
     pub window: bool,
     /// Those who want to connect now.
     pub requests: Vec<Request>,
-    /// About dragged files.
+    /// About dragged files, the oldest first.
     #[cfg(target_os = "linux")]
-    pub note: Option<Note>,
+    pub notes: Vec<Note>,
     /// When there will be something else to see, if nothing changes before.
     #[cfg(target_os = "linux")]
     pub again: Option<Instant>,

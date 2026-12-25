@@ -79,6 +79,8 @@ pub struct Device {
     pub problem: Option<Problem>,
     /// The last files that came from it.
     pub received: Vec<Line>,
+    /// What has just come. It is not in `received` yet.
+    pub arrived: Vec<Line>,
     pub message: Option<Message>,
     /// What was copied last, if it came from there.
     pub copied: Vec<Line>,
@@ -199,6 +201,7 @@ pub struct Part {
     pub messages: Vec<Line>,
     pub copied: Vec<Line>,
     pub received: Vec<Line>,
+    pub arrived: Vec<Line>,
     pub files: Vec<File>,
     /// The buttons that a message brought along.
     pub theirs: Vec<Press>,
@@ -547,6 +550,7 @@ fn one(known: &Known, device: &Device) -> Part {
     let said = |title, text: String| Part {
         copied: device.copied.clone(),
         received: device.received.clone(),
+        arrived: device.arrived.clone(),
         ..said(title, text)
     };
     if known.paused {

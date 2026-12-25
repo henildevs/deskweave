@@ -331,6 +331,14 @@ pub fn not_got(all: &Value) -> Option<Vec<Value>> {
     Some(transfers.iter().filter(failed).cloned().collect())
 }
 
+/// The number of the last files that came, who they came from, and the path of one.
+pub fn newest(all: &Value) -> Option<(Value, String, String)> {
+    let came = |t: &&Value| t["direction"] == "in" && t["kind"] == "file" && t["state"] == "done";
+    let newest = list(&all["files"]["transfers"]).find(came)?;
+    let path = text(&newest["received"][0]["path"]);
+    Some((newest["id"].clone(), text(&newest["device"]), path))
+}
+
 /// The last files that came from a device, the newest first.
 fn received(all: &Value, id: &str, when: impl Fn(&Value) -> String) -> Vec<Line> {
     let line = |t: &Value| {
@@ -455,6 +463,7 @@ pub fn known(all: &Value, now: u64) -> Known {
                 copied(&all["clipboard"]["last"], &id, when)
             },
             received: received(all, &id, when),
+            arrived: Vec::new(),
             id,
         }
     });
