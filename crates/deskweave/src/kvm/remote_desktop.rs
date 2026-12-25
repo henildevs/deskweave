@@ -1,0 +1,1177 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Moves the pointer and types here through the RemoteDesktop portal (GNOME, KDE): over D-Bus it gives the
+//! right to do that and a socket, on which libei takes the input. Both are read in [`RemoteDesktop::next`]
+//! only, which can be dropped at any time.
+
+use std::io::ErrorKind;
+use std::os::fd::{AsFd, OwnedFd};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use futures_core::Stream;
+use reis::ei::{self, button::ButtonState, keyboard::KeyState};
+use reis::event::{Device, DeviceCapability, EiEvent};
+use reis::tokio::EiConvertEventStream;
+use tokio::net::UnixStream;
+use tokio::time::timeout;
+use zbus::MessageStream;
+use zbus::zvariant::{OwnedObjectPath, Value};
+
+use super::crossing::landing_point;
+use super::edge_portal::{
+    CALL, Options, PATH, RELEASE, START, answer, ask, call, connect_input, find_portal, is_from,
+    read, session_in, take, text,
+};
+use super::lane::ScrollAxis;
+use super::late::Late;
+use super::receiver::{InjectOp, ScreenRect};
+use super::service::wait_deadline;
+use crate::dbus;
+use crate::features::Reason;
+use crate::fsutil;
+
+const REMOTE: &str = "org.freedesktop.portal.RemoteDesktop";
+
+/// What the desktop gave the last time, so that it does not ask the user again. Each is good for one start.
+pub struct Token {
+    ours: PathBuf,
+    /// Up to 0.1 a library kept it, in a file that a real Lan Mouse uses, too.
+    old: Option<PathBuf>,
+}
+
+impl Token {
+    pub fn here() -> Result<Self, String> {
+        let folder = |name| std::env::var_os(name).filter(|v| !v.is_empty());
+        let cache = folder("XDG_CACHE_HOME").map(PathBuf::from);
+        let cache = cache.or_else(|| Some(Path::new(&folder("HOME")?).join(".cache")));
+        Ok(Self {
+            ours: deskweave_core::paths::data_dir()
+                .map_err(text)?
+                .join("kvm-restore-token"),
+            old: cache.map(|cache| cache.join("lan-mouse/remote-desktop.token")),
+        })
+    }
+
+    /// From now on the old one is not ours: control was off when this version started for the first time.
+    pub fn leave_the_old_one(&self) {
+        if !self.ours.exists()
+            && let Err(e) = fsutil::write_private(&self.ours, b"")
+        {
+            log::debug!("kvm: no file for the permission: {e}");
+        }
+    }
+
+    /// And whether it is the old one.
+    fn read(&self) -> Option<(String, bool)> {
+        let (read, is_old) = match std::fs::read_to_string(&self.ours) {
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                (std::fs::read_to_string(self.old.as_ref()?), true)
+            }
+            ours => (ours, false),
+        };
+        let token = read.ok()?.trim().to_owned();
+        (!token.is_empty()).then_some((token, is_old))
+    }
+
+    fn save(&self, token: &str, was_old: bool) {
+        if let Err(e) = fsutil::write_private(&self.ours, token.as_bytes()) {
+            log::warn!("kvm: the desktop will ask again at the next start: {e}");
+        } else if let Some(old) = self.old.as_ref().filter(|_| was_old) {
+            // Only the file: the folder may belong to Lan Mouse.
+            let _ = std::fs::remove_file(old);
+        }
+    }
+}
+
+pub struct RemoteDesktop {
+    bus: MessageStream,
+    portal: String,
+    session: OwnedObjectPath,
+    context: ei::Context,
+    connection: reis::event::Connection,
+    input: EiConvertEventStream,
+    /// Those that take input now. GNOME and KDE have three: a pointer to push, one to place, and a keyboard.
+    devices: Vec<Device>,
+    /// How often one of them began.
+    begun: u32,
+    late: Late,
+    is_gnome: bool,
+}
+
+fn hangs() -> Reason {
+    // The other computer has no sentence for this word, and says that it is not possible right now.
+    Reason::new("hangs", "the desktop stands still")
+}
+
+/// The clock of the desktop, in microseconds.
+fn now() -> u64 {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: it only writes to `now`. It cannot fail with this clock.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut now) };
+    now.tv_sec as u64 * 1_000_000 + now.tv_nsec as u64 / 1000
+}
+
+/// Waits until there is room for more on this socket.
+async fn has_room(context: &ei::Context) -> std::io::Result<()> {
+    // One of its own, as the other is registered for reading.
+    let socket: OwnedFd = context.as_fd().try_clone_to_owned()?;
+    UnixStream::from_std(socket.into())?.writable().await
+}
+
+fn screens(device: &Device) -> impl Iterator<Item = ScreenRect> {
+    let number = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
+    device.regions().iter().map(move |r| ScreenRect {
+        x: number(r.x),
+        y: number(r.y),
+        width: r.width,
+        height: r.height,
+    })
+}
+
+impl RemoteDesktop {
+    /// Waits as long as the user takes to answer.
+    pub async fn open(bus: &Path, token: &Token, is_gnome: bool) -> Result<Self, Reason> {
+        let opened = Self::connect(bus, token, is_gnome).await;
+        opened.map_err(|e| Reason {
+            why: e.why.or(Some("not_possible")),
+            ..e
+        })
+    }
+
+    async fn connect(bus: &Path, token: &Token, is_gnome: bool) -> Result<Self, Reason> {
+        let mut bus = dbus::connect(bus).await?;
+        let portal = find_portal(&mut bus).await?;
+        let get = ("org.freedesktop.DBus.Properties", "Get");
+        let version = call(&portal, PATH, get.0, get.1, &(REMOTE, "version"));
+        let version = ask(&mut bus, &version, CALL).await?.body();
+        let version = version.deserialize::<Value>().map(u32::try_from);
+        if !matches!(version, Ok(Ok(2..))) {
+            return Err("the portal of the desktop is too old".into());
+        }
+        let session = Self::create(&mut bus, &portal).await?;
+        Self::ask_user(&mut bus, &portal, &session, token).await?;
+        let kind = ei::handshake::ContextType::Sender;
+        let input = connect_input(&mut bus, &portal, REMOTE, &session, kind).await?;
+        let (context, connection, input) = input;
+        let mut new = Self {
+            bus,
+            portal,
+            session,
+            context,
+            connection,
+            input,
+            devices: Vec::new(),
+            begun: 0,
+            late: Late::default(),
+            is_gnome,
+        };
+        let all = DeviceCapability::Pointer
+            | DeviceCapability::PointerAbsolute
+            | DeviceCapability::Keyboard;
+        let come = async {
+            while !all.iter().all(|one| new.can(one)) {
+                new.flush()?;
+                new.step().await?;
+            }
+            Ok::<_, String>(())
+        };
+        // One may be missing, and the others still work.
+        timeout(START, come).await.unwrap_or(Ok(()))?;
+        if new.devices.is_empty() {
+            return Err("the desktop gave no mouse and no keyboard".into());
+        }
+        Ok(new)
+    }
+
+    async fn create(bus: &mut MessageStream, portal: &str) -> Result<OwnedObjectPath, Reason> {
+        // The part of it that is GNOME's or KDE's, if it has only just been started, cannot do anything yet.
+        let end = Instant::now() + START;
+        loop {
+            let options = Options::from([
+                ("handle_token", "control".into()),
+                ("session_handle_token", "control".into()),
+            ]);
+            let create = call(portal, PATH, REMOTE, "CreateSession", &(options,));
+            let created = async {
+                ask(bus, &create, CALL).await?;
+                answer(bus, portal, "/control", Some(CALL)).await
+            };
+            match created.await {
+                Ok(mut created) => return session_in(&mut created),
+                Err(e) if Instant::now() > end => return Err(e),
+                Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        }
+    }
+
+    async fn ask_user(
+        bus: &mut MessageStream,
+        portal: &str,
+        session: &OwnedObjectPath,
+        token: &Token,
+    ) -> Result<(), Reason> {
+        let saved = token.read();
+        let mut options = Options::from([
+            ("handle_token", "select".into()),
+            ("types", 3_u32.into()),        // keyboard and pointer
+            ("persist_mode", 2_u32.into()), // until the user takes it back
+        ]);
+        if let Some((saved, _)) = &saved {
+            options.insert("restore_token", saved.as_str().into());
+        }
+        let select = call(portal, PATH, REMOTE, "SelectDevices", &(session, options));
+        ask(bus, &select, CALL).await?;
+        answer(bus, portal, "/select", Some(CALL)).await?;
+        let options = Options::from([("handle_token", "start".into())]);
+        let start = call(portal, PATH, REMOTE, "Start", &(session, "", options));
+        ask(bus, &start, CALL).await?;
+        let mut started = answer(bus, portal, "/start", None).await?;
+        if let Some(new) = take::<String>(&mut started, "restore_token") {
+            token.save(&new, saved.is_some_and(|(_, is_old)| is_old));
+        }
+        Ok(())
+    }
+
+    fn can(&self, what: DeviceCapability) -> bool {
+        self.devices.iter().any(|d| d.has_capability(what))
+    }
+
+    /// `Err`: it has ended.
+    async fn step(&mut self) -> Result<(), String> {
+        let Self { bus, input, .. } = self;
+        tokio::select! {
+            message = read(bus) => {
+                let message = message?;
+                let header = message.header();
+                let ours = header.path().is_some_and(|p| *p == *self.session);
+                let is_end = header.member().is_some_and(|m| m == "Closed");
+                match ours && is_end && is_from(&message, &self.portal) {
+                    true => Err("the desktop ended the session".into()),
+                    false => Ok(()),
+                }
+            }
+            event = std::future::poll_fn(|cx| Pin::new(&mut *input).poll_next(cx)) => match event {
+                Some(Ok(event)) => self.event(event),
+                Some(Err(e)) => Err(text(e)),
+                None => Err("the desktop closed the input".into()),
+            }
+        }
+    }
+
+    fn event(&mut self, event: EiEvent) -> Result<(), String> {
+        match event {
+            EiEvent::SeatAdded(e) => e.seat.bind_capabilities(
+                DeviceCapability::Pointer
+                    | DeviceCapability::PointerAbsolute
+                    | DeviceCapability::Button
+                    | DeviceCapability::Scroll
+                    | DeviceCapability::Keyboard,
+            ),
+            EiEvent::DeviceResumed(e) => {
+                self.begun += 1;
+                let device = e.device.device();
+                device.start_emulating(self.connection.serial(), self.begun);
+                self.devices.push(e.device);
+            }
+            EiEvent::DevicePaused(e) => self.without(&e.device),
+            EiEvent::DeviceRemoved(e) => self.without(&e.device),
+            EiEvent::Disconnected(e) => {
+                return Err(format!("the desktop closed the input: {:?}", e.reason));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// The desktop lets go of what this device held. Nothing is pressed again when it comes back.
+    fn without(&mut self, device: &Device) {
+        self.devices.retain(|d| d != device);
+        let has = |what| device.has_capability(what);
+        let (keys, buttons) = (DeviceCapability::Keyboard, DeviceCapability::Button);
+        self.late.let_go(has(keys), has(buttons));
+    }
+
+    /// Whether the desktop has read all that was written. What it has not read waits here.
+    fn flush(&self) -> Result<bool, String> {
+        match self.context.flush().map_err(std::io::Error::from) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => Ok(false),
+            Err(e) => Err(text(e)),
+        }
+    }
+
+    /// Sends what waits, as far as the desktop reads. Whether that was all.
+    fn go_on(&mut self) -> Result<bool, String> {
+        while self.flush()? {
+            let Some(op) = self.late.pop() else {
+                self.late.is_done();
+                return Ok(true);
+            };
+            self.send(op);
+        }
+        Ok(false)
+    }
+
+    /// `Err`: it has ended, and must be closed.
+    pub fn apply(&mut self, op: InjectOp) -> Result<(), String> {
+        self.late.push(op, Instant::now());
+        self.go_on().map(drop)
+    }
+
+    /// Why nobody can type here now.
+    pub fn hindrance(&self) -> Option<Reason> {
+        self.late.gave_up().then(hangs)
+    }
+
+    fn send(&mut self, op: InjectOp) {
+        if self.late.is_idle(op) {
+            return;
+        }
+        if let Some(device) = self.write(op) {
+            device.device().frame(self.connection.serial(), now());
+            self.late.sent(op);
+        }
+    }
+
+    fn device<T: ei::Interface>(&self) -> Option<(&Device, T)> {
+        let mut with = self.devices.iter().map(|d| (d, d.interface::<T>()));
+        with.find_map(|(device, it)| Some((device, it?)))
+    }
+
+    /// Returns the device that did it.
+    fn write(&self, op: InjectOp) -> Option<&Device> {
+        let along = |axis, v: f32| match axis {
+            ScrollAxis::Vertical => (0.0, v),
+            ScrollAxis::Horizontal => (v, 0.0),
+        };
+        Some(match op {
+            InjectOp::Warp { edge, position } => {
+                let all: Vec<ScreenRect> = self.devices.iter().flat_map(screens).collect();
+                let (x, y) = landing_point(&all, edge, position)?;
+                let is_there = |r: ScreenRect| {
+                    (r.x..r.x.saturating_add_unsigned(r.width)).contains(&x)
+                        && (r.y..r.y.saturating_add_unsigned(r.height)).contains(&y)
+                };
+                let device = self.devices.iter().find(|d| screens(d).any(is_there))?;
+                let pointer = device.interface::<ei::PointerAbsolute>()?;
+                pointer.motion_absolute(x as f32, y as f32);
+                device
+            }
+            InjectOp::Move { dx, dy } => {
+                let (device, pointer) = self.device::<ei::Pointer>()?;
+                pointer.motion_relative(dx as f32, dy as f32);
+                device
+            }
+            InjectOp::Button { code, pressed } => {
+                let (device, button) = self.device::<ei::Button>()?;
+                let state = match pressed {
+                    true => ButtonState::Press,
+                    false => ButtonState::Released,
+                };
+                button.button(code.into(), state);
+                device
+            }
+            InjectOp::Key { code, pressed } => {
+                let (device, keyboard) = self.device::<ei::Keyboard>()?;
+                let state = match pressed {
+                    true => KeyState::Press,
+                    false => KeyState::Released,
+                };
+                keyboard.key(code.into(), state);
+                device
+            }
+            // GNOME drops a part of a step there. A step is 10 of what it takes instead.
+            InjectOp::Scroll { axis, v120 } if self.is_gnome && v120 % 120 != 0 => {
+                let (device, scroll) = self.device::<ei::Scroll>()?;
+                let (x, y) = along(axis, v120 as f32 / 12.0);
+                scroll.scroll(x, y);
+                device
+            }
+            InjectOp::Scroll { axis, v120 } => {
+                let (device, scroll) = self.device::<ei::Scroll>()?;
+                match axis {
+                    ScrollAxis::Vertical => scroll.scroll_discrete(0, v120),
+                    ScrollAxis::Horizontal => scroll.scroll_discrete(v120, 0),
+                }
+                device
+            }
+            InjectOp::ScrollSmooth { axis, value } => {
+                let (device, scroll) = self.device::<ei::Scroll>()?;
+                let (x, y) = along(axis, value as f32);
+                scroll.scroll(x, y);
+                device
+            }
+            InjectOp::KeyRepeat { .. } | InjectOp::CapsLock { .. } => return None,
+        })
+    }
+
+    /// Comes when nobody can control this computer for now, for this reason. `Err`: it has ended, and must be closed.
+    pub async fn next(&mut self) -> Result<Reason, String> {
+        loop {
+            if self.late.take_news() {
+                return Ok(hangs());
+            }
+            let is_done = self.go_on()?;
+            let (limit, context) = (self.late.limit(), self.context.clone());
+            let room = async {
+                match is_done {
+                    true => std::future::pending().await,
+                    false => has_room(&context).await,
+                }
+            };
+            tokio::select! {
+                step = self.step() => step?,
+                room = room => room.map_err(text)?,
+                () = wait_deadline(limit) => self.late.give_up(),
+            }
+        }
+    }
+
+    /// The desktop lets go of all that is held when the socket is closed, also if it reads that only later.
+    pub async fn close(self) {
+        let Self {
+            mut bus,
+            portal,
+            session,
+            context,
+            connection,
+            input,
+            devices,
+            ..
+        } = self;
+        drop((context, connection, input, devices));
+        let interface = "org.freedesktop.portal.Session";
+        let close = call(&portal, &session, interface, "Close", &());
+        if let Err(e) = ask(&mut bus, &close, RELEASE).await {
+            log::debug!("kvm: Wayland: {e}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::os::unix::fs::PermissionsExt;
+    use std::rc::Rc;
+
+    use reis::PendingRequestResult::Request;
+    use reis::eis;
+    use reis::handshake::EisHandshaker;
+    use reis::request::{self, EisRequest, EisRequestConverter};
+    use serde_json::json;
+    use tokio::net::UnixListener;
+    use tokio::task::spawn_local;
+    use zbus::Message;
+    use zbus::connection::Builder;
+    use zbus::export::serde::Serialize;
+    use zbus::zvariant::{self, DynamicType};
+
+    use super::super::Backend;
+    use super::super::edge_portal::Results;
+    use super::super::edge_portal::tests::{ms, soon, try_all, until};
+    use super::super::late::LONGEST;
+    use super::super::receiver::Edge;
+    use super::super::tests::{PEER, Rig};
+    use super::super::wayland::WaylandBackend;
+    use super::*;
+    use crate::packet;
+
+    const SESSION: &str = "/org/freedesktop/portal/desktop/session/1/control";
+    const REQUEST: &str = "/org/freedesktop/portal/desktop/request/1/";
+    const THEM: &str = ":1.7";
+    const LEFT: u16 = 272;
+
+    #[derive(Default)]
+    struct World {
+        asked: Vec<String>,
+        /// It does not answer this one.
+        silent: &'static str,
+        /// What it says when it is to start. 0 is yes.
+        code: u32,
+        /// The token that it was given, and the one that it gives.
+        came: Option<String>,
+        gives: Option<&'static str>,
+        /// One pointer that can be placed for each of these lists of screens.
+        screens: Vec<Vec<(u32, u32, u32, u32)>>,
+        devices: Vec<request::Device>,
+        context: Option<eis::Context>,
+        /// The desktop reads nothing.
+        stands: bool,
+        got: Vec<String>,
+        /// The clock of the last input.
+        time: u64,
+        /// The other end is closed: the input, and D-Bus.
+        no_input: bool,
+        no_bus: bool,
+    }
+
+    /// The bus, the portal and the desktop, played by the test.
+    #[derive(Clone)]
+    struct Desk {
+        bus: zbus::Connection,
+        world: Rc<RefCell<World>>,
+    }
+
+    impl Desk {
+        async fn signal(
+            &self,
+            path: &str,
+            name: (&str, &str),
+            body: &(impl Serialize + DynamicType),
+        ) {
+            let signal = Message::signal(path, name.0, name.1).expect("signal");
+            let from = if name.0 == dbus::BUS_NAME {
+                name.0
+            } else {
+                THEM
+            };
+            let signal = signal.sender(from).expect("sender").build(body);
+            self.bus.send(&signal.expect("signal")).await.expect("send");
+        }
+
+        async fn answer(&self, call: &Message) {
+            let (header, body) = (call.header(), call.body());
+            let name = header.member().expect("a name").to_string();
+            let is_bus = header
+                .destination()
+                .is_some_and(|to| to.as_str() == dbus::BUS_NAME);
+            {
+                let mut world = self.world.borrow_mut();
+                world.asked.push(name.clone());
+                if world.silent == name {
+                    return;
+                }
+            }
+            let reply = |body: &dyn Fn(zbus::message::Builder) -> zbus::Result<Message>| {
+                let reply = Message::method_return(&header).expect("reply");
+                let from = if is_bus { dbus::BUS_NAME } else { THEM };
+                body(reply.sender(from).expect("sender")).expect("reply")
+            };
+            let mut done = None;
+            let reply = match name.as_str() {
+                "Hello" => reply(&|m| m.build(&":1.1")),
+                "StartServiceByName" => reply(&|m| m.build(&1_u32)),
+                "GetNameOwner" => reply(&|m| m.build(&THEM)),
+                "Get" => reply(&|m| m.build(&Value::from(2_u32))),
+                "CreateSession" => {
+                    // The part of GNOME is there only at the third time.
+                    let tries = |w: &World| w.asked.iter().filter(|a| **a == name).count();
+                    let code = u32::from(tries(&self.world.borrow()) < 3);
+                    let results = [("session_handle", SESSION.into())].into();
+                    done = Some(("control", code, results));
+                    reply(&|m| m.build(&()))
+                }
+                "SelectDevices" => {
+                    let select = body.deserialize::<(OwnedObjectPath, Results)>();
+                    let (_, mut options) = select.expect("options");
+                    assert_eq!(take(&mut options, "types"), Some(3_u32));
+                    assert_eq!(take(&mut options, "persist_mode"), Some(2_u32));
+                    self.world.borrow_mut().came = take(&mut options, "restore_token");
+                    done = Some(("select", 0, Options::new()));
+                    reply(&|m| m.build(&()))
+                }
+                "Start" => {
+                    let world = self.world.borrow();
+                    let token = world.gives.map(|t| ("restore_token", t.into()));
+                    done = Some(("start", world.code, token.into_iter().collect()));
+                    reply(&|m| m.build(&()))
+                }
+                "ConnectToEIS" => {
+                    let (here, there) = std::os::unix::net::UnixStream::pair().expect("pair");
+                    spawn_local(self.clone().input(here));
+                    let there = zvariant::Fd::from(OwnedFd::from(there));
+                    reply(&|m| m.build(&there))
+                }
+                _ => reply(&|m| m.build(&())),
+            };
+            // Who hangs up does not wait for it.
+            let _ = self.bus.send(&reply).await;
+            if let Some((path, code, results)) = done {
+                let name = ("org.freedesktop.portal.Request", "Response");
+                let path = format!("{REQUEST}{path}");
+                self.signal(&path, name, &(code, results)).await;
+            }
+        }
+
+        async fn input(self, socket: std::os::unix::net::UnixStream) {
+            let context = eis::Context::new(socket).expect("context");
+            self.world.borrow_mut().context = Some(context.clone());
+            let mut greet = Some(EisHandshaker::new(&context, 1));
+            let mut talk: Option<EisRequestConverter> = None;
+            loop {
+                while self.world.borrow().stands {
+                    tokio::time::sleep(ms(1)).await;
+                }
+                if context.read().is_err() {
+                    break;
+                }
+                while let Some(Request(request)) = context.pending_request() {
+                    if let Some(talk) = &mut talk {
+                        talk.handle_request(request).expect("a request");
+                    } else if let Some(greeted) = greet
+                        .as_mut()
+                        .expect("once")
+                        .handle_request(request)
+                        .expect("hello")
+                    {
+                        let converter = EisRequestConverter::new(&context, greeted, 1);
+                        let all = reis::enumflags2::BitFlags::all();
+                        let _seat = converter.handle().add_seat(Some("seat"), all);
+                        (greet, talk) = (None, Some(converter));
+                    }
+                }
+                while let Some(request) = talk.as_mut().and_then(EisRequestConverter::next_request)
+                {
+                    self.takes(request);
+                }
+                let _ = context.flush();
+                tokio::time::sleep(ms(1)).await;
+            }
+            self.world.borrow_mut().no_input = true;
+        }
+
+        fn takes(&self, request: EisRequest) {
+            let mut world = self.world.borrow_mut();
+            let is_down = |pressed| if pressed { "down" } else { "up" };
+            let got = match request {
+                EisRequest::Bind(bind) => {
+                    let kind = eis::device::DeviceType::Virtual;
+                    let add = |can, screens: &[(u32, u32, u32, u32)]| {
+                        let device = bind.seat.add_device(None, kind, can, |device| {
+                            for (x, y, w, h) in screens {
+                                device.device().region(*x, *y, *w, *h, 1.0);
+                            }
+                        });
+                        device.resumed();
+                        device
+                    };
+                    let hand = DeviceCapability::Button | DeviceCapability::Scroll;
+                    let placed = |s: &Vec<_>| add(hand | DeviceCapability::PointerAbsolute, s);
+                    let mut all: Vec<_> = world.screens.iter().map(placed).collect();
+                    all.push(add(hand | DeviceCapability::Pointer, &[]));
+                    all.push(add(DeviceCapability::Keyboard.into(), &[]));
+                    world.devices = all;
+                    return;
+                }
+                EisRequest::Frame(frame) => {
+                    world.time = frame.time;
+                    return;
+                }
+                EisRequest::PointerMotion(m) => format!("by {} {}", m.dx, m.dy),
+                EisRequest::PointerMotionAbsolute(m) => {
+                    format!("at {} {}", m.dx_absolute, m.dy_absolute)
+                }
+                EisRequest::Button(b) => {
+                    let pressed = b.state == eis::button::ButtonState::Press;
+                    format!("button {} {}", b.button, is_down(pressed))
+                }
+                EisRequest::KeyboardKey(k) => {
+                    let pressed = k.state == eis::keyboard::KeyState::Press;
+                    format!("key {} {}", k.key, is_down(pressed))
+                }
+                EisRequest::ScrollDelta(s) => format!("smooth {} {}", s.dx, s.dy),
+                EisRequest::ScrollDiscrete(s) => {
+                    format!("step {} {}", s.discrete_dx, s.discrete_dy)
+                }
+                _ => return,
+            };
+            world.got.push(got);
+        }
+
+        fn stands(&self, stands: bool) {
+            self.world.borrow_mut().stands = stands;
+        }
+
+        /// The input since the last call, when `last` has come. The service goes on meanwhile.
+        async fn got(&self, remote: &mut RemoteDesktop, last: &str) -> Vec<String> {
+            let came = until(last, || {
+                self.world.borrow().got.last().is_some_and(|l| l == last)
+            });
+            tokio::select! {
+                ended = remote.next() => panic!("{ended:?}"),
+                () = came => {}
+            }
+            std::mem::take(&mut self.world.borrow_mut().got)
+        }
+
+        /// The desktop stands still, and its socket is full.
+        fn hangs(&self, remote: &mut RemoteDesktop) {
+            self.stands(true);
+            while remote.late.limit().is_none() {
+                remote.apply(moved(1.0)).expect("it works");
+            }
+        }
+    }
+
+    fn moved(dx: f64) -> InjectOp {
+        InjectOp::Move { dx, dy: 0.0 }
+    }
+
+    fn key(code: u16, pressed: bool) -> InjectOp {
+        InjectOp::Key { code, pressed }
+    }
+
+    fn left(pressed: bool) -> InjectOp {
+        InjectOp::Button {
+            code: LEFT,
+            pressed,
+        }
+    }
+
+    fn wheel(v120: i32) -> InjectOp {
+        InjectOp::Scroll {
+            axis: ScrollAxis::Vertical,
+            v120,
+        }
+    }
+
+    fn all(remote: &mut RemoteDesktop, ops: &[InjectOp]) {
+        for op in ops {
+            remote.apply(*op).expect("it works");
+        }
+    }
+
+    async fn open(
+        token: &Token,
+        is_gnome: bool,
+        change: impl FnOnce(&mut World),
+    ) -> (Desk, Result<RemoteDesktop, Reason>) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("bus");
+        let socket = UnixListener::bind(&path).expect("socket");
+        let accept = async {
+            let (stream, _) = socket.accept().await.expect("accept");
+            let bus = Builder::unix_stream(stream).server(zbus::Guid::generate());
+            let bus = bus.expect("server").p2p().build_message_stream();
+            let mut calls = bus.await.expect("bus");
+            let mut world = World {
+                screens: vec![vec![(0, 0, 1280, 720)]],
+                gives: Some("new"),
+                ..World::default()
+            };
+            change(&mut world);
+            let desk = Desk {
+                bus: zbus::Connection::from(&calls),
+                world: Rc::new(RefCell::new(world)),
+            };
+            let us = desk.clone();
+            spawn_local(async move {
+                while let Ok(call) = dbus::next(&mut calls).await {
+                    us.answer(&call).await;
+                }
+                us.world.borrow_mut().no_bus = true;
+            });
+            desk
+        };
+        let both = async { tokio::join!(accept, RemoteDesktop::open(&path, token, is_gnome)) };
+        soon(both).await
+    }
+
+    fn tokens(dir: &tempfile::TempDir) -> Token {
+        Token {
+            ours: dir.path().join("ours/token"),
+            old: Some(dir.path().join("old")),
+        }
+    }
+
+    async fn ready(is_gnome: bool, change: impl FnOnce(&mut World)) -> (Desk, RemoteDesktop) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (desk, remote) = open(&tokens(&dir), is_gnome, change).await;
+        (desk, remote.expect("it opens"))
+    }
+
+    #[test]
+    fn the_token_of_the_library_is_taken_over_and_each_is_used_once() {
+        try_all(async {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let token = tokens(&dir);
+            let old = token.old.as_ref().expect("old");
+            std::fs::write(old, "old\n").expect("write");
+            let (desk, remote) = open(&token, false, |_| ()).await;
+            remote.expect("it opens");
+            assert_eq!(desk.world.borrow().came.as_deref(), Some("old"));
+            assert!(!old.exists());
+            let mode = |p: &Path| std::fs::metadata(p).expect("file").permissions().mode();
+            assert_eq!(mode(&token.ours) & 0o777, 0o600);
+            // That of a real Lan Mouse, which has come since then.
+            std::fs::write(old, "theirs").expect("write");
+            let (desk, remote) = open(&token, false, |w| w.gives = Some("newer")).await;
+            remote.expect("it opens");
+            assert_eq!(desk.world.borrow().came.as_deref(), Some("new"));
+            let read = |p: &Path| std::fs::read_to_string(p).expect("read");
+            assert_eq!(
+                (read(&token.ours), read(old)),
+                ("newer".into(), "theirs".into())
+            );
+        });
+    }
+
+    #[test]
+    fn who_did_not_allow_control_before_is_asked() {
+        try_all(async {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let token = tokens(&dir);
+            let old = token.old.as_ref().expect("old");
+            std::fs::write(old, "theirs").expect("write");
+            token.leave_the_old_one();
+            let (desk, remote) = open(&token, false, |w| w.code = 1).await;
+            assert_eq!(remote.err().expect("no").why, Some("portal_refused"));
+            assert_eq!(desk.world.borrow().came, None);
+            let (desk, remote) = open(&token, false, |_| ()).await;
+            remote.expect("it opens");
+            assert_eq!(desk.world.borrow().came, None);
+            assert_eq!(std::fs::read(old).expect("read"), b"theirs");
+            // Not again, or the desktop would ask at each start.
+            token.leave_the_old_one();
+            assert_eq!(std::fs::read(&token.ours).expect("read"), b"new");
+        });
+    }
+
+    #[test]
+    fn a_token_that_cannot_be_saved_or_does_not_come_loses_nothing() {
+        try_all(async {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let token = tokens(&dir);
+            let old = token.old.as_ref().expect("old");
+            std::fs::write(old, "old").expect("write");
+            let (_, remote) = open(&token, false, |w| w.gives = None).await;
+            remote.expect("it opens");
+            assert!(old.exists() && !token.ours.exists());
+            // A folder where the new file is written first.
+            std::fs::create_dir_all(dir.path().join("ours/token.tmp")).expect("folder");
+            let (desk, remote) = open(&token, false, |_| ()).await;
+            remote.expect("it opens");
+            assert_eq!(desk.world.borrow().came.as_deref(), Some("old"));
+            assert!(old.exists() && !token.ours.exists());
+        });
+    }
+
+    #[test]
+    fn a_portal_that_does_not_answer_is_not_waited_for_and_nothing_is_left() {
+        try_all(async {
+            let dir = tempfile::tempdir().expect("temp dir");
+            for silent in ["SelectDevices", "ConnectToEIS"] {
+                tokio::time::pause();
+                let opened = open(&tokens(&dir), false, |w| w.silent = silent).await;
+                tokio::time::resume();
+                let (desk, remote) = opened;
+                let reason = remote.err().expect("no answer");
+                assert_eq!(reason.why, Some("not_possible"), "{silent}");
+                until("the session ends", || desk.world.borrow().no_bus).await;
+            }
+        });
+    }
+
+    #[test]
+    fn all_input_arrives_as_it_was() {
+        try_all(async {
+            let ops = [
+                InjectOp::Warp {
+                    edge: Edge::Right,
+                    position: 0.25,
+                },
+                moved(-3.5),
+                left(true),
+                left(false),
+                wheel(-240),
+                wheel(60),
+                InjectOp::ScrollSmooth {
+                    axis: ScrollAxis::Horizontal,
+                    value: 7.5,
+                },
+                key(42, true),
+                InjectOp::KeyRepeat { code: 42 },
+                InjectOp::CapsLock { on: true },
+                key(42, false),
+                // It is not held.
+                key(42, false),
+                moved(1.0),
+            ];
+            for (is_gnome, half) in [(true, "smooth 0 5"), (false, "step 0 60")] {
+                let (desk, mut remote) = ready(is_gnome, |_| ()).await;
+                all(&mut remote, &ops);
+                let want = [
+                    "at 1278 180",
+                    "by -3.5 0",
+                    "button 272 down",
+                    "button 272 up",
+                    "step 0 -240",
+                    half,
+                    "smooth 7.5 0",
+                    "key 42 down",
+                    "key 42 up",
+                    "by 1 0",
+                ];
+                assert_eq!(desk.got(&mut remote, "by 1 0").await, want);
+                let late = now() - desk.world.borrow().time;
+                assert!(late < 20_000_000, "the clock of the desktop: {late}");
+            }
+        });
+    }
+
+    #[test]
+    fn it_comes_in_on_the_screen_that_is_at_that_edge() {
+        let (small, tall) = ((0, 300, 1000, 500), (1000, 0, 1920, 1080));
+        try_all(async {
+            // One pointer for all of them, or one for each.
+            for screens in [vec![vec![small, tall]], vec![vec![small], vec![tall]]] {
+                let (desk, mut remote) = ready(true, |w| w.screens = screens).await;
+                for (edge, position, want) in [
+                    (Edge::Right, 0.9, "at 2918 971"),
+                    (Edge::Left, 0.5, "at 1 540"),
+                    // The small one does not go so far down.
+                    (Edge::Left, 0.9, "at 1001 971"),
+                    (Edge::Top, 0.1, "at 292 301"),
+                ] {
+                    all(&mut remote, &[InjectOp::Warp { edge, position }]);
+                    assert_eq!(desk.got(&mut remote, want).await, [want]);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn a_desktop_without_a_pointer_that_can_be_placed_still_takes_the_rest() {
+        try_all(async {
+            let (desk, mut remote) = ready(true, |w| w.screens = Vec::new()).await;
+            let (edge, position) = (Edge::Left, 0.5);
+            all(&mut remote, &[InjectOp::Warp { edge, position }]);
+            all(&mut remote, &[moved(2.0)]);
+            assert_eq!(desk.got(&mut remote, "by 2 0").await, ["by 2 0"]);
+        });
+    }
+
+    #[test]
+    fn a_desktop_that_stands_still_for_a_moment_gets_everything_in_order() {
+        try_all(async {
+            let (desk, mut remote) = ready(true, |_| ()).await;
+            all(&mut remote, &[key(31, true)]);
+            desk.hangs(&mut remote);
+            all(&mut remote, &[moved(1000.0), moved(2000.0), key(31, false)]);
+            all(&mut remote, &[key(32, true), moved(7.0), key(32, false)]);
+            desk.stands(false);
+            let got = desk.got(&mut remote, "key 32 up").await;
+            let end = got.iter().rposition(|g| g == "key 31 up").expect("up");
+            assert_eq!(got[0], "key 31 down");
+            assert_eq!(
+                got[end..],
+                ["key 31 up", "key 32 down", "by 7 0", "key 32 up"]
+            );
+            let by = |g: &String| {
+                g.strip_prefix("by ")?
+                    .split(' ')
+                    .next()?
+                    .parse::<f64>()
+                    .ok()
+            };
+            let sum: f64 = got[..end].iter().filter_map(by).sum();
+            assert!(sum > 3000.0, "{sum}");
+            assert_eq!(remote.hindrance(), None);
+        });
+    }
+
+    /// It ends the session, and the desktop holds nothing when it goes on. After that all is as before.
+    async fn gives_up(desk: &Desk, remote: &mut RemoteDesktop) {
+        let reason = soon(remote.next()).await.expect("it still works");
+        assert_eq!(reason.why, Some("hangs"));
+        assert_eq!(remote.hindrance(), Some(reason));
+        // What `mod.rs` lets go at the end of a session, and one that comes too late.
+        all(
+            remote,
+            &[key(42, false), key(30, false), left(false), key(33, true)],
+        );
+        assert!(timeout(ms(20), remote.next()).await.is_err(), "said twice");
+        desk.stands(false);
+        let got = desk.got(remote, "button 272 up").await;
+        let not_by: Vec<&String> = got.iter().filter(|g| !g.starts_with("by ")).collect();
+        let want = [
+            "key 42 down",
+            "button 272 down",
+            "key 42 up",
+            "button 272 up",
+        ];
+        assert_eq!(not_by, want);
+        assert_eq!(remote.hindrance(), None);
+        all(remote, &[key(30, true), key(30, false)]);
+        let got = desk.got(remote, "key 30 up").await;
+        assert_eq!(got, ["key 30 down", "key 30 up"]);
+    }
+
+    #[test]
+    fn a_desktop_that_stands_still_for_too_long_is_not_typed_into() {
+        try_all(async {
+            let (desk, mut remote) = ready(true, |_| ()).await;
+            all(&mut remote, &[key(42, true), left(true)]);
+            desk.hangs(&mut remote);
+            all(&mut remote, &[key(30, true)]);
+            let since = Instant::now();
+            // Scrolling goes on for longer than that, and is one step only.
+            while since.elapsed() < LONGEST - ms(100) {
+                all(&mut remote, &[wheel(120)]);
+                assert!(timeout(ms(5), remote.next()).await.is_err());
+            }
+            gives_up(&desk, &mut remote).await;
+        });
+    }
+
+    #[test]
+    fn too_many_keys_for_a_desktop_that_stands_still_are_not_typed() {
+        try_all(async {
+            let (desk, mut remote) = ready(true, |_| ()).await;
+            all(&mut remote, &[key(42, true), left(true)]);
+            desk.hangs(&mut remote);
+            for _ in 0..501 {
+                all(&mut remote, &[key(30, true), key(30, false)]);
+            }
+            gives_up(&desk, &mut remote).await;
+        });
+    }
+
+    #[test]
+    fn a_device_that_comes_back_holds_nothing() {
+        try_all(async {
+            let (desk, mut remote) = ready(true, |_| ()).await;
+            all(&mut remote, &[key(42, true), left(true)]);
+            let _ = desk.got(&mut remote, "button 272 down").await;
+            let paused = |paused: bool| {
+                let world = desk.world.borrow();
+                let keyboard = world.devices.last().expect("a keyboard");
+                match paused {
+                    true => keyboard.paused(),
+                    false => keyboard.resumed(),
+                }
+            };
+            paused(true);
+            let is_gone = |r: &RemoteDesktop| !r.can(DeviceCapability::Keyboard);
+            let since = Instant::now();
+            while !is_gone(&remote) && since.elapsed() < ms(10_000) {
+                let _ = timeout(ms(1), remote.next()).await;
+            }
+            // Nobody takes this one.
+            all(&mut remote, &[key(30, true)]);
+            paused(false);
+            while is_gone(&remote) && since.elapsed() < ms(20_000) {
+                let _ = timeout(ms(1), remote.next()).await;
+            }
+            all(&mut remote, &[key(30, false), key(42, false), left(false)]);
+            all(&mut remote, &[key(31, true)]);
+            let got = desk.got(&mut remote, "key 31 down").await;
+            assert_eq!(got, ["button 272 up", "key 31 down"]);
+        });
+    }
+
+    #[test]
+    fn the_end_is_noticed_without_any_input() {
+        try_all(async {
+            let session = ("org.freedesktop.portal.Session", "Closed");
+            let (desk, mut remote) = ready(true, |_| ()).await;
+            // Of another program.
+            let other = "/org/freedesktop/portal/desktop/session/2/x";
+            desk.signal(other, session, &(Options::new(),)).await;
+            assert!(timeout(ms(20), remote.next()).await.is_err());
+            desk.signal(SESSION, session, &(Options::new(),)).await;
+            assert!(soon(remote.next()).await.is_err());
+
+            let (desk, mut remote) = ready(true, |_| ()).await;
+            let owner = (dbus::BUS_NAME, "NameOwnerChanged");
+            let names = ("org.freedesktop.portal.Desktop", THEM, "");
+            desk.signal("/org/freedesktop/DBus", owner, &names).await;
+            assert!(soon(remote.next()).await.is_err());
+
+            let (desk, mut remote) = ready(true, |_| ()).await;
+            let context = desk.world.borrow().context.clone().expect("input");
+            let socket = context.as_fd().try_clone_to_owned().expect("socket");
+            let socket = std::os::unix::net::UnixStream::from(socket);
+            socket.shutdown(std::net::Shutdown::Both).expect("shutdown");
+            assert!(soon(remote.next()).await.is_err());
+        });
+    }
+
+    #[test]
+    fn it_ends_at_once_also_while_the_desktop_stands_still() {
+        try_all(async {
+            for hangs in [false, true] {
+                let (desk, mut remote) = ready(true, |_| ()).await;
+                all(&mut remote, &[key(42, true)]);
+                if hangs {
+                    desk.hangs(&mut remote);
+                    all(&mut remote, &[key(42, false)]);
+                }
+                soon(remote.close()).await;
+                assert!(desk.world.borrow().asked.contains(&"Close".into()));
+                desk.stands(false);
+                until("it lets go", || desk.world.borrow().no_input).await;
+                until("no bus", || desk.world.borrow().no_bus).await;
+            }
+        });
+    }
+
+    /// The manager goes on until this is so.
+    async fn goes_on(rig: &mut Rig, what: &str, is: impl Fn() -> bool) {
+        let is = until(what, is);
+        tokio::pin!(is);
+        loop {
+            tokio::select! {
+                () = &mut is => return,
+                captured = rig.mgr.next_captured() => {
+                    rig.mgr.on_captured(captured, Instant::now()).await;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_stays_pressed_whatever_ends_while_the_desktop_stands_still() {
+        try_all(async {
+            for end in ["too long", "gone", "off"] {
+                let (desk, remote) = ready(true, |_| ()).await;
+                let mut rig = Rig::new().await;
+                rig.mgr.backend = Backend::Wayland(WaylandBackend::Portal(Box::new(remote)));
+                rig.enter_and_press(1).await;
+                let has = |what: &str| desk.world.borrow().got.iter().any(|g| g == what);
+                goes_on(&mut rig, "the key", || has("key 30 down")).await;
+                let Backend::Wayland(WaylandBackend::Portal(remote)) = &mut rig.mgr.backend else {
+                    unreachable!()
+                };
+                desk.hangs(remote);
+                rig.sent();
+                match end {
+                    // Also when the right is taken away.
+                    "gone" => rig.mgr.on_link_lost(PEER).await,
+                    "off" => rig.mgr.stop_receiving().await,
+                    _ => {
+                        let since = Instant::now();
+                        let over = || since.elapsed() > LONGEST + ms(100);
+                        goes_on(&mut rig, "the limit", over).await;
+                        let hangs = json!({"route": 1, "why": "hangs"});
+                        assert_eq!(rig.sent(), [("return".to_owned(), hangs)]);
+                        // It cannot come in again before the desktop goes on.
+                        let enter = |n| json!({"route": n, "edge": "left", "position": 0.5});
+                        rig.packet(packet::TYPE_KVM_ENTER, enter(2)).await;
+                        assert_eq!(rig.sent()[0].0, "return");
+                        assert_eq!(rig.mgr.status_json()["backend"], "libei");
+                    }
+                }
+                desk.stands(false);
+                if end == "off" {
+                    until("the input ends", || desk.world.borrow().no_input).await;
+                    continue;
+                }
+                goes_on(&mut rig, end, || has("key 30 up")).await;
+                assert_eq!(rig.mgr.status_json()["sessions"], json!([]), "{end}");
+                if end == "too long" {
+                    rig.enter_and_press(3).await;
+                    let twice = || {
+                        let world = desk.world.borrow();
+                        world.got.iter().filter(|g| *g == "key 30 down").count() == 2
+                    };
+                    goes_on(&mut rig, "the key again", twice).await;
+                }
+            }
+        });
+    }
+}

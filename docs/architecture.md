@@ -140,7 +140,7 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
      sleeping at 0 CPU. At home the tap only looks, at motion without a button. While a neighbour may get
      dragged files, it also sees the left button and motion with it, and never a key; at a press it reads
      how often the pasteboard of drags has changed, not what is on it (plan 07c).
-  2. Linux, RemoteDesktop portal fallback only: zbus may start short-lived tokio blocking-pool
+  2. Linux, watching the edges on KDE and on GNOME without our own capture only: zbus may start short-lived tokio blocking-pool
      threads while connecting to D-Bus; X11 and wlroots stay at one thread. (Those threads exit
      after 1 s idle; the budget's thread check stays as it is.)
   3. While the files feature uses the disk, and for one second after, that work runs in tokio's
@@ -219,8 +219,8 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   variable `DESKWEAVE_LOG`, default `info`, to stderr.
   Control characters in a message are written as `\n` or `\u{1b}`: some text is from other devices.
   A message is cut after 2000 characters.
-  Messages of the input crates that can hold typed keys are always left out. `WAYLAND_DEBUG=1` is a
-  switch of the Wayland library itself, and it does show typed keys: never set it for `deskweaved`.
+  Messages of the input crates that can hold typed keys are always left out. `WAYLAND_DEBUG=1` and `REIS_DEBUG=1` are
+  switches of the libraries themselves, and they do show typed keys: never set them for `deskweaved`.
 - On Windows the daemon has no console. If nobody reads what it says, it writes that to `deskweaved.log` in its data
   folder, which only the user can open: at most 4 MB, new at each start. The one before is kept as `deskweaved.old.log`,
   so that the reason of a crash can still be read.
@@ -279,9 +279,9 @@ The milestone that first needs a library pins its exact version. These are the d
 | TLS | `rustls` 0.23 + `ring`, `tokio-rustls`, `rcgen` | Section 4.2 |
 | mDNS | decided in plan 02b | `mdns-sd` runs its own thread, which breaks the one-thread daemon. UDP broadcast covers discovery until then. |
 | X.509 parsing | `x509-cert` | Subject CN and the public key, for pinning and the verification code |
-| Input capture and emulation | `input-capture`, `input-emulation` from Lan Mouse (GPL-3.0-or-later) on Wayland; on GNOME 46 and 48 to 50 our own capture with `zbus` and `reis` (plan 04e); `x11rb` on X11; `core-graphics` on macOS; `SendInput` on Windows, through `windows-sys` (plan 19g1) | X11 capture is missing upstream, so it is our own, with XFixes barriers and XInput 2 (plan 04b). |
+| Input capture and emulation | `input-capture`, `input-emulation` from Lan Mouse (GPL-3.0-or-later) on Wayland; on GNOME 46 and 48 to 50 our own capture, and on GNOME and KDE our own emulation, with `zbus` and `reis` (plans 04e, 04f); `x11rb` on X11; `core-graphics` on macOS; `SendInput` on Windows, through `windows-sys` (plan 19g1) | X11 capture is missing upstream, so it is our own, with XFixes barriers and XInput 2 (plan 04b). |
 | Clipboard | Own backends on the daemon thread: `x11rb` (XFixes), `wayland-client` with ext/wlr data-control, `objc2-app-kit` on macOS. On Windows the calls of the system on a second thread, and `png` for bitmaps (plan 19) | `arboard` and `wl-clipboard-rs` start threads. GNOME's Mutter has no data-control, so GNOME uses the X11 backend through XWayland (plan 03). |
-| Notifications | `zbus`, straight to `org.freedesktop.Notifications` (Linux); none on macOS until there is an `.app` | The version that `input-emulation` links already. `notify-rust` needs another one, so two D-Bus stacks, and pretends to be another app on macOS (plan 08). |
+| Notifications | `zbus`, straight to `org.freedesktop.Notifications` (Linux); none on macOS until there is an `.app` | The version that `input-capture` links already. `notify-rust` needs another one, so two D-Bus stacks, and pretends to be another app on macOS (plan 08). |
 | Tray | our own `org.kde.StatusNotifierItem` and `com.canonical.dbusmenu` over `zbus` on Linux (plan 06d) | Inside `deskweaved`, on its thread. Can be turned off. `tray-icon` and `ksni` would bring a thread and more crates. On Windows `Shell_NotifyIconW`, from a hidden window on a second thread (plan 19). None on macOS yet. |
 | Settings window | Slint, software renderer | Fallback if Intel macOS breaks: iced with tiny-skia |
 | Screen capture | `ashpd` + `pipewire` (Wayland), `x11rb` (X11), `screencapturekit` (macOS) | |
@@ -356,14 +356,19 @@ holds changed copies of other people's packages, each with its licence and the r
   because the receiver connects to the sender (KDE Connect's protocol). Seen with the firewall of
   macOS: the TCP connection opens, but `deskweaved` never gets it. By decision there is no way
   around it; `deskweave clipboard` names the firewall as a possible reason on both computers.
-- **Wayland RemoteDesktop restore token (plan 04a):** Lan Mouse's `input-emulation` (`libei`
-  backend) hardcodes its restore-token file to `$XDG_CACHE_HOME/lan-mouse/remote-desktop.token`
-  without mode `0600` instead of `data_dir()/kvm-restore-token` (`0600`). Replacing `input-emulation`'s
-  portal setup with our own portal client would fix both the path and file mode.
+- **A desktop that hangs while another computer controls it** (tried with a stopped X server, sway, GNOME Shell and KWin; Windows: plan 19):
+
+  | | What was typed meanwhile | What was held |
+  |---|---|---|
+  | GNOME, KDE (plan 04f) | up to 5 s arrive later, in order. After that nothing does, and the pointer goes back to the other computer | is let go when the desktop goes on |
+  | X11 | Weave waits with it, and all of it arrives later | is let go then |
+  | sway and the like | the first keys arrive, the next are lost | can stay pressed until the key is pressed again (plan 04f, step 3) |
+- **GNOME 46 can crash** when a keyboard layout is added or removed while another computer may control this one. That is an error of GNOME, also with other programs that
+  use its portal; 48, 50 and 51 do not have it (plan 04f). Changing between the layouts that are there is safe.
 - **Driving another computer (plan 04b):**
   - On Wayland the pointer comes back 1 pixel inside the edge, where it left, and not where it
-    returned. A Wayland computer that is driven does not move its pointer to the place where it
-    came in either. Its own protocols allow neither.
+    returned. On sway and the like, a computer that is driven does not move its pointer to the place where it
+    came in either (plan 04f, step 3).
   - On Wayland, keys that are held when control returns go to the program in front, because input
     cannot be held back after the capture ends.
   - Caps Lock becomes the same at a crossing only where the system tells and takes it: a computer with X11 or a Mac

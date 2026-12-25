@@ -161,8 +161,8 @@ The size of the program after each step:
 
 | `deskweaved`, release | Bytes |
 |---|---|
-| Before | 5,472,440 |
-| Step 1 | (measured in this step) |
+| Before | 5,478,216 |
+| Step 1 | 5,324,752 (-153 KB) |
 | Step 2 | |
 | Step 3 | about 5,270,000 |
 

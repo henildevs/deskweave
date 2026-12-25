@@ -2307,7 +2307,6 @@ name = "input-emulation"
 version = "0.4.0"
 source = "git+https://github.com/feschber/lan-mouse?rev=e2b0f9b423b23bf9e9603422eda9872f4dd577ee#e2b0f9b423b23bf9e9603422eda9872f4dd577ee"
 dependencies = [
- "ashpd",
  "async-trait",
  "bitflags 2.13.2",
  "core-foundation 0.10.1",
@@ -2318,7 +2317,6 @@ dependencies = [
  "keycode",
  "log",
  "once_cell",
- "reis",
  "thiserror 2.0.21",
  "tokio",
  "wayland-client",

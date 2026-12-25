@@ -12,7 +12,7 @@ import time
 import gi
 from gi.repository import Gio, GLib
 
-LEFT, RIGHT_ALT = 0x110, 100
+LEFT, RIGHT_ALT, KEY_A = 0x110, 100, 30
 WIDTH, HEIGHT = 1280, 720
 SHELL, REMOTE = "org.gnome.Shell", "org.gnome.Mutter.RemoteDesktop"
 
@@ -38,6 +38,7 @@ def window(name, *paths):
         drag.connect("drag-end", lambda _source, _drag, delete: say("has to delete them" if delete else "ends"))
         label.add_controller(drag)
     text.get_buffer().connect("mark-set", lambda _b, _at, mark: mark.get_name() == "insert" and say("marked"))
+    text.get_buffer().connect("changed", lambda _: say("typed"))
     scrolled.get_vadjustment().connect("value-changed", lambda _: say("scrolled"))
     win.connect("close-request", lambda _: loop.quit())
     win.present()
@@ -197,6 +198,11 @@ class FarMouse:
         self.x.XSync(self.display, 0)
         time.sleep(0.004)
 
+    def key(self, code):
+        for down in 1, 0:
+            self.xtst.XTestFakeKeyEvent(self.display, code + 8, down, 0)
+        self.x.XSync(self.display, 0)
+
     def push(self, dx, done):
         end = time.monotonic() + 10
         while not done():
@@ -212,13 +218,17 @@ class Daemon:
         os.mkdir(home + "/run", 0o700)
         with open(home + "/config/config.json", "w") as f:
             json.dump({"deviceName": name, "mdns": False, "icon": False}, f)
-        self.name, self.port = name, port
+        self.name, self.port, self.starts = name, port, 0
         self.env = dict(DESKWEAVE_RUNTIME_DIR=home + "/run", DESKWEAVE_CONFIG_DIR=home + "/config",
                         DESKWEAVE_DATA_DIR=home + "/data", DESKWEAVE_TCP_PORT=str(port), DESKWEAVE_UDP_PORT=str(port),
                         DESKWEAVE_LOG="debug", DESKWEAVE_DISCOVERY_TARGETS="", DESKWEAVE_TEST_MODE="1",
                         DESKWEAVE_TEST_NO_CLIPBOARD="1", DESKWEAVE_POLICY_FILE=home + "/no-policy.json", **env)
-        start(name, [BIN + "/deskweaved"], **self.env)
-        wait(f"daemon {name}", lambda: lines(name, "ready socket="))
+        self.start()
+
+    def start(self):
+        self.starts += 1
+        self.process = start(self.name, [BIN + "/deskweaved"], **self.env)
+        wait(f"daemon {self.name}", lambda: lines(self.name, "ready socket=") == self.starts)
 
     def cli(self, *args):
         env = {k: v for k, v in {**os.environ, **self.env}.items() if v is not None}
@@ -351,6 +361,8 @@ def both_mice(far):
         time.sleep(1.1)  # nobody comes in for a second after a hand here ended it
         far.push(-20, lambda: driving("B"))
         wait("answer", lambda: lines("A", "kvm: entered route") > entered)
+        # The mouse of B is in the middle. It may have moved on along x.
+        check("it comes in where it left", comes(lambda: abs(mouse.where()[1] - HEIGHT / 2) < 9, 2), mouse.where())
         at = mouse.where()
         far.by(-40, 0)
         wait("its motion here", lambda: mouse.where() != at)
@@ -358,6 +370,10 @@ def both_mice(far):
     entered = lines("A", "kvm: entered route")
     backs, hands = lines("A", "went back through the edge"), lines("A", "pushed against the edge")
     visit()
+    place("window", 500, 300)
+    typed = lines("window", "typed")
+    far.key(KEY_A)
+    check("its keyboard types here", comes(lambda: lines("window", "typed") > typed, 3))
     far.push(20, lambda: not driving("B"))
     check("its own mouse leads it back", lines("A", "went back through the edge") > backs and not driving())
     check("and that is no push of a hand here", lines("A", "pushed against the edge") == hands)
@@ -475,6 +491,11 @@ def main():
         both_mice(far)
     crossed, took = bare()
     check("the bare pointer still crosses", crossed, f"after {took:.2f} s")
+    a.process.terminate()
+    a.process.wait(10)
+    a.start()
+    allowed = lambda: "backend libei" in a.cli("kvm")
+    check("GNOME does not ask again who may control this computer", comes(allowed, 10))
     check("the strip was not given up", not lines("A", "does not say whether a window"))
 
 

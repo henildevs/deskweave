@@ -11,6 +11,8 @@ mod edge_portal;
 mod hold_core;
 pub mod keys;
 pub mod lane;
+#[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+mod late;
 #[cfg(any(target_os = "macos", test))]
 mod mac_core;
 #[cfg(all(feature = "drag", target_os = "macos"))]
@@ -24,6 +26,8 @@ mod macos_capture;
 #[cfg(feature = "drag")]
 pub mod news;
 pub mod receiver;
+#[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+mod remote_desktop;
 pub mod sending;
 pub mod service;
 #[cfg(target_os = "linux")]
@@ -303,9 +307,11 @@ impl Backend {
         None
     }
 
-    /// Why nobody can drive this computer now. Only Windows says so: elsewhere the backend fails.
+    /// Why nobody can drive this computer now, although the backend works.
     fn hindrance(&self) -> Option<Reason> {
         match self {
+            #[cfg(target_os = "linux")]
+            Self::Wayland(b) => b.hindrance(),
             #[cfg(windows)]
             Self::Windows(_) => windows_watch::hindrance(),
             #[cfg(test)]
@@ -337,8 +343,12 @@ impl Backend {
         let _ = on;
     }
 
-    /// What [`Self::listen`] hears.
+    /// What [`Self::listen`] hears, and that the desktop ended it (Wayland).
     async fn next_here(&mut self) -> Captured {
+        #[cfg(target_os = "linux")]
+        if let Self::Wayland(b) = self {
+            return b.next().await;
+        }
         #[cfg(windows)]
         if let Self::Windows(b) = self
             && let Some(watch) = &mut b.watch
@@ -1041,19 +1051,26 @@ impl KvmManager {
             let done = self.backend.apply(op).await;
             is_slow |= cfg!(any(windows, test)) && since.elapsed() > SLOW_STEP;
             if let Err(e) = done {
-                // The display server or the portal session is gone, and every held key with it. On a
-                // Mac the permission is gone, and nothing that we post counts any more.
-                let name = self.backend.name();
-                let text = format!("{name} input stopped working: {e}");
-                warn!("kvm: {text}; to retry, allow be-controlled again");
-                let why = (name == "macos").then_some("no_permission");
-                let reason = Reason { text, why };
-                self.end_sessions();
-                self.close_backend(reason).await;
-                self.check_driven().await;
+                self.backend_ended(&e).await;
                 return;
             }
         }
+    }
+
+    /// The display server or the portal session is gone, and every held key with it. On a Mac the
+    /// permission is gone, and nothing that we post counts any more.
+    async fn backend_ended(&mut self, e: &str) {
+        let name = self.backend.name();
+        warn!("kvm: {name} input stopped working: {e}; to retry, allow be-controlled again");
+        let text = match name {
+            "libei" => "Your desktop ended it. It does that when the screen is locked, too.".into(),
+            _ => format!("{name} input stopped working: {e}"),
+        };
+        let why = (name == "macos").then_some("no_permission");
+        let reason = Reason { text, why };
+        self.end_sessions();
+        self.close_backend(reason).await;
+        self.check_driven().await;
     }
 
     pub fn status_json(&self) -> Value {
@@ -1231,6 +1248,11 @@ pub(crate) mod tests {
         }
 
         pub async fn hold_key(&mut self, route: u32) {
+            self.enter_and_press(route).await;
+            assert_eq!(self.rec.take().last(), Some(&key(true)));
+        }
+
+        pub async fn enter_and_press(&mut self, route: u32) {
             self.packet(
                 packet::TYPE_KVM_ENTER,
                 json!({"route": route, "edge": "left", "position": 0.5}),
@@ -1243,7 +1265,6 @@ pub(crate) mod tests {
                 json!({"route": route, "events": [press]}),
             )
             .await;
-            assert_eq!(self.rec.take().last(), Some(&key(true)));
         }
 
         pub async fn lane(&mut self, seq: u64, body: &LaneBody) {
@@ -1508,6 +1529,7 @@ pub(crate) mod tests {
     async fn others_get_a_turn_while_the_queue_is_full() {
         let mut rig = Rig::new().await;
         rig.hold_key(1).await;
+        rig.rec.slow.set(service::QUICK);
         let (event_tx, event_rx) = unbounded_channel();
         let (_ctl_tx, ctl_rx) = unbounded_channel();
         let (stop_tx, stop_rx) = oneshot::channel();
@@ -1522,6 +1544,25 @@ pub(crate) mod tests {
         tokio::join!(biased; run, stop);
         let steps = rig.rec.take().len();
         assert!(steps < 50, "{steps} steps although it was told to stop");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_desktop_that_ends_it_leaves_no_session() {
+        let mut rig = Rig::new().await;
+        rig.hold_key(1).await;
+        rig.sent();
+        let ended = Captured::BackendEnded("the desktop ended the session".into());
+        rig.mgr.on_captured(ended, Instant::now()).await;
+        let sent = rig.sent();
+        assert!(sent.iter().any(|(name, _)| name == "return"), "{sent:?}");
+        let status = rig.mgr.status_json();
+        assert_eq!(
+            (&status["backend"], &status["receive"]),
+            (&json!("none"), &json!(true))
+        );
+        assert_eq!(status["sessions"], json!([]));
+        assert_ne!(rig.mgr.pointer().0, "driven");
     }
 
     #[tokio::test]
