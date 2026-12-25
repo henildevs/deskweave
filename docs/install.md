@@ -135,8 +135,8 @@ raise an alarm. Ask there before you install Weave. We know no other way, and lo
 Allow **private** networks: that is your home. Your other devices can then find this computer, and fetch the files that you send. Leave **public**
 networks off: there, in a café or a hotel, strangers are in the same network. The yes needs somebody who may administer this computer.
 
-- **You said no, or nothing is found?** Windows Security, "Firewall & network protection", "Allow an app through firewall": turn on "Private"
-  beside Weave.
+- **You said no, or nothing is found?** Windows Security, "Firewall & network protection", "Allow an app through firewall": press "Change
+  settings", and turn on "Private" beside Weave.
 - **Your own network counts as public?** Then Weave is blocked at home, too. Choose "Private network" in Settings, "Network & internet", in the
   properties of your network.
 - Another firewall has to let in the ports 1716 to 1764, TCP and UDP.
@@ -147,8 +147,8 @@ networks off: there, in a café or a hotel, strangers are in the same network. T
 - Dragging files over the edge **from** Windows. Drop them on the device in the app instead. Files dragged from a Mac, or from Linux with GNOME, do arrive.
 - The messages of your phone do not pop up. You see them in the app.
 - There is no "Send to" for your devices in the menu of a file.
-- The mouse of another computer stops at the lock screen, at "Do you want to allow", and at programs opened as administrator. Windows wants
-  that, and it stays so. The app says why.
+- Mouse and keyboard do not go over, in either direction, while the computer is locked, while it asks "Do you want to allow", or while a program
+  opened as administrator is in front. Windows wants that, and it stays so. The app says why.
 
 ### Updating and removing
 
