@@ -339,6 +339,8 @@ the same. So before 19h1 these rules get a file of their own, `kvm/hold_core.rs`
 - *Hot keys:* the emergency keys are Ctrl, Alt, **Super** and Escape. No hot key is Ctrl, Alt and one more key, and a test says so.
 - *Japan and Korea:* Microsoft's table says that Hangul and Hanja report only being let go. Keys that switch the mode of a Japanese layout may never report it. Such a key would repeat on the other computer for ever, because the driving
   computer repeats what is held. So each report of these keys is one stroke. Which reports a real keyboard makes was not seen; the test has all four ways.
+- *Hangul in the place of right Alt:* some Korean layouts have it there. If Windows itself calls the key Hangul, it goes across as Hangul, at once. "Right Alt twice" would hold it back, so that shortcut is not there on such a layout; the
+  emergency keys are, with left Alt. Hanja in the place of right Ctrl stays right Ctrl: no shortcut holds that one back.
 - *Keys without a place:* some keyboards report browser and sound keys only by their number. A character that a program types (`VK_PACKET`) and the keys for power and sleep stay here.
 - *Old steps:* the decision is here, too, see below. 19h2 only gives the time.
 - *A lost hook* is no part of it: 19h3 decides that with what raw input tells.
@@ -376,7 +378,7 @@ pixels, nearly transparent, stands under it and shows no pointer: it is gone, th
 | "Do you want to allow", sleep, other user | the same, and see part 11 | not tried, by hand |
 
 - The callback only takes one lock, decides in `windows_core.rs` and wakes the daemon. No log, no disk, no call into the shell.
-- On layouts with AltGr, Windows adds a left Ctrl that nobody pressed. It must not reach the other computer. Known from others, a test in 19h3. For the same reason no key combination of ours has Ctrl with Alt.
+- On layouts with AltGr, Windows adds a left Ctrl that nobody pressed. It must not reach the other computer. Known from others, a test in 19h3. For the same reason no key combination of ours is Ctrl, Alt and one more key: the emergency keys have Super, too.
 - While the pointer is away, the wheel scrolls nothing here. The daemon does not raise its own priority.
 - 19h3, by hand, besides the table: "Do you want to allow" is answered with this computer's mouse, and then the pointer crosses again; an old black console in front, with capitals; a film that fills the screen, and the bar at the bottom does not
   come up; one screen at 100 and one at 200 percent; sleep 20 times, and then mouse, keys and clipboard work; `powercfg /requests` does not name Weave.
