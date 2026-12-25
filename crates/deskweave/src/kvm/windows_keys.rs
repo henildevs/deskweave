@@ -86,7 +86,9 @@ pub fn code_of(number: u32, place: u16) -> Option<u16> {
         (_, 0x45 | 0xE046) => KEY_PAUSE, // the second one with Ctrl
         (_, 0x54) => 99,                 // Print Screen with Alt
         (_, 0xE036) => 54,               // right Shift
-        (0x87, 0x76) => 194,             // F24
+        // Hangul in the place of right Alt, on Korean layouts. So it is no right Alt for our own shortcuts.
+        (0x15, 0xE038) => 122,
+        (0x87, 0x76) => 194, // F24
         _ => match (1..=217).find(|code| scan_code(*code) == Some(place)) {
             Some(code) => code,
             None => *BY_NUMBER.get(usize::try_from(number.checked_sub(0xA6)?).ok()?)?,
@@ -145,6 +147,8 @@ mod tests {
             (0x03, 0x46, 70),          // Scroll Lock with Ctrl
             (0x2C, 0x54, 99),          // Print Screen with Alt
             (0xA1, 0xE036, 54),        // right Shift
+            (0xA5, 0xE038, 100),       // right Alt
+            (0x15, 0xE038, 122),       // Hangul there
             (0x25, 0x4B, 75),          // 4 on the number pad, as an arrow
             (0x25, 0xE04B, 105),
             (0xA6, 0, 158), // without a place

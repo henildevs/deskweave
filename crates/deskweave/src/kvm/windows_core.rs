@@ -181,6 +181,7 @@ impl Core {
         let (it, code) = read(key);
         let send = |pressed| code.map(|code| EventKind::Key { code, pressed });
         let stroke = (Did::Other, [send(true), send(false)]);
+        let is_stroke = is_stroke(key, code);
         if key.number == CHARACTER || is_power(key) {
             return (Did::OnlyHere, NOTHING);
         }
@@ -191,7 +192,7 @@ impl Core {
             // Shift, let go for a moment so that the number pad gives arrows. The other computer does that itself.
             return (Did::Other, NOTHING);
         }
-        if pressed && is_stroke(key.number, code) {
+        if pressed && is_stroke {
             match self.is_driving() {
                 true => self.strokes.insert(it),
                 false => self.down.insert(it),
@@ -199,20 +200,16 @@ impl Core {
             return stroke;
         }
         if pressed {
-            self.strokes.remove(&it);
             return self.press(it, send(true));
         }
-        if self.strokes.remove(&it) {
-            return (Did::Other, NOTHING);
-        }
-        if !self.down.remove(&it) {
-            match code {
+        let was_stroke = self.strokes.remove(&it);
+        if !self.down.remove(&it) && (was_stroke || is_stroke) {
+            return match code {
                 // Keyboards from Korea report these only when they are let go.
-                Some(HANGUL | HANJA) => return stroke,
-                // The mode that a key from Japan ends with this press.
-                _ if is_stroke(key.number, code) => return (Did::Other, NOTHING),
-                _ => {}
-            }
+                Some(HANGUL | HANJA) if !was_stroke => stroke,
+                // Told already, or the mode that a key from Japan ends with the next press.
+                _ => (Did::Other, NOTHING),
+            };
         }
         (Did::Release(it), [send(false), None])
     }
@@ -309,13 +306,13 @@ fn is_power(key: Key) -> bool {
 
 /// Keys of Japanese and Korean keyboards that switch how one types. Windows may never say that such a key was let go,
 /// and then it would repeat on the other computer for ever. So each report is one stroke.
-fn is_stroke(number: u32, code: Option<u16>) -> bool {
+fn is_stroke(key: Key, code: Option<u16>) -> bool {
     match code {
-        Some(HANGUL | HANJA) => true,
-        // Some Korean layouts give these the numbers below, but they are held like others.
-        Some(RIGHT_ALT | RIGHT_CTRL) => false,
+        // Not Hangul in the place of right Alt, nor Hanja in that of right Ctrl: these keys are held like others.
+        Some(HANGUL | HANJA) => key.flags & EXTENDED == 0,
+        Some(RIGHT_CTRL) => false,
         // `VK_KANA`, `VK_KANJI`, and what Japanese layouts use.
-        _ => matches!(number, 0x15 | 0x19 | 0xF0..=0xF5),
+        _ => matches!(key.number, 0x15 | 0x19 | 0xF0..=0xF5),
     }
 }
 
@@ -658,11 +655,12 @@ mod tests {
             does(&mut core, key((0xF0, 0x3A), false)),
             (false, vec![typed(58, false)])
         );
-        // These are held like others, also where a Korean layout calls right Alt Hangul.
+        // These are held like others, also Hangul and Hanja in the places of right Alt and right Ctrl.
         for (it, code) in [
             ((0x1C, 0x79), 92),
             ((0xDC, 0x7D), 124),
-            ((0x15, 0x138), 100),
+            ((0x15, 0x138), 122),
+            ((0x19, 0x11D), 97),
         ] {
             assert_eq!(does(&mut core, key(it, true)).1, [typed(code, true)]);
             assert_eq!(does(&mut core, key(it, true)).1, []);
@@ -671,9 +669,53 @@ mod tests {
                 (false, vec![typed(code, false)])
             );
         }
-        // Pressed at home, let go there.
-        let mut core = driving_with(&[HANGUL_KEY]);
-        assert!(does(&mut core, key(HANGUL_KEY, false)).0);
+        // Pressed at home, let go there, also if Windows has repeated it in between.
+        for repeats in [0, 2] {
+            let mut core = driving_with(&[HANGUL_KEY]);
+            for _ in 0..repeats {
+                does(&mut core, key(HANGUL_KEY, true));
+            }
+            assert!(does(&mut core, key(HANGUL_KEY, false)).0);
+        }
+    }
+
+    #[test]
+    fn hangul_in_the_place_of_right_alt_goes_there_at_once() {
+        let (mut core, mut keys) = (driving(), Keys::new(Held::default()));
+        for _ in 0..3 {
+            for pressed in [true, false] {
+                let sent = sends(&mut core, &mut keys, key((0x15, 0x138), pressed));
+                assert_eq!(sent, (vec![(122, pressed)], None));
+            }
+        }
+        // The emergency keys are still there, with left Alt.
+        for it in [CTRL, (0xA4, 0x38), (0x5B, 0x15B)] {
+            sends(&mut core, &mut keys, key(it, true));
+        }
+        let escape = sends(&mut core, &mut keys, key((0x1B, 0x01), true));
+        assert_eq!(escape, (vec![], Some(Hotkey::Emergency)));
+    }
+
+    #[test]
+    fn right_alt_twice_comes_home_on_all_other_layouts() {
+        // On a layout with AltGr, Windows adds its Ctrl each time.
+        for with_ctrl in [false, true] {
+            let (mut core, mut keys) = (driving(), Keys::new(Held::default()));
+            let mut tap = || {
+                let mut last = None;
+                for pressed in [true, false] {
+                    if with_ctrl {
+                        let ctrl = sends(&mut core, &mut keys, key(MADE_UP_CTRL, pressed));
+                        assert_eq!(ctrl, (vec![], None));
+                    }
+                    let (sent, hotkey) = sends(&mut core, &mut keys, key(ALT_GR, pressed));
+                    assert_eq!(sent, []);
+                    last = hotkey;
+                }
+                last
+            };
+            assert_eq!((tap(), tap()), (None, Some(Hotkey::Home)));
+        }
     }
 
     #[test]
