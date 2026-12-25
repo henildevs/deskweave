@@ -15,7 +15,8 @@ something") instead of deciding.
 
 ## TwinDesk is the reference for behaviour and tests
 
-- **Whoever writes our code does not open the sources of TwinDesk or of any other GPL project.** What a feature does
+- **Whoever writes our code does not open the sources of TwinDesk or of any other program that solves the same problem,
+  whatever its licence.** What a feature does
   comes from the plan and from `docs/twindesk-reference.md`. Where that is not enough, ask for a reader: somebody who writes
   none of our code reads there, TwinDesk at the pinned commit, and notes behaviour, cases and methods in own words, with the
   project and its licence: no code, no names, no comments, no tables. You get these notes and not the source. A method
