@@ -90,8 +90,10 @@ pub struct Core {
     /// Keys that are held since before that, by their numbers. Windows has one number for two keys, such as an arrow and
     /// 4 on the number pad, and does not say which one it is. So a key with such a number counts as held until it is let go.
     from_home: BTreeSet<u32>,
-    /// When the pointer crossed, until the first step after that.
+    /// When the pointer crossed or came home, until the first step after that.
     crossed_at: Option<u32>,
+    /// The pointer stands in the middle, also for a moment after driving has ended.
+    is_away: bool,
 }
 
 /// The capture asks for both parts in one place.
@@ -154,7 +156,14 @@ impl Core {
     /// The hooks are in, and the pointer is in the middle since `time`.
     pub fn begin(&mut self, time: u32) {
         self.crossed_at = Some(time);
+        self.is_away = true;
         self.hold.begin();
+    }
+
+    /// The pointer is at home since `time`.
+    pub fn came_home(&mut self, time: u32) {
+        self.crossed_at = Some(time);
+        self.is_away = false;
     }
 
     /// What a hook reports. `extra`: its `dwExtraInfo`.
@@ -165,6 +174,14 @@ impl Core {
                 pass: true,
                 ..Answer::default()
             };
+        }
+        if let Input::Mouse(mouse) = input
+            && mouse.message == MOVED
+            && !self.is_driving()
+            && (self.is_away || self.is_old(mouse.time))
+        {
+            // It starts in the middle of the screen, and would bring the pointer back there.
+            return Answer::default();
         }
         let (did, told) = match input {
             Input::Key(key) => self.key(key),
@@ -445,7 +462,8 @@ mod tests {
             assert_eq!(does(&mut core, key(LETTER, true)), (false, vec![]));
         }
         // Another key and the mouse work at once.
-        assert!(does(&mut core, key(CTRL, true)).0 && does(&mut core, step(AT)).0);
+        core.came_home(AT);
+        assert!(does(&mut core, key(CTRL, true)).0 && does(&mut core, step(AT + 1)).0);
         assert!(!does(&mut core, key(LETTER, false)).0 && !does(&mut core, button).0);
         assert!(core.has_left(Instant::now()));
         assert!(does(&mut core, key(LETTER, true)).0);
@@ -835,6 +853,21 @@ mod tests {
             let passes = arrow.map(|(input, _)| does(&mut core, input).0);
             assert_eq!(passes, [true, true, true, false]);
             assert!(!does(&mut core, key(shift, false)).0);
+        }
+    }
+
+    #[test]
+    fn a_step_that_was_on_its_way_does_not_take_the_pointer_from_home() {
+        let mut core = driving();
+        does(&mut core, step(AT + 1));
+        does(&mut core, key(LETTER, true));
+        core.leave(Instant::now());
+        // Windows moves the pointer only after the answer, and it may be at home by then.
+        assert_eq!(does(&mut core, step(AT + 49)), (false, vec![]));
+        core.came_home(AT + 50);
+        assert_eq!(does(&mut core, step(AT + 50)), (false, vec![]));
+        for input in [mouse(WHEEL, 120), step(AT + 66), step(AT + 66)] {
+            assert_eq!(does(&mut core, input), (true, vec![]));
         }
     }
 
