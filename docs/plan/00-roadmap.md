@@ -66,13 +66,14 @@ Images between computers with `kdeconnect.clipboard.file` and KDE Connect's payl
 ## Computers as one desk
 
 ### 04 Mouse and keyboard (KVM)
-Parts: 04a, 04b, 04c, 04d, 04e
+Parts: 04a, 04b, 04c, 04d, 04e, 04f
 
 Split into 04a (receiving side and the wire, `04a-kvm-receive.md`), 04b (capture on Linux:
 X11 barriers, InputCapture portal, layer-shell; layout and edge rules) and 04c (macOS capture on
 its own run-loop thread, cursor, permissions, signing). 04d (the way back from a driven Mac, easier
 crossing, `04d-way-back-from-a-mac.md`) comes before 04c. 04e (`04e-own-capture.md`) is our own capture on Wayland instead of
 the library `input-capture`: a held window stays at home, and part 2 of 07c gets what it needs.
+04f (`04f-own-driven.md`): a Linux computer on Wayland is controlled without `input-emulation`; 04g, not planned yet, removes the rest of Lan Mouse.
 Screen layout, crossing edges, the fast input lane, key mapping between Linux and macOS,
 emergency return, cursor lock, releasing keys on disconnect.
 - Behaviour: `linux/kvm.js`, `linux/remote-input.js`, `linux/pointeraccel.js`,
