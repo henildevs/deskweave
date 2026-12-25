@@ -1386,6 +1386,31 @@ mod tests {
         for unknown in ["kdeconnect.runcommand.request", "deskweave.kvm.new"] {
             assert!(!probe.hears(unknown) && !probe.registry.may_send(ID, unknown));
         }
+
+        // With every right, but the device does not list the type, or is not paired any more.
+        while probe.link.try_recv().is_ok() {}
+        let goes = |probe: &mut Probe, packet_type: &str| {
+            let packet = Packet::new(packet_type, serde_json::Map::new());
+            let sent = probe.registry.send_to_peer_if_capable(ID, &packet);
+            assert_eq!(probe.link.try_recv().is_ok(), sent, "{packet_type}");
+            sent
+        };
+        let built = FEATURES.iter().filter(|f| f.built && !f.global);
+        let types: Vec<&str> = built.flat_map(|f| f.outgoing).copied().collect();
+        for packet_type in &types {
+            assert!(goes(&mut probe, packet_type), "{packet_type}");
+            let entry = probe.registry.devices.get_mut(ID).expect("listed");
+            entry.incoming_capabilities.remove(*packet_type);
+            assert!(!goes(&mut probe, packet_type), "{packet_type} not listed");
+            let entry = probe.registry.devices.get_mut(ID).expect("listed");
+            entry
+                .incoming_capabilities
+                .insert((*packet_type).to_owned());
+        }
+        probe.registry.trust.remove(ID).expect("removed");
+        for packet_type in types {
+            assert!(!goes(&mut probe, packet_type), "{packet_type} not paired");
+        }
     }
 
     #[cfg(feature = "kvm")]
