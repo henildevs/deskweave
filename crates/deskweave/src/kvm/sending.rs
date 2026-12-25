@@ -1076,7 +1076,7 @@ impl KvmManager {
         }
     }
 
-    async fn stop_driven(&mut self, reason: &Reason) {
+    pub(super) async fn stop_driven(&mut self, reason: &Reason) {
         if let Some(driven) = &self.sending.driven {
             let device = driven.device.clone();
             if reason.why.is_none() {

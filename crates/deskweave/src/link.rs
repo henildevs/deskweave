@@ -800,6 +800,34 @@ impl Waiting {
     }
 }
 
+/// Gives a packet to the registry, with its part of `undone`.
+fn take(
+    ctx: &LinkContext,
+    (device_id, link_id): (&str, u64),
+    line: &[u8],
+    undone: &Arc<Semaphore>,
+) {
+    let mut registry = ctx.registry.borrow_mut();
+    let is_paired = registry.devices.get(device_id).is_some_and(|d| d.paired);
+    // Before we are paired nothing that counts is longer. It gets the same answer as others: the device may believe that
+    // we are paired.
+    let decoded = if is_paired || line.len() <= packet::MAX_IDENTITY_LEN {
+        packet::decode(line)
+    } else {
+        Ok(Packet::new("too long", serde_json::Map::new()))
+    };
+    match decoded {
+        Ok(pkt) => {
+            let size = u32::try_from(line.len().min(undone.available_permits()));
+            let room = size
+                .ok()
+                .and_then(|n| Arc::clone(undone).try_acquire_many_owned(n).ok());
+            registry.handle_packet(device_id, link_id, pkt, room);
+        }
+        Err(e) => debug!("ignoring malformed packet from {device_id}: {e}"),
+    }
+}
+
 /// Reads and writes until the link ends. It always hears the device and [`LinkMsg::Close`], also while the device takes
 /// nothing. Returns whether the link was lost: else we have ended it.
 async fn carry(
@@ -835,14 +863,7 @@ async fn carry(
                 read_line_limited(reader, &mut line_buf, packet::MAX_PACKET_LEN).await
             } => {
                 match res {
-                    Ok(ReadLine::Line(line)) => match packet::decode(&line) {
-                        Ok(pkt) => {
-                            let size = u32::try_from(line.len().min(undone.available_permits()));
-                            let room = size.ok().and_then(|n| Arc::clone(&undone).try_acquire_many_owned(n).ok());
-                            ctx.registry.borrow_mut().handle_packet(device_id, link_id, pkt, room);
-                        }
-                        Err(e) => debug!("ignoring malformed packet from {device_id}: {e}"),
-                    },
+                    Ok(ReadLine::Line(line)) => take(ctx, (device_id, link_id), &line, &undone),
                     Ok(ReadLine::TooLarge) => {
                         debug!("packet from {device_id} exceeded max length, closing link");
                         return false;

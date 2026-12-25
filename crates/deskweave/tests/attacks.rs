@@ -377,6 +377,48 @@ fn unpaired_peer_ping_is_dropped() {
     });
 }
 
+/// It is not read, but it gets an answer, and the link goes on.
+#[test]
+fn a_long_line_of_an_unpaired_device_does_nothing() {
+    let a = DaemonGuard::start(DaemonOptions::default());
+    let id = "33333333333333333333333333333333";
+    let cert = make_cert_with_cn(id);
+    let peer = RawLinkPeer::connect(&a, id, "Unpaired", common::capabilities(), cert);
+    #[cfg(target_os = "linux")]
+    let memory = |name| {
+        let status = fs::read_to_string(format!("/proc/{}/status", a.pid().expect("pid")));
+        let status = status.expect("status");
+        let line = status.lines().find_map(|l| l.strip_prefix(name));
+        let number = line.and_then(|l| l.split_whitespace().next()?.parse::<u64>().ok());
+        number.expect("a number")
+    };
+    #[cfg(target_os = "linux")]
+    let before = memory("VmRSS:");
+    // It would be a right request, and with all that is in it much larger in memory than here.
+    let mut long = Packet::pair_request(packet::now_secs());
+    let small = serde_json::json!({ "": 0 });
+    (long.body).insert("more".to_owned(), vec![small; 145_000].into());
+    assert!(packet::encode(&long).len() > 1_000_000);
+    peer.send(&long);
+    wait_until("the answer", || {
+        !peer.packets.lock().expect("lock").is_empty()
+    });
+    let answers = std::mem::take(&mut *peer.packets.lock().expect("lock"));
+    assert_eq!(answers.len(), 1);
+    assert_eq!(answers[0].packet_type, packet::TYPE_PAIR);
+    assert_eq!(answers[0].body_bool("pair"), Some(false));
+    let device = a.find_device(id).expect("still connected");
+    assert_eq!(device["pair_state"], "not_paired");
+    #[cfg(target_os = "linux")]
+    {
+        let more = memory("VmHWM:").saturating_sub(before);
+        assert!(more < 2_000, "{more} KB more");
+    }
+
+    peer.pair(&a);
+    assert!(!peer.is_closed());
+}
+
 #[test]
 fn pair_request_lockout_after_five_rejections() {
     let a = DaemonGuard::start(DaemonOptions::default());
