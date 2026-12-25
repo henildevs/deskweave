@@ -10,6 +10,10 @@
 - A computer that is controlled no longer keeps up to 30 MB of memory after a lot of quick mouse movement.
 - After you have locked and unlocked a computer with GNOME, you can control it again right away. Before, you had to turn it off and on again in
   Weave on that computer. The same when a part of GNOME or KDE has restarted.
+- When a program on a Windows computer makes every step of the mouse very slow while another computer controls it, the pointer goes back as soon
+  as something waited there for 5 seconds. Before, old input could go on arriving for a long time.
+- However much a computer that controls this one sends at once, what waits here has a limit now. Before, Weave could take several hundred
+  megabytes of memory.
 
 ## 0.2.0
 

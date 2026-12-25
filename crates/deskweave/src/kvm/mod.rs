@@ -93,8 +93,16 @@ const MAX_EVENTS_PER_TLS_PACKET: usize = 256;
 /// took this long is the last one of its packet, apart from what lets something go: 256 would take over a minute.
 /// A move right before the release of a button stays, too, so that what is dragged lands where it should.
 const SLOW_STEP: Duration = Duration::from_millis(100);
+/// What waits longer, waits for a desktop that hangs. Who sees that stops typing, and what was typed
+/// before could go to another program when the desktop wakes up.
+const LONGEST: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 /// How long a backend may take to close. The portal is asked over D-Bus and may never answer.
 const SHUTDOWN_WAIT: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 2000 });
+
+fn hangs() -> Reason {
+    // The other computer has no sentence for this word, and says that it is not possible right now.
+    Reason::new("hangs", "the desktop stands still")
+}
 
 /// Requests to the task that owns the [`KvmManager`].
 pub enum KvmCtl {
@@ -839,12 +847,7 @@ impl KvmManager {
 
     /// `at`: when it came.
     #[expect(clippy::too_many_lines, reason = "one arm for each kind of packet")]
-    pub async fn handle_packet(
-        &mut self,
-        device_id: &str,
-        pkt: Packet,
-        #[cfg_attr(not(feature = "drag"), expect(unused_variables))] at: Instant,
-    ) {
+    pub async fn handle_packet(&mut self, device_id: &str, pkt: Packet, at: Instant) {
         if self.on_driven_packet(device_id, &pkt).await {
             return;
         }
@@ -868,6 +871,14 @@ impl KvmManager {
             return;
         };
         if peer.may.strong_count() == 0 {
+            return;
+        }
+        // On Windows a program that listens can make each step take up to 300 ms, see [`SLOW_STEP`]. Until what waits is
+        // done the link is not read on, and old input would land in whatever is open by then.
+        if cfg!(any(windows, test)) && at.elapsed() > LONGEST {
+            if peer.receiver.active_route().is_some() {
+                self.stop_driven(&hangs()).await;
+            }
             return;
         }
         let Some(route) = body_u32(&pkt, "route") else {
@@ -1454,6 +1465,7 @@ pub(crate) mod tests {
                 device_id: PEER.to_owned(),
                 packet: Packet::new(packet::TYPE_KVM_MOVE, body),
                 at: Instant::now(),
+                room: None,
             }
         };
         (from..from + count).map(step).collect()
@@ -1599,6 +1611,67 @@ pub(crate) mod tests {
         assert_eq!(rig.rec.take(), []);
     }
 
+    #[tokio::test]
+    async fn what_waited_too_long_is_not_done_and_nothing_stays_pressed() {
+        let mut rig = Rig::new().await;
+        rig.hold_key(1).await;
+        rig.sent();
+        let press = |seq: u32, code: u16| {
+            let event = json!({"seq": seq, "moveSeq": 0, "fence": [0, 0], "key": {"code": code, "pressed": true}});
+            let body = json!({"route": 1, "events": [event]});
+            Packet::new(
+                packet::TYPE_KVM_EVENTS,
+                body.as_object().expect("an object").clone(),
+            )
+        };
+        let came = |ago| Instant::now().checked_sub(ago).expect("the computer runs");
+        rig.mgr
+            .handle_packet(PEER, press(2, 31), came(LONGEST / 2))
+            .await;
+        let pressed = InjectOp::Key {
+            code: 31,
+            pressed: true,
+        };
+        assert_eq!(rig.rec.take(), [pressed], "a short wait");
+
+        // Of another computer, which does not control this one.
+        rig.link("other", keys()).await;
+        rig.mgr
+            .handle_packet("other", press(1, 32), came(2 * LONGEST))
+            .await;
+        assert_eq!((rig.rec.take(), rig.mgr.pointer().0), (vec![], "driven"));
+
+        rig.mgr
+            .handle_packet(PEER, press(3, 32), came(2 * LONGEST))
+            .await;
+        let released = InjectOp::Key {
+            code: 31,
+            pressed: false,
+        };
+        assert_eq!(rig.rec.take(), [key(false), released]);
+        assert_eq!(
+            rig.sent(),
+            [("return".to_owned(), json!({"route": 1, "why": "hangs"}))]
+        );
+        // What came behind it is over, too, whenever it came.
+        rig.mgr
+            .handle_packet(PEER, press(4, 33), Instant::now())
+            .await;
+        assert_eq!((rig.rec.take(), rig.mgr.pointer().0), (vec![], "home"));
+        // The next way in counts again, if it did not wait itself.
+        let enter = Packet::kvm(
+            packet::TYPE_KVM_ENTER,
+            2,
+            json!({"edge": "left", "position": 0.5}),
+        );
+        rig.mgr
+            .handle_packet(PEER, enter.clone(), came(2 * LONGEST))
+            .await;
+        assert_eq!(rig.mgr.pointer().0, "home");
+        rig.mgr.handle_packet(PEER, enter, Instant::now()).await;
+        assert_eq!(rig.mgr.pointer().0, "driven");
+    }
+
     /// The wheel is turned in thousands of packets, and each one alone is quick. The link reads them much faster than
     /// one for each turn of the loop: they would take 30 MB.
     #[tokio::test]
@@ -1627,6 +1700,7 @@ pub(crate) mod tests {
                     device_id: PEER.to_owned(),
                     packet: Packet::new(packet::TYPE_KVM_EVENTS, body),
                     at: Instant::now(),
+                    room: None,
                 };
                 event_tx.send(event).expect("open");
             }
