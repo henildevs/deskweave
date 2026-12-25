@@ -16,7 +16,7 @@ use rustls::{ClientConfig, ServerConfig};
 use socket2::{SockRef, TcpKeepalive};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
 
 use crate::devices::{LinkMeta, LinkMsg, Registry};
@@ -47,6 +47,10 @@ const WRITE_WAIT: Duration = Duration::from_mins(1);
 /// So much may wait for one device, in bytes: four of the largest packets, or 16 of the longest texts that are copied.
 /// What a device misses by this, it gets with its next link, as after every lost one.
 const MAX_WAITING: usize = 4 * packet::MAX_PACKET_LEN;
+/// So much of what one device sends for the mouse and the keyboard may wait here until it is done, in bytes as they came.
+/// In memory it is up to 100 times as much: numbers and names take far more room there than as text. Then this link is
+/// not read, and TCP lets the other side wait, so nothing gets lost. The fastest mouse sends so much in 60 ms.
+const MAX_UNDONE: usize = 64 * 1024;
 /// The time for what was said before the end of a link: a key that is let go, or that we are not paired any more. Shorter
 /// than [`CALL_AGAIN_AFTER`], so that the old link is gone when the next one comes.
 const LAST_WORDS: Duration = Duration::from_secs(1);
@@ -796,6 +800,41 @@ impl Waiting {
     }
 }
 
+/// Gives a packet to the registry, with its part of `undone`.
+fn take(
+    ctx: &LinkContext,
+    (device_id, link_id): (&str, u64),
+    line: &[u8],
+    undone: &Arc<Semaphore>,
+) {
+    let mut registry = ctx.registry.borrow_mut();
+    let is_paired = registry.devices.get(device_id).is_some_and(|d| d.paired);
+    // Before we are paired nothing that counts is longer. It gets the same answer as others: the device may believe that
+    // we are paired.
+    let decoded = if is_paired || line.len() <= packet::MAX_IDENTITY_LEN {
+        packet::decode(line)
+    } else {
+        Ok(Packet::new("too long", serde_json::Map::new()))
+    };
+    match decoded {
+        // An honest one is far shorter. The room is counted for many, and one alone would go past it.
+        Ok(pkt) if line.len() > MAX_UNDONE && pkt.packet_type.starts_with(packet::KVM_PREFIX) => {
+            debug!(
+                "ignoring {} bytes for the mouse from {device_id}",
+                line.len()
+            );
+        }
+        Ok(pkt) => {
+            let size = u32::try_from(line.len().min(undone.available_permits()));
+            let room = size
+                .ok()
+                .and_then(|n| Arc::clone(undone).try_acquire_many_owned(n).ok());
+            registry.handle_packet(device_id, link_id, pkt, room);
+        }
+        Err(e) => debug!("ignoring malformed packet from {device_id}: {e}"),
+    }
+}
+
 /// Reads and writes until the link ends. It always hears the device and [`LinkMsg::Close`], also while the device takes
 /// nothing. Returns whether the link was lost: else we have ended it.
 async fn carry(
@@ -812,6 +851,7 @@ async fn carry(
     // Lives outside the loop: `select!` may drop the read future halfway through a line.
     let mut line_buf = Vec::new();
     let mut waiting = Waiting::new();
+    let undone = Arc::new(Semaphore::new(MAX_UNDONE));
     // Only after `LinkMsg::Check`: when to look, and how many packets had come before.
     let mut check: Option<(tokio::time::Instant, u64)> = None;
     let may_send = |packet_type: &str| {
@@ -824,12 +864,13 @@ async fn carry(
 
     loop {
         tokio::select! {
-            res = read_line_limited(reader, &mut line_buf, packet::MAX_PACKET_LEN) => {
+            res = async {
+                // Room for one byte is enough: a long packet takes what is there.
+                drop(undone.acquire().await);
+                read_line_limited(reader, &mut line_buf, packet::MAX_PACKET_LEN).await
+            } => {
                 match res {
-                    Ok(ReadLine::Line(line)) => match packet::decode(&line) {
-                        Ok(pkt) => (ctx.registry.borrow_mut()).handle_packet(device_id, link_id, pkt),
-                        Err(e) => debug!("ignoring malformed packet from {device_id}: {e}"),
-                    },
+                    Ok(ReadLine::Line(line)) => take(ctx, (device_id, link_id), &line, &undone),
                     Ok(ReadLine::TooLarge) => {
                         debug!("packet from {device_id} exceeded max length, closing link");
                         return false;
@@ -1325,6 +1366,114 @@ mod tests {
             }
         };
         in_time(test).await;
+    }
+
+    /// Our side does nothing with the input for minutes, and then all of it. The time jumps only when nobody can go on.
+    #[cfg(feature = "kvm")]
+    #[tokio::test]
+    async fn what_waits_for_the_mouse_has_a_limit_and_nothing_of_it_is_lost() {
+        use crate::devices::KvmEvent;
+
+        // Small ones, as they are, and long ones: bytes count, and not packets.
+        let test = async |text: usize, count: u32| {
+            let (ctx, id, theirs, (tx, task)) = line(1000, 900).await;
+            let (kvm_tx, mut kvm) = mpsc::unbounded_channel();
+            let addr = SocketAddr::from(([127, 0, 0, 1], 1716));
+            {
+                let mut registry = ctx.registry.borrow_mut();
+                let allowed = registry.trust.set_allowed(&id, &["kvm-receive"], true);
+                allowed.expect("save");
+                registry.set_kvm_tx(kvm_tx);
+                let meta = LinkMeta {
+                    id: id.clone(),
+                    name: "Peer".to_owned(),
+                    device_type: "laptop".to_owned(),
+                    protocol_version: packet::PROTOCOL_VERSION,
+                    cert_der: registry.trust.get(&id).expect("paired").cert_der.clone(),
+                    addr,
+                    ours: addr,
+                    incoming_capabilities: Default::default(),
+                    outgoing_capabilities: Default::default(),
+                    listed: registry.capabilities_for(&[]),
+                    lane_keys: None,
+                };
+                assert_eq!(registry.add_link(meta, tx.clone()), Some((1, true)));
+            }
+            let ready = kvm.recv().await;
+            assert!(matches!(ready, Some(KvmEvent::PeerReady { .. })));
+
+            let body = serde_json::json!({ "x": "x".repeat(text) });
+            // All of the same length. The end of the line does not count.
+            let numbers = 100_000..100_000 + count;
+            let events = |n| Packet::kvm(packet::TYPE_KVM_EVENTS, n, body.clone());
+            let size = packet::encode(&events(numbers.start)).len() - 1;
+            // One that is too long alone does not come at all.
+            let long = serde_json::json!({ "x": "x".repeat(MAX_UNDONE) });
+            let mut all = packet::encode(&Packet::kvm(packet::TYPE_KVM_EVENTS, 1, long));
+            all.extend(numbers.clone().flat_map(|n| packet::encode(&events(n))));
+            assert!(all.len() > 4 * MAX_UNDONE);
+            all.extend(packet::encode(&Packet::ping(None)));
+            let (read, mut write) = tokio::io::split(theirs);
+            let writes = async move { write.write_all(&all).await.map(|()| write) };
+            let writes = tokio::task::spawn_local(writes);
+
+            let idle = || tokio::time::sleep(2 * WRITE_WAIT);
+            idle().await;
+            assert!(kvm.len() * size >= MAX_UNDONE - size, "{}", kvm.len());
+            // Meanwhile the other direction goes on.
+            say(&tx, Packet::ping(Some("still here")));
+            let mut lines = BufReader::new(read).lines();
+            while !(lines.next_line().await.expect("read").expect("a line")).contains("still here")
+            {
+            }
+            for n in numbers.clone() {
+                let Some(KvmEvent::IncomingPacket { packet, room, .. }) = kvm.recv().await else {
+                    panic!("an input");
+                };
+                assert_eq!(packet.body_i64("route"), Some(n.into()), "in order");
+                if n % 100 == 0 {
+                    idle().await;
+                }
+                // With the one that is being done.
+                let waits = (kvm.len() + 1) * size;
+                assert!(waits < MAX_UNDONE + 2 * size, "{waits} bytes after {n}");
+                drop(room);
+            }
+            let open = writes.await.expect("no panic").expect("all is taken");
+            idle().await;
+            assert_eq!(ctx.registry.borrow().devices[&id].pings_received, 1);
+            assert!(!task.is_finished());
+
+            // Full again, and still it can be ended.
+            let mut write = open;
+            let more: Vec<u8> = numbers
+                .clone()
+                .flat_map(|n| packet::encode(&events(n)))
+                .collect();
+            let writes = tokio::task::spawn_local(async move { write.write_all(&more).await });
+            idle().await;
+            assert!(!writes.is_finished());
+            // Another link does not wait for this one.
+            let (ours, mut other) = tokio::io::duplex(1000);
+            let (_tx, mut rx) = mpsc::unbounded_channel();
+            let ping = packet::encode(&Packet::ping(None));
+            other.write_all(&ping).await.expect("room");
+            let (reader, mut writer) = tokio::io::split(ours);
+            let mut reader = BufReader::new(reader);
+            let ends = (&mut reader, &mut writer);
+            let carried = carry(&ctx, (&id, 1), ends, &mut rx, || None, addr);
+            let carried = tokio::time::timeout(2 * WRITE_WAIT, carried).await;
+            assert!(carried.is_err(), "it goes on");
+            assert_eq!(ctx.registry.borrow().devices[&id].pings_received, 2);
+            assert!(tx.send(LinkMsg::Close).is_ok());
+            assert!(!task.await.expect("no panic"), "we have ended it");
+            tokio::time::resume();
+        };
+        in_time(async {
+            test(0, 5000).await;
+            test(20_000, 50).await;
+        })
+        .await;
     }
 
     #[tokio::test(flavor = "current_thread")]

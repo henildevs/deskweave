@@ -242,6 +242,11 @@ mod tests {
         assert_eq!(cert_device_id(cert.der()).as_deref(), Some("subject"));
         let cut = &cert.der()[..cert.der().len() - 1];
         assert_eq!((cert_device_id(cut), cert_spki_der(cut)), (None, vec![]));
+        // Version 1, which rustls refuses: there the parts before the subject are others.
+        let mut old = cert.der().to_vec();
+        let version = old.windows(5).position(|part| part == [0xA0, 3, 2, 1, 2]);
+        old[version.expect("version 3") + 4] = 0;
+        assert_eq!((cert_device_id(&old), cert_spki_der(&old)), (None, vec![]));
     }
 
     #[test]
