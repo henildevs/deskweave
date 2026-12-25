@@ -15,6 +15,8 @@
 - When you control a Linux computer with GNOME or KDE, your pointer comes in at the edge, at the height where it left the other computer, also with
   several screens. Before, it appeared where it was last.
 - When the desktop of such a computer hangs, no key stays pressed there any more. After 5 seconds your pointer comes back to you.
+- After you have locked and unlocked a computer with GNOME, you can control it again right away. Before, you had to turn it off and on again in
+  Weave on that computer. The same when a part of GNOME or KDE has restarted.
 - A computer that is controlled no longer keeps up to 30 MB of memory after a lot of quick mouse movement.
 
 ## 0.1.2

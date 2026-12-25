@@ -43,6 +43,7 @@ const CAPTURE: &str = "org.freedesktop.portal.InputCapture";
 /// The part of the portal that is GNOME's.
 const GNOME: &str = "org.freedesktop.impl.portal.desktop.gnome";
 
+pub(super) const PORTAL_ENDED: &str = "the portal of the desktop ended";
 pub(super) const SILENT: &str = "the desktop does not answer";
 /// On GNOME 46 to 48 the input does not come back if GNOME's part of the portal hangs.
 pub const STUCK: &str = "the desktop does not take the mouse back; if it does not come back by itself, press Super+Shift+Escape";
@@ -135,7 +136,7 @@ fn has_ended(message: &Message) -> bool {
 pub(super) async fn read(bus: &mut MessageStream) -> Result<Message, String> {
     let message = dbus::next(bus).await?;
     match has_ended(&message) {
-        true => Err("the portal of the desktop ended".into()),
+        true => Err(PORTAL_ENDED.into()),
         false => Ok(message),
     }
 }

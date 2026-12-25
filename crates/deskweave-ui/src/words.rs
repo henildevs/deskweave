@@ -540,6 +540,31 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
                 " needs, or it was not ready yet."
             ),
         ),
+        // Why this computer cannot be controlled now, on GNOME and KDE.
+        "after_lock" => (
+            "Your screen was locked",
+            "Until it is unlocked, nobody can control this computer. Then it works again by itself, as soon as somebody comes over the edge.",
+        ),
+        "portal_gone" => (
+            "Your desktop interrupted it",
+            "It works again by itself, as soon as somebody comes over the edge.",
+        ),
+        "stopped_here" => (
+            "It was stopped on this computer",
+            concat!(
+                "By hand, or by the desktop itself. Nobody can control this computer until you turn it on again here, or until ",
+                name!(),
+                " starts again."
+            ),
+        ),
+        "desktop_ended" => (
+            "Your desktop ended it",
+            concat!(
+                "The screen may have been locked, or somebody stopped it. It stays off until you turn it on again here, or until ",
+                name!(),
+                " starts again."
+            ),
+        ),
         // Why a computer with Windows gives the pointer back.
         "raised" => (
             "An administrator's program is in front there",

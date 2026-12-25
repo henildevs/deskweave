@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+#[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+mod again;
 pub mod capture;
 #[cfg(feature = "drag")]
 pub mod carry;
@@ -99,12 +101,17 @@ pub enum KvmCtl {
     Status(oneshot::Sender<Value>),
     Apply {
         config: KvmConfig,
+        /// See [`KvmService::apply`].
+        again: bool,
         reply: oneshot::Sender<Value>,
     },
     /// The user wants the pointer back.
     GoHome,
     /// The backend that [`KvmManager::start_receiving`] opened in the background.
     BackendOpened(Backend),
+    /// The desktop ended the control, or refused it. Whether it is locked, if that can be told.
+    #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+    DesktopEnded(again::End, Option<bool>),
     /// The same for the capture.
     CaptureOpened(Capture),
     CaptureFailed(Reason),
@@ -510,6 +517,8 @@ pub struct KvmManager {
     backend: Backend,
     /// A backend is being opened in the background; its result comes as `BackendOpened`.
     opening: bool,
+    #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+    again: again::Again,
     /// Answers to a change, held until the backend is open.
     waiting: Vec<oneshot::Sender<Value>>,
     ctl_tx: UnboundedSender<KvmCtl>,
@@ -537,6 +546,8 @@ impl KvmManager {
             swap_control: false,
             backend: Backend::none("receive off"),
             opening: false,
+            #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+            again: again::Again::default(),
             waiting: Vec::new(),
             ctl_tx,
             lane_socket: None,
@@ -604,12 +615,25 @@ impl KvmManager {
                 self.look_for_permission().await;
                 let _ = reply.send(self.status_json());
             }
-            KvmCtl::Apply { config, reply } => {
+            KvmCtl::Apply {
+                config,
+                again,
+                reply,
+            } => {
+                if again && self.receive && config.receive {
+                    self.start_receiving();
+                }
                 self.apply_config(config).await;
                 self.waiting.push(reply);
             }
             KvmCtl::GoHome => self.go_home("the user asked for it", None).await,
-            KvmCtl::BackendOpened(backend) => self.on_backend_opened(backend).await,
+            KvmCtl::BackendOpened(backend) => {
+                self.on_backend_opened(backend).await;
+                #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+                self.after_opening().await;
+            }
+            #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+            KvmCtl::DesktopEnded(end, locked) => self.on_desktop_ended(end, locked),
             KvmCtl::CaptureOpened(capture) => self.on_capture_opened(capture).await,
             KvmCtl::CaptureFailed(reason) => self.capture_failed(reason).await,
             #[cfg(feature = "drag")]
@@ -634,10 +658,10 @@ impl KvmManager {
             self.apply_ops(&ops).await;
             self.swap_control = config.swap_control;
         }
-        if config.receive {
-            self.start_receiving();
-        } else {
+        if !config.receive {
             self.stop_receiving().await;
+        } else if !self.receive {
+            self.start_receiving();
         }
         self.configure_sending(config).await;
     }
@@ -649,9 +673,7 @@ impl KvmManager {
         if self.is_active() {
             return;
         }
-        let text = "starting; the desktop may be asking for permission";
-        self.backend = Backend::none(Reason::new("portal_asks", text));
-        self.mark();
+        self.is_starting();
         if self.opening {
             return;
         }
@@ -660,6 +682,12 @@ impl KvmManager {
         tokio::task::spawn_local(async move {
             let _ = ctl_tx.send(KvmCtl::BackendOpened(Backend::open().await));
         });
+    }
+
+    fn is_starting(&mut self) {
+        let text = "starting; the desktop may be asking for permission";
+        self.backend = Backend::none(Reason::new("portal_asks", text));
+        self.mark();
     }
 
     async fn on_backend_opened(&mut self, backend: Backend) {
@@ -697,6 +725,8 @@ impl KvmManager {
 
     pub async fn stop_receiving(&mut self) {
         self.receive = false;
+        #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+        self.not_again();
         let ops = self.end_sessions();
         self.apply_ops(&ops).await;
         self.give_release().await;
@@ -791,6 +821,8 @@ impl KvmManager {
         if self.is_driving_device(device_id) {
             self.go_home("the other computer is gone", None).await;
         }
+        #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+        self.forget_knock(Some(device_id));
         if let Some(mut peer) = self.peers.remove(device_id) {
             let ops = peer.receiver.end_session();
             // Also what another computer typed after it: the queue does not know who sent what, and
@@ -825,6 +857,10 @@ impl KvmManager {
                 "kvm: dropping {} from {device_id} (not receiving)",
                 pkt.packet_type
             );
+            #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+            if self.receive {
+                self.on_knock(device_id, &pkt, Instant::now());
+            }
             return;
         }
         let Some(peer) = self.peers.get_mut(device_id) else {
@@ -1010,7 +1046,10 @@ impl KvmManager {
     pub fn next_timer_deadline(&self) -> Option<Instant> {
         let peers = self.peers.values();
         let silence = peers.filter_map(|peer| peer.receiver.next_silence_deadline());
-        silence.chain(self.sending.deadline()).min()
+        let own = silence.chain(self.sending.deadline());
+        #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+        let own = own.chain(self.again.deadline());
+        own.min()
     }
 
     pub async fn on_tick(&mut self) {
@@ -1024,6 +1063,8 @@ impl KvmManager {
             .flat_map(|peer| peer.receiver.on_tick(now))
             .collect::<Vec<_>>();
         self.apply_ops(&ops).await;
+        #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+        self.knock_tick(now);
         self.drive_tick(now).await;
         #[cfg(any(windows, test))]
         self.try_hung_capture(now).await;
@@ -1088,13 +1129,19 @@ impl KvmManager {
     /// permission is gone, and nothing that we post counts any more.
     async fn backend_ended(&mut self, e: &str) {
         let name = self.backend.name();
-        warn!("kvm: {name} input stopped working: {e}; to retry, allow be-controlled again");
-        let text = match name {
-            "libei" => "Your desktop ended it. It does that when the screen is locked, too.".into(),
-            _ => format!("{name} input stopped working: {e}"),
-        };
+        let text = format!("{name} input stopped working: {e}");
+        #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+        if name == "libei" {
+            // Why, and what to do, comes in a moment.
+            warn!("kvm: {text}");
+            return self.portal_ended(e).await;
+        }
+        warn!("kvm: {text}; to retry, allow be-controlled again");
         let why = (name == "macos").then_some("no_permission");
-        let reason = Reason { text, why };
+        self.backend_gone(Reason { text, why }).await;
+    }
+
+    async fn backend_gone(&mut self, reason: Reason) {
         self.end_sessions();
         self.close_backend(reason).await;
         self.check_driven().await;
@@ -1597,7 +1644,15 @@ pub(crate) mod tests {
                 } else if ask == "off" {
                     // As `deny` does it for the last device.
                     let (config, (reply, off)) = (KvmConfig::default(), oneshot::channel());
-                    assert!(ctl_tx.send(KvmCtl::Apply { config, reply }).is_ok());
+                    assert!(
+                        ctl_tx
+                            .send(KvmCtl::Apply {
+                                config,
+                                again: false,
+                                reply
+                            })
+                            .is_ok()
+                    );
                     off.await.expect("it is off");
                 } else if ask == "nothing" {
                     let mut turns = 0;
@@ -1768,7 +1823,6 @@ pub(crate) mod tests {
     async fn status_and_off_are_answered_while_the_backend_opens() {
         let (ctl_tx, _) = unbounded_channel();
         let mut mgr = KvmManager::new(ctl_tx, Changes::default());
-        mgr.receive = true;
         mgr.opening = true;
 
         let (reply, mut on) = oneshot::channel();
@@ -1777,6 +1831,7 @@ pub(crate) mod tests {
             ..KvmConfig::default()
         };
         let apply = |config: &KvmConfig, reply| KvmCtl::Apply {
+            again: false,
             config: config.clone(),
             reply,
         };
