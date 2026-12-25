@@ -7,7 +7,6 @@
 //! The two are connected by a pair of sockets, with one line of JSON for each message. If one side ends, the
 //! other one hears that at once.
 
-use std::cell::Cell;
 use std::io::ErrorKind;
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
@@ -52,18 +51,12 @@ pub async fn show(
     press: &impl Fn(Press),
     shown: &impl Fn(bool),
     _wait: Option<Duration>,
-    is_first: &mut bool,
+    // A desktop can lose its panel often. This program breaks because something is wrong with it, and one that
+    // breaks each time is not started for ever.
+    _is_first: &mut bool,
 ) -> Result<(), &'static str> {
     let program = program().ok_or("its program is not there")?;
-    let works = Cell::new(false);
-    let shown = |is| {
-        works.set(true);
-        shown(is);
-    };
-    let end = show_with(Command::new(program), changes, view, press, &shown).await;
-    // Only now: one that breaks each time before it shows anything is not started for ever.
-    *is_first |= works.get();
-    end
+    show_with(Command::new(program), changes, view, press, shown).await
 }
 
 /// In `Weave.app` it has a bundle of its own. Beside the daemon macOS would take it for the whole app: a
