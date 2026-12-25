@@ -961,6 +961,14 @@ mod tests {
         }
     }
 
+    /// Reads all that is left from before.
+    async fn rest(capture: &mut WindowsCapture) {
+        while timeout(Duration::from_millis(20), capture.next())
+            .await
+            .is_ok()
+        {}
+    }
+
     /// Windows throws out a hook that was too slow, and tells nobody. Here the test does it. It takes the mouse and the
     /// keyboard of this computer, so it runs only when asked: in CI, alone.
     #[tokio::test]
@@ -987,7 +995,10 @@ mod tests {
             // SAFETY: takes a number. Nobody else hears of it, as when Windows does it.
             assert_ne!(unsafe { UnhookWindowsHookEx(hook as HHOOK) }, 0);
         };
-        let is_step = |captured: &Captured| matches!(captured, Captured::Motion { .. });
+        // One may still be there from before the hook was lost, but then the pointer is not back yet.
+        let is_step = |captured: &Captured| {
+            matches!(captured, Captured::Motion { .. }) && pointer() == Some(middle())
+        };
         let is_key = |captured: &Captured| matches!(captured, Captured::Event(_));
         for _ in 0..3 {
             lose(0);
@@ -995,22 +1006,15 @@ mod tests {
             // Else the mouse works here, and the test shows nothing.
             assert_ne!(pointer(), Some(middle()));
             comes(&mut capture, "a step", || move_by(2, 1), is_step).await;
-            // The step may come a moment before the thread has put the pointer back.
-            let since = Instant::now();
-            while pointer() != Some(middle()) {
-                assert!(since.elapsed() < Duration::from_secs(5), "{:?}", pointer());
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
             // The keyboard was there all the time, and is lost alone now.
             comes(&mut capture, "a key", tap, is_key).await;
             lose(1);
-            while timeout(Duration::from_millis(20), capture.next())
-                .await
-                .is_ok()
-            {}
+            rest(&mut capture).await;
             comes(&mut capture, "a key again", tap, is_key).await;
             lose(0);
             lose(1);
+            move_by(30, 30);
+            rest(&mut capture).await;
             comes(&mut capture, "a step after both", || move_by(2, 1), is_step).await;
             comes(&mut capture, "a key after both", tap, is_key).await;
         }
