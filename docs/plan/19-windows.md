@@ -546,7 +546,7 @@ A build without a feature has none of its code, calls or crates. The switches, t
 | with being driven (19g1) | 2.42 MB: 164 KB more; memory as before. While a device may drive it (tried in a program of our own, because the switch is not there yet; icon off): private 1.6 MB instead of 1.4, 9.4 MB with shared pages instead of 8.3; 0 ms | 2.46 MB: the measured size, rounded up to the next 32 KiB, and one such step more |
 | and with folders (19f2), with everything above | 2.68 MB: 26 KB more (2,680,320 bytes instead of 2,654,720); memory as before | as before, 2,719,744 bytes |
 | and with driving others (19h2), with everything above | 2.73 MB: 23 KB more (2,731,520 bytes instead of 2,708,992; short lists instead of trees for the held keys save 9 KB), 2,739,712 with version 0.1.2; memory as before | 2,752,512 bytes: the measured size, rounded up to the next 32 KiB |
-| and with "always home" (19h3), with everything above | 2.74 MB: 3 KB more (2,742,784 bytes). Allowed to control a device that is away: 1.8 MB of its own, 9.5 MB in all, 0 ms in 30 s | the same; its memory: 2 MB and 10.4 MB, as for being controlled |
+| and with "always home" (19h3), with everything above | 2.74 MB: 2,741,760 bytes, after 2,739,712 with 19h2; the second tidy-up (#146) came in between. Allowed to control a device that is away: 1.8 MB of its own, 9.5 MB in all, 0 ms in 30 s | the same; its memory: 2 MB and 10.4 MB, as for being controlled |
 | Everything | 2.7 to 3.0 MB, a guess | 3.5 MB |
 | Command | 0.30 MB, without `files` (R6); 0.32 MB with half of the C runtime inside (19c1) | 0.33 MB for now, 0.6 MB in the end |
 | Window, with its service (19c2) | 5.94 MB; private 6.9 MB, 25 MB with shared pages; 0 or 16 ms at rest | 6.3 MB; private 8 MB, 28 MB; 35 ms |
