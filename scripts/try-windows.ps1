@@ -370,6 +370,9 @@ try {
     $null = New-Item -ItemType Directory "$place\deskweave-new" # left by an update that was cut off
     Copy-Item "$place\deskweave-ui.exe" "$place\deskweave-new"
     $held = [IO.File]::Open("$place\licences.txt", 'Open', 'Read', 'None')
+    Remove-Weave
+    if (Get-Ours) { throw 'removing it without a word has opened it' }
+    if (!(Test-Path "$place\uninstall.exe")) { throw 'it was removed although a file was held' }
     $null = Start-Process "$place\uninstall.exe"
     $page = Get-Page
     Press $page ([Win]::GetDlgItem($page, 1))

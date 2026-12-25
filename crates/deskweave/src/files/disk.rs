@@ -72,6 +72,8 @@ pub struct Fake {
     pub free_bytes: Option<AtomicU64>,
     /// Gets smaller with every file and folder in a folder.
     pub free_files: Option<AtomicU64>,
+    /// Until a file is there that has "cloud" in its name.
+    pub fetching: Duration,
 }
 
 static FAKE: OnceLock<Fake> = OnceLock::new();
@@ -84,6 +86,7 @@ impl Fake {
             delay: Duration::from_millis(number("DESKWEAVE_DISK_DELAY_MS").unwrap_or(0)),
             free_bytes: number("DESKWEAVE_DISK_FREE_BYTES").map(AtomicU64::new),
             free_files: number("DESKWEAVE_DISK_FREE_FILES").map(AtomicU64::new),
+            fetching: Duration::from_millis(number("DESKWEAVE_DISK_CLOUD_MS").unwrap_or(0)),
         });
     }
 }
@@ -472,6 +475,12 @@ impl Source {
         // that comes before the other side hears of it: it gives up after 30 s without a byte. A whole block, see
         // `read_exactly`.
         let _some = file.read(&mut vec![0; 4096])?;
+        if let Some(fake) = FAKE
+            .get()
+            .filter(|_| path.to_string_lossy().contains("cloud"))
+        {
+            std::thread::sleep(fake.fetching);
+        }
         file.rewind()?;
         let modified = meta.modified().ok();
         let modified = modified.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok());

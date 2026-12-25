@@ -25,6 +25,11 @@ if (Get-Process UserOOBEBroker, WWAHost, CloudExperienceHost* -ErrorAction Silen
     Stop-Process -Force -Name UserOOBEBroker, WWAHost, CloudExperienceHost*, explorer -ErrorAction SilentlyContinue
 }
 
+# On ARM something asks each 90 s to update WSL, in a console in front of the tests. This starts a program that only ends.
+$wsl = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\wsl.exe'
+$null = New-Item -Force $wsl
+Set-ItemProperty $wsl Debugger "$env:windir\System32\systray.exe"
+
 cargo test -p deskweave -p deskweave-core --locked --no-default-features --features $Features --no-fail-fast -- --show-output |
     Tee-Object -Variable said
 if ($LASTEXITCODE) { exit 1 }
@@ -42,7 +47,7 @@ cargo test -p deskweave --locked --no-default-features --features $Features --te
 if ($LASTEXITCODE) { exit 1 }
 Remove-Item env:DESKWEAVE_TEST_KVM
 $passed = @($driven -match '^test by_windows::\S+ \.\.\. ok$').Count
-$there = @(Select-String '^#\[test\]' crates/deskweave/tests/kvm/windows.rs).Count
+$there = @(Select-String '^#\[test\]' crates/deskweave/tests/kvm/windows*.rs).Count
 if ($driven -match 'skipped \(' -or !$there -or $passed -ne $there) { throw "not everything was tested: $passed of $there" }
 
 # All programs share one clipboard. So its tests run alone, one after the other.

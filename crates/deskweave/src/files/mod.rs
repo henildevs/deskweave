@@ -220,7 +220,6 @@ use Direction::{In, Out};
 
 /// What all files of one job of a device say, and which one came first. So its next one is known, and is not mixed
 /// up with the same files sent once more: they begin with the first one again.
-#[derive(Clone)]
 struct Job {
     files: u64,
     bytes: u64,
