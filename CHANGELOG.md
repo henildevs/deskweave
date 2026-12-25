@@ -6,6 +6,7 @@
   connection was back, and you had to cancel again.
 - A file that is only in a cloud drive (OneDrive, iCloud) can take its time: it is fetched before the other computer hears of it. Before, that one gave
   up after 30 seconds, and the files behind it were lost, too.
+- On Linux, an old pop-up about dragged files no longer stays on the screen beside the new one, if the desktop refuses to change it.
 
 ## 0.1.2
 

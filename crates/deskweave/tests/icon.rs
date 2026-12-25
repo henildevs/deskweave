@@ -873,6 +873,13 @@ mod dragged {
         assert!(shown.len() <= 6, "{} for one file", shown.len());
         let loud = shown.iter().filter(|s| s.urgency == 2).count();
         assert_eq!(loud, 1, "{shown:?}");
+        // Only the newest one stays. The others would say for ever that the files are still to come.
+        let mut there: Vec<_> = shown.iter().filter(|s| s.replaces == 0).collect();
+        let newest = there.pop().expect("one");
+        assert!(!there.is_empty(), "{shown:?}");
+        let closed = closed(&desktop);
+        assert!(there.iter().all(|s| closed.contains(&s.id)), "{shown:?}");
+        assert!(!closed.contains(&newest.id), "{shown:?}");
     }
 
     #[test]
