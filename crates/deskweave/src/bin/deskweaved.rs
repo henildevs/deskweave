@@ -26,17 +26,15 @@ Environment:
 
 fn logger(level: &str) -> env_logger::Builder {
     let mut builder = env_logger::Builder::new();
-    // A directive for one of their modules would win over the two below.
+    // A directive for one of its modules would win over the one below.
     let is_ours = |directive: &&str| {
         let name = directive.trim_start();
-        !name.starts_with("input_emulation") && !name.starts_with("input_capture")
+        !name.starts_with("input_capture")
     };
     let level: Vec<_> = level.split(',').filter(is_ours).collect();
     builder
         .parse_filters(&level.join(","))
-        // It writes the keys it injects to its warnings and traces: what the user types.
-        .filter_module("input_emulation", log::LevelFilter::Error)
-        // The same for the keys it captures, in its debug messages.
+        // It writes the keys it captures to its debug messages: what the user types.
         .filter_module("input_capture", log::LevelFilter::Info)
         // Other devices write some of the text. It must not make lines, control the terminal, or
         // fill the disk.
@@ -97,13 +95,10 @@ mod tests {
     #[test]
     fn typed_keys_never_reach_the_log() {
         assert!(enabled("trace", "deskweave::kvm", Level::Trace));
-        assert!(!enabled("trace", "input_emulation::wlroots", Level::Warn));
-        assert!(enabled("trace", "input_emulation", Level::Error));
         assert!(!enabled("trace", "input_capture::libei", Level::Debug));
         assert!(enabled("trace", "input_capture", Level::Info));
 
-        let filter = "input_emulation::wlroots=trace, input_capture::libei=trace,warn";
-        assert!(!enabled(filter, "input_emulation::wlroots", Level::Warn));
+        let filter = "input_capture::libei=trace,warn";
         assert!(!enabled(filter, "input_capture::libei", Level::Debug));
         assert!(enabled(filter, "deskweave", Level::Warn));
         assert!(!enabled(filter, "deskweave", Level::Info));

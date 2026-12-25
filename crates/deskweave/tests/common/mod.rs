@@ -8,6 +8,8 @@ pub mod desktop;
 pub mod panel;
 pub mod peer;
 pub mod put_program;
+#[cfg(target_os = "linux")]
+pub mod sway;
 pub mod watcher;
 
 use std::fs;

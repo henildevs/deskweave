@@ -12,11 +12,13 @@
   minute or longer. What waits for such a device can no longer fill the memory.
 - A picture that you copy reaches all your devices. Before, only four got it, and nothing told you about the fifth.
 - On Linux, an old pop-up about dragged files no longer stays on the screen beside the new one, if the desktop refuses to change it.
-- When you control a Linux computer with GNOME or KDE, your pointer comes in at the edge, at the height where it left the other computer, also with
+- When you control a Linux computer with GNOME, KDE, sway or a similar desktop, your pointer comes in at the edge, at the height where it left the other computer, also with
   several screens. Before, it appeared where it was last.
 - When the desktop of such a computer hangs, no key stays pressed there any more. After 5 seconds your pointer comes back to you.
 - After you have locked and unlocked a computer with GNOME, you can control it again right away. Before, you had to turn it off and on again in
   Weave on that computer. The same when a part of GNOME or KDE has restarted.
+- On sway and similar desktops, a computer without a keyboard of its own can be controlled, too. When you change the keyboard layout there, what you
+  type from the other computer follows, and Caps Lock is as on the computer where you type.
 - A computer that is controlled no longer keeps up to 30 MB of memory after a lot of quick mouse movement.
 
 ## 0.1.2
