@@ -20,7 +20,7 @@ Only public protocol texts, crates under MIT or Apache, and tries. No source of 
 | KDE: another computer comes in through a new edge | asks, and the mouse part of Weave stands still, very likely until the answer, as was found on GNOME 51 | does not stand still. Whether it asks: to be tried (step 1) |
 | KDE: the part for permissions ends or hangs while your pointer is away | may stay away | comes home, as on GNOME; to be tried (step 1) |
 | GNOME 51.0: another computer comes in through a new edge | asks, and the edge is dead after it | works (step 2) |
-| GNOME 51.0: a file or text dragged to the edge | hangs in 4 of 140 | **hangs in 9 and 19 of 140** (two tries), until the next click (step 2, decision 1) |
+| GNOME 51.0: a file or text dragged to the edge | hangs in 4 of 140 | **hangs in 9 and 19 of 140** (two tries), until the next click (step 2) |
 | GNOME 45 and 47 | works | **not possible**, and the app says so (step 2). See below: hardly anybody has them |
 | sway: the screen is locked while your pointer is away | noticed at the next touch of the edge | at once (step 3) |
 | KDE, sway: another computer controls this one, and a hand here pushes at the edge | the first key that it sends can get lost | it does not (KDE step 1, sway step 3) |
@@ -98,7 +98,7 @@ Each is a pull request of its own, useful alone, and nothing has to follow it. L
 **Step 1** also brings a test on a real KDE into CI, beside `gnome`: Fedora 45 in a container, when `kvm` changes, about 3 minutes. The harness exists (`desk.py` of the tries of 04f), about 200 lines.
 The height: `Activated` tells the place already, we only throw it away. `Captured::Push` uses "there is a place" as a sign for a drag today; that has to be a field of its own first, or drags change.
 
-**Step 2** is small, but it takes something away: see decisions 1 and 2. With it goes the abort at the end after the portal was started anew.
+**Step 2** is small, but it takes something away: see "Decided". With it goes the abort at the end after the portal was started anew.
 
 **Step 3** also: `tests/deps.rs` forbids both names; `deny.toml` loses lan-mouse in `allow-git`; the log filters, `docs/architecture.md` and `docs/features.md` are put right. `licences.txt` is made from the tree.
 
@@ -149,13 +149,14 @@ Planted mistakes, at least: no `Enable` after new edges; GNOME's name on KDE; a 
 - **Step 3:** three working days until 20 of 20 on sway 1.9, 1.12 and labwc. If not, the library's layer shell stays. 503 of the 600 KB are won by then.
 - None of the steps changes the queue, the rules of a push or `Repair`. If one needs to, it is too big: back to this plan.
 
-## Decisions
+## Decided
 
-| | Question | Proposal |
-|---|---|---|
-| 1 | **GNOME 51.0** (Ubuntu 26.10): ours with 9 or 19 hanging drags of 140, or "not possible"? | **Ours.** The library hangs, too (4 of 140; of files out of X11 programs 7 of 20, ours 4 of 20), and its edge was dead after another computer had come in through a new one (3 of 3). A hanging file goes with the next click; a dead edge needs a restart. GNOME 45 and 47: "not possible" |
-| 2 | **KDE 6.6 and 6.7**: in the tries of 04f the tools did not get 6.3 and 6.6 to run. Merge step 2 if that stays so? | One day more for the tools. Then **yes if 6.7 or 6.6 works**, not with 6.8 alone: Ubuntu 26.04 and 26.10 have the older ones, and after step 2 there is no way back to the library |
-| 3 | **KDE: portal or strips?** Strips would be one way for all but GNOME, and never ask | **Portal.** KDE wants to be asked, and it is proven. Strips only if step 1 stops |
+26 December:
+
+1. **GNOME 51.0 and unknown newer versions get our own code** when the library goes. The loss is named in the docs: 9 and 19 of 140 drags hung in two tries, against 4 of 140 with the library; of files out of X11 programs
+   4 of 20 against 7 of 20. The library's edge was dead after another computer had come in through a new one (3 of 3). **GNOME 45 and 47 become "not possible"**, with a plain sentence. 04e part 3 opens ours from 51.2 on; step 2 only takes that lower limit away.
+2. **Step 2 is not merged before KDE 6.6 or 6.7 has been tried.** Ubuntu 26.04 and 26.10 have those, and after step 2 there is no way back to the library. In the tries of 04f the tools did not get 6.3 and 6.6 to run; they get one day more.
+3. **KDE goes through the portal.** It wants to be asked, and the first try worked. Strips, which would never ask, stay the way out if step 1 stops.
 
 ## Sources
 
