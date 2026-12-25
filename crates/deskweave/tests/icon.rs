@@ -652,6 +652,16 @@ mod dragged {
 
     /// The file manager of the test: the files that it is to show, and what lets it come to the front.
     fn shown_files(desktop: &Desktop, press: impl FnOnce()) -> (Vec<String>, String) {
+        let files = shown_files_in(desktop, Duration::from_secs(10), press);
+        files.expect("nobody asked")
+    }
+
+    /// `None`: it was not asked for so long after `press`.
+    fn shown_files_in(
+        desktop: &Desktop,
+        limit: Duration,
+        press: impl FnOnce(),
+    ) -> Option<(Vec<String>, String)> {
         use zbus::export::futures_core::Stream;
         let runtime = runtime();
         let bus = runtime.block_on(connect(&desktop.address()));
@@ -670,8 +680,8 @@ mod dragged {
                 }
             }
         };
-        let call = async { tokio::time::timeout(Duration::from_secs(10), call).await };
-        runtime.block_on(call).expect("nobody asked")
+        let call = async { tokio::time::timeout(limit, call).await };
+        runtime.block_on(call).ok()
     }
 
     #[test]
@@ -891,6 +901,70 @@ mod dragged {
         wait_for(&desktop, "1 file is in Downloads", "From Stbudio.");
     }
 
+    /// Its files are not told either: the program forgets it when enough others have come.
+    #[test]
+    fn dragged_files_that_were_stopped_are_never_told_again() {
+        if is_skipped() {
+            return;
+        }
+        let desktop = Desktop::start(PLASMA);
+        let daemon = start(&desktop, &["files", "be-controlled"], 100);
+        let peer = pair(&daemon, "a");
+        enter(&peer, 1, 3);
+        let shown = wait_for(&desktop, "3 files from Stbudio", HOVER);
+        let_go(&peer, 1, 3);
+        file(&peer, "a", 3);
+        let mut stopped = json!(null);
+        wait_until("it is stopped", || {
+            stopped = call(&daemon, "files", json!({}))["transfers"][0]["id"].clone();
+            let args = json!({ "cancel": stopped });
+            let args = args.as_object().cloned().expect("a map");
+            daemon.ipc_call("files", args).ok
+        });
+        wait_until("it goes", || closed(&desktop).contains(&shown.id));
+        let told = about_files(&desktop).len();
+        for _ in 0..21 {
+            file(&peer, "b", 1);
+        }
+        wait_until("it is forgotten", || {
+            let list = call(&daemon, "files", json!({}));
+            let list = list["transfers"].as_array().expect("a list");
+            list.iter()
+                .all(|t| t["id"] != stopped && t["state"] == "done")
+        });
+        // Longer than a drop may need to begin.
+        thread::sleep(Duration::from_secs(11));
+        let shown = about_files(&desktop);
+        assert_eq!(shown.len(), told, "{:?}", shown.last());
+        enter(&peer, 2, 1);
+        let_go(&peer, 2, 1);
+        file(&peer, "c", 1);
+        wait_for(&desktop, "1 file is in Downloads", "From Stbudio.");
+    }
+
+    /// Another program answers when the pop-up is changed, and says that its button was pressed.
+    #[test]
+    fn dragged_files_and_a_change_that_another_program_answers() {
+        if is_skipped() {
+            return;
+        }
+        let desktop = Desktop::start(PLASMA);
+        let daemon = start(&desktop, &["files", "be-controlled"], 100);
+        let peer = pair(&daemon, "a");
+        enter(&peer, 1, 2);
+        wait_for(&desktop, "2 files from Stbudio", HOVER);
+        // The icon knows by now who shows it.
+        thread::sleep(A_MOMENT);
+        let asked = shown_files_in(&desktop, Duration::from_secs(1), || {
+            desktop.during(During::Forge);
+            let_go(&peer, 1, 1);
+            file(&peer, "a", 1);
+            wait_for(&desktop, "1 file is in Downloads", "From Stbudio.");
+            wait_until_calm(&desktop);
+        });
+        assert!(asked.is_none(), "{asked:?}");
+    }
+
     #[test]
     fn dragged_files_and_a_slow_disk_that_says_the_folder_late() {
         if is_skipped() {
@@ -1066,10 +1140,11 @@ mod dragged {
         let_go(&peer, 2, 1);
         let mut file = large_file(&peer);
         file.write_all(&[7; 40]).expect("write");
-        let part = wait_for(&desktop, title, "On the way to Downloads: 40 %");
+        wait_for(&desktop, title, "On the way to Downloads: 40 %");
         // A change can cross the press, so it may need another one.
         let stays_closed = (0..3).any(|_| {
-            desktop.close(part.id, 2);
+            // It has another number if the press came between the first two calm words.
+            desktop.close(about_files(&desktop).pop().expect("one").id, 2);
             thread::sleep(A_MOMENT);
             let told = about_files(&desktop).len();
             thread::sleep(Duration::from_millis(2200));

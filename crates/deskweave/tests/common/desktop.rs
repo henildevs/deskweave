@@ -447,8 +447,10 @@ async fn handle(
                     let lie = lie.reply_serial(next).build(&name).expect("a reply");
                     other.send(&lie).await.expect("send");
                     let caller = header.sender().map(ToString::to_string);
-                    let press = signal("ActionInvoked", caller, &(id + 1, "look"));
-                    other.send(&press).await.expect("send");
+                    for key in ["look", "show"] {
+                        let press = signal("ActionInvoked", caller.clone(), &(id + 1, key));
+                        other.send(&press).await.expect("send");
+                    }
                     ask_bus(&other, "GetId", &()).await.expect("an answer");
                 }
                 Some(During::Silence) => return,

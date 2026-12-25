@@ -83,12 +83,16 @@ pub fn look(
         if !registry.allows(device, needs) {
             return false;
         }
+        if let Job::Stopped(_) = carried.job {
+            jobs.push((comes, device.clone(), carried.job));
+            return true;
+        }
         // The other computer sends one after the other, in the order of the drags.
         let mut before = jobs.iter().rev();
         let before = before.find(|j| (j.0, &j.1) == (comes, device) && j.2 != Job::Never);
         let after = match before.map(|j| j.2) {
             Some(Job::Open) => None,
-            Some(Job::Is(id)) => Some(id),
+            Some(Job::Is(id) | Job::Stopped(id)) => Some(id),
             _ => Some(0),
         };
         let dropped = carried.let_go.map(|at| match (carried.job, after) {
@@ -103,13 +107,14 @@ pub fn look(
         let said = stage(progress, now);
         let dropped = dropped.and_then(Result::ok);
         carried.job = match (&dropped, said.stage) {
+            (Some(dropped), None) => Job::Stopped(dropped.id),
             (Some(dropped), _) => Job::Is(dropped.id),
             (None, Some(Stage::End)) => Job::Never,
             _ => carried.job,
         };
         jobs.push((comes, device.clone(), carried.job));
         again = [again, said.again].into_iter().flatten().min();
-        // It was stopped here. The next drag must still know which transfer this one was.
+        // It was stopped here.
         let Some(stage) = said.stage else {
             return true;
         };

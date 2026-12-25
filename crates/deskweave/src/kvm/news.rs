@@ -53,6 +53,9 @@ pub enum Job {
     #[default]
     Open,
     Is(u64),
+    /// It was stopped here. Nothing more is said of it, also when `files` has forgotten it. The next drag
+    /// still has to know its number. It goes as any drag does, see [`MAX_DRAGS`].
+    Stopped(u64),
     /// It did not begin in time.
     Never,
 }

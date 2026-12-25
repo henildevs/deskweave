@@ -898,8 +898,9 @@ mod drag_tests {
                 let begin = Instant::now();
                 // Also while it takes long, the end is the only word.
                 let note = loop {
-                    let mut notes =
-                        crate::dropped::look(&mut news, &ctx.registry.borrow(), &files).0;
+                    let (mut notes, _, needs_folder) =
+                        crate::dropped::look(&mut news, &ctx.registry.borrow(), &files);
+                    assert!(!needs_folder, "nothing comes here");
                     notes.retain(|note| note.number == news.number);
                     if let Some(note) = notes.pop() {
                         break note;

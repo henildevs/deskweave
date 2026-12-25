@@ -331,11 +331,12 @@ pub fn not_got(all: &Value) -> Option<Vec<Value>> {
     Some(transfers.iter().filter(failed).cloned().collect())
 }
 
-/// The number of the last files that came, and who they came from.
-pub fn newest(all: &Value) -> Option<(Value, String)> {
+/// The number of the last files that came, who they came from, and the path of one.
+pub fn newest(all: &Value) -> Option<(Value, String, String)> {
     let came = |t: &&Value| t["direction"] == "in" && t["kind"] == "file" && t["state"] == "done";
     let newest = list(&all["files"]["transfers"]).find(came)?;
-    Some((newest["id"].clone(), text(&newest["device"])))
+    let path = text(&newest["received"][0]["path"]);
+    Some((newest["id"].clone(), text(&newest["device"]), path))
 }
 
 /// The last files that came from a device, the newest first.
