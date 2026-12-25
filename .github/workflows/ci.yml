@@ -65,7 +65,7 @@ jobs:
             ~/.rustup/toolchains/[0-9]*
             ~/.rustup/update-hashes
           key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-v2-${{ hashFiles('rust-toolchain.toml') }}
-      - run: rustup show active-toolchain
+      - run: rustup show active-toolchain || rustup show active-toolchain || rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # rust-cache does not see a change of [profile] by itself, and would go on with builds that no longer fit.
@@ -100,7 +100,7 @@ jobs:
             ~/.rustup/toolchains/[0-9]*
             ~/.rustup/update-hashes
           key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-v2-${{ hashFiles('rust-toolchain.toml') }}
-      - run: rustup show active-toolchain
+      - run: rustup show active-toolchain || rustup show active-toolchain || rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.target }}-${{ hashFiles('Cargo.toml') }}
@@ -130,7 +130,7 @@ jobs:
             ~/.rustup/toolchains/[0-9]*
             ~/.rustup/update-hashes
           key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-v2-${{ hashFiles('rust-toolchain.toml') }}
-      - run: rustup show active-toolchain
+      - run: rustup show active-toolchain || rustup show active-toolchain || rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ hashFiles('Cargo.toml') }}
@@ -164,7 +164,7 @@ jobs:
             ~/.rustup/toolchains/[0-9]*
             ~/.rustup/update-hashes
           key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-v2-${{ hashFiles('rust-toolchain.toml') }}
-      - run: rustup show active-toolchain
+      - run: rustup show active-toolchain || rustup show active-toolchain || rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ hashFiles('Cargo.toml') }}
@@ -306,7 +306,7 @@ jobs:
             ~/.rustup/toolchains/[0-9]*
             ~/.rustup/update-hashes
           key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-v2-${{ hashFiles('rust-toolchain.toml') }}
-      - run: rustup show active-toolchain
+      - run: rustup show active-toolchain || rustup show active-toolchain || rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ hashFiles('Cargo.toml') }}
@@ -365,7 +365,7 @@ jobs:
             ~/.rustup/toolchains/[0-9]*
             ~/.rustup/update-hashes
           key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-v2-${{ hashFiles('rust-toolchain.toml') }}
-      - run: rustup show active-toolchain
+      - run: rustup show active-toolchain || rustup show active-toolchain || rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ hashFiles('Cargo.toml') }}
@@ -415,7 +415,7 @@ jobs:
             ~/.rustup/toolchains/[0-9]*
             ~/.rustup/update-hashes
           key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-v2-${{ hashFiles('rust-toolchain.toml') }}
-      - run: rustup show active-toolchain
+      - run: rustup show active-toolchain || rustup show active-toolchain || rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ hashFiles('Cargo.toml') }}
@@ -451,7 +451,7 @@ jobs:
             ~/.rustup/toolchains/[0-9]*
             ~/.rustup/update-hashes
           key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-v2-${{ hashFiles('rust-toolchain.toml') }}
-      - run: rustup show active-toolchain
+      - run: rustup show active-toolchain || rustup show active-toolchain || rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ hashFiles('Cargo.toml') }}
@@ -506,7 +506,7 @@ jobs:
             ~/.rustup/toolchains/[0-9]*
             ~/.rustup/update-hashes
           key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-v2-${{ hashFiles('rust-toolchain.toml') }}
-      - run: rustup show active-toolchain
+      - run: rustup show active-toolchain || rustup show active-toolchain || rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ hashFiles('Cargo.toml') }}
@@ -547,7 +547,7 @@ jobs:
             ~/.rustup/toolchains/[0-9]*
             ~/.rustup/update-hashes
           key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-v2-${{ hashFiles('rust-toolchain.toml') }}
-      - run: rustup show active-toolchain
+      - run: rustup show active-toolchain || rustup show active-toolchain || rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ hashFiles('Cargo.toml') }}
@@ -574,7 +574,7 @@ jobs:
             ~/.rustup/toolchains/[0-9]*
             ~/.rustup/update-hashes
           key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-v2-${{ hashFiles('rust-toolchain.toml') }}
-      - run: rustup show active-toolchain
+      - run: rustup show active-toolchain || rustup show active-toolchain || rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ hashFiles('Cargo.toml') }}
@@ -605,7 +605,7 @@ jobs:
             ~/.rustup/toolchains/[0-9]*
             ~/.rustup/update-hashes
           key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-v2-${{ hashFiles('rust-toolchain.toml') }}
-      - run: rustup show active-toolchain
+      - run: rustup show active-toolchain || rustup show active-toolchain || rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ hashFiles('Cargo.toml') }}
@@ -629,7 +629,7 @@ jobs:
             ~/.rustup/toolchains/[0-9]*
             ~/.rustup/update-hashes
           key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-v2-${{ hashFiles('rust-toolchain.toml') }}
-      - run: rustup show active-toolchain
+      - run: rustup show active-toolchain || rustup show active-toolchain || rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ hashFiles('Cargo.toml') }}
@@ -714,7 +714,7 @@ jobs:
             ~/.rustup/toolchains/[0-9]*
             ~/.rustup/update-hashes
           key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-v2-${{ hashFiles('rust-toolchain.toml') }}
-      - run: rustup show active-toolchain
+      - run: rustup show active-toolchain || rustup show active-toolchain || rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: gnome-${{ hashFiles('Cargo.toml') }}
@@ -765,7 +765,7 @@ jobs:
             ~/.rustup/toolchains/[0-9]*
             ~/.rustup/update-hashes
           key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-v2-${{ hashFiles('rust-toolchain.toml') }}
-      - run: rustup show active-toolchain
+      - run: rustup show active-toolchain || rustup show active-toolchain || rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: interop-profile-${{ hashFiles('Cargo.toml') }}
@@ -815,7 +815,7 @@ jobs:
             ~/.rustup/toolchains/[0-9]*
             ~/.rustup/update-hashes
           key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-v2-${{ hashFiles('rust-toolchain.toml') }}
-      - run: rustup show active-toolchain
+      - run: rustup show active-toolchain || rustup show active-toolchain || rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: interop-profile-${{ hashFiles('Cargo.toml') }}

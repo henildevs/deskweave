@@ -24,7 +24,8 @@ case "$image" in
     tools=(xvfb x11-utils xdotool desktop-file-utils appstream) file=$file.deb
     version=(dpkg-query -W -f '${Version}' deskweave) list=(dpkg-query -L deskweave) ;;
   fedora:*)
-    install=(dnf install -yq --setopt=install_weak_deps=False --setopt=tsflags=)
+    # A server that sends less than 100 kB/s for 10 s is left for the next one. With dnf's own 1 kB/s, a slow one took all the time.
+    install=(dnf install -yq --setopt=install_weak_deps=False --setopt=tsflags= --setopt=timeout=10 --setopt=minrate=100k)
     update=("${install[@]}" --disablerepo=* "/new/$file.rpm") remove=(dnf remove -yq --disablerepo=* deskweave)
     tools=(xorg-x11-server-Xvfb xwininfo xdotool desktop-file-utils appstream) file=$file.rpm
     version=(rpm -q --qf '%{VERSION}' deskweave) list=(rpm -ql deskweave) ;;
