@@ -1130,9 +1130,13 @@ mod tests {
     }
 
     /// [`carry`] with a device whose side of the line the test holds, where only `room` bytes are on their way at a time.
+    /// It takes `held` more at once than the line, and sends them later, as TLS does.
     /// From here on the clock is paused: time passes only when everybody waits. Not before, because a real connection is
     /// made first, and a paused clock jumps ahead while the network works.
-    async fn line(room: usize) -> (Rc<LinkContext>, String, tokio::io::DuplexStream, Carried) {
+    async fn line(
+        room: usize,
+        held: usize,
+    ) -> (Rc<LinkContext>, String, tokio::io::DuplexStream, Carried) {
         let it = paired().await;
         tokio::time::pause();
         let (ours, theirs) = tokio::io::duplex(room);
@@ -1140,8 +1144,7 @@ mod tests {
         let (ctx, id) = (Rc::clone(&it.ctx), it.id.clone());
         let task = tokio::task::spawn_local(async move {
             let (reader, writer) = tokio::io::split(ours);
-            // It takes more at once than the line, and sends it later, as TLS does.
-            let mut writer = tokio::io::BufWriter::with_capacity(900, writer);
+            let mut writer = tokio::io::BufWriter::with_capacity(held, writer);
             let mut reader = BufReader::new(reader);
             let ends = (&mut reader, &mut writer);
             carry(&it.ctx, (&it.id, 1), ends, &mut rx, || None, it.addr).await
@@ -1168,7 +1171,7 @@ mod tests {
     #[tokio::test]
     async fn a_slow_device_keeps_its_link_and_one_that_takes_nothing_loses_it() {
         let test = async {
-            let (_ctx, _id, mut theirs, (tx, task)) = line(1000).await;
+            let (_ctx, _id, mut theirs, (tx, task)) = line(1000, 900).await;
             let texts: Vec<_> = (0..10).map(|n| n.to_string().repeat(3000)).collect();
             for text in &texts {
                 say(&tx, Packet::ping(Some(text)));
@@ -1206,7 +1209,7 @@ mod tests {
     async fn what_was_said_before_the_end_still_arrives() {
         let test = async {
             for reads in [true, false] {
-                let (_ctx, _id, mut theirs, (tx, task)) = line(1000).await;
+                let (_ctx, _id, mut theirs, (tx, task)) = line(1000, 900).await;
                 say(&tx, Packet::ping(Some(&"x".repeat(3000))));
                 say(&tx, Packet::pair_reject());
                 assert!(tx.send(LinkMsg::Close).is_ok());
@@ -1235,7 +1238,7 @@ mod tests {
     #[tokio::test]
     async fn a_packet_that_was_begun_is_finished_also_without_the_right() {
         let test = async {
-            let (ctx, id, mut theirs, (tx, _task)) = line(20).await;
+            let (ctx, id, mut theirs, (tx, _task)) = line(20, 900).await;
             let share = |text: &str| {
                 let body = serde_json::json!({ "text": text });
                 let body = body.as_object().expect("an object").clone();
@@ -1263,7 +1266,7 @@ mod tests {
     #[tokio::test]
     async fn what_was_taken_does_not_count_as_waiting() {
         let test = async {
-            let (_ctx, _id, theirs, (tx, _task)) = line(100_000).await;
+            let (_ctx, _id, theirs, (tx, _task)) = line(100_000, 900).await;
             let mut lines = BufReader::new(theirs).lines();
             let long = "x".repeat(900_000);
             for _ in 0..2 * MAX_WAITING / long.len() {
@@ -1280,42 +1283,46 @@ mod tests {
     async fn steps_of_the_mouse_become_one_and_nothing_else_does() {
         const LAST: u32 = 40_000;
         let test = async {
-            let (ctx, id, mut theirs, (tx, task)) = line(20).await;
-            let choose = |feature, on| {
-                let trust = &mut ctx.registry.borrow_mut().trust;
-                trust.set_allowed(&id, &[feature], on).expect("save");
-            };
-            choose(crate::features::KVM_SEND, true);
-            let kvm = |packet_type, n: u32| {
-                say(&tx, Packet::kvm(packet_type, n, serde_json::json!({})));
-            };
-            kvm(packet::TYPE_KVM_MOVE, 1);
-            // It is begun, so it has to be finished.
-            tokio::time::sleep(Duration::from_millis(1)).await;
-            // So many that they would not fit if each one counted.
-            for n in 2..=LAST {
-                kvm(packet::TYPE_KVM_MOVE, n);
-            }
-            kvm(packet::TYPE_KVM_EVENTS, LAST + 1);
-            kvm(packet::TYPE_KVM_EVENTS, LAST + 2);
-            kvm(packet::TYPE_KVM_MOVE, LAST + 3);
-            say(&tx, Packet::new(packet::TYPE_SHARE, serde_json::Map::new()));
-            kvm(packet::TYPE_KVM_MOVE, LAST + 4);
-            kvm(packet::TYPE_KVM_MOVE, LAST + 5);
-            tokio::time::sleep(Duration::from_millis(1)).await;
-            // It waited while the device lost the right.
-            choose("files-send", false);
-            assert!(tx.send(LinkMsg::Close).is_ok());
+            // With 1 the first step is only begun, with 900 it is taken whole.
+            for held in [1, 900] {
+                let (ctx, id, mut theirs, (tx, task)) = line(20, held).await;
+                let choose = |feature, on| {
+                    let trust = &mut ctx.registry.borrow_mut().trust;
+                    trust.set_allowed(&id, &[feature], on).expect("save");
+                };
+                choose(crate::features::KVM_SEND, true);
+                let kvm = |packet_type, n: u32| {
+                    say(&tx, Packet::kvm(packet_type, n, serde_json::json!({})));
+                };
+                kvm(packet::TYPE_KVM_MOVE, 1);
+                // Begun or taken whole: it has to arrive.
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                // So many that they would not fit if each one counted.
+                for n in 2..=LAST {
+                    kvm(packet::TYPE_KVM_MOVE, n);
+                }
+                kvm(packet::TYPE_KVM_EVENTS, LAST + 1);
+                kvm(packet::TYPE_KVM_EVENTS, LAST + 2);
+                kvm(packet::TYPE_KVM_MOVE, LAST + 3);
+                say(&tx, Packet::new(packet::TYPE_SHARE, serde_json::Map::new()));
+                kvm(packet::TYPE_KVM_MOVE, LAST + 4);
+                kvm(packet::TYPE_KVM_MOVE, LAST + 5);
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                // It waited while the device lost the right.
+                choose("files-send", false);
+                assert!(tx.send(LinkMsg::Close).is_ok());
 
-            let mut lines = BufReader::new(&mut theirs).lines();
-            let mut got = Vec::new();
-            while let Some(line) = lines.next_line().await.expect("read") {
-                let packet = packet::decode(line.as_bytes()).expect("a whole packet");
-                got.push(packet.body_i64("route").expect("ours"));
+                let mut lines = BufReader::new(&mut theirs).lines();
+                let mut got = Vec::new();
+                while let Some(line) = lines.next_line().await.expect("read") {
+                    let packet = packet::decode(line.as_bytes()).expect("a whole packet");
+                    got.push(packet.body_i64("route").expect("ours"));
+                }
+                let after = [0, 1, 2, 3, 5].map(|n| i64::from(LAST + n));
+                assert_eq!(got, [&[1], &after[..]].concat());
+                assert!(!task.await.expect("no panic"));
+                tokio::time::resume();
             }
-            let after = [0, 1, 2, 3, 5].map(|n| i64::from(LAST + n));
-            assert_eq!(got, [&[1], &after[..]].concat());
-            assert!(!task.await.expect("no panic"));
         };
         in_time(test).await;
     }
