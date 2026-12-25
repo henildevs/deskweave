@@ -19,12 +19,14 @@ use crate::netif::{self, Adapter};
 mod windows;
 #[cfg(all(windows, feature = "kvm"))]
 pub use windows::SLEEPING;
+#[cfg(windows)]
+pub use windows::has_woken;
 #[cfg(all(test, windows, feature = "kvm"))]
 pub use windows::power_changed;
 #[cfg(all(windows, feature = "icon"))]
 pub use windows::woken;
 #[cfg(windows)]
-use windows::{has_woken, open_changes, wait_and_drain};
+use windows::{open_changes, wait_and_drain};
 
 /// The other systems are only asked for their addresses.
 #[cfg(not(windows))]

@@ -3,9 +3,11 @@
 //! What else brings the pointer home, or keeps it there, and what must not. The hand and the other computer are those of
 //! `windows_drives.rs`.
 
+use std::sync::atomic::AtomicU64;
 use windows_sys::Win32::Graphics::Gdi::{
     ChangeDisplaySettingsW, DEVMODEW, DISP_CHANGE_SUCCESSFUL, EnumDisplaySettingsW,
 };
+
 use windows_sys::Win32::System::Threading::{
     GR_GDIOBJECTS, GR_USEROBJECTS, GetGuiResources, GetProcessHandleCount,
     PROCESS_QUERY_INFORMATION,
@@ -13,8 +15,6 @@ use windows_sys::Win32::System::Threading::{
 
 use super::*;
 
-/// The daemon asks its thread for a sign of life with this, and then the thread puts in new hooks.
-const ASK: u32 = WM_APP + 3;
 /// What the panel sends when somebody uses our icon.
 const ICON: u32 = WM_APP + 2;
 
@@ -34,9 +34,76 @@ fn last_end(daemon: &DaemonGuard) -> Value {
     get_kvm_status(daemon)["lastEnd"]["why"].clone()
 }
 
-/// New hooks take the place of the old ones all the time, and that is where something could get past them.
+/// How long the other program needs for a key, in milliseconds.
+static OTHER_IS_SLOW: AtomicU64 = AtomicU64::new(0);
+
+unsafe extern "system" fn on_other_key(code: i32, what: WPARAM, event: LPARAM) -> LRESULT {
+    sleep(ms(OTHER_IS_SLOW.load(SeqCst)));
+    // SAFETY: the arguments as they came.
+    unsafe { CallNextHookEx(null_mut(), code, what, event) }
+}
+
+unsafe extern "system" fn on_other_step(code: i32, what: WPARAM, event: LPARAM) -> LRESULT {
+    // SAFETY: the arguments as they came.
+    unsafe { CallNextHookEx(null_mut(), code, what, event) }
+}
+
+/// Another program that hears all input, such as one for shortcuts, and puts its hooks in anew so often.
+struct OtherHooks(Arc<AtomicBool>, Option<JoinHandle<()>>);
+
+impl OtherHooks {
+    fn new(every: Duration) -> Self {
+        let is_over = Arc::new(AtomicBool::new(false));
+        let ends = Arc::clone(&is_over);
+        let (tell, told) = mpsc::channel();
+        // SAFETY: the functions have the types that Windows asks for, all hooks are taken out on this thread, and zero
+        // is a valid value for each part of a message.
+        let thread = std::thread::spawn(move || unsafe {
+            let put_in = || {
+                let program = GetModuleHandleW(null());
+                [
+                    SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_other_key), program, 0),
+                    SetWindowsHookExW(WH_MOUSE_LL, Some(on_other_step), program, 0),
+                ]
+            };
+            let mut hooks = put_in();
+            tell.send(hooks.iter().all(|hook| !hook.is_null()))
+                .expect("the test waits");
+            let (mut since, mut message) = (Instant::now(), zeroed());
+            while !ends.load(SeqCst) {
+                // The hooks are called in here.
+                while PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) != 0 {}
+                if since.elapsed() > every {
+                    let new = put_in();
+                    // What is on its way to the old ones. So this program lets nothing past by itself.
+                    let how = PM_NOREMOVE | PM_QS_SENDMESSAGE;
+                    PeekMessageW(&mut message, null_mut(), 0, 0, how);
+                    for old in std::mem::replace(&mut hooks, new) {
+                        UnhookWindowsHookEx(old);
+                    }
+                    since = Instant::now();
+                }
+                MsgWaitForMultipleObjects(0, null(), 0, 1, QS_ALLINPUT);
+            }
+            for hook in hooks {
+                UnhookWindowsHookEx(hook);
+            }
+        });
+        assert_eq!(told.recv(), Ok(true), "the other program has hooks");
+        Self(is_over, Some(thread))
+    }
+}
+
+impl Drop for OtherHooks {
+    fn drop(&mut self) {
+        self.0.store(true, SeqCst);
+        let _ = self.1.take().map(JoinHandle::join);
+    }
+}
+
+/// If two programs put in new hooks, events get past both. So we do that only when ours are lost.
 #[test]
-fn new_hooks_let_nothing_past() {
+fn another_program_with_new_hooks_all_the_time_loses_nothing() {
     let Some(_guard) = on_windows("windows_home_hooks") else {
         return;
     };
@@ -44,37 +111,33 @@ fn new_hooks_let_nothing_past() {
     let _plain = Plain::new();
     let screen = Screen::open();
     let there = There::new(&daemon);
-    screen.settle();
-    there.enter();
-    let before = there.stands_at();
-    let window = input_window();
-    const ROUNDS: usize = 1500;
-    let asks = std::sync::atomic::AtomicUsize::new(0);
-    meanwhile(
-        || {
-            assert!(sends(window, ASK));
-            asks.fetch_add(1, SeqCst);
-            // Else the questions of the daemon would find no room.
-            sleep(Duration::from_micros(200));
-        },
-        || {
-            for _ in 0..ROUNDS {
-                step(2, -1);
-                tap(0x1E);
-                // With more keys than fit into its list, the daemon brings the pointer home.
-                sleep(ms(1));
-            }
-        },
-    );
-    println!("{} times new hooks", asks.load(SeqCst));
-    there.goes(before, (2.0 * ROUNDS as f64, -(ROUNDS as f64)));
-    let got = there.takes();
-    let is_right = |(at, event): (usize, &String)| *event == ["key 30 down", "key 30 up"][at % 2];
-    assert!(got.len() == 2 * ROUNDS && got.iter().enumerate().all(is_right));
-    screen.gets(&[]);
-    assert_eq!(pointer(), (size().0 / 2, size().1 / 2));
-    there.gives_back(0.5);
-    is_free();
+    for (slow, every) in [(3, 100), (0, 20), (3, 450), (3, 1000)] {
+        const ROUNDS: usize = 500;
+        OTHER_IS_SLOW.store(slow, SeqCst);
+        let other = OtherHooks::new(ms(every));
+        screen.settle();
+        there.enter();
+        let before = there.stands_at();
+        for _ in 0..ROUNDS {
+            step(2, -1);
+            tap(0x1E);
+            // With more keys than fit into its list, the daemon brings the pointer home.
+            sleep(ms(2));
+        }
+        there.goes(before, (2.0 * ROUNDS as f64, -(ROUNDS as f64)));
+        let got = there.takes();
+        let is_right =
+            |(at, event): (usize, &String)| *event == ["key 30 down", "key 30 up"][at % 2];
+        println!("slow {slow}, each {every} ms: {} keys", got.len());
+        assert!(got.len() == 2 * ROUNDS && got.iter().enumerate().all(is_right));
+        screen.gets(&[]);
+        assert_eq!(pointer(), (size().0 / 2, size().1 / 2));
+        there.gives_back(0.5);
+        is_free();
+        drop(other);
+    }
+    let log = daemon.stderr_text();
+    assert!(!log.contains("a hook is lost"), "none was lost");
     assert_eq!(daemon.stop().code(), Some(0));
 }
 
@@ -114,6 +177,7 @@ fn fingers_and_mice_that_tell_places() {
     let before = there.stands_at();
     for finger in [0xFF51_5700, 0xFF51_5783] {
         mouse_input(place, 9000, 9000, finger);
+        mouse_input(place, 20000, 12000, finger);
         mouse_input(MOUSEEVENTF_LEFTDOWN, 0, 0, finger);
         mouse_input(MOUSEEVENTF_LEFTUP, 0, 0, finger);
     }
@@ -126,7 +190,7 @@ fn fingers_and_mice_that_tell_places() {
     mouse_input(place, 9000, 9000, 0);
     mouse_input(place, 12000, 9000, 0);
     wait_until("the pointer is home", || !there.got().is_driven);
-    assert_eq!(last_end(&daemon), "lost");
+    assert_eq!(last_end(&daemon), "places_home");
     wait_until("the pointer is at the edge", || pointer().0 >= size().0 - 3);
     is_free();
     there.enter();
@@ -214,6 +278,18 @@ impl Drop for OtherSize {
     }
 }
 
+/// Whether the window of the daemon that hides the pointer is at this place.
+fn shade_has((x, y): (i32, i32)) -> bool {
+    let class = wide("deskweaved input");
+    let mut at = RECT::default();
+    // SAFETY: the name ends with a zero, and the place is ours to write.
+    let is_there = unsafe {
+        let shade = FindWindowW(class.as_ptr(), null());
+        !shade.is_null() && GetWindowRect(shade, &mut at) != 0
+    };
+    is_there && (at.left..at.right).contains(&x) && (at.top..at.bottom).contains(&y)
+}
+
 #[test]
 fn another_resolution_while_the_pointer_is_away() {
     let Some(_guard) = on_windows("windows_home_size") else {
@@ -221,6 +297,8 @@ fn another_resolution_while_the_pointer_is_away() {
     };
     let mut daemon = start();
     let _plain = Plain::new();
+    // Else a screen of Windows itself may lie over all, such as the start menu, and that shows the pointer.
+    let _screen = Screen::open();
     let there = There::new(&daemon);
     let before = size();
     there.enter();
@@ -229,6 +307,7 @@ fn another_resolution_while_the_pointer_is_away() {
     wait_until("the pointer is in the new middle", || {
         pointer() == (size().0 / 2, size().1 / 2) && !is_shown()
     });
+    wait_until("the small window is under it", || shade_has(pointer()));
     let way = there.stands_at();
     for _ in 0..20 {
         step(10, 0);
@@ -274,8 +353,6 @@ fn many_crossings_leave_nothing_behind() {
     let crosses = |count: u32| {
         for _ in 0..count {
             there.enter();
-            // As after each half second.
-            assert!(sends(input_window(), ASK));
             there.gives_back(0.5);
         }
         things_of(&daemon)

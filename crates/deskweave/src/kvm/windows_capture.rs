@@ -9,13 +9,12 @@
 
 use std::cell::{Cell, RefCell};
 use std::io::Error;
-use std::mem::zeroed;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering::SeqCst};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering::SeqCst};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError, Weak};
 use std::time::{Duration, Instant};
 
-use log::{error, warn};
+use log::{debug, error, warn};
 use tokio::sync::{Notify, oneshot};
 use tokio::time::timeout;
 use windows_sys::Win32::Foundation::{ERROR_INVALID_HOOK_HANDLE, HWND, LPARAM, LRESULT, WPARAM};
@@ -23,17 +22,17 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, VK_CAPITAL, VK_CONTROL, VK_LBUTTON, VK_LWIN, VK_MBUTTON, VK_MENU, VK_RBUTTON,
-    VK_RWIN, VK_SCROLL, VK_SHIFT, VK_XBUTTON1, VK_XBUTTON2,
+    GetKeyState, GetLastInputInfo, LASTINPUTINFO, VK_CAPITAL, VK_CONTROL, VK_LBUTTON, VK_LWIN,
+    VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RWIN, VK_SCROLL, VK_SHIFT, VK_XBUTTON1, VK_XBUTTON2,
 };
 use windows_sys::Win32::UI::Input::{MOUSE_MOVE_ABSOLUTE, RAWINPUT, RIM_TYPEMOUSE};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DestroyWindow, HC_ACTION, HHOOK, HOOKPROC, HWND_TOPMOST,
-    KBDLLHOOKSTRUCT, KillTimer, LWA_ALPHA, MSLLHOOKSTRUCT, PM_NOREMOVE, PM_QS_SENDMESSAGE,
-    PeekMessageW, PostMessageW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-    SWP_NOSIZE, SetCursorPos, SetLayeredWindowAttributes, SetTimer, SetWindowPos,
-    SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP,
-    WM_TIMER, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    KBDLLHOOKSTRUCT, KillTimer, LWA_ALPHA, MSLLHOOKSTRUCT, PostMessageW, SM_CXSCREEN, SM_CYSCREEN,
+    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SetCursorPos, SetLayeredWindowAttributes,
+    SetTimer, SetWindowPos, SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx, WH_KEYBOARD_LL,
+    WH_MOUSE_LL, WM_APP, WM_TIMER, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 use super::capture::{Captured, Watch};
@@ -41,7 +40,7 @@ use super::crossing::{Held, landing_point};
 use super::receiver::Edge;
 use super::service::wait_deadline;
 use super::windows::{MARK, is_down, metric, pointer, screens};
-use super::windows_core::{Core, Input, Key, MOVED, Mouse, is_finger};
+use super::windows_core::{Core, Input, Key, MOVED, Mouse, is_finger, is_unheard};
 use super::windows_input::{CLASS, Ear, Listener, here};
 use super::windows_watch::hindrance;
 use crate::features::Reason;
@@ -51,7 +50,7 @@ use crate::netwatch;
 const BEGIN_WAIT: Duration = Duration::from_secs(1);
 /// So often the daemon asks the thread whether it still answers, while the hooks are in. If it hangs, Windows holds each
 /// step of the mouse for 0.3 s. Questions are counted, and not the time, so a computer that slept is no alarm.
-/// At each question the thread also puts in new hooks, see [`Here::renew`].
+/// At each question the thread also looks whether the hooks are lost, see [`Here::renew`].
 const ASK_EVERY: Duration = Duration::from_millis(500);
 const QUESTIONS: u32 = 3;
 /// So often the daemon tries to look into the core, each time after 1 ms. The thread needs it for microseconds.
@@ -65,6 +64,15 @@ const LOOK_EVERY: u32 = 20;
 
 /// The word for a thread that is not there when it is needed. The daemon tries it again.
 const HUNG: &str = "mouse_hung";
+
+/// The last thread that was given up. It is gone when nobody has this any more.
+static GIVEN_UP: Mutex<Weak<Shared>> = Mutex::new(Weak::new());
+
+/// Whether a thread that was given up still hangs. A new one would only wait for it.
+pub fn is_hung() -> bool {
+    let given_up = GIVEN_UP.lock().unwrap_or_else(PoisonError::into_inner);
+    given_up.strong_count() > 0
+}
 
 /// What the daemon and the thread itself post to the thread. `BACK`: the pointer goes to this place.
 const BEGIN: u32 = WM_APP + 1;
@@ -83,6 +91,8 @@ struct Shared {
     /// Mouse and keyboard, 0: not in. Not a part of the core: if the thread hangs while it has the core, the daemon must
     /// get at them.
     hooks: [AtomicIsize; 2],
+    /// The daemon has taken the hooks out, and no new ones may come.
+    is_given_up: AtomicBool,
     /// Questions of the daemon without an answer.
     asked: AtomicU32,
     /// Who waits for the hooks.
@@ -95,6 +105,7 @@ impl Shared {
             core: Mutex::default(),
             wake: Notify::new(),
             hooks: [AtomicIsize::new(0), AtomicIsize::new(0)],
+            is_given_up: AtomicBool::new(false),
             asked: AtomicU32::new(0),
             begins: Mutex::default(),
         })
@@ -209,6 +220,9 @@ impl WindowsCapture {
                 "not_possible",
                 "a library of Windows is missing",
             ));
+        }
+        if is_hung() {
+            return Err(Reason::new(HUNG, "the thread for the mouse still hangs"));
         }
         Ok(Self {
             taking: None,
@@ -350,6 +364,8 @@ impl WindowsCapture {
         let Some(taking) = self.taking.take() else {
             return;
         };
+        *GIVEN_UP.lock().unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&taking.shared);
+        taking.shared.is_given_up.store(true, SeqCst);
         if let Err(e) = taking.shared.take_hooks_out() {
             error!(
                 "kvm: the thread for the mouse hangs, and Windows keeps its hooks: {e}. This program ends"
@@ -405,6 +421,8 @@ struct Here {
     place: Cell<Option<(i32, i32)>>,
     /// The window that hides the pointer while it is away. 0: none.
     shade: Cell<isize>,
+    /// When something came in last, as Windows said at the last question.
+    came_at: Cell<u32>,
     /// Windows refused a new hook since the pointer left. The log says it once.
     is_refused: Cell<bool>,
 }
@@ -414,6 +432,8 @@ thread_local! {
     static TAKEN: RefCell<Option<(HWND, Arc<Shared>)>> = const { RefCell::new(None) };
     /// When the daemon was woken last.
     static WOKE_AT: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// When a hook was called last, as [`ticks`].
+    static HEARD_AT: Cell<u32> = const { Cell::new(0) };
 }
 
 impl Ear for Here {
@@ -431,7 +451,8 @@ impl Ear for Here {
         } else if self.place.replace(Some(at)).is_some_and(|last| last != at) {
             // A mouse that tells places, such as that of a virtual machine, does not push. And away it would throw the
             // pointer far over there. The hook cannot tell it from others.
-            self.lose("a mouse that tells places was moved here".into());
+            let text = "a mouse that tells places was moved here";
+            self.lose(Reason::new("places_home", text));
         }
     }
 
@@ -511,6 +532,7 @@ impl Here {
             step: Cell::new((0, 0)),
             place: Cell::new(None),
             shade: Cell::new(0),
+            came_at: Cell::new(0),
             is_refused: Cell::new(false),
         }
     }
@@ -524,6 +546,8 @@ impl Here {
         };
         TAKEN.set(Some((window, Arc::clone(&self.shared))));
         self.is_refused.set(false);
+        HEARD_AT.set(ticks());
+        self.came_at.set(ticks());
         for (place, (what, function)) in self.shared.hooks.iter().zip(HOOKS) {
             let hook = put_in(what, function);
             if hook.is_null() {
@@ -538,8 +562,7 @@ impl Here {
         self.shared.core().prepare(held.map(u32::from));
         put_pointer(middle());
         self.hide_pointer();
-        // SAFETY: takes nothing.
-        self.shared.core().begin(unsafe { GetTickCount() });
+        self.shared.core().begin(ticks());
         Ok(())
     }
 
@@ -571,38 +594,36 @@ impl Here {
     }
 
     /// Windows throws out a hook that answered too late, and tells nobody. Then the mouse or the keyboard works here again
-    /// while the pointer is away. So new hooks take the place of the old ones, whether those are still there or not. The
-    /// new one is in before the old one goes, so that nothing gets past.
+    /// while the pointer is away. The sign: at the last question something had come in, and no hook has told of it until now.
+    /// What was only on its way, also through slow hooks of other programs, has come by then.
+    ///
+    /// Never without a sign: other programs put in new hooks, too, and when two do that, events get past both.
     fn renew(&self) {
-        for (place, (what, function)) in self.shared.hooks.iter().zip(HOOKS) {
-            let old = place.load(SeqCst);
-            if old == 0 {
-                return;
+        let last = last_input().unwrap_or(HEARD_AT.get());
+        let before = self.came_at.replace(last);
+        if !self.shared.has_hooks() {
+            return;
+        }
+        if is_unheard(before, HEARD_AT.get()) {
+            debug!("kvm: a hook is lost, so new ones go in");
+            HEARD_AT.set(ticks());
+            for (place, (what, function)) in self.shared.hooks.iter().zip(HOOKS) {
+                let new = put_in(what, function);
+                if new.is_null() {
+                    if !self.is_refused.replace(true) {
+                        let e = Error::last_os_error();
+                        warn!("kvm: Windows refuses a new hook: {e}");
+                    }
+                    continue;
+                }
+                let old = place.swap(new as isize, SeqCst);
+                // SAFETY: takes a number, and nobody else has it any more.
+                unsafe { UnhookWindowsHookEx(old as HHOOK) };
             }
-            let new = put_in(what, function);
-            if new.is_null() && !self.is_refused.replace(true) {
-                warn!(
-                    "kvm: Windows refuses a new hook: {}",
-                    Error::last_os_error()
-                );
+            // The daemon was a moment faster, and did not see the new ones.
+            if self.shared.is_given_up.load(SeqCst) {
+                let _ = self.shared.take_hooks_out();
             }
-            if new.is_null() {
-                continue;
-            }
-            // An event may be on its way to the old one already, and would get past if that went now.
-            // SAFETY: zero is a valid value for each number in it. No message is taken out: this only lets the calls of
-            // other threads in, and the hooks are such calls.
-            unsafe {
-                let how = PM_NOREMOVE | PM_QS_SENDMESSAGE;
-                PeekMessageW(&mut zeroed(), null_mut(), 0, 0, how);
-            }
-            // The daemon may take them out at any time.
-            let goes = match place.compare_exchange(old, new as isize, SeqCst, SeqCst) {
-                Ok(old) => old as HHOOK,
-                Err(_) => new,
-            };
-            // SAFETY: takes a number, and nobody else has it any more.
-            unsafe { UnhookWindowsHookEx(goes) };
         }
         if self.shared.core().is_driving() {
             self.keep_in_the_middle();
@@ -618,8 +639,7 @@ impl Here {
         let at = pointer();
         if at != was {
             // The step that waits for us now began at the place before.
-            // SAFETY: takes nothing.
-            self.shared.core().moved(unsafe { GetTickCount() });
+            self.shared.core().moved(ticks());
         }
         let (x, y) = at.unwrap_or_default();
         // SAFETY: the window belongs to this thread.
@@ -657,8 +677,7 @@ impl Here {
 
     fn come_home(&self, window: HWND, at: (i32, i32)) {
         put_pointer(at);
-        // SAFETY: takes nothing.
-        self.shared.core().came_home(unsafe { GetTickCount() });
+        self.shared.core().came_home(ticks());
         self.show_pointer();
         // SAFETY: the window belongs to this thread. Without a function Windows posts `WM_TIMER`.
         unsafe { SetTimer(window, 1, LOOK_EVERY, None) };
@@ -699,11 +718,27 @@ impl Drop for Here {
         self.end();
         let mut core = self.shared.core();
         // Nobody reads it if the daemon has ended the thread.
-        let why = Reason::new(HUNG, "Windows does not tell of the mouse here");
+        let why = "Windows does not tell of the mouse here".into();
         core.tell(Captured::Closed(why), Instant::now());
         drop(core);
         self.shared.wake.notify_one();
     }
+}
+
+/// Now, in milliseconds.
+fn ticks() -> u32 {
+    // SAFETY: takes nothing.
+    unsafe { GetTickCount() }
+}
+
+/// When the last key, button or step came in, also if a hook has kept it.
+fn last_input() -> Option<u32> {
+    let mut last = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    // SAFETY: the size is named, and the number is ours to write.
+    (unsafe { GetLastInputInfo(&raw mut last) } != 0).then_some(last.dwTime)
 }
 
 /// The middle of the main screen, where the pointer stands while it is away.
@@ -737,6 +772,7 @@ fn held() -> Held {
 
 /// Whether the programs here get this event. All input of the computer waits for the answer.
 fn passes(input: Input, extra: usize) -> bool {
+    HEARD_AT.set(ticks());
     let Some((window, shared)) = TAKEN.with_borrow(Option::clone) else {
         return true;
     };
@@ -805,11 +841,16 @@ unsafe extern "system" fn on_mouse(code: i32, message: WPARAM, event: LPARAM) ->
 
 #[cfg(test)]
 mod tests {
+    use windows_sys::Win32::Foundation::{GENERIC_ALL, RECT};
+    use windows_sys::Win32::System::StationsAndDesktops::{
+        CloseDesktop, CreateDesktopW, DESKTOP_SWITCHDESKTOP, OpenInputDesktop, SwitchDesktop,
+    };
+    use windows_sys::Win32::System::Threading::{GR_USEROBJECTS, GetGuiResources};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_MOVE,
         MOUSEINPUT, SendInput, VK_F24,
     };
-    use windows_sys::Win32::UI::WindowsAndMessaging::PBT_APMSUSPEND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, PBT_APMSUSPEND};
 
     use super::*;
 
@@ -969,13 +1010,17 @@ mod tests {
         {}
     }
 
-    /// Windows throws out a hook that was too slow, and tells nobody. Here the test does it. It takes the mouse and the
-    /// keyboard of this computer, so it runs only when asked: in CI, alone.
-    #[tokio::test]
-    async fn a_hook_that_is_lost_comes_back() {
-        if std::env::var("DESKWEAVE_TEST_KVM").as_deref() != Ok("windows") {
-            return println!("skipped (requires DESKWEAVE_TEST_KVM=windows)");
+    /// These take the mouse and the keyboard of this computer, so they run only when asked: in CI, one after the other.
+    fn is_asked() -> bool {
+        let is = std::env::var("DESKWEAVE_TEST_KVM").as_deref() == Ok("windows");
+        if !is {
+            println!("skipped (requires DESKWEAVE_TEST_KVM=windows)");
         }
+        is
+    }
+
+    /// A capture, and the pointer has pushed against the edge.
+    async fn pushed() -> WindowsCapture {
         let mut capture = WindowsCapture::open().expect("user32");
         capture.watch(&Watch {
             open: vec![Edge::Right],
@@ -988,6 +1033,92 @@ mod tests {
         };
         let is_push = |captured: &Captured| matches!(captured, Captured::Push { .. });
         comes(&mut capture, "a push", push, is_push).await;
+        capture
+    }
+
+    #[test]
+    fn each_reason_here_has_its_own_word() {
+        for (why, home) in [
+            ("raised", "raised_home"),
+            ("locked", "locked_home"),
+            ("remote", "remote_home"),
+            ("other", "other"),
+        ] {
+            assert_eq!(at_home(Reason::new(why, "")).why, Some(home));
+        }
+    }
+
+    #[tokio::test]
+    async fn it_says_why_it_cannot_begin() {
+        if !is_asked() {
+            return;
+        }
+        let mut capture = pushed().await;
+        // Another desktop is shown, as while the computer is locked.
+        let name: Vec<u16> = "WeaveTestBegin\0".encode_utf16().collect();
+        // SAFETY: the name ends with a zero, and both desktops are closed below.
+        let (here, away) = unsafe {
+            let here = OpenInputDesktop(0, 0, DESKTOP_SWITCHDESKTOP);
+            let away = CreateDesktopW(name.as_ptr(), null(), null(), 0, GENERIC_ALL, null());
+            assert_ne!(SwitchDesktop(away), 0);
+            (here, away)
+        };
+        let refused = capture.start().await;
+        // SAFETY: both are open, and not used any more.
+        unsafe {
+            SwitchDesktop(here);
+            CloseDesktop(away);
+            CloseDesktop(here);
+        }
+        assert_eq!(refused.expect_err("it is locked").why, Some("locked_home"));
+    }
+
+    /// As when the screens change while the pointer is away.
+    #[tokio::test]
+    async fn the_pointer_and_its_window_go_back_to_the_middle() {
+        if !is_asked() {
+            return;
+        }
+        // It knows the kind of window.
+        let _capture = pushed().await;
+        let shared = Shared::new();
+        let here = Here::new(&shared);
+        shared.core().prepare([]);
+        shared.core().begin(0);
+        put_pointer((20, 20));
+        here.hide_pointer();
+        let old = ticks();
+        here.keep_in_the_middle();
+        assert_eq!(pointer(), Some(middle()));
+        let mut at = RECT::default();
+        // SAFETY: the window is there, and the place is ours to write.
+        assert_ne!(
+            unsafe { GetWindowRect(here.shade.get() as HWND, &raw mut at) },
+            0
+        );
+        let (x, y) = middle();
+        assert!((at.left..at.right).contains(&x) && (at.top..at.bottom).contains(&y));
+        // A step from before began at the old place.
+        for (time, is_told) in [(old, false), (old.wrapping_add(5000), true)] {
+            let step = Mouse {
+                message: MOVED,
+                step: (500, 300),
+                time,
+                ..Mouse::default()
+            };
+            let mut core = shared.core();
+            core.event(Input::Mouse(step), 0, Instant::now());
+            assert_eq!(core.pop().is_some(), is_told);
+        }
+    }
+
+    /// Windows throws out a hook that was too slow, and tells nobody. Here the test does it.
+    #[tokio::test]
+    async fn a_hook_that_is_lost_comes_back() {
+        if !is_asked() {
+            return;
+        }
+        let mut capture = pushed().await;
         capture.start().await.expect("nothing hinders it");
         let shared = Arc::clone(&capture.taking.as_ref().expect("a thread").shared);
         let lose = |which: usize| {
@@ -1000,6 +1131,9 @@ mod tests {
             matches!(captured, Captured::Motion { .. }) && pointer() == Some(middle())
         };
         let is_key = |captured: &Captured| matches!(captured, Captured::Event(_));
+        // SAFETY: only asks.
+        let things = || unsafe { GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS) };
+        let before = things();
         for _ in 0..3 {
             lose(0);
             move_by(30, 30);
@@ -1017,6 +1151,13 @@ mod tests {
             rest(&mut capture).await;
             comes(&mut capture, "a step after both", || move_by(2, 1), is_step).await;
             comes(&mut capture, "a key after both", tap, is_key).await;
+        }
+        // No old hook stays. After an event Windows itself has one thing more, for up to half a second.
+        let since = Instant::now();
+        while things() > before {
+            let now = things();
+            assert!(since.elapsed() < Duration::from_secs(5), "{before} {now}");
+            rest(&mut capture).await;
         }
         // Nobody can send a computer of CI to sleep, so the test calls what Windows would.
         // SAFETY: it only looks at the number.
@@ -1039,6 +1180,7 @@ mod tests {
             panic!("no news of it")
         };
         assert_eq!(reason.why, Some("asleep_home"), "{}", reason.text);
+        assert!(!netwatch::has_woken(), "to fall asleep is not to wake");
         capture.stop(Edge::Right, 0.5);
         let since = Instant::now();
         while shared.has_hooks() {

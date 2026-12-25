@@ -750,6 +750,17 @@ fn a_thread_that_hangs_loses_the_mouse() {
     assert_eq!(status["state"], "home");
     assert_eq!(status["capture"], "none");
     assert_eq!(status["captureWhy"], "mouse_hung");
+    // Other settings open it again, but not while the thread hangs: it would say that all is well, and nothing crosses.
+    for edge in ["left", "right"] {
+        let place = json!({"place": {"device": "8123456789abcdef0123456789abcdef", "edge": edge}});
+        let answer = daemon.ipc_call("kvm", place.as_object().expect("a map").clone());
+        assert!(answer.ok, "{answer:?}");
+        wait_until("it says again that the mouse hung", || {
+            let status = get_kvm_status(&daemon);
+            assert_ne!(status["capture"], "windows");
+            status["captureWhy"] == "mouse_hung"
+        });
+    }
     drop(hangs);
     is_free();
     // The thread is gone, and another one does it.

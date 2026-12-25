@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::ptr::{null, null_mut};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::SeqCst};
-use std::sync::{Arc, Mutex, PoisonError, TryLockError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -60,14 +60,6 @@ struct Shared {
 
 /// The daemon's side. The thread ends when this is dropped.
 pub struct Listener(Arc<Shared>);
-
-/// Raw input goes to one window of a program. So the next thread waits until the last one has given it back.
-static ONLY_ONE: Mutex<()> = Mutex::new(());
-
-/// Whether no thread is there, also none that hangs.
-pub fn is_nobody_here() -> bool {
-    !matches!(ONLY_ONE.try_lock(), Err(TryLockError::WouldBlock))
-}
 
 impl Listener {
     /// `kinds` of devices, as Windows numbers them: 2 is the mouse, 6 the keyboard. Does not wait for the thread. If that
@@ -123,6 +115,8 @@ pub fn here() -> Option<(HWND, Rc<dyn Ear>)> {
 }
 
 fn run(shared: &Shared, kinds: &[u16], ear: Rc<dyn Ear>) {
+    // Raw input goes to one window of a program. So the next thread waits until the last one has given it back.
+    static ONLY_ONE: Mutex<()> = Mutex::new(());
     let _only_one = ONLY_ONE.lock().unwrap_or_else(PoisonError::into_inner);
     if shared.is_off.load(SeqCst) {
         return;

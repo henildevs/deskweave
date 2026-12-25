@@ -303,6 +303,12 @@ impl Core {
     }
 }
 
+/// Whether something came in at `input` that our hooks, which heard something last at `heard`, did not hear. Both are
+/// milliseconds that begin again at 0 after 49 days. Windows may count an event a moment after its hook.
+pub fn is_unheard(input: u32, heard: u32) -> bool {
+    (100..1 << 31).contains(&input.wrapping_sub(heard))
+}
+
 /// Whether an event of the mouse comes from a finger or a pen on the screen:
 /// [so Microsoft marks them](https://learn.microsoft.com/en-us/windows/win32/tablet/system-events-and-mouse-messages).
 pub fn is_finger(extra: usize) -> bool {
@@ -409,6 +415,23 @@ mod tests {
 
     fn stroke(code: u16) -> Vec<Captured> {
         vec![typed(code, true), typed(code, false)]
+    }
+
+    #[test]
+    fn input_that_came_after_the_last_event_was_not_heard() {
+        for (input, heard, is) in [
+            (1000, 1000, false),
+            (1016, 1000, false),
+            (1100, 1000, true),
+            (90_000_000, 1000, true),
+            (1000, 5000, false),
+            // The clock begins again.
+            (50, u32::MAX - 100, true),
+            (50, u32::MAX - 10, false),
+            (u32::MAX - 100, 50, false),
+        ] {
+            assert_eq!(is_unheard(input, heard), is, "{input} {heard}");
+        }
     }
 
     /// It would throw the pointer to its own place, far over there.
