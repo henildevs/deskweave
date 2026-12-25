@@ -113,8 +113,8 @@ you eject the disk. *(not tried)*
 
 For a start with the computer, turn on "When you log in" in the settings of Weave.
 
-GitHub's machines have tried installing, updating and removing, on Intel and on ARM. What Windows itself warns of and asks has not been seen
-there. *(not tried)* Windows 10 should work, but nobody tests it.
+GitHub's machines have tried installing, updating and removing, on Intel, and once on ARM. What Windows itself warns of and asks has not been
+seen there. *(not tried)* Windows 10 should work, but nobody tests it.
 
 ### Windows warns at the first start
 
@@ -123,7 +123,7 @@ new version. Go on only if you know where the file comes from: [check it first](
 
 | What you may see | What it means, and what to do |
 |---|---|
-| Your browser says that the file is not often downloaded | It says so of every new file. Choose to keep it |
+| Your browser says that the file is not often downloaded | It says so of files that few people have downloaded. If you have checked it, keep it |
 | **"Windows protected your PC"** | Press "More info", then "Run anyway". Microsoft [describes this](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation) |
 | **Smart App Control** has blocked it | Weave does not run on this computer. Windows [allows no single app there](https://support.microsoft.com/en-us/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions), and we advise against turning this protection off |
 

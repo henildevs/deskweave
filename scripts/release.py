@@ -38,7 +38,7 @@ TEXT = """
 [Installing {name}]({page}) stands what it says and what you can do, and also how to update and remove {name}, and
 how to check where a file comes from.
 {windows_too}"""
-WINDOWS_TEXT = f"| `{WINDOWS_FILE}` | Windows 11, Intel, AMD and ARM |\n"
+WINDOWS_TEXT = f"| `{WINDOWS_FILE}` | Windows 11, Intel and AMD, tried once on ARM |\n"
 WINDOWS_TOO = """
 **On Windows:** nobody has signed this file, so Windows does not know who made it, and warns when you open it. The same page
 says why, and what you can do.
