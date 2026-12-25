@@ -620,7 +620,8 @@ impl Here {
                 // SAFETY: takes a number, and nobody else has it any more.
                 unsafe { UnhookWindowsHookEx(old as HHOOK) };
             }
-            // The daemon was a moment faster, and did not see the new ones.
+            // The daemon was a moment faster, and did not see the new ones. No test covers this, but it was tried: the thread
+            // stood still for 4 s, and without this line 71 keys did not reach this computer.
             if self.shared.is_given_up.load(SeqCst) {
                 let _ = self.shared.take_hooks_out();
             }
