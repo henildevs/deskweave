@@ -8,7 +8,7 @@ use std::ffi::{CStr, CString};
 #[cfg(unix)]
 use std::fs::DirBuilder;
 use std::fs::{self, File, FileTimes, OpenOptions};
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Read, Seek, Write};
 #[cfg(unix)]
 use std::os::unix::{
     ffi::OsStrExt,
@@ -72,6 +72,8 @@ pub struct Fake {
     pub free_bytes: Option<AtomicU64>,
     /// Gets smaller with every file and folder in a folder.
     pub free_files: Option<AtomicU64>,
+    /// Until a file is there that has "cloud" in its name.
+    pub fetching: Duration,
 }
 
 static FAKE: OnceLock<Fake> = OnceLock::new();
@@ -84,6 +86,7 @@ impl Fake {
             delay: Duration::from_millis(number("DESKWEAVE_DISK_DELAY_MS").unwrap_or(0)),
             free_bytes: number("DESKWEAVE_DISK_FREE_BYTES").map(AtomicU64::new),
             free_files: number("DESKWEAVE_DISK_FREE_FILES").map(AtomicU64::new),
+            fetching: Duration::from_millis(number("DESKWEAVE_DISK_CLOUD_MS").unwrap_or(0)),
         });
     }
 }
@@ -466,8 +469,19 @@ impl Source {
         };
         // Before opening it, too: that alone can start something, if it is a device.
         only_file(fs::metadata(path)?)?;
-        let file = open_to_read(path)?;
+        let mut file = open_to_read(path)?;
         let meta = only_file(file.metadata()?)?;
+        // A file that is only in a cloud drive is fetched when somebody reads it, and that can take minutes. So
+        // that comes before the other side hears of it: it gives up after 30 s without a byte. A whole block, see
+        // `read_exactly`.
+        let _some = file.read(&mut vec![0; 4096])?;
+        if let Some(fake) = FAKE
+            .get()
+            .filter(|_| path.to_string_lossy().contains("cloud"))
+        {
+            std::thread::sleep(fake.fetching);
+        }
+        file.rewind()?;
         let modified = meta.modified().ok();
         let modified = modified.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok());
         Ok(Self {
@@ -1345,6 +1359,33 @@ mod tests {
         folder
             .set_modified(SystemTime::now() - PART_MAX_AGE)
             .expect("set time");
+    }
+
+    /// A cloud drive may need minutes to fetch it, and the other side waits 30 s for the first byte.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_file_is_read_before_it_is_announced() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("a");
+        let content = [b"begin", &[b'x'; 9000][..]].concat();
+        fs::write(&path, &content).expect("write");
+        // What this thread has read so far.
+        let read = || {
+            let all = fs::read_to_string("/proc/thread-self/io").expect("read");
+            let bytes = all.lines().find_map(|line| line.strip_prefix("rchar: "));
+            bytes.expect("a line").parse::<u64>().expect("a number")
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread().build();
+        let runtime = runtime.expect("a runtime");
+        let (guard, _ended) = tokio::sync::mpsc::channel(1);
+        let before = read();
+        let source = Source::open(&path, runtime.handle().clone(), guard);
+        assert!(read() - before > 4000, "it may still be in the cloud");
+        // And nothing of it is missing.
+        let mut buffer = Vec::with_capacity(16 * 1024);
+        let (len, is_last) = source.expect("open").read(&mut buffer).expect("read");
+        assert_eq!((len, is_last), (content.len() as u64, true));
+        assert!(buffer == content);
     }
 
     #[test]

@@ -340,6 +340,15 @@ Function ${un}ChangePlaces
   ${Loop}
   !insertmacro FILES BRING_BACK ; as many as can, if not all could go back
 FunctionEnd
+
+; Nothing has changed, but the app was asked to end.
+Function ${un}OpenAgain
+  SetOutPath "$PROFILE" ; the app starts there: nobody then holds our own folder
+  ${IfNot} ${Silent}
+  ${AndIf} ${FileExists} "$INSTDIR\deskweave-ui.exe"
+    Exec '"$INSTDIR\deskweave-ui.exe"'
+  ${EndIf}
+FunctionEnd
 !macroend
 !insertmacro SHARED ""
 !insertmacro SHARED "un."
@@ -409,6 +418,7 @@ FunctionEnd
 
 Section
   SetDetailsPrint none
+  !insertmacro FILES BRING_BACK ; an earlier time may have been cut off, and this one may give up before the files change places
   ; Twice: for a moment the old files are there, too, and the last step should not be the one that finds no room.
   IntOp $2 ${KB} / 512
   System::Call 'kernel32::GetDiskFreeSpaceExW(w "$LOCALAPPDATA", *l .r1, p 0, p 0) i .r0'
@@ -442,10 +452,7 @@ Section
     Call ChangePlaces
   ${EndIf}
   ${If} $Failed != ""
-    ${IfNot} ${Silent}
-    ${AndIf} ${FileExists} "$INSTDIR\deskweave-ui.exe"
-      Exec '"$INSTDIR\deskweave-ui.exe"' ; it was asked to end, and nothing has changed
-    ${EndIf}
+    Call OpenAgain
     Call GiveUp
   ${EndIf}
   RMDir "${NEW}"
@@ -504,6 +511,7 @@ Section Uninstall
     Call un.ChangePlaces
   ${EndIf}
   ${If} $Failed != ""
+    Call un.OpenAgain
     SetErrorLevel 2
     Quit
   ${EndIf}

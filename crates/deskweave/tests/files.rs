@@ -1991,6 +1991,94 @@ fn files_that_wait_here_outlive_a_break_of_the_link() {
     assert_eq!(computer.names(), names);
 }
 
+/// The sender could not hear of the cancel, and goes on when the link is back.
+#[test]
+fn what_is_cancelled_during_a_break_does_not_go_on_after_it() {
+    let computer = Computer::start(&[]);
+    let mut phone = computer.device(0);
+    let offer = |phone: &Device, id: i64, name: &str, size: i64, again: bool| {
+        let body =
+            json!({ "filename": name, "numberOfFiles": 3, "totalPayloadSize": 3, "again": again });
+        let mut packet = Packet::new(packet::TYPE_SHARE, body.as_object().cloned().expect("map"));
+        packet.id = id;
+        if size > 0 {
+            packet.with_payload_info(Some(size.unsigned_abs()), phone.port);
+        }
+        phone.peer.send(&packet);
+    };
+    offer(&phone, 1, "a", 1, false);
+    finish(phone.accept(), b"1");
+    wait_until("the first file", || computer.names() == ["a"]);
+    phone.hang_up();
+    let stopped = computer.transfers()[0]["id"].clone();
+    computer.cli(&["files", "cancel", &stopped.to_string()]);
+    phone.peer.connect_again(&computer.daemon);
+    // The news of the next one was not sent before, or was lost with the link. It is told at once each time.
+    for again in [false, true] {
+        offer(&phone, 2, "b", 1, again);
+        assert!(is_closed(&mut phone.accept_tcp()));
+    }
+    offer(&phone, 3, "empty", 0, false);
+    phone.sync();
+    assert_eq!(computer.names(), ["a"]);
+    let transfers = || {
+        let mut transfers = computer.transfers();
+        transfers.retain(|t| t["kind"] == "file");
+        transfers
+    };
+    assert_eq!(transfers().len(), 1);
+    assert_eq!(transfers()[0]["state"], "cancelled");
+
+    // The same files are sent once more after all.
+    for (id, name) in [(4, "a"), (5, "b"), (6, "c")] {
+        offer(&phone, id, name, 1, false);
+        finish(phone.accept(), b"1");
+    }
+    wait_until("the end", || transfers()[0]["state"] == "done");
+    assert_eq!(computer.names(), ["a", "a 2", "b", "c"]);
+    assert_eq!(transfers().len(), 2);
+}
+
+#[test]
+fn another_transfer_is_welcome_after_a_cancel() {
+    let computer = Computer::start(&[SHORT_LIMIT]);
+    let phone = computer.device(0);
+    let arrives = |name: &str, files: u64, bytes: u64| {
+        let body = json!({ "filename": name, "numberOfFiles": files, "totalPayloadSize": bytes });
+        phone.send(packet::TYPE_SHARE, body, Some(1));
+        finish(phone.accept(), b"1");
+        wait_until("the file", || computer.names().contains(&name.to_owned()));
+    };
+    let cancel = || {
+        let id = computer.transfers()[0]["id"].to_string();
+        computer.cli(&["files", "cancel", &id]);
+    };
+    // Other bytes, another number of files, and the same ones after the limit.
+    for (n, files, bytes, pause) in [(0, 3, 4, 0), (1, 4, 3, 0), (2, 3, 3, 1600)] {
+        arrives(&format!("first {n}"), 3, 3);
+        cancel();
+        thread::sleep(Duration::from_millis(pause));
+        arrives(&format!("next {n}"), files, bytes);
+        cancel();
+    }
+}
+
+/// A computer that does not want a file calls and hangs up.
+#[test]
+fn a_file_that_is_refused_ends_the_transfer_at_once() {
+    let computer = Computer::sending(&[]);
+    let phone = computer.device(0);
+    let paths = ["a", "b"].map(|name| computer.file(name, b"1"));
+    let start = Instant::now();
+    let transfer = computer.send(&phone.peer.id, &paths.each_ref().map(String::as_str));
+    let port = phone.share_number(0).payload_port().expect("a port");
+    drop(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect"));
+    let error = computer.wait_for_failure(transfer);
+    assert!(error.starts_with("'a': payload I/O error"), "{error}");
+    assert!(start.elapsed() < Duration::from_secs(9), "it waited");
+    assert_eq!(phone.shares().len(), 1);
+}
+
 #[test]
 fn transfers_to_one_device_wait_for_each_other() {
     // The limit for files that a device announced says nothing about ours.
@@ -3217,6 +3305,68 @@ fn slow_disks_stop_neither_a_folder_nor_what_is_behind_it() {
             assert!(there.contains(&"p2 2".into()), "{there:?}");
         }
     }
+}
+
+/// To fetch a file from a cloud drive takes twice as long as the other side waits.
+const FROM_A_CLOUD: [(&str, &str); 2] = [
+    ("DESKWEAVE_DISK_CLOUD_MS", "6000"),
+    ("DESKWEAVE_PAYLOAD_TIMEOUT_MS", "3000"),
+];
+
+#[test]
+fn a_folder_is_saved_although_the_file_behind_it_is_slow() {
+    let [a, b] = two_computers(&FROM_A_CLOUD);
+    let photos = make_folder(&a.tmp.path().join("photos"), 3);
+    let cloud = a.tmp.path().join("cloud").display().to_string();
+    fs::write(&cloud, b"1").expect("write");
+    let out = a.run_cli(&["send", &b.device_id, &photos, &cloud]);
+    assert!(out.status.success(), "{out:?}");
+    let downloads = b.tmp.path().join("Downloads");
+    wait_until("both", || names_in(&downloads) == ["cloud", "photos"]);
+}
+
+#[test]
+fn a_file_ends_before_a_slow_one_is_there() {
+    let computer = Computer::sending(&FROM_A_CLOUD);
+    let phone = computer.device(0);
+    let paths = ["a", "cloud"].map(|name| computer.file(name, name.as_bytes()));
+    let start = Instant::now();
+    let id = computer.send(&phone.peer.id, &paths.each_ref().map(String::as_str));
+    let mut stream = phone.fetch(&phone.share_number(0));
+    assert!(stream.rest() == (b"a".to_vec(), true));
+    assert!(start.elapsed() < Duration::from_secs(6), "it waited");
+    let shows = |id, done: u64, name: &str| {
+        let transfer = computer.transfer(id);
+        transfer["filesDone"] == done && transfer["name"] == name
+    };
+    wait_until("the slow one is named", || shows(id, 1, "cloud"));
+    assert_eq!(phone.shares().len(), 1);
+    let mut stream = phone.fetch(&phone.share_number(1));
+    assert!(stream.rest() == (b"cloud".to_vec(), true));
+    computer.wait_for("done");
+
+    let id = computer.send(&phone.peer.id, &[&paths[1]]);
+    wait_until("the first one is named", || shows(id, 0, "cloud"));
+    assert_eq!(phone.shares().len(), 2);
+}
+
+#[test]
+fn who_hangs_up_before_a_slow_file_ends_the_transfer_at_once() {
+    let computer = Computer::sending(&FROM_A_CLOUD);
+    let other = computer.device(0);
+    let paths = [computer.folder("photos", 3), computer.file("cloud", b"1")];
+    let start = Instant::now();
+    let id = computer.send(&other.peer.id, &paths.each_ref().map(String::as_str));
+    let mut stream = other.fetch(&other.share_number(0));
+    stream.read(1000);
+    drop(stream);
+    let error = computer.wait_for_failure(id);
+    assert!(
+        error.starts_with("'photos': the device stopped it"),
+        "{error}"
+    );
+    assert!(start.elapsed() < Duration::from_secs(6), "it waited");
+    assert_eq!(other.shares().len(), 1);
 }
 
 #[test]
