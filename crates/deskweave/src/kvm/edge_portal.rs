@@ -524,6 +524,9 @@ impl Portal {
                 let (Some(id), Some(at)) = (id, at) else {
                     return Err("the desktop does not say where the pointer is".into());
                 };
+                if id <= self.given_back {
+                    return Ok(()); // It is over already.
+                }
                 let barrier = take::<u32>(&mut more, "barrier_id").and_then(|b| b.checked_sub(1));
                 let barrier = barrier.and_then(|b| self.barriers.get(usize::try_from(b).ok()?));
                 let edge = barrier.ok_or("the desktop names no edge")?.0;
@@ -618,6 +621,14 @@ impl Portal {
                 return Ok(());
             }
             EiEvent::DeviceStopEmulating(_) => {
+                // New edges, which come with `Disable`, end what has just begun, and the portal does not say
+                // so. On GNOME 50 that is each time when another computer comes in through another edge.
+                if self.step.is_some() && self.sending > self.given_back {
+                    self.given_back = self.sending;
+                    self.ready.extend(self.early.drain(..).map(Told::Input));
+                    self.keep_buttons();
+                    self.ready.extend(self.active.take().map(|_| Told::Lost));
+                }
                 // Else what waits for the input to be home waits without end if the portal never says a word.
                 if !self.is_early() {
                     self.silent = None;
@@ -1257,6 +1268,34 @@ pub(super) mod tests {
             desk.sends(Some(1), &[motion(4.0)]);
             desk.stops();
             assert_eq!(soon(portal.next()).await, Err(SILENT.into()));
+        });
+    }
+
+    #[test]
+    fn a_capture_that_new_edges_end_is_over_without_a_word_of_the_portal() {
+        try_all(async {
+            let (desk, mut portal) = ready("50.1").await;
+            portal.watch(vec![Edge::Right, Edge::Left]);
+            assert!(once(&mut portal).await.is_none());
+            desk.sends(Some(1), &[motion(4.0), button(0)]);
+            desk.stops();
+            assert_eq!(soon(portal.next()).await, Ok(Told::Input(button(0))));
+            assert!(!portal.is_away() && portal.silent.is_none());
+            // Or it comes too late.
+            desk.says("Activated", 1, (1920.0, 300.0)).await;
+            desk.settles(&mut portal).await;
+            takes(&desk, &mut portal, 2).await;
+            portal.release(1.0);
+            assert_eq!(desk.settles(&mut portal).await, 1);
+
+            // Or just before the edges change.
+            desk.world.borrow_mut().silent = "GetZones";
+            portal.watch(vec![Edge::Right, Edge::Top]);
+            assert!(once(&mut portal).await.is_none());
+            takes(&desk, &mut portal, 3).await;
+            desk.stops();
+            assert_eq!(soon(portal.next()).await, Ok(Told::Lost));
+            assert!(!portal.is_away() && portal.silent.is_none());
         });
     }
 
