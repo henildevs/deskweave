@@ -10,8 +10,8 @@
   soon as it can.
 - When a device is connected but frozen, its connection ends one second after you take a right away from it. Before, that took a
   minute or longer. What waits for such a device can no longer fill the memory.
-- When a program on a Windows computer hangs while another computer controls it, old input no longer arrives minutes later. After 5 seconds the
-  pointer goes back, and copied texts and files come through again.
+- When a slow program on a Windows computer holds up the mouse while another computer controls it, old input no longer arrives long after. After
+  5 seconds the pointer goes back, and copied texts and files come through again.
 - However much a computer that controls this one sends at once, what waits here has a limit now. Before, Weave could take several hundred
   megabytes of memory.
 - A picture that you copy reaches all your devices. Before, only four got it, and nothing told you about the fifth.

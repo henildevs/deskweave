@@ -400,7 +400,7 @@ holds changed copies of other people's packages, each with its licence and the r
   | | What was typed meanwhile | What was held |
   |---|---|---|
   | GNOME, KDE (plan 04f) | under 5 s: all of it arrives later, in order. After 5 s the pointer goes back to the other computer, and what was typed since the start may be lost | is let go when the desktop goes on |
-  | Windows, a program that listens to the mouse or the keyboard and hangs | under 5 s: all of it arrives later, in order. What waited 5 s, and all behind it, is lost, and the pointer goes back to the other computer | is let go then |
+  | Windows, a program that listens to the mouse or the keyboard and is slow or hangs | under 5 s: all of it arrives later, in order. What waited 5 s, and all behind it, is lost, and the pointer goes back to the other computer | is let go then |
   | X11 | Weave waits with it, and all of it arrives later | is let go then |
   | sway and the like | the first keys arrive, the next are lost | can stay pressed until the key is pressed again (plan 04f, step 3) |
 - **GNOME 46 can crash** when a keyboard layout is added or removed while another computer may control this one. That is an error of GNOME, also with other programs that

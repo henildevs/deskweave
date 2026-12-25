@@ -823,7 +823,8 @@ impl KvmManager {
         if peer.may.strong_count() == 0 {
             return;
         }
-        // On Windows each step can take 300 ms, see [`SLOW_STEP`], and the link is not read on until what waits is done.
+        // On Windows a program that listens can make each step take up to 300 ms, see [`SLOW_STEP`]. Until what waits is
+        // done the link is not read on, and old input would land in whatever is open by then.
         if cfg!(any(windows, test)) && at.elapsed() > LONGEST {
             if peer.receiver.active_route().is_some() {
                 self.stop_driven(&hangs()).await;

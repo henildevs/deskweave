@@ -417,6 +417,11 @@ fn a_long_line_of_an_unpaired_device_does_nothing() {
 
     peer.pair(&a);
     assert!(!peer.is_closed());
+    // From now on it may be long.
+    peer.send(&Packet::ping(Some(&"x".repeat(100_000))));
+    wait_until("a long packet", || {
+        a.find_device(id).is_some_and(|d| d["pings_received"] == 1)
+    });
 }
 
 #[test]
