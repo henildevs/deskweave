@@ -23,7 +23,7 @@ No source of Lan Mouse or of another GPL program is opened.
 | KDE: you press KDE's own keys to get the pointer back (Meta+Shift+Escape) | the same: stuck | home, and it works again (tried) |
 | KDE: that part **hangs** while your pointer is away | nobody can promise anything, and Weave says nothing | Weave's pop-up says so, and names the keys that help. They do (tried) |
 | GNOME 51.0: another computer comes in through a new edge | asks, and the edge is dead after it | works (step 2) |
-| GNOME 51.0: a file or text dragged to the edge | hangs in 4 of 140, until the next click | **hangs in 9 and 19 of 140** (two tries, step 2) |
+| GNOME 51.0: a file or text dragged to the edge | hangs in 4 of 140, until the next click | **hangs in 9 to 19 of 140** (four tries, step 2) |
 | GNOME 45 and 47 (their distributions have ended) | works | **not possible**, and the app says so (step 2) |
 | KDE, sway: another computer controls this one, and a hand here pushes at the edge | the first key that it sends can get lost | it does not |
 
@@ -226,6 +226,15 @@ Found in step 1:
 - KDE 6.8.4 has version 2 of the portal and saves the permission, but only if the user ticks a box that starts without a tick. The token stays the same from start to start. It holds over a killed part of KDE, too.
 - 6.7.4 needs the end of the session said to KDE's own part when the portal is dead, as GNOME 46 does.
 - A held button crosses each time, and what is dragged hangs (20 of 20, with the library as well): plan 07c.
+
+Found in step 2, on GNOME 51.0 (Ubuntu 26.10) and 51.2 (Fedora 45), with the real portal and a pretended hand:
+
+- 21 of 280 drags hung on 51.0 (10 and 11 of 140), 18 of 140 on 51.2: all of them files and texts. No window, marking or scroll bar hung.
+- 51.0 saves the permission, too: Weave started again, and nobody was asked.
+- Another computer comes in through each of the other edges: nobody is asked, and a bare push crosses afterwards (5 of 5). With the library it was 0 of 5.
+- When the part of the portal that is the desktop's own is killed, being controlled comes back at the next crossing (tried on KDE 6.8.4). On GNOME only the pretended desktop of the tests has tried it.
+- When the portal of GNOME is killed, capturing works again after it was turned off and on, nobody is asked, and Weave ends with code 0.
+- The service has 4,813,328 bytes, 513,576 less than after step 1. One package less is built.
 
 ## Decided
 
