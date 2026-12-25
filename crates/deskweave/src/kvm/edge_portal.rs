@@ -1657,8 +1657,8 @@ pub(super) mod tests {
 
     #[test]
     fn new_screens_get_new_edges_when_the_input_is_home() {
-        try_all(async {
-            let (desk, mut portal) = ready("50.1").await;
+        let test = async |version, create| {
+            let (desk, mut portal) = ready(version).await;
             takes(&desk, &mut portal, 1).await;
             desk.world.borrow_mut().zones.push((1280, 720, 1920, 200));
             desk.says("ZonesChanged", 0, (0.0, 0.0)).await;
@@ -1679,7 +1679,7 @@ pub(super) mod tests {
             ];
             let barriers: Vec<_> = (1..).zip(lines).collect();
             assert_eq!(desk.world.borrow().barriers, barriers);
-            desk.asked("CreateSession", 1).await;
+            desk.asked(create, 1).await;
             let steps = ["Disable", "GetZones", "SetPointerBarriers", "Enable"];
             assert!(
                 desk.world
@@ -1687,6 +1687,10 @@ pub(super) mod tests {
                     .asked
                     .ends_with(&steps.map(String::from))
             );
+        };
+        try_all(async {
+            test("50.1", "CreateSession").await;
+            test("51.2", "CreateSession2").await;
         });
     }
 

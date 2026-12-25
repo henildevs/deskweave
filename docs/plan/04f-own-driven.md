@@ -265,9 +265,11 @@ drag a window. Lock it, unlock it, cross again (step 2). Change the layout in th
   If each step is slow, they still pile up: with eight busy programs on two processors 1 to 28 MB in 16 tries, so no test measures the memory. 80,000 packets of the
   wheel took 600 MB. For a real end the link would have to read more slowly.
 - GNOME stops the pointer at the border between two screens, beside its panel.
-- For 04g: on GNOME 51 and KDE the mouse part stops answering `kvm` status after somebody came in through another edge, on main as well. Found on GNOME 51.0 and 51.2:
-  the library asks the user again for a new edge, and its `create` (in `Library::watch`, `wayland_capture.rs`) returns only after the answer. Until then the whole mouse part waits. After it
+- **Put right, but for the dead edge:** on GNOME 51 and KDE the mouse part stopped answering `kvm` status after somebody came in through another edge, on main as well. Found on GNOME 51.0 and 51.2:
+  the library asks the user again for a new edge, and its `create` (in `Library::watch`, `wayland_capture.rs`) returns only after the answer. Until then the whole mouse part waited. After it
   the edge took nothing any more in 3 of 3 runs. With our own capture opened for 51.2 it answered within 2 ms each time, 35 times in through all four edges. KDE was not tried again.
+  Now the library is asked in the background, unless this computer drives another one just then: on 51.0 each of 45 answers came within 3 ms. The edge is still dead afterwards, which is
+  the library's part. So 04g only has to replace that, for 47, 51.0, 51.1 and KDE.
 - Each change of the *list* of layouts makes GNOME 46, 48 and 51 ask again whether Weave may capture. That is 04e's part, and rare.
 
 ## Not worth it

@@ -233,6 +233,23 @@ prototype worked in 18 of 20 rounds, and bytes are no reason for it: it takes 83
 - Tried on GNOME 51 with xdg-desktop-portal 1.21.1: 3 of 3 starts did not ask, and were ready after 6 to 77 ms. GNOME 46 and
   50: 3 of 3 asked.
 
+**Tried with part 3 on GNOME 51.2** (Fedora 45, the real portal, the real lock screen of GNOME Shell with a pretended login manager; no password, as nobody can type one there):
+
+| | Questions | Then |
+|---|---|---|
+| First start | 1 | the bare pointer crosses after 191 ms |
+| Weave starts again, 6 times | **0** | the same |
+| Locked and unlocked, 6 times, and 4 times with the pointer on the other computer | **0** | off while locked, also after another setting. After the unlock it begins by itself |
+| Weave starts at the locked screen, 4 times, and it is unlocked | **0** | the same |
+| Somebody comes in through each edge, 15 times | **0** | the mouse part answers within 3 ms |
+| GNOME's own "Stop" in the bar, while the pointer is on the other computer | **0** | home at once, and it stays off: after another setting and after a lock, too. Allowed again: back, without a question |
+| GNOME's part behind the portal is killed | **0** | the same: it looks like a stop |
+| GNOME does not know the permission | 1 | "no": off, the file is empty. Allowed again: it asks once more |
+| `control` is taken away, then `be-controlled` too | 0 | the capture ends; the file goes with the second one |
+
+GNOME shows the capture in its bar only while the pointer is away. In between, "Stop" there ends only the control of this computer.
+Runs 51833589900, 51834498673, 51835593714 and 51836303941 of the fork.
+
 **How often it asks, tried with part 2.** Here each new session asks. "Library" is today's way:
 
 | | Library, 46 / 48 / 49 / 50 | Part 2, 46 / 48 / 49 / 50 |
@@ -271,7 +288,7 @@ With the library (all of part 1, and later all but GNOME) it stays as today.
 | The question is not answered | it waits as long as it is on the screen, without work, as today. Switching off ends it |
 | The part of GNOME was restarted | it has its name on the bus before it can do anything, and the first session would be refused. So it is asked until it answers, at most 2 s |
 | The user says no | off, with the reason. Not asked again until it is switched on |
-| The user ends the session in the top bar | the same as a lock, so the desktop should ask again at once, as today. Not tried. From 51.2 on it stays off |
+| The user ends the session in the top bar | the same as a lock, so the desktop should ask again at once, as today. Not tried. From 51.2 on it stays off, tried |
 | `Deactivated` that we did not cause (GNOME's emergency keys, a screen that goes) | home at once. GNOME has dropped all barriers then, without a word: they are set again on 50, and before that a new session is made, which asks |
 | A screen comes, goes or moves (`ZonesChanged`) | the old edges are dead. New zones, new barriers, `Enable`: works on GNOME 50 without a question. On 46 to 49 the input is then taken, but no motion comes, so a new session is made, which asks, as today. GNOME 46 does not say `ZonesChanged` at all: there the input device that goes is the sign |
 | A screen goes while driving | home, by the desktop, and then as above |

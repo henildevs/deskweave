@@ -365,7 +365,7 @@ when it works. It may also be lost if another computer that controlled this one 
 When a computer with GNOME is locked, nobody can control it from another one. After you have unlocked it, go over the edge again: it works by itself.
 If you stop the control in the bar at the top of GNOME, it stays off until you turn it on again in Weave on that computer, or Weave starts there again. Only if you lock the screen in the same second, it can come back after the unlock: GNOME does not tell the two apart. After each lock GNOME
 up to 51.1 asks again whether Weave may capture the input, as it does at each start. From 51.2 on it asks once, if you leave "Remember this selection" ticked: after that Weave
-starts, and comes back after a lock, without a question. If you stop that in the bar at the top, it stays off until you turn it on again. KDE lets a computer be controlled while it is locked, too.
+starts, and comes back after a lock, without a question. KDE lets a computer be controlled while it is locked, too.
 
 On GNOME 46 (Ubuntu 24.04), do not add or remove a keyboard layout while `be-controlled` is allowed for a device: GNOME can crash then, and with it all programs that are
 open. It does that with other programs for remote control, too. Changing between your layouts is safe, and newer versions of GNOME do not have this error.
