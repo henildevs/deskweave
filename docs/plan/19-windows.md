@@ -1,6 +1,6 @@
 # 19: Windows
 
-Revision 3, 24 December 2026. **In `main`:** 19a, 19b, 19c, 19d, 19e, 19f and 19g. **Open:** 19h, 19i and 19j. **Next:** 19h0.
+Revision 3, 24 December 2026. **In `main`:** 19a, 19b, 19c, 19d, 19e, 19f, 19g and 19i. **Open:** 19h and 19j. **Next:** 19h0.
 Written after eleven runs on GitHub's Windows machines in a fork; numbers in brackets such as (R4) name the run, see "Tried". What was not tried says so. Revision 3 adds what
 other programs of this kind learned the hard way, from their documentation and from reports of their users. No code of them is used (#60).
 
@@ -42,7 +42,7 @@ as on Linux, and it never asks for more rights than an ordinary program has.
 | Way | Price | For us |
 |---|---|---|
 | Unsigned | nothing | **the first Windows release** |
-| [SignPath Foundation](https://signpath.org/terms) | free for open source | **next:** apply after that release, because a project must already be released, and be known a little. Their name stands as the publisher. Needs a page "Code signing policy" and a person's yes for each release. GPL is fine. They may say no |
+| [SignPath Foundation](https://signpath.org/terms) | free for open source | **waits for the owner.** A project must already be released, and be known a little. Their name stands as the publisher. Needs a page "Code signing policy" and a person's yes for each release. GPL is fine. They may say no |
 | Microsoft Store, as MSIX | free for one person in most markets; Microsoft signs, no warning at all, updates included | the owner decides: an account with an identity card and a photo of the face. Another kind of package, see "Later" |
 | Microsoft Artifact Signing | from 9.99 dollars a month | a single person must live in the USA or Canada |
 
@@ -91,12 +91,12 @@ Lines are guesses, with tests. Bytes are what the daemon grows, also guesses whe
 | **19h1** Driving, the rules | the part of Windows without Windows: decides for each event; tested on Linux, too | `kvm/windows_core.rs` | none | 250, tests 200 | 10 KB |
 | **19h2** Driving others | the pointer leaves over the edge and comes home; no old step goes across; killed and hanging programs free the mouse. **The switch is still not there** | `kvm/{capture,windows_capture}.rs` | raw input, `SetWindowsHookExW`, a tiny window | 600 | 25 KB |
 | **19h3** Always home | a lost hook, more rights, lock, sleep, our own menu, fast mice. **Then the switch for driving others appears** | `kvm/{windows_capture,windows_watch}.rs`, `features.rs` | none new: the news of 19g2 | 450 | 10 KB |
-| **19i** Installer and release | a double click installs, updates and removes it | `packaging/windows.nsi`, `scripts/try-windows.ps1`, `release.yml`, `release.py`, `install.md` | none | 400 | 0 |
+| **19i** Installer and release | a double click installs, updates and removes it. **No release has it yet:** `WINDOWS` in `release.py` is turned on after 19h3 | `packaging/windows.nsi`, `packaging/windows-installer/`, `scripts/{windows-installer,try-windows}.ps1`, `ci.yml`, `release.yml`, `release.py`, `install.md` | only in the installer | 580, tests 350 | 0 |
 | **19j** Dragging files over the edge | later, after the first Windows release; begins with a try, like 07c | `kvm/windows_drag.rs` | `RegisterDragDrop` | 450 | 20 KB |
 
 **19a was two PRs:** 19a1 the control pipe with its tests, 19a2 the daemon and all the rest.
 
-**Order.** 19e, then 19f2, 19g1, 19g2, 19g3, 19h0, 19h1, 19h2, 19h3, 19i. Then the first Windows release, and 19j after it. In parallel, because they touch other files: 19a3 and 19f3
+**Order.** 19e, then 19f2, 19g1, 19g2, 19g3, 19h0, 19h1, 19h2, 19h3. 19i was made beside 19h. After 19h3 comes the first Windows release, and 19j after it. In parallel, because they touch other files: 19a3 and 19f3
 beside 19e, 19h0 beside 19f2 or 19g1. What has to be true: 19h0 before 19h1; 19g2 before 19h2, which uses its news; 19a3 and 19f3 before the release.
 
 **What was split in revision 3, and why.**
@@ -324,8 +324,9 @@ processor core** with 8000 steps a second, nothing while the mouse is still, and
 **19h0: one core for "we hold the keyboard".** `mac_core.rs` decides for the Mac: when we take over, what is passed on, what is held back at the end, and when everything is given back because the daemon is silent. Windows needs
 the same. So before 19h1 these rules get a file of their own, `kvm/hold_core.rs`, that knows only "key down", "button up", "moved", "a sign of life" and the time.
 - *What people notice:* nothing.
-- *How:* written new from the rules in 04c and in this part, not moved (#59). `mac_core.rs` keeps the numbers of the Mac and translates. Two things may differ by system and are asked for once each: what happens to a
+- *How:* from the rules in 04c and in this part. About half of the lines come from `mac_core.rs`, so the new file has the same label (#59). `mac_core.rs` keeps the numbers of the Mac and translates. Two things may differ by system and are asked for once each: what happens to a
   key from home when it is let go, and how long "leaving" lasts. About 350 lines, and about as many go.
+  *As built:* neither is asked for, because this part gives the same answer to both as the Mac. The hook of Windows does not mark a repeated key, so `windows_core.rs` has to tell a repeat from a press by itself. 19h1 needs a test for each of the two cases where a mistake would hurt: a letter held at home while crossing must not be typed over there and must come up at home, and a key still held after coming home must not type at home. The silence of the service is only looked at when an event comes: if the thread of Windows has to give everything back without one, it calls `lose`.
 - *Test:* the tests of `mac_core.rs` stay as they are, word for word: they are the measure. Then `macos-tests`, and **on a real Mac by hand, before the merge:** cross and come back 20 times, a key held while crossing, killing the daemon.
 - *When to stop:* if the shared file needs a third difference, or more than 450 lines, both keep a core of their own, and 19h1 is as large as planned before (500). The risk is high, because the Mac works today. That is why it is one PR with nothing else in it.
 
@@ -492,7 +493,7 @@ A build without a feature has none of its code, calls or crates. The switches, t
 | Command | 0.30 MB, without `files` (R6); 0.32 MB with half of the C runtime inside (19c1) | 0.33 MB for now, 0.6 MB in the end |
 | Window, with its service (19c2) | 5.94 MB; private 6.9 MB, 25 MB with shared pages; 0 or 16 ms at rest | 6.3 MB; private 8 MB, 28 MB; 35 ms |
 | Window, from the start until it stands there | 27 to 73 ms, six starts, until Windows knows the window (R7); 57 and 74 ms with the start of the service (19c2) | 500 ms |
-| Installer | 2.98 MB, still without `files` (R7) | 4 MB |
+| Installer | 3.57 MB with everything up to 19g3 (R22); 9.1 MB on the disk | 4 MB |
 
 **Why the icon has limits of its own:** Windows loads user32, gdi32, shell32, windows.storage and combase for it, 0.7 MB private and 4.4 MB in all. The daemon links to them
 with `/DELAYLOAD`, so they come at the first use, and with the icon off they never come. If it is turned off while the daemon runs, they stay until the next start. The flag that keeps
@@ -513,6 +514,20 @@ For comparison: an empty program with tokio, rustls and both hooks has 1.03 MB a
 
 Both removed everything they had installed. NSIS is not on GitHub's machine, so CI gets one fixed version and compares its SHA-256.
 
+**19i as built.** `scripts/windows-installer.ps1` makes `deskweave-windows-x86_64.exe` from the three programs and the licences, `packaging/windows.nsi` says what it does.
+
+- **Nothing is half there.** All new files are written beside the old ones, into `deskweave-new`. Then the programs are asked to end: `deskweave stop`, and `taskkill` without force for the
+  app. After 10 s it says what to do, with Retry and Cancel, and after Cancel the old app opens again. Only then the files change places, by a new name on the same disk, and the old ones go. If one step fails, all go back. It
+  asks for twice the room before it writes, and starts only once at a time. What a cut in between leaves behind, the next start puts right.
+- **Where:** `%LOCALAPPDATA%\Programs`, always. It ignores `/D=`, because files are deleted there. Run "as administrator" it stops: it would install for that person, and our programs refuse to run that way.
+- **Removing** takes the programs, the entries and the start at login. Settings, key and paired devices stay, unless the box is ticked. Links in there are not followed: `RMDir /r` of NSIS does
+  follow them, so it is not used at all (R18). A quiet removal (`/S`) that fails still ends with 0: the uninstaller goes on in a copy of itself, and NSIS does not wait for it.
+- **The installer itself is a 32-bit program,** because NSIS has no other. What it installs has 64 bits.
+- **Light, dark and high contrast.** In dark the buttons stay light: Windows has no documented way to dark ones. The picture is there in five sizes, for 100 to 200 percent.
+- **Going back** to an older version is possible; it says which version takes the place of which.
+- `try-windows.ps1` does all of it in a profile of its own, whose name has spaces, "ë" and "中文", on a small disk that it can fill. It goes through: quiet; both pages in three looks; started twice; cancelled; an old and
+  a new version that talk to each other before and after the update; a file that is held, an old one and a new one; a service that hangs; cut off; a full disk; removed while it runs; with clicks.
+
 ## Tests
 
 **What GitHub's machines can do** (`windows-2025`, and `windows-11-arm`): there is a real desktop, 1024 by 768, one screen, with mouse, shell and clipboard. Hooks see `SendInput`, raw
@@ -528,16 +543,16 @@ permission, so everything runs with high rights; a program with a lower label sh
 | driven: each pixel, keys, wheel, swapped buttons, Shift of a hand here stays down, a refused step, a hand here takes over, the reason in `return` | after a real login: the icon is there once, the window stays closed; the icon at 100 to 200 percent; sleep 20 times, short and long, and all is connected again; log out, restart and shut down without being held up |
 | driving: cross, old steps stay here, 150 times home, killed, hanging daemon, hanging thread, each hook gone, administrator in front, Ctrl held while crossing | AltGr and other layouts, arrows with Num Lock, Print Screen, Pause, a password manager, Office and Paint for pictures |
 | icon: menu, clicks, Explorer killed, a thread that hangs or ends, end of the session, no icon left after quitting; the news after sleep; a pop-up, once "do not disturb" is off (seen in 19d2) | "Turn off" in the Task Manager and what the window says then |
-| installer: install; update and remove **while daemon and window run**; the login value is gone | Windows 10 |
+| installer: all that `try-windows.ps1` does, see "19i as built" | Windows 10; the pages at 200 percent |
 | a refused port 1716; several files over a short break (all systems) | a computer without a mouse; the light of Caps Lock |
 
 By hand only with a double click, and with a list of few steps for each part.
 
 | Job | Runs for | Minutes |
 |---|---|---|
-| `windows`: clippy, build, limits, installer from 19i on | everything that can change the daemon | 4 without stored builds, 2 with (measured in 19b) |
+| `windows`: clippy, build, limits | everything that can change the daemon | 4 without stored builds, 2 with (measured in 19b) |
 | `windows-tests` | the same, and tests | 4 without stored builds, 3 with, at the same time as `windows` |
-| `windows-app` | the window, 19c on | 20 without stored builds, 7 with (measured in 19c2) |
+| `windows-app` | the window, 19c on; the installer and its try, 19i on | 20 without stored builds, 7 with (measured in 19c2), and 2 for the installer (R22) |
 
 - **Stored builds:** GitHub keeps 10 GB for a repository and then throws out the oldest. 7.4 are used, 8.3 with the window on Windows. Stored, from `main` only: Rust itself, and the
   libraries for `windows`, `windows-tests` and `windows-app`. Not stored: anything of `windows-11-arm`, installers, NSIS, our own crates. 19b measured 691 MB: Rust itself 278,
@@ -548,7 +563,8 @@ By hand only with a double click, and with a list of few steps for each part.
 - `ci_plan.py`: a file `windows*.rs` or `*.nsi` starts only these jobs. A file for X11, Wayland or the Mac does not start them. `windows` itself checks the builds with no feature and with all, so that
   `features` gets no slower.
 - Pull requests use `windows-2025`. `windows-11-arm` runs the tests after a merge, as Apple silicon does. Windows machines did not make us wait in any of the runs, unlike Macs.
-- `release.yml` gets the jobs `windows` and `windows-try`. The draft has one file more, with its sum and its statement of origin.
+- `release.yml` has the jobs `windows` and `windows-try`, and `WINDOWS` in `scripts/release.py` turns them on. Then the draft has one file more, with its sum and its statement of origin. The
+  self-test of `release.py` tries both, and says which pages have to change with the switch.
 
 ## Risks, and what we do not know
 
@@ -566,7 +582,7 @@ By hand only with a double click, and with a list of few steps for each part.
 
 ## Later
 
-Signing with SignPath; the Store (needs an MSIX, which also gives updates); pop-ups with buttons; "Send with Weave" in Explorer; dragging (19j); ARM (the small tries of R1 ran there unchanged); touchpad
+Signing (waits for the owner); the Store (needs an MSIX, which also gives updates); pop-ups with buttons; "Send with Weave" in Explorer; dragging (19j); ARM (the small tries of R1 ran there unchanged); touchpad
 gestures; "stay here while a program fills the screen" and "lock all computers with Win+L", both as a choice; saying for sure that the firewall blocks us; `winget`; automatic updates (20).
 
 ## Tried
@@ -598,6 +614,16 @@ For 19f2, on 2026-12-24, on Windows Server 2025 and on Windows 11, ARM, with the
 | R15 | 51621474613 | how Windows tells of a reset |
 | R16 | 51625688437 | reading files of a cloud drive in pieces of different size: 25 files each time, eight ways |
 | R17 | 51642378488 | the same with an even and an uneven place in memory: 150 files each time, eight ways, on ARM. Afterwards 4,000 files on both without a failure (51645386753) |
+
+For 19i, on 2026-12-25, on the same two:
+
+| | Run | What |
+|---|---|---|
+| R18 | 51713258804 | the installer, from 0.1.1 to the version of that day, all steps of `try-windows.ps1`. Also good on ARM, where the x64 programs and the installer run unchanged |
+| R19 | 51713311742 | the job `windows-app` and the two jobs of `release.yml`, as they are |
+| R20 | 51712748346 | the pages at 100, 125, 150 and 175 percent. The screen there was too small for 200 |
+| R21 | 51713285727 | the same as R18, without the question for free space, so that writing fails in the middle: also then all is as before |
+| R22 | 51742917333, 51745296579, 51744745106 | after the review: `windows-app` as it is; the same try on both systems; twelve mistakes planted into the installer and its old way to change places, all noticed. On ARM the look of the pages was not seen: the start menu lay over them |
 
 **Only read, not tried:** all that Windows shows at the first start, signing, the desktop of "Do you want to allow", change of user, remote desktop, sleep of both kinds, a computer without a mouse, ports that are set aside,
 a hook that Windows itself throws out (we took it away ourselves), all of it with a real mouse and keyboard.

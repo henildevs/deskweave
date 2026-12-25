@@ -104,6 +104,34 @@ you eject the disk. *(not tried)*
 
 **Remove:** first the two steps below. Then press "Quit Weave" in the settings, and move Weave from Applications to the Trash.
 
+## Windows
+
+**Not there yet:** there is no file to download. With the first release for Windows it will go like this, on Windows 11 with an Intel or AMD
+processor.
+
+**Install:** double click the file, then "Install". It is only for you and needs no administrator. Weave opens when it is ready, and after
+that it is in the start menu.
+
+**What Windows says:** nobody has signed this file, so Windows does not know who made it, warns of it, and on some computers does not open it at
+all. Open it only if you know where it comes from: [check it first](#is-the-file-the-right-one). On a computer of your employer, ask there
+before you install it: a protection program may raise an alarm.
+
+**The question of the firewall:** at the first start Windows asks whether Weave may be reached over the network. Allow it for *private*
+networks. That needs somebody who may administer this computer. Without it nobody finds this computer, and files that you send are not fetched.
+
+- **A "public" network blocks Weave.** That is right in a café. At home, choose "Private network" in Settings, "Network & internet", in the
+  properties of your network.
+- Another firewall has to let in the ports 1716 to 1764, TCP and UDP.
+- With a VPN the other computer may not be found. Then connect by its address.
+
+**Update:** install the new file over the old one. Weave closes for a moment and opens again. Your settings and devices stay.
+
+**Remove:** Settings, "Apps", "Installed apps", Weave, "Uninstall". The start at login goes, too. Your settings, the key of this computer and your
+devices stay, unless you choose there to delete them. The rule of the firewall stays as well: Windows Security, "Firewall & network
+protection", "Allow an app through firewall".
+
+**One at a time:** two programs that share a mouse get in each other's way. Quit the other one first.
+
 ## Before you remove it
 
 1. In the settings, turn off "When you log in".
@@ -113,6 +141,7 @@ What stays are your settings and the key of this computer. To remove them, too, 
 
 - Linux: `.config/deskweave` and `.local/share/deskweave` in your home folder
 - Mac: `Library/Application Support/deskweave` in your home folder
+- Windows: `AppData\Local\deskweave` in your user folder
 
 ## Is the file the right one?
 
@@ -123,6 +152,7 @@ where a file comes from, not that the program is good.
 
 - Linux: `sha256sum deskweave-linux-x86_64.deb`
 - Mac: `shasum -a 256 deskweave-mac-universal.dmg`
+- Windows, in PowerShell: `Get-FileHash deskweave-windows-x86_64.exe`
 
 This finds a damaged download. It does not help against somebody who can change the release itself.
 

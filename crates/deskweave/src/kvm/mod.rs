@@ -7,6 +7,8 @@ pub mod crossing;
 pub mod drive;
 #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
 mod edge_portal;
+#[cfg(any(target_os = "macos", test))]
+mod hold_core;
 pub mod keys;
 pub mod lane;
 #[cfg(any(target_os = "macos", test))]
