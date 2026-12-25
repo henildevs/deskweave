@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::io;
 use std::net::{IpAddr, SocketAddr};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::os::fd::{AsRawFd, RawFd};
@@ -12,7 +14,7 @@ use log::{debug, warn};
 use rustls::pki_types::CertificateDer;
 use rustls::{ClientConfig, ServerConfig};
 use socket2::{SockRef, TcpKeepalive};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
@@ -36,6 +38,17 @@ pub const CALL_AGAIN_AFTER: Duration = Duration::from_millis(1100);
 /// Time for the other system to answer after [`LinkMsg::Check`]. Meanwhile this one sends again what
 /// got no answer, after about 0.2, 0.6 and 1.4 s.
 const ANSWER_WAIT: Duration = Duration::from_secs(3);
+
+/// A link is lost when a device has taken nothing at all for so long, although something waits for it. As long as
+/// Linux waits by itself for an answer (`TCP_USER_TIMEOUT`), so that a phone that sleeps for a while or a bad Wi-Fi
+/// loses no link that it kept until now. The pointer does not wait for this: it comes home after 2 s of silence.
+const WRITE_WAIT: Duration = Duration::from_mins(1);
+/// So much may wait for one device, in bytes: four of the largest packets, or 16 of the longest texts that are copied.
+/// What a device misses by this, it gets with its next link, as after every lost one.
+const MAX_WAITING: usize = 4 * packet::MAX_PACKET_LEN;
+/// The time for what was said before the end of a link: a key that is let go, or that we are not paired any more. Shorter
+/// than [`CALL_AGAIN_AFTER`], so that the old link is gone when the next one comes.
+const LAST_WORDS: Duration = Duration::from_secs(1);
 
 pub enum ReadLine {
     Eof,
@@ -103,7 +116,7 @@ pub fn configure_tcp(stream: &TcpStream) {
         debug!("failed to set TCP keepalive: {e}");
     }
     #[cfg(target_os = "linux")]
-    if let Err(e) = sock_ref.set_tcp_user_timeout(Some(Duration::from_secs(60))) {
+    if let Err(e) = sock_ref.set_tcp_user_timeout(Some(WRITE_WAIT)) {
         debug!("failed to set TCP_USER_TIMEOUT: {e}");
     }
 }
@@ -522,7 +535,7 @@ fn export_lane_keys(tls_stream: &TlsStream<TcpStream>, addr: SocketAddr) -> Opti
 
 #[expect(
     clippy::too_many_lines,
-    reason = "the checks of a new link, then its loop; can be split there"
+    reason = "the checks of a new link, one after the other"
 )]
 async fn run_after_tls(
     ctx: Rc<LinkContext>,
@@ -555,13 +568,20 @@ async fn run_after_tls(
         &listed,
     );
     let encoded = packet::encode(&our_id);
-    if let Err(e) = write_half.write_all(&encoded).await {
-        debug!("failed to send encrypted identity to {addr}: {e}");
-        return;
-    }
-    if let Err(e) = write_half.flush().await {
-        debug!("failed to flush encrypted identity to {addr}: {e}");
-        return;
+    let sent = async {
+        write_half.write_all(&encoded).await?;
+        write_half.flush().await
+    };
+    match tokio::time::timeout(IDENTITY_TIMEOUT, sent).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            debug!("failed to send encrypted identity to {addr}: {e}");
+            return;
+        }
+        Err(_elapsed) => {
+            debug!("{addr} does not take our encrypted identity");
+            return;
+        }
     }
 
     let line = match tokio::time::timeout(
@@ -657,59 +677,196 @@ async fn run_after_tls(
         return;
     };
 
+    let ends = (&mut reader, &mut write_half);
+    let is_lost = carry(
+        &ctx,
+        (&device_id, link_id),
+        ends,
+        &mut rx,
+        || wire(socket),
+        ours,
+    )
+    .await;
+
+    let mut registry = ctx.registry.borrow_mut();
+    if is_lost {
+        registry.link_lost(&device_id, link_id);
+    }
+    registry.remove_link(&device_id, link_id);
+}
+
+/// What still has to be written to a device, in this order. A packet that was begun is written to its end or the link
+/// ends with it: the device could read nothing that comes after half a packet.
+struct Waiting {
+    /// Each with its type: whether the device may get it is asked when it is its turn.
+    packets: VecDeque<(String, Vec<u8>)>,
+    /// What they take in memory.
+    bytes: usize,
+    /// So much of the first one is written.
+    begun: usize,
+    /// Something is written, but not sent yet.
+    is_held: bool,
+    /// When the device took something last, or when this began to wait.
+    moved: tokio::time::Instant,
+}
+
+impl Waiting {
+    fn new() -> Self {
+        Self {
+            packets: VecDeque::new(),
+            bytes: 0,
+            begun: 0,
+            is_held: false,
+            moved: tokio::time::Instant::now(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.packets.is_empty() && !self.is_held
+    }
+
+    fn push(&mut self, packet: Packet) {
+        if self.is_empty() {
+            self.moved = tokio::time::Instant::now();
+        }
+        let mut line = packet::encode(&packet);
+        line.shrink_to_fit();
+        // Each step of the mouse holds the whole way since the start, so of several in a row the last one is enough.
+        let is_step = |packet_type: &str| packet_type == packet::TYPE_KVM_MOVE;
+        let is_whole = self.packets.len() > 1 || self.begun == 0;
+        if is_whole
+            && is_step(&packet.packet_type)
+            && self.packets.back().is_some_and(|(last, _)| is_step(last))
+        {
+            let last = self.packets.pop_back();
+            self.bytes -= last.map_or(0, |last| Self::size(&last));
+        }
+        let new = (packet.packet_type, line);
+        self.bytes += Self::size(&new);
+        self.packets.push_back(new);
+    }
+
+    fn size(waiting: &(String, Vec<u8>)) -> usize {
+        size_of_val(waiting) + waiting.0.capacity() + waiting.1.capacity()
+    }
+
+    fn drop_first(&mut self) {
+        let first = self.packets.pop_front();
+        self.bytes -= first.map_or(0, |first| Self::size(&first));
+        self.begun = 0;
+    }
+
+    /// Writes a part, or sends what is written. Dropping it halfway loses nothing: the next call goes on.
+    async fn write(
+        &mut self,
+        to: &mut (impl AsyncWrite + Unpin),
+        may_send: impl Fn(&str) -> bool,
+    ) -> io::Result<()> {
+        // The gate for all that goes out: whoever sends it cannot forget to ask.
+        while self.begun == 0
+            && let Some((packet_type, _)) = self.packets.front()
+            && !may_send(packet_type)
+        {
+            self.drop_first();
+        }
+        if let Some((_, line)) = self.packets.front() {
+            let written = to.write(&line[self.begun..]).await?;
+            if written == 0 {
+                return Err(io::ErrorKind::WriteZero.into());
+            }
+            (self.begun, self.is_held) = (self.begun + written, true);
+            if self.begun == line.len() {
+                self.drop_first();
+            }
+        } else {
+            to.flush().await?;
+            self.is_held = false;
+        }
+        self.moved = tokio::time::Instant::now();
+        Ok(())
+    }
+}
+
+/// Reads and writes until the link ends. It always hears the device and [`LinkMsg::Close`], also while the device takes
+/// nothing. Returns whether the link was lost: else we have ended it.
+async fn carry(
+    ctx: &LinkContext,
+    (device_id, link_id): (&str, u64),
+    (reader, writer): (
+        &mut (impl AsyncBufRead + Unpin),
+        &mut (impl AsyncWrite + Unpin),
+    ),
+    rx: &mut mpsc::UnboundedReceiver<LinkMsg>,
+    wire: impl Fn() -> Option<(bool, u64)>,
+    ours: SocketAddr,
+) -> bool {
     // Lives outside the loop: `select!` may drop the read future halfway through a line.
     let mut line_buf = Vec::new();
+    let mut waiting = Waiting::new();
     // Only after `LinkMsg::Check`: when to look, and how many packets had come before.
     let mut check: Option<(tokio::time::Instant, u64)> = None;
+    let may_send = |packet_type: &str| {
+        let may = ctx.registry.borrow().may_send(device_id, packet_type);
+        if !may {
+            debug!("not sending {packet_type} to {device_id}: not allowed");
+        }
+        may
+    };
 
-    let is_lost = loop {
+    loop {
         tokio::select! {
-            res = read_line_limited(&mut reader, &mut line_buf, packet::MAX_PACKET_LEN) => {
+            res = read_line_limited(reader, &mut line_buf, packet::MAX_PACKET_LEN) => {
                 match res {
-                    Ok(ReadLine::Line(line)) => {
-                        match packet::decode(&line) {
-                            Ok(pkt) => {
-                                ctx.registry.borrow_mut().handle_packet(&device_id, link_id, pkt);
-                            }
-                            Err(e) => {
-                                debug!("ignoring malformed packet from {device_id}: {e}");
-                            }
-                        }
-                    }
+                    Ok(ReadLine::Line(line)) => match packet::decode(&line) {
+                        Ok(pkt) => (ctx.registry.borrow_mut()).handle_packet(device_id, link_id, pkt),
+                        Err(e) => debug!("ignoring malformed packet from {device_id}: {e}"),
+                    },
                     Ok(ReadLine::TooLarge) => {
                         debug!("packet from {device_id} exceeded max length, closing link");
-                        break false;
+                        return false;
                     }
-                    Ok(ReadLine::Eof) => break true,
+                    Ok(ReadLine::Eof) => return true,
                     Err(e) => {
                         debug!("read error on link {device_id}: {e}");
-                        break true;
+                        return true;
                     }
                 }
             }
-            msg = rx.recv() => {
-                match msg {
-                    // The gate for all that goes out: whoever sends it cannot forget to ask.
-                    Some(LinkMsg::Send(pkt)) => {
-                        if !ctx.registry.borrow().may_send(&device_id, &pkt.packet_type) {
-                            debug!("not sending {} to {device_id}: not allowed", pkt.packet_type);
-                            continue;
-                        }
-                        let packet = packet::encode(&pkt);
-                        let sent = async {
-                            write_half.write_all(&packet).await?;
-                            write_half.flush().await
-                        };
-                        if let Err(e) = sent.await {
-                            debug!("write error on link {device_id}: {e}");
-                            break true;
-                        }
+            msg = rx.recv() => match msg {
+                Some(LinkMsg::Send(pkt)) => {
+                    waiting.push(pkt);
+                    if waiting.bytes > MAX_WAITING {
+                        debug!("too much waits for {device_id}, it takes nothing");
+                        return true;
                     }
-                    Some(LinkMsg::Check) => {
-                        let until = tokio::time::Instant::now() + ANSWER_WAIT;
-                        check = check.or_else(|| wire(socket).map(|(_, came)| (until, came)));
+                }
+                Some(LinkMsg::Check) => {
+                    let until = tokio::time::Instant::now() + ANSWER_WAIT;
+                    check = check.or_else(|| wire().map(|(_, came)| (until, came)));
+                }
+                Some(LinkMsg::Close) | None => {
+                    let last_words = async {
+                        while !waiting.is_empty() && waiting.write(writer, may_send).await.is_ok() {}
+                    };
+                    if tokio::time::timeout(LAST_WORDS, last_words).await.is_err() {
+                        debug!("{device_id} did not take all before the end of its link");
                     }
-                    Some(LinkMsg::Close) | None => break false,
+                    return false;
+                }
+            },
+            // Without anything that waits there is no timer.
+            res = tokio::time::timeout_at(waiting.moved + WRITE_WAIT, waiting.write(writer, may_send)),
+                if !waiting.is_empty() => {
+                match res {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => {
+                        debug!("write error on link {device_id}: {e}");
+                        return true;
+                    }
+                    Err(_elapsed) => {
+                        debug!("{device_id} takes nothing any more");
+                        return true;
+                    }
                 }
             }
             came_before = async {
@@ -721,26 +878,20 @@ async fn run_after_tls(
                 check = None;
                 // Without our own address the network is what is gone, and that has its own time. Linux
                 // sends nothing then; a Mac may count it as no answer.
-                if wire(socket) == Some((true, came_before)) && !netif::is_lost(ours) {
+                if wire() == Some((true, came_before)) && !netif::is_lost(ours) {
                     debug!("{device_id} does not answer any more");
-                    break true;
+                    return true;
                 }
             }
         }
-    };
-
-    let mut registry = ctx.registry.borrow_mut();
-    if is_lost {
-        registry.link_lost(&device_id, link_id);
     }
-    registry.remove_link(&device_id, link_id);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::identity;
-    use tokio::io::AsyncWriteExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     type Credentials = (
         rustls::pki_types::CertificateDer<'static>,
@@ -912,6 +1063,220 @@ mod tests {
             }
         };
         local.run_until(peer).await;
+    }
+
+    /// A device that has stopped reading while we write: more waits than fits between the two.
+    async fn not_reading() -> (Rc<LinkContext>, String, TlsStream<TcpStream>, Link) {
+        let it = paired().await;
+        let (ctx, id) = (it.ctx, it.id);
+        let (ended_tx, ended) = mpsc::unbounded_channel();
+        ctx.registry.borrow_mut().set_ended_tx(ended_tx);
+        let ours = SockRef::from(it.ours.get_ref().0).set_send_buffer_size(10_000);
+        let theirs = SockRef::from(it.theirs.get_ref().0).set_recv_buffer_size(10_000);
+        ours.and(theirs).expect("small buffers");
+        let link = run_after_tls(Rc::clone(&ctx), it.ours, it.addr, it.their_cert, None);
+        let task = tokio::task::spawn_local(link);
+        let mut theirs = it.theirs;
+        theirs.write_all(&hello(&id)).await.expect("write");
+        theirs.flush().await.expect("flush");
+        let tx = sender(&ctx, &id).await;
+        let long = Packet::ping(Some(&"x".repeat(900_000)));
+        assert!(tx.send(LinkMsg::Send(long)).is_ok());
+        (ctx, id, theirs, Link { tx, task, ended })
+    }
+
+    struct Link {
+        tx: mpsc::UnboundedSender<LinkMsg>,
+        task: tokio::task::JoinHandle<()>,
+        ended: mpsc::UnboundedReceiver<(String, SocketAddr)>,
+    }
+
+    /// Long, because it only matters when a test fails, or on a slow computer.
+    const LONG: Duration = Duration::from_secs(10);
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_device_that_does_not_read_is_heard_and_can_be_let_go() {
+        let test = async {
+            let (ctx, id, mut theirs, mut link) = not_reading().await;
+            let ping = packet::encode(&Packet::ping(None));
+            theirs.write_all(&ping).await.expect("write");
+            theirs.flush().await.expect("flush");
+            let heard = async {
+                while ctx.registry.borrow().devices[&id].pings_received == 0 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            };
+            let heard = tokio::time::timeout(LONG, heard).await;
+            heard.expect("what it says is heard while we write");
+
+            assert!(link.tx.send(LinkMsg::Close).is_ok());
+            let ends = tokio::time::timeout(LONG, link.task).await;
+            ends.expect("the link ends").expect("no panic");
+            assert!(link.ended.try_recv().is_err(), "nobody calls it again");
+            let mut rest = Vec::new();
+            let _ = theirs.read_to_end(&mut rest).await;
+            assert!(rest.len() < 900_000, "not all of it fitted: {}", rest.len());
+        };
+        tokio::task::LocalSet::new().run_until(test).await;
+    }
+
+    /// [`carry`] with a device whose side of the line the test holds, where only `room` bytes are on their way at a time.
+    /// With a clock that is paused: time passes only when everybody waits.
+    async fn line(room: usize) -> (Rc<LinkContext>, String, tokio::io::DuplexStream, Carried) {
+        let it = paired().await;
+        let (ours, theirs) = tokio::io::duplex(room);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (ctx, id) = (Rc::clone(&it.ctx), it.id.clone());
+        let task = tokio::task::spawn_local(async move {
+            let (reader, mut writer) = tokio::io::split(ours);
+            let mut reader = BufReader::new(reader);
+            let ends = (&mut reader, &mut writer);
+            carry(&it.ctx, (&it.id, 1), ends, &mut rx, || None, it.addr).await
+        });
+        (ctx, id, theirs, (tx, task))
+    }
+
+    /// Else what waits for ever with this clock would do so for us.
+    async fn in_time(test: impl Future<Output = ()>) {
+        let test = tokio::time::timeout(200 * WRITE_WAIT, test);
+        let done = tokio::task::LocalSet::new().run_until(test).await;
+        done.expect("somebody waits for ever");
+    }
+
+    type Carried = (
+        mpsc::UnboundedSender<LinkMsg>,
+        tokio::task::JoinHandle<bool>,
+    );
+
+    fn say(tx: &mpsc::UnboundedSender<LinkMsg>, packet: Packet) {
+        assert!(tx.send(LinkMsg::Send(packet)).is_ok());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_device_keeps_its_link_and_one_that_takes_nothing_loses_it() {
+        let test = async {
+            let (_ctx, _id, mut theirs, (tx, task)) = line(1000).await;
+            let texts: Vec<_> = (0..10).map(|n| n.to_string().repeat(3000)).collect();
+            for text in &texts {
+                say(&tx, Packet::ping(Some(text)));
+            }
+            let (mut got, mut part) = (Vec::new(), [0; 1000]);
+            while got.iter().filter(|byte| **byte == b'\n').count() < texts.len() {
+                tokio::time::sleep(WRITE_WAIT * 5 / 6).await;
+                let read = theirs.read(&mut part).await.expect("read");
+                got.extend_from_slice(&part[..read]);
+            }
+            let lines = got.split(|byte| *byte == b'\n').filter(|l| !l.is_empty());
+            let lines = lines.map(|line| packet::decode(line).expect("a whole packet"));
+            let lines: Vec<_> = lines
+                .map(|p| p.body_str("message").expect("a text").to_owned())
+                .collect();
+            assert!(lines == texts, "all of it, in order");
+
+            // The line is full, but nothing waits, so nothing takes too long.
+            let empty = packet::encode(&Packet::ping(Some(""))).len();
+            say(&tx, Packet::ping(Some(&"x".repeat(1000 - empty))));
+            tokio::time::sleep(9 * WRITE_WAIT).await;
+            let start = tokio::time::Instant::now();
+            say(&tx, Packet::ping(Some("one more")));
+            assert!(task.await.expect("no panic"), "lost, so it is called again");
+            let after = start.elapsed();
+            assert!(
+                after >= WRITE_WAIT && after < WRITE_WAIT * 7 / 6,
+                "{after:?}"
+            );
+        };
+        in_time(test).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_was_said_before_the_end_still_arrives() {
+        let test = async {
+            for reads in [true, false] {
+                let (_ctx, _id, mut theirs, (tx, task)) = line(1000).await;
+                say(&tx, Packet::ping(Some(&"x".repeat(3000))));
+                say(&tx, Packet::pair_reject());
+                assert!(tx.send(LinkMsg::Close).is_ok());
+                let start = tokio::time::Instant::now();
+                tokio::time::sleep(LAST_WORDS / 2).await;
+                if reads {
+                    let mut lines = BufReader::new(&mut theirs).lines();
+                    let mut last = None;
+                    while let Some(line) = lines.next_line().await.expect("read") {
+                        last = Some(packet::decode(line.as_bytes()).expect("a whole packet"));
+                    }
+                    let last = last.expect("a packet");
+                    assert_eq!(last.packet_type, packet::TYPE_PAIR);
+                }
+                assert!(!task.await.expect("no panic"), "we have ended it");
+                let after = start.elapsed();
+                let expected = if reads { LAST_WORDS / 2 } else { LAST_WORDS };
+                assert!(after >= expected && after < expected * 5 / 4, "{after:?}");
+            }
+        };
+        in_time(test).await;
+    }
+
+    #[cfg(feature = "kvm")]
+    #[tokio::test(start_paused = true)]
+    async fn steps_of_the_mouse_become_one_and_nothing_else_does() {
+        let test = async {
+            let (ctx, id, mut theirs, (tx, task)) = line(20).await;
+            let choose = |feature, on| {
+                let trust = &mut ctx.registry.borrow_mut().trust;
+                trust.set_allowed(&id, &[feature], on).expect("save");
+            };
+            choose(crate::features::KVM_SEND, true);
+            let kvm = |packet_type, n: u32| {
+                say(&tx, Packet::kvm(packet_type, n, serde_json::json!({})));
+            };
+            kvm(packet::TYPE_KVM_MOVE, 1);
+            // It is begun, so it has to be finished.
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            for n in 2..1000 {
+                kvm(packet::TYPE_KVM_MOVE, n);
+            }
+            kvm(packet::TYPE_KVM_EVENTS, 1000);
+            kvm(packet::TYPE_KVM_EVENTS, 1001);
+            kvm(packet::TYPE_KVM_MOVE, 1002);
+            say(&tx, Packet::new(packet::TYPE_SHARE, serde_json::Map::new()));
+            kvm(packet::TYPE_KVM_MOVE, 1003);
+            kvm(packet::TYPE_KVM_MOVE, 1004);
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            // It waited while the device lost the right.
+            choose("files-send", false);
+            assert!(tx.send(LinkMsg::Close).is_ok());
+
+            let mut lines = BufReader::new(&mut theirs).lines();
+            let mut got = Vec::new();
+            while let Some(line) = lines.next_line().await.expect("read") {
+                let packet = packet::decode(line.as_bytes()).expect("a whole packet");
+                got.push(packet.body_i64("route").expect("ours"));
+            }
+            assert_eq!(got, [1, 999, 1000, 1001, 1002, 1004]);
+            assert!(!task.await.expect("no panic"));
+        };
+        in_time(test).await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_device_that_takes_nothing_cannot_fill_the_memory() {
+        let test = async {
+            let (ctx, id, theirs, mut link) = not_reading().await;
+            let long = "x".repeat(900_000);
+            let addr = theirs.get_ref().0.local_addr().expect("address");
+            for _ in 0..MAX_WAITING / long.len() - 1 {
+                say(&link.tx, Packet::ping(Some(&long)));
+            }
+            let is_over = tokio::time::timeout(Duration::from_millis(300), &mut link.task);
+            assert!(is_over.await.is_err(), "so much may wait");
+            say(&link.tx, Packet::ping(Some(&long)));
+            let ends = tokio::time::timeout(LONG, link.task).await;
+            ends.expect("the link ends").expect("no panic");
+            assert!(!ctx.registry.borrow().has_link(&id));
+            assert_eq!(link.ended.try_recv(), Ok((id, addr)), "called again");
+        };
+        tokio::task::LocalSet::new().run_until(test).await;
     }
 
     /// What the device does after it was checked.
