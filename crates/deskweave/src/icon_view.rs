@@ -343,9 +343,10 @@ const W: [(f32, f32); 22] = [
     (418., 0.),
 ];
 
-/// The W stands still, and what is below it tells the state; two bars if all is off. Row by row, `side`
-/// pixels each: how much of each pixel is covered, up to 255. Made for 24 pixels. `side` is even and at least
-/// 16. Level and upright edges are at whole pixels, so they are sharp in each size.
+/// What is below the W tells the state, and with a sign the W stands still. Without one it is in the middle, like
+/// all else in a panel. Two bars if all is off. Row by row, `side` pixels each: how much of each pixel is covered,
+/// up to 255. Made for 24 pixels. `side` is even and at least 16. Level and upright edges are at whole pixels, so
+/// they are sharp in each size.
 pub fn draw(state: State, side: usize) -> Vec<u8> {
     let size = side as f32;
     let whole = |of_24: f32| (of_24 * size / 24.0).round().max(1.0);
@@ -360,6 +361,10 @@ pub fn draw(state: State, side: usize) -> Vec<u8> {
     if state != State::Off {
         let foot = high - wing - whole(0.8);
         let tall = whole(14.0).min(foot);
+        let foot = match state {
+            State::Nobody => ((size + tall) / 2.0).floor(),
+            _ => foot,
+        };
         let place = |(x, y)| (left + x * (right - left) / 1057.0, foot - y * tall / 729.0);
         shapes.push(W.map(place).to_vec());
     }
@@ -485,13 +490,21 @@ mod tests {
         }
     }
 
-    /// The W is the same in each state, and there is none if all is off. Each sign is the same if it is turned
-    /// around, and one arrow is the other one turned around: so nothing of them is cut off.
+    /// The W is the same with each sign, and in the middle without one. There is none if all is off. Each sign is the
+    /// same if it is turned around, and one arrow is the other one turned around: so nothing of them is cut off.
     #[test]
     fn the_w_stands_still_and_nothing_is_cut_off() {
         for side in SIDES {
             let nobody = draw(Nobody, side);
             let (top, foot) = ends(&rows(&nobody, side));
+            assert!(top.abs_diff(side - foot) <= 1, "in the middle with {side}");
+            let alone = &nobody[top * side..foot * side];
+            let connected = draw(Connected, side);
+            let on = rows(&connected, side);
+            let top = on.iter().position(|&on| on).expect("a picture");
+            let foot = top + alone.len() / side;
+            let connected = &connected[..foot * side];
+            assert_eq!(&connected[top * side..], alone, "the same W with {side}");
             assert!(
                 2 * (foot - top) > side && top <= side / 12,
                 "the W with {side}"
@@ -502,13 +515,13 @@ mod tests {
                 "unused space with {side}"
             );
             for edge in [top, foot - 1] {
-                let row = &nobody[edge * side..][..side];
+                let row = &connected[edge * side..][..side];
                 assert!(row.contains(&255), "the W with {side} is cut or not sharp");
             }
             let sign = |state| {
                 let mut picture = draw(state, side);
                 let below = picture.split_off(foot * side);
-                assert_eq!(picture, nobody[..foot * side], "{state:?} with {side}");
+                assert_eq!(picture, connected, "{state:?} with {side}");
                 let (first, end) = ends(&rows(&below, side));
                 assert!(first > 0, "{state:?} with {side} touches the W");
                 below[first * side..end * side].to_vec()
@@ -542,23 +555,23 @@ mod tests {
     #[test]
     fn the_pictures_and_their_words_are_as_they_should_be() {
         let first = "
-            .####....####....+###.  .####....####....+###.  .####....####....+###.
-            .+###....####+...###+.  .+###....####+...###+.  .+###....####+...###+.
-            .+###...+####+...###+.  .+###...+####+...###+.  .+###...+####+...###+.
-            ..###+..+#####..+###..  ..###+..+#####..+###..  ..###+..+#####..+###..
-            ..###+..######..+###..  ..###+..######..+###..  ..###+..######..+###..
-            ..+###..##++##+.###+..  ..+###..##++##+.###+..  ..+###..##++##+.###+..
-            ..+###.+##++##+.###+..  ..+###.+##++##+.###+..  ..+###.+##++##+.###+..
-            ...###++##..##+.###...  ...###++##..##+.###...  ...###++##..##+.###...
-            ...+##+###..###+###...  ...+##+###..###+###...  ...+##+###..###+###...
-            ...+##+##+..+##+##+...  ...+##+##+..+##+##+...  ...+##+##+..+##+##+...
-            ....#####+..+#####+...  ....#####+..+#####+...  ....#####+..+#####+...
-            ....#####+...#####....  ....#####+...#####....  ....#####+...#####....
-            ....+####....####+....  ....+####....####+....  ....+####....####+....
-            ......................  ......................  ......................
-            ......................  ......................  ..............+.......
-            ......................  ...+####+.............  ..............##+.....
-            ......................  .+########+...........  ..............####+...
+            ......................  .####....####....+###.  .####....####....+###.
+            ......................  .+###....####+...###+.  .+###....####+...###+.
+            ......................  .+###...+####+...###+.  .+###...+####+...###+.
+            ......................  ..###+..+#####..+###..  ..###+..+#####..+###..
+            .####....####....+###.  ..###+..######..+###..  ..###+..######..+###..
+            .+###....####+...###+.  ..+###..##++##+.###+..  ..+###..##++##+.###+..
+            .+###...+####+...###+.  ..+###.+##++##+.###+..  ..+###.+##++##+.###+..
+            ..###+..+#####..+###..  ...###++##..##+.###...  ...###++##..##+.###...
+            ..###+..######..+###..  ...+##+###..###+###...  ...+##+###..###+###...
+            ..+###..##++##+.###+..  ...+##+##+..+##+##+...  ...+##+##+..+##+##+...
+            ..+###.+##++##+.###+..  ....#####+..+#####+...  ....#####+..+#####+...
+            ...###++##..##+.###...  ....#####+...#####....  ....#####+...#####....
+            ...+##+###..###+###...  ....+####....####+....  ....+####....####+....
+            ...+##+##+..+##+##+...  ......................  ......................
+            ....#####+..+#####+...  ......................  ..............+.......
+            ....#####+...#####....  ...+####+.............  ..............##+.....
+            ....+####....####+....  .+########+...........  ..............####+...
             ......................  .##+....+##+........+.  .###################+.
             ......................  .+........+##+....+##.  .###################+.
             ......................  ...........+########+.  ..............####+...
