@@ -189,7 +189,11 @@ impl Core {
             Input::Key(key) => self.key(key),
             Input::Mouse(mouse) => self.mouse(mouse),
         };
-        self.hold.event(did, told.into_iter().flatten(), now)
+        let is_step = matches!(did, Did::Move(..));
+        let mut answer = self.hold.event(did, told.into_iter().flatten(), now);
+        // The same for the step that finds out that the daemon is silent: Windows would move the pointer after we did.
+        answer.pass &= !(is_step && answer.home.is_some());
+        answer
     }
 
     fn key(&mut self, key: Key) -> (Did, Told) {
@@ -478,7 +482,7 @@ mod tests {
         core.event(key(LETTER, true), 0, now);
         let later = now + Duration::from_millis(1501);
         let answer = core.event(step(AT + 1), 0, later);
-        assert!(answer.pass && answer.wake && answer.home == Some(core.left()));
+        assert!(!answer.pass && answer.wake && answer.home == Some(core.left()));
         // It was pressed for the other computer.
         assert!(!core.event(key(LETTER, false), 0, later).pass);
         assert!(core.has_left(later));

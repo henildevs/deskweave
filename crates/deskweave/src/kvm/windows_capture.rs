@@ -150,6 +150,8 @@ pub struct WindowsCapture {
     /// Whether the pointer may leave.
     is_wanted: bool,
     ask_at: Instant,
+    /// When to look for steps that did not wake.
+    look_at: Option<Instant>,
     /// Where the pointer goes if the thread hangs.
     home: Option<(i32, i32)>,
     /// The thread hangs, and this was not told yet.
@@ -168,6 +170,7 @@ impl WindowsCapture {
             taking: None,
             is_wanted: false,
             ask_at: Instant::now(),
+            look_at: None,
             home: None,
             broken: None,
         })
@@ -270,15 +273,20 @@ impl WindowsCapture {
                 continue;
             };
             if let Some(captured) = captured {
+                if matches!(captured, Captured::Motion { .. }) {
+                    self.look_at = Some(now + WAKE_EVERY);
+                }
                 return captured;
             }
+            // Now or in a moment nothing waits any more.
+            self.look_at = self.look_at.filter(|at| *at > now);
             if is_free && !self.is_wanted {
                 self.taking = None;
                 continue;
             }
             tokio::select! {
                 () = shared.wake.notified() => {}
-                () = wait_deadline(has_hooks.then_some(self.ask_at)) => {}
+                () = wait_deadline(self.look_at.or(has_hooks.then_some(self.ask_at))) => {}
             }
         }
     }
@@ -353,9 +361,15 @@ struct Here {
     shade: Cell<isize>,
 }
 
+/// Moves go out at most this often, see `drive.rs`. So a step wakes the daemon only if none has done it for so long.
+/// After each move it looks once more by itself, for the last steps.
+const WAKE_EVERY: Duration = Duration::from_millis(2);
+
 thread_local! {
     /// What the hooks need, only while they are in.
     static TAKEN: RefCell<Option<(HWND, Arc<Shared>)>> = const { RefCell::new(None) };
+    /// When a step has woken the daemon last.
+    static WOKE_AT: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
 impl Ear for Here {
@@ -583,10 +597,14 @@ fn passes(input: Input, extra: usize) -> bool {
     let Some((window, shared)) = TAKEN.with_borrow(Option::clone) else {
         return true;
     };
-    let answer = shared.core().event(input, extra, Instant::now());
+    let now = Instant::now();
+    let is_step = matches!(input, Input::Mouse(mouse) if mouse.message == 0x200);
+    let answer = shared.core().event(input, extra, now);
     // It does not hang.
     shared.asked.store(0, SeqCst);
-    if answer.wake {
+    let is_early = |at| now.duration_since(at) < WAKE_EVERY;
+    if answer.wake && !(is_step && answer.home.is_none() && WOKE_AT.get().is_some_and(is_early)) {
+        WOKE_AT.set(Some(now));
         shared.wake.notify_one();
     }
     if let Some(left) = answer.home {
