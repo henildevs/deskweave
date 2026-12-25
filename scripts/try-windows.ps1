@@ -352,7 +352,9 @@ try {
     Install $New
     if ((Get-State $place) -ne $state) { throw 'other files after Retry' }
 
-    Step 'an update on a full disk'
+    Step 'an update on a full disk, after one that was cut off while the files changed places'
+    $null = New-Item -ItemType Directory "$place\deskweave-old"
+    Move-Item "$place\deskweave-ui.exe" "$place\deskweave-old"
     $free = (Get-Volume -FilePath $at).SizeRemaining
     fsutil file createnew "$folder\disk\large" ($free - 8MB) | Out-Null
     Install $Old 2
@@ -368,8 +370,15 @@ try {
     $null = New-Item -ItemType Directory "$place\deskweave-new" # left by an update that was cut off
     Copy-Item "$place\deskweave-ui.exe" "$place\deskweave-new"
     $held = [IO.File]::Open("$place\licences.txt", 'Open', 'Read', 'None')
-    Remove-Weave
+    $null = Start-Process "$place\uninstall.exe"
+    $page = Get-Page
+    Press $page ([Win]::GetDlgItem($page, 1))
+    $box = Wait-Until 'it says so' { $box = [Win]::FindWindow('#32770', $name); if ([Win]::Text($box) -match 'Another program holds') { $box } } 40
+    if (Get-Ours) { throw 'it still runs while it asks' }
+    Press $box ([Win]::GetDlgItem($box, 2)) # Cancel
+    $null = Wait-Until 'the uninstaller ends' { !(Get-Uninstaller) }
     $held.Close()
+    $null = Wait-Until 'the app is open again after removing gave up' { (Get-Ours | Where-Object Name -eq deskweave-ui).MainWindowTitle }
     if ((Get-State $place) -ne $state) { throw 'it was removed by half' }
     Assert-Listed $newVersion
     $null = Start-Weave
