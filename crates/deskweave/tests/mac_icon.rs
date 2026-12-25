@@ -41,8 +41,15 @@ fn shown(daemon: &DaemonGuard) -> Option<bool> {
     settings(daemon, json!({}))["iconShown"].as_bool()
 }
 
+/// Not only that macOS has no place for it.
+fn is_broken(daemon: &DaemonGuard) -> bool {
+    let settings = settings(daemon, json!({}));
+    settings["iconShown"] == false && settings["iconBroken"] == true
+}
+
 /// The real menu bar only in CI.
 fn may_use_the_bar(test: &str) -> bool {
+    assert!(test.contains("menu_bar"), "CI starts them by this name");
     let may = std::env::var("DESKWEAVE_TEST_ICON").is_ok_and(|on| on == "macos");
     if !may {
         println!("{test}: skipped (requires DESKWEAVE_TEST_ICON=macos)");
@@ -51,10 +58,16 @@ fn may_use_the_bar(test: &str) -> bool {
 }
 
 #[test]
-fn a_program_that_breaks_at_once_is_not_started_for_ever() {
+fn a_program_that_breaks_is_not_started_for_ever() {
+    breaks_each_time("");
+    breaks_each_time("echo '{\"shown\":true}'\n");
+}
+
+/// `works`: what it does before that.
+fn breaks_each_time(works: &str) {
     let tmp = DaemonGuard::new_temp();
     let [program, starts] = ["icon", "starts"].map(|name| tmp.path().join(name));
-    let script = format!("#!/bin/sh\necho \"$1\" >> '{}'\n", starts.display());
+    let script = format!("#!/bin/sh\necho \"$1\" >> '{}'\n{works}", starts.display());
     put_program(&program, script);
     let wait = Duration::from_millis(400);
     let daemon = start(vec![
@@ -68,9 +81,9 @@ fn a_program_that_breaks_at_once_is_not_started_for_ever() {
             .count()
     };
     wait_until("the second start", || count() == 2);
-    assert_eq!(shown(&daemon), Some(false));
     sleep(5 * wait);
     assert_eq!(count(), 2, "nothing has changed");
+    assert!(is_broken(&daemon));
     settings(&daemon, json!({ "name": "Attic" }));
     wait_until("the third one", || count() == 3);
     sleep(5 * wait);
@@ -82,7 +95,7 @@ fn a_program_that_breaks_at_once_is_not_started_for_ever() {
 #[test]
 fn without_its_program_the_app_can_say_so() {
     let daemon = start(Vec::new());
-    wait_until("it is not shown", || shown(&daemon) == Some(false));
+    wait_until("it says so", || is_broken(&daemon));
     assert!(programs(&daemon).is_empty());
 }
 
@@ -128,6 +141,58 @@ fn an_icon_of_another_version_ends_without_a_word() {
     }
 }
 
+/// The icon as it is on the screen now.
+fn picture() -> Vec<u8> {
+    let place = ask("get {position, size}").expect("the icon");
+    let tmp = DaemonGuard::new_temp();
+    let file = tmp.path().join("icon.bmp");
+    let mut shot = Command::new("screencapture");
+    shot.args(["-x", "-t", "bmp", "-R", &place.replace(' ', "")]);
+    assert!(output(shot.arg(&file)).status.success());
+    let all = fs::read(&file).expect("a picture");
+    // Where the colours begin, four bytes for each pixel.
+    let begin = u32::from_le_bytes(all[10..14].try_into().expect("four bytes"));
+    all[usize::try_from(begin).expect("small")..].to_vec()
+}
+
+/// Whether more is different than what shines through the bar.
+fn looks_new<'a>(before: &[u8], now: impl IntoIterator<Item = &'a u8>) -> bool {
+    let both = before.iter().zip(now);
+    both.filter(|(a, b)| a.abs_diff(**b) > 80).count() > 100
+}
+
+/// There macOS would end a program that shows something, and report a crash.
+#[test]
+fn the_menu_bar_of_another_user_gets_no_icon() {
+    if !may_use_the_bar("the_menu_bar_of_another_user") {
+        return;
+    }
+    let mut icon = Command::new("sudo");
+    icon.args(["-n", "-u", "nobody", PROGRAM, env!("CARGO_PKG_VERSION")]);
+    let icon = icon.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut icon = icon.stderr(Stdio::piped()).spawn().expect("sudo");
+    // Open until the end, else it would end because of that.
+    let line = icon.stdin.take();
+    wait_until("it ends", || icon.try_wait().expect("asked").is_some());
+    drop(line);
+    let out = icon.wait_with_output().expect("its end");
+    assert!(out.status.success() && out.stdout.is_empty(), "{out:?}");
+}
+
+/// No Dock icon, and it does not take the keyboard.
+fn is_only_in_the_bar() {
+    let front =
+        "tell application \"System Events\" to get name of first process whose frontmost is true";
+    let front = output(Command::new("osascript").args(["-e", front]));
+    assert!(front.status.success(), "{front:?}");
+    let front = String::from_utf8_lossy(&front.stdout).into_owned();
+    assert_ne!(front.trim(), "deskweave-icon");
+    let mut kind = Command::new("lsappinfo");
+    kind.args(["info", "-only", "ApplicationType", "-app", "deskweave-icon"]);
+    let kind = String::from_utf8_lossy(&output(&mut kind).stdout).into_owned();
+    assert!(kind.contains("UIElement"), "{kind}");
+}
+
 #[test]
 fn the_icon_is_in_the_menu_bar_and_says_how_things_are() {
     if !may_use_the_bar("the_icon_is_in_the_menu_bar") {
@@ -144,6 +209,11 @@ fn the_icon_is_in_the_menu_bar_and_says_how_things_are() {
         Some("Weave: Nobody is here")
     );
     assert!(entries().contains(OFF), "{}", entries());
+    assert!(settings(&daemon, json!({}))["iconBroken"].is_null());
+    is_only_in_the_bar();
+    let alone = picture();
+    let empty = &alone[..4]; // a pixel in a corner
+    assert!(looks_new(&alone, empty.iter().cycle()), "the W");
 
     let press = |entry: &str| {
         let done = ask(&format!("click menu item \"{entry}\" of menu 1"));
@@ -154,11 +224,15 @@ fn the_icon_is_in_the_menu_bar_and_says_how_things_are() {
         settings(&daemon, json!({}))["paused"] == true
     });
     wait_until("it says so", || hint() == "Weave: Turned off for now");
+    // Not only while macOS shows that something was chosen.
+    sleep(Duration::from_secs(1));
+    assert!(looks_new(&alone, &picture()), "the sign below the W");
     press(ON);
     wait_until("all is on", || {
         settings(&daemon, json!({}))["paused"] == false
     });
     wait_until("it says that, too", || entries().contains(OFF));
+    wait_until("the W alone again", || !looks_new(&alone, &picture()));
 
     let first = programs(&daemon);
     assert_eq!(first.len(), 1);
