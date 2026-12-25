@@ -253,6 +253,14 @@ impl Packet {
         self.payload_transfer_info = Some(info);
     }
 
+    /// Forgets all that a call for the payload does not need. A packet can wait for it, and the rest can be long.
+    pub fn keep_payload(&mut self) {
+        self.body.clear();
+        if let Some(info) = &mut self.payload_transfer_info {
+            info.retain(|key, _| key == "port");
+        }
+    }
+
     pub fn body_str(&self, key: &str) -> Option<&str> {
         self.body.get(key).and_then(Value::as_str)
     }

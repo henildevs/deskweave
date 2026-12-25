@@ -681,7 +681,7 @@ impl Notifications {
         self.store.wake.notify_one();
 
         let Some((ip, port)) = call else { return };
-        packet.body.clear();
+        packet.keep_payload();
         let number = applied.and_then(|a| a.fetch);
         let (registry, calls) = (Weak::clone(&running.registry), Rc::clone(&tasks.calls));
         let cfg = Arc::clone(&running.client_cfg);

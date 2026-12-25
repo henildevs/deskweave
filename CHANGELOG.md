@@ -13,7 +13,8 @@
 - When a program on a Windows computer makes every step of the mouse very slow while another computer controls it, the pointer goes back as soon
   as something waited there for 5 seconds. Before, old input could go on arriving for a long time.
 - However much a computer that controls this one sends at once, what waits here has a limit now. Before, Weave could take several hundred
-  megabytes of memory. The same goes for everything else that other devices send, also several of them at once, or before they are paired.
+  megabytes of memory. Copied texts, files and notifications of several devices at once cannot pile up here either, and a device that is
+  not paired takes far less memory.
 - On sway and similar desktops, a computer without a keyboard of its own can be controlled, too. When you set another keyboard layout there, what
   you type from the other computer follows. If several are set and you switch between them, the first one is used, as before. Caps Lock is as on the
   computer where you type.
