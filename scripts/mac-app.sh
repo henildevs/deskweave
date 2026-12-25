@@ -4,7 +4,7 @@
 # Needs Apple's command line tools (`xcode-select --install`). Gets Rust from rustup.rs if it is missing.
 #
 # scripts/mac-app.sh image <folder for it> <folder with the programs> [<the same for the other processor>]
-# makes the disk image that others download, and compiles nothing: from the three programs, and
+# makes the disk image that others download, and compiles nothing: from the four programs, and
 # `licences.txt` in the first folder (ci.yml shows how to make them). scripts/try-mac-image.sh tries it.
 #
 # The signature is made without an Apple account, so macOS warns about an app that was downloaded.
@@ -51,50 +51,71 @@ if [ -n "$certificate" ]; then
   security list-keychains -d user -s "$tmp/sign.keychain" login.keychain
 fi
 
-# make_app <Weave.app> <folder with the three programs>...: signed, with the icon and the licences.
-make_app() {
-  local app="$1" program folder size those
-  shift
-  mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$tmp/icon.iconset"
-  for program in deskweave deskweaved deskweave-ui; do
-    those=()
-    for folder in "$@"; do those+=("$folder/$program"); done
-    lipo -create "${those[@]}" -output "$app/Contents/MacOS/$program"
-    chmod 755 "$app/Contents/MacOS/$program"
-  done
+# bundle <folder> <name> <ID> <program> <the largest picture> [<more for Info.plist>]: what makes a folder an app.
+bundle() {
+  local to="$1/Contents" set size
+  set=$(mktemp -d "$tmp/XXXXXX")/icon.iconset
+  mkdir -p "$to/MacOS" "$to/Resources" "$set"
   for size in 16 32 128 256 512; do
-    sips -z $size $size packaging/icon-mac.png --out "$tmp/icon.iconset/icon_${size}x$size.png" > /dev/null
-    sips -z $((2 * size)) $((2 * size)) packaging/icon-mac.png --out "$tmp/icon.iconset/icon_${size}x$size@2x.png" > /dev/null
+    [ $size -le "$5" ] || break
+    sips -z $size $size packaging/icon-mac.png --out "$set/icon_${size}x$size.png" > /dev/null
+    sips -z $((2 * size)) $((2 * size)) packaging/icon-mac.png --out "$set/icon_${size}x$size@2x.png" > /dev/null
   done
-  iconutil -c icns "$tmp/icon.iconset" -o "$app/Contents/Resources/icon.icns"
-  { sed "s/@NAME@/$name/g" packaging/copyright; cat LICENSE; } > "$app/Contents/Resources/copyright.txt"
-  cp crates/deskweave-ui/ui/font-license.txt "$app/Contents/Resources/"
-  if [ -f "$1/licences.txt" ]; then cp "$1/licences.txt" "$app/Contents/Resources/"; fi
-  cat > "$app/Contents/Info.plist" <<P
+  iconutil -c icns "$set" -o "$to/Resources/icon.icns"
+  cat > "$to/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleName</key><string>$name</string>
-<key>CFBundleIdentifier</key><string>$id</string>
-<key>CFBundleExecutable</key><string>deskweave-ui</string>
+<key>CFBundleName</key><string>$2</string>
+<key>CFBundleIdentifier</key><string>$3</string>
+<key>CFBundleExecutable</key><string>$4</string>
 <key>CFBundleIconFile</key><string>icon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
 <key>CFBundleVersion</key><string>$version</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
-<key>NSHighResolutionCapable</key><true/>
-<key>NSLocalNetworkUsageDescription</key><string>$name finds and connects your other computers in your network.</string>
+${6:-}
 </dict></plist>
 P
-  plutil -lint -s "$app/Contents/Info.plist"
-  # The hardened runtime keeps other programs from putting their code into this one, which may get the
-  # permission to control the Mac.
+  plutil -lint -s "$to/Info.plist"
+}
+
+# The hardened runtime keeps other programs from putting their code into this one, which may get the
+# permission to control the Mac.
+sign() {
   if [ -n "$certificate" ]; then
-    codesign --force --deep --options runtime --timestamp=none --keychain "$tmp/sign.keychain" -s "$name" "$app"
-    security delete-keychain "$tmp/sign.keychain"
+    codesign --force --options runtime --timestamp=none --keychain "$tmp/sign.keychain" -s "$name" "$1"
   else
-    codesign --force --deep --options runtime -s - "$app"
+    codesign --force --options runtime -s - "$1"
   fi
+}
+
+# make_app <Weave.app> <folder with the four programs>...: signed, with the icon and the licences.
+make_app() {
+  local app="$1" inner="$1/Contents/Helpers/$name Icon.app" program folder those to
+  shift
+  bundle "$app" "$name" "$id" deskweave-ui 512 "<key>NSHighResolutionCapable</key><true/>
+<key>NSLocalNetworkUsageDescription</key><string>$name finds and connects your other computers in your network.</string>"
+  # The icon in the menu bar. Beside the others macOS would take it for the whole app, and called like the app
+  # `open -a` would find it first (docs/plan/18b-mac-icon.md).
+  bundle "$inner" "$name Icon" "$id.icon" deskweave-icon 32 "<key>LSUIElement</key><true/>"
+  for program in deskweave deskweaved deskweave-ui deskweave-icon; do
+    to="$app"
+    if [ $program = deskweave-icon ]; then to="$inner"; fi
+    those=()
+    for folder in "$@"; do those+=("$folder/$program"); done
+    lipo -create "${those[@]}" -output "$to/Contents/MacOS/$program"
+    chmod 755 "$to/Contents/MacOS/$program"
+  done
+  { sed "s/@NAME@/$name/g" packaging/copyright; cat LICENSE; } > "$app/Contents/Resources/copyright.txt"
+  cp crates/deskweave-ui/ui/font-license.txt "$app/Contents/Resources/"
+  if [ -f "$1/licences.txt" ]; then cp "$1/licences.txt" "$app/Contents/Resources/"; fi
+  # From the inside to the outside: each one covers what lies in it.
+  sign "$inner"
+  sign "$app/Contents/MacOS/deskweave"
+  sign "$app/Contents/MacOS/deskweaved"
+  sign "$app"
+  if [ -n "$certificate" ]; then security delete-keychain "$tmp/sign.keychain"; fi
   codesign --verify --deep --strict "$app"
 }
 
@@ -152,7 +173,7 @@ export PATH="${cargo%/*}:$PATH"
 # they do not carry the name of this home folder.
 export CARGO_TARGET_DIR="$PWD/target" CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=/home"
 unset CARGO_BUILD_TARGET
-rm -f target/release/deskweave target/release/deskweaved target/window/deskweave-ui
+rm -f target/release/{deskweave,deskweaved,deskweave-icon} target/window/deskweave-ui
 
 echo "Building $name. The first time takes several minutes."
 cargo build -p deskweave --release --locked
@@ -160,7 +181,7 @@ cargo build -p deskweave --release --locked
 CARGO_PROFILE_WINDOW_STRIP=none cargo build -p deskweave-ui --profile window --locked
 
 mkdir "$tmp/programs"
-cp target/release/deskweave target/release/deskweaved target/window/deskweave-ui "$tmp/programs/"
+cp target/release/{deskweave,deskweaved,deskweave-icon} target/window/deskweave-ui "$tmp/programs/"
 strip -x "$tmp/programs/deskweave-ui"
 app="$tmp/$name.app"
 make_app "$app" "$tmp/programs"
@@ -170,7 +191,7 @@ new="$to/.$name-new.app"  # a copy that breaks off leaves the old app as it is
 rm -rf "$new"
 ditto "$app" "$new"
 no_other  # building took minutes
-pkill -x -U "$UID" 'deskweave-ui|deskweaved' || true  # wherever it was started from
+pkill -x -U "$UID" 'deskweave-ui|deskweaved' || true  # wherever it was started from; the icon goes with the daemon
 for _ in 1 2 3 4 5 6 7 8 9 10; do
   pgrep -x -U "$UID" 'deskweave-ui|deskweaved' > /dev/null || break
   sleep 0.5

@@ -72,7 +72,7 @@ pub(crate) static FEATURES: &[Feature] = &[
     Feature {
         id: ICON,
         section: "icon",
-        built: cfg!(all(feature = "icon", not(target_os = "macos"))),
+        built: cfg!(feature = "icon"),
         global: true,
         needs: &[],
         incoming: &[],
