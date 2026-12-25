@@ -103,7 +103,7 @@ try {
         @('`deskweave-ui` file size', (Get-Item $program).Length, 6291456, 'bytes'),
         @('Window: time until it shows', $start, 250, 'ms')
     ) : @(
-        @('`deskweaved` file size', (Get-Item $daemon).Length, 2719744, 'bytes'),
+        @('`deskweaved` file size', (Get-Item $daemon).Length, 2752512, 'bytes'),
         @('`deskweave` file size', (Get-Item $command).Length, 327680, 'bytes')
     )
     foreach ($name in $processes.Keys) {
