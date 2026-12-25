@@ -19,6 +19,9 @@ use windows_sys::Win32::System::Threading::{
 
 use super::*;
 
+/// The clock of Windows moves in steps of 16 ms. A step of the mouse from the same moment as coming home is an old one.
+const TICK: Duration = Duration::from_millis(20);
+
 fn ms(ms: u64) -> Duration {
     Duration::from_millis(ms)
 }
@@ -206,6 +209,7 @@ impl There {
         wait_until("the pointer is home", || !self.got().is_driven);
         // First the other computer is told, then the pointer goes.
         wait_until("the pointer is at the edge", || pointer().0 >= size().0 - 3);
+        sleep(TICK);
     }
 
     /// Pushes the pointer over the right edge, a quarter down.
@@ -624,6 +628,7 @@ fn a_box_around_the_pointer_does_not_shorten_its_steps() {
 /// The mouse works: steps are quick and move the pointer.
 #[track_caller]
 fn is_free() {
+    sleep(TICK);
     put_pointer(500, 300);
     let start = Instant::now();
     for _ in 0..10 {
