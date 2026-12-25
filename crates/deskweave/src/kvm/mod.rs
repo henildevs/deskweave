@@ -593,6 +593,18 @@ impl KvmManager {
         }
     }
 
+    /// The thread for the mouse on Windows hung, so its hooks were taken out. When it is gone, another one can do it.
+    #[cfg(any(windows, test))]
+    async fn try_hung_capture(&mut self, now: Instant) {
+        if self.sending.has_hung() && self.sending.may_try(now) {
+            if Capture::is_hung() {
+                self.sending.failed = true;
+            } else {
+                self.update_capture().await;
+            }
+        }
+    }
+
     pub async fn handle_ctl(&mut self, ctl: KvmCtl) {
         match ctl {
             KvmCtl::Status(reply) => {
@@ -800,6 +812,8 @@ impl KvmManager {
         self.forget_knock(Some(device_id));
         if let Some(mut peer) = self.peers.remove(device_id) {
             let ops = peer.receiver.end_session();
+            // Also what another computer typed after it: the queue does not know who sent what, and
+            // nothing may arrive from a computer that was just refused.
             if peer.receiver.has_come_in() {
                 self.backend.forget_waiting();
             }
@@ -1039,6 +1053,8 @@ impl KvmManager {
         #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
         self.knock_tick(now);
         self.drive_tick(now).await;
+        #[cfg(any(windows, test))]
+        self.try_hung_capture(now).await;
     }
 
     /// Injects what the computer that drives this one sent.

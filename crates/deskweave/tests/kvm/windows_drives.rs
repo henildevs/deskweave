@@ -19,6 +19,9 @@ use windows_sys::Win32::System::Threading::{
 
 use super::*;
 
+#[path = "windows_home.rs"]
+mod home;
+
 /// The clock of Windows moves in steps of 16 ms. A step of the mouse from the same moment as coming home is an old one.
 const TICK: Duration = Duration::from_millis(20);
 
@@ -556,8 +559,10 @@ fn what_is_held_hangs_on_no_side() {
     by_hand(VK_SCROLL, 0);
     by_hand(VK_SCROLL, KEYEVENTF_KEYUP);
     there.stays_home("Scroll Lock is on");
+    assert_eq!(get_kvm_status(&daemon)["locked"], true);
     by_hand(VK_SCROLL, 0);
     by_hand(VK_SCROLL, KEYEVENTF_KEYUP);
+    assert_eq!(get_kvm_status(&daemon)["locked"], false);
     there.enter();
 
     // The emergency keys bring everything home, and none of them is left behind.
@@ -744,8 +749,26 @@ fn a_thread_that_hangs_loses_the_mouse() {
     let status = get_kvm_status(&daemon);
     assert_eq!(status["state"], "home");
     assert_eq!(status["capture"], "none");
+    assert_eq!(status["captureWhy"], "mouse_hung");
+    // Other settings open it again, but not while the thread hangs: it would say that all is well, and nothing crosses.
+    for edge in ["left", "right"] {
+        let place = json!({"place": {"device": "8123456789abcdef0123456789abcdef", "edge": edge}});
+        let answer = daemon.ipc_call("kvm", place.as_object().expect("a map").clone());
+        assert!(answer.ok, "{answer:?}");
+        wait_until("it says again that the mouse hung", || {
+            let status = get_kvm_status(&daemon);
+            assert_ne!(status["capture"], "windows");
+            status["captureWhy"] == "mouse_hung"
+        });
+    }
     drop(hangs);
     is_free();
+    // The thread is gone, and another one does it.
+    wait_until("the edge is open", || {
+        get_kvm_status(&daemon)["capture"] == "windows"
+    });
+    there.enter();
+    there.gives_back(0.5);
     assert_eq!(daemon.stop().code(), Some(0));
 }
 
@@ -1014,7 +1037,10 @@ fn what_we_cannot_hear_brings_the_pointer_home() {
     let raised = Screen::open();
     wait_until("the pointer is home", || !there.got().is_driven);
     is_free();
+    let why = || get_kvm_status(&daemon)["lastEnd"]["why"].clone();
+    assert_eq!(why(), "raised_home");
     there.stays_home("a program with more rights is in front");
+    assert_eq!(why(), "raised_home");
     drop(raised);
     let class = wide("WeaveTestDriven");
     let id = ordinary.id();
@@ -1038,6 +1064,7 @@ fn what_we_cannot_hear_brings_the_pointer_home() {
     by_place(0x2A, 0);
     let away = Away::new();
     wait_until("the pointer is home", || !there.got().is_driven);
+    assert_eq!(why(), "locked_home");
     drop(away);
     by_place(0x2A, KEYEVENTF_KEYUP);
     wait_until("the desktop is back", || {

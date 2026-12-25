@@ -19,16 +19,24 @@ use windows_sys::Win32::Networking::WinSock::AF_INET;
 use windows_sys::Win32::System::Power::{
     DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, PowerRegisterSuspendResumeNotification,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{DEVICE_NOTIFY_CALLBACK, PBT_APMRESUMEAUTOMATIC};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    DEVICE_NOTIFY_CALLBACK, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND,
+};
 
 /// The end of sleep. For the whole program and until its end, so that Windows can call at any time.
 static WAKING: Notify = Notify::const_new();
 static HAS_WOKEN: AtomicBool = AtomicBool::new(false);
+/// This computer goes to sleep. It waits for whoever drives others.
+pub static SLEEPING: Notify = Notify::const_new();
 
-unsafe extern "system" fn power_changed(_: *const c_void, what: u32, _: *const c_void) -> u32 {
+/// # Safety
+/// None needed: it only looks at the number. Windows wants this kind of function.
+pub unsafe extern "system" fn power_changed(_: *const c_void, what: u32, _: *const c_void) -> u32 {
     // After each sleep, also if nobody is at the computer.
-    if what == PBT_APMRESUMEAUTOMATIC {
-        woken();
+    match what {
+        PBT_APMRESUMEAUTOMATIC => woken(),
+        PBT_APMSUSPEND => SLEEPING.notify_one(),
+        _ => {}
     }
     0
 }
@@ -121,7 +129,6 @@ mod tests {
     use crate::netif;
     use crate::netwatch::{adapter_key_set, watch};
     use std::time::Duration;
-    use windows_sys::Win32::UI::WindowsAndMessaging::PBT_APMSUSPEND;
 
     /// Nobody can send a computer of CI to sleep, so the test calls what Windows would.
     #[tokio::test]
@@ -133,7 +140,6 @@ mod tests {
         };
         let same = adapter_key_set(&netif::adapters());
         let (tell, mut told) = tokio::sync::mpsc::unbounded_channel();
-        call(PBT_APMSUSPEND);
         assert!(!has_woken());
         call(PBT_APMRESUMEAUTOMATIC);
         let watch = watch(same, |_, has_woken| {

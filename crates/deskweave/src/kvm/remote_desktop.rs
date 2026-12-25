@@ -1123,8 +1123,9 @@ pub(super) mod tests {
     fn a_desktop_that_stands_still_for_too_long_is_not_typed_into() {
         try_all(async {
             let (desk, mut remote) = ready(true, |_| ()).await;
-            all(&mut remote, &[key(42, true), left(true)]);
+            // From here on, because the desktop may stand still with the first keys unread.
             let since = Instant::now();
+            all(&mut remote, &[key(42, true), left(true)]);
             desk.hangs(&mut remote);
             all(&mut remote, &[key(30, true)]);
             // The mouse goes on for longer than that, and is a few steps only.
