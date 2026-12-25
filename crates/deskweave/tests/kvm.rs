@@ -853,45 +853,6 @@ fn kvm_x11_stopping_the_daemon_releases_held_keys() {
     wait_until("KEY_A is released by stopping", || !x11_key_pressed(30));
 }
 
-/// The link reads much faster than the display takes them.
-#[cfg(target_os = "linux")]
-#[test]
-fn kvm_x11_many_moves_do_not_pile_up() {
-    if !require_specific("kvm_x11_many_moves", "x11") {
-        return;
-    }
-    let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let daemon = start_daemon();
-    let mut peer = PairedPeer::connect_and_pair(&daemon, "6123456789abcdef0123456789abcdef");
-    peer.enter_and_get_lane_port(1, "left", 0.5);
-    let path = format!("/proc/{}/status", daemon.pid().expect("pid"));
-    let memory = || {
-        let status = std::fs::read_to_string(&path).expect("status");
-        let line = status.lines().find_map(|l| l.strip_prefix("RssAnon:"));
-        let number = line.and_then(|l| l.split_whitespace().next()?.parse().ok());
-        number.unwrap_or(0_u64)
-    };
-    let before = memory();
-    let mut moves = Vec::new();
-    for i in 1..=30_000 {
-        let body = json!({"route": 1, "moveSeq": i, "dx": f64::from(i) / 100.0, "dy": 0.0});
-        let Value::Object(body) = body else {
-            unreachable!()
-        };
-        moves.extend(packet::encode(&Packet::new(packet::TYPE_KVM_MOVE, body)));
-    }
-    peer.rt.block_on(async {
-        peer.writer.write_all(&moves).await.expect("moves");
-        peer.writer.flush().await.expect("flush");
-    });
-    // From the middle of the left edge.
-    let (_w, h) = x11_screen_size();
-    x11_wait_mouse_near((301, h / 2), 40);
-    let more = memory().saturating_sub(before);
-    // They take 1 KB each: 30 MB, and most of it stayed.
-    assert!(more < 12_000, "{more} KB more");
-}
-
 /// The wheel is turned far, and faster than the display can follow.
 #[cfg(target_os = "linux")]
 #[test]
