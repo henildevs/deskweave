@@ -2,8 +2,7 @@
 // Derived from TwinDesk (GPL-3.0-only) @ 1004343: linux-helper/src/capture.c
 
 //! Input capture on Wayland: with `edge_portal.rs` on GNOME and KDE, and else with Lan Mouse's
-//! `input-capture`, which has the InputCapture portal (Hyprland) or layer-shell (sway and other
-//! wlroots, KDE 5.27). The pointer is taken as soon as it touches an edge, so until a push has crossed,
+//! `input-capture` through layer-shell (Hyprland, sway and other wlroots, KDE 5.27). The pointer is taken as soon as it touches an edge, so until a push has crossed,
 //! everything here must be ready to give it back.
 
 use std::mem::ManuallyDrop;
@@ -16,9 +15,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 use futures_core::Stream;
-use input_capture::{
-    CaptureCreationError, CaptureError, CaptureEvent, CaptureHandle, InputCapture, Position,
-};
+use input_capture::{CaptureError, CaptureEvent, CaptureHandle, InputCapture, Position};
 use input_event::{Event, KeyboardEvent, PointerEvent};
 use log::{debug, info, warn};
 #[cfg(feature = "drag")]
@@ -356,19 +353,14 @@ impl WaylandCapture {
         {
             return Ok(Self::with(Inner::Portal(Box::new(portal)), ask));
         }
-        // It tries the portal, then layer-shell, but not if the user said no.
+        // Layer-shell, which asks nobody.
         let inner = InputCapture::new(None).await.map_err(|e| {
-            // Its only other error is that the user said no.
-            let why = match e {
-                CaptureCreationError::NoAvailableBackend => "not_possible",
-                _ => "portal_refused",
-            };
             let text = if cfg!(feature = "kvm-portal") {
                 e.to_string()
             } else {
                 format!("this program was built without portal support; {e}")
             };
-            Reason::new(why, text)
+            Reason::new("not_possible", text)
         })?;
         Ok(Self::with(
             Inner::Library(Box::new(Library::new(inner))),
@@ -404,20 +396,6 @@ impl WaylandCapture {
             injected: None,
             #[cfg(all(feature = "kvm-portal", feature = "notifications"))]
             say_stuck: || drop(tokio::task::spawn_local(crate::notify::linux::say_stuck())),
-        }
-    }
-
-    /// Whether [`Self::watch`] may wait for an answer of the user: through a portal the library asks for each other set of
-    /// edges, and also when one goes.
-    pub fn may_ask(&self, watch: &Watch) -> bool {
-        match &self.inner {
-            #[cfg(feature = "kvm-portal")]
-            Inner::Portal(_) => false,
-            Inner::Library(library) => {
-                let edges = edges(watch);
-                let has = |edge: &Edge| library.handles.iter().any(|(_, e)| e == edge);
-                edges.len() != library.handles.len() || !edges.iter().all(has)
-            }
         }
     }
 
@@ -1233,27 +1211,6 @@ mod tests {
         }
     }
 
-    /// The library waits for the answer, so the rest must not wait for the library.
-    #[tokio::test]
-    async fn the_library_may_ask_for_each_other_set_of_edges() {
-        use Edge::{Left, Right};
-        let at = |edges: &[Edge]| Watch {
-            placed: edges.to_vec(),
-            ..Watch::default()
-        };
-        let mut c = gnome(free).await;
-        for (before, now, asks) in [
-            (&[][..], &[Right][..], true),
-            (&[Right], &[Right], false),
-            (&[Right], &[Left], true),
-            (&[Right, Left], &[Right], true),
-            (&[Right, Left], &[Left, Right], false),
-        ] {
-            c.watch(&at(before)).await.expect("watch");
-            assert_eq!(c.may_ask(&at(now)), asks, "{before:?} {now:?}");
-        }
-    }
-
     #[tokio::test]
     async fn a_button_that_home_holds_is_let_go_there() {
         let mut c = gnome(free).await;
@@ -1505,11 +1462,6 @@ mod tests {
             for (version, end) in [("50.1", Captured::Anew), ("51.2", Captured::Ended)] {
                 let (desk, portal) = ready(version).await;
                 let mut c = WaylandCapture::with(Inner::Portal(Box::new(portal)), None);
-                let other = Watch {
-                    placed: vec![Edge::Left],
-                    ..Watch::default()
-                };
-                assert!(!c.may_ask(&other), "only the library waits");
                 desk.ends().await;
                 assert_eq!(c.soon().await, end);
             }

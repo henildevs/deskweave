@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The pointer at an edge, through the InputCapture portal, on KDE Plasma 6 and on the versions of GNOME
-//! where this was tried. The desktop talks over two sockets: D-Bus says where a capture begins and ends, and libei
+//! The pointer at an edge, through the InputCapture portal, on KDE Plasma 6 and on GNOME.
+//! The desktop talks over two sockets: D-Bus says where a capture begins and ends, and libei
 //! brings the input. Both are read in [`Portal::next`] only. It can be dropped at any time: what goes
 //! on lies in the struct.
 
@@ -208,26 +208,22 @@ pub(super) fn take<T: TryFrom<Value<'static>>>(results: &mut Results, name: &str
     T::try_from(results.remove(name)?.into()).ok()
 }
 
-/// The major version of GNOME, if this was tried on it.
-async fn gnome_version(bus: &mut MessageStream) -> Result<Option<u32>, Reason> {
+/// The major version of GNOME. One that is newer than all that were tried is taken for the newest one.
+async fn gnome_version(bus: &mut MessageStream) -> Result<u32, Reason> {
     let get = ("org.freedesktop.DBus.Properties", "Get");
     let version = ("org.gnome.Shell", "ShellVersion");
     let version = call(version.0, "/org/gnome/Shell", get.0, get.1, &version);
-    let version = match ask(bus, &version, CALL).await {
-        Ok(version) => version.body(),
-        Err(e) if e == SILENT => return Err(e.into()),
-        Err(_) => return Ok(None),
-    };
-    let Ok(Ok(version)) = version.deserialize::<Value>().map(String::try_from) else {
-        return Ok(None);
-    };
-    let mut numbers = version.split('.').map_while(|v| v.parse().ok());
-    // GNOME Shell 47 stands still when a second session begins; with the library it does not. And 51.0 was tried less
-    // often than 51.2.
-    Ok(match (numbers.next(), numbers.next()) {
-        (Some(major @ (46 | 48..=50)), _) | (Some(major @ 51), Some(2..)) => Some(major),
-        _ => None,
-    })
+    let version = ask(bus, &version, CALL).await?.body();
+    let version = version.deserialize::<Value>().map(String::try_from);
+    let version = version.map_err(text)?.map_err(text)?;
+    match version.split('.').next().and_then(|v| v.parse().ok()) {
+        Some(major @ (46 | 48..)) => Ok(major),
+        // 47 stands still when a second session begins.
+        _ => {
+            let text = format!("not possible on GNOME {version}, only on 46, 48 and newer ones");
+            Err(Reason::new("not_possible", text))
+        }
+    }
 }
 
 /// See [`Portal::saver`]. First come the rules and then the question, so nothing is missed between them. What comes before
@@ -363,7 +359,7 @@ fn possible(e: Reason) -> Reason {
 }
 
 impl Portal {
-    /// Waits as long as the user takes to answer. `None`: not a desktop for this, and nobody was asked.
+    /// Waits as long as the user takes to answer. `None`: a KDE without this, and nobody was asked.
     pub async fn open(bus: &Path, token: &Token, is_kde: bool) -> Result<Option<Self>, Reason> {
         // KWin or the portal may just be starting again. With a permission nobody is asked, and a no has no permission left.
         for _ in 0..TRIES {
@@ -385,10 +381,7 @@ impl Portal {
         let (own, major) = if is_kde {
             (KDE, 51)
         } else {
-            match gnome_version(&mut bus).await? {
-                Some(major) => (GNOME, major),
-                None => return Ok(None),
-            }
+            (GNOME, gnome_version(&mut bus).await?)
         };
 
         let portal = find_portal(&mut bus).await?;
@@ -405,7 +398,7 @@ impl Portal {
         };
         let _ = timeout(START, is_there).await;
         // An older portal can be there with a new desktop. The one of KDE 5.27 has no version, and says more below.
-        let is_kept = major == 51
+        let is_kept = major >= 51
             && match portal_version(&mut bus, &portal, CAPTURE).await {
                 Err(_) if is_kde => false,
                 version => version? >= 2,
@@ -1571,18 +1564,21 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn only_versions_that_were_tried_are_asked() {
+    fn an_old_gnome_is_not_asked_and_an_unknown_new_one_is() {
         try_all(async {
-            for version in [
-                "45.9", "47.0", "51", "51.0", "51.1", "51.rc", "52.2", "nonsense",
-            ] {
+            for version in ["45.9", "47.0", "nonsense", ""] {
                 let (desk, portal) = desk(version, |_| ()).await;
-                assert!(matches!(portal, Ok(None)), "{version}");
+                let why = portal.err().expect(version);
+                assert_eq!(why.why, Some("not_possible"));
+                assert!(why.text.contains(version), "{}", why.text);
                 let world = desk.world.borrow();
                 assert!(!world.asked.iter().any(|a| a.starts_with("CreateSession")));
             }
-            let (_, portal) = desk("51.10", |_| ()).await;
-            assert!(matches!(portal, Ok(Some(_))));
+            for version in ["51", "51.0", "51.rc", "52.2", "100.1"] {
+                let (_desk, portal) = desk(version, |_| ()).await;
+                let portal = portal.expect(version).expect("GNOME");
+                assert!(portal.again && portal.is_kept, "{version}");
+            }
         });
     }
 

@@ -155,21 +155,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ashpd"
-version = "0.13.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fb8421aaa9644a5faf26735f258b669b15f063313ef8f8e2bdb28912a1a6f111"
-dependencies = [
- "enumflags2",
- "futures-util",
- "getrandom 0.4.4",
- "serde",
- "serde_repr",
- "tokio",
- "zbus",
-]
-
-[[package]]
 name = "asn1-rs"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2278,7 +2263,6 @@ name = "input-capture"
 version = "0.4.0"
 source = "git+https://github.com/feschber/lan-mouse?rev=e2b0f9b423b23bf9e9603422eda9872f4dd577ee#e2b0f9b423b23bf9e9603422eda9872f4dd577ee"
 dependencies = [
- "ashpd",
  "async-trait",
  "bitflags 2.13.2",
  "core-foundation 0.10.1",
@@ -2291,7 +2275,6 @@ dependencies = [
  "libc",
  "log",
  "once_cell",
- "reis",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
