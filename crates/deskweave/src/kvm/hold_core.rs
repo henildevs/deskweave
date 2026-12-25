@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Derived from TwinDesk (GPL-3.0-only) @ 1004343: mac-helper/Sources/macshare-helper/Capture.swift
 
-//! The rules while the mouse and the keyboard of this computer belong to another one: what goes there,
-//! what the programs here get nevertheless, what is held back afterwards, and when all of it comes home
-//! because the daemon is silent. No system is known here. The part of each system says what somebody
-//! did and what the time is: on a Mac `mac_core.rs`.
+//! The rules at the edge that leads to another computer, and while the mouse and the keyboard belong to that one: what
+//! goes there, what the programs here get nevertheless, what is held back afterwards, and when all of it comes home
+//! because the daemon is silent. No system is known here. The part of each system says what somebody did and what the
+//! time is: on a Mac `mac_core.rs`.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use super::capture::Captured;
+use super::crossing::{Held, at_outer_edge, outward};
 use super::lane::EventKind;
-use super::receiver::Edge;
+use super::receiver::{Edge, ScreenRect};
 
 /// Taking something out of the queue is the daemon's sign of life. If something waits there for longer
 /// than this, or if so much waits, the daemon does not work any more.
@@ -65,8 +66,10 @@ pub struct Hold {
     pressed: BTreeSet<Thing>,
     /// For the daemon, each with the time since when it waits.
     pub queue: VecDeque<(Instant, Captured)>,
+    /// Edges where the pointer was with the last motion at home.
+    pub touched: Vec<Edge>,
     /// Where the pointer touched an edge last.
-    pub left: (Edge, f64),
+    left: (Edge, f64),
 }
 
 impl Default for Hold {
@@ -75,6 +78,7 @@ impl Default for Hold {
             state: State::Free,
             pressed: BTreeSet::new(),
             queue: VecDeque::new(),
+            touched: Vec::new(),
             left: (Edge::Left, 0.5),
         }
     }
@@ -173,6 +177,42 @@ impl Hold {
                 },
                 now,
             ),
+        }
+    }
+
+    /// The pointer moved at home by `step` and is at `at` now. At one of `edges` that is a push.
+    pub fn at_edges(
+        &mut self,
+        edges: &[Edge],
+        displays: &[ScreenRect],
+        at: (f64, f64),
+        step: (f64, f64),
+        held: Held,
+        now: Instant,
+    ) {
+        for &edge in edges {
+            let position = at_outer_edge(displays, edge, at.0, at.1);
+            let was_there = self.touched.contains(&edge);
+            let mut outward = outward(edge, step.0, step.1);
+            if let Some(position) = position {
+                self.left = (edge, position);
+                if !was_there {
+                    self.touched.push(edge);
+                }
+            } else if was_there {
+                // This ends the push.
+                self.touched.retain(|e| *e != edge);
+                outward = outward.min(-1.0);
+            } else {
+                continue;
+            }
+            let push = Captured::Push {
+                edge,
+                outward,
+                position,
+                held,
+            };
+            self.tell(push, now);
         }
     }
 

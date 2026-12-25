@@ -9,14 +9,16 @@ use std::ops::{Deref, DerefMut};
 use std::time::{Duration, Instant};
 
 use super::capture::{Captured, Watch};
-use super::crossing::{Held, at_outer_edge, outward};
+use super::crossing::Held;
 use super::hold_core::{Answer, Did, Hold, Thing};
 #[cfg(test)]
 use super::hold_core::{QUEUE_MAX, RELEASE_WAIT};
 use super::keys::KEY_CAPS_LOCK;
 use super::lane::{EventKind, ScrollAxis};
 use super::mac_events::{MediaKey, is_down, key_from_mac};
-use super::receiver::{Edge, ScreenRect};
+#[cfg(test)]
+use super::receiver::Edge;
+use super::receiver::ScreenRect;
 
 /// How old the list of displays may be: one may have been unplugged.
 const DISPLAYS_AGE: Duration = Duration::from_millis(500);
@@ -102,8 +104,6 @@ pub struct Core {
     watch: Watch,
     displays: Vec<ScreenRect>,
     read_at: Option<Instant>,
-    /// Edges where the pointer was with the last motion.
-    touched: Vec<Edge>,
     /// The system has turned off a tap that only looks.
     pub is_dead: bool,
     /// How often the left button was pressed and let go.
@@ -214,30 +214,8 @@ impl Core {
             true => &self.watch.drags,
             false => &self.watch.open,
         };
-        for edge in edges.clone() {
-            let position = at_outer_edge(&self.displays, edge, input.at.0, input.at.1);
-            let was_there = self.touched.contains(&edge);
-            let mut outward = outward(edge, dx, dy);
-            if let Some(position) = position {
-                self.left = (edge, position);
-                if !was_there {
-                    self.touched.push(edge);
-                }
-            } else if was_there {
-                // This ends the push.
-                self.touched.retain(|e| *e != edge);
-                outward = outward.min(-1.0);
-            } else {
-                continue;
-            }
-            let push = Captured::Push {
-                edge,
-                outward,
-                position,
-                held,
-            };
-            self.tell(push, now);
-        }
+        self.hold
+            .at_edges(edges, &self.displays, input.at, (dx, dy), held, now);
     }
 
     /// While driven: what somebody does here.
