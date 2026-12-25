@@ -100,7 +100,12 @@ pub async fn change_section(
     edit(&mut config)?;
     let mut warning = None;
     if let Err(e) = identity::save_section(&app.config_dir, &config, section) {
-        warning = Some(not_saved(turns_on, &e.0)?);
+        warning = Some(if section == "colour" && !turns_on {
+            let text = format!("the colour before comes back after a restart: {}", e.0);
+            Reason::new("not_saved", text)
+        } else {
+            not_saved(turns_on, &e.0)?
+        });
     }
     app.features.store(config);
     let slow = apply_settings(app, &[section], turns_on).await;
@@ -134,10 +139,7 @@ async fn give_way(app: &AppState) {
     // Asked once more inside: the user may have picked one while this waited.
     let changed = change_colour(app, false, &|ours| other(ours).unwrap_or(ours)).await;
     if let Ok(Some(warning)) = changed {
-        warn!(
-            "the new colour counts until the next start only: {}",
-            warning.text
-        );
+        warn!("cannot save the new colour; {}", warning.text);
     }
 }
 

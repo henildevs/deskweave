@@ -42,6 +42,11 @@ fn a_watcher_hears_what_has_changed_and_nothing_else() {
     // One change, one line.
     peer.send(&Packet::ping(None));
     assert_eq!(watcher.hears_only(&["devices"]), 1);
+    let ours = call(&daemon, "settings", json!({})).expect("settings")["colour"].clone();
+    let name = if ours == "sky" { "leaf" } else { "sky" };
+    let picked = true;
+    peer.send(&Colour { name, picked }.packet());
+    assert_eq!(watcher.hears_only(&["devices"]), 1);
     let args = json!({ "id": id, "label": "Studio" });
     call(&daemon, "device", args).expect("a label");
     assert_eq!(watcher.hears_only(&["devices"]), 1);

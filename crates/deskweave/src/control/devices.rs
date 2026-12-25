@@ -187,6 +187,8 @@ pub fn device_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refus
     })?;
     registry.changes.mark(changes::DEVICES);
     registry.renamed();
+    // It may be the colour of this computer.
+    registry.coloured.notify_one();
     let entry = registry.devices.get(id).ok_or_else(not_paired)?;
     Ok(registry.device_json(entry))
 }

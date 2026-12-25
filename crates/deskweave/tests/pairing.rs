@@ -6,8 +6,8 @@ use std::fs;
 use std::thread;
 use std::time::Duration;
 
-use common::peer::{RawLinkPeer, make_cert_with_cn};
-use common::{DaemonGuard, DaemonOptions, read_mode, until_some, wait_until};
+use common::peer::{RawLinkPeer, make_cert_with_cn, write_trusted};
+use common::{DaemonGuard, DaemonOptions, break_config, read_mode, until_some, wait_until};
 use deskweave::colour::COLOURS;
 use deskweave::packet::{self, Packet};
 use deskweave_core::ipc::ErrorCode;
@@ -1122,17 +1122,101 @@ fn a_computer_has_the_same_colour_everywhere_and_no_other_has_it() {
     // What changed meanwhile is told when it is back.
     let mut left = COLOURS.into_iter().filter(|c| is_free(c) && *c != free);
     let left = left.next().expect("three were free");
+    let before = own_colour(&three[0]);
     pick_colour(&three[0], left);
     let tmp = std::mem::replace(&mut last.tmp, DaemonGuard::new_temp());
     let again = DaemonGuard::start_in(tmp, DaemonOptions::default());
     assert_eq!(own_colour(&again), free);
     let shown = || again.find_device(&three[0].device_id).expect("paired")["colour"].clone();
-    assert_ne!(shown(), left);
+    assert_eq!(shown(), before);
+    let config = fs::read(again.config_dir.join("config.json")).expect("read");
+    let config: Value = serde_json::from_slice(&config).expect("JSON");
+    assert_eq!(config["colour"], json!({ "colour": free, "picked": true }));
     wait_until("a link", || {
         let address = format!("127.0.0.1:{}", three[0].tcp_port);
         again.run_cli(&["connect", &address]).status.success()
     });
     wait_until("the new one", || shown() == left);
+}
+
+fn colour_packet(name: &str) -> Packet {
+    let body = json!({ "colour": name, "picked": true });
+    Packet::new(packet::TYPE_COLOUR, body.as_object().unwrap().clone())
+}
+
+#[test]
+fn a_stronger_one_keeps_its_colour_also_if_nothing_can_be_saved() {
+    let d = DaemonGuard::start(DaemonOptions::default());
+    let peer = RawLinkPeer::connect_and_pair(&d, &"0".repeat(32), "First");
+    let shown = || d.find_device(&peer.id).expect("listed")["colour"].clone();
+    peer.send(&colour_packet("sky"));
+    wait_until("its colour", || shown() == "sky");
+    // It says nothing after our pick, so we have to look on our own.
+    pick_colour(&d, "sky");
+    wait_until("another one", || own_colour(&d) != "sky");
+
+    // What cannot be saved is not picked.
+    let ours = own_colour(&d);
+    break_config(&d);
+    let free = COLOURS.into_iter().find(|c| *c != ours && *c != "sky");
+    let refused = call(&d, "settings", json!({ "colour": free }));
+    assert_eq!(refused, Err(ErrorCode::BadState));
+    assert_eq!(own_colour(&d), ours);
+    // But who gives way does it until the next start, and the log says so.
+    peer.send(&colour_packet(&ours));
+    wait_until("another one again", || own_colour(&d) != ours);
+    let says = "the colour before comes back after a restart";
+    wait_until("the log", || d.stderr_text().contains(says));
+    assert!(!d.stderr_text().contains("on again"));
+}
+
+#[test]
+fn what_was_told_or_saved_here_counts_from_the_start() {
+    // The first is a computer that is away, the second a phone.
+    let ids = ["0".repeat(32), "f".repeat(32)];
+    let told = json!({ "colour": "slate", "picked": true });
+    for (id, field, value) in [
+        (&ids[0], "ownColour", told),
+        (&ids[1], "colour", json!("slate")),
+    ] {
+        let tmp = DaemonGuard::new_temp();
+        write_trusted(&tmp.path().join("data"), id, "phone", None);
+        let path = tmp.path().join(format!("data/trusted/{id}.json"));
+        let record = fs::read(&path).expect("read");
+        let mut record: Value = serde_json::from_slice(&record).expect("JSON");
+        record[field] = value;
+        fs::write(&path, record.to_string()).expect("write");
+        fs::create_dir_all(tmp.path().join("config")).expect("mkdir");
+        let ours = json!({ "colour": { "colour": "slate", "picked": false } });
+        fs::write(tmp.path().join("config/config.json"), ours.to_string()).expect("write");
+        let d = DaemonGuard::start_in(tmp, DaemonOptions::default());
+        wait_until("another one", || own_colour(&d) == "coral");
+    }
+}
+
+#[test]
+fn nobody_takes_the_colour_that_is_saved_for_a_phone() {
+    let d = DaemonGuard::start(DaemonOptions::default());
+    let mut lists = common::capabilities();
+    lists.incoming.retain(|t| *t != packet::TYPE_COLOUR);
+    let phone = "f".repeat(32);
+    let phone = RawLinkPeer::connect(&d, &phone, "Phone", lists, make_cert_with_cn(&phone));
+    d.wait_for_link(&phone.id);
+    phone.pair(&d);
+    let paint = |name: &str| call(&d, "device", json!({ "id": phone.id, "colour": name }));
+
+    // It cannot take another one, so we do.
+    let first = own_colour(&d);
+    paint(&first).expect("saved");
+    wait_until("another one", || own_colour(&d) != first);
+    // Nor do we take it when a computer wants ours.
+    let ours = own_colour(&d);
+    let mut free = COLOURS.into_iter().filter(|c| *c != ours);
+    paint(free.next().expect("five")).expect("saved");
+    let peer = RawLinkPeer::connect_and_pair(&d, &"0".repeat(32), "First");
+    peer.send(&colour_packet(&ours));
+    wait_until("a third one", || own_colour(&d) != ours);
+    assert_eq!(Some(own_colour(&d).as_str()), free.next());
 }
 
 #[test]
@@ -1262,6 +1346,13 @@ fn the_colour_is_only_for_paired_devices_that_know_it() {
     // An older version, KDE Connect or a phone: the type is not in its list.
     peer.lists.incoming.retain(|t| *t != packet::TYPE_COLOUR);
     peer.connect_again(&d);
+    // What it told once holds no more, and what is picked here counts again.
+    assert_eq!(shown(&peer), (own["colour"].clone(), false));
+    let path = d.trusted_path(&peer.id);
+    let record = fs::read_to_string(path).expect("read");
+    assert!(!record.contains("leaf"), "{record}");
+    let args = json!({ "id": peer.id, "colour": "sand" });
+    assert_eq!(call(&d, "device", args).expect("saved")["colour"], "sand");
     pick_colour(&d, "slate");
     peer.send(&Packet::ping(None));
     d.run_cli(&["ping", &peer.id]);

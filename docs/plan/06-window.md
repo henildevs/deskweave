@@ -231,15 +231,20 @@ proportions of the screen. Tried: 0.3 % away from the same drawing in SVG, again
   side tells it when a link starts, after pairing, when it changes, and when the other one said something new. The trust
   file keeps what was told, so the colour stays while the other computer is away.
 - **Two that are paired and have the same one:** a picked colour beats one that nobody picked, else the smaller device ID
-  keeps it. The other takes the first that neither itself nor a paired computer has, and that one counts as not picked. If none is
+  keeps it. The other takes the first that neither itself nor a paired device has, and that one counts as not picked. If none is
   free, it stays: more than six computers may share. Only the weaker one ever moves, and never to a colour that a stronger one is known
   to have. So the strongest is at rest from the start, then the next, and so on: it always ends.
+  With more than six computers, two that share a colour look again only at the next new colour or start, also if one is free by then.
+- **Picked at the same moment:** if a stronger computer picked the same one a moment earlier, the press ends in the first free colour.
 - **It is picked only on the computer itself**, in its settings. What paired devices have is crossed out there. The page of
   another computer says where its colour is changed.
 - **A phone, KDE Connect and an older Weave tell none.** They get the first free of `coral`, `leaf`, `sand`, `sky`, `plum`, `slate` in the
-  order of pairing, only here. The user can pick another, and what was picked before stays. It counts only as long as the device
-  tells none itself.
-- **"This computer"** stands below the name of the one in the middle: words say it, not a colour.
+  order of pairing, only in this app. The user can pick another, and what was picked before stays. What is picked or was saved
+  counts for this computer, too: it never takes that colour, and gives it up if nobody picked it. A colour that the user picked for
+  this computer stays, even if a phone has the same. All of it counts only as long as the device tells none itself. If a computer goes back to an
+  older Weave, what it told is forgotten at the next link.
+- **"This computer"** stands below the name of the one in the middle: words say it, not a colour. While the pointer is on another
+  computer and no page is open, the words there are how to come back.
 - **No switch and no policy:** the colour is a part of what a computer is, like its name. It runs nothing.
 - **A limit, because each new colour is written to the disk, told to the app, and may change ours:** at most 30 of one device in 60 s
   count. So a paired device that sends without end, or always takes ours, is heard 30 times in a minute, and changes ours no more often.

@@ -522,6 +522,19 @@ impl Registry {
                 self.renamed();
             }
         }
+        if !meta
+            .incoming_capabilities
+            .iter()
+            .any(|t| t == packet::TYPE_COLOUR)
+            && let Some(mut older) = self.trust.get(&meta.id).cloned()
+            && older.own_colour.take().is_some()
+        {
+            // It went back to an older version, so what it told once holds no more.
+            if let Err(e) = self.trust.keep(older) {
+                warn!("failed to save the colour of {}: {e}", meta.id);
+            }
+            self.coloured.notify_one();
+        }
 
         let entry = self
             .devices
@@ -1065,11 +1078,14 @@ impl Registry {
 
     /// What this computer takes instead of `ours`, see [`Colour::gives_way`].
     pub fn other_colour(&self, ours: Colour) -> Option<Colour> {
-        let told = self.trust.iter();
-        let told: Vec<_> = told
-            .filter_map(|d| Some((d.device_id.as_str(), d.own_colour?)))
-            .collect();
-        ours.gives_way(&self.our_id, &told)
+        let (mut told, mut saved) = (Vec::new(), Vec::new());
+        for device in self.trust.iter() {
+            match device.own_colour {
+                Some(own) => told.push((device.device_id.as_str(), own)),
+                None => saved.extend(device.colour),
+            }
+        }
+        ours.gives_way(&self.our_id, &told, &saved)
     }
 
     fn may_receive(&self, device_id: &str, packet_type: &str) -> bool {

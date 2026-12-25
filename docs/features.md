@@ -92,6 +92,7 @@ orange on the other one.
   decide it, the ID does. There are six colours, so with more than six computers two may look the same.
 - **A phone, and a computer with another program or an older Weave,** cannot tell a colour. Each app gives them a free one, and you can
   change it in the app under "Name and colour". The other computers do not learn that.
+  This computer never takes a colour that you gave to one of them, unless you pick it.
 - A colour that you chose earlier for a computer counts until that computer has this version, too.
 
 ## Everything off for now

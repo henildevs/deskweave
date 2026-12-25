@@ -50,18 +50,25 @@ impl Colour {
         Packet::new(TYPE_COLOUR, self.json())
     }
 
-    /// What the computer `id` takes instead of this one, if a paired computer has the same and the
-    /// better right to it. `paired`: what each of them told last.
+    /// What the computer `id` takes instead of this one, if a paired device has the same and the
+    /// better right to it. `paired`: what each computer told last. `saved`: the colours picked here
+    /// for devices that tell none. Those cannot move, so one that nobody picked gives way to them.
     ///
     /// It ends for every number of computers and every order of the packets: only the weaker one
-    /// moves, and never to a colour that it knows of a stronger one.
-    pub fn gives_way(self, id: &str, paired: &[(&str, Self)]) -> Option<Self> {
+    /// moves, and never to a colour that it knows of another device.
+    pub fn gives_way(self, id: &str, paired: &[(&str, Self)], saved: &[&str]) -> Option<Self> {
         let is_stronger = |&&(other, theirs): &&(&str, Self)| {
             theirs.name == self.name && (!theirs.picked, other) < (!self.picked, id)
         };
-        paired.iter().find(is_stronger)?;
+        if !paired.iter().any(|one| is_stronger(&one))
+            && (self.picked || !saved.contains(&self.name))
+        {
+            return None;
+        }
         // The colour of now is that of the stronger one.
-        let is_free = |name: &&str| paired.iter().all(|(_, theirs)| theirs.name != *name);
+        let is_free = |name: &&str| {
+            !saved.contains(name) && paired.iter().all(|(_, theirs)| theirs.name != *name)
+        };
         let name = COLOURS.into_iter().find(is_free)?;
         Some(Self {
             name,
@@ -92,6 +99,8 @@ mod tests {
         colour: Colour,
         /// What each paired one told last. `None`: paired, but nothing came yet.
         told: BTreeMap<usize, Option<Colour>>,
+        /// What the user of this one picked for others. From 100 on: phones, which never tell one.
+        saved: BTreeMap<usize, &'static str>,
         /// It heard something new, and has not looked yet whether it has to give way.
         looks: bool,
     }
@@ -111,7 +120,11 @@ mod tests {
                         colour: Colour::first(&id),
                         id,
                         told: BTreeMap::new(),
-                        looks: false,
+                        // With the phones a colour is left for everybody, up to six computers.
+                        saved: (100..100 + dice.below(if n < 7 { 7 - n } else { 3 }))
+                            .map(|phone| (phone, COLOURS[dice.below(6)]))
+                            .collect(),
+                        looks: true,
                     }
                 })
                 .collect();
@@ -119,6 +132,9 @@ mod tests {
             for (a, b) in (0..n).flat_map(|a| (0..n).map(move |b| (a, b))) {
                 if a != b && are_paired(a.min(b), a.max(b)) {
                     all[a].told.insert(b, None);
+                    if dice.below(4) == 0 {
+                        all[a].saved.insert(b, COLOURS[dice.below(6)]);
+                    }
                     links.insert((a, b), VecDeque::new());
                 }
             }
@@ -141,6 +157,15 @@ mod tests {
             self.all[who].colour = Colour { name, picked: true };
             self.all[who].looks = true;
             self.tell_all(who);
+        }
+
+        /// The user gives a phone another colour.
+        fn paint(&mut self, who: usize, dice: &mut Dice) {
+            let phones = self.all[who].saved.range_mut(100..);
+            for (_, name) in phones {
+                *name = COLOURS[dice.below(6)];
+            }
+            self.all[who].looks = true;
         }
 
         /// The link between two ends, what is on its way gets lost, and a new one starts.
@@ -177,7 +202,10 @@ mod tests {
                 .filter_map(|(i, c)| Some((self.all[*i].id.as_str(), (*c)?)))
                 .collect();
             let me = &self.all[who];
-            if let Some(new) = me.colour.gives_way(&me.id, &told) {
+            let tells = |i: &usize| me.told.get(i).is_some_and(Option::is_some);
+            let saved = me.saved.iter().filter(|(i, _)| !tells(i));
+            let saved: Vec<_> = saved.map(|(_, name)| *name).collect();
+            if let Some(new) = me.colour.gives_way(&me.id, &told, &saved) {
                 assert!(!new.picked && new.name != me.colour.name);
                 self.all[who].colour = new;
                 self.tell_all(who);
@@ -203,10 +231,15 @@ mod tests {
             }
         }
 
-        /// No two paired computers have the same colour.
+        /// No two paired computers have the same colour, and none that of a phone, but by a pick.
         fn all_differ(&self) -> bool {
             let mut pairs = self.links.keys();
+            let is_like_phone = |c: &Computer| {
+                let mut phones = c.saved.range(100..);
+                !c.colour.picked && phones.any(|(_, name)| *name == c.colour.name)
+            };
             pairs.all(|(a, b)| self.all[*a].colour.name != self.all[*b].colour.name)
+                && !self.all.iter().any(is_like_phone)
         }
     }
 
@@ -234,6 +267,8 @@ mod tests {
                         let links: Vec<_> = world.links.keys().copied().collect();
                         let (a, b) = links[dice.below(links.len())];
                         world.link_again(a, b);
+                    } else if dice.below(4) == 0 {
+                        world.paint(dice.below(n), &mut dice);
                     } else {
                         world.pick(dice.below(n), COLOURS[dice.below(3)]);
                     }
@@ -282,17 +317,27 @@ mod tests {
             (picked, not, None, None),
             (not, picked, coral, coral),
         ] {
-            assert_eq!(mine.gives_way("a", &[("b", theirs)]), small);
-            assert_eq!(mine.gives_way("b", &[("a", theirs)]), large);
+            assert_eq!(mine.gives_way("a", &[("b", theirs)], &[]), small);
+            assert_eq!(mine.gives_way("b", &[("a", theirs)], &[]), large);
         }
         // Another colour is no reason, but it is not free.
         let theirs = |name| Colour { name, picked: true };
-        assert_eq!(not.gives_way("b", &[("a", theirs("coral"))]), None);
+        assert_eq!(not.gives_way("b", &[("a", theirs("coral"))], &[]), None);
         let both = [("a", theirs("slate")), ("c", theirs("coral"))];
-        assert_eq!(not.gives_way("b", &both).map(|c| c.name), Some("leaf"));
+        assert_eq!(not.gives_way("b", &both, &[]).map(|c| c.name), Some("leaf"));
+        // What is saved for a phone counts like one that cannot move, but a pick stays.
+        let sand = not.gives_way("b", &both, &["leaf"]);
+        assert_eq!(sand.map(|c| c.name), Some("sand"));
+        assert_eq!(
+            not.gives_way("a", &[], &["coral", "slate"]).map(|c| c.name),
+            Some("leaf")
+        );
+        assert_eq!(not.gives_way("a", &[], &["coral"]), None);
+        assert_eq!(picked.gives_way("a", &[], &["slate"]), None);
+        assert_eq!(not.gives_way("a", &[], &COLOURS), None);
         // Nothing is free: it stays.
         let six = COLOURS.map(|name| (name, theirs(name)));
-        assert_eq!(not.gives_way("zero", &six), None);
+        assert_eq!(not.gives_way("zero", &six, &[]), None);
     }
 
     #[test]
