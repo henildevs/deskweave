@@ -32,7 +32,8 @@ use tokio::sync::Notify;
 
 use super::capture::{Captured, Watch};
 use super::crossing::landing_point;
-use super::mac_core::{Core, Input, MEDIA, RELEASE_WAIT, Tap};
+use super::hold_core::RELEASE_WAIT;
+use super::mac_core::{Core, Input, MEDIA, Tap};
 use super::mac_events::by_place;
 use super::macos::{MARK, displays, is_iso, media_key, no_permission, pointer};
 use super::receiver::Edge;
