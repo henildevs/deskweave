@@ -259,6 +259,16 @@ fn one() {
         until("it says that it is gone", |d| {
             d.bar.as_ref().is_some_and(|bar| bar.text == w::GONE)
         });
+        // The daemon has no such picture. That is an answer, too, and the next one can be asked for.
+        in_window(|desk| {
+            let Open::Device(id) = &desk.open else {
+                panic!("its page is open");
+            };
+            desk.all["clipboard"]["last"] = json!({ "kind": "image", "device": id });
+        });
+        until("it asked for the picture", |d| {
+            d.picture.as_ref().is_some_and(|(_, fit, _)| fit.0 > 0) && !d.fetches
+        });
         press(Act::Settings, "");
         choose(&["run"]);
         press(Act::Folder, "");
