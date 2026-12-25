@@ -500,7 +500,7 @@ mod tests {
         let last = json!({ "kind": "image", "device": "a", "number": 2 });
         let other = json!({ "kind": "image", "device": "a", "number": 1 });
         let answer = |last: &Value, bytes: usize| json!({ "id": 1, "ok": true, "result": { "last": last, "bytes": bytes } });
-        let unknown = json!({ "id": 1, "ok": false, "error": { "code": "unknown_command" } });
+        let unknown = json!({ "id": 1, "ok": false, "error": { "code": "unknown_cmd" } });
         let refused = json!({ "id": 1, "ok": false, "error": { "why": "silent" } });
         for (answer, rest, is_seen) in [
             (answer(&last, png.len()), &png[..], true),

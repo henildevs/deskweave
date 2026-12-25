@@ -1,6 +1,6 @@
 # 19: Windows
 
-Revision 3, 24 December 2026. **In `main`:** 19a to 19i. **Open:** 19j. **Next:** the first Windows release.
+Revision 3, 24 December 2026. **In `main`:** 19a to 19i. **Open:** 19j. The first release with Windows is 0.2.0.
 Written after eleven runs on GitHub's Windows machines in a fork; numbers in brackets such as (R4) name the run, see "Tried". What was not tried says so. Revision 3 adds what
 other programs of this kind learned the hard way, from their documentation and from reports of their users. No code of them is used (#60).
 
@@ -91,7 +91,7 @@ Lines are guesses, with tests. Bytes are what the daemon grows, also guesses whe
 | **19h1** Driving, the rules | the part of Windows without Windows: decides for each event; tested on Linux, too | `kvm/windows_core.rs` (new), `kvm/{windows_keys,hold_core,mac_core}.rs` | none | 380, tests 520 | 0; it comes in with 19h2 |
 | **19h2** Driving others | the pointer leaves over the edge and comes home; no old step goes across; killed and hanging programs free the mouse. **The switch is still not there** | `kvm/{windows_capture,windows_input}.rs` (new), `kvm/capture.rs` | raw input, `SetWindowsHookExW`, a tiny window | 850, tests 1000 | 23 KB |
 | **19h3** Always home | a lost hook, more rights, lock, sleep, our own menu, fast mice. **Then the switch for driving others appears** | `kvm/{windows_capture,windows_watch}.rs`, `features.rs` | none new: the news of 19g2 | 450 | 10 KB |
-| **19i** Installer and release | a double click installs, updates and removes it. **No release has it yet:** `WINDOWS` in `release.py` is turned on after 19h3 | `packaging/windows.nsi`, `packaging/windows-installer/`, `scripts/{windows-installer,try-windows}.ps1`, `ci.yml`, `release.yml`, `release.py`, `install.md` | only in the installer | 580, tests 350 | 0 |
+| **19i** Installer and release | a double click installs, updates and removes it. `WINDOWS` in `release.py` puts it into a release, from 0.2.0 on | `packaging/windows.nsi`, `packaging/windows-installer/`, `scripts/{windows-installer,try-windows}.ps1`, `ci.yml`, `release.yml`, `release.py`, `install.md` | only in the installer | 580, tests 350 | 0 |
 | **19j** Dragging files over the edge | later, after the first Windows release; begins with a try, like 07c | `kvm/windows_drag.rs` | `RegisterDragDrop` | 450 | 20 KB |
 
 **19a was two PRs:** 19a1 the control pipe with its tests, 19a2 the daemon and all the rest.
