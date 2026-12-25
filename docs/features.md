@@ -358,8 +358,9 @@ stay here then. This was tried on GNOME and sway. KDE goes the same way, but it 
 On KDE and sway, the first key that the other computer sends during such a push can get lost, and one that it
 lets go can stay pressed here until it is pressed again. On GNOME neither happens.
 
-If the desktop of the computer that is controlled hangs, on GNOME and KDE, what you type for the first 5 seconds arrives when it goes on.
-After that your pointer comes back, so that nothing lands in another program later. Go over the edge again when it works.
+If the desktop of the computer that is controlled hangs, on GNOME and KDE, what you type arrives when it goes on, if that takes less than 5 seconds.
+After that your pointer comes back, so that nothing lands in another program later, and what you typed meanwhile may be lost. Go over the edge again
+when it works.
 
 On GNOME 46 (Ubuntu 24.04), do not add or remove a keyboard layout while `be-controlled` is allowed for a device: GNOME can crash then, and with it all programs that are
 open. It does that with other programs for remote control, too. Changing between your layouts is safe, and newer versions of GNOME do not have this error.

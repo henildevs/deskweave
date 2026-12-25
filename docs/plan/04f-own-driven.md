@@ -19,7 +19,7 @@ Step 1 is GNOME and KDE, step 2 the way back after a lock, step 3 sway and the l
 |---|---|---|
 | The pointer comes in from the other computer (steps 1 and 3) | it appears where it was last | at the edge, at the height where it left, also with several screens |
 | The desktop hangs for less than 5 s while somebody types (1, 3) | **a key can stay pressed**, the next keys are lost | everything arrives, in order |
-| It hangs for longer (1, 3) | the same | the pointer goes back to the other computer. What was typed in the first 5 s still arrives when the desktop goes on, nothing after that, and nothing is pressed. The next crossing works |
+| It hangs for longer (1, 3) | the same | the pointer goes back to the other computer. What was typed may be lost: only what fitted into the socket before still arrives, and mouse movement fills it. Nothing stays pressed. The next crossing works |
 | The computer was locked and unlocked (GNOME) | it cannot be controlled until the switch in the app is turned off and on | step 2: works again at the next crossing, without a question |
 | sway, labwc, Hyprland without a keyboard of its own (a small box under the desk) | refused: "no keyboard capability" | works |
 | A mouse with a fine wheel, controlling GNOME or sway | parts of a step are lost | they scroll |
@@ -103,10 +103,10 @@ Which one: the two Wayland protocols first, then the portal, as today.
 | GNOME, KDE | no | no | portal |
 | COSMIC, Treeland | no | yes | portal, if it has one. Half of it is not used: no keyboard without a pointer |
 
-**One queue for both (`kvm/late.rs`).** Nothing more is written when the desktop does not read and its socket is full. Then moves are added up to one, and steps of the wheel along one axis too;
-keys and buttons wait in order. What does nothing there anyway is not kept (a held key that repeats, Caps Lock).
+**One queue for both (`kvm/late.rs`).** Nothing more is written when the desktop does not read and its socket is full. Then moves are added up to one, and steps of the wheel along one axis too, back to the last key, button
+or way in; keys and buttons wait in order. What does nothing there anyway is not kept (a held key that repeats, Caps Lock).
 
-**After 5 s, or more than 1,000 of them, it gives up.** Who sees a frozen desktop stops typing, and what was typed could go to another program when it wakes up. So only the letting go of
+**After 5 s it gives up** (and at 10,000 inputs, only to guard the memory: nobody types so many). Who sees a frozen desktop stops typing, and what was typed could go to another program when it wakes up. So only the letting go of
 what the desktop holds stays in the queue, and the other computer gets its pointer back (`return`). The connection stays. While the desktop hangs, each new crossing
 is sent back. When it goes on, nothing is pressed, and the next crossing works, with no token and no switch.
 
@@ -202,6 +202,8 @@ Whether the licence changes is the owner's decision, and not part of this.
 | Stopped by hand in the bar of GNOME | stays stopped until the switch in the app is used, as today. The libei connection does not say why it ended, so step 2 asks for the lock |
 | The portal never answers | 10 s for each question; only the user's own answer has no limit. The service goes on meanwhile |
 | The part of the portal that is GNOME's or KDE's has just been started | `CreateSession` again for 2 s at most, every 50 ms |
+| Another computer takes over through another edge, on GNOME 50 | our jump to the new edge can begin a capture at the old one, which the new edges then end. The portal says nothing about that, and Weave took it for a portal that hangs. Now the end that libei tells counts |
+| Weave ends in the first milliseconds of a start | the token can be used up without a new one, so the desktop asks once more. The library had this, too |
 | The token is broken or refused by the desktop | it asks, as on the first start |
 | A keymap we cannot read, or of half a keyboard (step 3) | the last good one stays, or plain US |
 | GNOME 46, and somebody adds or removes a keyboard layout while Weave may control | GNOME itself can crash, with the library as well. Changing between layouts that are there is safe. In `docs/architecture.md` |
@@ -212,7 +214,7 @@ Whether the licence changes is the owner's decision, and not part of this.
 
 | Step | What | Where | A mistake planted there must be found |
 |---|---|---|---|
-| 1 | The queue: adding up, order, 1,000, 5 s, scrolling for longer than that, only what is held is let go | unit | a move that overtakes a click; a release that is dropped |
+| 1 | The queue: adding up, order, 10,000, 5 s, scrolling for longer than that, only what is held is let go | unit | a move that overtakes a click; a release that is dropped |
 | 1 | A pretended portal and a libei server: token old, new, refused, not ours; silent, closed, gone; paused with a key held; two screens of different height; hanging for a moment, for too long, with too many keys; the other computer, the right or the switch gone meanwhile | unit | old file deleted without the new one; mode 0644; no notice of the end; only the first screen |
 | 1 | 30,000 moves at once do not stay in memory | `tests/kvm.rs`, X11 | one step for each turn |
 | 1 | **GNOME 46**: a way in and back (is there), and now the place, a key, a second start without a question | `scripts/gnome-desktop-test.py` | token not saved |
@@ -231,8 +233,10 @@ drag a window. Lock it, unlock it, cross again (step 2). Change the layout in th
 - Hyprland, niri, Wayfire, COSMIC and more than one screen were not tried. Regions of two screens are only in the pretended portal.
 - A real lock screen: tried was the switch inside GNOME that its lock screen uses.
 - After 3 s of a stopped GNOME or KDE and 30,000 moves the service kept about 30 MB, with the library as well. **Found:** the link reads thousands of packets in one turn, and only one was done in
-  each, so they piled up between the two (`event_rx`), 1 KB each. A paired computer could do that on every system. Put right in step 1. If each step is slow, they can still pile up: for that the
-  link would have to read more slowly.
+  each, so they piled up between the two (`event_rx`), 1 KB each. A paired computer could do that on every system. Put right in step 1. If each step is slow, they can still pile up (80,000 packets
+  of the wheel: 600 MB): for that the link would have to read more slowly.
+- GNOME stops the pointer at the border between two screens, beside its panel.
+- For 04g: on GNOME 51 and KDE the mouse part stops answering `kvm` status after somebody came in through another edge, on main as well.
 - Each change of the *list* of layouts makes GNOME 46, 48 and 51 ask again whether Weave may capture. That is 04e's part, and rare.
 
 ## Not worth it
