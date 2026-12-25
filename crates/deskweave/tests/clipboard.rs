@@ -13,7 +13,7 @@ use std::net::SocketAddr;
 use std::process::{Command, Stdio};
 #[cfg(target_os = "linux")]
 use std::sync::Arc;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -43,6 +43,35 @@ fn require_mode(test_name: &str) -> Option<String> {
         println!("{test_name}: skipped (set DESKWEAVE_TEST_CLIPBOARD=x11|wayland|macos|windows)");
     }
     mode
+}
+
+/// The clipboard for one test alone, and which one it is. None: there is none to test with.
+fn alone(test_name: &str) -> Option<(String, MutexGuard<'static, ()>)> {
+    let mode = require_mode(test_name)?;
+    let guard = CLIP_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Some((mode, guard))
+}
+
+/// Its devices may use the clipboard. With the first and the last port for images.
+fn start() -> (DaemonGuard, (u16, u16)) {
+    let ports = free_payload_port_range();
+    let daemon = DaemonGuard::start(DaemonOptions {
+        payload_port_min: Some(ports.0),
+        payload_port_max: Some(ports.1),
+        allow: &["clipboard"],
+        ..Default::default()
+    });
+    (daemon, ports)
+}
+
+fn limits((port_min, port_max): (u16, u16)) -> deskweave::payload::PayloadLimits {
+    deskweave::payload::PayloadLimits {
+        port_min,
+        port_max,
+        timeout: Duration::from_secs(5),
+    }
 }
 
 fn write_system_clipboard(mode: &str, text: &str) {
@@ -106,6 +135,13 @@ fn wait_for_clipboard(mode: &str, expected: &str, timeout: Duration) {
     );
 }
 
+/// On a Mac. Says whether it worked.
+fn osascript(script: &str) -> bool {
+    let mut command = Command::new("osascript");
+    let out = output(command.args(["-l", "JavaScript", "-e", script]));
+    out.status.success()
+}
+
 fn write_system_clipboard_png(mode: &str, png: &[u8]) {
     match mode {
         #[cfg(windows)]
@@ -157,9 +193,7 @@ pb.clearContents;
 pb.setDataForType(d, $.NSPasteboardTypePNG);
 "#
             );
-            let status =
-                output(Command::new("osascript").args(["-l", "JavaScript", "-e", &script])).status;
-            assert!(status.success(), "osascript set png failed");
+            assert!(osascript(&script));
         }
         other => panic!("unsupported clipboard mode: {other}"),
     }
@@ -204,9 +238,7 @@ var d = pb.dataForType($.NSPasteboardTypePNG);
 if (d) {{ d.writeToFileAtomically($( '{path}' ), true); }}
 "#
             );
-            let status =
-                output(Command::new("osascript").args(["-l", "JavaScript", "-e", &script])).status;
-            if !status.success() {
+            if !osascript(&script) {
                 return Vec::new();
             }
             fs::read(tmp.path()).unwrap_or_default()
@@ -250,6 +282,13 @@ impl RawPeer {
         common::until_some("a link", || {
             Self::try_connect(addr, id, name, (cert.clone(), key.clone_key()))
         })
+    }
+
+    fn paired(daemon: &DaemonGuard, id: &str, name: &str) -> Self {
+        let addr = SocketAddr::from(([127, 0, 0, 1], daemon.tcp_port));
+        let mut peer = Self::connect(addr, id, name);
+        peer.pair_with(daemon);
+        peer
     }
 
     /// None if the daemon does not take the call.
@@ -495,6 +534,10 @@ impl RawPeer {
         None
     }
 
+    fn recv_type(&self, timeout: Duration, packet_type: &str) -> Option<Packet> {
+        self.recv_matching(timeout, |p| p.packet_type == packet_type)
+    }
+
     fn recv_clipboard(&self, timeout: Duration) -> Option<Packet> {
         self.recv_matching(timeout, |p| {
             p.packet_type == packet::TYPE_CLIPBOARD
@@ -544,165 +587,6 @@ fn check_backend(daemon: &DaemonGuard) {
     }
 }
 
-#[cfg(target_os = "linux")]
-struct X11ConcealedOwner {
-    stop: Arc<std::sync::atomic::AtomicBool>,
-    thread: Option<thread::JoinHandle<()>>,
-}
-
-#[cfg(target_os = "linux")]
-impl X11ConcealedOwner {
-    fn start(secret: &str) -> Self {
-        Self::start_slow(secret, None)
-    }
-
-    /// With `gate` it waits there when it is asked for the text, and once more before it answers.
-    fn start_slow(secret: &str, gate: Option<Arc<std::sync::Barrier>>) -> Self {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use x11rb::connection::Connection;
-        use x11rb::protocol::Event;
-        use x11rb::protocol::xproto::{
-            AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, PropMode,
-            SELECTION_NOTIFY_EVENT, SelectionNotifyEvent, WindowClass,
-        };
-        use x11rb::rust_connection::RustConnection;
-
-        let secret = secret.to_owned();
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_clone = Arc::clone(&stop);
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
-
-        let thread = thread::spawn(move || {
-            let (conn, screen_num) = RustConnection::connect(None).expect("x11 connect");
-            let root = conn.setup().roots[screen_num].root;
-            let intern = |name: &[u8]| {
-                conn.intern_atom(false, name)
-                    .expect("intern")
-                    .reply()
-                    .expect("intern reply")
-                    .atom
-            };
-            let clipboard = intern(b"CLIPBOARD");
-            let targets = intern(b"TARGETS");
-            let utf8 = intern(b"UTF8_STRING");
-            let hint = intern(b"x-kde-passwordManagerHint");
-
-            let win = conn.generate_id().expect("gen win id");
-            conn.create_window(
-                0,
-                win,
-                root,
-                0,
-                0,
-                1,
-                1,
-                0,
-                WindowClass::INPUT_ONLY,
-                0,
-                &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
-            )
-            .expect("create win");
-            conn.set_selection_owner(win, clipboard, x11rb::CURRENT_TIME)
-                .expect("set owner");
-            conn.flush().expect("flush");
-            let _ = ready_tx.send(());
-
-            while !stop_clone.load(Ordering::Relaxed) {
-                match conn.poll_for_event() {
-                    Ok(Some(Event::SelectionRequest(ev))) => {
-                        let prop = if ev.property == x11rb::NONE {
-                            ev.target
-                        } else {
-                            ev.property
-                        };
-                        let ok = if ev.target == targets {
-                            let list = [targets, utf8, hint];
-                            let mut bytes = Vec::new();
-                            for a in list {
-                                bytes.extend_from_slice(&a.to_ne_bytes());
-                            }
-                            let _ = conn.change_property(
-                                PropMode::REPLACE,
-                                ev.requestor,
-                                prop,
-                                AtomEnum::ATOM,
-                                32,
-                                list.len() as u32,
-                                &bytes,
-                            );
-                            true
-                        } else if ev.target == utf8 {
-                            if let Some(gate) = &gate {
-                                gate.wait();
-                                gate.wait();
-                            }
-                            let _ = conn.change_property(
-                                PropMode::REPLACE,
-                                ev.requestor,
-                                prop,
-                                utf8,
-                                8,
-                                secret.len() as u32,
-                                secret.as_bytes(),
-                            );
-                            true
-                        } else if ev.target == hint {
-                            let val = b"secret";
-                            let _ = conn.change_property(
-                                PropMode::REPLACE,
-                                ev.requestor,
-                                prop,
-                                utf8,
-                                8,
-                                val.len() as u32,
-                                val,
-                            );
-                            true
-                        } else {
-                            false
-                        };
-                        let notify = SelectionNotifyEvent {
-                            response_type: SELECTION_NOTIFY_EVENT,
-                            sequence: 0,
-                            time: ev.time,
-                            requestor: ev.requestor,
-                            selection: ev.selection,
-                            target: ev.target,
-                            property: if ok { prop } else { x11rb::NONE },
-                        };
-                        let _ = conn.send_event(false, ev.requestor, EventMask::NO_EVENT, notify);
-                        let _ = conn.flush();
-                    }
-                    Ok(Some(Event::SelectionClear(_))) => break,
-                    Ok(Some(_)) => {}
-                    Ok(None) => thread::sleep(Duration::from_millis(5)),
-                    Err(_) => break,
-                }
-            }
-            // The server has read all answers before the connection ends.
-            let _ = conn.get_input_focus().map(|cookie| cookie.reply());
-        });
-
-        ready_rx
-            .recv_timeout(Duration::from_secs(3))
-            .expect("x11 concealed owner ready");
-        Self {
-            stop,
-            thread: Some(thread),
-        }
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl Drop for X11ConcealedOwner {
-    fn drop(&mut self) {
-        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        if let Some(h) = self.thread.take() {
-            let _ = h.join();
-        }
-    }
-}
-
 #[cfg(target_os = "macos")]
 fn set_macos_concealed(text: &str) {
     let script = format!(
@@ -717,8 +601,7 @@ pb.clearContents;
 pb.writeObjects($([item]));
 "#
     );
-    let status = output(Command::new("osascript").args(["-l", "JavaScript", "-e", &script])).status;
-    assert!(status.success(), "osascript failed");
+    assert!(osascript(&script));
 }
 
 #[test]
@@ -763,9 +646,7 @@ fn clipboard_command_and_cli_persist_config() {
 
     // Devices turn it on.
     let peer_id = "c".repeat(32);
-    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let mut peer = RawPeer::connect(addr, &peer_id, "ClipPeerC");
-    peer.pair_with(&d);
+    let peer = RawPeer::paired(&d, &peer_id, "ClipPeerC");
     let status2 = d.ipc_call("status", Map::new()).result.expect("status2");
     assert_eq!(status2["clipboard"]["sync"], true);
     assert_eq!(status2["clipboard"]["images"], true);
@@ -846,20 +727,12 @@ fn clipboard_command_and_cli_persist_config() {
 
 #[test]
 fn incoming_and_no_echo() {
-    let Some(mode) = require_mode("incoming_and_no_echo") else {
+    let Some((mode, _guard)) = alone("incoming_and_no_echo") else {
         return;
     };
-    let _guard = CLIP_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-    let mut d = DaemonGuard::start(DaemonOptions {
-        allow: &["clipboard"],
-        ..Default::default()
-    });
-    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let mut peer = RawPeer::connect(addr, "11111111111111111111111111111111", "ClipPeer");
-    peer.pair_with(&d);
+    let (mut d, _) = start();
+    let peer = RawPeer::paired(&d, "11111111111111111111111111111111", "ClipPeer");
 
     let sample = "héllo";
     peer.send(&Packet::clipboard(sample));
@@ -883,20 +756,12 @@ fn incoming_and_no_echo() {
 /// `show` gives a text only if it is still what was copied last, and a device sent it.
 #[test]
 fn what_was_copied_last_is_known_and_a_text_of_a_device_can_be_shown() {
-    let Some(mode) = require_mode("what_was_copied_last") else {
+    let Some((mode, _guard)) = alone("what_was_copied_last") else {
         return;
     };
-    let _guard = CLIP_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut d = DaemonGuard::start(DaemonOptions {
-        allow: &["clipboard"],
-        ..Default::default()
-    });
-    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
+    let (mut d, _) = start();
     let id = "11111111111111111111111111111118";
-    let mut peer = RawPeer::connect(addr, id, "ShowPeer");
-    peer.pair_with(&d);
+    let peer = RawPeer::paired(&d, id, "ShowPeer");
     let status = || {
         let args = Map::from_iter([("show".to_owned(), json!(true))]);
         d.ipc_call("clipboard", args).result.expect("status")
@@ -965,14 +830,14 @@ fn what_was_copied_last_is_known_and_a_text_of_a_device_can_be_shown() {
             is_now("none");
         } else {
             phone_sends();
-            let secret = X11ConcealedOwner::start("a password");
+            let secret = X11Owner::secret("a password");
             is_now("hidden");
             drop(secret); // its program ends, and the clipboard is empty
             is_now("none");
 
             // A program that answers only after a device has sent something newer.
             let gate = Arc::new(std::sync::Barrier::new(2));
-            let slow = X11ConcealedOwner::start_slow("old", Some(Arc::clone(&gate)));
+            let slow = X11Owner::slow_secret("old", Some(Arc::clone(&gate)));
             gate.wait();
             phone_sends();
             gate.wait();
@@ -1026,12 +891,9 @@ fn start_sway(dir: &std::path::Path) -> (std::process::Child, String) {
 #[test]
 fn nothing_is_the_last_when_the_desktop_is_gone() {
     use x11rb::protocol::xproto::ConnectionExt as _;
-    let Some(mode) = require_mode("nothing_is_the_last") else {
+    let Some((mode, _guard)) = alone("nothing_is_the_last") else {
         return;
     };
-    let _guard = CLIP_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let tmp = DaemonGuard::new_temp();
     let mut sway = (mode == "wayland").then(|| start_sway(tmp.path()));
     let mut d = DaemonGuard::start(DaemonOptions {
@@ -1039,9 +901,7 @@ fn nothing_is_the_last_when_the_desktop_is_gone() {
         wayland_display: sway.as_ref().map(|sway| sway.1.clone()),
         ..Default::default()
     });
-    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let mut peer = RawPeer::connect(addr, "11111111111111111111111111111119", "LastPeer");
-    peer.pair_with(&d);
+    let peer = RawPeer::paired(&d, "11111111111111111111111111111119", "LastPeer");
     let last = || {
         let status = d.ipc_call("clipboard", Map::new()).result.expect("status");
         status["last"]["kind"].clone()
@@ -1071,12 +931,9 @@ fn nothing_is_the_last_when_the_desktop_is_gone() {
 #[cfg(feature = "files")]
 #[test]
 fn a_shared_text_needs_the_right_to_the_clipboard() {
-    let Some(mode) = require_mode("a_shared_text_needs_the_right_to_the_clipboard") else {
+    let Some((mode, _guard)) = alone("a_shared_text_needs_the_right_to_the_clipboard") else {
         return;
     };
-    let _guard = CLIP_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     fn shared(text: &str) -> Packet {
         let mut share = Packet::ping(None);
         share.packet_type = "kdeconnect.share.request".to_owned();
@@ -1087,16 +944,13 @@ fn a_shared_text_needs_the_right_to_the_clipboard() {
         allow: &["clipboard", "files"],
         ..Default::default()
     });
-    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let mut both = RawPeer::connect(addr, &"1a".repeat(16), "Both");
-    both.pair_with(&d);
+    let both = RawPeer::paired(&d, &"1a".repeat(16), "Both");
     both.send(&shared("from both"));
     wait_for_clipboard(&mode, "from both", Duration::from_secs(2));
 
     // The clipboard is on, for the other device.
     d.allow = &["files"];
-    let mut only_files = RawPeer::connect(addr, &"2b".repeat(16), "Files");
-    only_files.pair_with(&d);
+    let only_files = RawPeer::paired(&d, &"2b".repeat(16), "Files");
     only_files.send(&shared("from files"));
     wait_until("the text is kept", || {
         let out = d.run_cli(&["files", "text"]);
@@ -1110,35 +964,23 @@ fn a_shared_text_needs_the_right_to_the_clipboard() {
 
 #[test]
 fn outgoing_sends_clipboard_once() {
-    let Some(mode) = require_mode("outgoing_sends_clipboard_once") else {
+    let Some((mode, _guard)) = alone("outgoing_sends_clipboard_once") else {
         return;
     };
-    let _guard = CLIP_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-    let mut d = DaemonGuard::start(DaemonOptions {
-        allow: &["clipboard"],
-        ..Default::default()
-    });
-    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let mut peer = RawPeer::connect(addr, "22222222222222222222222222222222", "ClipPeer2");
-    peer.pair_with(&d);
+    let (mut d, _) = start();
+    let peer = RawPeer::paired(&d, "22222222222222222222222222222222", "ClipPeer2");
 
     let sample = "deskweave-outgoing-unique-94827";
     write_system_clipboard(&mode, sample);
 
     let pkt = peer
-        .recv_matching(Duration::from_secs(2), |p| {
-            p.packet_type == packet::TYPE_CLIPBOARD
-        })
+        .recv_type(Duration::from_secs(2), packet::TYPE_CLIPBOARD)
         .expect("peer receives outgoing kdeconnect.clipboard");
     assert_eq!(pkt.body_str("content"), Some(sample));
     assert!(
-        peer.recv_matching(Duration::from_millis(500), |p| {
-            p.packet_type == packet::TYPE_CLIPBOARD
-        })
-        .is_none(),
+        peer.recv_type(Duration::from_millis(500), packet::TYPE_CLIPBOARD)
+            .is_none(),
         "expected clipboard text to be sent exactly once"
     );
     d.stop();
@@ -1150,17 +992,12 @@ fn outgoing_sends_clipboard_once() {
 
 #[test]
 fn off_ignores_incoming_and_outgoing() {
-    let Some(mode) = require_mode("off_ignores_incoming_and_outgoing") else {
+    let Some((mode, _guard)) = alone("off_ignores_incoming_and_outgoing") else {
         return;
     };
-    let _guard = CLIP_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let mut d = DaemonGuard::start(DaemonOptions::default());
-    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let mut peer = RawPeer::connect(addr, "33333333333333333333333333333333", "ClipPeer3");
-    peer.pair_with(&d);
+    let peer = RawPeer::paired(&d, "33333333333333333333333333333333", "ClipPeer3");
 
     let initial = "stay-local-when-off-111";
     write_system_clipboard(&mode, initial);
@@ -1181,17 +1018,12 @@ fn off_ignores_incoming_and_outgoing() {
 
 #[test]
 fn allowed_and_denied_while_connected() {
-    let Some(mode) = require_mode("allowed_and_denied_while_connected") else {
+    let Some((mode, _guard)) = alone("allowed_and_denied_while_connected") else {
         return;
     };
-    let _guard = CLIP_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let mut d = DaemonGuard::start(DaemonOptions::default());
-    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let mut peer = RawPeer::connect(addr, "34343434343434343434343434343434", "ClipPeer34");
-    peer.pair_with(&d);
+    let mut peer = RawPeer::paired(&d, "34343434343434343434343434343434", "ClipPeer34");
 
     d.choose("allow", &peer.id, &["clipboard"]);
     check_backend(&d);
@@ -1219,16 +1051,11 @@ fn allowed_and_denied_while_connected() {
 
 #[test]
 fn commands_at_the_same_time_run_one_after_the_other() {
-    if require_mode("commands_at_the_same_time_run_one_after_the_other").is_none() {
+    let Some((_, _guard)) = alone("commands_at_the_same_time_run_one_after_the_other") else {
         return;
-    }
-    let _guard = CLIP_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    };
     let mut d = DaemonGuard::start(DaemonOptions::default());
-    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let mut peer = RawPeer::connect(addr, &"35".repeat(16), "ClipPeer35");
-    peer.pair_with(&d);
+    let peer = RawPeer::paired(&d, &"35".repeat(16), "ClipPeer35");
     let choose = |verb: &str| {
         let args = json!({ "id": peer.id, "features": ["clipboard"] });
         d.ipc_call(verb, args.as_object().expect("an object").clone())
@@ -1249,18 +1076,13 @@ fn commands_at_the_same_time_run_one_after_the_other() {
 #[cfg(target_os = "linux")]
 #[test]
 fn turning_off_and_on_leaks_nothing() {
-    let Some(mode) = require_mode("turning_off_and_on_leaks_nothing") else {
+    let Some((mode, _guard)) = alone("turning_off_and_on_leaks_nothing") else {
         return;
     };
-    let _guard = CLIP_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let mut d = DaemonGuard::start(DaemonOptions::default());
     let pid = d.pid().expect("pid");
-    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let mut peer = RawPeer::connect(addr, &"36".repeat(16), "ClipPeer36");
-    peer.pair_with(&d);
+    let peer = RawPeer::paired(&d, &"36".repeat(16), "ClipPeer36");
     // (threads, open files, allocated memory in KiB)
     let usage = || {
         let status = fs::read_to_string(format!("/proc/{pid}/status")).expect("status");
@@ -1316,7 +1138,7 @@ fn turning_off_and_on_leaks_nothing() {
 
 #[test]
 fn concealed_skipped_then_allowed() {
-    let Some(mode) = require_mode("concealed_skipped_then_allowed") else {
+    let Some((mode, _guard)) = alone("concealed_skipped_then_allowed") else {
         return;
     };
     if mode == "wayland" {
@@ -1325,21 +1147,13 @@ fn concealed_skipped_then_allowed() {
         );
         return;
     }
-    let _guard = CLIP_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-    let mut d = DaemonGuard::start(DaemonOptions {
-        allow: &["clipboard"],
-        ..Default::default()
-    });
-    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let mut peer = RawPeer::connect(addr, "44444444444444444444444444444444", "ClipPeer4");
-    peer.pair_with(&d);
+    let (mut d, _) = start();
+    let peer = RawPeer::paired(&d, "44444444444444444444444444444444", "ClipPeer4");
 
     let secret1 = "concealed-secret-one-999";
     #[cfg(target_os = "linux")]
-    let _owner1 = X11ConcealedOwner::start(secret1);
+    let _owner1 = X11Owner::secret(secret1);
     #[cfg(target_os = "macos")]
     set_macos_concealed(secret1);
     #[cfg(windows)]
@@ -1356,7 +1170,7 @@ fn concealed_skipped_then_allowed() {
 
     let secret2 = "concealed-secret-two-888";
     #[cfg(target_os = "linux")]
-    let _owner2 = X11ConcealedOwner::start(secret2);
+    let _owner2 = X11Owner::secret(secret2);
     #[cfg(target_os = "macos")]
     set_macos_concealed(secret2);
     #[cfg(windows)]
@@ -1365,9 +1179,7 @@ fn concealed_skipped_then_allowed() {
     // macOS: `osascript` takes about a second to start on CI runners, then the daemon notices the
     // change on its next 500 ms check, so allow 5 s (review fix, PR #12).
     let pkt = peer
-        .recv_matching(Duration::from_secs(5), |p| {
-            p.packet_type == packet::TYPE_CLIPBOARD
-        })
+        .recv_type(Duration::from_secs(5), packet::TYPE_CLIPBOARD)
         .expect("concealed item sent once sendConcealed is true");
     assert_eq!(pkt.body_str("content"), Some(secret2));
     d.stop();
@@ -1377,39 +1189,26 @@ fn concealed_skipped_then_allowed() {
 
 #[test]
 fn connect_packet_sent_on_new_paired_peer() {
-    let Some(mode) = require_mode("connect_packet_sent_on_new_paired_peer") else {
+    let Some((mode, _guard)) = alone("connect_packet_sent_on_new_paired_peer") else {
         return;
     };
-    let _guard = CLIP_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-    let mut d = DaemonGuard::start(DaemonOptions {
-        allow: &["clipboard"],
-        ..Default::default()
-    });
+    let (mut d, _) = start();
 
-    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
     // The clipboard is only watched for a device that may use it.
-    let mut seed = RawPeer::connect(addr, "55555555555555555555555555555550", "ClipSeed");
-    seed.pair_with(&d);
+    let seed = RawPeer::paired(&d, "55555555555555555555555555555550", "ClipSeed");
 
     let sample = "copied-before-connect-555";
     write_system_clipboard(&mode, sample);
     let pkt = seed
-        .recv_matching(Duration::from_secs(2), |p| {
-            p.packet_type == packet::TYPE_CLIPBOARD
-        })
+        .recv_type(Duration::from_secs(2), packet::TYPE_CLIPBOARD)
         .expect("seed peer receives clipboard before second peer connects");
     assert_eq!(pkt.body_str("content"), Some(sample));
 
-    let mut peer = RawPeer::connect(addr, "55555555555555555555555555555555", "ClipPeer5");
-    peer.pair_with(&d);
+    let peer = RawPeer::paired(&d, "55555555555555555555555555555555", "ClipPeer5");
 
     let pkt = peer
-        .recv_matching(Duration::from_secs(2), |p| {
-            p.packet_type == packet::TYPE_CLIPBOARD_CONNECT
-        })
+        .recv_type(Duration::from_secs(2), packet::TYPE_CLIPBOARD_CONNECT)
         .expect("new paired peer receives kdeconnect.clipboard.connect");
     assert_eq!(pkt.body_str("content"), Some(sample));
     assert!(
@@ -1421,20 +1220,12 @@ fn connect_packet_sent_on_new_paired_peer() {
 
 #[test]
 fn large_text_round_trips_both_ways() {
-    let Some(mode) = require_mode("large_text_round_trips_both_ways") else {
+    let Some((mode, _guard)) = alone("large_text_round_trips_both_ways") else {
         return;
     };
-    let _guard = CLIP_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-    let mut d = DaemonGuard::start(DaemonOptions {
-        allow: &["clipboard"],
-        ..Default::default()
-    });
-    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let mut peer = RawPeer::connect(addr, "66666666666666666666666666666666", "ClipPeer6");
-    peer.pair_with(&d);
+    let (mut d, _) = start();
+    let peer = RawPeer::paired(&d, "66666666666666666666666666666666", "ClipPeer6");
 
     let incoming = "L".repeat(200_000);
     peer.send(&Packet::clipboard(&incoming));
@@ -1443,9 +1234,7 @@ fn large_text_round_trips_both_ways() {
     let outgoing = "R".repeat(200_000);
     write_system_clipboard(&mode, &outgoing);
     let pkt = peer
-        .recv_matching(Duration::from_secs(3), |p| {
-            p.packet_type == packet::TYPE_CLIPBOARD
-        })
+        .recv_type(Duration::from_secs(3), packet::TYPE_CLIPBOARD)
         .expect("peer receives 200 KB outgoing clipboard");
     assert_eq!(pkt.body_str("content"), Some(outgoing.as_str()));
     d.stop();
@@ -1458,137 +1247,72 @@ fn free_payload_port_range() -> (u16, u16) {
     (base, base + 4)
 }
 
+/// A program that has copied one thing in several types, and gives them to all who ask.
 #[cfg(target_os = "linux")]
-struct X11TextAndImageOwner {
+struct X11Owner {
     stop: Arc<std::sync::atomic::AtomicBool>,
     thread: Option<thread::JoinHandle<()>>,
 }
 
 #[cfg(target_os = "linux")]
-impl X11TextAndImageOwner {
-    fn start(text: &str, png: &[u8]) -> Self {
+impl X11Owner {
+    fn start(types: &[(&str, &[u8])]) -> Self {
+        Self::start_slow(types, None)
+    }
+
+    /// As a password manager copies it.
+    fn secret(text: &str) -> Self {
+        Self::slow_secret(text, None)
+    }
+
+    fn slow_secret(text: &str, gate: Option<Arc<std::sync::Barrier>>) -> Self {
+        let hint = ("x-kde-passwordManagerHint", &b"secret"[..]);
+        Self::start_slow(&[("UTF8_STRING", text.as_bytes()), hint], gate)
+    }
+
+    /// With `gate` it waits there when it is asked for the first type, and once more before it answers.
+    fn start_slow(types: &[(&str, &[u8])], gate: Option<Arc<std::sync::Barrier>>) -> Self {
         use std::sync::atomic::{AtomicBool, Ordering};
-        use x11rb::connection::Connection;
-        use x11rb::protocol::Event;
-        use x11rb::protocol::xproto::{
-            AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, PropMode,
-            SELECTION_NOTIFY_EVENT, SelectionNotifyEvent, WindowClass,
-        };
-        use x11rb::rust_connection::RustConnection;
+        use x11rb::protocol::xproto::{AtomEnum, PropMode};
+        use x11rb::wrapper::ConnectionExt as _;
 
-        let text = text.to_owned();
-        let png = png.to_vec();
+        let owner = X11SlowOwner::start();
+        let content = types
+            .iter()
+            .map(|(name, content)| (owner.atom(name), content.to_vec()));
+        let content: Vec<_> = content.collect();
+        let targets = owner.atom("TARGETS");
+        let mut names = vec![targets];
+        names.extend(content.iter().map(|(atom, _)| atom));
+        owner.own();
+
         let stop = Arc::new(AtomicBool::new(false));
-        let stop_clone = Arc::clone(&stop);
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
-
+        let stopped = Arc::clone(&stop);
         let thread = thread::spawn(move || {
-            let (conn, screen_num) = RustConnection::connect(None).expect("x11 connect");
-            let root = conn.setup().roots[screen_num].root;
-            let intern = |name: &[u8]| {
-                conn.intern_atom(false, name)
-                    .expect("intern")
-                    .reply()
-                    .expect("intern reply")
-                    .atom
-            };
-            let clipboard = intern(b"CLIPBOARD");
-            let targets = intern(b"TARGETS");
-            let utf8 = intern(b"UTF8_STRING");
-            let image_png = intern(b"image/png");
-
-            let win = conn.generate_id().expect("gen win id");
-            conn.create_window(
-                0,
-                win,
-                root,
-                0,
-                0,
-                1,
-                1,
-                0,
-                WindowClass::INPUT_ONLY,
-                0,
-                &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
-            )
-            .expect("create win");
-            conn.set_selection_owner(win, clipboard, x11rb::CURRENT_TIME)
-                .expect("set owner");
-            conn.flush().expect("flush");
-            let _ = ready_tx.send(());
-
-            while !stop_clone.load(Ordering::Relaxed) {
-                match conn.poll_for_event() {
-                    Ok(Some(Event::SelectionRequest(ev))) => {
-                        let prop = if ev.property == x11rb::NONE {
-                            ev.target
-                        } else {
-                            ev.property
-                        };
-                        let ok = if ev.target == targets {
-                            let list = [targets, utf8, image_png];
-                            let mut bytes = Vec::new();
-                            for a in list {
-                                bytes.extend_from_slice(&a.to_ne_bytes());
-                            }
-                            let _ = conn.change_property(
-                                PropMode::REPLACE,
-                                ev.requestor,
-                                prop,
-                                AtomEnum::ATOM,
-                                32,
-                                list.len() as u32,
-                                &bytes,
-                            );
-                            true
-                        } else if ev.target == utf8 {
-                            let _ = conn.change_property(
-                                PropMode::REPLACE,
-                                ev.requestor,
-                                prop,
-                                utf8,
-                                8,
-                                text.len() as u32,
-                                text.as_bytes(),
-                            );
-                            true
-                        } else if ev.target == image_png {
-                            let _ = conn.change_property(
-                                PropMode::REPLACE,
-                                ev.requestor,
-                                prop,
-                                image_png,
-                                8,
-                                png.len() as u32,
-                                &png,
-                            );
-                            true
-                        } else {
-                            false
-                        };
-                        let notify = SelectionNotifyEvent {
-                            response_type: SELECTION_NOTIFY_EVENT,
-                            sequence: 0,
-                            time: ev.time,
-                            requestor: ev.requestor,
-                            selection: ev.selection,
-                            target: ev.target,
-                            property: if ok { prop } else { x11rb::NONE },
-                        };
-                        let _ = conn.send_event(false, ev.requestor, EventMask::NO_EVENT, notify);
-                        let _ = conn.flush();
+            while !stopped.load(Ordering::Relaxed) {
+                let Some(e) = owner.question() else {
+                    thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                let (conn, mode) = (&owner.conn, PropMode::REPLACE);
+                if e.target == targets {
+                    conn.change_property32(mode, e.requestor, e.property, AtomEnum::ATOM, &names)
+                        .expect("types");
+                } else if let Some((_, bytes)) = content.iter().find(|(atom, _)| *atom == e.target)
+                {
+                    if let Some(gate) = gate.as_ref().filter(|_| e.target == content[0].0) {
+                        gate.wait();
+                        gate.wait();
                     }
-                    Ok(Some(Event::SelectionClear(_))) => break,
-                    Ok(Some(_)) => {}
-                    Ok(None) => thread::sleep(Duration::from_millis(5)),
-                    Err(_) => break,
+                    conn.change_property8(mode, e.requestor, e.property, e.target, bytes)
+                        .expect("content");
+                } else {
+                    owner.answer(e, x11rb::NONE);
+                    continue;
                 }
+                owner.answer(e, e.property);
             }
         });
-
-        ready_rx
-            .recv_timeout(Duration::from_secs(3))
-            .expect("x11 text+image owner ready");
         Self {
             stop,
             thread: Some(thread),
@@ -1597,7 +1321,7 @@ impl X11TextAndImageOwner {
 }
 
 #[cfg(target_os = "linux")]
-impl Drop for X11TextAndImageOwner {
+impl Drop for X11Owner {
     fn drop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         if let Some(h) = self.thread.take() {
@@ -1623,8 +1347,7 @@ pb.setStringForType($( '{text}' ), $.NSPasteboardTypeString);
 pb.setDataForType(d, $.NSPasteboardTypePNG);
 "#
     );
-    let status = output(Command::new("osascript").args(["-l", "JavaScript", "-e", &script])).status;
-    assert!(status.success(), "osascript text+png failed");
+    assert!(osascript(&script));
 }
 
 #[cfg(target_os = "macos")]
@@ -1656,38 +1379,24 @@ pb.clearContents;
 pb.setDataForType(d, $.NSPasteboardTypeTIFF);
 "#
     );
-    let status = output(Command::new("osascript").args(["-l", "JavaScript", "-e", &script])).status;
-    assert!(status.success(), "osascript set tiff failed");
+    assert!(osascript(&script));
 }
 
 #[test]
 fn images_off_ignores_local_and_incoming_image() {
-    let Some(mode) = require_mode("images_off_ignores_local_and_incoming_image") else {
+    let Some((mode, _guard)) = alone("images_off_ignores_local_and_incoming_image") else {
         return;
     };
-    let _guard = CLIP_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-    let (pmin, pmax) = free_payload_port_range();
-    let mut d = DaemonGuard::start(DaemonOptions {
-        payload_port_min: Some(pmin),
-        payload_port_max: Some(pmax),
-        allow: &["clipboard"],
-        ..Default::default()
-    });
-    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let mut peer = RawPeer::connect(addr, "77770000777700007777000077770001", "ImgOffPeer");
-    peer.pair_with(&d);
+    let (mut d, (pmin, _)) = start();
+    let mut peer = RawPeer::paired(&d, "77770000777700007777000077770001", "ImgOffPeer");
     d.choose("deny", &peer.id, &["clipboard-images"]);
     peer.connect_again(&d);
 
     write_system_clipboard_png(&mode, TINY_PNG);
     assert!(
-        peer.recv_matching(Duration::from_millis(700), |p| {
-            p.packet_type == packet::TYPE_CLIPBOARD_FILE
-        })
-        .is_none(),
+        peer.recv_type(Duration::from_millis(700), packet::TYPE_CLIPBOARD_FILE)
+            .is_none(),
         "images off: copying PNG must send nothing"
     );
 
@@ -1717,38 +1426,20 @@ fn images_off_ignores_local_and_incoming_image() {
 
 #[test]
 fn outgoing_image_sends_payload_and_matches_fixture() {
-    let Some(mode) = require_mode("outgoing_image_sends_payload_and_matches_fixture") else {
+    let Some((mode, _guard)) = alone("outgoing_image_sends_payload_and_matches_fixture") else {
         return;
     };
-    let _guard = CLIP_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-    let (pmin, pmax) = free_payload_port_range();
-    let mut d = DaemonGuard::start(DaemonOptions {
-        payload_port_min: Some(pmin),
-        payload_port_max: Some(pmax),
-        allow: &["clipboard"],
-        ..Default::default()
-    });
-    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let mut peer = RawPeer::connect(addr, "77770000777700007777000077770002", "ImgOutPeer");
-    peer.pair_with(&d);
+    let (mut d, (pmin, pmax)) = start();
+    let peer = RawPeer::paired(&d, "77770000777700007777000077770002", "ImgOutPeer");
 
     write_system_clipboard_png(&mode, TINY_PNG);
     let pkt = peer
-        .recv_matching(Duration::from_secs(3), |p| {
-            p.packet_type == packet::TYPE_CLIPBOARD_FILE
-        })
+        .recv_type(Duration::from_secs(3), packet::TYPE_CLIPBOARD_FILE)
         .expect("peer receives outgoing kdeconnect.clipboard.file");
     let fname = pkt.body_str("filename").expect("filename present");
     assert!(fname.ends_with(".png"), "expected .png filename");
-    let limits = deskweave::payload::PayloadLimits {
-        port_min: pmin,
-        port_max: pmax,
-        timeout: Duration::from_secs(5),
-    };
-    let got = peer.fetch_payload(&pkt, &limits);
+    let got = peer.fetch_payload(&pkt, &limits((pmin, pmax)));
     assert_eq!(got, TINY_PNG);
     d.stop();
     assert!(
@@ -1760,26 +1451,12 @@ fn outgoing_image_sends_payload_and_matches_fixture() {
 /// Another device keeps images, so turning them off is not what ends it.
 #[test]
 fn an_unpaired_device_cannot_fetch_its_image_any_more() {
-    let Some(mode) = require_mode("an_unpaired_device_cannot_fetch_its_image") else {
+    let Some((mode, _guard)) = alone("an_unpaired_device_cannot_fetch_its_image") else {
         return;
     };
-    let _guard = CLIP_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-    let (pmin, pmax) = free_payload_port_range();
-    let d = DaemonGuard::start(DaemonOptions {
-        payload_port_min: Some(pmin),
-        payload_port_max: Some(pmax),
-        allow: &["clipboard"],
-        ..Default::default()
-    });
-    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let peers = ["5", "6"].map(|n| {
-        let mut peer = RawPeer::connect(addr, &n.repeat(32), "ImgUnpairPeer");
-        peer.pair_with(&d);
-        peer
-    });
+    let (d, _) = start();
+    let peers = ["5", "6"].map(|n| RawPeer::paired(&d, &n.repeat(32), "ImgUnpairPeer"));
     write_system_clipboard_png(&mode, TINY_PNG);
     let [port, _] = peers.each_ref().map(|peer| {
         let is_image = |p: &Packet| p.packet_type == packet::TYPE_CLIPBOARD_FILE;
@@ -1799,12 +1476,9 @@ fn an_unpaired_device_cannot_fetch_its_image_any_more() {
 #[cfg(feature = "files")]
 #[test]
 fn four_long_sends_do_not_hold_up_an_image() {
-    let Some(mode) = require_mode("four_long_sends_do_not_hold_up_an_image") else {
+    let Some((mode, _guard)) = alone("four_long_sends_do_not_hold_up_an_image") else {
         return;
     };
-    let _guard = CLIP_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let ports = common::free_ports(8);
     let d = DaemonGuard::start(DaemonOptions {
@@ -1816,10 +1490,8 @@ fn four_long_sends_do_not_hold_up_an_image() {
     let file = d.tmp.path().join("file");
     std::fs::write(&file, "content").expect("write");
     let file = file.to_string_lossy();
-    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
     let peers = ["1", "2", "3", "4"].map(|n| {
-        let mut peer = RawPeer::connect(addr, &n.repeat(32), "ImgSendPeer");
-        peer.pair_with(&d);
+        let peer = RawPeer::paired(&d, &n.repeat(32), "ImgSendPeer");
         let out = d.run_cli(&["send", "--no-wait", &peer.id, &file]);
         assert!(out.status.success(), "{out:?}");
         let is_file = |p: &Packet| p.packet_type == packet::TYPE_SHARE;
@@ -1838,12 +1510,9 @@ fn four_long_sends_do_not_hold_up_an_image() {
 /// GPaste takes over each copied image and offers the same picture with other bytes.
 #[test]
 fn an_image_that_is_saved_again_goes_out_once_and_never_back() {
-    let Some(mode) = require_mode("an_image_that_is_saved_again") else {
+    let Some((mode, _guard)) = alone("an_image_that_is_saved_again") else {
         return;
     };
-    let _guard = CLIP_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (pmin, pmax) = free_payload_port_range();
     let mut d = DaemonGuard::start(DaemonOptions {
         payload_port_min: Some(pmin),
@@ -1852,9 +1521,7 @@ fn an_image_that_is_saved_again_goes_out_once_and_never_back() {
         allow: &["clipboard"],
         ..Default::default()
     });
-    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let mut peer = RawPeer::connect(addr, "77770000777700007777000077770013", "ImgAgainPeer");
-    peer.pair_with(&d);
+    let mut peer = RawPeer::paired(&d, "77770000777700007777000077770013", "ImgAgainPeer");
     let is_image = |p: &Packet| p.packet_type == packet::TYPE_CLIPBOARD_FILE;
     let saved_again = [TINY_PNG, b"again"].concat();
     let mut watcher = Watcher::start(&d, json!({})).expect("watch");
@@ -1899,12 +1566,7 @@ fn an_image_that_is_saved_again_goes_out_once_and_never_back() {
         wait_until("a second note", not_fetched);
         write_system_clipboard_png(&mode, &[TINY_PNG, b"third"].concat());
         let third = peer.recv_matching(Duration::from_secs(3), is_image);
-        let limits = deskweave::payload::PayloadLimits {
-            port_min: pmin,
-            port_max: pmax,
-            timeout: Duration::from_secs(5),
-        };
-        peer.fetch_payload(&third.expect("the third image"), &limits);
+        peer.fetch_payload(&third.expect("the third image"), &limits((pmin, pmax)));
         wait_until("no note after an image got through", || {
             notes() == json!([])
         });
@@ -1935,23 +1597,12 @@ fn an_image_that_is_saved_again_goes_out_once_and_never_back() {
 /// Only while it is the last one, and only for whoever may send pictures. A clipboard manager may have it by then.
 #[test]
 fn the_picture_of_a_device_can_be_seen_while_it_is_the_last() {
-    let Some(mode) = require_mode("the_picture_of_a_device") else {
+    let Some((mode, _guard)) = alone("the_picture_of_a_device") else {
         return;
     };
-    let _guard = CLIP_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let (pmin, pmax) = free_payload_port_range();
-    let mut d = DaemonGuard::start(DaemonOptions {
-        payload_port_min: Some(pmin),
-        payload_port_max: Some(pmax),
-        allow: &["clipboard"],
-        ..Default::default()
-    });
-    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
+    let (mut d, (_, pmax)) = start();
     let id = "77770000777700007777000077770015";
-    let mut peer = RawPeer::connect(addr, id, "SeenPeer");
-    peer.pair_with(&d);
+    let peer = RawPeer::paired(&d, id, "SeenPeer");
     assert!(d.picture().1.is_empty(), "nothing was copied");
 
     let sends = |png: &[u8]| {
@@ -2030,29 +1681,17 @@ fn the_picture_of_a_device_can_be_seen_while_it_is_the_last() {
 #[cfg(target_os = "linux")]
 #[test]
 fn what_changes_while_the_picture_is_read_again_is_not_shown() {
-    let Some(mode) = require_mode("what_changes_while_the_picture_is_read_again") else {
+    let Some((mode, _guard)) = alone("what_changes_while_the_picture_is_read_again") else {
         return;
     };
     if mode != "x11" {
         return println!("skipped: only X11 asks the clipboard manager");
     }
-    let _guard = CLIP_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let (pmin, pmax) = free_payload_port_range();
-    let mut d = DaemonGuard::start(DaemonOptions {
-        payload_port_min: Some(pmin),
-        payload_port_max: Some(pmax),
-        allow: &["clipboard"],
-        ..Default::default()
-    });
-    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
+    let (mut d, (_, pmax)) = start();
     let id = "77770000777700007777000077770016";
-    let mut peer = RawPeer::connect(addr, id, "SeenPeer");
-    peer.pair_with(&d);
+    let peer = RawPeer::paired(&d, id, "SeenPeer");
     // Without it, the daemon would leave the clipboard alone as soon as the first one is gone.
-    let mut stays = RawPeer::connect(addr, "77770000777700007777000077770017", "OtherPeer");
-    stays.pair_with(&d);
+    let _stays = RawPeer::paired(&d, "77770000777700007777000077770017", "OtherPeer");
 
     let signal = |to: &std::process::Child, signal: &str| {
         let pid = to.id().to_string();
@@ -2116,24 +1755,12 @@ fn what_changes_while_the_picture_is_read_again_is_not_shown() {
 #[cfg(target_os = "linux")]
 #[test]
 fn an_image_waits_a_moment_but_not_for_ever() {
-    let Some(mode) = require_mode("an_image_waits_a_moment") else {
+    let Some((mode, _guard)) = alone("an_image_waits_a_moment") else {
         return;
     };
-    let _guard = CLIP_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut d = DaemonGuard::start(DaemonOptions {
-        allow: &["clipboard"],
-        ..Default::default()
-    });
-    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let mut peer = RawPeer::connect(addr, "77770000777700007777000077770014", "ImgWaitPeer");
-    peer.pair_with(&d);
-    let next_image = || {
-        peer.recv_matching(Duration::from_secs(1), |p| {
-            p.packet_type == packet::TYPE_CLIPBOARD_FILE
-        })
-    };
+    let (mut d, _) = start();
+    let peer = RawPeer::paired(&d, "77770000777700007777000077770014", "ImgWaitPeer");
+    let next_image = || peer.recv_type(Duration::from_secs(1), packet::TYPE_CLIPBOARD_FILE);
 
     // On a busy machine the text can come after the wait; then the image is rightly sent.
     let dropped = |name: &str, newer: &dyn Fn(&str)| {
@@ -2160,33 +1787,20 @@ fn an_image_waits_a_moment_but_not_for_ever() {
 
 #[test]
 fn incoming_image_applies_and_does_not_echo() {
-    let Some(mode) = require_mode("incoming_image_applies_and_does_not_echo") else {
+    let Some((mode, _guard)) = alone("incoming_image_applies_and_does_not_echo") else {
         return;
     };
-    let _guard = CLIP_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-    let (pmin, pmax) = free_payload_port_range();
-    let mut d = DaemonGuard::start(DaemonOptions {
-        payload_port_min: Some(pmin),
-        payload_port_max: Some(pmax),
-        allow: &["clipboard"],
-        ..Default::default()
-    });
-    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let mut peer = RawPeer::connect(addr, "77770000777700007777000077770003", "ImgInPeer");
-    peer.pair_with(&d);
+    let (mut d, (pmin, _)) = start();
+    let peer = RawPeer::paired(&d, "77770000777700007777000077770003", "ImgInPeer");
 
     let srv = peer.offer_payload("998877.PNG", TINY_PNG.to_vec(), pmin);
     wait_for_clipboard_png(&mode, TINY_PNG, Duration::from_secs(3));
     srv.join().expect("payload server finished");
 
     assert!(
-        peer.recv_matching(Duration::from_secs(1), |p| {
-            p.packet_type == packet::TYPE_CLIPBOARD_FILE
-        })
-        .is_none(),
+        peer.recv_type(Duration::from_secs(1), packet::TYPE_CLIPBOARD_FILE)
+            .is_none(),
         "incoming image must not echo back"
     );
     d.stop();
@@ -2196,22 +1810,11 @@ fn incoming_image_applies_and_does_not_echo() {
 /// First what is copied here, then what a device sends.
 #[test]
 fn the_same_text_after_an_image_gets_through() {
-    let Some(mode) = require_mode("the_same_text_after_an_image") else {
+    let Some((mode, _guard)) = alone("the_same_text_after_an_image") else {
         return;
     };
-    let _guard = CLIP_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let (pmin, pmax) = free_payload_port_range();
-    let mut d = DaemonGuard::start(DaemonOptions {
-        payload_port_min: Some(pmin),
-        payload_port_max: Some(pmax),
-        allow: &["clipboard"],
-        ..Default::default()
-    });
-    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let mut peer = RawPeer::connect(addr, "77770000777700007777000077770015", "SamePeer");
-    peer.pair_with(&d);
+    let (mut d, (pmin, pmax)) = start();
+    let peer = RawPeer::paired(&d, "77770000777700007777000077770015", "SamePeer");
     let next = || peer.recv_clipboard(Duration::from_secs(10));
 
     // Each one gets there before the next one is copied.
@@ -2222,12 +1825,7 @@ fn the_same_text_after_an_image_gets_through() {
         write_system_clipboard_png(&mode, TINY_PNG);
         let image = next().expect("the image");
         assert_eq!(image.packet_type, packet::TYPE_CLIPBOARD_FILE);
-        let limits = deskweave::payload::PayloadLimits {
-            port_min: pmin,
-            port_max: pmax,
-            timeout: Duration::from_secs(5),
-        };
-        assert_eq!(peer.fetch_payload(&image, &limits), TINY_PNG);
+        assert_eq!(peer.fetch_payload(&image, &limits((pmin, pmax))), TINY_PNG);
     }
 
     let theirs = [TINY_PNG, b"theirs"].concat();
@@ -2245,25 +1843,11 @@ fn the_same_text_after_an_image_gets_through() {
 
 #[test]
 fn a_slow_image_does_not_cover_what_is_newer() {
-    let Some(mode) = require_mode("a_slow_image_does_not_cover") else {
+    let Some((mode, _guard)) = alone("a_slow_image_does_not_cover") else {
         return;
     };
-    let _guard = CLIP_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let (pmin, pmax) = free_payload_port_range();
-    let mut d = DaemonGuard::start(DaemonOptions {
-        payload_port_min: Some(pmin),
-        payload_port_max: Some(pmax),
-        allow: &["clipboard"],
-        ..Default::default()
-    });
-    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let [slow, other] = ["18", "19"].map(|n| {
-        let mut peer = RawPeer::connect(addr, &n.repeat(16), "SlowPeer");
-        peer.pair_with(&d);
-        peer
-    });
+    let (mut d, (pmin, _)) = start();
+    let [slow, other] = ["18", "19"].map(|n| RawPeer::paired(&d, &n.repeat(16), "SlowPeer"));
     let long = Duration::from_secs(10);
     let mut dropped = 0;
     let mut while_it_comes = |newer: &dyn Fn()| {
@@ -2311,22 +1895,12 @@ fn a_slow_image_does_not_cover_what_is_newer() {
 /// The text is older than the image, but a device that takes no images has nothing newer.
 #[test]
 fn a_new_link_gets_the_text_before_an_image_only_without_images() {
-    let Some(mode) = require_mode("a_new_link_gets_the_text_before_an_image") else {
+    let Some((mode, _guard)) = alone("a_new_link_gets_the_text_before_an_image") else {
         return;
     };
-    let _guard = CLIP_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut d = DaemonGuard::start(DaemonOptions {
-        allow: &["clipboard"],
-        ..Default::default()
-    });
-    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let [mut only_text, mut both] = ["16", "17"].map(|n| {
-        let mut peer = RawPeer::connect(addr, &n.repeat(16), "LinkPeer");
-        peer.pair_with(&d);
-        peer
-    });
+    let (mut d, _) = start();
+    let [mut only_text, mut both] =
+        ["16", "17"].map(|n| RawPeer::paired(&d, &n.repeat(16), "LinkPeer"));
     d.choose("deny", &only_text.id, &["clipboard-images"]);
     only_text.hang_up();
 
@@ -2352,7 +1926,7 @@ fn a_new_link_gets_the_text_before_an_image_only_without_images() {
 
 #[test]
 fn text_wins_over_image() {
-    let Some(mode) = require_mode("text_wins_over_image") else {
+    let Some((mode, _guard)) = alone("text_wins_over_image") else {
         return;
     };
     if mode == "wayland" {
@@ -2361,24 +1935,13 @@ fn text_wins_over_image() {
         );
         return;
     }
-    let _guard = CLIP_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-    let (pmin, pmax) = free_payload_port_range();
-    let mut d = DaemonGuard::start(DaemonOptions {
-        payload_port_min: Some(pmin),
-        payload_port_max: Some(pmax),
-        allow: &["clipboard"],
-        ..Default::default()
-    });
-    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let mut peer = RawPeer::connect(addr, "77770000777700007777000077770004", "TextWinsPeer");
-    peer.pair_with(&d);
+    let (mut d, _) = start();
+    let peer = RawPeer::paired(&d, "77770000777700007777000077770004", "TextWinsPeer");
 
     let sample = "text-wins-over-png-444";
     #[cfg(target_os = "linux")]
-    let _owner = X11TextAndImageOwner::start(sample, TINY_PNG);
+    let _owner = X11Owner::start(&[("UTF8_STRING", sample.as_bytes()), ("image/png", TINY_PNG)]);
     #[cfg(target_os = "macos")]
     set_macos_text_and_png(sample, TINY_PNG);
     #[cfg(windows)]
@@ -2388,16 +1951,12 @@ fn text_wins_over_image() {
     ]);
 
     let pkt = peer
-        .recv_matching(Duration::from_secs(2), |p| {
-            p.packet_type == packet::TYPE_CLIPBOARD
-        })
+        .recv_type(Duration::from_secs(2), packet::TYPE_CLIPBOARD)
         .expect("expected text packet when both text and image are offered");
     assert_eq!(pkt.body_str("content"), Some(sample));
     assert!(
-        peer.recv_matching(Duration::from_millis(600), |p| {
-            p.packet_type == packet::TYPE_CLIPBOARD_FILE
-        })
-        .is_none(),
+        peer.recv_type(Duration::from_millis(600), packet::TYPE_CLIPBOARD_FILE)
+            .is_none(),
         "must not send image when text is offered"
     );
     d.stop();
@@ -2405,23 +1964,12 @@ fn text_wins_over_image() {
 
 #[test]
 fn non_png_incoming_filename_ignored_without_fetch() {
-    if require_mode("non_png_incoming_filename_ignored_without_fetch").is_none() {
+    let Some((_, _guard)) = alone("non_png_incoming_filename_ignored_without_fetch") else {
         return;
-    }
-    let _guard = CLIP_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    };
 
-    let (pmin, pmax) = free_payload_port_range();
-    let mut d = DaemonGuard::start(DaemonOptions {
-        payload_port_min: Some(pmin),
-        payload_port_max: Some(pmax),
-        allow: &["clipboard"],
-        ..Default::default()
-    });
-    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let mut peer = RawPeer::connect(addr, "77770000777700007777000077770005", "NonPngPeer");
-    peer.pair_with(&d);
+    let (mut d, (pmin, _)) = start();
+    let peer = RawPeer::paired(&d, "77770000777700007777000077770005", "NonPngPeer");
 
     let listener = std::net::TcpListener::bind(std::net::SocketAddrV4::new(
         std::net::Ipv4Addr::LOCALHOST,
@@ -2451,23 +1999,12 @@ fn non_png_incoming_filename_ignored_without_fetch() {
 
 #[test]
 fn short_payload_leaves_clipboard_unchanged() {
-    let Some(mode) = require_mode("short_payload_leaves_clipboard_unchanged") else {
+    let Some((mode, _guard)) = alone("short_payload_leaves_clipboard_unchanged") else {
         return;
     };
-    let _guard = CLIP_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-    let (pmin, pmax) = free_payload_port_range();
-    let mut d = DaemonGuard::start(DaemonOptions {
-        payload_port_min: Some(pmin),
-        payload_port_max: Some(pmax),
-        allow: &["clipboard"],
-        ..Default::default()
-    });
-    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let mut peer = RawPeer::connect(addr, "77770000777700007777000077770006", "ShortImgPeer");
-    peer.pair_with(&d);
+    let (mut d, (pmin, _)) = start();
+    let peer = RawPeer::paired(&d, "77770000777700007777000077770006", "ShortImgPeer");
 
     let sentinel = "keep-this-clipboard-text-666";
     write_system_clipboard(&mode, sentinel);
@@ -2513,36 +2050,18 @@ fn short_payload_leaves_clipboard_unchanged() {
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_tiff_is_sent_as_valid_png() {
-    if require_mode("macos_tiff_is_sent_as_valid_png").is_none() {
+    let Some((_, _guard)) = alone("macos_tiff_is_sent_as_valid_png") else {
         return;
-    }
-    let _guard = CLIP_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    };
 
-    let (pmin, pmax) = free_payload_port_range();
-    let mut d = DaemonGuard::start(DaemonOptions {
-        payload_port_min: Some(pmin),
-        payload_port_max: Some(pmax),
-        allow: &["clipboard"],
-        ..Default::default()
-    });
-    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-    let mut peer = RawPeer::connect(addr, "77770000777700007777000077770007", "TiffPeer");
-    peer.pair_with(&d);
+    let (mut d, (pmin, pmax)) = start();
+    let peer = RawPeer::paired(&d, "77770000777700007777000077770007", "TiffPeer");
 
     set_macos_tiff_from_png(TINY_PNG);
     let pkt = peer
-        .recv_matching(Duration::from_secs(3), |p| {
-            p.packet_type == packet::TYPE_CLIPBOARD_FILE
-        })
+        .recv_type(Duration::from_secs(3), packet::TYPE_CLIPBOARD_FILE)
         .expect("peer receives TIFF converted to PNG");
-    let limits = deskweave::payload::PayloadLimits {
-        port_min: pmin,
-        port_max: pmax,
-        timeout: Duration::from_secs(5),
-    };
-    let got = peer.fetch_payload(&pkt, &limits);
+    let got = peer.fetch_payload(&pkt, &limits((pmin, pmax)));
     assert!(
         got.starts_with(deskweave::clipboard::PNG_SIGNATURE),
         "expected converted TIFF payload to start with PNG signature"
@@ -2564,24 +2083,27 @@ struct X11SlowOwner {
 impl X11SlowOwner {
     fn start() -> Self {
         use x11rb::connection::Connection as _;
-        use x11rb::protocol::xproto::ConnectionExt as _;
 
         let (conn, screen) = x11rb::connect(None).expect("connect");
         let root = conn.setup().roots[screen].root;
-        let atom = |name: &[u8]| {
-            let atom = conn.intern_atom(false, name).expect("atom");
-            atom.reply().expect("atom").atom
-        };
-        let (clipboard, data) = (atom(b"CLIPBOARD"), atom(b"DESKWEAVE_CLIP_DATA"));
         let mut owner = Self {
             conn,
             root,
             window: 0,
-            clipboard,
-            data,
+            clipboard: 0,
+            data: 0,
         };
+        owner.clipboard = owner.atom("CLIPBOARD");
+        owner.data = owner.atom("DESKWEAVE_CLIP_DATA");
         owner.window = owner.new_window();
         owner
+    }
+
+    fn atom(&self, name: &str) -> u32 {
+        use x11rb::protocol::xproto::ConnectionExt as _;
+
+        let atom = self.conn.intern_atom(false, name.as_bytes());
+        atom.expect("atom").reply().expect("atom").atom
     }
 
     fn new_window(&self) -> u32 {
@@ -2710,16 +2232,12 @@ fn the_window_that_reads_stays_until_the_last_answer() {
     use x11rb::wrapper::ConnectionExt as _;
 
     let name = "the_window_that_reads_stays_until_the_last_answer";
-    if require_mode(name).as_deref() != Some("x11") {
+    let Some(_guard) = alone(name).filter(|(mode, _)| mode == "x11") else {
         return;
-    }
-    let _guard = CLIP_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    };
     let owner = X11SlowOwner::start();
-    let hint = b"x-kde-passwordManagerHint";
-    let hint = owner.conn.intern_atom(false, hint).expect("atom");
-    let types = [hint.reply().expect("atom").atom, AtomEnum::STRING.into()];
+    let hint = owner.atom("x-kde-passwordManagerHint");
+    let types = [hint, AtomEnum::STRING.into()];
     let mut rt = tokio::runtime::Builder::new_current_thread();
     let rt = rt.enable_all().build().expect("runtime");
 
@@ -2808,12 +2326,10 @@ fn the_window_that_reads_stays_until_the_last_answer() {
 fn what_was_copied_stays_in_no_window() {
     use deskweave::clipboard::{Backend, Tasks};
 
-    if require_mode("what_was_copied_stays_in_no_window").as_deref() != Some("x11") {
+    let name = "what_was_copied_stays_in_no_window";
+    let Some(_guard) = alone(name).filter(|(mode, _)| mode == "x11") else {
         return;
-    }
-    let _guard = CLIP_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    };
     let owner = X11SlowOwner::start();
     let mut rt = tokio::runtime::Builder::new_current_thread();
     let rt = rt.enable_all().build().expect("runtime");
@@ -2875,12 +2391,9 @@ fn a_text_that_lost_a_piece_is_not_taken_for_all_of_it() {
     use x11rb::wrapper::ConnectionExt as _;
 
     let name = "a_text_that_lost_a_piece_is_not_taken_for_all_of_it";
-    if require_mode(name).as_deref() != Some("x11") {
+    let Some(_guard) = alone(name).filter(|(mode, _)| mode == "x11") else {
         return;
-    }
-    let _guard = CLIP_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    };
     let owner = X11SlowOwner::start();
     let mut rt = tokio::runtime::Builder::new_current_thread();
     let rt = rt.enable_all().build().expect("runtime");
@@ -2894,8 +2407,7 @@ fn a_text_that_lost_a_piece_is_not_taken_for_all_of_it() {
     };
     let soon = Duration::from_millis(20);
 
-    let incr = owner.conn.intern_atom(false, b"INCR").expect("atom");
-    let incr = incr.reply().expect("atom").atom;
+    let incr = owner.atom("INCR");
     for lost in [true, false] {
         let e = owner.copy(|| assert!(read(soon).is_none()));
         owner
@@ -2950,21 +2462,16 @@ fn a_text_that_lost_a_piece_is_not_taken_for_all_of_it() {
 #[cfg(target_os = "linux")]
 fn ending_in_the_middle_of_a_copy_leaves_nothing_to_read() {
     let name = "ending_in_the_middle_of_a_copy_leaves_nothing_to_read";
-    if require_mode(name).as_deref() != Some("x11") {
+    let Some(_guard) = alone(name).filter(|(mode, _)| mode == "x11") else {
         return;
-    }
-    let _guard = CLIP_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    };
     let owner = X11SlowOwner::start();
 
     for stops in [false, true] {
         // It waits for one second only. If this computer was too slow for that, once more.
         let in_time = (0..20).any(|_| {
             let mut d = DaemonGuard::start(DaemonOptions::default());
-            let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
-            let mut peer = RawPeer::connect(addr, &"37".repeat(16), "ClipPeer37");
-            peer.pair_with(&d);
+            let peer = RawPeer::paired(&d, &"37".repeat(16), "ClipPeer37");
             d.choose("allow", &peer.id, &["clipboard"]);
             check_backend(&d);
             let start = Instant::now();
