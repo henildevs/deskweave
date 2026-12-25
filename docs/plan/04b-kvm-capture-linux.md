@@ -280,9 +280,35 @@ Hotkeys are handled only while driving, and never forwarded:
 - **Local input takes control back.** Real local input on the driven computer releases
   everything and sends `return` (TwinDesk `kvm.js`). Sources of local input:
   - X11: XI raw events from a device other than the XTest one.
-  - Wayland: input outside our virtual devices is not visible to us. Documented limitation.
+  - Wayland: input outside our virtual devices is visible only at an edge: see below.
 - **Emergency on the driven side.** If the X11 driven side sees the chord on a real device, it
   releases and sends `return`.
+
+### A hand at a driven computer (Wayland)
+
+Added later (issue 119). While driven, `Begin` gave the input back at once, so the mouse of this computer never got out.
+
+- **Tried first**, on GNOME 46.0, 48 and 50.1: after `Begin` the portal gives us the motion of a hand and our own, one by one, in the
+  order in which they were made, and with nothing that says which is which. The time in them is GNOME's for both. Our own came back within
+  1 ms, and within 44 ms with twice as many busy programs as processors.
+- **So we tell them apart by the clock.** Within 250 ms after the last thing that we injected, `Begin` is taken for our own, and gives the input
+  back at once, as before. Later it is a hand. Then the input stays with us, and its motion goes through the same `crossing` as at home.
+- As soon as the other computer sends anything, the input goes back, and what was pushed until then does not count any more: on a
+  desktop that is late several times in a row its motion alone would add up to a push. Nothing counts either while that computer
+  holds a key or a button.
+- **What it sends waits until the input is home**, in its order (about 5 ms). Otherwise GNOME gives it to us: on 46 and 50 the first
+  key after a touch was lost in 39 or 40 of 40 tries, and a key that was let go during a push here hung in 10 to 21 of 40. Now 0.
+- GNOME may have taken the input a moment before we know it. Then the key comes to us, and `Captured::Swallowed` sends it home once
+  more. A second release alone does nothing there, so the opposite goes first, while the input is still ours.
+  This is for a key that comes within 250 ms of something that was injected, also when control has just ended: a key that the other
+  computer still held while its pointer went back through the edge hung in 12 of 12 tries, now 0. A key later than that is from
+  a hand here, which gets the input back with its first key, as at home.
+- **What remains:** motion of that moment is lost, a few pixels. If a hand here pushes without a pause while somebody types over there, and the computer is fully busy,
+  letters can get lost or come twice (7 to 15 places in 90 letters; when it is calm, about 1 letter in 300 comes twice). With the library (KDE, sway) nothing says when the input is home, so
+  there the first motion or key can still get lost, and a key can hang until it is pressed again.
+- When it crosses, the session ends first (`return`), and only then `enter` goes out, if the edge leads to a computer that may be
+  controlled. Both packets are old, so the other computer needs no new version. For a second it cannot come in again.
+- A window or a file in the hand stays here, as the desktop is asked the same as at home. Files do not cross then.
 
 ## Feature switch
 
@@ -382,7 +408,7 @@ right of A:
 - [ ] `docs/architecture.md` lists the limitations:
   - Wayland: the return position;
   - Wayland: held keys after `release()`;
-  - Wayland: local input on the driven side is not seen;
+  - Wayland: local input on the driven side is seen only at an edge;
   - Wayland: a receiver ignores the entry position, because 04a does not warp on Wayland;
   - X11: absolute pointers never cross;
   - X11: the screen cannot lock while driving.

@@ -4,10 +4,9 @@
 //! (`deskweave.files.folder`). Nothing that arrives is ever opened. This is the list of transfers, and
 //! receiving; `send.rs` is sending.
 
-#[cfg(unix)]
+#[cfg_attr(windows, path = "windows_dir.rs")]
 mod dir;
 pub mod disk;
-#[cfg_attr(windows, allow(dead_code))] // folders come there with plan 19f2
 mod folder;
 #[cfg(target_os = "linux")]
 mod menus;
@@ -157,7 +156,7 @@ impl Progress {
 /// A file or folder that is written to the disk.
 enum Arriving {
     File(Partial),
-    Folder(Tree),
+    Folder(Box<Tree>),
 }
 
 struct Received {
@@ -1017,7 +1016,7 @@ impl Files {
             let to = disk::folder(&chosen)?;
             Ok(match entry.folder {
                 None => Arriving::File(Partial::create(to, size, pool, held)?),
-                Some(size) => Arriving::Folder(Tree::create(to, title, size, pool, held)?),
+                Some(size) => Arriving::Folder(Tree::create(to, title, size, pool, held)?.into()),
             })
         };
         let created = disk::run(Some(guard.clone()), create).await;
@@ -1040,7 +1039,7 @@ impl Files {
         let still = Arc::downgrade(&wanted);
         let finish = move || match arrived {
             Arriving::File(partial) => partial.finish(&name, modified, &still),
-            Arriving::Folder(tree) => tree.finish(),
+            Arriving::Folder(tree) => tree.finish(&still),
         };
         let path = disk::run(Some(guard.clone()), finish).await?;
         drop(wanted);
@@ -1251,7 +1250,16 @@ fn to_json(t: &Transfer) -> Value {
 
 /// The sender stopped a folder. After its end nothing else tells: what came before can still be read.
 fn is_reset(stream: &TlsStream<TcpStream>) -> bool {
-    !matches!(stream.get_ref().0.take_error(), Ok(None))
+    let stream = stream.get_ref().0;
+    // Windows knows it, but says so only to somebody who reads.
+    #[cfg(windows)]
+    let is_reset = {
+        let read = socket2::SockRef::from(stream).peek(&mut [std::mem::MaybeUninit::uninit()]);
+        read.is_err_and(|e| e.kind() != io::ErrorKind::WouldBlock)
+    };
+    #[cfg(unix)]
+    let is_reset = !matches!(stream.take_error(), Ok(None));
+    is_reset
 }
 
 fn why_not_saved(e: io::Error) -> Reason {

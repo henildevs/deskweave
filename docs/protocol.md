@@ -328,7 +328,7 @@ The payload is a row of records. Numbers are little-endian. A name is a `u16` le
   a zero byte, at an unknown record, `U` at the top, `E` further down, more than 32 folders in each other,
   1 000 000 files and folders, 16 TiB, or a path that is too long for its system. The names are cleaned like those of files,
   but a dot at the start stays. A name that is taken gets a number.
-- It writes into a hidden folder of its own, with the mode 0700, and never into a file or folder that is there
+- It writes into a hidden folder of its own (outside of Windows with the mode 0700), and never into a file or folder that is there
   already. No record makes a link. The free space is checked with what was announced, then every 16 MiB and
   every 1000 files and folders.
 - 30 s of silence from the sender end it. The sender waits up to 5 minutes until the receiver takes more,
@@ -338,10 +338,13 @@ The payload is a row of records. Numbers are little-endian. A name is a `u16` le
 - **While the receiver works on the folder, it sends one byte now and then: "still busy".** At most every 10 s, and only
   after its disk has done something. What the byte is does not matter. The sender gives up 5 minutes after the last one, or after
   10 000 reads. It may read them only after its own end; what came before counts then.
+- The sender ends with a TLS `close_notify` after `E`, and does not close the connection: after that, Windows would not
+  tell the receiver of a reset any more. Versions up to 0.1.1 do close it.
 - **A sender that stops a folder closes with a TCP reset**, also after its own end. The receiver looks for that after each
   step and right before the final name, and then deletes the folder. A stop in the very last moment can come too late.
-- The sender counts all folders of a batch before its first packet. It follows no link in a folder, and leaves
-  out what is not a file or folder.
+  Between two Macs a reset right behind the end gets lost (macOS drops it): the folder is then kept, complete.
+- The sender counts all folders of a batch before its first packet. It follows no link in a folder (on Windows also no
+  junction), and leaves out what is not a file or folder. Files that are only in a cloud drive are fetched.
 - Accepted: a `.git` arrives with its configuration, and git runs commands that stand in it. It is like an
   archive that somebody unpacks.
 
@@ -487,7 +490,7 @@ The feature `kvm-receive` takes `enter`, `leave`, `events`, `move`, `lock` and `
 
 | Packet | Body | Meaning |
 |---|---|---|
-| `deskweave.kvm.enter` | `{"route": u32, "edge": "left"\|"right"\|"top"\|"bottom", "position": 0.0..1.0, "lanePort": u16, "files": u32}` | Sender's pointer enters this screen at the given edge and fraction. `route` is higher than in any earlier `enter` on this link. `lanePort` is the sender's UDP lane port. Replaces any previous active route from the same sender (releasing held input first). `files` only if files are dragged along, see below. |
+| `deskweave.kvm.enter` | `{"route": u32, "edge": "left"\|"right"\|"top"\|"bottom", "position": 0.0..1.0, "lanePort": u16, "files": u32, "capsLock": bool}` | Sender's pointer enters this screen at the given edge and fraction. `route` is higher than in any earlier `enter` on this link. `lanePort` is the sender's UDP lane port. Replaces any previous active route from the same sender (releasing held input first). `files` only if files are dragged along, see below. `capsLock` only if the sender knows whether its Caps Lock is on: the receiver may then make its own the same, before anything is typed. It is told once; the key itself goes over like any other. Without the field, or with something else than `true` or `false` in it, nothing is changed. |
 | `deskweave.kvm.leave` | `{"route": u32}` | Ends the active session for `route` and releases every pressed key and button for it. |
 | `deskweave.kvm.events` | `{"route": u32, "events": [Event...]}` | JSON-form events. Every event is sent here, also while the UDP lane works. |
 | `deskweave.kvm.move` | `{"route": u32, "moveSeq": u32, "dx": f64, "dy": f64}` | Move number and running motion totals since `enter`, used while the UDP lane is unavailable. |

@@ -192,7 +192,7 @@ that both have Weave, in a version that knows folders. KDE Connect cannot take f
 the command says so, and nothing is sent. The window has no "Send a folder" there. Choose the files in it instead.
 
 - It arrives complete or not at all. If something breaks off, nothing of it is left on the other side.
-- **Not sent:** links, pipes and devices in the folder, and what goes away meanwhile. At the end you see
+- **Not sent:** links (on Windows also junctions), pipes and devices in the folder, and what goes away meanwhile. At the end you see
   `sent Photos, 3 items were not sent`. If a file or folder in it may not be read, all of it ends, and the
   message names it.
 - **What gets lost:** programs and scripts lose the right to run, as every received file does. So a program
@@ -201,6 +201,9 @@ the command says so, and nothing is sent. The window has no "Send a folder" ther
 - Characters that some disks refuse (`:`, `?`, `*`, `"`, `<`, `>`, `|` and `\`) become `_`, dots and spaces at
   the end of a name go away, and a very long name is cut. If two names are the same after that, the second
   one gets a number.
+- On Windows the names are changed as for single files, except that `.local` at the end of a name stays: `.env.local`
+  belongs to the folder. Files of OneDrive or another cloud drive that are not on your computer are downloaded for
+  sending, as if you copied them. If that is not possible, the folder is not sent, and the message names the file.
 - At most 1 000 000 files and folders, 32 folders in each other and 16 TiB.
 - **Open only what you trust.** A project folder brings its `.git` with it, and git runs commands that stand
   in the configuration there. It is like an archive that you unpack.
@@ -314,6 +317,16 @@ Push the pointer against that edge for a moment, and it goes over. Push it back 
 The first time after each start, a pop-up on Linux says where the pointer is and how it comes back.
 
 On Wayland, Scroll Lock works only while the pointer is on the other computer.
+
+While another computer controls this one, its own mouse still works. On X11, Windows and a Mac, using it ends
+the control at once. On Wayland, Weave sees that mouse only at an edge that leads to a computer: push it
+there as always. That ends the control, and the pointer goes over. If `control` is not allowed for the
+computer there, only the control ends. Such a push does not count while the other computer holds a
+key or a button or has Scroll Lock on, or within a quarter of a second after its mouse or keyboard was used.
+So a mouse over there that trembles on its table keeps the pointer here, too. Files that you drag
+stay here then. This was tried on GNOME and sway. KDE goes the same way, but it was not tried there.
+On KDE and sway, the first key that the other computer sends during such a push can get lost, and one that it
+lets go can stay pressed here until it is pressed again. On GNOME neither happens.
 
 Touchpad gestures with three or four fingers always act on the computer with the touchpad: the
 desktop does not pass them on. GNOME and KDE ask for permission each time `control` begins to be used:

@@ -120,6 +120,8 @@ pub(crate) fn op_to_event(op: InjectOp) -> Option<Event> {
     match op {
         // The desktop repeats a held key itself.
         InjectOp::Warp { .. } | InjectOp::KeyRepeat { .. } => None,
+        // Wayland does not say whether it is on.
+        InjectOp::CapsLock { .. } => None,
         InjectOp::Move { dx, dy } => Some(Event::Pointer(PointerEvent::Motion { time: 0, dx, dy })),
         InjectOp::Button { code, pressed } => Some(Event::Pointer(PointerEvent::Button {
             time: 0,
@@ -699,6 +701,8 @@ impl KvmManager {
     }
 
     async fn close_backend(&mut self, reason: impl Into<Reason>) {
+        // Not for the next backend.
+        self.sending.waiting.clear();
         if !self.sending.is_driving() {
             self.lane_socket = None;
             self.lane_port = 0;
@@ -848,6 +852,9 @@ impl KvmManager {
                     .flat_map(|other| self.end_session(other, json!({})))
                     .collect();
                 ops.extend(enter);
+                // After the releases: one of them may be that of Caps Lock.
+                let caps_lock = pkt.body_bool("capsLock");
+                ops.extend(caps_lock.map(|on| InjectOp::CapsLock { on }));
                 self.apply_ops(&ops).await;
                 self.on_driven(device_id, edge, now).await;
                 // The backend may have failed.
@@ -981,13 +988,34 @@ impl KvmManager {
 
     /// Injects what the computer that drives this one sent.
     async fn inject(&mut self, ops: Vec<InjectOp>, now: Instant) {
+        // A packet that came twice has nothing new.
+        if !ops.is_empty() {
+            self.before_injected().await;
+        }
         self.apply_ops(&ops).await;
         self.on_injected(&ops, now).await;
         // It may have left, or the backend may have failed.
         self.check_driven().await;
     }
 
+    /// Injects this, or keeps it until it gets home.
     async fn apply_ops(&mut self, ops: &[InjectOp]) {
+        let swapped: Vec<InjectOp>;
+        let ops = if self.swap_control {
+            swapped = ops.iter().map(|op| op.with_swapped_control()).collect();
+            &swapped
+        } else {
+            ops
+        };
+        if self.sending.capture.is_away() {
+            self.sending.waiting.extend(ops);
+        } else {
+            self.apply_waiting().await;
+            self.apply_now(ops).await;
+        }
+    }
+
+    async fn apply_now(&mut self, ops: &[InjectOp]) {
         let mut is_slow = false;
         for (i, &op) in ops.iter().enumerate() {
             let stays = match op {
@@ -1003,10 +1031,6 @@ impl KvmManager {
             if is_slow && !stays {
                 continue;
             }
-            let op = match self.swap_control {
-                true => op.with_swapped_control(),
-                false => op,
-            };
             let since = Instant::now();
             let done = self.backend.apply(op).await;
             is_slow |= cfg!(any(windows, test)) && since.elapsed() > SLOW_STEP;
@@ -1415,6 +1439,63 @@ pub(crate) mod tests {
         rig.packet(packet::TYPE_KVM_ENTER, enter).await;
         let ops = rig.rec.take();
         assert!(matches!(ops[..], [_, _, InjectOp::Warp { .. }]), "{ops:?}");
+    }
+
+    #[tokio::test]
+    async fn caps_lock_is_told_after_the_releases() {
+        const CAPS_LOCK: u16 = keys::KEY_CAPS_LOCK;
+        let mut rig = Rig::new().await;
+        rig.link("other", None).await;
+        let warp = InjectOp::Warp {
+            edge: Edge::Left,
+            position: 0.5,
+        };
+        // An older version says nothing, and a wrong type counts as nothing.
+        let said = [
+            (json!(true), Some(true)),
+            (json!(false), Some(false)),
+            (Value::Null, None),
+            (json!(1), None),
+            (json!("true"), None),
+            (json!([true]), None),
+        ];
+        let mut route = 0;
+        for (caps_lock, want) in said {
+            // It holds the key itself, and then the other computer does.
+            for holder in [PEER, "other"] {
+                route += 1;
+                let mut enter = json!({"route": route, "edge": "left", "position": 0.5});
+                let events = json!({"route": route, "events": [{"seq": 1, "moveSeq": 0, "fence": [0, 0],
+                    "key": {"code": CAPS_LOCK, "pressed": true}}]});
+                for (name, body) in [
+                    (packet::TYPE_KVM_ENTER, &enter),
+                    (packet::TYPE_KVM_EVENTS, &events),
+                ] {
+                    let packet = Packet::new(name, body.as_object().expect("an object").clone());
+                    rig.mgr.handle_packet(holder, packet, Instant::now()).await;
+                }
+                rig.rec.take();
+                route += 1;
+                enter["route"] = json!(route);
+                enter["capsLock"] = caps_lock.clone();
+                rig.packet(packet::TYPE_KVM_ENTER, enter.clone()).await;
+                let let_go = InjectOp::Key {
+                    code: CAPS_LOCK,
+                    pressed: false,
+                };
+                let mut ops = vec![let_go, warp];
+                ops.extend(want.map(|on| InjectOp::CapsLock { on }));
+                assert_eq!(rig.rec.take(), ops, "{holder} {caps_lock}");
+                // The same one again is not a new one.
+                rig.packet(packet::TYPE_KVM_ENTER, enter).await;
+                assert_eq!(rig.rec.take(), []);
+            }
+        }
+        // A computer that is not driven now is left as it is.
+        *rig.rec.hindrance.borrow_mut() = Some(Reason::new("locked", "it is locked"));
+        let enter = json!({"route": 99, "edge": "left", "position": 0.5, "capsLock": true});
+        rig.packet(packet::TYPE_KVM_ENTER, enter).await;
+        assert_eq!(rig.rec.take(), []);
     }
 
     #[tokio::test]

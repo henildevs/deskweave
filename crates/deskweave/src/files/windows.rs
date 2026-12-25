@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! What the files feature needs of Windows itself. Folders come with plan 19f2.
+//! What the files feature needs of Windows itself. Folders are in `windows_dir.rs`.
 
-use std::convert::Infallible;
 use std::fs;
-use std::io::{self, ErrorKind};
+use std::io;
 use std::mem::transmute;
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
@@ -13,8 +12,6 @@ use std::time::{Duration, Instant};
 
 use deskweave_core::pipe::{check, wide};
 use log::debug;
-use tokio::runtime::Handle;
-use tokio::sync::mpsc::Sender;
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_OPEN_REPARSE_POINT, GetDiskFreeSpaceExW, MoveFileExW,
@@ -106,12 +103,23 @@ pub fn rename(from: &Path, to: &Path, end: Instant, wanted: &Weak<()>) -> io::Re
     let folder = long(from.parent().unwrap_or(from));
     let at = |path: &Path| wide(folder.join(path.file_name().unwrap_or_default()));
     let (from, to) = (at(from), at(to));
+    while_wanted(end, wanted, || {
+        // SAFETY: Both end with a zero. Without a flag it replaces nothing and copies nothing.
+        check(unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) })
+    })
+}
+
+/// Tries it until `end` while somebody else holds the file, and only as long as `wanted` still has an owner.
+pub fn while_wanted(
+    end: Instant,
+    wanted: &Weak<()>,
+    mut act: impl FnMut() -> io::Result<()>,
+) -> io::Result<()> {
     when_free(end.saturating_duration_since(Instant::now()), || {
         if wanted.strong_count() == 0 {
             return Err(io::Error::other("cancelled"));
         }
-        // SAFETY: Both end with a zero. Without a flag it replaces nothing and copies nothing.
-        check(unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) })
+        act()
     })
 }
 
@@ -119,73 +127,23 @@ pub fn remove_file(path: &Path) -> io::Result<()> {
     when_free(HELD, || fs::remove_file(path))
 }
 
+/// Zone 3 is the internet.
+pub const MARK: &[u8] = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+
 /// Says that it comes from the internet, as a browser does: Windows then checks a program before it runs, and
 /// Office opens a document protected.
 pub fn mark_as_received(path: &Path) {
     let mut mark = path.as_os_str().to_owned();
     mark.push(":Zone.Identifier");
-    if let Err(e) = fs::write(mark, "[ZoneTransfer]\r\nZoneId=3\r\n") {
+    if let Err(e) = fs::write(mark, MARK) {
         debug!("files: this disk takes no mark for received files: {e}");
-    }
-}
-
-fn no_folders<T>() -> io::Result<T> {
-    Err(ErrorKind::Unsupported.into()) // nobody asks: `send.rs` and `features.rs` refuse them before
-}
-
-/// A folder that is being sent. There is none yet: `Infallible` has no value.
-pub struct Walk {
-    pub at: PathBuf,
-    pub entries: u64,
-    pub bytes: u64,
-    pub skipped: u64,
-    none: Infallible,
-}
-
-impl Walk {
-    pub fn open(_: &Path, _: &str, _: Handle, _: Sender<()>) -> io::Result<Self> {
-        no_folders()
-    }
-
-    pub fn count(&mut self) -> io::Result<bool> {
-        match self.none {}
-    }
-
-    pub fn read(&mut self, _: &mut Vec<u8>) -> io::Result<(u64, bool)> {
-        match self.none {}
-    }
-}
-
-/// A folder that is still arriving. As above.
-pub struct Tree(Infallible);
-
-impl Tree {
-    pub fn create(
-        _: PathBuf,
-        _: String,
-        _: (u64, u64),
-        _: Handle,
-        _: Sender<()>,
-    ) -> io::Result<Self> {
-        no_folders()
-    }
-
-    pub fn write(&mut self, _: &mut Vec<u8>) -> io::Result<u64> {
-        match self.0 {}
-    }
-
-    pub fn is_complete(&self) -> bool {
-        match self.0 {}
-    }
-
-    pub fn finish(self) -> io::Result<PathBuf> {
-        match self.0 {}
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::fs::File;
+    use std::io::ErrorKind;
     use std::os::windows::fs::{OpenOptionsExt, symlink_file};
     use std::sync::Arc;
 

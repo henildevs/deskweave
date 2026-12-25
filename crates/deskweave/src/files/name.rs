@@ -35,7 +35,10 @@ pub fn clean_name(raw: &str, may_hide: bool) -> String {
     if cfg!(windows) {
         let is_special = is_device(name) || name.eq_ignore_ascii_case("desktop.ini");
         let before = ["", "_"][usize::from(is_special)];
-        let after = ["", ".download"][usize::from(is_for_explorer(name))];
+        // `.local` changes something only for a program in the same folder. In Downloads that can be any, but in
+        // a received folder all is from the same device, and `.env.local` or `.local` belong there.
+        let is_kept = may_hide && name.to_ascii_lowercase().ends_with(".local");
+        let after = ["", ".download"][usize::from(!is_kept && is_for_explorer(name))];
         return format!("{before}{name}{after}");
     }
     name.to_owned()
@@ -225,6 +228,20 @@ mod tests {
             "a.pdf",
         ] {
             assert_eq!(clean_name(name, false), name);
+        }
+        // In a received folder, `.local` changes nothing outside of it. All else is as above.
+        for name in [".local", ".env.local", "app.exe.LOCAL"] {
+            assert_eq!(clean_name(name, true), name);
+        }
+        if cfg!(windows) {
+            for (raw, clean) in [
+                (".lnk", ".lnk.download"),
+                ("a.local.lnk", "a.local.lnk.download"),
+                ("NUL.local", "_NUL.local"),
+                ("desktop.ini", "_desktop.ini"),
+            ] {
+                assert_eq!(clean_name(raw, true), clean);
+            }
         }
         // There is still room for the longest number, and it stays the last ending.
         let long = clean_name(&format!("{}.lnk", "n".repeat(300)), false);

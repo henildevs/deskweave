@@ -87,6 +87,10 @@ pub enum InjectOp {
         axis: ScrollAxis,
         value: f64,
     },
+    /// So it is at the computer with the keyboard. Capitals shall come out as there.
+    CapsLock {
+        on: bool,
+    },
 }
 
 impl InjectOp {
@@ -265,6 +269,10 @@ impl Receiver {
 
     pub fn has_pressed(&self) -> bool {
         self.pressed_count() > 0
+    }
+
+    pub fn holds_key(&self, op: InjectOp) -> bool {
+        matches!(op, InjectOp::Key { code, .. } if self.pressed_keys.contains(&code))
     }
 
     pub fn holds_button(&self) -> bool {
