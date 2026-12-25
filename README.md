@@ -1,6 +1,6 @@
 <a href="#get-weave"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/weave-dark.svg"><img src="docs/images/readme/weave-light.svg" width="100%" align="top" alt="Weave. All your devices. One desk. For Linux, Mac and your Android phone. One mouse and keyboard: push the pointer over the edge, and it goes on over there. One clipboard: copy here, paste there. Any file: drop it on a device, whole folders, too. Your phone, too: see its messages here, and answer them here. It stays home: no account, no server, and you allow each thing."></picture></a>
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/window-dark.png"><img src="docs/images/readme/window-light.png" width="100%" alt="The window of Weave: this computer, a MacBook beside it, and what the MacBook may use"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/window-dark.png"><img src="docs/images/readme/window-light.png" width="100%" alt="The app: this computer, a MacBook beside it, and what the MacBook may use"></picture>
 
 One mouse and keyboard, one clipboard, and files for all your computers, plus the messages of your phone.
 Screens and sound come later.
