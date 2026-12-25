@@ -912,14 +912,28 @@ fn an_icon_has_a_hint() {
 
 #[test]
 fn the_first_and_the_smallest_window() {
-    let c = open("settings", Theme::Light, (1060, 672));
-    let below = |b: &(String, Rect)| b.1.bottom > 672.0 - 28.0;
-    let below: Vec<_> = c.buttons().into_iter().filter(below).map(|b| b.0).collect();
-    assert_eq!(
-        below,
-        ["Quit"],
-        "the last setting: only for it and what follows one has to scroll"
-    );
+    // The settings scroll, "Done" does not: it is there in every window, and nothing lies on it.
+    for size in [(1060, 672), (380, 480)] {
+        let c = open("settings", Theme::Light, size);
+        let at = |c: &Case, word| {
+            let all = c.buttons().into_iter();
+            all.filter(|b| b.0 == word).map(|b| b.1).next_back()
+        };
+        let bar = Rect::of(&c.by_id("Side::bar")[0]);
+        for (word, says) in [("Done", "Map "), ("Keys and help", "Keys ")] {
+            let r = at(&c, word).expect("in sight");
+            assert!(r.y > bar.y && r.bottom < c.h, "{}: {word}", c.what);
+            assert_eq!(c.press(r.middle()), [says]);
+        }
+        // The Tab key brings the last setting above it.
+        let is_seen = |c: &Case| at(c, "Quit").is_some_and(|r| r.bottom <= bar.y);
+        assert!(!is_seen(&c), "{}: this one has to scroll", c.what);
+        let steps = (0..30)
+            .take_while(|_| !is_seen(&c))
+            .map(|_| c.key(Key::Tab));
+        assert!(steps.count() < 30, "{}: never came to the end", c.what);
+        assert_eq!(c.press(at(&c, "Quit").unwrap().middle()), ["Quit "]);
+    }
     let app = window().unwrap();
     show(&app, View::default());
     app.show().unwrap();

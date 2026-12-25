@@ -43,6 +43,8 @@ export struct Part {
     // `running`: nothing moves any more, and this is what it came to.
     send: Press, send-folder: Press, stop: Press, running: string, problem: Problem,
     lines: [Line], messages: [Line], copied: [Line], received: [Line], files: [File], theirs: [Press], presses: [Press],
+    // `fixed`: the presses stay at the bottom while the rest scrolls.
+    fixed: bool,
 }
 
 export struct Shades { darkest: color, dark: color, light: color, lightest: color }

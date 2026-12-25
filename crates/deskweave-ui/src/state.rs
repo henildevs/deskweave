@@ -808,10 +808,12 @@ fn settings(known: &Known) -> Part {
         ..line(w::QUIT_ALL, w::QUIT_STOPS, LineKind::Button)
     });
     let presses = vec![main(w::DONE, Act::Map), press(help(known), Act::Keys)];
+    let mut part = said(w::shown(&known.name), this_one(known));
+    part.said.fixed = true;
     Part {
         lines,
         presses,
-        ..said(w::shown(&known.name), this_one(known))
+        ..part
     }
 }
 
