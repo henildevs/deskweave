@@ -142,9 +142,14 @@ export component Pressable inherits Rectangle {
             }
         }
     }
+    // As large as the ring, so that all of it is seen after scrolling.
     focus := FocusScope {
+        x: -root.ring-gap;
+        y: -root.ring-gap;
+        width: root.width + 2 * root.ring-gap;
+        height: root.height + 2 * root.ring-gap;
         focus-on-click: false;
-        focus-gained => { root.ensure-visible(ScrollBehavior.instant); }
+        focus-gained => { self.ensure-visible(ScrollBehavior.instant); }
         key-pressed(event) => {
             if (event.text == Key.Return || event.text == Key.Space) {
                 if (!event.repeat && !Do.wait) {
@@ -158,10 +163,10 @@ export component Pressable inherits Rectangle {
     }
     @children
     if root.focused: Rectangle {
-        x: -root.ring-gap;
-        y: -root.ring-gap;
-        width: root.width + 2 * root.ring-gap;
-        height: root.height + 2 * root.ring-gap;
+        x: focus.x;
+        y: focus.y;
+        width: focus.width;
+        height: focus.height;
         border-radius: root.border-radius + root.ring-gap;
         border-width: 2px;
         border-color: root.ring;

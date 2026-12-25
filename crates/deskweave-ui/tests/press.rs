@@ -3,95 +3,23 @@
 //! there. The other drawn tests search for parts by name; here a part that is not found is a failure.
 #[allow(dead_code)] // the example and `drawn.rs` use the rest of it
 mod made_up;
+mod measure;
 
 use deskweave_ui::state::{COLOURS, Known, Open, View, view};
 use deskweave_ui::words::{ICON, JUST_CONNECTED, NO_PANEL};
 use deskweave_ui::{
-    App, Course, Do, Kind, LineKind, Look, Page, Place, Switch, Theme, Tone, show, window,
+    App, Course, Kind, LineKind, Look, Page, Place, Switch, Theme, Tone, show, window,
 };
-use i_slint_backend_testing::{ElementHandle, ElementQuery, mock_elapsed_time};
+use i_slint_backend_testing::mock_elapsed_time;
+use measure::{Case, Rect, SIZES, contrast, near, open, open_this, words_in};
 use slint::platform::{Key, PointerEventButton::Left, WindowEvent};
 use slint::{
     Color, ComponentHandle, LogicalPosition, PhysicalSize, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer,
 };
 use std::{cell::RefCell, collections::HashSet, rc::Rc, time::Duration};
 
-const SIZES: [(u32, u32); 6] = [
-    (1400, 860),
-    (1060, 640),
-    (760, 620),
-    (600, 680),
-    (380, 680),
-    (380, 480),
-];
 /// High enough that no side has to scroll.
 const HIGH: (u32, u32) = (1060, 860);
-
-#[derive(Clone, Copy, Debug)]
-struct Rect {
-    x: f32,
-    y: f32,
-    right: f32,
-    bottom: f32,
-}
-
-impl Rect {
-    fn of(e: &ElementHandle) -> Self {
-        let (at, size) = (e.absolute_position(), e.size());
-        Self {
-            x: at.x,
-            y: at.y,
-            right: at.x + size.width,
-            bottom: at.y + size.height,
-        }
-    }
-    fn middle(&self) -> LogicalPosition {
-        LogicalPosition::new((self.x + self.right) / 2.0, (self.y + self.bottom) / 2.0)
-    }
-}
-
-fn near(a: f32, b: f32) -> bool {
-    (a - b).abs() < 1.01
-}
-
-struct Case {
-    app: App,
-    view: View,
-    what: String,
-    w: f32,
-    h: f32,
-    heard: Rc<RefCell<Vec<String>>>,
-}
-
-fn open(name: &str, theme: Theme, size: (u32, u32)) -> Case {
-    let (known, open) = made_up::situation(name).expect("it is in the list");
-    open_this(name, &known, &open, theme, size)
-}
-
-fn open_this(name: &str, known: &Known, open: &Open, theme: Theme, (w, h): (u32, u32)) -> Case {
-    thread_local!(static READY: () = made_up::without_a_display());
-    READY.with(|()| ());
-    let app = window().unwrap();
-    app.global::<Look>().set_theme(theme);
-    app.window().set_size(PhysicalSize::new(w, h));
-    show(&app, view(known, open));
-    app.show().unwrap();
-    mock_elapsed_time(Duration::from_millis(600)); // so long nothing is accepted
-    let heard = Rc::new(RefCell::new(Vec::new()));
-    let (acts, places) = (heard.clone(), heard.clone());
-    app.global::<Do>()
-        .on_act(move |act, of| acts.borrow_mut().push(format!("{act:?} {of}")));
-    app.global::<Do>()
-        .on_placed(move |id, to| places.borrow_mut().push(format!("{id} {to:?}")));
-    Case {
-        app,
-        view: view(known, open),
-        what: format!("{name}-{theme:?}-{w}x{h}"),
-        w: w as f32,
-        h: h as f32,
-        heard,
-    }
-}
 
 fn each(sizes: &[(u32, u32)], check: impl Fn(&Case)) {
     for name in made_up::NAMES {
@@ -102,27 +30,6 @@ fn each(sizes: &[(u32, u32)], check: impl Fn(&Case)) {
 }
 
 impl Case {
-    /// The search gives some elements twice.
-    fn once(&self, found: impl Iterator<Item = ElementHandle>) -> Vec<ElementHandle> {
-        let mut seen = HashSet::new();
-        found
-            .filter(|e| {
-                seen.insert(format!(
-                    "{:?} {:?} {:?}",
-                    e.id(),
-                    e.absolute_position(),
-                    e.size()
-                ))
-            })
-            .collect()
-    }
-    fn any(&self, kind: &str) -> Vec<ElementHandle> {
-        let all = ElementQuery::from_root(&self.app).match_descendants();
-        self.once(all.match_inherits(kind).find_all().into_iter())
-    }
-    fn by_id(&self, id: &str) -> Vec<ElementHandle> {
-        self.once(ElementHandle::find_by_element_id(&self.app, id))
-    }
     /// What can be pressed and has words on it.
     fn buttons(&self) -> Vec<(String, Rect)> {
         let lists: Vec<_> = self
@@ -136,23 +43,6 @@ impl Case {
             .filter_map(|e| Some((words_in(e)?, Rect::of(e))))
             .collect()
     }
-    fn send(&self, event: WindowEvent) {
-        self.app.window().dispatch_event(event);
-    }
-    fn key(&self, key: Key) {
-        self.send(WindowEvent::KeyPressed { text: key.into() });
-        self.send(WindowEvent::KeyReleased { text: key.into() });
-    }
-    fn point(&self, position: LogicalPosition) {
-        self.send(WindowEvent::PointerMoved { position });
-    }
-    fn press(&self, position: LogicalPosition) -> Vec<String> {
-        let button = Left;
-        self.point(position);
-        self.send(WindowEvent::PointerPressed { position, button });
-        self.send(WindowEvent::PointerReleased { position, button });
-        self.heard.take()
-    }
     fn draw(&self) -> Picture {
         Picture(self.app.window().take_snapshot().unwrap())
     }
@@ -160,25 +50,6 @@ impl Case {
     fn scrolls(&self) -> bool {
         self.h < 860.0 && self.view.page == Page::Side
     }
-    fn left_of_side(&self) -> f32 {
-        match self.w {
-            ..=640.0 => 0.0,
-            ..=860.0 => self.w - 340.0,
-            _ => self.w - 380.0,
-        }
-    }
-    fn margin(&self) -> f32 {
-        match self.w {
-            ..=640.0 => 18.0,
-            ..=860.0 => 22.0,
-            _ => 28.0,
-        }
-    }
-}
-
-fn words_in(e: &ElementHandle) -> Option<String> {
-    let words = e.query_descendants().match_inherits("Words").find_first()?;
-    Some(words.accessible_label()?.to_string()).filter(|w| !w.is_empty())
 }
 
 struct Picture(SharedPixelBuffer<Rgba8Pixel>);
@@ -198,22 +69,6 @@ impl Picture {
 
 fn rgb(c: Color) -> [u8; 3] {
     [c.red(), c.green(), c.blue()]
-}
-
-fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
-    let light = |c: [u8; 3]| {
-        let [r, g, b] = c.map(|v| {
-            let v = f32::from(v) / 255.0;
-            if v <= 0.04045 {
-                v / 12.92
-            } else {
-                ((v + 0.055) / 1.055).powf(2.4)
-            }
-        });
-        0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
-    };
-    let (a, b) = (light(a), light(b));
-    a.max(b) / a.min(b)
 }
 
 /// Every button with words, and what it says when it is pressed. Written out, because whoever mixes up
@@ -493,19 +348,18 @@ fn every_switch_and_icon_says_what_it_does() {
             all.sort_by(|a, b| (a.y, a.x).partial_cmp(&(b.y, b.x)).unwrap());
             all.iter().flat_map(|r| c.press(r.middle())).collect()
         };
-        let name = c.what.split("-Light").next().unwrap();
         let lines = c.view.right.lines.iter();
         let states: Vec<_> = lines
             .filter(|l| l.kind == LineKind::Switch)
             .map(|l| l.state)
             .collect();
-        let words = match name {
+        let words = match c.name {
             "phone" | "messages" | "no-folders" => &["notifications", "clipboard", "files"][..],
             "what" => &["drag"],
             _ => &["control", "clipboard", "files", "drag", "be-controlled"],
         };
         let to = |state: &Switch| if *state == Switch::Off { "on" } else { "off" };
-        let switches = match name {
+        let switches = match c.name {
             "settings" | "no-panel" | "asked" => ["AtLogin ", "Icon ", "SwapControl "]
                 .into_iter()
                 .map(String::from)
@@ -941,8 +795,8 @@ fn the_first_and_the_smallest_window() {
             assert!(r.y > bar.y && r.bottom < c.h, "{}: {word}", c.what);
             assert_eq!(c.press(r.middle()), [says]);
         }
-        // The Tab key brings the last setting above it.
-        let is_seen = |c: &Case| at(c, "Quit").is_some_and(|r| r.bottom <= bar.y);
+        // The Tab key brings the last setting above it, with the ring around it.
+        let is_seen = |c: &Case| at(c, "Quit").is_some_and(|r| r.bottom + 4.0 <= bar.y);
         assert!(!is_seen(&c), "{}: this one has to scroll", c.what);
         let steps = (0..30)
             .take_while(|_| !is_seen(&c))
@@ -1497,11 +1351,11 @@ fn every_part_is_found() {
 #[test]
 fn buttons_stand_on_the_margin_too() {
     each(&SIZES, |c| {
-        let (m, v) = (c.margin(), &c.view);
+        let (m, v) = (c.m, &c.view);
         let half = if c.w <= 640.0 { 0.0 } else { c.w / 2.0 };
         let areas = match v.page {
             Page::Map => vec![],
-            Page::Side => vec![(&v.right, c.left_of_side(), c.w)],
+            Page::Side => vec![(&v.right, c.side(), c.w)],
             Page::Pair if half == 0.0 => vec![(&v.left, 0.0, c.w), (&v.right, 0.0, c.w)],
             Page::Pair => vec![(&v.left, 0.0, half), (&v.right, half, c.w)],
         };
@@ -1573,7 +1427,7 @@ fn headings_and_buttons_of_both_halves_stand_in_line() {
             );
             for (text, r) in c.buttons().into_iter().filter(not_at_the_top) {
                 assert!(
-                    near(r.bottom, c.h - c.margin()),
+                    near(r.bottom, c.h - c.m),
                     "{}: {text} ends at {}",
                     c.what,
                     r.bottom

@@ -2,110 +2,23 @@
 //! Draws each situation, light and dark, in five widths, and measures it. Without a display.
 //! `PICTURES=<folder>` also writes the pictures.
 mod made_up;
+mod measure;
 
 use deskweave_ui::state::{COLOURS, Known, Open, Other, Step, Theme, Undo, view};
-use deskweave_ui::{Act, App, Do, Drag, Look, Page, Place, Switch, show, window, words};
-use i_slint_backend_testing::{ElementHandle, ElementQuery, mock_elapsed_time};
-use slint::platform::{Key, PointerEventButton::Left, WindowEvent};
+use deskweave_ui::{Act, App, Do, Drag, Page, Place, Switch, show, words};
+use i_slint_backend_testing::{ElementHandle, mock_elapsed_time};
+use measure::{Case, Rect, SIZES, contrast, near, open, open_this, words_in};
+use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, PhysicalSize};
 use std::{cell::RefCell, collections::HashSet, rc::Rc, time::Duration};
 
-/// The last one is the smallest window there is.
-const SIZES: [(u32, u32); 6] = [
-    (1400, 860),
-    (1060, 640),
-    (760, 620),
-    (600, 680),
-    (380, 680),
-    (380, 480),
-];
-
-struct Case {
-    app: App,
-    what: String,
-    name: &'static str,
-    w: f32,
-    h: f32,
-    m: f32,
+/// A line of text is higher than its letters, so one pixel does not count.
+fn meet(a: &Rect, b: &Rect) -> bool {
+    a.x + 1.0 < b.right && b.x + 1.0 < a.right && a.y + 1.0 < b.bottom && b.y + 1.0 < a.bottom
 }
 
-#[derive(PartialEq, Debug)]
-struct Rect {
-    x: f32,
-    y: f32,
-    right: f32,
-    bottom: f32,
-}
-
-impl Rect {
-    fn of(e: &ElementHandle) -> Self {
-        let (at, size) = (e.absolute_position(), e.size());
-        Self {
-            x: at.x,
-            y: at.y,
-            right: at.x + size.width,
-            bottom: at.y + size.height,
-        }
-    }
-    fn middle(&self) -> (f32, f32) {
-        ((self.x + self.right) / 2.0, (self.y + self.bottom) / 2.0)
-    }
-    /// A line of text is higher than its letters, so one pixel does not count.
-    fn meets(&self, o: &Self) -> bool {
-        self.x + 1.0 < o.right
-            && o.x + 1.0 < self.right
-            && self.y + 1.0 < o.bottom
-            && o.y + 1.0 < self.bottom
-    }
-}
-
-fn near(a: f32, b: f32) -> bool {
-    (a - b).abs() < 1.01
-}
-
-fn open(name: &'static str, theme: Theme, size: (u32, u32)) -> Case {
-    let (known, open) = made_up::situation(name).expect("it is in the list");
-    open_this(name, &known, &open, theme, size)
-}
-
-fn open_this(
-    name: &'static str,
-    known: &Known,
-    open: &Open,
-    theme: Theme,
-    (w, h): (u32, u32),
-) -> Case {
-    thread_local!(static READY: () = made_up::without_a_display());
-    READY.with(|()| ());
-    let app = window().unwrap();
-    app.global::<Look>().set_theme(theme);
-    app.window().set_size(PhysicalSize::new(w, h));
-    show(&app, view(known, open));
-    app.show().unwrap();
-    mock_elapsed_time(Duration::from_millis(600));
-    let what = format!(
-        "{name}-{}-{w}x{h}",
-        if theme == Theme::Dark {
-            "dark"
-        } else {
-            "light"
-        }
-    );
-    let m = if w <= 640 {
-        18.0
-    } else if w <= 860 {
-        22.0
-    } else {
-        28.0
-    };
-    Case {
-        app,
-        what,
-        name,
-        w: w as f32,
-        h: h as f32,
-        m,
-    }
+fn control() -> slint::SharedString {
+    Key::Control.into()
 }
 
 /// The five sizes do not depend on the look, so most checks need only one.
@@ -120,20 +33,11 @@ fn each(themes: &[Theme], check: impl Fn(&Case)) {
 }
 
 impl Case {
-    fn by_id(&self, id: &str) -> Vec<ElementHandle> {
-        ElementHandle::find_by_element_id(&self.app, id).collect()
-    }
     /// Parts of one kind. A search that finds nothing would let every check pass.
     fn some(&self, kind: &str) -> Vec<ElementHandle> {
         let found = self.any(kind);
         assert!(!found.is_empty(), "{}: there is no {kind}", self.what);
         found
-    }
-    fn any(&self, kind: &str) -> Vec<ElementHandle> {
-        ElementQuery::from_root(&self.app)
-            .match_descendants()
-            .match_inherits(kind)
-            .find_all()
     }
     /// Every text that is not empty.
     fn texts(&self) -> Vec<(String, ElementHandle)> {
@@ -161,14 +65,6 @@ impl Case {
             (text, e, r, end)
         };
         texts.into_iter().map(cut).collect()
-    }
-    /// The left edge of the side, if there is one.
-    fn side(&self) -> f32 {
-        if self.w <= 640.0 {
-            0.0
-        } else {
-            self.w - if self.w <= 860.0 { 340.0 } else { 380.0 }
-        }
     }
     fn nothing_leaves(&self) {
         let c = self;
@@ -220,35 +116,14 @@ impl Case {
                 c.what
             );
             for (other, _, o, _) in &texts[i + 1..] {
-                assert!(!r.meets(o), "{}: “{text}” lies on “{other}”", c.what);
+                assert!(!meet(r, o), "{}: “{text}” lies on “{other}”", c.what);
             }
         }
     }
-    fn click(&self, x: f32, y: f32) {
-        let position = LogicalPosition::new(x, y);
-        let button = Left;
-        for event in [
-            WindowEvent::PointerMoved { position },
-            WindowEvent::PointerPressed { position, button },
-            WindowEvent::PointerReleased { position, button },
-        ] {
-            self.app.window().dispatch_event(event);
-        }
-    }
-    fn key(&self, key: impl Into<slint::SharedString>) {
-        let text = key.into();
-        self.app
-            .window()
-            .dispatch_event(WindowEvent::KeyPressed { text });
-    }
-    /// What the window says from now on.
+    /// What the app says from now on.
     fn heard(&self) -> Rc<RefCell<Vec<String>>> {
-        let heard = Rc::new(RefCell::new(Vec::new()));
-        let (a, b) = (heard.clone(), heard.clone());
-        let on = self.app.global::<Do>();
-        on.on_act(move |act, of| a.borrow_mut().push(format!("{act:?} {of}")));
-        on.on_placed(move |id, place| b.borrow_mut().push(format!("{id} {place:?}")));
-        heard
+        self.heard.take();
+        self.heard.clone()
     }
     /// What stands in the only field.
     fn field(&self) -> String {
@@ -260,10 +135,7 @@ impl Case {
         let mut seen = std::collections::HashSet::new();
         self.any("Button")
             .iter()
-            .filter_map(|b| {
-                let words = b.query_descendants().match_inherits("Words").find_first()?;
-                Some((words.accessible_label()?.to_string(), Rect::of(b)))
-            })
+            .filter_map(|b| Some((words_in(b)?, Rect::of(b))))
             .filter(|(text, _)| seen.insert(text.clone()))
             .collect()
     }
@@ -319,7 +191,7 @@ fn on_a_low_screen_the_map_scrolls() {
             }
         }
         for delta_y in [500.0, -500.0] {
-            c.app.window().dispatch_event(WindowEvent::PointerScrolled {
+            c.send(WindowEvent::PointerScrolled {
                 position: slint::LogicalPosition::new(200.0, 300.0),
                 delta_x: 0.0,
                 delta_y,
@@ -569,13 +441,11 @@ fn all_screens_have_one_size_and_stand_in_lines() {
 fn who_is_alone_finds_the_way_to_another_device() {
     for size in SIZES {
         let c = open("map-1", Theme::Light, size);
-        let heard = c.heard();
         let button = &c.buttons()[0];
         assert_eq!(button.0, words::ADD);
-        let ((x, y), name) = (button.1.middle(), Rect::of(&c.by_id("Standing::name")[0]));
-        assert!(near(x, name.middle().0) && button.1.y > name.bottom);
-        c.click(x, y);
-        assert_eq!(heard.take(), ["Add "]);
+        let (at, name) = (button.1.middle(), Rect::of(&c.by_id("Standing::name")[0]));
+        assert!(near(at.x, name.middle().x) && button.1.y > name.bottom);
+        assert_eq!(c.press(at), ["Add "]);
         let c = open("map-2", Theme::Light, size);
         assert!(c.buttons().is_empty(), "{}: there is one already", c.what);
         // Only a phone is there, or Deskweave does not run.
@@ -614,22 +484,13 @@ fn two_computers_stand_in_the_middle() {
                 c.what
             );
             // It stays in the hand while the map makes room, and gets the place that is shown.
-            let heard = c.heard();
-            let send = |event| c.app.window().dispatch_event(event);
-            let (x, y) = b.middle();
-            let to = |x, y| WindowEvent::PointerMoved {
-                position: LogicalPosition::new(x, y),
-            };
-            send(to(x, y));
-            send(WindowEvent::PointerPressed {
-                position: LogicalPosition::new(x, y),
-                button: Left,
-            });
+            let LogicalPosition { x, y, .. } = b.middle();
+            c.down(b.middle());
             for i in 1..=3u8 {
-                send(to(x + 8.0 * f32::from(i), y));
+                c.point(LogicalPosition::new(x + 8.0 * f32::from(i), y));
             }
             let screens = c.by_id("Standing::glass");
-            let held = |e: &ElementHandle| near(Rect::of(e).middle().0, x + 24.0);
+            let held = |e: &ElementHandle| near(Rect::of(e).middle().x, x + 24.0);
             assert!(
                 screens.iter().any(held),
                 "{} {place:?}: not in the hand",
@@ -641,7 +502,7 @@ fn two_computers_stand_in_the_middle() {
             // Its name stands in the middle of a place, which is as large as a screen.
             let (w, h) = ((b.right - b.x) / 2.0, (b.bottom - b.y) / 2.0);
             for spot in &spots {
-                let (x, y) = spot.middle();
+                let LogicalPosition { x, y, .. } = spot.middle();
                 assert!(
                     x - w >= -1.0 && x + w <= c.w + 1.0 && y - h >= 55.0 && y + h <= line,
                     "{} {place:?}: a place at {x}, {y} is not on the map",
@@ -650,14 +511,9 @@ fn two_computers_stand_in_the_middle() {
             }
             for (spot, name) in spots.iter().zip(["Left", "Right", "Above", "Below"]) {
                 if name != format!("{place:?}") {
-                    let (x, y) = spot.middle();
-                    send(to(x, y));
-                    let position = LogicalPosition::new(x, y);
-                    send(WindowEvent::PointerReleased {
-                        position,
-                        button: Left,
-                    });
-                    assert_eq!(heard.take(), [format!("mac {name}")], "{}", c.what);
+                    c.point(spot.middle());
+                    c.up(spot.middle());
+                    assert_eq!(c.heard.take(), [format!("mac {name}")], "{}", c.what);
                     break;
                 }
             }
@@ -790,60 +646,23 @@ fn every_text_can_be_read(theme: Theme) {
     }
 }
 
-fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
-    let light = |c: [u8; 3]| {
-        let [r, g, b] = c.map(|v| {
-            let v = f32::from(v) / 255.0;
-            if v <= 0.04045 {
-                v / 12.92
-            } else {
-                ((v + 0.055) / 1.055).powf(2.4)
-            }
-        });
-        0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
-    };
-    let (a, b) = (light(a), light(b));
-    a.max(b) / a.min(b)
-}
-
 #[test]
 fn dragging_a_computer_places_it() {
     let c = open("map-5", Theme::Light, (1060, 640));
-    let heard = Rc::new(RefCell::new(Vec::new()));
-    let (a, b) = (heard.clone(), heard.clone());
-    c.app
-        .global::<Do>()
-        .on_placed(move |id, place| a.borrow_mut().push(format!("{id} {place:?}")));
-    c.app
-        .global::<Do>()
-        .on_act(move |act, of| b.borrow_mut().push(format!("{act:?} {of}")));
     let screens = c.by_id("Standing::glass");
-    let middle = |i: usize| {
-        let r = Rect::of(&screens[i]);
-        LogicalPosition::new((r.x + r.right) / 2.0, (r.y + r.bottom) / 2.0)
-    };
-    let send = |event| c.app.window().dispatch_event(event);
+    let middle = |i: usize| Rect::of(&screens[i]).middle();
     let pull = |from: LogicalPosition, to: LogicalPosition| {
-        send(WindowEvent::PointerMoved { position: from });
-        send(WindowEvent::PointerPressed {
-            position: from,
-            button: Left,
-        });
+        c.down(from);
         for i in 1..=8u8 {
             let part = f32::from(i) / 8.0;
             let (x, y) = (
                 from.x + (to.x - from.x) * part,
                 from.y + (to.y - from.y) * part,
             );
-            send(WindowEvent::PointerMoved {
-                position: LogicalPosition::new(x, y),
-            });
+            c.point(LogicalPosition::new(x, y));
         }
-        send(WindowEvent::PointerReleased {
-            position: to,
-            button: Left,
-        });
-        heard.take()
+        c.up(to);
+        c.heard.take()
     };
     // In the order of the list: this computer, right, left, above, below.
     assert_eq!(
@@ -873,8 +692,8 @@ fn files_go_to_whom_they_are_held_over() {
     };
     let over = |e: &ElementHandle| {
         let r = Rect::of(e);
-        drag.set_x(r.middle().0);
-        drag.set_y(r.middle().1);
+        drag.set_x(r.middle().x);
+        drag.set_y(r.middle().y);
         mock_elapsed_time(Duration::from_millis(20));
         (drag.get_on().to_string(), drag.get_to().to_string())
     };
@@ -916,8 +735,8 @@ fn who_was_under_a_drag_is_forgotten() {
     let hold = || {
         let (known, on) = made_up::situation("drag").unwrap();
         show(&c.app, view(&known, &on));
-        drag.set_x(imac.middle().0);
-        drag.set_y(imac.middle().1);
+        drag.set_x(imac.middle().x);
+        drag.set_y(imac.middle().y);
         c.texts(); // it is laid out again
         mock_elapsed_time(Duration::from_millis(20));
         assert_eq!(drag.get_on(), "imac");
@@ -978,8 +797,8 @@ fn nothing_moves_when_files_come() {
     let (known, on) = made_up::situation("drag-side").unwrap();
     show(&c.app, view(&known, &on));
     for r in &before {
-        drag.set_x(r.middle().0);
-        drag.set_y(r.middle().1);
+        drag.set_x(r.middle().x);
+        drag.set_y(r.middle().y);
         mock_elapsed_time(Duration::from_millis(20));
         assert_eq!(places(&c), before, "over {}", drag.get_on());
     }
@@ -1009,9 +828,9 @@ fn only_who_gets_the_files_invites() {
         let c = open_this(name, &known, &on, Theme::Light, (1060, 640));
         let drag = c.app.global::<Drag>();
         let at = over.map(|n: usize| Rect::of(&c.by_id("Standing::glass")[n]).middle());
-        let (x, y) = at.unwrap_or((-1.0, -1.0));
-        drag.set_x(x);
-        drag.set_y(y);
+        let at = at.unwrap_or(LogicalPosition::new(-1.0, -1.0));
+        drag.set_x(at.x);
+        drag.set_y(at.y);
         mock_elapsed_time(Duration::from_millis(20));
         let says = c.texts().iter().filter(|t| t.0 == words::LET_GO).count();
         let rings = |id| c.by_id(id).len();
@@ -1049,7 +868,7 @@ fn what_is_scrolled_away_gets_nothing() {
         .find(|r| r.y < pile.bottom && r.bottom > pile.bottom);
     let row = row.expect("one is cut by the edge");
     for (y, is_in) in [(pile.bottom - 2.0, true), (pile.bottom + 2.0, false)] {
-        drag.set_x(row.middle().0);
+        drag.set_x(row.middle().x);
         drag.set_y(y);
         mock_elapsed_time(Duration::from_millis(20));
         assert_eq!(drag.get_on() != "", is_in, "{y}");
@@ -1086,24 +905,12 @@ fn both_ways_to_send_are_buttons_of_one_width() {
 #[test]
 fn the_keyboard_reaches_everything() {
     let c = open("device", Theme::Light, (1060, 640));
-    let heard = Rc::new(RefCell::new(Vec::new()));
-    let hear = heard.clone();
-    c.app
-        .global::<Do>()
-        .on_act(move |act, of| hear.borrow_mut().push(format!("{act:?} {of}")));
-    let press = |key: Key| {
-        c.app
-            .window()
-            .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
-        c.app
-            .window()
-            .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
-    };
+    let heard = c.heard();
     for i in 0..13 + 14 + 14 + 7 {
-        press(Key::Tab);
+        c.key(Key::Tab);
         // "Send" goes away when it is pressed, so the Tab key begins again after it. So does the one for a folder.
         if !(13..26).contains(&i) && !(27..41).contains(&i) {
-            press(Key::Return);
+            c.key(Key::Return);
         }
     }
     let expected = [
@@ -1129,19 +936,12 @@ fn the_keyboard_reaches_everything() {
     ];
     assert_eq!(heard.take()[..expected.len()], expected);
     heard.take();
-    let send = |event| c.app.window().dispatch_event(event);
-    send(WindowEvent::KeyPressed {
-        text: Key::Control.into(),
-    });
-    send(WindowEvent::KeyPressed { text: "q".into() });
-    send(WindowEvent::KeyReleased { text: "q".into() });
-    send(WindowEvent::KeyReleased {
-        text: Key::Control.into(),
-    });
-    send(WindowEvent::KeyPressed { text: "q".into() });
-    send(WindowEvent::KeyReleased { text: "q".into() });
+    c.send(WindowEvent::KeyPressed { text: control() });
+    c.key("q");
+    c.send(WindowEvent::KeyReleased { text: control() });
+    c.key("q");
     assert_eq!(heard.take(), ["Close "]);
-    press(Key::Escape);
+    c.key(Key::Escape);
     assert_eq!(heard.take(), ["Map "]);
 }
 
@@ -1186,24 +986,10 @@ fn a_press_answers_only_what_was_asked() {
                     turn(&weak.unwrap(), to);
                 }
             });
-            let send = |event| c.app.window().dispatch_event(event);
             let buttons = c.buttons();
-            let r = &buttons.iter().find(|b| b.0 == button).expect(button).1;
-            let position = LogicalPosition::new((r.x + r.right) / 2.0, (r.y + r.bottom) / 2.0);
-            let down = || {
-                send(WindowEvent::PointerMoved { position });
-                send(WindowEvent::PointerPressed {
-                    position,
-                    button: Left,
-                });
-            };
-            let up = || {
-                send(WindowEvent::PointerReleased {
-                    position,
-                    button: Left,
-                })
-            };
-            let key = |key: Key| send(WindowEvent::KeyPressed { text: key.into() });
+            let at = buttons.iter().find(|b| b.0 == button).expect(button).1;
+            let (down, up) = (|| c.down(at.middle()), || c.up(at.middle()));
+            let key = |key: Key| c.send(WindowEvent::KeyPressed { text: key.into() });
             let back = || {
                 turn(&c.app, to);
                 turn(&c.app, from);
@@ -1262,7 +1048,7 @@ fn a_press_answers_only_what_was_asked() {
                     back();
                 }
                 for _ in 0..30 {
-                    send(WindowEvent::KeyPressRepeated { text: held.into() });
+                    c.send(WindowEvent::KeyPressRepeated { text: held.into() });
                     ms(40);
                 }
                 assert_eq!(heard.take(), [first], "{what}: {held:?} held");
@@ -1405,7 +1191,7 @@ fn with_names_that_hurt(sizes: &[(u32, u32)]) {
 #[test]
 fn a_field_hands_over_its_text_before_the_press() {
     for size in SIZES {
-        let press_on = |c: &Case, r: &Rect| c.click((r.x + r.right) / 2.0, (r.y + r.bottom) / 2.0);
+        let press_on = |c: &Case, r: &Rect| c.click(r.middle());
         let typed = |page, thing: fn(&Case) -> Rect| {
             let c = open(page, Theme::Light, size);
             let heard = c.heard();
@@ -1431,21 +1217,15 @@ fn a_field_hands_over_its_text_before_the_press() {
         let close = |c: &Case| Rect::of(c.some("IconButton").last().unwrap());
         assert_eq!(typed("edit", close), ["Close ", "Map "]);
         let c = open("not-found", Theme::Light, size);
-        let heard = Rc::new(RefCell::new(Vec::new()));
-        let hear = heard.clone();
-        c.app
-            .global::<Do>()
-            .on_act(move |act, of| hear.borrow_mut().push(format!("{act:?} {of}")));
+        let heard = c.heard();
         let mut row = Rect::of(&c.some("LineView")[0]);
         assert!(Rect::of(&c.some("Field")[0]).right > row.right - 20.0);
         // Where its name stands.
         row.bottom = row.y + 30.0;
         press_on(&c, &row);
-        for text in [Key::Return.into(), "x".into(), Key::Return.into()] {
-            c.app
-                .window()
-                .dispatch_event(WindowEvent::KeyPressed { text });
-        }
+        c.key(Key::Return);
+        c.key("x");
+        c.key(Key::Return);
         assert_eq!(heard.take(), ["Look ", "Name x"]);
         // Another window gets the keyboard: half a name is not taken, and half an address not called.
         let half = |page| {
@@ -1459,7 +1239,7 @@ fn a_field_hands_over_its_text_before_the_press() {
             let heard = c.heard();
             for active in [false, true] {
                 let event = WindowEvent::WindowActiveChanged(active);
-                c.app.window().dispatch_event(event);
+                c.send(event);
                 mock_elapsed_time(Duration::from_millis(50));
             }
             assert_eq!(heard.take(), [""; 0], "{}", c.what);
@@ -1474,12 +1254,9 @@ fn a_field_hands_over_its_text_before_the_press() {
         // Ctrl+Q closes the window, and the name is not lost.
         let c = half("edit");
         let heard = c.heard();
-        c.key(Key::Control);
+        c.send(WindowEvent::KeyPressed { text: control() });
         c.key("q");
-        let text = Key::Control.into();
-        c.app
-            .window()
-            .dispatch_event(WindowEvent::KeyReleased { text });
+        c.send(WindowEvent::KeyReleased { text: control() });
         assert!(heard.borrow()[0].contains("xy"), "{}", c.what);
         assert_eq!(heard.take()[1..], ["Close "]);
         // The desktop closes it, for example with Alt+F4.
@@ -1502,7 +1279,7 @@ fn a_field_hands_over_its_text_before_the_press() {
         let heard = c.heard();
         let row = Rect::of(&c.some("LineView")[0]);
         // Where its name stands.
-        c.click(row.x + 20.0, row.y + 12.0);
+        c.click(LogicalPosition::new(row.x + 20.0, row.y + 12.0));
         let mut text = c.field();
         // To its end. The key "End" does not do that on a Mac.
         for _ in text.chars() {
@@ -1566,25 +1343,17 @@ fn who_goes_away_is_let_go() {
     for gone in 0..4 {
         let c = open("map-5", Theme::Light, (1060, 640));
         let heard = c.heard();
-        let at = |i: usize| {
-            let r = Rect::of(&c.by_id("Standing::glass")[i]);
-            LogicalPosition::new((r.x + r.right) / 2.0, (r.y + r.bottom) / 2.0)
-        };
+        let at = |i: usize| Rect::of(&c.by_id("Standing::glass")[i]).middle();
         let (from, to) = (at(1), at(3));
-        let send = |event| c.app.window().dispatch_event(event);
-        let button = Left;
-        send(WindowEvent::PointerMoved { position: from });
-        let position = from;
-        send(WindowEvent::PointerPressed { position, button });
+        c.down(from);
         let half = LogicalPosition::new((from.x + to.x) / 2.0, (from.y + to.y) / 2.0);
-        send(WindowEvent::PointerMoved { position: half });
+        c.point(half);
         assert_eq!(c.app.global::<Do>().get_held(), "mac");
         let (mut known, open) = made_up::situation("map-5").unwrap();
         known.devices.remove(gone);
         show(&c.app, view(&known, &open));
-        let position = to;
-        send(WindowEvent::PointerMoved { position });
-        send(WindowEvent::PointerReleased { position, button });
+        c.point(to);
+        c.up(to);
         assert_eq!(heard.take(), [""; 0], "{gone} went");
         assert_eq!(c.app.global::<Do>().get_held(), "");
     }
@@ -1595,10 +1364,7 @@ fn arrows_choose_nothing_before_enter() {
     let c = open("edit", Theme::Light, (1060, 640));
     let heard = c.heard();
     let choice = Rect::of(&c.some("Choice")[0]);
-    let (x, y) = (
-        (choice.x + choice.right) / 2.0,
-        (choice.y + choice.bottom) / 2.0,
-    );
+    let at = choice.middle();
     for (keys, chosen) in [
         (
             vec![Key::DownArrow, Key::DownArrow, Key::Return],
@@ -1610,13 +1376,16 @@ fn arrows_choose_nothing_before_enter() {
         ),
         (vec![Key::DownArrow, Key::Escape], vec![]),
     ] {
-        c.click(x, y);
+        c.click(at);
         keys.into_iter().for_each(|k| c.key(k));
         assert_eq!(heard.take(), chosen);
     }
-    c.click(x, y);
+    c.click(at);
     // The third word of the list.
-    c.click(x, choice.bottom + 4.0 + 5.0 + 2.5 * 32.0);
+    c.click(LogicalPosition::new(
+        at.x,
+        choice.bottom + 4.0 + 5.0 + 2.5 * 32.0,
+    ));
     assert_eq!(heard.take(), ["Place 2"]);
     c.key(Key::Escape);
     assert_eq!(heard.take(), ["Map "], "the list is closed");
@@ -1697,7 +1466,7 @@ fn no_light_comes_through_beside_a_picture() {
         for glass in &c.by_id("Standing::glass")[1..4] {
             let r = Rect::of(glass);
             let px = |v: f32| (v * scale_factor) as usize;
-            let (x, y) = (px((r.x + r.right) / 2.0), px((r.y + r.bottom) / 2.0));
+            let (x, y) = (px(r.middle().x), px(r.middle().y));
             let across = (px(r.x + 1.0)..px(r.right - 1.0)).map(|x| (x, y));
             let down = (px(r.y + 1.0)..px(r.bottom - 1.0)).map(|y| (x, y));
             for (x, y) in across.chain(down) {
@@ -1713,11 +1482,7 @@ fn no_light_comes_through_beside_a_picture() {
 fn a_switch_belongs_to_the_device_it_was_pressed_for() {
     let c = open("device", Theme::Light, (1060, 640));
     let heard = c.heard();
-    let toggle = Rect::of(&c.some("Toggle")[0]);
-    let (x, y) = (
-        (toggle.x + toggle.right) / 2.0,
-        (toggle.y + toggle.bottom) / 2.0,
-    );
+    let toggle = Rect::of(&c.some("Toggle")[0]).middle();
     let mut known = made_up::known();
     let mut other = known.devices[0].clone();
     other.id = "other".into();
@@ -1726,15 +1491,11 @@ fn a_switch_belongs_to_the_device_it_was_pressed_for() {
         show(&c.app, view(&known, &Open::Device(id.into())));
         mock_elapsed_time(Duration::from_millis(600));
     };
-    let position = LogicalPosition::new(x, y);
-    let button = Left;
-    let send = |event| c.app.window().dispatch_event(event);
-    send(WindowEvent::PointerMoved { position });
-    send(WindowEvent::PointerPressed { position, button });
+    c.down(toggle);
     turn("other");
-    send(WindowEvent::PointerReleased { position, button });
+    c.up(toggle);
     assert_eq!(heard.take(), [""; 0]);
-    c.click(x, y);
+    c.click(toggle);
     assert_eq!(heard.take(), ["Choice control off"]);
 
     // A window that has just been opened turns its first page.
@@ -1749,7 +1510,7 @@ fn a_switch_belongs_to_the_device_it_was_pressed_for() {
         .find(|b| b.0 == "Yes, the same")
         .unwrap()
         .1;
-    let click = || c.click((yes.x + yes.right) / 2.0, (yes.y + yes.bottom) / 2.0);
+    let click = || c.click(yes.middle());
     click();
     assert_eq!(heard.take(), [""; 0]);
     mock_elapsed_time(Duration::from_millis(600));
@@ -1769,7 +1530,7 @@ fn a_double_click_does_not_reach_what_moves_up() {
             .find(|b| b.0 == "Turn on")
             .unwrap()
             .1;
-        let click = || c.click((r.x + r.right) / 2.0, (r.y + r.bottom) / 2.0);
+        let click = || c.click(r.middle());
         click();
         known.devices[0].emergency = false;
         known.devices[0].choices[0].1 = Switch::On;
@@ -1816,7 +1577,7 @@ fn the_longest_notification_has_room() {
             if situation == "message" {
                 let back = |c: &Case| c.buttons().into_iter().find(|b| b.0 == "Back");
                 assert!(back(&c).is_none(), "{}: it is far below", c.what);
-                c.app.window().dispatch_event(WindowEvent::PointerScrolled {
+                c.send(WindowEvent::PointerScrolled {
                     position: LogicalPosition::new(c.w - 100.0, c.h / 2.0),
                     delta_x: 0.0,
                     delta_y: -5000.0,
