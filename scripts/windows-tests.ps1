@@ -25,6 +25,11 @@ if (Get-Process UserOOBEBroker, WWAHost, CloudExperienceHost* -ErrorAction Silen
     Stop-Process -Force -Name UserOOBEBroker, WWAHost, CloudExperienceHost*, explorer -ErrorAction SilentlyContinue
 }
 
+# On ARM something asks each 90 s to update WSL, in a console in front of the tests. This starts a program that only ends.
+$wsl = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\wsl.exe'
+$null = New-Item -Force $wsl
+Set-ItemProperty $wsl Debugger "$env:windir\System32\systray.exe"
+
 cargo test -p deskweave -p deskweave-core --locked --no-default-features --features $Features --no-fail-fast -- --show-output |
     Tee-Object -Variable said
 if ($LASTEXITCODE) { exit 1 }
