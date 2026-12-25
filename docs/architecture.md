@@ -154,7 +154,7 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
      one is asked. Whether the files may be sent is asked as in 3 (plan 07c).
   5. Windows, from plan 19 on: `windows` (a hidden window for the icon and the end of the session), `clipboard` (a window that only
      gets messages: it hears of changes, reads, writes and makes pictures, while a paired device may use the clipboard) and `input` (it hears the mouse
-     and keyboard here, only while this computer is driven; with hooks, from plan 19h2 on, also while a neighbour is open). All sleep, and the daemon never waits for one without a limit; why they are three stands in plan 19, part 4.
+     here while this computer is driven or a neighbour is open; the keyboard, too, while it is driven; and it has the hooks while the pointer is away). All sleep, and the daemon never waits for one without a limit; why they are three stands in plan 19, part 4.
   Nothing else may add a thread.
 - **Async:** `tokio` with the `current_thread` runtime only. Enable only the tokio features a
   plan lists. Do no blocking work on the runtime thread. The blocking
@@ -330,7 +330,7 @@ settings window under 30 MB; nothing at all for the media process while no sessi
 | The window with a real daemon | `crates/deskweave-ui/src/real.rs` (Linux) and `windows_real.rs`: starting, pairing, settings, and a daemon that ends or hangs | Linux and Windows |
 | Integration tests | `crates/*/tests/`, starting real binaries with separate temp folders and loopback ports | the same systems; on Windows with `scripts/windows-tests.ps1`, for what is built there so far |
 | Protocol fixtures | packets from the KDE Connect spec and TwinDesk vectors, under `tests/fixtures/` | yes |
-| Desktop input and clipboard | Xvfb, and sway with `WLR_BACKENDS=headless`; on Windows being driven on the desktop of the machine (`tests/kvm/windows.rs`) | Linux and Windows |
+| Desktop input and clipboard | Xvfb, and sway with `WLR_BACKENDS=headless`; on Windows being driven and driving on the desktop of the machine (`tests/kvm/windows*.rs`) | Linux and Windows |
 | A real GNOME | `scripts/gnome-desktop-test.sh`: GNOME Shell without a screen; the bare pointer crosses, also while the other computer controls this one; a held window stays at home | Linux (`ubuntu-24.04`, GNOME 46), if `kvm` changes |
 | KDE Connect interop | stock `kdeconnectd` from Ubuntu 26.04 packages (KDE Connect 25.12, protocol 8) under `dbus-run-session` | Linux (`ubuntu-26.04`), from milestone 2 |
 | Linux packages | `scripts/try-package.sh`: install, start, update while it runs and remove, in clean containers. Only installing uses the internet, for the libraries of the system | Ubuntu 22.04 and Fedora; seven systems for a release (`release.yml`) |
