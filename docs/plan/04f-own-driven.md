@@ -13,11 +13,14 @@ opened for the code. What was used is under "Sources".
 
 ## What people see
 
+Step 1 is GNOME and KDE, step 2 the way back after a lock, step 3 sway and the like.
+
 | | Before | After |
 |---|---|---|
-| The pointer comes in from the other computer (all of Wayland) | it appears where it was last | at the edge, at the height where it left |
-| The desktop hangs for some seconds while somebody types | **a key can stay pressed**, the next keys are lost | everything arrives, in order |
-| The computer was locked and unlocked (GNOME) | it cannot be controlled until the switch in the app is turned off and on | step 3: works again at the next crossing, without a question |
+| The pointer comes in from the other computer (steps 1 and 3) | it appears where it was last | at the edge, at the height where it left, also with several screens |
+| The desktop hangs for less than 5 s while somebody types (1, 3) | **a key can stay pressed**, the next keys are lost | everything arrives, in order |
+| It hangs for longer (1, 3) | the same | the pointer goes back to the other computer. When the desktop goes on, nothing is pressed and nothing is typed. The next crossing works |
+| The computer was locked and unlocked (GNOME) | it cannot be controlled until the switch in the app is turned off and on | step 2: works again at the next crossing, without a question |
 | sway, labwc, Hyprland without a keyboard of its own (a small box under the desk) | refused: "no keyboard capability" | works |
 | A mouse with a fine wheel, controlling GNOME or sway | parts of a step are lost | they scroll |
 | The keyboard layout is changed while Weave runs (sway) | Weave types on with the old one | follows |
@@ -57,6 +60,8 @@ So most of the weight is in `input-capture` and what it brings (`ashpd`, `future
 On sway it takes about 70 to 100 KB more: it reads the keymap of the computer to know the modifiers. Accepted, for right keys.
 
 ## What was tried
+
+"Everywhere" below means these: sway 1.9 and 1.12, labwc 0.20, GNOME Shell 46, 48, 50 and 51, KDE Plasma 6.8. Nothing else.
 
 A prototype (about 1,000 lines) beside the program of today, driven by a pretended other computer. A Wayland client writes down
 what it gets. Containers here for sway and labwc; machines of GitHub for GNOME Shell and KWin without a screen.
@@ -98,29 +103,41 @@ Which one: the two Wayland protocols first, then the portal, as today.
 | GNOME, KDE | no | no | portal |
 | COSMIC, Treeland | no | yes | portal, if it has one. Half of it is not used: no keyboard without a pointer |
 
-**One queue for both (`Late`).** Nothing is written while the desktop does not read. Then moves are added up to one, and keys, buttons
-and wheels wait in order. More than 1,000 of them: the connection is closed, and the desktop lets go of everything. This is why no
-key is lost: `wayland-client` itself has room for 4 KB and drops what comes after.
+**One queue for both (`kvm/late.rs`).** Nothing is written while the desktop does not read. Then moves are added up to one, and steps of the wheel along one axis too;
+keys and buttons wait in order. What does nothing there anyway is not kept (a held key that repeats, Caps Lock).
 
-**sway and the like.** Our own keyboard needs a keymap and must say itself which modifiers are held. It takes the keymap
-that the desktop uses, hands it on as it is, and follows when it changes. From its text come the bits of Shift, Control, Alt, Super,
-right Alt, Caps Lock and Num Lock: libxkbcommon writes keys as names (older) or numbers like `0xffe1` (newer), so both are read. If Shift is
-not found, the usual bits count. Without any keyboard a plain US keymap is used. The text itself is not kept, only a hash: 130 KB less.
+**After 5 s, or more than 1,000 of them, it gives up.** Who sees a frozen desktop stops typing, and what was typed could go to another program when it wakes up. So only the letting go of
+what the desktop holds stays in the queue, and the other computer gets its pointer back (`return`). The connection stays. While the desktop hangs, each new crossing
+is sent back. When it goes on, nothing is pressed, and the next crossing works, with no token and no switch.
 
-**GNOME and KDE.** `CreateSession`, `SelectDevices` (keyboard and pointer, `persist_mode` 2, the token), `Start`, `ConnectToEIS`, over our own D-Bus helpers from
+There is no timer for that: Weave waits until the socket can be written, and for the end of the 5 s.
+
+**sway and the like (step 3).** Our own keyboard needs a keymap and must say itself which modifiers are held. It takes the keymap that the desktop uses, hands it on as it is, and follows when the
+keymap changes. From its text come the bits of Shift, Control, Alt, Super and right Alt: libxkbcommon writes keys as names (older) or numbers like `0xffe1` (newer), so both are
+read. Rare modifiers and locks are left out, unless a sample needs them. The text itself is not kept, only a hash: 130 KB less.
+
+- **Only the keymap of a whole keyboard counts.** The desktop also sends the keymap of any other virtual keyboard: after `wtype x` ours had one key left (tried on sway). A whole one has Shift
+  on code 42 or 54, and a symbol on the rows of digits and letters. Else the last good one stays, and without any a plain US one.
+- Several layouts in one keymap: the first one is used. That is a limit, and a test records it.
+- Caps Lock follows `enter`, as on X11: our own `modifiers` say it. Num Lock is not touched: it belongs to the computer whose keys are used, and the keypad sends its own codes.
+- At the end the queue is written out, and one `sync` is waited for, 2 s at most, as `x11.rs` does. libwayland drops what is unread when somebody hangs up, and wlroots 0.17 does not let go of
+  buttons by itself. If Weave is killed (`SIGKILL`) with a button held there, the button stays: a known limit.
+
+**GNOME and KDE (step 1).** `CreateSession`, `SelectDevices` (keyboard and pointer, `persist_mode` 2, the token), `Start`, `ConnectToEIS`, over our own D-Bus helpers from
 `edge_portal.rs`. Then libei with `reis`, which is in the program already. No new package.
 
 - Both desktops give three devices: relative pointer, absolute pointer with the screens as regions, keyboard with its own keymap.
-  The absolute one is there without a screen cast. It is used only for `enter`.
+  The absolute one is there without a screen cast. It is used only for `enter`, with `landing_point` of `crossing.rs` and all regions.
 - We send key codes. The desktop turns them into letters with **its** layout, and knows the modifiers itself. As on X11.
 - Parts of a wheel step: GNOME drops them in `scroll_discrete`. They go out as `scroll` with a twelfth of the value; GNOME 46, 50 and 51
   then report the same 60 of 120. KDE understands them, so they stay there.
 - A paused device: the desktop has let go of everything. We forget what was held and press nothing again.
+- At the end the socket is closed: both let go of what is held, also if they read it only later.
 
-**The token.** Ours lies in `control.token` in the data folder, mode 0600, beside `capture.token`. If it is missing, the old one is read:
-`$XDG_CACHE_HOME/lan-mouse/remote-desktop.token` (or `~/.cache`), one line. Each is good for one `Start`, which brings the next.
-The new one is written first, to the disk; then the old file is deleted, **only the file**: the folder may belong to a real Lan Mouse. After a refusal the file stays.
-Going back to an older Weave asks once.
+**The token.** Ours lies in `kvm-restore-token` in the data folder, mode 0600, as `docs/architecture.md` always said. Each is good for one `Start`, which brings the next.
+The library kept its own in `$XDG_CACHE_HOME/lan-mouse/remote-desktop.token` (or `~/.cache`), mode 0644, one line. **It may belong to a real Lan Mouse.** So it is read only if there is none of ours and
+control was on already when the new version started for the first time; else an empty file of ours says "do not look there". The new one is written first, to the disk; then the old file is
+deleted, only the file. After a refusal it stays. Going back to an older Weave asks once.
 
 **One session for both directions? No.** Controlling is the portal `InputCapture`, being controlled `RemoteDesktop`: two
 sessions, two questions, two tokens. They share the code for D-Bus, not more. As decided in 04e.
@@ -129,15 +146,25 @@ sessions, two questions, two tokens. They share the code for D-Bus, not more. As
 
 Each is a pull request of its own, and useful alone. Lines without tests.
 
-1. **sway and the like (about 620).** `kvm/virtual_input.rs` (+520, 60 of them a table), `kvm/wayland.rs` with `Late` (+60), `mod.rs` and `sending.rs`
-   (+40: `Backend::next_here` says that the desktop ended; only Windows uses it today). `wayland-protocols-wlr` and `-misc` become our own dependencies; both are in the
-   tree. `input-emulation` stays for `libei` only.
-2. **GNOME and KDE (about 400, and 240 fewer).** `kvm/remote_desktop.rs` (+330), helpers of `edge_portal.rs` become `pub(super)`, token. `input-emulation` goes. `tests/deps.rs` then
-   forbids it. `op_to_event` goes. `architecture.md` 143, 222, 282–284, 346, 359–366, 377–407 are put right.
-3. **Comes back after a lock (about 80).** When GNOME ends the session, Weave asks once, a second later, whether the screen is locked (`org.gnome.ScreenSaver`, `GetActive`).
-   If so, the next `enter` opens it again with the token, waits 1 s at most, and goes on. `look_for_permission` does the same on a Mac (`mod.rs`, at `TYPE_KVM_ENTER`).
-   While it is locked the portal refuses without a question, so it is tried at each crossing, 2 s apart. Nothing runs at rest. The app says "the screen was locked, comes back by itself".
-   If it was not locked, somebody stopped it by hand, and it stays stopped, as today. **Asking for the lock was not tried**; it is the first thing to do in this step.
+1. **GNOME and KDE (about 500).** `kvm/remote_desktop.rs`, `kvm/late.rs`, `Backend::next_here` says that the desktop ended or hangs (until now only Windows used it), the token, several screens.
+   Helpers of `edge_portal.rs` are shared. `input-emulation` stays for sway only, without its portal half.
+2. **Comes back by itself (about 120).** The next crossing opens it again: after a lock, after a refusal while locked (the service started on a locked screen), and after the portal has gone. Only
+   "ended, and not locked" stays off: somebody stopped it by hand.
+   - The crossing starts the opening in the background, as the switch does (`start_receiving`). It is never cancelled: a token is good for one `Start`. The `enter` is kept for 500 ms at most, then comes `return`.
+     Nothing waits inside `handle_packet`. Only with a saved token, so that no question ever comes up by itself.
+   - Whether it is locked: `org.gnome.ScreenSaver`, `GetActive`, and as a second way the lock hint of logind. **Neither was tried yet**; that is the first thing to do.
+   - A sentence for each case in the app, plain, no raw text of a program.
+3. **sway and the like (about 520), then `input-emulation` goes.** `kvm/virtual_input.rs`. `wayland-protocols-wlr` and `-misc` become our own dependencies; both are in the
+   tree. `op_to_event` goes, `tests/deps.rs` forbids the library. `docs/architecture.md` is put right.
+
+The size of the program after each step:
+
+| `deskweaved`, release | Bytes |
+|---|---|
+| Before | 5,472,440 |
+| Step 1 | (measured in this step) |
+| Step 2 | |
+| Step 3 | about 5,270,000 |
 
 Our own type for events in place of `input_event` is **not** a step here: as long as `input-capture` stays, it comes along anyway.
 
@@ -145,14 +172,9 @@ Our own type for events in place of `input_event` is **not** a step here: as lon
 
 It is not small enough to belong here. `input-capture` can go when each desktop that still uses it has something else:
 
-| Desktop | What is needed | Known so far |
-|---|---|---|
-| KDE | `edge_portal.rs`, which has a switch for GNOME only | **Tried once: with the switch open, 20 of 20 ways back on Plasma 6.8 work, as with the library.** Not tried: going away, held buttons, several screens, older Plasma. -503 KB |
-| sway, labwc, Hyprland, ... | our own layer shell | 04e: prototype 18 of 20; about 83 KB, the library's takes 25 |
-| GNOME 51 | the cause of its hanging drags | open since 04e |
-| GNOME 47 and unknown versions | a decision: own code, or no edges | 47 stood still in 04e; it is out of support |
-
-KDE first: it is a small change with most of the gain. The test for it exists now (see "Tests").
+- **KDE first**, by `edge_portal.rs`: tried once, 20 of 20 ways back work on Plasma 6.8. Not tried: going away, held buttons, several screens. 503 KB less.
+- **sway and the like**: a layer shell of our own (04e: prototype 18 of 20). About 100 KB less, and 12 packages.
+- **GNOME 47, 51 and unknown versions**: the cause of the hanging drags on 51, and a decision about the others.
 
 **After 04g the Linux program contains nothing of Lan Mouse.** Then, before the licence *could* change:
 
@@ -170,32 +192,34 @@ Whether the licence changes is the owner's decision, and not part of this.
 |---|---|
 | The other computer goes away with keys held | as today: `mod.rs` lets go of what it pressed. Not touched |
 | The service is killed | the desktop lets go: tried on all. sway 1.9 sends no "button up", but the pointer leaves the program; the same with the library |
-| The desktop hangs | `Late`, see above. The service goes on and answers in under 7 ms |
-| It hangs, and the other computer goes away | the letting go waits in the queue too. It is never dropped: more than 1,000 closes the connection |
-| The session is ended (lock, "stop" in the bar of GNOME, log out) | noticed at once, everything forgotten, the reason in the app. Step 3 brings it back after a lock |
-| Stopped by hand in the bar of GNOME | stays stopped until the switch in the app is used, as today. The libei connection does not say why it ended, so step 3 asks for the lock |
+| The desktop hangs | the queue, see above. The service goes on and answers in under 7 ms |
+| It hangs, and the other computer goes away, or its right is taken away | the letting go waits in the queue too. It is never dropped |
+| It hangs, and Weave is turned off or ends | the socket is closed, and the desktop lets go when it reads that |
+| The session is ended (lock, "stop" in the bar of GNOME, log out) | noticed at once, everything forgotten, the reason in the app. Step 2 brings it back after a lock |
+| Stopped by hand in the bar of GNOME | stays stopped until the switch in the app is used, as today. The libei connection does not say why it ended, so step 2 asks for the lock |
 | The portal never answers | 10 s for each question; only the user's own answer has no limit. The service goes on meanwhile |
-| Two sessions with one name, right after a restart | `CreateSession` again for 2 s at most |
+| The part of the portal that is GNOME's or KDE's has just been started | `CreateSession` again for 2 s at most, every 50 ms |
 | The token is broken or refused by the desktop | it asks, as on the first start |
-| A keymap we cannot read | the usual bits; letters are right in any case |
+| A keymap we cannot read, or of half a keyboard (step 3) | the last good one stays, or plain US |
+| GNOME 46, and somebody adds or removes a keyboard layout while Weave may control | GNOME itself can crash, with the library as well. Changing between layouts that are there is safe. In `docs/architecture.md` |
 | Writing the token fails | works until the next start, which asks. One warning |
 | Screens change | new regions and outputs come by themselves; held keys are not touched |
 
 ## Tests
 
-| What | Where | A mistake planted there must be found |
-|---|---|---|
-| Keymaps: names, numbers, Caps as Control, German with right Alt, no Shift, cut off, 0 bytes | unit, two small files as samples | reading only names; the part before the first `[` |
-| `Late`: moves add up, keys stay in order, the end at 1,001 | unit | a move that overtakes a click; a release that is dropped |
-| **sway 1.9 without a screen, with a client that watches** | `tests/kvm.rs`, job of today. Today it only checks that Weave *refuses* there | no `modifiers` after Shift; not placed at `enter`; wheel without its step |
-| The same, desktop stopped 3 s, S and D | the same | writing without looking whether there is room |
-| sway killed | the same | no `next_here` |
-| A pretended portal and a libei server on a pair of sockets: token old, new, broken, refused; late, silent, closed; paused with keys held; region missing | `tests/kvm_portal.rs`, as for 04e | old file deleted before the new one is written; mode 0644; a held key pressed again after a pause |
-| **GNOME 46**: a way in and back (is there), and now a key, a button, the wheel, lock, a second start without a question | `scripts/gnome-desktop-test.py`, about 40 s more | token not saved; the end not noticed |
-| GNOME 48, 50, 51 and KDE 6.8 | by hand on a branch `try/`, for steps 2 and 3. KDE belongs into CI with 04g | |
+| Step | What | Where | A mistake planted there must be found |
+|---|---|---|---|
+| 1 | The queue: adding up, order, 1,000, 5 s, scrolling for longer than that, only what is held is let go | unit | a move that overtakes a click; a release that is dropped |
+| 1 | A pretended portal and a libei server: token old, new, refused, not ours; silent, closed, gone; paused with a key held; two screens of different height; hanging for a moment, for too long, with too many keys; the other computer, the right or the switch gone meanwhile | unit | old file deleted without the new one; mode 0644; no notice of the end; only the first screen |
+| 1 | 30,000 moves at once do not stay in memory | `tests/kvm.rs`, X11 | one step for each turn |
+| 1 | **GNOME 46**: a way in and back (is there), and now the place, a key, a second start without a question | `scripts/gnome-desktop-test.py` | token not saved |
+| 1, 2 | GNOME 48, 50, 51 and KDE 6.8 | by hand on a branch `try/`. KDE belongs into CI with 04g | |
+| 3 | Keymaps: names, numbers, Caps as Control, German with right Alt, no Shift, cut off, 0 bytes, one key, two layouts | unit, two small files as samples | reading only names; the part before the first `[` |
+| 3 | sway 1.9 with a client that watches: place, keys with Shift, wheel; stopped for 3 s; killed; **a second virtual keyboard sends a keymap with one key, then we type "a"**; a held button and the switch, or the service, turned off | `tests/kvm.rs`, job of today | no `modifiers` after Shift; no `sync` at the end |
 
 **By hand, with the app only:** control a GNOME computer that had an older Weave: no question comes. Type with a held Shift, scroll,
-drag a window. Lock it, unlock it, cross again. Change the layout in the top bar and type y and z.
+drag a window. Lock it, unlock it, cross again (step 2). Change the layout in the top bar and type y and z. **Restart the computer**, and cross again: no question. KDE had errors there
+([480235](https://bugs.kde.org/show_bug.cgi?id=480235)), and its tokens are short (22 characters).
 
 ## Risks and what is not proven
 
@@ -203,8 +227,9 @@ drag a window. Lock it, unlock it, cross again. Change the layout in the top bar
   A change of the layout did not reach KWin there either.
 - Hyprland, niri, Wayfire, COSMIC and more than one screen were not tried. Regions of two screens are only in the pretended portal.
 - A real lock screen: tried was the switch inside GNOME that its lock screen uses.
-- After 3 s of a stopped GNOME or KDE and 30,000 moves the service keeps about 30 MB, **with the library as well**. On sway it does not. Real mice send a tenth
-  of that. Where it lies was not looked for; worth a small issue.
+- After 3 s of a stopped GNOME or KDE and 30,000 moves the service kept about 30 MB, with the library as well. **Found:** the link reads thousands of packets in one turn, and only one was done in
+  each, so they piled up between the two (`event_rx`), 1 KB each. A paired computer could do that on every system. Put right in step 1. If each step is slow, they can still pile up: for that the
+  link would have to read more slowly.
 - Each change of the *list* of layouts makes GNOME 46, 48 and 51 ask again whether Weave may capture. That is 04e's part, and rare.
 
 ## Not worth it
