@@ -13,6 +13,7 @@ use log::{debug, warn};
 use rustls::{ClientConfig, ServerConfig};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Semaphore;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio_rustls::{TlsAcceptor, TlsConnector, client, server};
 
@@ -82,37 +83,20 @@ impl PayloadLimits {
 
 pub struct PayloadState {
     pub limits: PayloadLimits,
-    open_offers: Cell<usize>,
+    /// One for each open offer.
+    places: Semaphore,
 }
 
 impl PayloadState {
     pub fn new(limits: PayloadLimits) -> Self {
         Self {
             limits,
-            open_offers: Cell::new(0),
+            places: Semaphore::new(MAX_OPEN_OFFERS),
         }
     }
 
     pub fn open_offers(&self) -> usize {
-        self.open_offers.get()
-    }
-
-    fn try_acquire_offer(self: &Rc<Self>) -> Option<OfferGuard> {
-        let cur = self.open_offers.get();
-        if cur >= MAX_OPEN_OFFERS {
-            return None;
-        }
-        self.open_offers.set(cur + 1);
-        Some(OfferGuard(Rc::clone(self)))
-    }
-}
-
-struct OfferGuard(Rc<PayloadState>);
-
-impl Drop for OfferGuard {
-    fn drop(&mut self) {
-        let cur = self.0.open_offers.get();
-        self.0.open_offers.set(cur.saturating_sub(1));
+        MAX_OPEN_OFFERS - self.places.available_permits()
     }
 }
 
@@ -124,7 +108,8 @@ pub struct OfferTarget {
 
 #[derive(Debug)]
 pub enum PayloadError {
-    TooManyOffers,
+    /// Something newer came before there was a place for it.
+    Outdated,
     NoPortAvailable,
     LinkClosed,
     InvalidSize,
@@ -154,9 +139,7 @@ impl From<std::io::Error> for PayloadError {
 impl fmt::Display for PayloadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::TooManyOffers => {
-                write!(f, "too many open payload offers (max {MAX_OPEN_OFFERS})")
-            }
+            Self::Outdated => f.write_str("something newer came before its turn"),
             Self::NoPortAvailable => f.write_str("no free TCP port in payload range"),
             Self::LinkClosed => f.write_str("control link closed"),
             Self::InvalidSize => f.write_str("missing or non-positive payloadSize"),
@@ -350,17 +333,21 @@ pub(crate) async fn accept_peer(
     Ok(tls_stream)
 }
 
-/// Offers `bytes` as a KDE Connect payload: [`accept_peer`], then exactly these bytes and the end.
+/// Offers `bytes` as a KDE Connect payload: [`accept_peer`], then exactly these bytes and the end. At most
+/// [`MAX_OPEN_OFFERS`] are open at a time. Another one waits for its turn, which comes within a minute or so as each
+/// offer has its limits, or ends when `newer` does.
 pub async fn offer(
     server_cfg: Arc<ServerConfig>,
     state: &Rc<PayloadState>,
     target: OfferTarget,
     packet: Packet,
     bytes: Rc<[u8]>,
+    newer: impl Future<Output = ()>,
 ) -> Result<(), PayloadError> {
-    let Some(_guard) = state.try_acquire_offer() else {
-        debug!("payload: refusing offer (already {MAX_OPEN_OFFERS} open)");
-        return Err(PayloadError::TooManyOffers);
+    let _place = tokio::select! {
+        biased;
+        () = newer => return Err(PayloadError::Outdated),
+        place = state.places.acquire() => place.expect("nobody closes it"),
     };
     let (limits, size) = (&state.limits, bytes.len() as u64);
     let first_port = Cell::new(limits.port_min);
@@ -396,6 +383,13 @@ pub async fn offer(
             Err(PayloadError::Timeout)
         }
     }
+}
+
+/// Connects and closes at once: so the sender hears that its file is not wanted, and does not wait for a call.
+#[cfg(feature = "files")]
+pub(crate) async fn refuse(ip: IpAddr, port: u16) {
+    let addr = SocketAddr::new(ip.to_canonical(), port);
+    let _ = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await;
 }
 
 /// Opens the TLS client connection to a payload port of the peer.

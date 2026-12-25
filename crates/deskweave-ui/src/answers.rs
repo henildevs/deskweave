@@ -251,7 +251,7 @@ fn interrupted(all: &Value, device: &Value, now: u64) -> Option<Problem> {
         | "drag_keys" | "drag_cross_key" | "drag_no_file" | "drag_no_end" | "drag_slow"
         | "drag_needs_control" | "drag_off" | "raised" | "locked" | "remote" | "not_now"
         | "raised_here" | "remote_here" | "raised_home" | "locked_home" | "remote_home"
-        | "asleep_home" => w::why(why)?,
+        | "asleep_home" | "places_home" => w::why(why)?,
         // Such as a locked screen, which everybody knows.
         _ => return None,
     };
@@ -267,8 +267,8 @@ fn is_here(device: &Value) -> bool {
 }
 
 /// Whether something can change without a word to us, so that we have to ask again. macOS has not allowed it yet, or cannot
-/// watch the edge right now, for example while another user is at the screen; on Windows Scroll Lock is on, or the
-/// mouse hung. The daemon tries again only when it is asked. Elsewhere that would not help: there each try
+/// watch the edge right now, for example while another user is at the screen; on Windows Scroll Lock
+/// is on. The daemon looks only when it is asked. Elsewhere that would not help: there each try
 /// can be a question of the desktop, so only the button does it.
 pub fn waits_for_system(all: &Value, system: &str) -> bool {
     let kvm = &all["kvm"];
@@ -276,7 +276,7 @@ pub fn waits_for_system(all: &Value, system: &str) -> bool {
     why == "no_permission"
         || capture == "no_permission"
         || system == "macos" && capture == "not_possible"
-        || system == "windows" && (capture == "mouse_hung" || kvm["locked"] == true)
+        || system == "windows" && kvm["locked"] == true
 }
 
 /// A word of the daemon in the words of the window. One that it does not know: what the daemon said.
@@ -851,6 +851,7 @@ mod tests {
             ),
             ("remote_home", "off", "This computer is used from far away"),
             ("asleep_home", "off", "This computer went to sleep"),
+            ("places_home", "off", "This mouse cannot stay over there"),
         ] {
             mac(&mut all)["features"]["kvm-receive"] = json!(on);
             all["kvm"]["lastEnd"] = json!({ "why": why, "device": "mac", "at": NOW });
@@ -1096,12 +1097,8 @@ mod tests {
         assert!(waits(json!({ "captureWhy": "not_possible" })));
         assert!(!on("linux", json!({ "captureWhy": "not_possible" })));
         // Windows does not tell when its light goes off.
-        for kvm in [
-            json!({ "locked": true }),
-            json!({ "captureWhy": "mouse_hung" }),
-        ] {
-            assert!(on("windows", kvm.clone()) && !on("linux", kvm));
-        }
+        assert!(on("windows", json!({ "locked": true })));
+        assert!(!on("linux", json!({ "locked": true })));
         assert!(!on("windows", json!({ "locked": false })));
     }
 

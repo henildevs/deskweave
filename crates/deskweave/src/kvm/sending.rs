@@ -136,7 +136,20 @@ impl Sending {
     }
 
     pub fn deadline(&self) -> Option<Instant> {
-        self.driving.as_ref().map(|d| d.drive.deadline())
+        let deadline = self.driving.as_ref().map(|d| d.drive.deadline());
+        #[cfg(any(windows, test))]
+        let deadline = deadline.or_else(|| {
+            let try_at = || self.try_at.unwrap_or_else(Instant::now);
+            self.has_hung().then(try_at)
+        });
+        deadline
+    }
+
+    /// The thread of the capture hung. Nobody tells when that is over, so it is tried again and again.
+    #[cfg(any(windows, test))]
+    pub(super) fn has_hung(&self) -> bool {
+        let is_it = |reason: &Reason| reason.why == Some("mouse_hung");
+        self.failed && self.capture.reason().is_some_and(is_it)
     }
 
     fn neighbour(&self, edge: Edge) -> Option<&String> {
@@ -1546,6 +1559,13 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn while_this_computer_is_driven_its_own_light_says_nothing() {
+        let h = Home::driven().await;
+        h.capture.is_scroll_lock_on.set(true);
+        assert_eq!(h.rig.mgr.status_json()["locked"], false);
+    }
+
     // Every reason in the plan's list, and `go_home()` runs once for each.
     #[tokio::test]
     async fn every_way_home_is_taken_once() {
@@ -2562,6 +2582,39 @@ mod tests {
             );
             assert_eq!(sending.failed, !may);
         }
+    }
+
+    /// With the app closed nobody asks, so the clock has to do it.
+    #[tokio::test]
+    async fn a_capture_that_hung_is_tried_again_by_the_clock() {
+        let tries = async {
+            for (why, is_tried) in [("mouse_hung", true), ("not_possible", false)] {
+                let mut h = Home::new().await;
+                h.rig.mgr.sending.opening = false;
+                assert_eq!(h.rig.mgr.next_timer_deadline(), None);
+                h.captured(Captured::Closed(Reason::new(why, "it hangs")))
+                    .await;
+                let status = h.rig.mgr.status_json();
+                assert_eq!(status["captureWhy"], why);
+                let at = h.rig.mgr.next_timer_deadline();
+                let now = Instant::now();
+                assert_eq!(at.is_some_and(|at| at <= now), is_tried);
+                // The clock may be asked a moment earlier than all this.
+                let now = now.checked_sub(Duration::from_secs(1)).unwrap_or(now);
+                h.rig.mgr.tick(now).await;
+                assert_eq!(h.rig.mgr.sending.opening, is_tried, "{why}");
+                // It hangs still: not at once, but every two seconds.
+                if is_tried {
+                    let hangs = Capture::none(Reason::new(why, "it still hangs"));
+                    h.rig.mgr.on_capture_opened(hangs).await;
+                    for (after, is_time) in [(1900, false), (2000, true)] {
+                        h.rig.mgr.tick(now + Duration::from_millis(after)).await;
+                        assert_eq!(h.rig.mgr.sending.opening, is_time, "{after} ms");
+                    }
+                }
+            }
+        };
+        tokio::task::LocalSet::new().run_until(tries).await;
     }
 
     #[tokio::test]

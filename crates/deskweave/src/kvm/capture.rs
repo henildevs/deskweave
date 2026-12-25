@@ -184,6 +184,15 @@ impl Capture {
         false
     }
 
+    /// Whether the thread of a capture that was given up still hangs, so that a new one would only wait for it.
+    #[cfg(any(windows, test))]
+    pub fn is_hung() -> bool {
+        #[cfg(windows)]
+        return super::windows_capture::is_hung();
+        #[cfg(not(windows))]
+        false
+    }
+
     /// Whether Scroll Lock is on and keeps the pointer here. Only Windows says it: the others know the key.
     pub fn is_scroll_lock_on(&self) -> bool {
         match self {

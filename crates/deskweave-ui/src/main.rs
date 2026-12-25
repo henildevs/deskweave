@@ -25,9 +25,9 @@ use daemon::{Answers, Away, News, No, Steps};
 use deskweave_ui::{App, Do, Drag, Look, ask_who_is_under, end_typing, show};
 use deskweave_ui::{state::*, window, words as w};
 use serde_json::{Value, json};
+use slint::ComponentHandle;
 use slint::winit_030::winit::{event::WindowEvent, window::UserAttentionType};
 use slint::winit_030::{EventResult, WinitWindowAccessor};
-use slint::{ComponentHandle, Rgb8Pixel, SharedPixelBuffer};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
@@ -909,9 +909,11 @@ impl Desk {
         }
     }
 
-    /// `None`: it cannot be shown. Then it is not asked for again.
-    fn saw(&mut self, last: Value, fit: (u32, u32), small: Option<SharedPixelBuffer<Rgb8Pixel>>) {
+    /// One that cannot be shown is not asked for again. After a silent daemon the next look asks: that comes at once,
+    /// but each one waits as long as the first.
+    fn saw(&mut self, last: Value, fit: (u32, u32), small: Result<daemon::Small, daemon::Silent>) {
         self.fetches = false;
+        let Ok(small) = small else { return };
         // Another one may have been copied meanwhile, or its page is not open any more.
         if self.copied_picture() == Some(&last) {
             let image = small.map(slint::Image::from_rgb8);
@@ -2173,7 +2175,9 @@ impl Desk {
             Some(Away::Ending) => Some(bar(w::ENDING.into(), "", "")),
             Some(Away::NotStarted(why)) if why == w::MOVE_FIRST => Some(bar(why.clone(), "", "")),
             #[cfg(windows)]
-            Some(Away::NotStarted(why)) if why == w::NOT_RAISED => Some(bar(why.clone(), "", "")),
+            Some(Away::NotStarted(why)) if [w::NOT_RAISED, w::NOT_BESIDE].contains(&&**why) => {
+                Some(bar(why.clone(), "", ""))
+            }
             Some(Away::Stopped) => Some(bar(w::NOT_RUNNING.into(), w::START, "start")),
             Some(Away::NotStarted(why)) => {
                 let why = why.split(" (os error").next().unwrap_or_default();
@@ -3579,6 +3583,16 @@ mod tests {
         assert_eq!((&*bar.text, &*bar.press.text), (w::MOVE_FIRST, ""));
     }
 
+    /// The whole sentence has room only without a button: the last words are what helps.
+    #[cfg(windows)]
+    #[test]
+    fn without_its_service_it_says_only_what_to_do() {
+        let mut desk = Desk::new(slint::Weak::default(), channel().0);
+        desk.lose(Away::NotStarted(w::NOT_BESIDE.into()));
+        let bar = desk.known().bar.expect("a bar");
+        assert_eq!((&*bar.text, &*bar.press.text), (w::NOT_BESIDE, ""));
+    }
+
     #[test]
     fn what_went_wrong_with_files() {
         for (why, said, text) in [
@@ -3684,9 +3698,9 @@ mod tests {
         let mut desk = desk(Step::Looking, device);
         let last = |n: u64| json!({ "kind": "image", "device": "b", "at": 1, "width": 9, "height": 9, "number": n });
         let small = || {
-            let mut small = SharedPixelBuffer::<Rgb8Pixel>::new(3, 2);
+            let mut small = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(3, 2);
             small.make_mut_slice().fill([1, 2, 3].into());
-            Some(small)
+            Ok(Some(small))
         };
         let width = |desk: &Desk| {
             let part = view(&desk.known(), &desk.shown()).right;
@@ -3726,7 +3740,9 @@ mod tests {
         assert_eq!(asks(&mut desk), 0, "one at a time");
         desk.saw(last(2), (0, 0), small());
         assert_eq!((asks(&mut desk), width(&desk)), (1, 0));
-        desk.saw(last(3), (0, 0), None);
+        desk.saw(last(3), (0, 0), Err(daemon::Silent));
+        assert_eq!((asks(&mut desk), width(&desk)), (1, 0), "it may come now");
+        desk.saw(last(3), (0, 0), Ok(None));
         assert_eq!((asks(&mut desk), width(&desk)), (0, 0), "it is broken");
         desk.all["clipboard"]["last"] = last(2);
         assert_eq!(asks(&mut desk), 1);

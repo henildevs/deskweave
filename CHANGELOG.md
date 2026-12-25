@@ -26,6 +26,21 @@ This is the first version for Windows. It was tried a lot on GitHub's machines, 
 - Control over the lock screen, over the question "Do you want to allow", and over programs opened as administrator. Windows allows that to no
   ordinary program, and Weave does not get around it.
 
+**Better on every system**
+
+- When you cancel files that are coming while the connection is broken for a moment, they stay cancelled. Before, the next one came as soon as the
+  connection was back, and you had to cancel again.
+- You can send a file that is only in a cloud drive also if it needs longer than 30 seconds until it begins to come. Before, the other computer gave
+  up, and the files behind it did not arrive either.
+- When Weave was busy for a long moment, the small picture of what you copied last stayed away until you opened its page again. Now it comes as
+  soon as it can.
+- When a device is connected but frozen, its connection ends one second after you take a right away from it. Before, that took a
+  minute or longer. What waits for such a device can no longer fill the memory.
+- A picture that you copy reaches all your devices. Before, only four got it, and nothing told you about the fifth.
+- On Linux, an old pop-up about dragged files no longer stays on the screen beside the new one, if the desktop refuses to change it.
+- On a Mac, Weave asks a small helper of macOS for the name of the computer. It now starts that helper only from its own place, so that no
+  other program with the same name can take its part.
+
 ## 0.1.2
 
 - Files that you drag to a Linux computer are no longer easy to miss: each drag has its own pop-up, right away and also over a film that

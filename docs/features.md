@@ -341,7 +341,7 @@ Push the pointer against that edge for a moment, and it goes over. Push it back 
 | Keys | What they do |
 |---|---|
 | Right Alt twice, quickly | the pointer comes back |
-| Ctrl+Alt+Super+Esc | the pointer comes back, and `control` is taken away from every device, until you allow it again. On the computer that is driven it only ends that; `be-controlled` stays allowed |
+| Ctrl+Alt+Super+Esc (Super is the Windows key) | the pointer comes back, and `control` is taken away from every device, until you allow it again. On the computer that is driven it only ends that; `be-controlled` stays allowed |
 | Scroll Lock | the pointer stays on the computer where it is; again: it is free |
 
 The first time after each start, a pop-up on Linux says where the pointer is and how it comes back.
@@ -364,11 +364,12 @@ goes to sleep. While the menu of the icon is open, the pointer stays, too. Scrol
 A finger or a pen on the screen does nothing over there. A mouse that tells places instead of steps, such as the one of a
 virtual machine, does not go over the edge.
 
-While your pointer is on another computer, and only then, Weave on Windows takes in all keys and all input of the mouse. It
-renews this twice a second, because Windows sometimes ends it without a word. What you type goes to the computer that
-you control, and Weave writes it down nowhere. But programs that steal passwords listen in the same way. So a protection
-program may warn of Weave or block it, and a game with protection against cheating may refuse to start. We have not tried
-such games. If one refuses, quit Weave and try again.
+While your pointer is on another computer, and only then, Weave on Windows takes in all keys and all input of the
+mouse. Windows sometimes ends that without a word. Weave notices it within about a second, or as soon as the mouse or
+the keyboard rests, and begins again; what you type in between lands on this computer. All else goes to the computer
+that you control, and Weave writes it down nowhere. But programs that steal passwords listen in the same way. So a
+protection program may warn of Weave or block it, and a game with protection against cheating may refuse to start. We
+have not tried such games. If one refuses, quit Weave and try again.
 
 Touchpad gestures with three or four fingers always act on the computer with the touchpad: the
 desktop does not pass them on. GNOME and KDE ask for permission each time `control` begins to be used:

@@ -566,22 +566,21 @@ impl KvmManager {
         }
     }
 
-    /// The thread for the mouse hung, so its hooks were taken out. It is gone now, and another one can do it.
-    #[cfg(windows)]
-    async fn try_capture_again(&mut self) {
-        if self.sending.failed
-            && windows_input::is_nobody_here()
-            && self.sending.may_try(Instant::now())
-        {
-            self.update_capture().await;
+    /// The thread for the mouse on Windows hung, so its hooks were taken out. When it is gone, another one can do it.
+    #[cfg(any(windows, test))]
+    async fn try_hung_capture(&mut self, now: Instant) {
+        if self.sending.has_hung() && self.sending.may_try(now) {
+            if Capture::is_hung() {
+                self.sending.failed = true;
+            } else {
+                self.update_capture().await;
+            }
         }
     }
 
     pub async fn handle_ctl(&mut self, ctl: KvmCtl) {
         match ctl {
             KvmCtl::Status(reply) => {
-                #[cfg(windows)]
-                self.try_capture_again().await;
                 // The window asks again and again while it says that the permission is missing.
                 #[cfg(target_os = "macos")]
                 self.look_for_permission().await;
@@ -767,8 +766,6 @@ impl KvmManager {
         // Without a window nobody asks.
         #[cfg(target_os = "macos")]
         self.look_for_permission().await;
-        #[cfg(windows)]
-        self.try_capture_again().await;
     }
 
     /// The device is not connected or not paired any more.
@@ -1005,6 +1002,8 @@ impl KvmManager {
             .collect::<Vec<_>>();
         self.apply_ops(&ops).await;
         self.drive_tick(now).await;
+        #[cfg(any(windows, test))]
+        self.try_hung_capture(now).await;
     }
 
     /// Injects what the computer that drives this one sent.
