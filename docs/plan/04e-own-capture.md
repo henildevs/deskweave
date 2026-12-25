@@ -261,6 +261,15 @@ If the lock comes within the first 0.1 s of a start, GNOME can leave a question 
 portal, and the capture stays off as after a stop by hand. That is GNOME's error, and rare.
 Runs 51833589900, 51834498673, 51835593714, 51836303941, 51848103702, 51849744001, 51851886070 and 51854848507 of the fork.
 
+**The right edge beside GNOME's top bar (GNOME 46, 50.6 and 51.2).** GNOME Shell has a line of its own there, as high as the bar, at exactly the place of our edge. The portal takes edges at no other place.
+Of two lines at the same distance GNOME takes the first one in a table that is sorted by memory address, so each start is a draw: in 60 of 115 starts nothing went over beside the bar. Without GNOME's line all 24 went over.
+Setting the edges again draws again (37 of 50 lost), and nothing tells us who won. Each edge 64 times: 75 of 75 went over, but that only makes a loss rare (about 1 in 65) and gives GNOME 64 times the lines to look at for each step of the mouse. So nothing was changed.
+It stays blocked until the next start or new edges. Below the bar it always goes over (125 of 125). One up-and-down movement went over in spite of it (11 of 11), at one height only; why is not known.
+Runs 51858026330 and 51861578449.
+
+**Two screens, and somebody comes in.** GNOME stops the pointer at each of our edges on its straight way to where it comes in, also at a piece of edge of the other screen: up to 60 % too low, and on the wrong screen (72 of 108 tries, from
+four places on the other screen). Now the input is given back at the place where it was going: 108 of 108 right, on 46, 50.6 and 51.2. Run 51859633861.
+
 **How often it asks, tried with part 2.** Here each new session asks. "Library" is today's way:
 
 | | Library, 46 / 48 / 49 / 50 | Part 2, 46 / 48 / 49 / 50 |
