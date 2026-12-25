@@ -124,6 +124,8 @@ Each is a pull request of its own, useful alone. Lines without tests, estimated.
 **Step 1** also brings a test on a real KDE into CI, beside `gnome`: Fedora 45 in a container, when `kvm` changes, about 3 minutes, about 200 lines.
 
 **Step 2** takes something away: see "Decided". With it goes the abort at the end after the portal was started anew.
+Also: when the part of the portal that is GNOME's or KDE's own has restarted, being controlled comes back at the next crossing, as it does after the portal itself. Today Weave takes that for a stop by hand. The bus says
+that the name has gone (`NameOwnerChanged`), before the session is closed.
 
 **Step 3** also: `tests/deps.rs` forbids both names; `deny.toml` loses lan-mouse in `allow-git`; the log filters, `docs/architecture.md` and `docs/features.md` are put right.
 
