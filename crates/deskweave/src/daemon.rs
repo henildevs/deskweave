@@ -406,6 +406,11 @@ async fn serve(
         .usable(features::FILES_RECEIVE)
         .or_else(|refusal| features.usable(features::FILES_SEND).map_err(|_| refusal))
         .map(|_| Files::start(user_cfg.files.clone(), cfg.payload_limits, &link_ctx));
+    // Also when the administrator has locked both, and nobody else looks after it.
+    #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+    if let Ok(desktop) = crate::kvm::again::Desktop::here() {
+        desktop.forget(&user_cfg.kvm);
+    }
     #[cfg(feature = "kvm")]
     let kvm = features
         .usable(features::KVM_RECEIVE)
@@ -418,14 +423,6 @@ async fn serve(
                 files.as_ref().ok().map(dragged_files),
             )
         });
-    // The administrator has locked both, so nobody else looks after it.
-    #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
-    if kvm.is_err()
-        && !features.is_paused()
-        && let Ok(desktop) = crate::kvm::again::Desktop::here()
-    {
-        desktop.forget(&Default::default());
-    }
     #[cfg(feature = "notifications")]
     notify::switch(
         &link_ctx,
