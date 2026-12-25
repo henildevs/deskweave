@@ -418,6 +418,14 @@ async fn serve(
                 files.as_ref().ok().map(dragged_files),
             )
         });
+    // The administrator has locked both, so nobody else looks after it.
+    #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+    if kvm.is_err()
+        && !features.is_paused()
+        && let Ok(desktop) = crate::kvm::again::Desktop::here()
+    {
+        desktop.forget(&Default::default());
+    }
     #[cfg(feature = "notifications")]
     notify::switch(
         &link_ctx,

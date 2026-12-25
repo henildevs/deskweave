@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
-mod again;
+pub mod again;
 pub mod capture;
 #[cfg(feature = "drag")]
 pub mod carry;
@@ -99,6 +99,23 @@ const LONGEST: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 /// How long a backend may take to close. The portal is asked over D-Bus and may never answer.
 const SHUTDOWN_WAIT: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 2000 });
 
+/// What somebody has just allowed. It is also tried if it has ended or did not start, or if it was stopped.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Allowed {
+    pub receive: bool,
+    /// In both directions: a pointer that has come from another computer goes home through it.
+    pub capture: bool,
+}
+
+impl Allowed {
+    /// Among these features.
+    pub fn of(ids: &[&str]) -> Self {
+        let receive = ids.contains(&crate::features::KVM_RECEIVE);
+        let capture = receive || ids.contains(&crate::features::KVM_SEND);
+        Self { receive, capture }
+    }
+}
+
 fn hangs() -> Reason {
     // The other computer has no sentence for this word, and says that it is not possible right now.
     Reason::new("hangs", "the desktop stands still")
@@ -109,8 +126,7 @@ pub enum KvmCtl {
     Status(oneshot::Sender<Value>),
     Apply {
         config: KvmConfig,
-        /// See [`KvmService::apply`].
-        again: bool,
+        again: Allowed,
         reply: oneshot::Sender<Value>,
     },
     /// The user wants the pointer back.
@@ -122,6 +138,9 @@ pub enum KvmCtl {
     DesktopEnded(again::End, Option<bool>),
     /// The same for the capture.
     CaptureOpened(Capture),
+    /// The screen is unlocked.
+    #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+    CaptureMayBegin,
     CaptureFailed(Reason),
     /// What became of the drag that pushed at an edge.
     #[cfg(feature = "drag")]
@@ -598,8 +617,11 @@ impl KvmManager {
                 again,
                 reply,
             } => {
-                if again && self.receive && config.receive {
+                if again.receive && self.receive && config.receive {
                     self.start_receiving();
+                }
+                if again.capture {
+                    self.sending.stopped = false;
                 }
                 self.apply_config(config).await;
                 self.waiting.push(reply);
@@ -608,11 +630,23 @@ impl KvmManager {
             KvmCtl::BackendOpened(backend) => {
                 self.on_backend_opened(backend).await;
                 #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
-                self.after_opening().await;
+                {
+                    self.forget_permissions();
+                    self.after_opening().await;
+                }
             }
             #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
             KvmCtl::DesktopEnded(end, locked) => self.on_desktop_ended(end, locked),
-            KvmCtl::CaptureOpened(capture) => self.on_capture_opened(capture).await,
+            KvmCtl::CaptureOpened(capture) => {
+                #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+                self.forget_permissions();
+                self.on_capture_opened(capture).await;
+            }
+            #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+            KvmCtl::CaptureMayBegin => {
+                (self.sending.stopped, self.sending.failed) = (false, false);
+                self.update_capture().await;
+            }
             KvmCtl::CaptureFailed(reason) => self.capture_failed(reason).await,
             #[cfg(feature = "drag")]
             KvmCtl::DragAnswered(device, answer) => {
@@ -642,6 +676,8 @@ impl KvmManager {
             self.start_receiving();
         }
         self.configure_sending(config).await;
+        #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+        self.forget_permissions();
     }
 
     /// Turns receiving on. The backend opens in its own task: on GNOME and KDE that waits for the
@@ -1698,7 +1734,7 @@ pub(crate) mod tests {
                         ctl_tx
                             .send(KvmCtl::Apply {
                                 config,
-                                again: false,
+                                again: Allowed::default(),
                                 reply
                             })
                             .is_ok()
@@ -1881,7 +1917,7 @@ pub(crate) mod tests {
             ..KvmConfig::default()
         };
         let apply = |config: &KvmConfig, reply| KvmCtl::Apply {
-            again: false,
+            again: Allowed::default(),
             config: config.clone(),
             reply,
         };

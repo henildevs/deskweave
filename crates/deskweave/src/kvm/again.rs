@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! Being controlled comes back by itself after the desktop has ended it (GNOME, KDE): at the next crossing,
-//! after a lock of the screen or when the portal has gone. Not when somebody stopped it by hand.
+//! after a lock of the screen or when the portal has gone. Not when somebody stopped it by hand. The capture, where its
+//! permission is saved (GNOME from 51.2 on), comes back by the same rule, but as soon as the screen is unlocked.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -13,21 +14,24 @@ use tokio::time::{sleep, timeout};
 use zbus::message::Flags;
 use zbus::{Message, MessageStream};
 
-use super::edge_portal::{PORTAL_ENDED, RELEASE, ask};
+use super::edge_portal::{CALL, PORTAL_ENDED, RELEASE, ask, read};
 use super::remote_desktop::{RemoteDesktop, Token};
 use super::wayland::{WaylandBackend, is_gnome};
 use super::{Backend, KvmCtl, KvmManager, body_u32};
 use crate::dbus;
 use crate::features::Reason;
+use crate::identity::KvmConfig;
 use crate::packet::{self, Packet};
 
 /// So long an `enter` waits for the desktop. It needs 10 to 60 ms, and the other computer waits for 1 s.
 const KEEP: Duration = Duration::from_millis(500);
 /// GNOME ends the control first, and says up to 0.3 s later that it is locked. What a lock and a stop by hand send at the end is
 /// the same. So a lock in this time after a stop is taken for the reason: no longer than it must be.
-const LOCKS: Duration = Duration::from_millis(700);
+pub(super) const LOCKS: Duration = Duration::from_millis(700);
 const LOOK: Duration = Duration::from_millis(100);
 
+/// A capture cannot begin now.
+pub(super) const LOCKED: &str = "locked";
 const AFTER_LOCK: &str = "after_lock";
 const PORTAL_GONE: &str = "portal_gone";
 
@@ -54,9 +58,52 @@ pub enum End {
 pub struct Desktop {
     pub bus: PathBuf,
     pub token: Token,
+    /// The one for the capture.
+    pub capture: Token,
     pub is_gnome: bool,
     /// [`LOCKS`]
     pub locks: Duration,
+}
+
+/// `None` if nobody can tell.
+pub(super) async fn is_locked(bus: &mut MessageStream, is_gnome: bool) -> Option<bool> {
+    // Not the name `org.gnome.ScreenSaver`: a program of 33 MB is started for that.
+    let (to, path, interface) = if is_gnome {
+        let path = "/org/gnome/ScreenSaver";
+        ("org.gnome.Shell", path, "org.gnome.ScreenSaver")
+    } else {
+        let name = "org.freedesktop.ScreenSaver";
+        (name, "/org/freedesktop/ScreenSaver", name)
+    };
+    let question = Message::method_call(path, "GetActive").and_then(|m| {
+        let question = m.destination(to)?.interface(interface)?;
+        question.with_flags(Flags::NoAutoStart)?.build(&())
+    });
+    let answer = ask(bus, &question.ok()?, RELEASE).await;
+    answer.ok()?.body().deserialize().ok()
+}
+
+async fn connect(bus: &Path) -> Option<MessageStream> {
+    timeout(RELEASE, dbus::connect(bus)).await.ok()?.ok()
+}
+
+/// Whether a lock was why it ended, or did not begin.
+pub(super) async fn was_locked(
+    bus: &Path,
+    is_gnome: bool,
+    end: End,
+    locks: Duration,
+) -> Option<bool> {
+    let until = Instant::now() + locks;
+    let mut bus = connect(bus).await?;
+    loop {
+        let locked = is_locked(&mut bus, is_gnome).await;
+        let is_clear = locked == Some(true) || end == End::Portal && locked.is_some();
+        if is_clear || Instant::now() > until {
+            return locked;
+        }
+        sleep(LOOK).await;
+    }
 }
 
 impl Desktop {
@@ -65,55 +112,50 @@ impl Desktop {
         Ok(Self {
             bus: dbus::bus_path()?,
             token: Token::here()?,
+            capture: Token::of_capture()?,
             is_gnome: is_gnome(&desktop),
             locks: LOCKS,
         })
+    }
+
+    /// The permissions go with the rights. Who is only controlled needs the capture, too: the pointer goes home through it.
+    /// A pause keeps them.
+    pub fn forget(&self, config: &KvmConfig) {
+        if config.receive || config.paused {
+            return;
+        }
+        self.token.forget();
+        if !config.send {
+            self.capture.forget();
+        }
     }
 
     pub async fn open(&self) -> Result<RemoteDesktop, Reason> {
         RemoteDesktop::open(&self.bus, &self.token, self.is_gnome).await
     }
 
-    async fn connect(&self) -> Option<MessageStream> {
-        timeout(RELEASE, dbus::connect(&self.bus)).await.ok()?.ok()
-    }
-
-    /// `None` if nobody can tell.
-    async fn is_locked(&self, bus: &mut MessageStream) -> Option<bool> {
-        // Not the name `org.gnome.ScreenSaver`: a program of 33 MB is started for that.
-        let (to, path, interface) = if self.is_gnome {
-            let path = "/org/gnome/ScreenSaver";
-            ("org.gnome.Shell", path, "org.gnome.ScreenSaver")
-        } else {
-            let name = "org.freedesktop.ScreenSaver";
-            (name, "/org/freedesktop/ScreenSaver", name)
-        };
-        let question = Message::method_call(path, "GetActive").and_then(|m| {
-            let question = m.destination(to)?.interface(interface)?;
-            question.with_flags(Flags::NoAutoStart)?.build(&())
-        });
-        let answer = ask(bus, &question.ok()?, RELEASE).await;
-        answer.ok()?.body().deserialize().ok()
-    }
-
-    /// Whether a lock was why it ended, or did not begin.
     async fn was_locked(&self, end: End) -> Option<bool> {
-        let until = Instant::now() + self.locks;
-        let mut bus = self.connect().await?;
-        loop {
-            let locked = self.is_locked(&mut bus).await;
-            let is_clear = locked == Some(true) || end == End::Portal && locked.is_some();
-            if is_clear || Instant::now() > until {
-                return locked;
-            }
-            sleep(LOOK).await;
+        was_locked(&self.bus, self.is_gnome, end, self.locks).await
+    }
+
+    /// Waits until GNOME is unlocked. `Err`: nobody can tell any more.
+    async fn unlocked(&self) -> Result<(), String> {
+        let mut bus = connect(&self.bus).await.ok_or("no bus")?;
+        let rule = "type='signal',path='/org/gnome/ScreenSaver',member='ActiveChanged'";
+        let watch = dbus::to_bus("AddMatch", &rule).map_err(|e| e.to_string())?;
+        ask(&mut bus, &watch, CALL).await?;
+        // Who sent it does not matter: GNOME itself is asked after each.
+        while is_locked(&mut bus, true).await.ok_or("no answer")? {
+            let changed = |m: &Message| m.header().member().is_some_and(|m| m == "ActiveChanged");
+            while !changed(&read(&mut bus).await?) {}
         }
+        Ok(())
     }
 
     /// Never where it is locked, or where nobody can tell: only GNOME refuses that itself.
     async fn open_again(&self) -> Result<Backend, Reason> {
-        let locked = match self.connect().await {
-            Some(mut bus) => self.is_locked(&mut bus).await,
+        let locked = match connect(&self.bus).await {
+            Some(mut bus) => is_locked(&mut bus, self.is_gnome).await,
             None => None,
         };
         match locked {
@@ -157,10 +199,18 @@ impl KvmManager {
     }
 
     fn desktop(&mut self) -> Option<Rc<Desktop>> {
-        if self.again.desktop.is_none() {
+        // Unit tests may run on somebody's desktop.
+        if self.again.desktop.is_none() && !cfg!(test) {
             self.again.desktop = Desktop::here().ok().map(Rc::new);
         }
         self.again.desktop.clone()
+    }
+
+    /// Also after each answer of the desktop: it may have come when the right was gone.
+    pub(super) fn forget_permissions(&mut self) {
+        if let Some(desktop) = self.desktop() {
+            desktop.forget(&self.sending.config);
+        }
     }
 
     /// Finds out in the background whether it was a lock.
@@ -202,6 +252,24 @@ impl KvmManager {
         info!("kvm: {}", reason.text);
         self.backend = Backend::none(reason);
         self.mark();
+    }
+
+    /// The desktop ended the capture (`has_ended`), or is locked, so that none can begin. It stays off until this is known.
+    pub(super) fn wait_for_capture(&mut self, has_ended: bool) {
+        self.sending.stopped = true;
+        let Some(desktop) = self.desktop() else {
+            return;
+        };
+        let ctl_tx = self.ctl_tx.clone();
+        tokio::task::spawn_local(async move {
+            // Without a permission the desktop would ask after each lock.
+            let was_locked = !has_ended
+                || desktop.capture.is_saved()
+                    && desktop.was_locked(End::Session).await == Some(true);
+            if was_locked && desktop.unlocked().await.is_ok() {
+                let _ = ctl_tx.send(KvmCtl::CaptureMayBegin);
+            }
+        });
     }
 
     /// A packet while nobody can control this computer. An `enter` opens it again in the background.
@@ -275,7 +343,8 @@ impl KvmManager {
     pub(super) async fn after_opening(&mut self) {
         self.knock_tick(Instant::now());
         if self.is_active() {
-            if std::mem::take(&mut self.again.may) {
+            let no = self.desktop().is_some_and(|d| d.capture.is_empty());
+            if std::mem::take(&mut self.again.may) && !no {
                 // The desktop ended the capture, too, and the way home goes through that.
                 self.sending.failed = false;
             }
@@ -286,12 +355,16 @@ impl KvmManager {
             return;
         }
         let why = self.backend.reason().and_then(|reason| reason.why);
-        if why == Some("portal_refused") {
-            self.again.may = false;
-            self.find_out(End::Refused);
-        } else if self.again.may && why != Some(AFTER_LOCK) {
+        match why {
+            Some(AFTER_LOCK) => {}
+            Some("portal_refused") => {
+                self.again.may = false;
+                self.find_out(End::Refused);
+            }
             // It did not work this time.
-            self.backend = Backend::none(because(PORTAL_GONE));
+            _ if self.again.may => self.backend = Backend::none(because(PORTAL_GONE)),
+            // A lock while it starts looks like any other error.
+            _ => self.find_out(End::Refused),
         }
         let is_locked = why == Some(AFTER_LOCK);
         // It may have been turned off and on meanwhile.
@@ -310,7 +383,8 @@ mod tests {
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
     use tokio::sync::oneshot;
 
-    use super::super::KvmConfig;
+    use super::super::Allowed;
+    use super::super::capture::{Capture, Captured, tests::Recorder};
     use super::super::edge_portal::tests::{ms, try_all};
     use super::super::late::Reader as _;
     use super::super::receiver::InjectOp;
@@ -318,6 +392,7 @@ mod tests {
     use super::super::service::wait_deadline;
     use super::super::tests::Rig;
     use super::*;
+    use crate::features::{KVM_RECEIVE, KVM_SEND};
 
     const ENTER: &str = packet::TYPE_KVM_ENTER;
     const OTHER: &str = "other";
@@ -348,17 +423,23 @@ mod tests {
             change(&mut world);
             let is_gnome = !world.is_kde;
             let (bus, token) = (dir.path().join("bus"), dir.path().join("token"));
+            let capture = dir.path().join("capture");
             let world = serve(&bus, world);
             let (ctl_tx, ctl) = unbounded_channel();
             let mut rig = Rig::new().await;
             rig.link(OTHER, None).await;
             rig.mgr.ctl_tx = ctl_tx;
+            rig.mgr.sending.config.receive = true;
             // Where a lock comes in time, a busy machine must not be too late for it.
             let is_late = world.borrow().locks_at > 0;
             rig.mgr.again.desktop = Some(Rc::new(Desktop {
                 bus,
                 token: Token {
                     ours: token,
+                    old: None,
+                },
+                capture: Token {
+                    ours: capture,
                     old: None,
                 },
                 is_gnome,
@@ -477,6 +558,14 @@ mod tests {
                 receive,
                 ..KvmConfig::default()
             };
+            let again = Allowed {
+                receive: again,
+                capture: again,
+            };
+            self.apply_all(config, again).await;
+        }
+
+        async fn apply_all(&mut self, config: KvmConfig, again: Allowed) {
             let (reply, _) = oneshot::channel();
             let apply = KvmCtl::Apply {
                 config,
@@ -517,6 +606,181 @@ mod tests {
                 // And after the next one.
                 home.is_locked(true);
                 home.ends(false, AFTER_LOCK).await;
+            }
+        });
+    }
+
+    /// A neighbour at the right, and a capture for it, with a saved permission or without.
+    async fn with_capture(is_saved: bool, change: impl FnOnce(&mut World)) -> (Home, KvmConfig) {
+        let mut home = Home::new(change).await;
+        let config = KvmConfig {
+            receive: true,
+            send: true,
+            neighbours: [("right".to_owned(), OTHER.to_owned())].into(),
+            ..KvmConfig::default()
+        };
+        home.rig.mgr.sending.capture = Capture::Recording(Recorder::default());
+        // Else the rig lets none begin.
+        home.rig.mgr.sending.opening = false;
+        home.apply_all(config.clone(), Allowed::default()).await;
+        if is_saved {
+            let desktop = home.rig.mgr.desktop().expect("a desktop");
+            std::fs::write(&desktop.capture.ours, "saved").expect("write");
+        }
+        (home, config)
+    }
+
+    impl Home {
+        fn capture(&self) -> Json {
+            self.rig.mgr.status_json()["captureReason"].clone()
+        }
+
+        /// This is what a test gets where people get a new capture.
+        async fn capture_begins(&mut self) {
+            self.go_on("the capture", |home| home.capture() == "in a test")
+                .await;
+        }
+
+        async fn capture_ends(&mut self) {
+            let mgr = &mut self.rig.mgr;
+            mgr.on_captured(Captured::Ended, Instant::now()).await;
+        }
+
+        fn is_stopped(&self) -> bool {
+            let status = self.rig.mgr.status_json();
+            status["captureWhy"] == "control_stopped" && !self.rig.mgr.sending.opening
+        }
+
+        async fn capture_waits(&mut self) {
+            let waits = |home: &Self| home.world.borrow().waits_for_unlock.is_some();
+            self.go_on("it waits for the unlock", waits).await;
+        }
+    }
+
+    #[test]
+    fn the_capture_comes_back_when_the_screen_is_unlocked() {
+        try_all(async {
+            let (mut home, config) = with_capture(true, |w| w.locks_at = 3).await;
+            home.capture_ends().await;
+            home.capture_waits().await;
+            assert!(home.is_stopped());
+            // Another setting, and a word that it is still locked, change nothing.
+            let mut other = config.clone();
+            other.cross_modifier = "control".to_owned();
+            home.apply_all(other, Allowed::default()).await;
+            let before = home.asked("GetActive");
+            World::lock_changes(&home.world, true).await;
+            home.go_on("it asks", |home| home.asked("GetActive") > before)
+                .await;
+            assert!(home.is_stopped());
+            World::lock_changes(&home.world, false).await;
+            home.capture_begins().await;
+        });
+    }
+
+    #[test]
+    fn a_capture_that_somebody_stopped_stays_off() {
+        try_all(async {
+            // Without a permission the desktop would ask after each lock. And nobody can tell in the last one.
+            for (is_saved, locked) in [(true, Some(false)), (false, Some(true)), (true, None)] {
+                let (mut home, config) = with_capture(is_saved, |_| ()).await;
+                home.world.borrow_mut().locked = locked;
+                home.capture_ends().await;
+                assert!(home.is_stopped());
+                let desktop = home.rig.mgr.desktop().expect("a desktop");
+                home.go_on("it is known", |_| Rc::strong_count(&desktop) == 2)
+                    .await;
+                let waits = home.world.borrow().waits_for_unlock.is_some();
+                assert!(home.is_stopped() && !waits);
+                // Neither another setting nor the return of the control begins it again.
+                home.is_locked(false);
+                let mut other = config.clone();
+                other.neighbours = [("left".to_owned(), OTHER.to_owned())].into();
+                home.apply_all(other.clone(), Allowed::default()).await;
+                assert!(home.is_stopped());
+                home.ends(true, PORTAL_GONE).await;
+                home.enter(1).await;
+                home.is_let_in(1).await;
+                assert!(home.is_stopped());
+                // Either right needs it.
+                let id = if is_saved { KVM_SEND } else { KVM_RECEIVE };
+                home.apply_all(other, Allowed::of(&[id])).await;
+                home.capture_begins().await;
+            }
+        });
+    }
+
+    #[test]
+    fn a_capture_that_begins_at_a_locked_screen_waits_for_the_unlock() {
+        try_all(async {
+            // Unlocked in the meantime, too.
+            for is_locked in [true, false] {
+                let (mut home, _) = with_capture(false, |_| ()).await;
+                home.is_locked(is_locked);
+                let locked = Capture::none(Reason::new(LOCKED, "the screen is locked"));
+                home.rig.mgr.handle_ctl(KvmCtl::CaptureOpened(locked)).await;
+                if is_locked {
+                    home.capture_waits().await;
+                    assert!(home.is_stopped());
+                    World::lock_changes(&home.world, false).await;
+                }
+                home.capture_begins().await;
+            }
+        });
+    }
+
+    #[test]
+    fn the_permissions_go_with_the_rights_but_not_for_a_pause() {
+        try_all(async {
+            let (mut home, all) = with_capture(true, |_| ()).await;
+            let desktop = home.rig.mgr.desktop().expect("a desktop");
+            let saved = || (desktop.token.is_saved(), desktop.capture.is_saved());
+            let save = || {
+                std::fs::write(&desktop.token.ours, "saved").expect("write");
+                std::fs::write(&desktop.capture.ours, "saved").expect("write");
+            };
+            let with = |receive, send, paused| KvmConfig {
+                receive,
+                send,
+                paused,
+                ..all.clone()
+            };
+            for (config, left) in [
+                (with(false, false, true), (true, true)),
+                (with(true, false, false), (true, true)),
+                (with(false, true, false), (false, true)),
+                (with(false, false, false), (false, false)),
+            ] {
+                save();
+                home.apply_all(config, Allowed::default()).await;
+                assert_eq!(saved(), left);
+                // The answer to a question that was open meanwhile.
+                for late in [
+                    KvmCtl::BackendOpened(Backend::none("late")),
+                    KvmCtl::CaptureOpened(Capture::Recording(Recorder::default())),
+                ] {
+                    save();
+                    home.rig.mgr.handle_ctl(late).await;
+                    assert_eq!(saved(), left);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn a_no_to_the_capture_stays_one_after_a_lock() {
+        try_all(async {
+            for said_no in [true, false] {
+                let mut home = Home::new(|_| ()).await;
+                let desktop = home.rig.mgr.desktop().expect("a desktop");
+                if said_no {
+                    desktop.capture.save("", false);
+                }
+                home.rig.mgr.sending.failed = true;
+                home.ends(true, PORTAL_GONE).await;
+                home.enter(1).await;
+                home.is_let_in(1).await;
+                assert_eq!(home.rig.mgr.sending.failed, said_no);
             }
         });
     }
@@ -580,16 +844,25 @@ mod tests {
     #[test]
     fn it_comes_back_when_the_service_started_on_a_locked_screen() {
         try_all(async {
-            for (is_locked, why) in [(false, "portal_refused"), (true, AFTER_LOCK)] {
+            let (no, broken) = ("portal_refused", "not_possible");
+            for (said, is_locked) in [(no, false), (no, true), (broken, false), (broken, true)] {
                 let mut home = Home::new(|_| ()).await;
-                home.world.borrow_mut().code = 2;
                 home.is_locked(is_locked);
-                home.open().await;
+                if said == no {
+                    home.world.borrow_mut().code = 2;
+                    home.open().await;
+                } else {
+                    // The lock came while it started, and the portal refused one of the next steps.
+                    let reason = Reason::new(broken, "AccessDenied");
+                    home.rig.mgr.backend = Backend::none("nothing yet");
+                    home.rig.mgr.opening = true;
+                    let opened = KvmCtl::BackendOpened(Backend::none(reason));
+                    home.rig.mgr.handle_ctl(opened).await;
+                }
                 home.known(1).await;
-                assert_eq!(home.why_now(), why);
+                assert_eq!(home.why_now(), if is_locked { AFTER_LOCK } else { said });
                 if !is_locked {
-                    // The user said no.
-                    home.stays_off(why).await;
+                    home.stays_off(said).await;
                     continue;
                 }
                 home.world.borrow_mut().code = 0;
@@ -716,7 +989,11 @@ mod tests {
             home.ends(true, PORTAL_GONE).await;
             home.is_locked(true);
             home.enter(1).await;
-            home.apply(false, false).await;
+            let paused = KvmConfig {
+                paused: true,
+                ..KvmConfig::default()
+            };
+            home.apply_all(paused, Allowed::default()).await;
             home.apply(true, true).await;
             home.is_sent_back(1, "not_now").await;
             home.why(AFTER_LOCK).await;

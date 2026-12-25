@@ -242,6 +242,9 @@ pub enum Told {
     Home,
     /// See [`Captured::Anew`].
     Anew,
+    /// See [`Captured::Ended`]. Only our own portal says it.
+    #[cfg(feature = "kvm-portal")]
+    Ended,
 }
 
 enum Inner {
@@ -324,16 +327,22 @@ type Next = Option<Result<(CaptureHandle, CaptureEvent), CaptureError>>;
 /// Just inside the edge, so that the next touch counts.
 const INSIDE: f64 = 1.0;
 
+fn edges(watch: &Watch) -> Vec<Edge> {
+    let back = watch.back.filter(|back| !watch.placed.contains(back));
+    watch.placed.iter().copied().chain(back).collect()
+}
+
 impl WaylandCapture {
     pub async fn open() -> Result<Self, Reason> {
-        info!("kvm: on GNOME and KDE the desktop now asks whether it may capture the input");
+        info!("kvm: on GNOME and KDE the desktop may ask now whether it may capture the input");
         let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
         let gnome = desktop.split(':').any(|name| name == "GNOME");
         let ask: Ask = |edge| Box::pin(held_at_home(None, edge, LIMIT));
         #[cfg(feature = "kvm-portal")]
         if gnome
             && let Ok(bus) = crate::dbus::bus_path()
-            && let Some(portal) = Portal::open(&bus).await?
+            && let token = super::remote_desktop::Token::of_capture()?
+            && let Some(portal) = Portal::open(&bus, &token).await?
         {
             return Ok(Self::with(Inner::Portal(Box::new(portal)), Some(ask)));
         }
@@ -388,10 +397,23 @@ impl WaylandCapture {
         }
     }
 
+    /// Whether [`Self::watch`] may wait for an answer of the user: through a portal the library asks for each other set of
+    /// edges, and also when one goes.
+    pub fn may_ask(&self, watch: &Watch) -> bool {
+        match &self.inner {
+            #[cfg(feature = "kvm-portal")]
+            Inner::Portal(_) => false,
+            Inner::Library(library) => {
+                let edges = edges(watch);
+                let has = |edge: &Edge| library.handles.iter().any(|(_, e)| e == edge);
+                edges.len() != library.handles.len() || !edges.iter().all(has)
+            }
+        }
+    }
+
     pub async fn watch(&mut self, watch: &Watch) -> Result<(), String> {
         self.watch = watch.clone();
-        let back = watch.back.filter(|back| !watch.placed.contains(back));
-        let edges: Vec<_> = watch.placed.iter().copied().chain(back).collect();
+        let edges = edges(watch);
         match &mut self.inner {
             #[cfg(feature = "kvm-portal")]
             Inner::Portal(portal) => {
@@ -704,6 +726,8 @@ impl WaylandCapture {
                     return Captured::Closed(e.into());
                 }
                 Ok(Told::Anew) => Some(Captured::Anew),
+                #[cfg(feature = "kvm-portal")]
+                Ok(Told::Ended) => Some(Captured::Ended),
                 #[cfg(feature = "drag")]
                 Ok(Told::Home) if self.drag.ending.is_some() => self.drag(DragSeen::Home).await,
                 Ok(Told::Lost) if self.mode == Mode::Driving => {
@@ -1190,6 +1214,27 @@ mod tests {
         }
     }
 
+    /// The library waits for the answer, so the rest must not wait for the library.
+    #[tokio::test]
+    async fn the_library_may_ask_for_each_other_set_of_edges() {
+        use Edge::{Left, Right};
+        let at = |edges: &[Edge]| Watch {
+            placed: edges.to_vec(),
+            ..Watch::default()
+        };
+        let mut c = gnome(free).await;
+        for (before, now, asks) in [
+            (&[][..], &[Right][..], true),
+            (&[Right], &[Right], false),
+            (&[Right], &[Left], true),
+            (&[Right, Left], &[Right], true),
+            (&[Right, Left], &[Left, Right], false),
+        ] {
+            c.watch(&at(before)).await.expect("watch");
+            assert_eq!(c.may_ask(&at(now)), asks, "{before:?} {now:?}");
+        }
+    }
+
     #[tokio::test]
     async fn a_button_that_home_holds_is_let_go_there() {
         let mut c = gnome(free).await;
@@ -1429,6 +1474,27 @@ mod tests {
             assert_eq!(c.mode, Mode::Free, "what comes next is not for us");
             c.injected = None;
         }
+    }
+
+    /// It must not begin again by itself: it may have been somebody who stopped it.
+    #[cfg(feature = "kvm-portal")]
+    #[test]
+    fn where_the_permission_is_saved_an_end_is_no_change() {
+        use crate::kvm::edge_portal::tests::{ready, try_all};
+
+        try_all(async {
+            for (version, end) in [("50.1", Captured::Anew), ("51.2", Captured::Ended)] {
+                let (desk, portal) = ready(version).await;
+                let mut c = WaylandCapture::with(Inner::Portal(Box::new(portal)), None);
+                let other = Watch {
+                    placed: vec![Edge::Left],
+                    ..Watch::default()
+                };
+                assert!(!c.may_ask(&other), "only the library waits");
+                desk.ends().await;
+                assert_eq!(c.soon().await, end);
+            }
+        });
     }
 
     #[cfg(feature = "kvm-portal")]

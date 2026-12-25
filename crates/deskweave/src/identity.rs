@@ -80,6 +80,9 @@ pub struct KvmConfig {
     /// The devices that may get dragged files. No setting: [`crate::features::Features::config`] fills it.
     #[serde(skip)]
     pub drags: Vec<String>,
+    /// Everything is off for now. No setting either.
+    #[serde(skip)]
+    pub paused: bool,
 }
 
 impl Default for KvmConfig {
@@ -91,6 +94,7 @@ impl Default for KvmConfig {
             cross_modifier: "none".to_owned(),
             swap_control: false,
             drags: Vec::new(),
+            paused: false,
         }
     }
 }

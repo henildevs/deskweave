@@ -61,6 +61,10 @@ pub enum Captured {
     BackendEnded(String),
     /// The screens or the edges have changed, and this desktop needs a new capture for that.
     Anew,
+    /// The desktop ended it, because of a lock or because somebody stopped it. Another one would begin without a question
+    /// (GNOME from 51.2 on).
+    #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+    Ended,
 }
 
 /// Which edges matter at the moment.
@@ -202,6 +206,18 @@ impl Capture {
             Self::Windows(_) => super::windows_capture::is_scroll_lock_on(),
             #[cfg(test)]
             Self::Recording(r) => r.is_scroll_lock_on.get(),
+            _ => false,
+        }
+    }
+
+    /// Whether [`Self::watch`] may wait for an answer of the user.
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+    pub fn may_ask(&self, watch: &Watch) -> bool {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Wayland(c) => c.may_ask(watch),
+            #[cfg(test)]
+            Self::Recording(r) => r.asks.get() && *r.watched.borrow() != *watch,
             _ => false,
         }
     }
@@ -408,6 +424,8 @@ pub mod tests {
         pub injected: Rc<std::cell::Cell<u32>>,
         pub is_wayland: Rc<std::cell::Cell<bool>>,
         pub is_away: Rc<std::cell::Cell<bool>>,
+        /// It asks the user before it takes other edges.
+        pub asks: Rc<std::cell::Cell<bool>>,
         pub is_scroll_lock_on: Rc<std::cell::Cell<bool>>,
         #[cfg(feature = "drag")]
         pub system: Rc<RefCell<Option<std::sync::Arc<dyn super::super::carry::System>>>>,
@@ -426,7 +444,11 @@ pub mod tests {
 
         pub fn watch(&self, watch: &Watch) -> Result<(), String> {
             *self.watched.borrow_mut() = watch.clone();
-            Ok(())
+            self.asks.set(false);
+            match self.refuses.borrow().clone() {
+                Some(reason) => Err(reason.text),
+                None => Ok(()),
+            }
         }
 
         pub fn start(&self) -> Result<(), Reason> {
