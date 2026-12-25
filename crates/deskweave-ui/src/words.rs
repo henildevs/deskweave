@@ -560,7 +560,7 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
         "desktop_ended" => (
             "Your desktop ended it",
             concat!(
-                "The screen may have been locked, or somebody stopped it. It stays off until you turn it on again here, or until ",
+                "The screen may have been locked, somebody may have stopped it, or the desktop crashed. It stays off until you turn it on again here, or until ",
                 name!(),
                 " starts again."
             ),

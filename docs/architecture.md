@@ -408,7 +408,7 @@ holds changed copies of other people's packages, each with its licence and the r
   So the right `be-controlled` is the only gate. A new device does not have it: until somebody gives it on this computer, Weave does not even connect to the desktop for this, and nothing that such
   a device sends moves or types anything. When it is taken away, all that is held is let go. A desktop without `zwlr_virtual_pointer_manager_v1` and `zwp_virtual_keyboard_manager_v1`, and without a
   portal for it, cannot be controlled, and the app says that ("Not possible on this desktop").
-  What is typed goes to a lock screen, too, as from a real keyboard. Of several layouts in one keymap the first one is used: these protocols do not tell which one is on. Nor do they tell Num Lock:
+  What is typed goes to a lock screen, too, as from a real keyboard. Another keymap is followed, but of several layouts in one keymap the first one is used: these protocols do not tell which one is on. Nor do they tell Num Lock:
   until it is pressed on the other computer, the keypad sends arrows. If Weave is killed (`SIGKILL`) with a mouse button held, the button can stay pressed.
   The same if the right is taken away while the desktop stands still for longer than 2 s; what its socket has already still arrives if it goes on sooner. When the desktop ends, the app
   says so, and it stays off until `be-controlled` is allowed again or Weave starts.

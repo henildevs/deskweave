@@ -45,6 +45,8 @@ const PLAIN: &str = "xkb_keymap { xkb_keycodes { include \"evdev+aliases(qwerty)
     xkb_symbols { include \"pc+us+inet(evdev)\" }; };";
 /// The modifier `Lock`, which is Caps Lock.
 const LOCK: u32 = 2;
+const SHIFT: u32 = 1;
+const NUM: u32 = 16;
 
 /// The keys that change a modifier: which bit, and whether it is a lock.
 type Modifiers = HashMap<u16, (u32, bool)>;
@@ -62,17 +64,18 @@ fn plain() -> Modifiers {
         (126, 64),
     ];
     let held = held.map(|(code, bit)| (code, (bit, false)));
-    let locks = [(58, (LOCK, true)), (69, (16, true))];
+    let locks = [(58, (LOCK, true)), (69, (NUM, true))];
     held.into_iter().chain(locks).collect()
 }
 
-/// The keysyms that change a modifier, with their numbers, and whether it is a lock.
-const KEYSYMS: [(&str, u32, bool); 17] = [
+/// The keysyms that change a modifier, with their numbers, and whether it can be a lock.
+const KEYSYMS: [(&str, u32, bool); 18] = [
     ("Shift_L", 0xffe1, false),
     ("Shift_R", 0xffe2, false),
     ("Control_L", 0xffe3, false),
     ("Control_R", 0xffe4, false),
     ("Caps_Lock", 0xffe5, true),
+    ("Shift_Lock", 0xffe6, true),
     ("Meta_L", 0xffe7, false),
     ("Meta_R", 0xffe8, false),
     ("Alt_L", 0xffe9, false),
@@ -137,8 +140,13 @@ fn modifiers_of(keymap: &str) -> Option<Modifiers> {
         }
     }
     let has = |code: u16| syms.iter().any(|(name, _)| codes.get(name) == Some(&code));
-    // 1, Q, A and Z.
-    if ![2, 16, 30, 44].into_iter().all(has) {
+    // 1, Q, A and Z. In a few layouts one of them is empty.
+    if [2, 16, 30, 44]
+        .into_iter()
+        .filter(|code| has(*code))
+        .count()
+        < 3
+    {
         return None;
     }
     let mut keys = Modifiers::new();
@@ -151,12 +159,21 @@ fn modifiers_of(keymap: &str) -> Option<Modifiers> {
         };
         let bit = bits.get(name).or_else(|| bits.get(same()?.0));
         if let (Some(bit), Some(code)) = (bit, codes.get(name)) {
-            keys.insert(*code, (*bit, KEYSYMS[sym].2));
+            let (name, _, is_lock) = KEYSYMS[sym];
+            // In `de(neo)` left Shift also stands under `Lock`, for Shift with Shift.
+            let bit = if name.starts_with("Shift") {
+                SHIFT
+            } else {
+                *bit
+            };
+            // Caps Lock can be one more Control, which is only held.
+            let is_lock = is_lock && bit & (SHIFT | LOCK | NUM) != 0;
+            keys.insert(*code, (bit, is_lock));
         }
     }
     let has_shift = [42, 54]
         .iter()
-        .any(|code| keys.get(code).is_some_and(|k| k.0 == 1));
+        .any(|code| keys.get(code).is_some_and(|k| k.0 == SHIFT));
     has_shift.then_some(keys)
 }
 
@@ -457,6 +474,8 @@ impl Reader for VirtualInput {
             }
             InjectOp::ScrollSmooth { axis, value } => self.scroll(time, axis, value, None),
             InjectOp::Warp { edge, position } => {
+                // That of the last computer. If this one tells its own, that comes right after.
+                self.caps_lock(false);
                 if self.enter(time, edge, position).is_none() {
                     return false;
                 }
@@ -648,89 +667,55 @@ mod tests {
 
     use super::*;
 
-    /// As libxkbcommon writes it, with names or with numbers. On code 58 is `caps`.
-    fn keymap(is_new: bool, caps: &str, right_alt: &str) -> String {
-        let keys = [
-            ("AE01", 2, "1, exclam"),
-            ("AD01", 16, "q, Q"),
-            ("AC01", 30, "a, A"),
-            ("AB01", 44, "z, Z"),
-            ("LFSH", 42, "Shift_L"),
-            ("RTSH", 54, "Shift_R"),
-            ("LCTL", 29, "Control_L"),
-            ("LALT", 56, "Alt_L, Meta_L"),
-            ("RALT", 100, right_alt),
-            ("LWIN", 125, "Super_L"),
-            ("CAPS", 58, caps),
-            ("NMLK", 69, "Num_Lock"),
-            ("LVL3", 84, "ISO_Level3_Shift"),
-            ("I240", 232, "NoSymbol"),
-        ];
-        let codes =
-            keys.map(|(name, code, _)| format!("\t<{name}>               = {};\n", code + 8));
-        let syms = keys.map(|(name, _, syms)| {
-            let all = syms.split(", ").map(|sym| match modifier(sym) {
-                Some(i) if is_new => format!("{:#x}", KEYSYMS[i].1),
-                _ => sym.to_owned(),
-            });
-            let syms = all.collect::<Vec<_>>().join(", ");
-            match is_new {
-                true => format!(
-                    "\tkey <{name}> {{\n\t\ttype[1]= \"TWO_LEVEL\",\n\t\tsymbols[1]= [ {syms} ],\n\t\tactions[1]= [ NoAction() ]\n\t}};\n"
-                ),
-                false => format!("\tkey <{name}>               {{\t[ {syms} ] }};\n"),
-            }
-        });
-        format!(
-            "xkb_keymap {{\nxkb_keycodes \"(unnamed)\" {{\n\tminimum = 8;\n\tmaximum = 255;\n{}\tindicator 1 = \"Caps Lock\";\n}};\n\
-             xkb_types \"(unnamed)\" {{\n\tvirtual_modifiers NumLock,Alt;\n\ttype \"ONE_LEVEL\" {{\n\t\tmodifiers= none;\n\t}};\n}};\n\
-             xkb_symbols \"(unnamed)\" {{\n\tname[Group1]=\"English (US)\";\n\n{}\
-             \tmodifier_map Shift {{ <LFSH>, <RTSH> }};\n\tmodifier_map Lock {{ <CAPS> }};\n\tmodifier_map Control {{ <LCTL> }};\n\
-             \tmodifier_map Mod1 {{ <LALT>, <RALT> }};\n\tmodifier_map Mod2 {{ <NMLK> }};\n\tmodifier_map Mod4 {{ <LWIN> }};\n\
-             \tmodifier_map Mod5 {{ <LVL3> }};\n}};\n}};\n\0",
-            codes.concat(),
-            syms.concat(),
-        )
-    }
+    const US: &str = include_str!("keymaps/us.xkb");
 
+    /// What libxkbcommon itself says about them. The first two have names, the others numbers.
     #[test]
     fn a_keymap_says_which_keys_are_modifiers() {
-        for is_new in [false, true] {
-            let all = modifiers_of(&keymap(is_new, "Caps_Lock", "Alt_R")).expect("whole");
+        let (third, fifth) = ((128, false), (32, false));
+        let more = [(84, third), (195, fifth)];
+        let neo = [(43, third), (58, third), (86, fifth), (100, fifth)];
+        for (name, keymap, differs) in [
+            ("us", US, &[][..]),
+            ("neo", include_str!("keymaps/neo.xkb"), &neo),
+            ("ucw", include_str!("keymaps/ucw.xkb"), &[]),
+            // Right Alt stands in no `modifier_map`.
+            ("ori", include_str!("keymaps/ori.xkb"), &[(100, third)]),
+            // Right Alt is the third level only in the second layout.
+            ("us,de", include_str!("keymaps/us_de.xkb"), &[]),
+            (
+                "caps:ctrl_modifier",
+                include_str!("keymaps/caps_is_control.xkb"),
+                &[(58, (4, false))],
+            ),
+            (
+                "caps:shiftlock",
+                include_str!("keymaps/shift_lock.xkb"),
+                &[(58, (1, true))],
+            ),
+        ] {
             let mut want = plain();
-            for not_there in [97, 126] {
-                want.remove(&not_there);
+            want.extend(more.iter().chain(differs).copied());
+            if name == "neo" {
+                want.remove(&69);
             }
-            want.insert(84, (128, false));
-            assert_eq!(all, want, "{is_new}");
-            // Caps Lock is one more Control, as many like it.
-            let all = modifiers_of(&keymap(is_new, "Control_L", "Alt_R")).expect("whole");
-            assert!(!all[&58].1);
-        }
-    }
-
-    /// Right Alt of a German keyboard stands in no `modifier_map`.
-    #[test]
-    fn right_alt_is_the_third_level_if_the_layout_has_one() {
-        for is_new in [false, true] {
-            let text =
-                keymap(is_new, "Caps_Lock", "ISO_Level3_Shift").replace("<LALT>, <RALT>", "<LALT>");
-            assert_eq!(modifiers_of(&text).expect("whole")[&100], (128, false));
+            assert_eq!(modifiers_of(keymap), Some(want), "{name}");
         }
     }
 
     #[test]
     fn half_a_keyboard_does_not_count() {
-        let whole = keymap(true, "Caps_Lock", "Alt_R");
-        let symbols = whole.find("xkb_symbols").expect("there");
+        let symbols = US.find("xkb_symbols").expect("there");
+        let one_less = US.replace("[ q, Q ]", "[ NoSymbol, NoSymbol ]");
+        assert!(one_less != US && modifiers_of(&one_less).is_some());
         for text in [
             "",
             "\0",
             PLAIN,
-            &whole[..symbols],
-            &whole[..whole.len() / 2],
-            &whole.replace("Shift", "Lock"),
-            &whole.replace("[ q, Q ]", "[ NoSymbol, NoSymbol ]"),
+            &US[..symbols],
+            &US[..symbols + 100],
+            &US.replace("Shift", "Lock"),
+            &one_less.replace("[ a, A ]", "[ NoSymbol, NoSymbol ]"),
             // As `wtype x` makes it.
             "xkb_keymap { xkb_keycodes { <K1> = 9; }; xkb_symbols { key <K1> { [ x ] }; }; };",
         ] {
@@ -778,7 +763,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_desktop_without_these_protocols_is_told_from_one_that_hangs() {
-        for names in [&[][..], &["wl_seat", "zwp_virtual_keyboard_manager_v1"]] {
+        for names in [
+            &[][..],
+            &["wl_seat", "zwp_virtual_keyboard_manager_v1"],
+            &["wl_seat", "zwlr_virtual_pointer_manager_v1"],
+        ] {
             let error = VirtualInput::on(desktop(names).0).await.err();
             assert_eq!(error.as_deref(), Some("no virtual pointer and keyboard"));
         }
