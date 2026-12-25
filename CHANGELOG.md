@@ -1,5 +1,31 @@
 # What is new in Weave
 
+## Next
+
+**Weave runs on Windows 11 now.** It is one file: a double click installs it, only for you and without an administrator. Nobody has signed the file, so Windows warns
+at the first start. [Installing Weave](https://github.com/henildevs/deskweave/blob/main/docs/install.md#windows) says why, and what you can do.
+
+This is the first version for Windows. It was tried a lot on GitHub's machines, and only a little by hand so far. If something goes wrong, please
+[tell us](https://github.com/henildevs/deskweave/issues).
+
+**What a computer with Windows can do**
+
+- Share one mouse and keyboard with your other computers, both ways: push the pointer over the edge, and go on over there. This works with Linux, a
+  Mac, or another computer with Windows. Capitals come out right there, too, when Caps Lock is on at one computer only.
+- Bring your mouse home by itself when the computer is locked, asks for permission, goes to sleep, or has a program in front that was opened as
+  administrator. The app says why.
+- Copy a text or a picture here, and paste it there, both ways.
+- Send files and whole folders, and receive them. Files that you drag over the edge on a Mac, or on Linux with GNOME, arrive there, too.
+- Join your Android phone: files, what you copy, and its messages in the app.
+- Show how things are with an icon beside the clock, and start when you log in.
+
+**What does not work on Windows yet**
+
+- Dragging files over the edge from Windows to another computer. Drop them on the device in the app instead.
+- Pop-ups for the messages of your phone.
+- Control over the lock screen, over the question "Do you want to allow", and over programs opened as administrator. Windows allows that to no
+  ordinary program, and Weave does not get around it.
+
 ## 0.1.2
 
 - Files that you drag to a Linux computer are no longer easy to miss: each drag has its own pop-up, right away and also over a film that

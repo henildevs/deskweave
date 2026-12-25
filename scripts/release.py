@@ -20,8 +20,8 @@ from unittest import mock
 ROOT = pathlib.Path(__file__).parent.parent
 FILES = ["deskweave-linux-x86_64.deb", "deskweave-linux-x86_64.rpm", "deskweave-mac-universal.dmg"]
 # The switch for Windows. False: a release has no file for Windows, and says nothing about it. ci.yml makes and tries the
-# installer all the same. To turn it on, after plan 19h3: True here, and the link in docs/install.md and README.md.
-WINDOWS = False
+# installer all the same. The links in docs/install.md and README.md have to go with it.
+WINDOWS = True
 WINDOWS_FILE = "deskweave-windows-x86_64.exe"
 
 # Below the section of CHANGELOG.md. The links count from the moment the release is public, which makes the tag.
@@ -37,8 +37,12 @@ TEXT = """
 **On a Mac:** Apple has not checked this app, so macOS stops it at the first start. In
 [Installing {name}]({page}) stands what it says and what you can do, and also how to update and remove {name}, and
 how to check where a file comes from.
+{windows_too}"""
+WINDOWS_TEXT = f"| `{WINDOWS_FILE}` | Windows 11, Intel, AMD and ARM |\n"
+WINDOWS_TOO = """
+**On Windows:** nobody has signed this file, so Windows does not know who made it, and warns when you open it. The same page
+says why, and what you can do.
 """
-WINDOWS_TEXT = f"| `{WINDOWS_FILE}` | Windows 11, Intel and AMD |\n"
 
 
 def section(changelog, version):
@@ -87,7 +91,7 @@ def main(notes):
         sys.exit(1)
     page = f"https://github.com/{repo}/blob/v{version}/docs/install.md"
     pathlib.Path(notes).write_text(section(changelog, version) + "\n" + TEXT.format(
-        name=name, page=page, windows=WINDOWS_TEXT if WINDOWS else ""))
+        name=name, page=page, windows=WINDOWS_TEXT * WINDOWS, windows_too=WINDOWS_TOO * WINDOWS))
     print(f"version={version}\ntitle={name} {version}\nwindows={str(WINDOWS).lower()}")
 
 
@@ -174,7 +178,8 @@ def self_test():
             main(f"{folder}/notes.md")
             notes = pathlib.Path(folder, "notes.md").read_text()
         assert f"\nwindows={'true' if on else 'false'}\n" in said.getvalue(), said.getvalue()
-        assert f"Apple silicon |\n{WINDOWS_TEXT * on}\n" in notes and (WINDOWS_FILE in notes) == on, notes
+        assert f"Apple silicon |\n{WINDOWS_TEXT * on}\n" in notes and notes.endswith(f"comes from.\n{WINDOWS_TOO * on}"), notes
+        assert (WINDOWS_FILE in notes) == ("On Windows" in notes) == on, notes
     features = [re.search(r"^  WINDOWS_FEATURES: (.*)$", (ROOT / f".github/workflows/{name}.yml").read_text(), re.M)[1] for name in ("ci", "release")]
     assert features[0] == features[1]
     assert f"    if: {here} " in jobs["check"]

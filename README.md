@@ -1,4 +1,4 @@
-<a href="#get-weave"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/weave-dark.svg"><img src="docs/images/readme/weave-light.svg" width="100%" align="top" alt="Weave. All your devices. One desk. For Linux, Mac and your Android phone. One mouse and keyboard: push the pointer over the edge, and it goes on over there. One clipboard: copy here, paste there. Any file: drop it on a device, whole folders, too. Your phone, too: see its messages here, and answer them here. It stays home: no account, no server, and you allow each thing."></picture></a>
+<a href="#get-weave"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/weave-dark.svg"><img src="docs/images/readme/weave-light.svg" width="100%" align="top" alt="Weave. All your devices. One desk. For Linux, Mac, Windows and your Android phone. One mouse and keyboard: push the pointer over the edge, and it goes on over there. One clipboard: copy here, paste there. Any file: drop it on a device, whole folders, too. Your phone, too: see its messages here, and answer them here. It stays home: no account, no server, and you allow each thing."></picture></a>
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/window-dark.png"><img src="docs/images/readme/window-light.png" width="100%" alt="The app: this computer, a MacBook beside it, and what the MacBook may use"></picture>
 
@@ -11,8 +11,8 @@ Screens and sound come later.
 |---|---|---|
 | **Linux** (Intel or AMD, X11 and Wayland) | [.deb](https://github.com/henildevs/deskweave/releases/latest/download/deskweave-linux-x86_64.deb) or [.rpm](https://github.com/henildevs/deskweave/releases/latest/download/deskweave-linux-x86_64.rpm) | [Install it](docs/install.md#linux) |
 | **Mac** (macOS 13 or newer, Intel and Apple silicon) | [.dmg](https://github.com/henildevs/deskweave/releases/latest/download/deskweave-mac-universal.dmg) | [Allow the first start](docs/install.md#mac) |
+| **Windows** (Windows 11, Intel, AMD and ARM) | [.exe](https://github.com/henildevs/deskweave/releases/latest/download/deskweave-windows-x86_64.exe) | [Allow the first start](docs/install.md#windows) |
 | **Android phone** (LineageOS included) | [KDE Connect](https://kdeconnect.kde.org/download.html), a free app | Pair it in Weave |
-| **Windows** | is being built | [Progress](https://github.com/henildevs/deskweave/wiki/Progress) |
 
 > [!NOTE]
 > Weave is young, and things may still change. If something goes wrong, please [tell us](https://github.com/henildevs/deskweave/issues).

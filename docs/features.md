@@ -230,8 +230,8 @@ the command says so, and nothing is sent. The window has no "Send a folder" ther
 
 On Linux each new one pops up on the desktop, with its icon and its buttons. If the desktop has a
 field for replies (KDE Plasma has one, GNOME does not), you can reply there. Closing a pop-up
-changes nothing on the phone. On a Mac nothing pops up yet; use the commands there. They work on
-both:
+changes nothing on the phone. On a Mac and on Windows nothing pops up yet: see them in the app, or use the commands. They work
+on all systems:
 
 - `deskweave notifications` lists them, the newest first, each with a number.
 - `deskweave notifications dismiss <number>` takes one away, on the phone too if the phone allows it.
