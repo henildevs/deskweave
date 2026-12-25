@@ -20,6 +20,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use super::*;
 
+#[path = "windows_drives.rs"]
+mod drives;
+
 const LEFT: u16 = 272;
 const RIGHT: u16 = 273;
 const SHIFT: u16 = 42;
@@ -146,10 +149,7 @@ impl Screen {
     fn settle(&self) {
         by_hand(VK_F24, 0);
         by_hand(VK_F24, KEYEVENTF_KEYUP);
-        wait_until("the window gets keys", || {
-            let got = GOT.lock().unwrap();
-            got.iter().any(|text| text.starts_with("up 87"))
-        });
+        gets_up("87");
         GOT.lock().unwrap().clear();
     }
 
@@ -185,8 +185,36 @@ impl Screen {
             std::thread::sleep(Duration::from_millis(5));
         }
         let got: Vec<String> = GOT.lock().unwrap().drain(..).collect();
-        assert_eq!(got, want);
+        assert_eq!(got, want, "in front: {}", front());
     }
+}
+
+/// The window of the test hears that this key was let go.
+#[track_caller]
+fn gets_up(number: &str) {
+    let text = format!("up {number}");
+    let deadline = Instant::now() + common::WAIT_TIMEOUT;
+    while !GOT.lock().unwrap().iter().any(|got| got.starts_with(&text)) {
+        assert!(
+            Instant::now() < deadline,
+            "{text} is missing, in front: {}",
+            front()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Which window has the keyboard, for the words of a test that fails.
+fn front() -> String {
+    let mut name = [0; 100];
+    // SAFETY: the list has the length that is named.
+    let len = unsafe { GetClassNameW(GetForegroundWindow(), name.as_mut_ptr(), 100) };
+    let name = String::from_utf16_lossy(&name[..len as usize]);
+    format!(
+        "{name:?} of program {}, this is {}",
+        in_front(),
+        std::process::id()
+    )
 }
 
 impl Drop for Screen {
@@ -1047,6 +1075,35 @@ fn a_program_with_fewer_rights() {
     }
 }
 
+/// The program whose window has the keyboard.
+fn in_front() -> u32 {
+    let mut id = 0;
+    // SAFETY: they only ask.
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut id) };
+    id
+}
+
+/// It ends when it is dropped, because its input ends then.
+fn ordinary_in_front(folder: &std::path::Path) -> std::process::Child {
+    // It closes the start menu, which has more rights, too.
+    drop(Screen::open());
+    let tests = std::env::current_exe().expect("this program");
+    let ordinary = Command::new(with_fewer_rights(&tests, folder))
+        .args(["--exact", "by_windows::a_program_with_fewer_rights"])
+        .env(PROGRAM, "1")
+        .stdin(std::process::Stdio::piped())
+        // Its lines would get between those of the tests, which CI counts.
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("start");
+    wait_until("the ordinary program is in front", || {
+        in_front() == ordinary.id()
+    });
+    // SAFETY: takes numbers. Now a window may come to the front without a click, which would be a hand here.
+    unsafe { SystemParametersInfoW(SPI_SETFOREGROUNDLOCKTIMEOUT, 0, null_mut(), 0) };
+    ordinary
+}
+
 #[test]
 fn a_program_with_more_rights_gives_the_pointer_back() {
     let Some(_guard) = on_windows("windows_raised") else {
@@ -1060,28 +1117,7 @@ fn a_program_with_more_rights_gives_the_pointer_back() {
         ..DaemonOptions::default()
     });
     let mut driver = Driver::new(&daemon);
-    // It closes the start menu, which has more rights, too.
-    drop(Screen::open());
-    let tests = std::env::current_exe().expect("this program");
-    let mut ordinary = Command::new(with_fewer_rights(&tests, folder.path()))
-        .args(["--exact", "by_windows::a_program_with_fewer_rights"])
-        .env(PROGRAM, "1")
-        .stdin(std::process::Stdio::piped())
-        // Its lines would get between those of the tests, which CI counts.
-        .stdout(std::process::Stdio::null())
-        .spawn()
-        .expect("start");
-    // SAFETY: they only ask.
-    let in_front = || unsafe {
-        let mut id = 0;
-        GetWindowThreadProcessId(GetForegroundWindow(), &mut id);
-        id
-    };
-    wait_until("the ordinary program is in front", || {
-        in_front() == ordinary.id()
-    });
-    // SAFETY: takes numbers. Now a window may come to the front without a click, which would be a hand here.
-    unsafe { SystemParametersInfoW(SPI_SETFOREGROUNDLOCKTIMEOUT, 0, null_mut(), 0) };
+    let mut ordinary = ordinary_in_front(folder.path());
     driver.enter("left", 0.5);
     driver.key(SHIFT, true);
     driver.done();

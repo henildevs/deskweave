@@ -4,53 +4,34 @@
 //! when another program comes to the front or the desktop changes. It only listens, so it holds nothing up. While nobody
 //! drives, nothing of this is there.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::io::Error;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::ptr::{null, null_mut};
-use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::SeqCst};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::thread;
 use std::time::Duration;
 
 use deskweave_core::pipe;
-use log::warn;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::time::{Instant, timeout_at};
-use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, HWND, LPARAM, LRESULT, WPARAM};
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, HWND};
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
 };
-use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows_sys::Win32::UI::Input::{
-    GetRawInputData, HRAWINPUT, MOUSE_MOVE_ABSOLUTE, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER,
-    RAWKEYBOARD, RAWMOUSE, RID_INPUT, RIDEV_INPUTSINK, RIM_TYPEKEYBOARD, RIM_TYPEMOUSE,
-    RegisterRawInputDevices,
+    MOUSE_MOVE_ABSOLUTE, RAWINPUT, RAWKEYBOARD, RAWMOUSE, RIM_TYPEKEYBOARD, RIM_TYPEMOUSE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EVENT_SYSTEM_DESKTOPSWITCH,
-    EVENT_SYSTEM_FOREGROUND, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
-    HWND_MESSAGE, MSG, PM_NOREMOVE, PeekMessageW, PostMessageW, RI_KEY_BREAK, RI_KEY_E0,
-    RegisterClassW, SM_REMOTESESSION, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE, WM_INPUT, WNDCLASSW,
+    GetForegroundWindow, GetWindowThreadProcessId, RI_KEY_BREAK, RI_KEY_E0, SM_REMOTESESSION,
 };
-use windows_sys::core::w;
 
 use super::capture::Captured;
 use super::lane::EventKind;
 use super::windows::{MARK, metric, pointer};
+use super::windows_input::{Ear, Listener};
 use super::windows_keys::scan_code;
 use crate::features::Reason;
 
 /// The daemon waits so long until the thread listens. Nobody is driven who cannot take the mouse back.
 const START_WAIT: Duration = Duration::from_secs(2);
-/// So long the thread rests when it has read all input, because Windows reports the moves of the other computer to it, too.
-/// At 500 moves a second the daemon takes 5.2 % of a processor core with it, 8.0 % without, and 5.0 % if nobody listens (x64).
-/// A hand here is noticed up to this much later.
-const REST: Duration = Duration::from_millis(10);
-/// Mouse and keyboard, as Windows numbers the kinds of devices.
-const KINDS: [u16; 2] = [2, 6];
 /// Escape and what is held with it: only these keys mean something while another computer drives, see
 /// [`super::keys`]. No other key gets further than this file.
 const OURS: [u16; 9] = [1, 29, 97, 56, 100, 125, 126, 42, 54];
@@ -102,15 +83,9 @@ fn is_denied(e: &Error) -> bool {
     e.raw_os_error() == Some(ERROR_ACCESS_DENIED.cast_signed())
 }
 
-struct Shared {
-    /// 0: it does not listen.
-    window: AtomicIsize,
-    is_off: AtomicBool,
-}
-
 /// The daemon's side. The thread ends when this is dropped.
 pub struct Watch {
-    shared: Arc<Shared>,
+    listener: Listener,
     news: UnboundedReceiver<Captured>,
     /// Until then it has to listen. `None`: it does.
     until: Option<Instant>,
@@ -120,17 +95,13 @@ impl Watch {
     /// Does not wait for the thread. If that cannot work, [`Self::next`] says so.
     pub fn open() -> Self {
         let (tell, news) = mpsc::unbounded_channel();
-        let shared = Arc::new(Shared {
-            window: AtomicIsize::new(0),
-            is_off: AtomicBool::new(false),
-        });
-        let theirs = Arc::clone(&shared);
-        let run = move || run(&theirs, tell);
-        if let Err(e) = thread::Builder::new().name("input".to_owned()).spawn(run) {
-            warn!("kvm: no thread for the mouse here: {e}");
-        }
+        let here = Here {
+            tell,
+            place: Cell::new(None),
+        };
+        // Mouse and keyboard.
         Self {
-            shared,
+            listener: Listener::open(&[2, 6], here),
             news,
             until: Some(Instant::now() + START_WAIT),
         }
@@ -142,22 +113,11 @@ impl Watch {
         if let Some(until) = self.until {
             match timeout_at(until, self.news.recv()).await {
                 Ok(news) => return news.unwrap_or_else(is_lost),
-                Err(_) if self.shared.window.load(SeqCst) == 0 => return is_lost(),
+                Err(_) if !self.listener.listens() => return is_lost(),
                 Err(_) => self.until = None,
             }
         }
         self.news.recv().await.unwrap_or_else(is_lost)
-    }
-}
-
-impl Drop for Watch {
-    fn drop(&mut self) {
-        self.shared.is_off.store(true, SeqCst);
-        let window = self.shared.window.load(SeqCst);
-        if window != 0 {
-            // SAFETY: only numbers go over. If the window is gone, Windows refuses it.
-            unsafe { PostMessageW(window as HWND, WM_APP, 0, 0) };
-        }
     }
 }
 
@@ -168,151 +128,18 @@ struct Here {
     place: Cell<Option<(i32, i32)>>,
 }
 
-thread_local! {
-    static HERE: RefCell<Option<Rc<Here>>> = const { RefCell::new(None) };
-}
-
-fn run(shared: &Shared, tell: UnboundedSender<Captured>) {
-    // Raw input goes to one window of a program. So the next thread waits until the last one has given it back.
-    static ONLY_ONE: Mutex<()> = Mutex::new(());
-    let _only_one = ONLY_ONE.lock().unwrap_or_else(PoisonError::into_inner);
-    if shared.is_off.load(SeqCst) {
-        return;
-    }
-    let class = w!("deskweaved input");
-    // SAFETY: the name ends with a zero. Window and hooks belong to this thread and are gone at the end of it, and the
-    // functions that Windows calls have the types that it asks for.
-    unsafe {
-        let program = GetModuleHandleW(null());
-        // The second time it is there already, and Windows refuses it.
-        RegisterClassW(&WNDCLASSW {
-            lpfnWndProc: Some(on_message),
-            hInstance: program,
-            lpszClassName: class,
-            ..WNDCLASSW::default()
-        });
-        let (parent, no_menu) = (HWND_MESSAGE, null_mut());
-        let window = CreateWindowExW(
-            0,
-            class,
-            null(),
-            0,
-            0,
-            0,
-            0,
-            0,
-            parent,
-            no_menu,
-            program,
-            null(),
-        );
-        let place = Cell::new(None);
-        HERE.set(Some(Rc::new(Here { tell, place })));
-        let hooks = [EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_DESKTOPSWITCH].map(|event| {
-            let how = WINEVENT_OUTOFCONTEXT;
-            SetWinEventHook(event, event, null_mut(), Some(on_news), 0, 0, how)
-        });
-        let is_ready = !window.is_null() && hooks.iter().all(|hook| !hook.is_null());
-        if is_ready && listen(window) {
-            shared.window.store(window as isize, SeqCst);
-            // Of what came before this, nobody told.
-            look();
-            let mut message = MSG::default();
-            // It gives 0 for WM_QUIT, which any program can send. Only `is_off` ends this.
-            while !shared.is_off.load(SeqCst)
-                && GetMessageW(&raw mut message, null_mut(), 0, 0) != -1
-            {
-                DispatchMessageW(&raw const message);
-                if message.message == WM_INPUT
-                    && PeekMessageW(&raw mut message, null_mut(), 0, 0, PM_NOREMOVE) == 0
-                {
-                    thread::sleep(REST);
-                }
-            }
-            shared.window.store(0, SeqCst);
+impl Ear for Here {
+    fn input(&self, input: &RAWINPUT) {
+        if let Some(captured) = self.by_hand(input) {
+            self.tell(captured);
         }
-        for hook in hooks {
-            UnhookWinEvent(hook);
+    }
+
+    fn look(&self, _: HWND) {
+        if let Some(reason) = hindrance() {
+            self.tell(Captured::Hindered(reason));
         }
-        // Raw input ends with its window.
-        DestroyWindow(window);
     }
-    // Not with the thread itself: this wakes the daemon, and its waker needs what the thread keeps for it.
-    HERE.set(None);
-}
-
-/// From now on, also while another program is in front.
-fn listen(window: HWND) -> bool {
-    let devices = KINDS.map(|kind| RAWINPUTDEVICE {
-        usUsagePage: 1,
-        usUsage: kind,
-        dwFlags: RIDEV_INPUTSINK,
-        hwndTarget: window,
-    });
-    let size = size_of::<RAWINPUTDEVICE>() as u32;
-    // SAFETY: the list has the length and the size that are named, and Windows copies it.
-    unsafe { RegisterRawInputDevices(devices.as_ptr(), devices.len() as u32, size) != 0 }
-}
-
-unsafe extern "system" fn on_message(
-    window: HWND,
-    message: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    match message {
-        WM_INPUT => {
-            if let Some(input) = read(lparam as HRAWINPUT)
-                && let Some(here) = HERE.with_borrow(Option::clone)
-                && let Some(captured) = here.by_hand(&input)
-            {
-                here.tell(captured);
-            }
-        }
-        // Any program can send this one, and Windows would take our window away.
-        WM_CLOSE => return 0,
-        _ => {}
-    }
-    // SAFETY: these are the arguments that Windows gave us. It also clears up after `WM_INPUT` there.
-    unsafe { DefWindowProcW(window, message, wparam, lparam) }
-}
-
-/// Another program is in front, or another desktop is shown.
-unsafe extern "system" fn on_news(
-    _: HWINEVENTHOOK,
-    _: u32,
-    _: HWND,
-    _: i32,
-    _: i32,
-    _: u32,
-    _: u32,
-) {
-    look();
-}
-
-fn look() {
-    if let Some(here) = HERE.with_borrow(Option::clone)
-        && let Some(reason) = hindrance()
-    {
-        here.tell(Captured::Hindered(reason));
-    }
-}
-
-fn read(input: HRAWINPUT) -> Option<RAWINPUT> {
-    let mut data = RAWINPUT::default();
-    let mut size = size_of::<RAWINPUT>() as u32;
-    let header = size_of::<RAWINPUTHEADER>() as u32;
-    // SAFETY: `data` has the size that is named. What Windows cannot find or fit in there, it refuses.
-    let got = unsafe {
-        GetRawInputData(
-            input,
-            RID_INPUT,
-            (&raw mut data).cast(),
-            &raw mut size,
-            header,
-        )
-    };
-    (got != u32::MAX).then_some(data)
 }
 
 impl Here {
@@ -370,8 +197,14 @@ fn key(key: &RAWKEYBOARD) -> Option<Captured> {
 
 #[cfg(test)]
 mod tests {
-    use windows_sys::Win32::UI::Input::GetRegisteredRawInputDevices;
+    use std::ptr::null_mut;
+    use std::thread;
 
+    use windows_sys::Win32::UI::Input::{GetRegisteredRawInputDevices, RAWINPUTDEVICE};
+
+    use super::super::capture;
+    use super::super::receiver::Edge;
+    use super::super::windows_capture::WindowsCapture;
     use super::*;
 
     fn here() -> Here {
@@ -459,11 +292,22 @@ mod tests {
             drop(watch);
             watch = Watch::open();
         }
-        while watch.shared.window.load(SeqCst) == 0 {
+        while !watch.listener.listens() {
             thread::sleep(Duration::from_millis(1));
         }
         assert_eq!(count(), 2);
         drop(watch);
+        wait_for(0);
+        // Who may drive hears the mouse here, and no key.
+        let mut capture = WindowsCapture::open().expect("user32");
+        capture.watch(&capture::Watch {
+            open: vec![Edge::Right],
+            ..capture::Watch::default()
+        });
+        wait_for(1);
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(count(), 1);
+        drop(capture);
         wait_for(0);
     }
 
@@ -473,10 +317,7 @@ mod tests {
         for ends in [false, true] {
             let (tell, news) = mpsc::unbounded_channel();
             let mut watch = Watch {
-                shared: Arc::new(Shared {
-                    window: AtomicIsize::new(0),
-                    is_off: AtomicBool::new(false),
-                }),
+                listener: Listener::without_a_thread(),
                 news,
                 until: Some(Instant::now() + START_WAIT),
             };

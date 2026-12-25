@@ -492,7 +492,8 @@ impl KvmManager {
             self.sending.capture.let_go().await;
             return;
         }
-        held.scroll_lock = self.sending.locked;
+        // Windows does not tell which keys are pressed at home, but that Scroll Lock is on.
+        held.scroll_lock |= self.sending.locked;
         self.sending.caps_lock = held.caps_lock;
         #[cfg(feature = "drag")]
         if self.drag_pushes(edge, outward, position, held, now).await {
@@ -759,6 +760,9 @@ impl KvmManager {
             self.close_unused_lane();
             return Err("the button was let go".into());
         }
+        // Nothing has changed, but the clipboard of Windows looks again when it is told: what was copied a moment ago has
+        // to be there, too.
+        self.driven.send_modify(|_| {});
         let port = self.lane_port;
         let mut body = json!({ "edge": edge.opposite(), "position": position, "lanePort": port });
         if let Some(on) = self.sending.caps_lock {
@@ -1339,8 +1343,11 @@ mod tests {
     #[tokio::test]
     async fn who_drives_another_computer_is_not_driven() {
         let mut h = Home::new().await;
+        let mut driven = h.rig.mgr.driven.subscribe();
         h.push(Edge::Right).await;
-        let driven = h.rig.mgr.driven.subscribe();
+        // The clipboard of Windows looks again now.
+        assert!(driven.has_changed().expect("open"));
+        assert!(!*driven.borrow_and_update());
         let (_ctl_tx, ctl_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let (stop_tx, stop_rx) = oneshot::channel();
@@ -1481,6 +1488,27 @@ mod tests {
         h.key(30, true).await;
         h.push(Edge::Right).await;
         assert_eq!(h.state(), "driving");
+    }
+
+    #[tokio::test]
+    async fn scroll_lock_that_is_on_holds_the_pointer_without_its_key() {
+        let mut h = Home::new().await;
+        for (scroll_lock, state) in [(true, "home"), (false, "driving")] {
+            for _ in 0..4 {
+                h.now += Duration::from_millis(50);
+                h.captured(Captured::Push {
+                    edge: Edge::Right,
+                    outward: 50.0,
+                    position: Some(0.25),
+                    held: Held {
+                        scroll_lock,
+                        ..Held::default()
+                    },
+                })
+                .await;
+            }
+            assert_eq!(h.state(), state);
+        }
     }
 
     // Every reason in the plan's list, and `go_home()` runs once for each.
