@@ -24,9 +24,9 @@ program is open. Without it everything stays as today.
 | The same on GNOME 51 and on versions that were not tried | crosses, as above | the same as before |
 | The bare pointer crosses | after 0.19 s | the same |
 | The bare pointer, while a menu or the overview of GNOME is open | crosses | stays at home until it is closed. Decided: that is fine |
-| Start of Weave: "may it capture the input?", GNOME 51 and later | at every start | from part 3 on once, and that waits for the hanging drags of 51 as part 2 does. "Remember this selection" is ticked already |
-| The same question, GNOME 50 and older | at every start | at every start: its portal cannot save it |
-| A screen is plugged in or moved, or the other computer goes to another edge (GNOME) | GNOME asks again | from part 2 on, 50 and 51 do not ask. 46 to 48 ask as before |
+| Start of Weave: "may it capture the input?", GNOME from 51.2 on | at every start, and after each lock | from part 3 on once. "Remember this selection" is ticked already |
+| The same question, GNOME up to 51.1 | at every start | at every start: up to 50 its portal cannot save it, and 51.0 and 51.1 keep the library |
+| A screen is plugged in or moved, or the other computer goes to another edge (GNOME) | GNOME asks again | from part 2 on, 50 and 51.2 do not ask. 46 to 49 ask as before |
 | Two screens of different height, GNOME | only the farthest screen has an edge | from part 2 on each place where the desktop ends |
 | The desktop takes the input back by itself (GNOME) | nobody notices, and the pointer seems lost | from part 2 on it counts as coming home, and the window says why |
 | KDE, sway, Hyprland and others | | nothing changes |
@@ -106,7 +106,26 @@ crossed 15 of 15 times after 0.19 s in each line.
 **GNOME 51.** The pointer gets into the strip only after the input was given back, and a release that falls into the many short
 captures seems to get lost, for home and for us. A window then sticks to the pointer until the next click. That is worse than a
 window that crosses and comes home. The last line shows that the strip is not alone to blame: our own capture gives back faster than the
-library, and loses more. The cause was not found. **Part 2 is not for GNOME 51 before it is**, and 07c needs part 2 there.
+library, and loses more. The cause was not found, so 51.0 keeps the library.
+
+**Tried again on GNOME 51.2** (25 December, Fedora 45: GNOME Shell and Mutter 51.2; Ubuntu 26.10 still has 51.0). The same drags, part 2 opened for 51.
+Files out of an X11 program are counted apart: home does not know that they hang, only the next click drops them.
+
+| GNOME | | Crossed with the button held | Hangs | Files of an X11 program that hang |
+|---|---|---|---|---|
+| 51.0 | today | 30 of 140 | 4 of 140 | 7 of 20 |
+| 51.0 | part 2, no strip | 30 of 140 | 9 of 140 | 4 of 20 |
+| 51.2 | today | 60 of 280 | 8 of 280 | 7 of 40 |
+| 51.2 | **part 2, no strip** | 90 of 420 | **6 of 420**: 4 files, 2 texts | **14 of 60** |
+| 51.2 | part 2 with the strip | 0 of 140 | 10 of 140, of them 2 windows | 5 of 20 |
+| 51.0, 51.2 | no Weave at all, let go at the edge and in the middle | | 0 of 80 files, 0 of 80 texts, 0 of 40 windows on each | 0 of 80 on each |
+
+51.2 is not the repair, but its part 2 loses no more than today's way there, and with a held button both cross equally often (21 of 100). No marking and no scroll bar hung.
+**So part 2 is used from 51.2 on, without the strip**: the library stops the whole mouse part while GNOME asks for a new edge, its edge is dead afterwards, and it asks at each start.
+51.0, and 51.1, which nobody tried, keep the library. 52 does, too, until somebody has tried it.
+**A lead:** in each run with a
+capture Mutter wrote 20,000 to 29,000 times that a program may not get the pointer while the pointer is hidden (`meta_wayland_pointer_set_focus`). 51 hides it
+while the input is captured (Mutter !5113). A release that falls into such a moment would find no program. Not proven.
 
 **Unusual places**, with part 1, 5 rounds each for the bare pointer, a window and marked text:
 
@@ -168,12 +187,12 @@ Our own portal part takes 76 KB while both are there, the library's 331 KB.
 `zbus`, which the daemon has for its notifications, talks to the portal, and `reis` reads the input. That is half the size
 that was calculated with `ashpd`. Both are in the tree already, through `input-emulation`. No new package.
 
-- **Portal, on GNOME 46 and 48 to 50**: one session. Barriers from the zones of the portal and `outer_edges` in `crossing.rs`, which also
+- **Portal, on GNOME 46, 48 to 50 and 51 from 51.2 on**: one session. Barriers from the zones of the portal and `outer_edges` in `crossing.rs`, which also
   finds the edges of unequal screens. `Release` always carries a place: 1 pixel inside, as today, or what the caller wants.
 - **Nothing gets cut off.** The daemon asks for the next event in a `select!`, and each packet, command or tick drops that question
   half way. So the step that is not answered yet, its limit and the message that is not sent yet lie in the struct. `next()` only
   reads and goes on where it was.
-- **New edges or screens**: on GNOME 50 the edges are set again on the same session. On 46 to 49 no motion comes after that, so the
+- **New edges or screens**: on GNOME 50 and 51 the edges are set again on the same session. On 46 to 49 no motion comes after that, so the
   capture is opened anew, as today. An edge that is not wanted any more stays until then and gives back what it takes.
 - **`Release` that fails** must never leave the pointer away. After `RELEASE`, or an error, the socket of the input is dropped and
   the session closed at the part of GNOME, as if the portal were dead (see below). The capture is off then, with its reason. It is
@@ -201,14 +220,48 @@ prototype worked in 18 of 20 rounds, and bytes are no reason for it: it takes 83
 
 ## The permission
 
-- Version 2 of the portal gives a token at each start. It is good once, so the new one is saved each time: `capture.token` in the data
+- Version 2 of the portal gives a token at each start. By the documents of the portal it is good once, so the new one is saved each time (on GNOME 51.2 the same one came each time): `capture.token` in the data
   folder, mode 0600, written to a new file and renamed. It is good only for this user on this desktop, and is never logged.
-- No file, a broken one, or one that the desktop does not know: it asks. We never ask twice in one start.
-- "Allow control of other computers" is switched off: the session ends and the file goes. An admin lock counts first, as today.
+- No file, a broken one, or one that the desktop does not know: it asks. We never ask twice in one start. After a "no", or if nothing new comes, the file is emptied, also if there was none.
+  So Weave knows afterwards that somebody said no, and does not ask again after a lock when another computer comes in. It asks when one of the two is allowed again, or at the next start.
+- Nobody may be controlled from here, and nobody may control this computer: the session ends and the file is emptied. It is looked at again after each
+  answer of the desktop, which may come when the right is gone already, and at each start, also when an administrator has locked both. A pause keeps it. Whoever is only controlled
+  needs a capture, too, for the way home, so it stays while one of the two is allowed. The permission to be controlled (`kvm-restore-token`) goes the same way with `be-controlled`.
+- **The session ends.** GNOME does not say why, and another one would begin without a question. So the rule is that of plan 04f, step 2: Weave asks GNOME for
+  0.7 s whether the screen is locked. If it is, the capture begins again when it is unlocked, by itself: Weave waits for GNOME's word (`ActiveChanged`), without a
+  timer. If it is not, somebody stopped it, and it stays off until one of the two is allowed again or Weave starts again. Another setting does not begin it, but the end of a pause does.
+- Without a saved permission it stays off after a lock, too. GNOME would ask after each lock, and nobody has asked for that.
+- Weave that starts at a locked screen waits for the unlock, as GNOME would refuse. If the lock comes while it opens, GNOME refuses or its portal ends. So after each failure Weave asks for 0.7 s
+  over a new connection whether the screen is locked. If it is, nobody has said no: the permission stays, and it begins again at the unlock.
 - Tried on GNOME 51 with xdg-desktop-portal 1.21.1: 3 of 3 starts did not ask, and were ready after 6 to 77 ms. GNOME 46 and
   50: 3 of 3 asked.
 
-**How often it asks, tried with part 2.** Part 3 is not built yet, so each new session asks. "Library" is today's way:
+**Tried with part 3 on GNOME 51.2** (Fedora 45, the real portal, the real lock screen of GNOME Shell with a pretended login manager; no password, as nobody can type one there):
+
+| | Questions | Then |
+|---|---|---|
+| First start | 1 | the bare pointer crosses after 191 ms |
+| Weave starts again, 6 times | **0** | the same |
+| Locked and unlocked, 6 times, and 4 times with the pointer on the other computer | **0** | off while locked, also after another setting. After the unlock it begins by itself |
+| Weave starts at the locked screen, 4 times, and it is unlocked | **0** | the same |
+| Somebody comes in through each edge, 15 times | **0** | the mouse part answers within 3 ms |
+| GNOME's own "Stop" in the bar, while the pointer is on the other computer | **0** | home at once, and it stays off: after another setting and after a lock, too. Allowed again: back, without a question |
+| GNOME's part behind the portal is killed | **0** | the same: it looks like a stop |
+| GNOME does not know the permission | 1 | "no": off, the file is empty. Allowed again: it asks once more |
+| Locked 10 to 60 ms after Weave starts, 20 times | 1 after the unlock | the lock broke the start off, and the portal knew the permission no more. Before the repair it stayed off as if somebody had said no |
+| Locked 0 to 50 ms after an unlock, 12 times | 0, or 1 of the portal | back each time |
+| A "no", then a lock, and the other computer comes in, 2 times | 0 | the "no" stays |
+| The question is answered when both rights are gone, 2 times | 1 | nothing is saved, also after a restart |
+| `control` is taken away, then `be-controlled` too | 0 | the capture ends; the permission goes with the second one |
+| Locked 2 to 30 ms after Weave starts, unlocked, and the other computer comes in, 14 times | 0 or 1 | it comes in each time: 12 times at the first push, 2 times at the next one, after GNOME's question |
+| The height at the edge, both ways, 16 times: after a start, after a lock (6), after somebody came in through a new edge (6) | **0** | right to 0.001 of the edge |
+
+GNOME shows the capture in its bar only while the pointer is away. In between, "Stop" there ends only the control of this computer.
+If the lock comes within the first 0.1 s of a start, GNOME can leave a question about the control on the screen that belongs to nothing any more. Who answers that one ends GNOME's part of the
+portal, and the capture stays off as after a stop by hand. That is GNOME's error, and rare.
+Runs 51833589900, 51834498673, 51835593714, 51836303941, 51848103702, 51849744001, 51851886070 and 51854848507 of the fork.
+
+**How often it asks, tried with part 2.** Here each new session asks. "Library" is today's way:
 
 | | Library, 46 / 48 / 49 / 50 | Part 2, 46 / 48 / 49 / 50 |
 |---|---|---|
@@ -246,11 +299,11 @@ With the library (all of part 1, and later all but GNOME) it stays as today.
 | The question is not answered | it waits as long as it is on the screen, without work, as today. Switching off ends it |
 | The part of GNOME was restarted | it has its name on the bus before it can do anything, and the first session would be refused. So it is asked until it answers, at most 2 s |
 | The user says no | off, with the reason. Not asked again until it is switched on |
-| The user ends the session in the top bar | the same as a lock, so the desktop should ask again at once, as today. Not tried |
+| The user ends the session in the top bar | the same as a lock, so the desktop should ask again at once, as today. Not tried. From 51.2 on it stays off, tried |
 | `Deactivated` that we did not cause (GNOME's emergency keys, a screen that goes) | home at once. GNOME has dropped all barriers then, without a word: they are set again on 50, and before that a new session is made, which asks |
 | A screen comes, goes or moves (`ZonesChanged`) | the old edges are dead. New zones, new barriers, `Enable`: works on GNOME 50 without a question. On 46 to 49 the input is then taken, but no motion comes, so a new session is made, which asks, as today. GNOME 46 does not say `ZonesChanged` at all: there the input device that goes is the sign |
 | A screen goes while driving | home, by the desktop, and then as above |
-| Locked | GNOME ends the session: home at once. It is opened anew, which asks once, as today. The strip is gone after 1 s and takes no key |
+| Locked | GNOME ends the session: home at once. It is opened anew, which asks once, as today; from 51.2 on when it is unlocked, without a question. The strip is gone after 1 s and takes no key |
 | Suspended | as a lost link: home. The limits count from the next event on |
 | Two edges at once, in a corner | the barrier that the portal names. It always did, 73 of 73 times. Pushes to the other edge do not count until the pointer was given back |
 | XWayland does not run | no strip, and we never start XWayland (95 MB). Today's `Repair` stays: the button that home still holds is let go there |
@@ -326,15 +379,15 @@ Each is a pull request of its own, and useful alone. Lines without tests.
    Also the short test on a real GNOME, and the quicker `Repair`.
 2. **Our own portal capture on GNOME 46 and 48 to 50 (810).** `edge_portal.rs`, the rest in `wayland_capture.rs`. The library is asked everywhere
    else. Brings the place in `Release`, the edges of unequal screens, new edges without a new session, a lost capture that is noticed, and a
-   portal that dies or hangs. GNOME 51 follows when the cause of its hanging drags is known. GNOME 47
+   portal that dies or hangs. GNOME 51 from 51.2 on came with part 3. GNOME 47
    keeps the library: GNOME Shell stood still there each time a second session began, and with the library it did not. Part 2 of 07c can start after this.
-3. **It asks once (about 70).** `CreateSession2`, the token file, and what the window says about it.
+3. **It asks once, from GNOME 51.2 on.** `CreateSession2`, the token file, coming back after a lock, and what the app says when somebody stopped it.
 
 **Postponed to issue #59:** our own part for KDE, once it was tried with KWin, and our own layer shell for sway. Then the library goes.
 
 ## Not proven yet
 
-- GNOME 51: why drags hang there, more with our own capture than with the library.
+- GNOME 51: why drags hang there, on 51.2 too, with our own capture as with the library. Without a capture none hangs.
 - Marking in an X11 program hangs now and then on GNOME 46 and 48, until the next click: 4 of 220 with today's code, 8 of 300 with part 1, 3 of 420 with part 2 (GNOME 46).
   The strip has no part in it, as the first question finds that button. Not looked into.
 - KDE: nothing was tried. KWin can run without a screen, but the question of its portal is a window of KDE, and its input goes over an
@@ -362,5 +415,6 @@ Each is a pull request of its own, and useful alone. Lines without tests.
   is, scales, unequal screens, unusual places, GNOME 47 to 49), 51412137802 (hot corner), 51416519346 and 51418994728 (letting go and going away, a daemon that stands still), 51420810471
   and 51422114311 (part 1 with the quicker `Repair`: 46 whole, 50 until its time was over, 100 rounds; the short test 10 times each), 51396885943 (at rest),
   51434876955 and 51437662898 (after the review: a hidden cursor before and after the repair; 46 and 50 whole, and the check `gnome`),
-  and 51464939811, 51466623053, 51468690260 and 51472691938 (part 2 after the review: its questions, the part of GNOME that hangs, the emergency keys, each edge, 47, and the drags)
+  51464939811, 51466623053, 51468690260 and 51472691938 (part 2 after the review: its questions, the part of GNOME that hangs, the emergency keys, each edge, 47, and the drags),
+  and 51825598456, 51826446758 and 51827884997 (GNOME 51.2: the drags, somebody who comes in through another edge, and the drags without Weave)
 - 04b ("A button held at home"), 07c ("GNOME"), issue #59

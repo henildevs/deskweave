@@ -15,12 +15,12 @@ use reis::event::{Device, DeviceCapability, EiEvent};
 use reis::tokio::EiConvertEventStream;
 use tokio::time::timeout;
 use zbus::MessageStream;
-use zbus::zvariant::{OwnedObjectPath, Value};
+use zbus::zvariant::OwnedObjectPath;
 
 use super::crossing::landing_point;
 use super::edge_portal::{
-    CALL, Options, PATH, RELEASE, START, answer, ask, call, connect_input, find_portal, is_from,
-    read, session_in, take, text,
+    CALL, Options, PATH, RELEASE, Results, START, answer, ask, call, connect_input, find_portal,
+    is_from, portal_version, read, session_in, take, text,
 };
 use super::lane::ScrollAxis;
 use super::late::{Late, Reader};
@@ -31,7 +31,7 @@ use crate::fsutil;
 
 const REMOTE: &str = "org.freedesktop.portal.RemoteDesktop";
 
-/// What the desktop gave the last time, so that it does not ask the user again. Each is good for one start.
+/// What the desktop gave the last time, so that it does not ask the user again. By its documents each is good for one start.
 pub struct Token {
     pub(super) ours: PathBuf,
     /// Up to 0.1 a library kept it, in a file that a real Lan Mouse uses, too.
@@ -51,6 +51,27 @@ impl Token {
         })
     }
 
+    /// The one for the capture, on GNOME from 51 on.
+    pub fn of_capture() -> Result<Self, String> {
+        let ours = deskweave_core::paths::data_dir().map_err(text)?;
+        let ours = ours.join("capture.token");
+        Ok(Self { ours, old: None })
+    }
+
+    /// Nobody may use it any more: the next time the desktop asks. An empty file, as without one the old one would count.
+    pub fn forget(&self) {
+        if self.is_saved()
+            && let Err(e) = fsutil::write_private(&self.ours, b"")
+        {
+            log::warn!("kvm: the permission of the desktop stays: {e}");
+        }
+    }
+
+    /// Somebody said no, or does not want it to be saved.
+    pub(super) fn is_empty(&self) -> bool {
+        std::fs::metadata(&self.ours).is_ok_and(|file| file.len() == 0)
+    }
+
     /// From now on the old one is not ours: control was off when this version started for the first time.
     pub fn leave_the_old_one(&self) {
         if !self.ours.exists()
@@ -61,7 +82,7 @@ impl Token {
     }
 
     /// And whether it is the old one.
-    fn read(&self) -> Option<(String, bool)> {
+    pub(super) fn read(&self) -> Option<(String, bool)> {
         let (read, is_old) = match std::fs::read_to_string(&self.ours) {
             Err(e) if e.kind() == ErrorKind::NotFound => {
                 (std::fs::read_to_string(self.old.as_ref()?), true)
@@ -76,7 +97,16 @@ impl Token {
         self.read().is_some()
     }
 
-    fn save(&self, token: &str, was_old: bool) {
+    /// Saves what a start has brought, in place of the one that it was given.
+    pub(super) fn renew(&self, used: Option<(String, bool)>, started: &mut Results) {
+        match take::<String>(started, "restore_token") {
+            Some(new) => self.save(&new, used.is_some_and(|(_, is_old)| is_old)),
+            // With the one that it was given the next start might ask, by itself.
+            None => self.save("", false),
+        }
+    }
+
+    pub(super) fn save(&self, token: &str, was_old: bool) {
         if let Err(e) = fsutil::write_private(&self.ours, token.as_bytes()) {
             log::warn!("kvm: the desktop will ask again at the next start: {e}");
         } else if let Some(old) = self.old.as_ref().filter(|_| was_old) {
@@ -127,11 +157,7 @@ impl RemoteDesktop {
     pub async fn open(bus: &Path, token: &Token, is_gnome: bool) -> Result<Self, Reason> {
         let mut bus = dbus::connect(bus).await?;
         let portal = find_portal(&mut bus).await?;
-        let get = ("org.freedesktop.DBus.Properties", "Get");
-        let version = call(&portal, PATH, get.0, get.1, &(REMOTE, "version"));
-        let version = ask(&mut bus, &version, CALL).await?.body();
-        let version = version.deserialize::<Value>().map(u32::try_from);
-        if !matches!(version, Ok(Ok(2..))) {
+        if portal_version(&mut bus, &portal, REMOTE).await? < 2 {
             return Err("the portal of the desktop is too old".into());
         }
         let session = Self::create(&mut bus, &portal).await?;
@@ -212,12 +238,7 @@ impl RemoteDesktop {
         let start = call(portal, PATH, REMOTE, "Start", &(session, "", options));
         ask(bus, &start, CALL).await?;
         let mut started = answer(bus, portal, "/start", None).await?;
-        match take::<String>(&mut started, "restore_token") {
-            Some(new) => token.save(&new, saved.is_some_and(|(_, is_old)| is_old)),
-            // The one that it was given is used up. With it the next start would ask, by itself.
-            None if saved.is_some() => token.save("", false),
-            None => {}
-        }
+        token.renew(saved, &mut started);
         Ok(())
     }
 
@@ -423,7 +444,7 @@ pub(super) mod tests {
     use zbus::connection::Builder;
     use zbus::export::serde::Serialize;
     use zbus::message::Flags;
-    use zbus::zvariant::{self, DynamicType};
+    use zbus::zvariant::{self, DynamicType, Value};
 
     use super::super::Backend;
     use super::super::LONGEST;
@@ -475,6 +496,8 @@ pub(super) mod tests {
         no_bus: bool,
         /// Where the last session was made.
         bus: Option<zbus::Connection>,
+        /// Who waits for the end of a lock.
+        pub waits_for_unlock: Option<zbus::Connection>,
     }
 
     impl World {
@@ -485,6 +508,17 @@ pub(super) mod tests {
                 screens: vec![vec![(0, 0, 1280, 720)]],
                 ..Self::default()
             }
+        }
+
+        /// GNOME says that the lock has changed.
+        pub async fn lock_changes(world: &Rc<RefCell<Self>>, locked: bool) {
+            world.borrow_mut().locked = Some(locked);
+            let bus = world.borrow().waits_for_unlock.clone();
+            let bus = bus.expect("nobody waits");
+            let world = world.clone();
+            let name = ("org.gnome.ScreenSaver", "ActiveChanged");
+            let desk = Desk { bus, world };
+            desk.signal("/org/gnome/ScreenSaver", name, &locked).await;
         }
 
         /// The session ends, or the whole portal.
@@ -579,6 +613,13 @@ pub(super) mod tests {
             let mut done = None;
             let reply = match name.as_str() {
                 "Hello" => reply(&|m| m.build(&":1.1")),
+                "AddMatch" => {
+                    let rule = body.deserialize::<&str>().expect("a rule");
+                    if rule.contains("ActiveChanged") {
+                        self.world.borrow_mut().waits_for_unlock = Some(self.bus.clone());
+                    }
+                    reply(&|m| m.build(&()))
+                }
                 "StartServiceByName" => reply(&|m| m.build(&1_u32)),
                 "GetNameOwner" => reply(&|m| m.build(&THEM)),
                 "GetActive" => {

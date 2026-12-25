@@ -18,7 +18,11 @@
   you type from the other computer follows. If several are set and you switch between them, the first one is used, as before. Caps Lock is as on the
   computer where you type.
 - When your mouse is at a computer with GNOME, the pointer goes over the edge at the height where you push it, and comes back at the height where it left the
-  other computer. Before, it always arrived in the middle. With KDE, sway and similar desktops, and with GNOME 47 and 51, it still does.
+  other computer. Before, it always arrived in the middle. With KDE, sway and similar desktops, and with GNOME 47, 51.0 and 51.1, it still does.
+- GNOME 51.2 and later asks only once whether Weave may capture the mouse and the keyboard, if "Remember this selection" stays ticked. Before, it
+  asked at each start and after each lock. After a lock you can also control other computers again right away.
+- When you allow nobody any more to control a computer with GNOME or KDE, Weave forgets the permission of the desktop, too. When you allow it
+  again, the desktop asks again.
 
 ## 0.2.0
 

@@ -385,6 +385,7 @@ impl Features {
         config.kvm.neighbours.retain(|_, id| may_control(id));
         let may_drag = trust.iter().filter(|d| self.allows(d, FILES_DRAG));
         config.kvm.drags = may_drag.map(|d| d.device_id.clone()).collect();
+        config.kvm.paused = config.paused;
         config
     }
 
@@ -641,11 +642,12 @@ mod tests {
             // The icon stays: its menu ends the pause.
             let icon = f.usable(ICON).is_ok();
             assert_eq!(state(&list, ICON), if icon { "on" } else { "not-built" });
-            let nothing = Config {
+            let mut nothing = Config {
                 mdns: false,
                 icon,
                 ..config
             };
+            nothing.kvm.paused = paused;
             assert!(!paused || f.config(&trust) == nothing);
         }
     }

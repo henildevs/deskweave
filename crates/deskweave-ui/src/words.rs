@@ -557,6 +557,15 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
                 " starts again."
             ),
         ),
+        // The same for the other direction.
+        "control_stopped" => (
+            "It was stopped on this computer",
+            concat!(
+                "By hand, or by the desktop itself. You cannot control another computer from here until you turn it on again, or until ",
+                name!(),
+                " starts again."
+            ),
+        ),
         "desktop_ended" => (
             "Your desktop ended it",
             concat!(
