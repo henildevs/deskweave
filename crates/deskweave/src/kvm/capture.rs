@@ -30,8 +30,8 @@ pub enum Captured {
         dy: f64,
     },
     Event(EventKind),
-    /// The pointer touched the edge that leads back (Wayland).
-    AtBackEdge,
+    /// The pointer touched the edge that leads back (Wayland), here if the desktop tells it.
+    AtBackEdge(Option<f64>),
     /// A button was let go while the input was ours, but it was pressed before: home believes that
     /// it is held. If it can be injected, press it now, and only we see it; see
     /// [`Capture::cannot_repair`]. The next three come only from GNOME.
@@ -61,6 +61,10 @@ pub enum Captured {
     BackendEnded(String),
     /// The screens or the edges have changed, and this desktop needs a new capture for that.
     Anew,
+    /// The desktop ended it, because of a lock or because somebody stopped it. Another one would begin without a question
+    /// (GNOME from 51.2 on).
+    #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+    Ended,
 }
 
 /// Which edges matter at the moment.
@@ -206,6 +210,18 @@ impl Capture {
         }
     }
 
+    /// Whether [`Self::watch`] may wait for an answer of the user.
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+    pub fn may_ask(&self, watch: &Watch) -> bool {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Wayland(c) => c.may_ask(watch),
+            #[cfg(test)]
+            Self::Recording(r) => r.asks.get() && *r.watched.borrow() != *watch,
+            _ => false,
+        }
+    }
+
     /// Watches these edges from now on. An error means that the capture no longer works.
     pub async fn watch(&mut self, watch: &Watch) -> Result<(), Reason> {
         match self {
@@ -294,7 +310,7 @@ impl Capture {
             #[cfg(target_os = "linux")]
             Self::X11(c) => c.stop(edge, position),
             #[cfg(target_os = "linux")]
-            Self::Wayland(c) => c.release().await,
+            Self::Wayland(c) => c.stop(position).await,
             #[cfg(target_os = "macos")]
             Self::MacOs(c) => c.stop(edge, position),
             #[cfg(windows)]
@@ -408,6 +424,8 @@ pub mod tests {
         pub injected: Rc<std::cell::Cell<u32>>,
         pub is_wayland: Rc<std::cell::Cell<bool>>,
         pub is_away: Rc<std::cell::Cell<bool>>,
+        /// It asks the user before it takes other edges.
+        pub asks: Rc<std::cell::Cell<bool>>,
         pub is_scroll_lock_on: Rc<std::cell::Cell<bool>>,
         #[cfg(feature = "drag")]
         pub system: Rc<RefCell<Option<std::sync::Arc<dyn super::super::carry::System>>>>,
@@ -426,7 +444,11 @@ pub mod tests {
 
         pub fn watch(&self, watch: &Watch) -> Result<(), String> {
             *self.watched.borrow_mut() = watch.clone();
-            Ok(())
+            self.asks.set(false);
+            match self.refuses.borrow().clone() {
+                Some(reason) => Err(reason.text),
+                None => Ok(()),
+            }
         }
 
         pub fn start(&self) -> Result<(), Reason> {

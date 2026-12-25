@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
-mod again;
+pub mod again;
 pub mod capture;
 #[cfg(feature = "drag")]
 pub mod carry;
@@ -13,7 +13,7 @@ mod edge_portal;
 mod hold_core;
 pub mod keys;
 pub mod lane;
-#[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+#[cfg(target_os = "linux")]
 mod late;
 #[cfg(any(target_os = "macos", test))]
 mod mac_core;
@@ -32,6 +32,8 @@ pub mod receiver;
 mod remote_desktop;
 pub mod sending;
 pub mod service;
+#[cfg(target_os = "linux")]
+mod virtual_input;
 #[cfg(target_os = "linux")]
 pub mod wayland;
 #[cfg(target_os = "linux")]
@@ -64,8 +66,6 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
-#[cfg(target_os = "linux")]
-use input_event::{Event, KeyboardEvent, PointerEvent};
 use log::{debug, warn};
 use serde_json::{Value, json};
 use tokio::net::UdpSocket;
@@ -99,6 +99,23 @@ const LONGEST: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 /// How long a backend may take to close. The portal is asked over D-Bus and may never answer.
 const SHUTDOWN_WAIT: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 2000 });
 
+/// What somebody has just allowed. It is also tried if it has ended or did not start, or if it was stopped.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Allowed {
+    pub receive: bool,
+    /// In both directions: a pointer that has come from another computer goes home through it.
+    pub capture: bool,
+}
+
+impl Allowed {
+    /// Among these features.
+    pub fn of(ids: &[&str]) -> Self {
+        let receive = ids.contains(&crate::features::KVM_RECEIVE);
+        let capture = receive || ids.contains(&crate::features::KVM_SEND);
+        Self { receive, capture }
+    }
+}
+
 fn hangs() -> Reason {
     // The other computer has no sentence for this word, and says that it is not possible right now.
     Reason::new("hangs", "the desktop stands still")
@@ -109,8 +126,7 @@ pub enum KvmCtl {
     Status(oneshot::Sender<Value>),
     Apply {
         config: KvmConfig,
-        /// See [`KvmService::apply`].
-        again: bool,
+        again: Allowed,
         reply: oneshot::Sender<Value>,
     },
     /// The user wants the pointer back.
@@ -122,6 +138,9 @@ pub enum KvmCtl {
     DesktopEnded(again::End, Option<bool>),
     /// The same for the capture.
     CaptureOpened(Capture),
+    /// The screen is unlocked.
+    #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+    CaptureMayBegin,
     CaptureFailed(Reason),
     /// What became of the drag that pushed at an edge.
     #[cfg(feature = "drag")]
@@ -138,36 +157,6 @@ pub fn bind_lane_socket() -> std::io::Result<(Rc<UdpSocket>, u16)> {
     let port = std_sock.local_addr()?.port();
     let sock = UdpSocket::from_std(std_sock)?;
     Ok((Rc::new(sock), port))
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn op_to_event(op: InjectOp) -> Option<Event> {
-    match op {
-        // The desktop repeats a held key itself.
-        InjectOp::Warp { .. } | InjectOp::KeyRepeat { .. } => None,
-        // Wayland does not say whether it is on.
-        InjectOp::CapsLock { .. } => None,
-        InjectOp::Move { dx, dy } => Some(Event::Pointer(PointerEvent::Motion { time: 0, dx, dy })),
-        InjectOp::Button { code, pressed } => Some(Event::Pointer(PointerEvent::Button {
-            time: 0,
-            button: u32::from(code),
-            state: u32::from(pressed),
-        })),
-        InjectOp::Key { code, pressed } => Some(Event::Keyboard(KeyboardEvent::Key {
-            time: 0,
-            key: u32::from(code),
-            state: u8::from(pressed),
-        })),
-        InjectOp::Scroll { axis, v120 } => Some(Event::Pointer(PointerEvent::AxisDiscrete120 {
-            axis: axis.to_wire(),
-            value: v120,
-        })),
-        InjectOp::ScrollSmooth { axis, value } => Some(Event::Pointer(PointerEvent::Axis {
-            time: 0,
-            axis: axis.to_wire(),
-            value,
-        })),
-    }
 }
 
 pub enum Backend {
@@ -284,12 +273,12 @@ impl Backend {
     }
 
     /// Injects one operation. An error means the backend no longer works.
-    pub async fn apply(&mut self, op: InjectOp) -> Result<(), String> {
+    pub fn apply(&mut self, op: InjectOp) -> Result<(), String> {
         match self {
             #[cfg(target_os = "linux")]
             Self::X11(b) => b.apply(op),
             #[cfg(target_os = "linux")]
-            Self::Wayland(b) => b.apply(op).await,
+            Self::Wayland(b) => b.apply(op),
             #[cfg(target_os = "macos")]
             Self::Macos(b) => b.apply(op),
             #[cfg(windows)]
@@ -375,9 +364,9 @@ impl Backend {
 
     /// What waits for a desktop that hangs is not done any more, apart from letting go.
     fn forget_waiting(&mut self) {
-        #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
-        if let Self::Wayland(wayland::WaylandBackend::Portal(portal)) = self {
-            portal.forget_waiting();
+        #[cfg(target_os = "linux")]
+        if let Self::Wayland(b) = self {
+            b.forget_waiting();
         }
     }
 
@@ -628,8 +617,11 @@ impl KvmManager {
                 again,
                 reply,
             } => {
-                if again && self.receive && config.receive {
+                if again.receive && self.receive && config.receive {
                     self.start_receiving();
+                }
+                if again.capture {
+                    self.sending.stopped = false;
                 }
                 self.apply_config(config).await;
                 self.waiting.push(reply);
@@ -638,11 +630,23 @@ impl KvmManager {
             KvmCtl::BackendOpened(backend) => {
                 self.on_backend_opened(backend).await;
                 #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
-                self.after_opening().await;
+                {
+                    self.forget_permissions();
+                    self.after_opening().await;
+                }
             }
             #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
             KvmCtl::DesktopEnded(end, locked) => self.on_desktop_ended(end, locked),
-            KvmCtl::CaptureOpened(capture) => self.on_capture_opened(capture).await,
+            KvmCtl::CaptureOpened(capture) => {
+                #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+                self.forget_permissions();
+                self.on_capture_opened(capture).await;
+            }
+            #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+            KvmCtl::CaptureMayBegin => {
+                (self.sending.stopped, self.sending.failed) = (false, false);
+                self.update_capture().await;
+            }
             KvmCtl::CaptureFailed(reason) => self.capture_failed(reason).await,
             #[cfg(feature = "drag")]
             KvmCtl::DragAnswered(device, answer) => {
@@ -672,6 +676,8 @@ impl KvmManager {
             self.start_receiving();
         }
         self.configure_sending(config).await;
+        #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+        self.forget_permissions();
     }
 
     /// Turns receiving on. The backend opens in its own task: on GNOME and KDE that waits for the
@@ -735,6 +741,8 @@ impl KvmManager {
         self.receive = false;
         #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
         self.not_again();
+        // What waits for a desktop that hangs is not typed after the right was taken away.
+        self.backend.forget_waiting();
         let ops = self.end_sessions();
         self.apply_ops(&ops).await;
         self.give_release().await;
@@ -1127,7 +1135,7 @@ impl KvmManager {
                 continue;
             }
             let since = Instant::now();
-            let done = self.backend.apply(op).await;
+            let done = self.backend.apply(op);
             is_slow |= cfg!(any(windows, test)) && since.elapsed() > SLOW_STEP;
             if let Err(e) = done {
                 self.backend_ended(&e).await;
@@ -1148,7 +1156,11 @@ impl KvmManager {
             return self.portal_ended(e).await;
         }
         warn!("kvm: {text}; to retry, allow be-controlled again");
-        let why = (name == "macos").then_some("no_permission");
+        let why = match name {
+            "macos" => Some("no_permission"),
+            "wlroots" => Some("desktop_ended"),
+            _ => None,
+        };
         self.backend_gone(Reason { text, why }).await;
     }
 
@@ -1722,7 +1734,7 @@ pub(crate) mod tests {
                         ctl_tx
                             .send(KvmCtl::Apply {
                                 config,
-                                again: false,
+                                again: Allowed::default(),
                                 reply
                             })
                             .is_ok()
@@ -1905,7 +1917,7 @@ pub(crate) mod tests {
             ..KvmConfig::default()
         };
         let apply = |config: &KvmConfig, reply| KvmCtl::Apply {
-            again: false,
+            again: Allowed::default(),
             config: config.clone(),
             reply,
         };

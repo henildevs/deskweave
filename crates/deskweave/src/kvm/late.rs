@@ -3,10 +3,15 @@
 //! What waits while the desktop stands still and reads nothing.
 
 use std::collections::VecDeque;
+use std::os::fd::{AsRawFd, BorrowedFd};
 use std::time::Instant;
+
+use tokio::net::UnixStream;
 
 use super::LONGEST;
 use super::receiver::InjectOp;
+use super::service::wait_deadline;
+use crate::features::Reason;
 
 /// Only a guard for the memory: nobody types so many keys within [`LONGEST`].
 const MOST: usize = 10_000;
@@ -51,9 +56,8 @@ fn adds_up(op: InjectOp) -> bool {
 
 impl Late {
     pub fn push(&mut self, op: InjectOp, now: Instant) {
-        // The desktop repeats a held key itself, and does not say whether Caps Lock is on.
-        let does_nothing = matches!(op, InjectOp::KeyRepeat { .. } | InjectOp::CapsLock { .. });
-        if self.gave_up || does_nothing {
+        // The desktop repeats a held key itself.
+        if self.gave_up || matches!(op, InjectOp::KeyRepeat { .. }) {
             return;
         }
         // Moves and both wheels come in turn, so not only the last one is looked at. Their order is lost: after a
@@ -133,12 +137,112 @@ impl Late {
         op.lets_go() && !self.held.contains(&op)
     }
 
+    /// The keys that the desktop holds.
+    pub fn keys(&self) -> impl Iterator<Item = u16> {
+        self.held.iter().filter_map(|op| match op {
+            InjectOp::Key { code, .. } => Some(*code),
+            _ => None,
+        })
+    }
+
     /// The desktop has let go by itself: of the keys, or of the buttons.
+    #[cfg(any(feature = "kvm-portal", test))]
     pub fn let_go(&mut self, keys: bool, buttons: bool) {
         self.held.retain(|op| match op {
             InjectOp::Key { .. } => !keys,
             _ => !buttons,
         });
+    }
+}
+
+fn hangs() -> Reason {
+    // The other computer has no sentence for this word, and says that it is not possible right now.
+    Reason::new("hangs", "the desktop stands still")
+}
+
+/// To wait for room on this socket: another one, as the first may be registered for reading.
+pub fn to_write(socket: BorrowedFd<'_>) -> std::io::Result<UnixStream> {
+    UnixStream::from_std(socket.try_clone_to_owned()?.into())
+}
+
+/// Whether the desktop has read all that was written. Typing alone needs half a minute to fill the socket.
+fn is_read(socket: BorrowedFd<'_>) -> bool {
+    let mut unread: libc::c_int = 0;
+    // SAFETY: it only writes to `unread`. If it cannot tell, that stays 0.
+    unsafe { libc::ioctl(socket.as_raw_fd(), libc::TIOCOUTQ, &raw mut unread) };
+    unread == 0
+}
+
+/// A desktop that reads from a socket what is done here. When it stands still, nobody waits for it but [`Late`].
+/// Everywhere `Err` says that it has ended, and must be closed.
+pub trait Reader {
+    fn late(&self) -> &Late;
+    fn late_mut(&mut self) -> &mut Late;
+    fn socket(&self) -> BorrowedFd<'_>;
+    /// Whether there was room for all that was written.
+    fn flush(&self) -> Result<bool, String>;
+    /// Whether there was something to write.
+    fn write(&mut self, op: InjectOp) -> bool;
+    /// Waits for something that the desktop says. Can be dropped at any time.
+    async fn step(&mut self) -> Result<(), String>;
+
+    /// Sends what waits, as far as the desktop reads. Whether that was all.
+    fn go_on(&mut self) -> Result<bool, String> {
+        while self.flush()? {
+            let Some(op) = self.late_mut().pop() else {
+                return Ok(true);
+            };
+            if !self.late().is_idle(op) && self.write(op) {
+                self.late_mut().sent(op, Instant::now());
+            }
+        }
+        Ok(false)
+    }
+
+    fn look(&mut self) {
+        if is_read(self.socket()) {
+            self.late_mut().all_read();
+        }
+    }
+
+    fn apply(&mut self, op: InjectOp) -> Result<(), String> {
+        self.look();
+        self.late_mut().push(op, Instant::now());
+        self.go_on().map(drop)
+    }
+
+    /// Why nobody can type here now.
+    fn hindrance(&self) -> Option<Reason> {
+        self.late().hangs(is_read(self.socket())).then(hangs)
+    }
+
+    /// Comes when nobody can control this computer for now, for this reason. Can be dropped at any time.
+    async fn next(&mut self) -> Result<Reason, String> {
+        loop {
+            if self.late_mut().take_news() {
+                return Ok(hangs());
+            }
+            let is_done = self.go_on()?;
+            let limit = self.late().limit();
+            let full = (!is_done).then(|| to_write(self.socket())).transpose();
+            let full = full.map_err(|e| e.to_string())?;
+            let room = async {
+                match &full {
+                    Some(socket) => socket.writable().await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                step = self.step() => step?,
+                room = room => room.map_err(|e| e.to_string())?,
+                () = wait_deadline(limit) => {
+                    self.look();
+                    if self.late().limit() == limit {
+                        self.late_mut().give_up();
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -210,6 +314,7 @@ mod tests {
             step(Vertical, 180),
             step(Horizontal, 30),
             smooth(2.5),
+            InjectOp::CapsLock { on: true },
             key(30, false),
             step(Vertical, -113),
             InjectOp::Move { dx: 6.0, dy: 2.0 },

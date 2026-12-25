@@ -186,8 +186,8 @@ async fn apply_settings(app: &AppState, also: &[&str], turns_on: bool) -> Option
     if (also.contains(&"kvm") || before.kvm != config.kvm)
         && let Ok(kvm) = &app.kvm
     {
-        let again = also.contains(&features::KVM_RECEIVE);
-        kvm.apply(config.kvm, turns_on, again).await;
+        let again = crate::kvm::Allowed::of(also);
+        kvm.apply(config.kvm.clone(), turns_on, again).await;
         changes.mark(changes::KVM);
     }
     #[cfg(feature = "notifications")]

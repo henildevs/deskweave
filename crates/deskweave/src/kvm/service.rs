@@ -13,7 +13,7 @@ use tokio::net::UdpSocket;
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-use super::{KvmCtl, KvmManager, lane};
+use super::{Allowed, KvmCtl, KvmManager, lane};
 use crate::devices::{KvmEvent, Registry};
 use crate::identity::KvmConfig;
 
@@ -119,9 +119,8 @@ impl KvmService {
         rx.await.ok()
     }
 
-    /// Takes over the settings. Turning off waits until everything is closed. `again`: tries also what has ended or did not start,
-    /// because somebody has just allowed it.
-    pub async fn apply(&self, config: KvmConfig, turns_on: bool, again: bool) {
+    /// Takes over the settings. Turning off waits until everything is closed.
+    pub async fn apply(&self, config: KvmConfig, turns_on: bool, again: Allowed) {
         let (reply, rx) = oneshot::channel();
         let apply = KvmCtl::Apply {
             config,

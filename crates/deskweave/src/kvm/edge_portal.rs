@@ -23,8 +23,10 @@ use zbus::message::Type;
 use zbus::zvariant::{self, DynamicType, OwnedObjectPath, OwnedValue, Value};
 use zbus::{Message, MessageStream};
 
-use super::crossing::outer_edges;
+use super::again::{End, LOCKED, LOCKS, is_locked, was_locked};
+use super::crossing::{desktop, entry_point, outer_edges, position};
 use super::receiver::{Edge, ScreenRect};
+use super::remote_desktop::Token;
 use super::service::wait_deadline;
 use super::wayland_capture::Told;
 use crate::dbus::{self, BUS_NAME, Problem};
@@ -74,10 +76,13 @@ pub struct Portal {
     session: OwnedObjectPath,
     /// The edges can be set again on the same session. Before GNOME 50 no motion comes after that.
     again: bool,
+    /// The permission is saved, so another session begins without a question.
+    is_kept: bool,
     context: ei::Context,
     _connection: reis::event::Connection,
     input: EiConvertEventStream,
     edges: Vec<Edge>,
+    screens: Vec<ScreenRect>,
     /// The number of a barrier is its place here, from 1.
     barriers: Vec<(Edge, Line)>,
     /// The barriers have to be set.
@@ -240,6 +245,19 @@ pub(super) fn session_in(created: &mut Results) -> Result<OwnedObjectPath, Reaso
     Ok(session.ok_or("the desktop gave no session")?)
 }
 
+/// The version of this part of the portal. 0: it does not say.
+pub(super) async fn portal_version(
+    bus: &mut MessageStream,
+    portal: &str,
+    interface: &str,
+) -> Result<u32, String> {
+    let get = ("org.freedesktop.DBus.Properties", "Get");
+    let version = call(portal, PATH, get.0, get.1, &(interface, "version"));
+    let version = ask(bus, &version, CALL).await?.body();
+    let version = version.deserialize::<Value>().map(u32::try_from);
+    Ok(version.map_or(0, |v| v.unwrap_or(0)))
+}
+
 type Input = (ei::Context, reis::event::Connection, EiConvertEventStream);
 
 /// The socket for the input of a session.
@@ -262,15 +280,15 @@ pub(super) async fn connect_input(
 
 impl Portal {
     /// Waits as long as the user takes to answer. `None`: not a desktop for this.
-    pub async fn open(bus: &Path) -> Result<Option<Self>, Reason> {
-        Self::connect(bus).await.map_err(|e| Reason {
+    pub async fn open(bus: &Path, token: &Token) -> Result<Option<Self>, Reason> {
+        Self::connect(bus, token).await.map_err(|e| Reason {
             why: e.why.or(Some("not_possible")),
             ..e
         })
     }
 
-    async fn connect(bus: &Path) -> Result<Option<Self>, Reason> {
-        let mut bus = dbus::connect(bus).await?;
+    async fn connect(path: &Path, token: &Token) -> Result<Option<Self>, Reason> {
+        let mut bus = dbus::connect(path).await?;
         let get = ("org.freedesktop.DBus.Properties", "Get");
         let version = ("org.gnome.Shell", "ShellVersion");
         let version = call(version.0, "/org/gnome/Shell", get.0, get.1, &version);
@@ -282,10 +300,12 @@ impl Portal {
         let Ok(Ok(version)) = version.deserialize::<Value>().map(String::try_from) else {
             return Ok(None);
         };
-        let major = version.split('.').next().and_then(|v| v.parse().ok());
-        // GNOME Shell 47 stands still when a second session begins; with the library it does not.
-        let Some(major @ (46 | 48..=50)) = major else {
-            return Ok(None);
+        let mut numbers = version.split('.').map_while(|v| v.parse().ok());
+        // GNOME Shell 47 stands still when a second session begins; with the library it does not. And 51.0 was tried less
+        // often than 51.2.
+        let major = match (numbers.next(), numbers.next()) {
+            (Some(major @ (46 | 48..=50)), _) | (Some(major @ 51), Some(2..)) => major,
+            _ => return Ok(None),
         };
 
         let portal = find_portal(&mut bus).await?;
@@ -301,28 +321,42 @@ impl Portal {
             }
         };
         let _ = timeout(START, is_there).await;
-        let options = Options::from([
-            ("handle_token", "weave".into()),
-            ("session_handle_token", "weave".into()),
-            ("capabilities", 3_u32.into()), // keyboard and pointer
-        ]);
-        let create = call(&portal, PATH, CAPTURE, "CreateSession", &("", options));
-        ask(&mut bus, &create, CALL).await?;
-        let mut created = answer(&mut bus, &portal, "/weave", None).await?;
-        let session = session_in(&mut created)?;
-        let kind = ei::handshake::ContextType::Receiver;
-        let input = connect_input(&mut bus, &portal, CAPTURE, &session, kind).await?;
-        let (context, connection, input) = input;
+        // An older portal can be there with a new GNOME.
+        let is_kept = major == 51 && portal_version(&mut bus, &portal, CAPTURE).await? >= 2;
+        let opened = async {
+            let session = if is_kept {
+                Self::begin_again(&mut bus, &portal, token).await?
+            } else {
+                let options = Options::from([
+                    ("handle_token", "weave".into()),
+                    ("session_handle_token", "weave".into()),
+                    ("capabilities", 3_u32.into()), // keyboard and pointer
+                ]);
+                let create = call(&portal, PATH, CAPTURE, "CreateSession", &("", options));
+                ask(&mut bus, &create, CALL).await?;
+                session_in(&mut answer(&mut bus, &portal, "/weave", None).await?)?
+            };
+            let kind = ei::handshake::ContextType::Receiver;
+            let input = connect_input(&mut bus, &portal, CAPTURE, &session, kind).await?;
+            Ok((session, input))
+        };
+        let opened: Result<_, Reason> = opened.await;
+        let (session, (context, connection, input)) = match opened {
+            Err(e) if is_kept => return Err(Self::why_not(path, token, e).await),
+            opened => opened?,
+        };
         Ok(Some(Self {
             bus,
             out: None,
             portal,
             session,
-            again: major == 50,
+            again: major >= 50,
+            is_kept,
             context,
             _connection: connection,
             input,
             edges: Vec::new(),
+            screens: Vec::new(),
             barriers: Vec::new(),
             stale: false,
             enabled: false,
@@ -336,6 +370,47 @@ impl Portal {
             early: Vec::new(),
             ready: VecDeque::new(),
         }))
+    }
+
+    /// Where the screen is locked in the meantime, GNOME refuses, or its portal ends. Then nobody has said no.
+    async fn why_not(bus: &Path, token: &Token, e: Reason) -> Reason {
+        if e.why == Some(LOCKED) || was_locked(bus, true, End::Refused, LOCKS).await == Some(true) {
+            return Reason::new(LOCKED, "the screen is locked");
+        }
+        if e.why == Some("portal_refused") {
+            token.save("", false);
+        }
+        e
+    }
+
+    /// With the permission of the last time. Without one the desktop asks.
+    async fn begin_again(
+        bus: &mut MessageStream,
+        portal: &str,
+        token: &Token,
+    ) -> Result<OwnedObjectPath, Reason> {
+        if is_locked(bus, true).await == Some(true) {
+            // It would refuse.
+            return Err(Reason::new(LOCKED, "the screen is locked"));
+        }
+        let options = Options::from([("session_handle_token", "weave".into())]);
+        let create = call(portal, PATH, CAPTURE, "CreateSession2", &(options,));
+        let created = ask(bus, &create, CALL).await?.body();
+        let session = session_in(&mut created.deserialize().map_err(text)?)?;
+        let saved = token.read();
+        let mut options = Options::from([
+            ("handle_token", "weave".into()),
+            ("capabilities", 3_u32.into()), // keyboard and pointer
+            ("persist_mode", 2_u32.into()), // until the user takes it back
+        ]);
+        if let Some((saved, _)) = &saved {
+            options.insert("restore_token", saved.as_str().into());
+        }
+        let start = call(portal, PATH, CAPTURE, "Start", &(&session, "", options));
+        ask(bus, &start, CALL).await?;
+        let mut started = answer(bus, portal, "/weave", None).await?;
+        token.renew(saved, &mut started);
+        Ok(session)
     }
 
     /// An edge that is not wanted any more stays until the next change, and only gives back what it
@@ -353,6 +428,16 @@ impl Portal {
         match first || self.again {
             true => self.stale = true,
             false => self.ready.push_back(Told::Anew),
+        }
+    }
+
+    /// What to do when the session has ended. The desktop asks before another one, but not where the permission is
+    /// saved: there it must not begin again after somebody stopped it.
+    fn ended(&self) -> Told {
+        if self.is_kept {
+            Told::Ended
+        } else {
+            Told::Anew
         }
     }
 
@@ -432,7 +517,7 @@ impl Portal {
                     | Event::Keyboard(KeyboardEvent::Key { .. })
             ),
             Told::Begin(_) => false,
-            Told::Lost | Told::Home | Told::Anew => true,
+            Told::Lost | Told::Home | Told::Anew | Told::Ended => true,
         });
     }
 
@@ -476,7 +561,7 @@ impl Portal {
                 event = std::future::poll_fn(|cx| Pin::new(&mut *input).poll_next(cx)) => {
                     match event {
                         Some(Ok(event)) => self.event(event)?,
-                        _ => return Ok(Told::Anew),
+                        _ => return Ok(self.ended()),
                     }
                 }
                 () = wait_deadline(limit) => {
@@ -553,8 +638,8 @@ impl Portal {
             "ZonesChanged" => self.set(false),
             // We may have caused it ourselves, in the first step.
             "Disabled" if self.step.is_none() => self.set(false),
-            // The screen was locked, or the user ended it. As with the library, the desktop asks again.
-            "Closed" => self.ready.push_back(Told::Anew),
+            // The screen was locked, or the user ended it.
+            "Closed" => self.ready.push_back(self.ended()),
             _ => {}
         }
         Ok(())
@@ -595,8 +680,25 @@ impl Portal {
                 self.barriers.push((edge, line));
             }
         }
+        self.screens = screens;
         self.begin(Step::Barriers(set));
         Ok(())
+    }
+
+    /// Where the pointer touched the edge, as in [`position`].
+    pub fn place(&self) -> Option<f64> {
+        let (_, edge, (x, y)) = self.active?;
+        let (x, y) = (x.floor() as i32, y.floor() as i32);
+        Some(position(desktop(&self.screens), edge, x, y))
+    }
+
+    /// The input will be given back at this place of the edge, and not where it was taken.
+    pub fn come_home_at(&mut self, position: f64) {
+        if let Some((_, edge, at)) = &mut self.active
+            && let Some((x, y)) = entry_point(&self.screens, *edge, position)
+        {
+            *at = (x.into(), y.into());
+        }
     }
 
     fn event(&mut self, event: EiEvent) -> Result<(), String> {
@@ -678,7 +780,7 @@ impl Portal {
                 return Ok(());
             }
             EiEvent::Disconnected(_) => {
-                self.ready.push_back(Told::Anew);
+                self.ready.push_back(self.ended());
                 return Ok(());
             }
             _ => return Ok(()),
@@ -733,6 +835,7 @@ impl Portal {
 #[cfg(test)]
 pub(super) mod tests {
     use std::cell::RefCell;
+    use std::os::unix::fs::PermissionsExt;
     use std::rc::Rc;
 
     use reis::PendingRequestResult::Request;
@@ -776,6 +879,24 @@ pub(super) mod tests {
         stranger: bool,
         /// The portal is gone, so the bus answers for it.
         dead: bool,
+        /// The version of the portal.
+        portal: u32,
+        /// `None`: it does not say.
+        locked: Option<bool>,
+        /// The answer about the lock from which on it is locked. 0: none.
+        locks_at: usize,
+        /// The token that it was given, and the one that it gives.
+        came: Option<String>,
+        gives: Option<&'static str>,
+        /// With the bus and the token.
+        dir: tempfile::TempDir,
+    }
+
+    impl World {
+        fn token(&self) -> Token {
+            let ours = self.dir.path().join("token");
+            Token { ours, old: None }
+        }
     }
 
     /// The bus, GNOME Shell and the portal, played by the test.
@@ -833,6 +954,30 @@ pub(super) mod tests {
     }
 
     impl Desk {
+        async fn accept(socket: &UnixListener, world: &Rc<RefCell<World>>) -> Self {
+            let (stream, _) = socket.accept().await.expect("accept");
+            let bus = Builder::unix_stream(stream).server(zbus::Guid::generate());
+            let bus = bus.expect("server").p2p().build_message_stream();
+            let mut calls = bus.await.expect("bus");
+            let desk = Self {
+                bus: zbus::Connection::from(&calls),
+                world: Rc::clone(world),
+            };
+            let us = desk.clone();
+            spawn_local(async move {
+                while let Ok(call) = dbus::next(&mut calls).await {
+                    us.answer(&call).await;
+                }
+            });
+            desk
+        }
+
+        /// The desktop ends the session.
+        pub async fn ends(&self) {
+            let session = "org.freedesktop.portal.Session";
+            self.signal(session, "Closed", &()).await;
+        }
+
         async fn signal(&self, interface: &str, name: &str, body: &(impl Serialize + DynamicType)) {
             let path = if name == "Closed" { SESSION } else { PATH };
             let signal = Message::signal(path, interface, name).expect("signal");
@@ -875,7 +1020,13 @@ pub(super) mod tests {
                 (world.silent == name, refuses, world.code)
             };
             let dead = self.world.borrow().dead && to.as_deref() == Some(THEM);
-            let refuses = refuses || dead;
+            let locked = {
+                let world = self.world.borrow();
+                let times = world.asked.iter().filter(|a| *a == "GetActive").count();
+                let locks = world.locks_at > 0 && times >= world.locks_at;
+                if locks { Some(true) } else { world.locked }
+            };
+            let refuses = refuses || dead || name == "GetActive" && locked.is_none();
             if silent {
                 return;
             }
@@ -908,8 +1059,35 @@ pub(super) mod tests {
                 "StartServiceByName" => reply(&|m| m.build(&1_u32)),
                 "GetNameOwner" => reply(&|m| m.build(&THEM)),
                 "Get" => {
-                    let version = self.world.borrow().version;
-                    reply(&|m| m.build(&Value::from(version)))
+                    let world = self.world.borrow();
+                    let (_, what) = body.deserialize::<(&str, &str)>().expect("a name");
+                    let version = match what {
+                        "version" => Value::from(world.portal),
+                        _ => world.version.into(),
+                    };
+                    reply(&|m| m.build(&version))
+                }
+                "GetActive" => {
+                    let locked = locked.expect("an answer");
+                    reply(&|m| m.build(&locked))
+                }
+                "CreateSession2" => {
+                    let session = ObjectPath::try_from(SESSION).expect("path");
+                    let results = Options::from([("session_handle", session.into())]);
+                    reply(&|m| m.build(&(&results,)))
+                }
+                "Start" => {
+                    let start = body.deserialize::<(OwnedObjectPath, &str, Results)>();
+                    let (session, _, mut options) = start.expect("body");
+                    assert_eq!(session.as_str(), SESSION);
+                    assert_eq!(take(&mut options, "capabilities"), Some(3_u32));
+                    assert_eq!(take(&mut options, "persist_mode"), Some(2_u32));
+                    let mut world = self.world.borrow_mut();
+                    world.came = take(&mut options, "restore_token");
+                    let token = world.gives.filter(|_| code == 0);
+                    results.extend(token.map(|t| ("restore_token", t.into())));
+                    done = Some(request("weave"));
+                    reply(&|m| m.build(&ObjectPath::try_from(request("weave")).expect("path")))
                 }
                 "CreateSession" => {
                     let session = ObjectPath::try_from(SESSION).expect("path");
@@ -1063,7 +1241,6 @@ pub(super) mod tests {
         }
 
         /// Where the pointer was given back last.
-        #[cfg(feature = "drag")]
         pub fn given_back(&self) -> Option<(f64, f64)> {
             self.world.borrow().given_back.last().map(|(_, at)| *at)
         }
@@ -1121,11 +1298,6 @@ pub(super) mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("bus");
         let socket = UnixListener::bind(&path).expect("socket");
-        let portal = spawn_local(async move { Portal::open(&path).await });
-        let (stream, _) = socket.accept().await.expect("accept");
-        let bus = Builder::unix_stream(stream).server(zbus::Guid::generate());
-        let bus = bus.expect("server").p2p().build_message_stream();
-        let mut calls = bus.await.expect("bus");
         let mut world = World {
             version,
             asked: Vec::new(),
@@ -1141,20 +1313,25 @@ pub(super) mod tests {
             barrier: 1,
             stranger: false,
             dead: false,
+            portal: 2,
+            locked: Some(false),
+            locks_at: 0,
+            came: None,
+            gives: Some("new"),
+            dir,
         };
         change(&mut world);
-        let desk = Desk {
-            bus: zbus::Connection::from(&calls),
-            world: Rc::new(RefCell::new(world)),
-        };
-        let us = desk.clone();
+        let token = world.token();
+        let portal = spawn_local(async move { Portal::open(&path, &token).await });
+        let world = Rc::new(RefCell::new(world));
+        let desk = Desk::accept(&socket, &world).await;
+        // It may ask about a lock once more.
         spawn_local(async move {
-            while let Ok(call) = dbus::next(&mut calls).await {
-                us.answer(&call).await;
+            loop {
+                Desk::accept(&socket, &world).await;
             }
         });
         let portal = soon(portal).await.expect("open");
-        drop(dir);
         (desk, portal)
     }
 
@@ -1183,11 +1360,122 @@ pub(super) mod tests {
     #[test]
     fn only_versions_that_were_tried_are_asked() {
         try_all(async {
-            for version in ["45.9", "47.0", "51.0", "nonsense"] {
+            for version in [
+                "45.9", "47.0", "51", "51.0", "51.1", "51.rc", "52.2", "nonsense",
+            ] {
                 let (desk, portal) = desk(version, |_| ()).await;
                 assert!(matches!(portal, Ok(None)), "{version}");
-                assert!(!desk.world.borrow().asked.contains(&"CreateSession".into()));
+                let world = desk.world.borrow();
+                assert!(!world.asked.iter().any(|a| a.starts_with("CreateSession")));
             }
+            let (_, portal) = desk("51.10", |_| ()).await;
+            assert!(matches!(portal, Ok(Some(_))));
+        });
+    }
+
+    /// GNOME asks by itself where the token is missing or not known to it. Then the test answers for the user.
+    #[test]
+    fn from_51_2_on_the_permission_is_saved_and_each_is_used_once() {
+        try_all(async {
+            let mut saved = None;
+            for (gives, code) in [
+                (Some("zero"), 1),
+                (Some("one"), 0),
+                (Some("two"), 0),
+                (None, 0), // The user does not want it to be remembered.
+                (Some("three"), 0),
+                (Some("four"), 1),
+                (Some("five"), 0),
+            ] {
+                let (desk, portal) = desk("51.2", |w| {
+                    (w.gives, w.code) = (gives, code);
+                    if let Some(saved) = &saved {
+                        std::fs::write(w.token().ours, saved).expect("write");
+                    }
+                })
+                .await;
+                let why = portal.map(|p| assert!(p.is_some())).err().map(|e| e.why);
+                assert_eq!(why, (code != 0).then_some(Some("portal_refused")));
+                let world = desk.world.borrow();
+                let had = saved.take().filter(|saved: &String| !saved.is_empty());
+                assert_eq!(world.came, had, "before {gives:?}");
+                assert!(!world.asked.contains(&"CreateSession".into()));
+                let file = world.token().ours;
+                let now = std::fs::read_to_string(&file).ok();
+                let is_new = gives.filter(|_| code == 0);
+                assert_eq!(now.as_deref(), Some(is_new.unwrap_or("")));
+                let mode = std::fs::metadata(file).expect("a file").permissions();
+                assert_eq!(mode.mode() & 0o777, 0o600);
+                saved = now;
+            }
+        });
+    }
+
+    #[test]
+    fn a_locked_screen_does_not_cost_the_permission() {
+        try_all(async {
+            let (desk, portal) = desk("51.2", |w| {
+                w.locked = Some(true);
+                std::fs::write(w.token().ours, "one").expect("write");
+            })
+            .await;
+            assert_eq!(portal.err().expect("locked").why, Some(LOCKED));
+            let world = desk.world.borrow();
+            assert!(!world.asked.iter().any(|a| a.starts_with("CreateSession")));
+            assert_eq!(world.token().read(), Some(("one".into(), false)));
+        });
+    }
+
+    #[test]
+    fn a_lock_while_it_opens_is_not_a_no() {
+        try_all(async {
+            let refused = Some("portal_refused");
+            let broken = Some("not_possible");
+            // GNOME says only a moment later that it is locked, or nobody can tell.
+            for (gnome, code, refuses, locked, locks_at, why, left) in [
+                ("51.2", 1, "", Some(false), 3, Some(LOCKED), "one"),
+                (
+                    "51.2",
+                    0,
+                    "ConnectToEIS",
+                    Some(false),
+                    3,
+                    Some(LOCKED),
+                    "new",
+                ),
+                ("51.2", 1, "", None, 0, refused, ""),
+                ("51.2", 0, "ConnectToEIS", Some(false), 0, broken, "new"),
+                ("51.2", 0, "Start", Some(false), 0, broken, "one"),
+                ("51.2", 0, "", None, 0, None, "new"),
+                // It has no permission that could be kept.
+                ("50.1", 1, "", Some(true), 0, refused, "no file"),
+            ] {
+                let (desk, portal) = desk(gnome, |w| {
+                    (w.code, w.refuses, w.locked) = (code, refuses, locked);
+                    w.locks_at = locks_at;
+                    if gnome == "51.2" {
+                        std::fs::write(w.token().ours, "one").expect("write");
+                    }
+                })
+                .await;
+                assert_eq!(portal.err().and_then(|e| e.why), why);
+                let token = std::fs::read_to_string(desk.world.borrow().token().ours);
+                assert_eq!(token.unwrap_or("no file".into()), left);
+            }
+        });
+    }
+
+    #[test]
+    fn an_older_portal_with_a_new_gnome_asks_at_each_start() {
+        try_all(async {
+            let (desk, portal) = desk("51.2", |w| w.portal = 1).await;
+            assert_eq!(
+                portal.expect("a session").expect("GNOME").ended(),
+                Told::Anew
+            );
+            let world = desk.world.borrow();
+            assert!(!world.asked.contains(&"Start".into()));
+            assert!(!world.token().ours.exists());
         });
     }
 
@@ -1410,17 +1698,19 @@ pub(super) mod tests {
             let ended = soon(portal.next()).await;
             assert_eq!(ended, Err("the portal of the desktop ended".into()));
 
-            let (desk, mut portal) = ready("50.1").await;
-            let session = "org.freedesktop.portal.Session";
-            desk.signal(session, "Closed", &()).await;
-            assert_eq!(soon(portal.next()).await, Ok(Told::Anew));
+            // Where another session begins without a question, it may have been somebody who stopped it.
+            for (version, told) in [("50.1", Told::Anew), ("51.2", Told::Ended)] {
+                let (desk, mut portal) = ready(version).await;
+                desk.ends().await;
+                assert_eq!(soon(portal.next()).await, Ok(told));
 
-            let (desk, mut portal) = ready("50.1").await;
-            {
-                let mut world = desk.world.borrow_mut();
-                (world.let_go, world.pointer) = (true, None);
+                let (desk, mut portal) = ready(version).await;
+                {
+                    let mut world = desk.world.borrow_mut();
+                    (world.let_go, world.pointer) = (true, None);
+                }
+                assert_eq!(soon(portal.next()).await, Ok(told));
             }
-            assert_eq!(soon(portal.next()).await, Ok(Told::Anew));
         });
     }
 
@@ -1470,8 +1760,8 @@ pub(super) mod tests {
 
     #[test]
     fn new_screens_get_new_edges_when_the_input_is_home() {
-        try_all(async {
-            let (desk, mut portal) = ready("50.1").await;
+        let test = async |version, create| {
+            let (desk, mut portal) = ready(version).await;
             takes(&desk, &mut portal, 1).await;
             desk.world.borrow_mut().zones.push((1280, 720, 1920, 200));
             desk.says("ZonesChanged", 0, (0.0, 0.0)).await;
@@ -1492,7 +1782,7 @@ pub(super) mod tests {
             ];
             let barriers: Vec<_> = (1..).zip(lines).collect();
             assert_eq!(desk.world.borrow().barriers, barriers);
-            desk.asked("CreateSession", 1).await;
+            desk.asked(create, 1).await;
             let steps = ["Disable", "GetZones", "SetPointerBarriers", "Enable"];
             assert!(
                 desk.world
@@ -1500,6 +1790,20 @@ pub(super) mod tests {
                     .asked
                     .ends_with(&steps.map(String::from))
             );
+            // The height counts along the new screens, without a new session.
+            desk.world.borrow_mut().barrier = 3;
+            desk.says("Activated", 2, (3200.0, 559.0)).await;
+            assert_eq!(soon(portal.next()).await, Ok(Told::Begin(Edge::Right)));
+            desk.sends(Some(2), &[]);
+            assert_eq!(portal.place(), Some(559.0 / 1079.0));
+            portal.come_home_at(0.5);
+            portal.release(1.0);
+            desk.settles(&mut portal).await;
+            assert_eq!(desk.given_back(), Some((3198.0, 540.0)));
+        };
+        try_all(async {
+            test("50.1", "CreateSession").await;
+            test("51.2", "CreateSession2").await;
         });
     }
 
@@ -1625,6 +1929,60 @@ pub(super) mod tests {
             desk.world.borrow_mut().zones = vec![(9, 9, i32::MAX - 8, i32::MAX - 8)];
             portal.set(false);
             desk.settles(&mut portal).await;
+        });
+    }
+
+    /// Two screens, the right one twice as high and lower: together 2000 x 1250.
+    #[test]
+    fn the_place_counts_along_the_whole_desktop() {
+        try_all(async {
+            let (desk, mut portal) = ready("50.1").await;
+            desk.world.borrow_mut().zones = vec![(1000, 500, 0, 0), (1000, 1000, 1000, 250)];
+            portal.watch(vec![Edge::Left, Edge::Right, Edge::Top, Edge::Bottom]);
+            desk.settles(&mut portal).await;
+            assert_eq!(portal.place(), None);
+            portal.come_home_at(0.5);
+            // Each edge has two barriers, one on each screen.
+            for (id, edge, at, place, home, back) in [
+                (1, Edge::Left, (-0.2, 124.9), 124. / 1249., 0.0, (1., 0.)),
+                (2, Edge::Left, (999.6, 1249.9), 1.0, 1.0, (1001., 1249.)),
+                (
+                    3,
+                    Edge::Right,
+                    (1000.3, 100.0),
+                    100. / 1249.,
+                    1.0,
+                    (1998., 1249.),
+                ),
+                (
+                    4,
+                    Edge::Right,
+                    (2000.7, 250.0),
+                    250. / 1249.,
+                    0.0,
+                    (998., 0.),
+                ),
+                (
+                    5,
+                    Edge::Top,
+                    (500.5, -1.0),
+                    500. / 1999.,
+                    1.0,
+                    (1999., 251.),
+                ),
+                (7, Edge::Bottom, (0.0, 500.0), 0.0, 0.25, (500., 498.)),
+            ] {
+                desk.world.borrow_mut().barrier = id;
+                desk.says("Activated", id, at).await;
+                assert_eq!(soon(portal.next()).await, Ok(Told::Begin(edge)));
+                desk.sends(Some(id), &[]);
+                assert_eq!(portal.place(), Some(place), "{id}");
+                portal.come_home_at(home);
+                portal.release(1.0);
+                assert_eq!(portal.place(), None);
+                desk.settles(&mut portal).await;
+                assert_eq!(desk.given_back(), Some(back), "{id}");
+            }
         });
     }
 

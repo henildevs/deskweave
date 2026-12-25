@@ -242,6 +242,9 @@ pub enum Told {
     Home,
     /// See [`Captured::Anew`].
     Anew,
+    /// See [`Captured::Ended`]. Only our own portal says it.
+    #[cfg(feature = "kvm-portal")]
+    Ended,
 }
 
 enum Inner {
@@ -324,16 +327,22 @@ type Next = Option<Result<(CaptureHandle, CaptureEvent), CaptureError>>;
 /// Just inside the edge, so that the next touch counts.
 const INSIDE: f64 = 1.0;
 
+fn edges(watch: &Watch) -> Vec<Edge> {
+    let back = watch.back.filter(|back| !watch.placed.contains(back));
+    watch.placed.iter().copied().chain(back).collect()
+}
+
 impl WaylandCapture {
     pub async fn open() -> Result<Self, Reason> {
-        info!("kvm: on GNOME and KDE the desktop now asks whether it may capture the input");
+        info!("kvm: on GNOME and KDE the desktop may ask now whether it may capture the input");
         let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
         let gnome = desktop.split(':').any(|name| name == "GNOME");
         let ask: Ask = |edge| Box::pin(held_at_home(None, edge, LIMIT));
         #[cfg(feature = "kvm-portal")]
         if gnome
             && let Ok(bus) = crate::dbus::bus_path()
-            && let Some(portal) = Portal::open(&bus).await?
+            && let token = super::remote_desktop::Token::of_capture()?
+            && let Some(portal) = Portal::open(&bus, &token).await?
         {
             return Ok(Self::with(Inner::Portal(Box::new(portal)), Some(ask)));
         }
@@ -388,10 +397,23 @@ impl WaylandCapture {
         }
     }
 
+    /// Whether [`Self::watch`] may wait for an answer of the user: through a portal the library asks for each other set of
+    /// edges, and also when one goes.
+    pub fn may_ask(&self, watch: &Watch) -> bool {
+        match &self.inner {
+            #[cfg(feature = "kvm-portal")]
+            Inner::Portal(_) => false,
+            Inner::Library(library) => {
+                let edges = edges(watch);
+                let has = |edge: &Edge| library.handles.iter().any(|(_, e)| e == edge);
+                edges.len() != library.handles.len() || !edges.iter().all(has)
+            }
+        }
+    }
+
     pub async fn watch(&mut self, watch: &Watch) -> Result<(), String> {
         self.watch = watch.clone();
-        let back = watch.back.filter(|back| !watch.placed.contains(back));
-        let edges: Vec<_> = watch.placed.iter().copied().chain(back).collect();
+        let edges = edges(watch);
         match &mut self.inner {
             #[cfg(feature = "kvm-portal")]
             Inner::Portal(portal) => {
@@ -423,6 +445,25 @@ impl WaylandCapture {
     pub async fn release(&mut self) {
         if !matches!(self.mode, Mode::Repairing(_)) {
             self.give_back().await;
+        }
+    }
+
+    /// Ends driving, with the pointer at `position` of the edge if the desktop does that.
+    pub async fn stop(&mut self, position: f64) {
+        match &mut self.inner {
+            #[cfg(feature = "kvm-portal")]
+            Inner::Portal(portal) => portal.come_home_at(position),
+            Inner::Library(_) => _ = position,
+        }
+        self.release().await;
+    }
+
+    /// Where along the edge the pointer is. The library does not say it.
+    fn place(&self) -> Option<f64> {
+        match &self.inner {
+            #[cfg(feature = "kvm-portal")]
+            Inner::Portal(portal) => portal.place(),
+            Inner::Library(_) => None,
         }
     }
 
@@ -685,6 +726,8 @@ impl WaylandCapture {
                     return Captured::Closed(e.into());
                 }
                 Ok(Told::Anew) => Some(Captured::Anew),
+                #[cfg(feature = "kvm-portal")]
+                Ok(Told::Ended) => Some(Captured::Ended),
                 #[cfg(feature = "drag")]
                 Ok(Told::Home) if self.drag.ending.is_some() => self.drag(DragSeen::Home).await,
                 Ok(Told::Lost) if self.mode == Mode::Driving => {
@@ -844,8 +887,9 @@ impl WaylandCapture {
             self.asking = ask.map(|ask| ask(strip));
             return None;
         }
+        let place = self.place();
         self.release().await;
-        (self.watch.driven && self.watch.back == Some(edge)).then_some(Captured::AtBackEdge)
+        (self.watch.driven && self.watch.back == Some(edge)).then_some(Captured::AtBackEdge(place))
     }
 
     /// Input while the pointer is at the edge, but has not crossed.
@@ -861,9 +905,9 @@ impl WaylandCapture {
                 return Some(Captured::Push {
                     edge,
                     outward,
-                    // GNOME does not say where. Who pulls files back does not want them to cross, unless
-                    // their drag ends already.
-                    position: (self.held.button && (outward >= 0.0 || is_ending)).then_some(0.5),
+                    // Who pulls files back does not want them to cross, unless their drag ends already.
+                    position: (!self.held.button || outward >= 0.0 || is_ending)
+                        .then(|| self.place().unwrap_or(0.5)),
                     held: self.held,
                 });
             }
@@ -1170,6 +1214,27 @@ mod tests {
         }
     }
 
+    /// The library waits for the answer, so the rest must not wait for the library.
+    #[tokio::test]
+    async fn the_library_may_ask_for_each_other_set_of_edges() {
+        use Edge::{Left, Right};
+        let at = |edges: &[Edge]| Watch {
+            placed: edges.to_vec(),
+            ..Watch::default()
+        };
+        let mut c = gnome(free).await;
+        for (before, now, asks) in [
+            (&[][..], &[Right][..], true),
+            (&[Right], &[Right], false),
+            (&[Right], &[Left], true),
+            (&[Right, Left], &[Right], true),
+            (&[Right, Left], &[Left, Right], false),
+        ] {
+            c.watch(&at(before)).await.expect("watch");
+            assert_eq!(c.may_ask(&at(now)), asks, "{before:?} {now:?}");
+        }
+    }
+
     #[tokio::test]
     async fn a_button_that_home_holds_is_let_go_there() {
         let mut c = gnome(free).await;
@@ -1387,7 +1452,7 @@ mod tests {
 
         // More than twice the 44 ms that were measured.
         c.injected = Some(Instant::now() - Duration::from_millis(100));
-        assert_eq!(c.begin(Edge::Right).await, Some(Captured::AtBackEdge));
+        assert_eq!(c.begin(Edge::Right).await, Some(Captured::AtBackEdge(None)));
         assert_eq!(c.begin(Edge::Top).await, None);
         assert_eq!(c.mode, Mode::Free, "given back at once");
 
@@ -1409,6 +1474,27 @@ mod tests {
             assert_eq!(c.mode, Mode::Free, "what comes next is not for us");
             c.injected = None;
         }
+    }
+
+    /// It must not begin again by itself: it may have been somebody who stopped it.
+    #[cfg(feature = "kvm-portal")]
+    #[test]
+    fn where_the_permission_is_saved_an_end_is_no_change() {
+        use crate::kvm::edge_portal::tests::{ready, try_all};
+
+        try_all(async {
+            for (version, end) in [("50.1", Captured::Anew), ("51.2", Captured::Ended)] {
+                let (desk, portal) = ready(version).await;
+                let mut c = WaylandCapture::with(Inner::Portal(Box::new(portal)), None);
+                let other = Watch {
+                    placed: vec![Edge::Left],
+                    ..Watch::default()
+                };
+                assert!(!c.may_ask(&other), "only the library waits");
+                desk.ends().await;
+                assert_eq!(c.soon().await, end);
+            }
+        });
     }
 
     #[cfg(feature = "kvm-portal")]
@@ -1442,6 +1528,51 @@ mod tests {
             desk.stops();
             assert_eq!(soon(c.next()).await, Captured::Home);
             assert_eq!(soon(c.next()).await, Captured::GiveRelease(LEFT));
+        });
+    }
+
+    #[cfg(feature = "kvm-portal")]
+    #[test]
+    fn the_pointer_leaves_and_comes_home_at_the_right_height() {
+        use crate::kvm::edge_portal::tests::{ready, soon, try_all};
+        try_all(async {
+            let (desk, portal) = ready("50.1").await;
+            let mut c = WaylandCapture::with(Inner::Portal(Box::new(portal)), None);
+            c.watch.open.push(Edge::Right);
+            let out = Event::Pointer(PointerEvent::Motion {
+                time: 0,
+                dx: 4.0,
+                dy: 0.0,
+            });
+            desk.says("Activated", 1, (1920.0, 270.0)).await;
+            desk.sends(Some(1), std::slice::from_ref(&out));
+            let Captured::Push { position, .. } = soon(c.next()).await else {
+                panic!("no push");
+            };
+            assert_eq!(position, Some(270.0 / 1079.0));
+            // Files that are dragged, and pulled back.
+            c.held.button = true;
+            for (outward, want) in [(4.0, position), (-4.0, None)] {
+                let (time, dx, dy) = (0, outward, 0.0);
+                let moved = Event::Pointer(PointerEvent::Motion { time, dx, dy });
+                let Some(Captured::Push { position, .. }) = c.push(Edge::Right, moved).await else {
+                    panic!("no push");
+                };
+                assert_eq!(position, want);
+            }
+            c.held.button = false;
+            assert_eq!(c.start(), Ok(()));
+            c.stop(1.0).await;
+            assert_eq!(soon(c.next()).await, Captured::Home);
+            assert_eq!(desk.given_back(), Some((1918.0, 1079.0)));
+
+            c.watch.driven = true;
+            c.watch.back = Some(Edge::Right);
+            desk.says("Activated", 2, (1920.0, 1079.9)).await;
+            desk.sends(Some(2), &[]);
+            assert_eq!(soon(c.next()).await, Captured::AtBackEdge(Some(1.0)));
+            assert_eq!(soon(c.next()).await, Captured::Home);
+            assert_eq!(desk.given_back(), Some((1919.0, 1079.9)));
         });
     }
 

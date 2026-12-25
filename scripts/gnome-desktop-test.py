@@ -14,6 +14,7 @@ from gi.repository import Gio, GLib
 
 LEFT, RIGHT_ALT, KEY_A = 0x110, 100, 30
 WIDTH, HEIGHT = 1280, 720
+FAR_HEIGHT = 800
 SHELL, REMOTE = "org.gnome.Shell", "org.gnome.Mutter.RemoteDesktop"
 
 
@@ -198,6 +199,15 @@ class FarMouse:
         self.x.XSync(self.display, 0)
         time.sleep(0.004)
 
+    def where(self):
+        """How high its pointer is, from 0 to 1."""
+        at = [ctypes.c_int() for _ in range(5)]
+        window = ctypes.c_ulong()
+        root = ctypes.c_ulong(self.x.XDefaultRootWindow(self.display))
+        found = (window, window, *at)
+        self.x.XQueryPointer(self.display, root, *(ctypes.byref(v) for v in found))
+        return at[1].value / (FAR_HEIGHT - 1)
+
     def key(self, code):
         for down in 1, 0:
             self.xtst.XTestFakeKeyEvent(self.display, code + 8, down, 0)
@@ -359,10 +369,11 @@ def both_mice(far):
     def visit():
         mouse.to(700, 500)
         time.sleep(1.1)  # nobody comes in for a second after a hand here ended it
+        left = far.where() * HEIGHT
         far.push(-20, lambda: driving("B"))
         wait("answer", lambda: lines("A", "kvm: entered route") > entered)
-        # The mouse of B is in the middle. It may have moved on along x.
-        check("it comes in where it left", comes(lambda: abs(mouse.where()[1] - HEIGHT / 2) < 9, 2), mouse.where())
+        # It may have moved on along x.
+        check("it comes in where it left", comes(lambda: abs(mouse.where()[1] - left) < 9, 2), mouse.where())
         at = mouse.where()
         far.by(-40, 0)
         wait("its motion here", lambda: mouse.where() != at)
@@ -403,6 +414,30 @@ def both_mice(far):
     far.push(20, lambda: not driving("B"))
 
 
+def height(far, y, down):
+    """The pointer comes in at B where it left, goes on there, and comes home where it left B."""
+    here = lambda: mouse.where()[1] / (HEIGHT - 1)
+    mouse.to(1200, y)
+    time.sleep(0.6)
+    mouse.push()
+    crossed = comes(driving, 3)
+    mouse.rest()
+    left = here()
+    check("it comes in at B where it left", crossed and comes(lambda: abs(far.where() - left) < 0.01, 2), f"{left:.3f} {far.where():.3f}")
+    time.sleep(0.6)  # the edge back is closed for a moment after the pointer came
+    for _ in range(10):
+        mouse.by(1, down / 10)
+        time.sleep(0.01)
+    wait("motion at B", lambda: abs(far.where() - left) > 0.1)
+    time.sleep(0.1)
+    end = time.monotonic() + 5
+    while driving() and time.monotonic() < end:
+        left = far.where()
+        mouse.by(-4, 0)
+        time.sleep(0.004)
+    check("and comes home where it left B", not driving() and comes(lambda: abs(here() - left) < 0.01, 2), f"{left:.3f} {here():.3f}")
+
+
 def main():
     global mouse
     start("shell", ["gnome-shell", "--headless", "--wayland", "--unsafe-mode", "--virtual-monitor", f"{WIDTH}x{HEIGHT}",
@@ -439,7 +474,7 @@ def main():
     wait("windows", lambda: frame("window") and frame("x11") and frame("files"), 40)
     mouse = Mouse()
 
-    start("xvfb", ["Xvfb", ":77", "-screen", "0", "1280x800x24", "-nolisten", "tcp"])
+    start("xvfb", ["Xvfb", ":77", "-screen", "0", f"1280x{FAR_HEIGHT}x24", "-nolisten", "tcp"])
     wait("Xvfb", lambda: os.path.exists("/tmp/.X11-unix/X77"))
     a = Daemon("A", 1826, **env)
     b = Daemon("B", 1827, DISPLAY=":77", WAYLAND_DISPLAY=None, XDG_SESSION_TYPE="x11")
@@ -487,6 +522,8 @@ def main():
     b.cli("allow", id_a, "control")
     wait("third link", linked)
     far = FarMouse(":77")
+    for y, down in (90, 200), (650, -200):
+        height(far, y, down)
     for _ in range(ROUNDS):
         both_mice(far)
     crossed, took = bare()

@@ -35,7 +35,7 @@ At 89030ad4, paths in `crates/deskweave`.
 |---|---|---|
 | `input-emulation` | `kvm/wayland.rs`, the whole file (237 lines): `new`, `create`, `consume`, `destroy`, `terminate`, two backends | being controlled |
 | `input-event` | `kvm/mod.rs` 56, 118–146 (`op_to_event`); `kvm/wayland.rs`; `kvm/edge_portal.rs` 16, 557–643; `kvm/wayland_capture.rs` 701, 725, 854–891 | the type of an event: motion, button, wheel, key, modifiers |
-| `input-capture` | `kvm/wayland_capture.rs` 19–22, 255–258, 322, 341–344, 927–1062 and tests from 1076 | the edges, everywhere but on GNOME 46 and 48 to 50 |
+| `input-capture` | `kvm/wayland_capture.rs` 19–22, 255–258, 322, 341–344, 927–1062 and tests from 1076 | the edges, everywhere but on GNOME 46, 48 to 50 and 51 from 51.2 on |
 | All | `bin/deskweaved.rs` 32–40, 100–107 (log filters); `Cargo.toml` 25, 26, 32, 72–74; `deny.toml` (`allow-git`); `tests/deps.rs` 33–35, 114 | |
 
 Release build, one try each; the last two rows with empty stand-ins of our own for the library.
@@ -71,7 +71,7 @@ what it gets. Containers here for sway and labwc; machines of GitHub for GNOME S
 | Enter at the right edge, a quarter down: sway 1.9, 1.12, labwc 0.20, GNOME 46, 48, 50, 51, KDE 6.8 | not moved (labwc not tried) | at 1279, 180, everywhere |
 | Motion, buttons, both wheels, Shift, Caps Lock, right Alt | right | the same |
 | **Desktop stopped 3 to 9 s, 30,000 moves, S pressed and let go, D pressed and let go** (sway, GNOME 46 and 50, KDE) | **S stays pressed, D is lost**, "ready" | all of it arrives, and the pointer ends at the right place |
-| Half a step of the wheel, twice | nothing on GNOME and sway; right on KDE | right on GNOME and KDE; on sway one step at the second |
+| Half a step of the wheel, twice | nothing on GNOME and sway; right on KDE | right on GNOME, KDE and sway |
 | Permission of the library, then our code (GNOME 46, 48, 50, 51, KDE 6.8) | | **no question**, ready after 10 to 17 ms |
 | Next starts with our own token | | no question |
 | GNOME locks (46, 48, 50, 51) | noticed after 2.8 s | after 0.2 to 1.5 ms; f and the button are let go |
@@ -137,6 +137,7 @@ read. Rare modifiers and locks are left out, unless a sample needs them. The tex
 - At the end the socket is closed: both let go of what is held, also if they read it only later.
 
 **The token.** Ours lies in `kvm-restore-token` in the data folder, mode 0600, as `docs/architecture.md` always said. Each is good for one `Start`, which brings the next.
+Since plan 04e, part 3, it is forgotten when nobody may control this computer any more, but not for a pause.
 The library kept its own in `$XDG_CACHE_HOME/lan-mouse/remote-desktop.token` (or `~/.cache`), mode 0644, one line. **It may belong to a real Lan Mouse.** So it is read only if there is none of ours and
 control was on already when the new version started for the first time; else an empty file of ours says "do not look there". The new one is written first, to the disk; then the old file is
 deleted, only the file. After a refusal it stays. Going back to an older Weave asks once.
@@ -162,6 +163,11 @@ Each is a pull request of its own, and useful alone. Lines without tests.
    - A sentence for each case in the app, plain, no raw text of a program.
 3. **sway and the like (about 520), then `input-emulation` goes.** `kvm/virtual_input.rs`. `wayland-protocols-wlr` and `-misc` become our own dependencies; both are in the
    tree. `op_to_event` goes, `tests/deps.rs` forbids the library. `docs/architecture.md` is put right.
+   - Both ways share the queue and the waiting for a desktop that hangs (`Reader` in `kvm/late.rs`): what each has of its own is only how it writes one input.
+   - The parts of a fine wheel go out as those of a touchpad (`axis_source` continuous), a whole click as a click: the protocol knows no parts of a click.
+   - No question comes on these desktops, so `be-controlled` is the only gate. Without that right Weave does not connect to the desktop for this at all.
+   - Tried: sway 1.9, 1.10, 1.11 and 1.12 with all tests; labwc 0.7 and 0.20 with all but the one with two screens, which gives orders to sway.
+   - When the desktop ends, Weave notices at once and says so. It does not come back by itself: the next desktop starts a new session, and Weave with it.
 
 ### Tried with a real lock screen (step 2)
 
@@ -181,7 +187,7 @@ GNOME 46, 48, 50, 51 with their own lock screen (a pretended login manager, else
 | Stopped as the bar of GNOME does it | stays off | not tried |
 | The part of the desktop behind the portal killed | stays off: it looks the same as "stopped by hand" | the same |
 | Question for the control in all that | none | none |
-| Question for the capture ("Capture Input") | **once after each lock**, at the first crossing (on 51 sometimes twice). The lock ends that session, too, and it has no token before part 3 of 04e | none |
+| Question for the capture ("Capture Input") | **once after each lock**, at the first crossing (on 51 sometimes twice). The lock ends that session, too, and it has no token before part 3 of 04e. **With part 3, on 51.2: none** | none |
 
 **Found, not ours:** GNOME Shell 46 crashed once in a thread of its own when it was locked, in 1 of 5 runs with two to five locks each.
 
@@ -192,7 +198,7 @@ The size of the program after each step:
 | Before | 5,478,216 |
 | Step 1 | 5,330,976 (-147 KB; the repairs after the review add 3 KB) |
 | Step 2 | 5,334,808 (+19 KB; step 1 was 5,315,464 by then, with what others had changed) |
-| Step 3 | about 5,270,000 |
+| Step 3 | 5,293,512 (-41 KB; one package less) |
 
 Our own type for events in place of `input_event` is **not** a step here: as long as `input-capture` stays, it comes along anyway.
 
@@ -202,7 +208,7 @@ It is not small enough to belong here. `input-capture` can go when each desktop 
 
 - **KDE first**, by `edge_portal.rs`: tried once, 20 of 20 ways back work on Plasma 6.8. Not tried: going away, held buttons, several screens. 503 KB less.
 - **sway and the like**: a layer shell of our own (04e: prototype 18 of 20). About 100 KB less, and 12 packages.
-- **GNOME 47, 51 and unknown versions**: the cause of the hanging drags on 51, and a decision about the others.
+- **GNOME 47, 51.0, 51.1 and unknown versions**: the cause of the hanging drags on 51, and a decision about the others.
 
 **After 04g the Linux program contains nothing of Lan Mouse.** Then, before the licence *could* change:
 
@@ -246,8 +252,8 @@ Whether the licence changes is the owner's decision, and not part of this.
 | 1 | Thousands of packets at once are done in few turns, so they do not stay in memory | unit | one packet for each turn |
 | 1 | **GNOME 46**: a way in and back (is there), and now the place, a key, a second start without a question | `scripts/gnome-desktop-test.py` | token not saved |
 | 1, 2 | GNOME 48, 50, 51 and KDE 6.8 | by hand on a branch `try/`. KDE belongs into CI with 04g | |
-| 3 | Keymaps: names, numbers, Caps as Control, German with right Alt, no Shift, cut off, 0 bytes, one key, two layouts | unit, two small files as samples | reading only names; the part before the first `[` |
-| 3 | sway 1.9 with a client that watches: place, keys with Shift, wheel; stopped for 3 s; killed; **a second virtual keyboard sends a keymap with one key, then we type "a"**; a held button and the switch, or the service, turned off | `tests/kvm.rs`, job of today | no `modifiers` after Shift; no `sync` at the end |
+| 3 | Keymaps: names, numbers, Caps as Control, German with right Alt, no Shift, cut off, 0 bytes, one key, two layouts | unit | reading only names; the part before the first `[` |
+| 3 | sway with a client that watches: place, also on a second screen with a scaling of 1.5, keys with Shift, Caps Lock, wheel; stopped for a moment and for more than 5 s; killed; **a second virtual keyboard sends a keymap with one key, then we type**; a German one while Shift is held; a held button and the switch, or the service, turned off | `tests/kvm/sway.rs`, job of today | no `modifiers` after Shift; no `sync` at the end |
 
 **By hand, with the app only:** control a GNOME computer that had an older Weave: no question comes. Type with a held Shift, scroll,
 drag a window. Lock it, unlock it, cross again (step 2). Change the layout in the top bar and type y and z. **Restart the computer**, and cross again: no question. KDE had errors there
@@ -257,15 +263,20 @@ drag a window. Lock it, unlock it, cross again (step 2). Change the layout in th
 
 - KDE only on Plasma 6.8.4. 6.3 (Debian 13) and 6.6 (Ubuntu 26.04) refused both programs in this harness, with the library as well, so nothing is known about them.
   A change of the layout did not reach KWin there either.
-- Hyprland, niri, Wayfire, COSMIC and more than one screen were not tried. Regions of two screens are only in the pretended portal.
+- Hyprland, niri, Wayfire and COSMIC were not tried. On sway two screens were tried; on GNOME and KDE they are only in the pretended portal.
+- On sway and the like the number keys at the right of a keyboard are arrows until Num Lock is pressed on the other computer: these protocols do not tell whether it is on.
 - A real lock screen on a real computer, with a password and a login manager. If the token is not good any more, the crossing makes the desktop ask: nobody can know that before.
-- After a lock, the control of *other* computers from this one starts again only when this one was controlled, or the switch is used. That is 04e's part.
+- After a lock, the control of *other* computers from this one starts again only when this one was controlled, or the switch is used. That is 04e's part: from GNOME 51.2 on it begins again at the unlock.
 - After 3 s of a stopped GNOME or KDE and 30,000 moves the service kept about 30 MB, with the library as well. **Found:** the link reads thousands of packets in one turn, and only one was done in
   each, so they piled up between the two (`event_rx`), 1 KB each. A paired computer could do that on every system. Put right in step 1.
   If each step is slow, they still pile up: with eight busy programs on two processors 1 to 28 MB in 16 tries, so no test measures the memory. 80,000 packets of the
   wheel took 600 MB. For a real end the link would have to read more slowly.
 - GNOME stops the pointer at the border between two screens, beside its panel.
-- For 04g: on GNOME 51 and KDE the mouse part stops answering `kvm` status after somebody came in through another edge, on main as well.
+- **Put right, but for the dead edge:** on GNOME 51 and KDE the mouse part stopped answering `kvm` status after somebody came in through another edge, on main as well. Found on GNOME 51.0 and 51.2:
+  the library asks the user again for a new edge, and its `create` (in `Library::watch`, `wayland_capture.rs`) returns only after the answer. Until then the whole mouse part waited. After it
+  the edge took nothing any more in 3 of 3 runs. With our own capture opened for 51.2 it answered within 2 ms each time, 35 times in through all four edges. KDE was not tried again.
+  Now the library is asked in the background, unless this computer drives another one just then: on 51.0 each of 45 answers came within 3 ms. The edge is still dead afterwards, which is
+  the library's part. So 04g only has to replace that, for 47, 51.0, 51.1 and KDE.
 - Each change of the *list* of layouts makes GNOME 46, 48 and 51 ask again whether Weave may capture. That is 04e's part, and rare.
 
 ## Not worth it

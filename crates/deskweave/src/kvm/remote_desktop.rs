@@ -5,7 +5,7 @@
 //! only, which can be dropped at any time.
 
 use std::io::ErrorKind;
-use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -13,28 +13,25 @@ use futures_core::Stream;
 use reis::ei::{self, button::ButtonState, keyboard::KeyState};
 use reis::event::{Device, DeviceCapability, EiEvent};
 use reis::tokio::EiConvertEventStream;
-use tokio::net::UnixStream;
 use tokio::time::timeout;
 use zbus::MessageStream;
-use zbus::zvariant::{OwnedObjectPath, Value};
+use zbus::zvariant::OwnedObjectPath;
 
 use super::crossing::landing_point;
 use super::edge_portal::{
-    CALL, Options, PATH, RELEASE, START, answer, ask, call, connect_input, find_portal, is_from,
-    read, session_in, take, text,
+    CALL, Options, PATH, RELEASE, Results, START, answer, ask, call, connect_input, find_portal,
+    is_from, portal_version, read, session_in, take, text,
 };
-use super::hangs;
 use super::lane::ScrollAxis;
-use super::late::Late;
+use super::late::{Late, Reader};
 use super::receiver::{InjectOp, ScreenRect};
-use super::service::wait_deadline;
 use crate::dbus;
 use crate::features::Reason;
 use crate::fsutil;
 
 const REMOTE: &str = "org.freedesktop.portal.RemoteDesktop";
 
-/// What the desktop gave the last time, so that it does not ask the user again. Each is good for one start.
+/// What the desktop gave the last time, so that it does not ask the user again. By its documents each is good for one start.
 pub struct Token {
     pub(super) ours: PathBuf,
     /// Up to 0.1 a library kept it, in a file that a real Lan Mouse uses, too.
@@ -54,6 +51,27 @@ impl Token {
         })
     }
 
+    /// The one for the capture, on GNOME from 51 on.
+    pub fn of_capture() -> Result<Self, String> {
+        let ours = deskweave_core::paths::data_dir().map_err(text)?;
+        let ours = ours.join("capture.token");
+        Ok(Self { ours, old: None })
+    }
+
+    /// Nobody may use it any more: the next time the desktop asks. An empty file, as without one the old one would count.
+    pub fn forget(&self) {
+        if self.is_saved()
+            && let Err(e) = fsutil::write_private(&self.ours, b"")
+        {
+            log::warn!("kvm: the permission of the desktop stays: {e}");
+        }
+    }
+
+    /// Somebody said no, or does not want it to be saved.
+    pub(super) fn is_empty(&self) -> bool {
+        std::fs::metadata(&self.ours).is_ok_and(|file| file.len() == 0)
+    }
+
     /// From now on the old one is not ours: control was off when this version started for the first time.
     pub fn leave_the_old_one(&self) {
         if !self.ours.exists()
@@ -64,7 +82,7 @@ impl Token {
     }
 
     /// And whether it is the old one.
-    fn read(&self) -> Option<(String, bool)> {
+    pub(super) fn read(&self) -> Option<(String, bool)> {
         let (read, is_old) = match std::fs::read_to_string(&self.ours) {
             Err(e) if e.kind() == ErrorKind::NotFound => {
                 (std::fs::read_to_string(self.old.as_ref()?), true)
@@ -79,7 +97,16 @@ impl Token {
         self.read().is_some()
     }
 
-    fn save(&self, token: &str, was_old: bool) {
+    /// Saves what a start has brought, in place of the one that it was given.
+    pub(super) fn renew(&self, used: Option<(String, bool)>, started: &mut Results) {
+        match take::<String>(started, "restore_token") {
+            Some(new) => self.save(&new, used.is_some_and(|(_, is_old)| is_old)),
+            // With the one that it was given the next start might ask, by itself.
+            None => self.save("", false),
+        }
+    }
+
+    pub(super) fn save(&self, token: &str, was_old: bool) {
         if let Err(e) = fsutil::write_private(&self.ours, token.as_bytes()) {
             log::warn!("kvm: the desktop will ask again at the next start: {e}");
         } else if let Some(old) = self.old.as_ref().filter(|_| was_old) {
@@ -115,21 +142,6 @@ fn now() -> u64 {
     now.tv_sec as u64 * 1_000_000 + now.tv_nsec as u64 / 1000
 }
 
-/// Waits until there is room for more on this socket.
-async fn has_room(context: &ei::Context) -> std::io::Result<()> {
-    // One of its own, as the other is registered for reading.
-    let socket: OwnedFd = context.as_fd().try_clone_to_owned()?;
-    UnixStream::from_std(socket.into())?.writable().await
-}
-
-/// Whether the desktop has read all that was written. Typing alone needs half a minute to fill the socket.
-fn is_read(context: &ei::Context) -> bool {
-    let mut unread: libc::c_int = 0;
-    // SAFETY: it only writes to `unread`. If it cannot tell, that stays 0.
-    unsafe { libc::ioctl(context.as_fd().as_raw_fd(), libc::TIOCOUTQ, &raw mut unread) };
-    unread == 0
-}
-
 fn screens(device: &Device) -> impl Iterator<Item = ScreenRect> {
     let number = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
     device.regions().iter().map(move |r| ScreenRect {
@@ -145,11 +157,7 @@ impl RemoteDesktop {
     pub async fn open(bus: &Path, token: &Token, is_gnome: bool) -> Result<Self, Reason> {
         let mut bus = dbus::connect(bus).await?;
         let portal = find_portal(&mut bus).await?;
-        let get = ("org.freedesktop.DBus.Properties", "Get");
-        let version = call(&portal, PATH, get.0, get.1, &(REMOTE, "version"));
-        let version = ask(&mut bus, &version, CALL).await?.body();
-        let version = version.deserialize::<Value>().map(u32::try_from);
-        if !matches!(version, Ok(Ok(2..))) {
+        if portal_version(&mut bus, &portal, REMOTE).await? < 2 {
             return Err("the portal of the desktop is too old".into());
         }
         let session = Self::create(&mut bus, &portal).await?;
@@ -230,39 +238,12 @@ impl RemoteDesktop {
         let start = call(portal, PATH, REMOTE, "Start", &(session, "", options));
         ask(bus, &start, CALL).await?;
         let mut started = answer(bus, portal, "/start", None).await?;
-        match take::<String>(&mut started, "restore_token") {
-            Some(new) => token.save(&new, saved.is_some_and(|(_, is_old)| is_old)),
-            // The one that it was given is used up. With it the next start would ask, by itself.
-            None if saved.is_some() => token.save("", false),
-            None => {}
-        }
+        token.renew(saved, &mut started);
         Ok(())
     }
 
     fn can(&self, what: DeviceCapability) -> bool {
         self.devices.iter().any(|d| d.has_capability(what))
-    }
-
-    /// `Err`: it has ended.
-    async fn step(&mut self) -> Result<(), String> {
-        let Self { bus, input, .. } = self;
-        tokio::select! {
-            message = read(bus) => {
-                let message = message?;
-                let header = message.header();
-                let ours = header.path().is_some_and(|p| *p == *self.session);
-                let is_end = header.member().is_some_and(|m| m == "Closed");
-                match ours && is_end && is_from(&message, &self.portal) {
-                    true => Err("the desktop ended the session".into()),
-                    false => Ok(()),
-                }
-            }
-            event = std::future::poll_fn(|cx| Pin::new(&mut *input).poll_next(cx)) => match event {
-                Some(Ok(event)) => self.event(event),
-                Some(Err(e)) => Err(text(e)),
-                None => Err("the desktop closed the input".into()),
-            }
-        }
     }
 
     fn event(&mut self, event: EiEvent) -> Result<(), String> {
@@ -301,66 +282,13 @@ impl RemoteDesktop {
         self.late.let_go(keys, buttons);
     }
 
-    /// Whether there was room for all that was written. What there is no room for waits here.
-    fn flush(&self) -> Result<bool, String> {
-        match self.context.flush().map_err(std::io::Error::from) {
-            Ok(()) => Ok(true),
-            Err(e) if e.kind() == ErrorKind::WouldBlock => Ok(false),
-            Err(e) => Err(text(e)),
-        }
-    }
-
-    /// Sends what waits, as far as the desktop reads. Whether that was all.
-    fn go_on(&mut self) -> Result<bool, String> {
-        while self.flush()? {
-            let Some(op) = self.late.pop() else {
-                return Ok(true);
-            };
-            self.send(op);
-        }
-        Ok(false)
-    }
-
-    fn look(&mut self) {
-        if is_read(&self.context) {
-            self.late.all_read();
-        }
-    }
-
-    /// `Err`: it has ended, and must be closed.
-    pub fn apply(&mut self, op: InjectOp) -> Result<(), String> {
-        self.look();
-        self.late.push(op, Instant::now());
-        self.go_on().map(drop)
-    }
-
-    /// See [`Late::forget`].
-    pub fn forget_waiting(&mut self) {
-        self.late.forget();
-    }
-
-    /// Why nobody can type here now.
-    pub fn hindrance(&self) -> Option<Reason> {
-        self.late.hangs(is_read(&self.context)).then(hangs)
-    }
-
-    fn send(&mut self, op: InjectOp) {
-        if self.late.is_idle(op) {
-            return;
-        }
-        if let Some(device) = self.write(op) {
-            device.device().frame(self.connection.serial(), now());
-            self.late.sent(op, Instant::now());
-        }
-    }
-
     fn device<T: ei::Interface>(&self) -> Option<(&Device, T)> {
         let mut with = self.devices.iter().map(|d| (d, d.interface::<T>()));
         with.find_map(|(device, it)| Some((device, it?)))
     }
 
     /// Returns the device that did it.
-    fn write(&self, op: InjectOp) -> Option<&Device> {
+    fn device_for(&self, op: InjectOp) -> Option<&Device> {
         let along = |axis, v: f32| match axis {
             ScrollAxis::Vertical => (0.0, v),
             ScrollAxis::Horizontal => (v, 0.0),
@@ -426,33 +354,6 @@ impl RemoteDesktop {
         })
     }
 
-    /// Comes when nobody can control this computer for now, for this reason. `Err`: it has ended, and must be closed.
-    pub async fn next(&mut self) -> Result<Reason, String> {
-        loop {
-            if self.late.take_news() {
-                return Ok(hangs());
-            }
-            let is_done = self.go_on()?;
-            let (limit, context) = (self.late.limit(), self.context.clone());
-            let room = async {
-                match is_done {
-                    true => std::future::pending().await,
-                    false => has_room(&context).await,
-                }
-            };
-            tokio::select! {
-                step = self.step() => step?,
-                room = room => room.map_err(text)?,
-                () = wait_deadline(limit) => {
-                    self.look();
-                    if self.late.limit() == limit {
-                        self.late.give_up();
-                    }
-                }
-            }
-        }
-    }
-
     /// The desktop lets go of all that is held when the socket is closed, also if it reads that only later.
     pub async fn close(self) {
         let Self {
@@ -474,9 +375,61 @@ impl RemoteDesktop {
     }
 }
 
+impl Reader for RemoteDesktop {
+    fn late(&self) -> &Late {
+        &self.late
+    }
+
+    fn late_mut(&mut self) -> &mut Late {
+        &mut self.late
+    }
+
+    fn socket(&self) -> BorrowedFd<'_> {
+        self.context.as_fd()
+    }
+
+    fn flush(&self) -> Result<bool, String> {
+        match self.context.flush().map_err(std::io::Error::from) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => Ok(false),
+            Err(e) => Err(text(e)),
+        }
+    }
+
+    fn write(&mut self, op: InjectOp) -> bool {
+        let device = self.device_for(op);
+        if let Some(device) = device {
+            device.device().frame(self.connection.serial(), now());
+        }
+        device.is_some()
+    }
+
+    async fn step(&mut self) -> Result<(), String> {
+        let Self { bus, input, .. } = self;
+        tokio::select! {
+            message = read(bus) => {
+                let message = message?;
+                let header = message.header();
+                let ours = header.path().is_some_and(|p| *p == *self.session);
+                let is_end = header.member().is_some_and(|m| m == "Closed");
+                match ours && is_end && is_from(&message, &self.portal) {
+                    true => Err("the desktop ended the session".into()),
+                    false => Ok(()),
+                }
+            }
+            event = std::future::poll_fn(|cx| Pin::new(&mut *input).poll_next(cx)) => match event {
+                Some(Ok(event)) => self.event(event),
+                Some(Err(e)) => Err(text(e)),
+                None => Err("the desktop closed the input".into()),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use std::cell::RefCell;
+    use std::os::fd::OwnedFd;
     use std::os::unix::fs::PermissionsExt;
     use std::rc::Rc;
 
@@ -485,13 +438,13 @@ pub(super) mod tests {
     use reis::handshake::EisHandshaker;
     use reis::request::{self, EisRequest, EisRequestConverter};
     use serde_json::json;
-    use tokio::net::UnixListener;
+    use tokio::net::{UnixListener, UnixStream};
     use tokio::task::spawn_local;
     use zbus::Message;
     use zbus::connection::Builder;
     use zbus::export::serde::Serialize;
     use zbus::message::Flags;
-    use zbus::zvariant::{self, DynamicType};
+    use zbus::zvariant::{self, DynamicType, Value};
 
     use super::super::Backend;
     use super::super::LONGEST;
@@ -534,7 +487,7 @@ pub(super) mod tests {
         begun: Vec<request::Device>,
         context: Option<eis::Context>,
         /// The desktop reads nothing.
-        stands: bool,
+        pub stands: bool,
         pub got: Vec<String>,
         /// The clock of the last input.
         time: u64,
@@ -543,6 +496,8 @@ pub(super) mod tests {
         no_bus: bool,
         /// Where the last session was made.
         bus: Option<zbus::Connection>,
+        /// Who waits for the end of a lock.
+        pub waits_for_unlock: Option<zbus::Connection>,
     }
 
     impl World {
@@ -553,6 +508,17 @@ pub(super) mod tests {
                 screens: vec![vec![(0, 0, 1280, 720)]],
                 ..Self::default()
             }
+        }
+
+        /// GNOME says that the lock has changed.
+        pub async fn lock_changes(world: &Rc<RefCell<Self>>, locked: bool) {
+            world.borrow_mut().locked = Some(locked);
+            let bus = world.borrow().waits_for_unlock.clone();
+            let bus = bus.expect("nobody waits");
+            let world = world.clone();
+            let name = ("org.gnome.ScreenSaver", "ActiveChanged");
+            let desk = Desk { bus, world };
+            desk.signal("/org/gnome/ScreenSaver", name, &locked).await;
         }
 
         /// The session ends, or the whole portal.
@@ -647,6 +613,13 @@ pub(super) mod tests {
             let mut done = None;
             let reply = match name.as_str() {
                 "Hello" => reply(&|m| m.build(&":1.1")),
+                "AddMatch" => {
+                    let rule = body.deserialize::<&str>().expect("a rule");
+                    if rule.contains("ActiveChanged") {
+                        self.world.borrow_mut().waits_for_unlock = Some(self.bus.clone());
+                    }
+                    reply(&|m| m.build(&()))
+                }
                 "StartServiceByName" => reply(&|m| m.build(&1_u32)),
                 "GetNameOwner" => reply(&|m| m.build(&THEM)),
                 "GetActive" => {
@@ -737,9 +710,8 @@ pub(super) mod tests {
                 while self.world.borrow().stands {
                     tokio::time::sleep(ms(1)).await;
                 }
-                if context.read().is_err() {
-                    break;
-                }
+                // Also what came right before the end.
+                let is_over = context.read().is_err();
                 while let Some(Request(request)) = context.pending_request() {
                     if let Some(talk) = &mut talk {
                         talk.handle_request(request).expect("a request");
@@ -758,6 +730,9 @@ pub(super) mod tests {
                 while let Some(request) = talk.as_mut().and_then(EisRequestConverter::next_request)
                 {
                     self.takes(request);
+                }
+                if is_over {
+                    break;
                 }
                 let _ = context.flush();
                 tokio::time::sleep(ms(1)).await;
