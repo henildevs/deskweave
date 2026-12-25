@@ -1,6 +1,6 @@
 # What is new in Weave
 
-## Next
+## 0.1.2
 
 - Files that you drag to a Linux computer are no longer easy to miss: each drag has its own pop-up, right away and also over a film that
   fills the screen. It says how far a large file is. And when you drag files from Linux, it says when they were sent.
@@ -9,6 +9,8 @@
 - The screens on your desk have a new picture: one ribbon of five bands that runs from one computer into the next.
 - A computer now has the same colour on every screen. You change it in the settings on that computer. For this, all computers need the
   new version.
+- A picture that you copied on another computer is shown, small, below "Last copied". Before, only its size in pixels stood there.
+- A folder that came in is shown as one, with a folder sign and the word "Folder". It looked like a file.
 - When a computer goes away while your pointer is there, the app shows it within about 5 seconds, not after a minute: with a crossed-out
   Wi-Fi sign on its screen, and words that say what to look at.
 - On Linux with Wayland, the mouse of a computer that another one controls no longer gets stuck at the edge. Push it there as always:
@@ -18,8 +20,6 @@
 - Weave has a new logo: a W with five bands woven through it. The icon in the panel or beside the clock is a W, too, and what is below it says how
   things are.
 - Installing looks nicer: on a Mac a ribbon leads from Weave to Applications, and software centres on Linux show pictures of Weave.
-- A picture that you copied on another computer is shown, small, below "Last copied". Before, only its size in pixels stood there.
-- A folder that came in is shown as one, with a folder sign and the word "Folder". It looked like a file.
 
 ## 0.1.1
 
