@@ -492,7 +492,8 @@ impl KvmManager {
             self.sending.capture.let_go().await;
             return;
         }
-        held.scroll_lock = self.sending.locked;
+        // Windows does not tell which keys are pressed at home, but that Scroll Lock is on.
+        held.scroll_lock |= self.sending.locked;
         self.sending.caps_lock = held.caps_lock;
         #[cfg(feature = "drag")]
         if self.drag_pushes(edge, outward, position, held, now).await {
@@ -1477,6 +1478,27 @@ mod tests {
         h.key(30, true).await;
         h.push(Edge::Right).await;
         assert_eq!(h.state(), "driving");
+    }
+
+    #[tokio::test]
+    async fn scroll_lock_that_is_on_holds_the_pointer_without_its_key() {
+        let mut h = Home::new().await;
+        for (scroll_lock, state) in [(true, "home"), (false, "driving")] {
+            for _ in 0..4 {
+                h.now += Duration::from_millis(50);
+                h.captured(Captured::Push {
+                    edge: Edge::Right,
+                    outward: 50.0,
+                    position: Some(0.25),
+                    held: Held {
+                        scroll_lock,
+                        ..Held::default()
+                    },
+                })
+                .await;
+            }
+            assert_eq!(h.state(), state);
+        }
     }
 
     // Every reason in the plan's list, and `go_home()` runs once for each.
