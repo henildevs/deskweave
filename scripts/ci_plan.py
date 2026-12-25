@@ -257,7 +257,7 @@ def self_test():
     root = pathlib.Path(__file__).parent.parent
     workflow = (root / ".github/workflows/ci.yml").read_text()
     jobs = dict(re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", workflow.split("\njobs:\n")[1]))
-    always = {"plan", "deny", "macos-arm-tests", "windows-arm-tests", "all-checks"}
+    always = {"plan", "deny", "macos-arm-tests", "macos-15-icon", "windows-arm-tests", "all-checks"}
     assert set(jobs) - always == ALL, set(jobs) ^ always ^ ALL
     for job, ends in JOBS.items():
         uses = re.findall(r"^    if: fromJSON\(needs\.plan\.outputs\.todo\)\['([\w-]+)'\]$", jobs[job], re.M)
@@ -282,7 +282,7 @@ def self_test():
     assert "SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}\n" in jobs["plan"]
     assert "continue-on-error" not in workflow and workflow.count("|| true") == 1 == workflow.count("always()")
     assert "    if: always()\n" in jobs["all-checks"]
-    assert all("    if: github.event_name == 'workflow_dispatch'\n" in jobs[job] for job in ("macos-arm-tests", "windows-arm-tests"))
+    assert all("    if: github.event_name == 'workflow_dispatch'\n" in jobs[job] for job in ("macos-arm-tests", "macos-15-icon", "windows-arm-tests"))
     assert all(f'wait "${name}" || failed=1\n' in jobs["mac-image"] for name in ["daemon", "licences"])
     assert '          exit "$failed"\n' in jobs["mac-image"]
     main = "      - if: github.ref == 'refs/heads/main'\n        "

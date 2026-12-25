@@ -528,7 +528,7 @@ jobs:
           DESKWEAVE_TEST_KVM=macos cargo test --test kvm --locked macos_text_copied -- --nocapture || failed=1
           DESKWEAVE_TEST_KVM=macos cargo test --lib --locked -- --nocapture --test-threads=1 daemon::tests kvm::macos_capture || failed=1
           DESKWEAVE_TEST_KVM=macos cargo test --test files --locked finder -- --nocapture || failed=1
-          DESKWEAVE_TEST_ICON=macos cargo test --test mac_icon --locked -- --nocapture --test-threads=1 || failed=1
+          DESKWEAVE_TEST_ICON=macos cargo test --test mac_icon --locked menu_bar -- --nocapture --test-threads=1 || failed=1
           exit "$failed"
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
@@ -561,6 +561,19 @@ jobs:
       - run: cargo test --test clipboard --locked -- --nocapture --test-threads=1
         env:
           DESKWEAVE_TEST_CLIPBOARD: "macos"
+
+  # An older macOS, which says less about an icon in its menu bar. Like `macos-arm-tests`: only in a full run,
+  # and it stores no builds.
+  macos-15-icon:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup show active-toolchain || rustup show active-toolchain || rustup show active-toolchain
+      - run: cargo test --test mac_icon --locked -- --nocapture --test-threads=1
+        env:
+          DESKWEAVE_TEST_ICON: "macos"
 
   # Windows, with what is built there so far.
   windows:
