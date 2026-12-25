@@ -91,6 +91,7 @@ impl Line {
         Err(No {
             why: text(&error["why"])
                 .or(text(&error["code"]))
+                .filter(|why| why != "silent") // that is only for no answer at all
                 .unwrap_or_default(),
             text: text(&error["message"]).unwrap_or_default(),
         })
@@ -500,6 +501,7 @@ mod tests {
         let other = json!({ "kind": "image", "device": "a", "number": 1 });
         let answer = |last: &Value, bytes: usize| json!({ "id": 1, "ok": true, "result": { "last": last, "bytes": bytes } });
         let unknown = json!({ "id": 1, "ok": false, "error": { "code": "unknown_command" } });
+        let refused = json!({ "id": 1, "ok": false, "error": { "why": "silent" } });
         for (answer, rest, is_seen) in [
             (answer(&last, png.len()), &png[..], true),
             (answer(&other, png.len()), &png[..], false),
@@ -508,6 +510,7 @@ mod tests {
             (answer(&last, png.len()), &png[..40], false),
             (answer(&last, 40), &png[..], false),
             (unknown, &[][..], false),
+            (refused, &[][..], false),
         ] {
             let (here, mut there) = UnixStream::pair().expect("a pair");
             here.set_read_timeout(Some(PATIENCE)).expect("set");
