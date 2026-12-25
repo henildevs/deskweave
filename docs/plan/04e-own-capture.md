@@ -253,11 +253,13 @@ prototype worked in 18 of 20 rounds, and bytes are no reason for it: it takes 83
 | A "no", then a lock, and the other computer comes in, 2 times | 0 | the "no" stays |
 | The question is answered when both rights are gone, 2 times | 1 | nothing is saved, also after a restart |
 | `control` is taken away, then `be-controlled` too | 0 | the capture ends; the permission goes with the second one |
+| Locked 2 to 30 ms after Weave starts, unlocked, and the other computer comes in, 14 times | 0 or 1 | it comes in each time: 12 times at the first push, 2 times at the next one, after GNOME's question |
+| The height at the edge, both ways, 16 times: after a start, after a lock (6), after somebody came in through a new edge (6) | **0** | right to 0.001 of the edge |
 
 GNOME shows the capture in its bar only while the pointer is away. In between, "Stop" there ends only the control of this computer.
 If the lock comes within the first 0.1 s of a start, GNOME can leave a question about the control on the screen that belongs to nothing any more. Who answers that one ends GNOME's part of the
 portal, and the capture stays off as after a stop by hand. That is GNOME's error, and rare.
-Runs 51833589900, 51834498673, 51835593714, 51836303941, 51848103702 and 51849744001 of the fork.
+Runs 51833589900, 51834498673, 51835593714, 51836303941, 51848103702, 51849744001, 51851886070 and 51854848507 of the fork.
 
 **How often it asks, tried with part 2.** Here each new session asks. "Library" is today's way:
 
