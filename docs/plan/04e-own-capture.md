@@ -108,6 +108,22 @@ captures seems to get lost, for home and for us. A window then sticks to the poi
 window that crosses and comes home. The last line shows that the strip is not alone to blame: our own capture gives back faster than the
 library, and loses more. The cause was not found. **Part 2 is not for GNOME 51 before it is**, and 07c needs part 2 there.
 
+**Tried again on GNOME 51.2** (25 December, Fedora 45: GNOME Shell and Mutter 51.2; Ubuntu 26.10 still has 51.0). The same drags, part 2 opened for 51.
+Files out of an X11 program are counted apart: home does not know that they hang, only the next click drops them.
+
+| GNOME | | Crossed with the button held | Hangs | Files of an X11 program that hang |
+|---|---|---|---|---|
+| 51.0 | today | 30 of 140 | 4 of 140 | 7 of 20 |
+| 51.0 | part 2, no strip | 30 of 140 | 9 of 140 | 4 of 20 |
+| 51.2 | today | 60 of 280 | 8 of 280 | 7 of 40 |
+| 51.2 | **part 2, no strip** | 90 of 420 | **6 of 420**: 4 files, 2 texts | **14 of 60** |
+| 51.2 | part 2 with the strip | 0 of 140 | 10 of 140, of them 2 windows | 5 of 20 |
+| 51.0, 51.2 | no Weave at all, let go at the edge and in the middle | | 0 of 80 files, 0 of 80 texts, 0 of 40 windows on each | 0 of 80 on each |
+
+51.2 is not the repair. Its part 2 loses no more than today's way there, but it loses, so it stays closed. No marking and no scroll bar hung. **A lead:** in each run with a
+capture Mutter wrote 20,000 to 29,000 times that a program may not get the pointer while the pointer is hidden (`meta_wayland_pointer_set_focus`). 51 hides it
+while the input is captured (Mutter !5113). A release that falls into such a moment would find no program. Not proven.
+
 **Unusual places**, with part 1, 5 rounds each for the bare pointer, a window and marked text:
 
 | | GNOME 46 | GNOME 50 |
@@ -334,7 +350,7 @@ Each is a pull request of its own, and useful alone. Lines without tests.
 
 ## Not proven yet
 
-- GNOME 51: why drags hang there, more with our own capture than with the library.
+- GNOME 51: why drags hang there, on 51.2 too, with our own capture as with the library. Without a capture none hangs.
 - Marking in an X11 program hangs now and then on GNOME 46 and 48, until the next click: 4 of 220 with today's code, 8 of 300 with part 1, 3 of 420 with part 2 (GNOME 46).
   The strip has no part in it, as the first question finds that button. Not looked into.
 - KDE: nothing was tried. KWin can run without a screen, but the question of its portal is a window of KDE, and its input goes over an
@@ -362,5 +378,6 @@ Each is a pull request of its own, and useful alone. Lines without tests.
   is, scales, unequal screens, unusual places, GNOME 47 to 49), 51412137802 (hot corner), 51416519346 and 51418994728 (letting go and going away, a daemon that stands still), 51420810471
   and 51422114311 (part 1 with the quicker `Repair`: 46 whole, 50 until its time was over, 100 rounds; the short test 10 times each), 51396885943 (at rest),
   51434876955 and 51437662898 (after the review: a hidden cursor before and after the repair; 46 and 50 whole, and the check `gnome`),
-  and 51464939811, 51466623053, 51468690260 and 51472691938 (part 2 after the review: its questions, the part of GNOME that hangs, the emergency keys, each edge, 47, and the drags)
+  51464939811, 51466623053, 51468690260 and 51472691938 (part 2 after the review: its questions, the part of GNOME that hangs, the emergency keys, each edge, 47, and the drags),
+  and 51825598456, 51826446758 and 51827884997 (GNOME 51.2: the drags, somebody who comes in through another edge, and the drags without Weave)
 - 04b ("A button held at home"), 07c ("GNOME"), issue #59
