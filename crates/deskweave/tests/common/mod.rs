@@ -31,7 +31,7 @@ use deskweave_core::ipc::{self, Request, Response};
 use deskweave_core::paths;
 #[cfg(windows)]
 use deskweave_core::pipe::Pipe as UnixStream;
-use serde_json::{Map, Value};
+use serde_json::Value;
 use tempfile::TempDir;
 
 pub const DAEMON_BIN: &str = env!("CARGO_BIN_EXE_deskweaved");
@@ -327,7 +327,11 @@ impl DaemonGuard {
         output(&mut cmd)
     }
 
-    pub fn ipc_call(&self, cmd: &str, args: Map<String, Value>) -> Response {
+    /// `args`: an object, as `json!` or as a map.
+    pub fn ipc_call(&self, cmd: &str, args: impl Into<Value>) -> Response {
+        let Value::Object(args) = args.into() else {
+            panic!("{cmd}: the arguments are no object");
+        };
         let mut stream = UnixStream::connect(self.socket_path()).expect("connect ctl.sock");
         stream
             .set_read_timeout(Some(Duration::from_secs(5))) // as the CLI
@@ -395,6 +399,13 @@ impl DaemonGuard {
     pub fn wait_for_link(&self, id: &str) {
         wait_until("the device is connected", || {
             self.find_device(id).is_some_and(|d| d["connected"] == true)
+        });
+    }
+
+    pub fn wait_for_the_end_of_the_link(&self, id: &str) {
+        wait_until("the link ends", || {
+            self.find_device(id)
+                .is_some_and(|d| d["connected"] == false)
         });
     }
 
