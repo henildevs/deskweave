@@ -410,7 +410,7 @@ pixels, nearly transparent, stands under it and shows no pointer: it is gone, th
 - While the pointer is away, the wheel scrolls nothing here. The daemon does not raise its own priority.
 - 19h3, by hand: a real Korean, Japanese and German keyboard, and a real fast mouse. Injected input begins behind the driver.
 - GitHub's ARM machines open a console each 90 s that asks to update WSL (four of four times the same process, seen without Weave). It took the keyboard from the tests. `windows-tests.ps1` stops that.
-- 19h3, by hand: the start menu is open, and the pointer crosses. On GitHub's ARM machines nothing crossed while it was in front of a service with fewer rights. There the menu has more rights than usual, probably; an ordinary computer has to show it.
+- 19h3, by hand: the start menu is open, or has just been closed, and the pointer crosses; if not, the app says why. On GitHub's ARM machines nothing crossed while it was in front of a service with fewer rights. There the menu has more rights than usual, probably; an ordinary computer has to show it.
 - 19h3, by hand, besides the table: "Do you want to allow" is answered with this computer's mouse, and then the pointer crosses again; an old black console in front, with capitals; a film that fills the screen, and the bar at the bottom does not
   come up; one screen at 100 and one at 200 percent; sleep 20 times, and then mouse, keys and clipboard work; `powercfg /requests` does not name Weave.
 - 19h3, in CI: after 1000 crossings as many handles as before.

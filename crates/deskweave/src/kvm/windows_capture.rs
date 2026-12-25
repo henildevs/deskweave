@@ -700,6 +700,9 @@ mod tests {
         let soon = Duration::from_millis(200);
         for round in 0..50 {
             for before in [step(), key(0), key(0x80)] {
+                // Else the look after the step before would hide that this one brings none.
+                capture.look_at = None;
+                WOKE_AT.set(None);
                 assert!(!passes(before, 0));
                 assert!(timeout(soon, capture.next()).await.is_ok(), "{round}");
                 // The daemon waits already, and this one comes too soon to wake it.
