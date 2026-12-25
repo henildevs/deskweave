@@ -94,7 +94,7 @@ pub fn look(
         let dropped = match (carried.job, carried.let_go) {
             (_, None) => None,
             (Job::Is(id), _) => match files.found(id) {
-                // All was said, and the next one is not it.
+                // It has ended, and the next one is not it.
                 None => return false,
                 found => found.map(Ok),
             },
