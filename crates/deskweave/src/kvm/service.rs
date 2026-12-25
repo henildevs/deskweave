@@ -119,10 +119,16 @@ impl KvmService {
         rx.await.ok()
     }
 
-    /// Takes over the settings. Turning off waits until everything is closed.
-    pub async fn apply(&self, config: KvmConfig, turns_on: bool) {
+    /// Takes over the settings. Turning off waits until everything is closed. `again`: tries also what has ended or did not start,
+    /// because somebody has just allowed it.
+    pub async fn apply(&self, config: KvmConfig, turns_on: bool, again: bool) {
         let (reply, rx) = oneshot::channel();
-        if self.ctl_tx.send(KvmCtl::Apply { config, reply }).is_ok() {
+        let apply = KvmCtl::Apply {
+            config,
+            again,
+            reply,
+        };
+        if self.ctl_tx.send(apply).is_ok() {
             let wait = if turns_on { START_WAIT } else { STOP_WAIT };
             let _ = tokio::time::timeout(wait, rx).await;
         }

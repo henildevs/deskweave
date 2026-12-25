@@ -8,6 +8,8 @@ use deskweave_core::name;
 use std::time::{Duration, Instant};
 
 use log::info;
+#[cfg(any(target_os = "macos", test))]
+use serde::{Deserialize, Serialize};
 
 use crate::changes::Changes;
 #[cfg(target_os = "linux")]
@@ -122,6 +124,7 @@ pub enum Press {
     Quit,
 }
 
+#[cfg_attr(any(target_os = "macos", test), derive(Serialize, Deserialize))]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum State {
     #[default]
@@ -199,6 +202,7 @@ const QUIT: i32 = 5;
 const LINE: i32 = 6;
 const FIRST_STOP: u64 = 100;
 
+#[cfg_attr(any(target_os = "macos", test), derive(Serialize, Deserialize))]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     pub id: i32,
@@ -207,10 +211,13 @@ pub struct Item {
     pub enabled: bool,
 }
 
-/// One marks the next letter as a shortcut, two are the character itself.
-const MARK: (char, &str) = match cfg!(windows) {
-    true => ('&', "&&"),
-    false => ('_', "__"),
+/// One marks the next letter as a shortcut, two are the character itself. On a Mac nothing does.
+const MARK: (char, &str) = if cfg!(windows) {
+    ('&', "&&")
+} else if cfg!(target_os = "macos") {
+    ('_', "_")
+} else {
+    ('_', "__")
 };
 
 impl Item {
@@ -251,18 +258,29 @@ pub fn press(items: &[Item], id: i32) -> Option<Press> {
     })
 }
 
+/// Whether people can see the icon.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Seen {
+    Yes,
+    /// There is no place for it now.
+    No,
+    /// What shows it is not there, or broke.
+    Broken,
+}
+
 /// Shows the icon while it is on, until the daemon stops. `view`: `None` while it is off. `shown`
-/// hears whether there is a panel for it, often without a change. `wait`: for tests, in place of the
+/// hears whether it is seen, often without a change. `wait`: for tests, in place of the
 /// two long times.
 pub async fn run(
     changes: &Changes,
     view: impl Fn() -> Option<View>,
     press: impl Fn(Press),
     stops: impl Fn() -> bool,
-    shown: impl Fn(bool),
+    shown: impl Fn(Seen),
     wait: Option<Duration>,
 ) {
     let view = || if stops() { None } else { view() };
+    let is_there = |is| shown(if is { Seen::Yes } else { Seen::No });
     let mut changed = changes.subscribe();
     let mut is_first = true;
     loop {
@@ -273,11 +291,11 @@ pub async fn run(
             }
             let _ = changed.changed().await;
         }
-        if let Err(problem) = show(changes, &view, &press, &shown, wait, &mut is_first).await {
+        if let Err(problem) = show(changes, &view, &press, &is_there, wait, &mut is_first).await {
             if is_first {
                 info!("no icon in the panel: {problem}");
             }
-            shown(false);
+            shown(Seen::Broken);
             // Once by itself, because the desktop can start after us. Then only when something
             // changes: a daemon at rest does not wake up.
             let mut later = changes.subscribe();
@@ -343,9 +361,10 @@ const W: [(f32, f32); 22] = [
     (418., 0.),
 ];
 
-/// The W stands still, and what is below it tells the state; two bars if all is off. Row by row, `side`
-/// pixels each: how much of each pixel is covered, up to 255. Made for 24 pixels. `side` is even and at least
-/// 16. Level and upright edges are at whole pixels, so they are sharp in each size.
+/// What is below the W tells the state, and with a sign the W stands still. Without one it is in the middle, like
+/// all else in a panel. Two bars if all is off. Row by row, `side` pixels each: how much of each pixel is covered,
+/// up to 255. Made for 24 pixels. `side` is even and at least 16. Level and upright edges are at whole pixels, so
+/// they are sharp in each size.
 pub fn draw(state: State, side: usize) -> Vec<u8> {
     let size = side as f32;
     let whole = |of_24: f32| (of_24 * size / 24.0).round().max(1.0);
@@ -360,6 +379,10 @@ pub fn draw(state: State, side: usize) -> Vec<u8> {
     if state != State::Off {
         let foot = high - wing - whole(0.8);
         let tall = whole(14.0).min(foot);
+        let foot = match state {
+            State::Nobody => ((size + tall) / 2.0).floor(),
+            _ => foot,
+        };
         let place = |(x, y)| (left + x * (right - left) / 1057.0, foot - y * tall / 729.0);
         shapes.push(W.map(place).to_vec());
     }
@@ -485,13 +508,21 @@ mod tests {
         }
     }
 
-    /// The W is the same in each state, and there is none if all is off. Each sign is the same if it is turned
-    /// around, and one arrow is the other one turned around: so nothing of them is cut off.
+    /// The W is the same with each sign, and in the middle without one. There is none if all is off. Each sign is the
+    /// same if it is turned around, and one arrow is the other one turned around: so nothing of them is cut off.
     #[test]
     fn the_w_stands_still_and_nothing_is_cut_off() {
         for side in SIDES {
             let nobody = draw(Nobody, side);
             let (top, foot) = ends(&rows(&nobody, side));
+            assert!(top.abs_diff(side - foot) <= 1, "in the middle with {side}");
+            let alone = &nobody[top * side..foot * side];
+            let connected = draw(Connected, side);
+            let on = rows(&connected, side);
+            let top = on.iter().position(|&on| on).expect("a picture");
+            let foot = top + alone.len() / side;
+            let connected = &connected[..foot * side];
+            assert_eq!(&connected[top * side..], alone, "the same W with {side}");
             assert!(
                 2 * (foot - top) > side && top <= side / 12,
                 "the W with {side}"
@@ -502,13 +533,13 @@ mod tests {
                 "unused space with {side}"
             );
             for edge in [top, foot - 1] {
-                let row = &nobody[edge * side..][..side];
+                let row = &connected[edge * side..][..side];
                 assert!(row.contains(&255), "the W with {side} is cut or not sharp");
             }
             let sign = |state| {
                 let mut picture = draw(state, side);
                 let below = picture.split_off(foot * side);
-                assert_eq!(picture, nobody[..foot * side], "{state:?} with {side}");
+                assert_eq!(picture, connected, "{state:?} with {side}");
                 let (first, end) = ends(&rows(&below, side));
                 assert!(first > 0, "{state:?} with {side} touches the W");
                 below[first * side..end * side].to_vec()
@@ -542,23 +573,23 @@ mod tests {
     #[test]
     fn the_pictures_and_their_words_are_as_they_should_be() {
         let first = "
-            .####....####....+###.  .####....####....+###.  .####....####....+###.
-            .+###....####+...###+.  .+###....####+...###+.  .+###....####+...###+.
-            .+###...+####+...###+.  .+###...+####+...###+.  .+###...+####+...###+.
-            ..###+..+#####..+###..  ..###+..+#####..+###..  ..###+..+#####..+###..
-            ..###+..######..+###..  ..###+..######..+###..  ..###+..######..+###..
-            ..+###..##++##+.###+..  ..+###..##++##+.###+..  ..+###..##++##+.###+..
-            ..+###.+##++##+.###+..  ..+###.+##++##+.###+..  ..+###.+##++##+.###+..
-            ...###++##..##+.###...  ...###++##..##+.###...  ...###++##..##+.###...
-            ...+##+###..###+###...  ...+##+###..###+###...  ...+##+###..###+###...
-            ...+##+##+..+##+##+...  ...+##+##+..+##+##+...  ...+##+##+..+##+##+...
-            ....#####+..+#####+...  ....#####+..+#####+...  ....#####+..+#####+...
-            ....#####+...#####....  ....#####+...#####....  ....#####+...#####....
-            ....+####....####+....  ....+####....####+....  ....+####....####+....
-            ......................  ......................  ......................
-            ......................  ......................  ..............+.......
-            ......................  ...+####+.............  ..............##+.....
-            ......................  .+########+...........  ..............####+...
+            ......................  .####....####....+###.  .####....####....+###.
+            ......................  .+###....####+...###+.  .+###....####+...###+.
+            ......................  .+###...+####+...###+.  .+###...+####+...###+.
+            ......................  ..###+..+#####..+###..  ..###+..+#####..+###..
+            .####....####....+###.  ..###+..######..+###..  ..###+..######..+###..
+            .+###....####+...###+.  ..+###..##++##+.###+..  ..+###..##++##+.###+..
+            .+###...+####+...###+.  ..+###.+##++##+.###+..  ..+###.+##++##+.###+..
+            ..###+..+#####..+###..  ...###++##..##+.###...  ...###++##..##+.###...
+            ..###+..######..+###..  ...+##+###..###+###...  ...+##+###..###+###...
+            ..+###..##++##+.###+..  ...+##+##+..+##+##+...  ...+##+##+..+##+##+...
+            ..+###.+##++##+.###+..  ....#####+..+#####+...  ....#####+..+#####+...
+            ...###++##..##+.###...  ....#####+...#####....  ....#####+...#####....
+            ...+##+###..###+###...  ....+####....####+....  ....+####....####+....
+            ...+##+##+..+##+##+...  ......................  ......................
+            ....#####+..+#####+...  ......................  ..............+.......
+            ....#####+...#####....  ...+####+.............  ..............##+.....
+            ....+####....####+....  .+########+...........  ..............####+...
             ......................  .##+....+##+........+.  .###################+.
             ......................  .+........+##+....+##.  .###################+.
             ......................  ...........+########+.  ..............####+...
@@ -676,6 +707,9 @@ mod tests {
         let how = &*format!("Connected: Desk, {shown}");
         let end = ["Turn off for now", "Open Weave", QUIT_TEXT];
         assert_eq!(labels(&view), [&[how], &end[..]].concat());
+        // Written out: `how` goes through `MARK`, as the menu does.
+        #[cfg(target_os = "macos")]
+        assert_eq!(Item::text(1, "a_b & c".to_owned()).label, "a_b & c");
 
         view.moving = vec![(3, phone, true), (4, "Desk".to_owned(), false)];
         assert_eq!(view.state(), State::Moving);

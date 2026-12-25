@@ -540,6 +540,31 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
                 " needs, or it was not ready yet."
             ),
         ),
+        // Why this computer cannot be controlled now, on GNOME and KDE.
+        "after_lock" => (
+            "Your screen was locked",
+            "Until it is unlocked, nobody can control this computer. Then it works again by itself, as soon as somebody comes over the edge.",
+        ),
+        "portal_gone" => (
+            "Your desktop interrupted it",
+            "It works again by itself, as soon as somebody comes over the edge.",
+        ),
+        "stopped_here" => (
+            "It was stopped on this computer",
+            concat!(
+                "By hand, or by the desktop itself. Nobody can control this computer until you turn it on again here, or until ",
+                name!(),
+                " starts again."
+            ),
+        ),
+        "desktop_ended" => (
+            "Your desktop ended it",
+            concat!(
+                "The screen may have been locked, or somebody stopped it. It stays off until you turn it on again here, or until ",
+                name!(),
+                " starts again."
+            ),
+        ),
         // Why a computer with Windows gives the pointer back.
         "raised" => (
             "An administrator's program is in front there",
@@ -782,15 +807,21 @@ pub const BY_ITSELF: &str = "Start by itself";
 pub const AT_LOGIN: &str = "When you log in";
 pub const ICON: &str = if cfg!(windows) {
     "Icon beside the clock"
+} else if cfg!(target_os = "macos") {
+    "Icon in the menu bar"
 } else {
     "Icon in the panel"
 };
 pub const ICON_SHOWS: &str = "Shows where your pointer is";
 pub const NO_PANEL: &str = if cfg!(windows) {
     "Windows does not show it right now"
+} else if cfg!(target_os = "macos") {
+    "macOS does not show it right now"
 } else {
     "This desktop shows no such icons"
 };
+/// Also if its program is not there.
+pub const ICON_BROKE: &str = "It broke. Turn it off and on again.";
 pub const SWAP_CONTROL: &str = if cfg!(target_os = "macos") {
     "Swap Control and Command"
 } else if cfg!(windows) {

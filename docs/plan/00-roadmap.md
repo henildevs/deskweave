@@ -188,7 +188,7 @@ there will be no paid Apple account, so macOS warns at the first start, and the 
 
 ### 18b More packaging
 Everything else about packaging, and what the first release shows to be missing. First the icon in the menu bar
-of a Mac.
+of a Mac, see `18b-mac-icon.md`.
 
 ### 19 Windows
 Parts: 19a, 19b, 19c, 19d, 19e, 19f1, 19f2, 19f3, 19g1, 19g2, 19g3, 19h0, 19h1, 19h2, 19h3, 19i, 19j
@@ -201,7 +201,7 @@ tries on GitHub's Windows machines: [`19-windows.md`](19-windows.md). In this or
 - 19e: clipboard. 19f1: files. 19f2: folders. 19f3: several files survive a short break of the link, on any system.
 - 19g1 and 19g2: being driven; the switch appears when a hand at that computer takes over (19g2). 19g3: Caps Lock agrees on both computers, on any system.
 - 19h0: one core for Mac and Windows. 19h1 to 19h3: driving others; turned on only when the mouse always comes home.
-- 19i: installer, tried by CI; a switch puts it into a release after 19h3. Unsigned at first, so Windows warns, and the page says so.
+- 19i: installer, tried by CI, and in a release from 0.2.0 on. Unsigned at first, so Windows warns, and the page says so.
 - 19j: dragging files over the edge, after the first Windows release.
 
 It never works over the lock screen, over the question for permission, or over programs that run as administrator, and

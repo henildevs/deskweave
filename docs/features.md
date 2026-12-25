@@ -112,7 +112,7 @@ away what it does not need. If you go back to an older version, everything is of
 The commands `clipboard on`, `clipboard images on`, `kvm receive on`, `kvm send on` and
 `notifications receive on` are gone. They now name the new one.
 
-## The icon in the panel (Linux, Windows)
+## The icon in the panel
 
 It is a W, and what is below it tells how things are: nothing (nobody is here), a wave (connected), an
 arrow to the right (the pointer is on another computer), an arrow to the left (another computer uses this
@@ -127,10 +127,15 @@ the pop-up has no "yes": compare the code first. At most one comes in 10 seconds
 KDE Plasma and most other desktops show such icons. GNOME needs the extension "AppIndicator and
 KStatusNotifierItem Support", which Ubuntu has already. Without it there is no icon, but the pop-up
 still comes. The settings in the window say so: "This desktop shows no such icons". You can leave the
-switch on: the icon comes as soon as there is a panel for it. On a Mac there is neither yet.
+switch on: the icon comes as soon as there is a panel for it.
 
 Windows puts new icons behind the small arrow beside the clock. To see it always, drag it from there to the
 clock. A click opens the window, the other mouse button the menu. A click on the pop-up opens the window, too.
+
+On a Mac the W is in the menu bar, and a click opens the menu. If the bar is full, macOS hides what does not fit.
+On macOS 26 you can also choose it yourself: System Settings, Menu Bar, "Allow in the Menu Bar". When macOS does
+not show the W, the settings of Weave say so. There are no pop-ups on a Mac yet: open Weave to see who wants to
+connect.
 
 ## Starting when you log in
 
@@ -230,8 +235,8 @@ the command says so, and nothing is sent. The window has no "Send a folder" ther
 
 On Linux each new one pops up on the desktop, with its icon and its buttons. If the desktop has a
 field for replies (KDE Plasma has one, GNOME does not), you can reply there. Closing a pop-up
-changes nothing on the phone. On a Mac nothing pops up yet; use the commands there. They work on
-both:
+changes nothing on the phone. On a Mac and on Windows nothing pops up yet: see them in the app, or use the commands. They work
+on all systems:
 
 - `deskweave notifications` lists them, the newest first, each with a number.
 - `deskweave notifications dismiss <number>` takes one away, on the phone too if the phone allows it.
@@ -293,7 +298,7 @@ flicker at the edge, that belongs to it. It does not work with files out of a pr
 GNOME starts it for the first program that needs it, and Weave does not. On other Linux desktops and on GNOME 47, dragged files stay
 where they are.
 
-On Linux a pop-up tells you each step, as long as the [icon](#the-icon-in-the-panel-linux-windows) is on:
+On Linux a pop-up tells you each step, as long as the [icon](#the-icon-in-the-panel) is on:
 
 | When | On the computer that they go to | On the computer that they come from |
 |---|---|---|
@@ -361,6 +366,10 @@ lets go can stay pressed here until it is pressed again. On GNOME neither happen
 If the desktop of the computer that is controlled hangs, on GNOME and KDE, what you type arrives when it goes on, if that takes less than 5 seconds.
 After that your pointer comes back, so that nothing lands in another program later, and what you typed meanwhile may be lost. Go over the edge again
 when it works. It may also be lost if another computer that controlled this one before goes away during the hang.
+
+When a computer with GNOME is locked, nobody can control it from another one. After you have unlocked it, go over the edge again: it works by itself.
+If you stop the control in the bar at the top of GNOME, it stays off until you turn it on again in Weave on that computer, or Weave starts there again. Only if you lock the screen in the same second, it can come back after the unlock: GNOME does not tell the two apart. After each lock GNOME
+asks again whether Weave may capture the input, as it does at each start. KDE lets a computer be controlled while it is locked, too.
 
 On GNOME 46 (Ubuntu 24.04), do not add or remove a keyboard layout while `be-controlled` is allowed for a device: GNOME can crash then, and with it all programs that are
 open. It does that with other programs for remote control, too. Changing between your layouts is safe, and newer versions of GNOME do not have this error.
@@ -442,4 +451,4 @@ cargo build --release -p deskweave --no-default-features --features mdns,clipboa
 | `drag` | `files-drag`; needs `files` and `kvm`, and on Linux `kvm-portal` |
 | `kvm-portal` | control of GNOME and KDE on Wayland; needs `kvm` |
 | `notifications` | `notifications-receive` |
-| `icon` | `icon`; does nothing on macOS |
+| `icon` | `icon` |

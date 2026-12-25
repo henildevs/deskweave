@@ -529,6 +529,7 @@ pub fn known(all: &Value, now: u64) -> Known {
         // It is about the keys of a computer that controls this one.
         swap_control: (kvm["swapControl"].as_bool()).filter(|_| kvm["receive"] == true),
         no_panel: settings["iconShown"] == false,
+        icon_broke: settings["iconBroken"] == true,
         paused: is_paused,
         no_network: no_network && !paired.is_empty(),
         pointer: match kvm["state"].as_str() {
@@ -948,6 +949,8 @@ mod tests {
             ("portal_refused", w::ASK_AGAIN),
             ("no_permission", w::TRY_AGAIN),
             ("not_possible", w::TRY_AGAIN),
+            ("after_lock", w::TRY_AGAIN),
+            ("stopped_here", w::TRY_AGAIN),
             ("something_new", w::TRY_AGAIN),
         ] {
             let title = w::why(why).map_or(w::DID_NOT_WORK, |why| why.0);
@@ -1192,6 +1195,9 @@ mod tests {
             all["settings"]["iconShown"] = json!(shown);
             assert_eq!(known(&all, NOW).no_panel, !shown);
         }
+        assert!(!known(&all, NOW).icon_broke);
+        all["settings"]["iconBroken"] = json!(true);
+        assert!(known(&all, NOW).icon_broke);
     }
 
     #[test]
@@ -1222,7 +1228,7 @@ mod tests {
     fn every_why() {
         for why in
             "no_answer clock bad_address no_network portal_asks portal_refused no_permission \
-            not_possible bad_name bad_place login_blocked not_got policy_locked policy_unreadable paused disk_full folder_missing cannot_write is_folder folder_too_big \
+            not_possible after_lock portal_gone stopped_here desktop_ended bad_name bad_place login_blocked not_got policy_locked policy_unreadable paused disk_full folder_missing cannot_write is_folder folder_too_big \
             too_many drag_keys drag_cross_key drag_no_file drag_no_end drag_slow drag_needs_control drag_off \
             cannot_read left_out peer_refused broken_off timeout image_failed not_saved window_open silent gone"
                 .split_whitespace()

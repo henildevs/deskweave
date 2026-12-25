@@ -9,6 +9,6 @@ Depends: libc6 (>= 2.35), libgcc-s1, libfontconfig1, libx11-6, libx11-xcb1, libx
 Recommends: xdg-desktop-portal
 Homepage: https://github.com/henildevs/deskweave
 Description: @NAME@: your computers and your phone, working as one desk
- One mouse and keyboard for several computers with Linux or macOS, a shared
- clipboard, and files from one to the other. The notifications of an Android
- phone, through the KDE Connect app.
+ One mouse and keyboard for several computers with Linux, macOS or Windows,
+ a shared clipboard, and files from one to the other. The notifications of an
+ Android phone, through the KDE Connect app.
