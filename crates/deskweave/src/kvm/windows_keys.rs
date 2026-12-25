@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! The places of the keys, as Windows numbers them: "Scan 1 Make" in Microsoft's table
-//! (learn.microsoft.com/windows/win32/inputdev/about-keyboard-input).
+//! (learn.microsoft.com/windows/win32/inputdev/about-keyboard-input). And the mark of our own input.
+
+/// In the extra information of each event that we send. Input without it comes from somebody here, or from
+/// another program.
+pub const MARK: usize = 0x4457_4b56;
 
 /// It has no place of its own, see `windows.rs`.
 pub const KEY_PAUSE: u16 = 119;
@@ -69,6 +73,28 @@ pub fn scan_code(code: u16) -> Option<u16> {
     })
 }
 
+/// The evdev code of the key that a hook reports with this number (`VK_...`) at this place. The other way round of
+/// [`scan_code`], with all that Windows reports differently from what it takes.
+#[cfg(test)] // and on Windows with plan 19h2
+pub fn code_of(number: u32, place: u16) -> Option<u16> {
+    /// 0xA6 to 0xB7: keys for browsers, sound and programs. Some keyboards report them without a place.
+    const BY_NUMBER: [u16; 18] = [
+        158, 159, 173, 128, 217, 156, 172, 113, 114, 115, 163, 165, 166, 164, 155, 171, 157, 140,
+    ];
+    let code = match (number, place) {
+        (0x90, _) | (_, 0xE045) => 69,   // Num Lock
+        (_, 0x45 | 0xE046) => KEY_PAUSE, // the second one with Ctrl
+        (_, 0x54) => 99,                 // Print Screen with Alt
+        (_, 0xE036) => 54,               // right Shift
+        (0x87, 0x76) => 194,             // F24
+        _ => match (1..=217).find(|code| scan_code(*code) == Some(place)) {
+            Some(code) => code,
+            None => *BY_NUMBER.get(usize::try_from(number.checked_sub(0xA6)?).ok()?)?,
+        },
+    };
+    Some(code)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,6 +123,41 @@ mod tests {
         }
         for code in [0, 84, KEY_PAUSE, 116, 142, 143, 272, 0x200, u16::MAX] {
             assert_eq!(scan_code(code), None, "{code}");
+        }
+    }
+
+    #[test]
+    fn a_key_that_is_typed_here_is_the_same_one_there() {
+        for code in (1..=217).filter(|code| scan_code(*code).is_some()) {
+            // These two are told apart by their number.
+            let number = match code {
+                69 => 0x90,
+                194 => 0x87,
+                _ => 0,
+            };
+            let place = scan_code(code).expect("it has one");
+            assert_eq!(code_of(number, place), Some(code));
+        }
+        let traps = [
+            (0x90, 0xE045, 69), // Num Lock
+            (0x13, 0x45, KEY_PAUSE),
+            (0x03, 0xE046, KEY_PAUSE), // with Ctrl
+            (0x03, 0x46, 70),          // Scroll Lock with Ctrl
+            (0x2C, 0x54, 99),          // Print Screen with Alt
+            (0xA1, 0xE036, 54),        // right Shift
+            (0x25, 0x4B, 75),          // 4 on the number pad, as an arrow
+            (0x25, 0xE04B, 105),
+            (0xA6, 0, 158), // without a place
+            (0xAD, 0, 113),
+            (0xAF, 0, 115),
+            (0xB3, 0, 164),
+            (0xB7, 0, 140),
+        ];
+        for (number, place, code) in traps {
+            assert_eq!(code_of(number, place), Some(code), "{number:#x} {place:#x}");
+        }
+        for (number, place) in [(0, 0), (0x41, 0), (0xB8, 0), (0xFF, 0x7F), (0xFF, 0xE05E)] {
+            assert_eq!(code_of(number, place), None, "{number:#x} {place:#x}");
         }
     }
 

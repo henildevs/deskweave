@@ -4,7 +4,7 @@
 //! The rules at the edge that leads to another computer, and while the mouse and the keyboard belong to that one: what
 //! goes there, what the programs here get nevertheless, what is held back afterwards, and when all of it comes home
 //! because the daemon is silent. No system is known here. The part of each system says what somebody did and what the
-//! time is: on a Mac `mac_core.rs`.
+//! time is: on a Mac `mac_core.rs`, on Windows `windows_core.rs`.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
@@ -103,6 +103,12 @@ impl Hold {
 
     pub fn left(&self) -> (Edge, f64) {
         self.left
+    }
+
+    /// Whether it was pressed for the other computer and is still held.
+    #[cfg(any(windows, test))]
+    pub fn has_there(&self, it: Thing) -> bool {
+        self.pressed.contains(&it)
     }
 
     pub fn pop(&mut self) -> Option<Captured> {

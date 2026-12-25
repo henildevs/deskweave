@@ -33,13 +33,10 @@ use windows_sys::core::BOOL;
 use super::crossing::{at_outer_edge, landing_point, walk};
 use super::lane::ScrollAxis;
 use super::receiver::{Edge, InjectOp, ScreenRect};
+pub use super::windows_keys::MARK;
 use super::windows_keys::{KEY_PAUSE, scan_code};
 use super::windows_watch::{Watch, is_raised};
 use crate::features::Reason;
-
-/// In the extra information of each event that we send. Input without it comes from somebody here, or from
-/// another program.
-pub const MARK: usize = 0x4457_4b56;
 
 /// How long until a release that had no effect is tried again.
 const AGAIN: Duration = Duration::from_secs(1);
