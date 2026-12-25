@@ -150,7 +150,7 @@ Each is a pull request of its own, and useful alone. Lines without tests.
 
 1. **GNOME and KDE (about 500).** `kvm/remote_desktop.rs`, `kvm/late.rs`, `Backend::next_here` says that the desktop ended or hangs (until now only Windows used it), the token, several screens.
    Helpers of `edge_portal.rs` are shared. `input-emulation` stays for sway only, without its portal half.
-2. **Comes back by itself (about 330).** The next crossing opens it again: after a lock, after a refusal while locked (the service started on a locked screen), and after the portal has gone. Only
+2. **Comes back by itself (about 350).** The next crossing opens it again: after a lock, after a refusal while locked (the service started on a locked screen), and after the portal has gone. Only
    "ended, and not locked" stays off: somebody stopped it by hand.
    - `kvm/again.rs`. The crossing starts the opening in the background, as the switch does (`start_receiving`), but straight through the portal, after a look whether it is locked. It is never cancelled: a token is good for one `Start`. The `enter` is kept for 500 ms at most, then comes `return`.
      Nothing waits inside `handle_packet`. Only with a saved token, so that no question ever comes up by itself.
@@ -188,8 +188,8 @@ The size of the program after each step:
 | `deskweaved`, release | Bytes |
 |---|---|
 | Before | 5,478,216 |
-| Step 1 | 5,330,976 (-147 KB) |
-| Step 2 | 5,362,048 (+25 KB; step 1 was 5,337,240 by then, with what others had added) |
+| Step 1 | 5,330,976 (-147 KB; the repairs after the review add 3 KB) |
+| Step 2 | 5,358,440 (+18 KB; step 1 was 5,340,488 by then, with what others had added) |
 | Step 3 | about 5,270,000 |
 
 Our own type for events in place of `input_event` is **not** a step here: as long as `input-capture` stays, it comes along anyway.
