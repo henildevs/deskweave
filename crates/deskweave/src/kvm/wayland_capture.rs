@@ -426,6 +426,25 @@ impl WaylandCapture {
         }
     }
 
+    /// Ends driving, with the pointer at `position` of the edge if the desktop does that.
+    pub async fn stop(&mut self, position: f64) {
+        match &mut self.inner {
+            #[cfg(feature = "kvm-portal")]
+            Inner::Portal(portal) => portal.come_home_at(position),
+            Inner::Library(_) => _ = position,
+        }
+        self.release().await;
+    }
+
+    /// Where along the edge the pointer is. The library does not say it.
+    fn place(&self) -> Option<f64> {
+        match &self.inner {
+            #[cfg(feature = "kvm-portal")]
+            Inner::Portal(portal) => portal.place(),
+            Inner::Library(_) => None,
+        }
+    }
+
     pub fn is_away(&self) -> bool {
         match &self.inner {
             #[cfg(feature = "kvm-portal")]
@@ -844,8 +863,9 @@ impl WaylandCapture {
             self.asking = ask.map(|ask| ask(strip));
             return None;
         }
+        let place = self.place();
         self.release().await;
-        (self.watch.driven && self.watch.back == Some(edge)).then_some(Captured::AtBackEdge)
+        (self.watch.driven && self.watch.back == Some(edge)).then_some(Captured::AtBackEdge(place))
     }
 
     /// Input while the pointer is at the edge, but has not crossed.
@@ -861,9 +881,9 @@ impl WaylandCapture {
                 return Some(Captured::Push {
                     edge,
                     outward,
-                    // GNOME does not say where. Who pulls files back does not want them to cross, unless
-                    // their drag ends already.
-                    position: (self.held.button && (outward >= 0.0 || is_ending)).then_some(0.5),
+                    // Who pulls files back does not want them to cross, unless their drag ends already.
+                    position: (!self.held.button || outward >= 0.0 || is_ending)
+                        .then(|| self.place().unwrap_or(0.5)),
                     held: self.held,
                 });
             }
@@ -1387,7 +1407,7 @@ mod tests {
 
         // More than twice the 44 ms that were measured.
         c.injected = Some(Instant::now() - Duration::from_millis(100));
-        assert_eq!(c.begin(Edge::Right).await, Some(Captured::AtBackEdge));
+        assert_eq!(c.begin(Edge::Right).await, Some(Captured::AtBackEdge(None)));
         assert_eq!(c.begin(Edge::Top).await, None);
         assert_eq!(c.mode, Mode::Free, "given back at once");
 
@@ -1442,6 +1462,51 @@ mod tests {
             desk.stops();
             assert_eq!(soon(c.next()).await, Captured::Home);
             assert_eq!(soon(c.next()).await, Captured::GiveRelease(LEFT));
+        });
+    }
+
+    #[cfg(feature = "kvm-portal")]
+    #[test]
+    fn the_pointer_leaves_and_comes_home_at_the_right_height() {
+        use crate::kvm::edge_portal::tests::{ready, soon, try_all};
+        try_all(async {
+            let (desk, portal) = ready("50.1").await;
+            let mut c = WaylandCapture::with(Inner::Portal(Box::new(portal)), None);
+            c.watch.open.push(Edge::Right);
+            let out = Event::Pointer(PointerEvent::Motion {
+                time: 0,
+                dx: 4.0,
+                dy: 0.0,
+            });
+            desk.says("Activated", 1, (1920.0, 270.0)).await;
+            desk.sends(Some(1), std::slice::from_ref(&out));
+            let Captured::Push { position, .. } = soon(c.next()).await else {
+                panic!("no push");
+            };
+            assert_eq!(position, Some(270.0 / 1079.0));
+            // Files that are dragged, and pulled back.
+            c.held.button = true;
+            for (outward, want) in [(4.0, position), (-4.0, None)] {
+                let (time, dx, dy) = (0, outward, 0.0);
+                let moved = Event::Pointer(PointerEvent::Motion { time, dx, dy });
+                let Some(Captured::Push { position, .. }) = c.push(Edge::Right, moved).await else {
+                    panic!("no push");
+                };
+                assert_eq!(position, want);
+            }
+            c.held.button = false;
+            assert_eq!(c.start(), Ok(()));
+            c.stop(1.0).await;
+            assert_eq!(soon(c.next()).await, Captured::Home);
+            assert_eq!(desk.given_back(), Some((1918.0, 1079.0)));
+
+            c.watch.driven = true;
+            c.watch.back = Some(Edge::Right);
+            desk.says("Activated", 2, (1920.0, 1079.9)).await;
+            desk.sends(Some(2), &[]);
+            assert_eq!(soon(c.next()).await, Captured::AtBackEdge(Some(1.0)));
+            assert_eq!(soon(c.next()).await, Captured::Home);
+            assert_eq!(desk.given_back(), Some((1919.0, 1079.9)));
         });
     }
 
