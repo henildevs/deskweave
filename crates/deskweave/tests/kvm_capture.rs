@@ -796,34 +796,14 @@ fn capture_the_compositor_ends() {
         return;
     }
     let tmp = DaemonGuard::new_temp();
-    let config = tmp.path().join("sway.conf");
-    std::fs::write(&config, "xwayland disable\n").expect("write config");
-    let mut sway = Command::new("sway")
-        .arg("--unsupported-gpu")
-        .arg("-c")
-        .arg(&config)
-        .env("XDG_RUNTIME_DIR", tmp.path())
-        .env("HOME", tmp.path())
-        .env("WLR_BACKENDS", "headless")
-        .env("WLR_LIBINPUT_NO_DEVICES", "1")
-        .env("WLR_RENDERER", "pixman")
-        .env_remove("WAYLAND_DISPLAY")
-        .env_remove("DISPLAY")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("start sway");
-    let socket = tmp.path().join("wayland-1");
-    wait_until("sway is up", || socket.exists());
-
+    let sway = common::sway::Sway::start(tmp.path(), "");
     let on_sway = DaemonOptions {
-        wayland_display: Some(socket.to_string_lossy().into_owned()),
+        wayland_display: Some(sway.socket.clone()),
         ..DaemonOptions::default()
     };
     let (a, _b) = pair(on_sway, DaemonOptions::default());
     assert_eq!(status(&a)["capture"], "wayland");
-    sway.kill().expect("kill sway");
-    sway.wait().expect("wait for sway");
+    drop(sway);
     wait_until("the capture is closed", || status(&a)["capture"] == "none");
     assert_eq!(status(&a)["send"], true, "still wanted");
 }
