@@ -1,0 +1,242 @@
+# 18b: The icon in the menu bar of a Mac
+
+Revision 1, 25 December 2026. Needs 06d (the icon on Linux), 18a (the disk image) and 19 (the icon on Windows). Nothing is built yet: this is the
+plan, after tries on GitHub's Macs. A number in brackets such as (R2) names the run, see "Tried". What was not tried says so.
+
+## Goal
+
+A Mac shows the W in its menu bar, as Linux and Windows do beside the clock: how things are, and the menu with "Bring the pointer back", "Turn off
+for now", "Open Weave" and "Quit". Turned off, it costs nothing. The service, which carries mouse and keyboard, stays as small and as safe as it is.
+
+## Decided: the icon is a small program of its own
+
+**In plain words.** To put something into the menu bar, a program has to load a large part of macOS, the one for apps with buttons and menus. The
+service of Weave does not need that part and is small because of it: 4 MB. If the service drew the icon itself, it would need 23 MB for as long as it
+runs, also after the icon was turned off. So the service starts a second, tiny program that can do only one thing: show the W and its menu. The
+service tells it what to show, and it tells the service what was clicked. If that program breaks or hangs, only the W is gone. Mouse, clipboard and
+files go on. If you turn the icon off, the program ends, and its memory is free again.
+
+| macOS 26, Intel, at rest, icon on | Service: all / own memory | Icon: all / own memory | Threads in the service | If the part of macOS for menus breaks |
+|---|---|---|---|---|
+| Today, without an icon | 3.9 / 1.1 MB | none | 1 | |
+| (a) In the service, on its main thread; the rest moves to a second one | **22.5 / 5.0 MB**, limit is 8 | none | 4 | mouse, keyboard and files stop, too |
+| **(b) A program of its own, started by the service** | **4.1 / 1.2 MB** | 21 / **4.8 MB** | **1** | only the W is gone |
+
+"All" also counts what macOS shares between programs. "Own" is what this program alone needs (`footprint`). The others (R2, R7, R8):
+
+| | Service without an icon | (a) | (b): service, icon | The icon after its menu was open |
+|---|---|---|---|---|
+| macOS 15, Intel | 3.2 / 1.0 MB | 18.1 / 4.7 | 3.4 / 1.2, 17 / 4.5 | 20 / 6.6 |
+| macOS 26, Intel | 3.9 / 1.1 MB | 22.5 / 5.0 | 4.1 / 1.2, 21 / 4.8 | 27 / 7.6 |
+| macOS 15, Apple silicon | not measured | not measured | 5.1 / 2.5, 25 / 7.3 | 29 / 9.1 |
+
+| | (a) in the service | (b) a program of its own |
+|---|---|---|
+| Processor in 30 s at rest | 0.1 to 0.4 ms | service 0, icon 0.2 to 17 ms |
+| Until the service answers after its start (three tries, macOS 26) | 288 to 411 ms, today 98 to 107 | 112 to 195 ms |
+| Until the W is seen | 0.4 to 1.6 s | 0.3 to 0.8 s |
+| On the disk, for each kind of processor | + 0.1 MB | + 0.4 MB |
+| Turned off | the memory stays, as far as we know: macOS does not unload that part | the program ends: nothing is left (R2) |
+| The driving test, with the menu open | passes | passes (R2, R6, R7, R9), see "Tried" |
+
+(a) breaks the limit of the service three times over, so it is out. **The honest price of (b):** a Mac with the icon on needs 5 to 9 MB more. That is as
+much as (a), only not in the service. Nothing smaller does the job:
+
+| Tried or read | Result |
+|---|---|
+| The icon without its menu, or another kind of program | saves 0.1 to 0.3 MB (R1) |
+| Without `NSApplication`, only the bare loop | saves 0.2 MB, and then **a click opens no menu** (R4) |
+| A setting for the memory allocator, `MallocNanoZone=0` | saves 0.1 to 0.5 MB for one line, so we take it (R1) |
+| A control for the Control Center (WidgetKit) | only read: must be written in Swift as an extension, people have to add it by hand, and it has no menu |
+| The app itself, always open | needs 16 MB (plan 06) and has a Dock icon |
+
+### Why it gets a bundle of its own
+
+The first idea was lighter: the same file, `deskweaved --icon`, no new program. **It works, and it is wrong** (R6). macOS takes a program that
+lies in `Weave.app/Contents/MacOS` and shows something for Weave itself. While the W was in the menu bar:
+
+- a double click on Weave did not start the app. macOS told the icon instead, and counted it from then on as an app with a Dock icon;
+- if the icon hung, a double click did nothing at all;
+- Finder refused to replace Weave.app: "is in use".
+
+With a folder of its own, `Weave.app/Contents/Helpers/Weave Icon.app`, and an ID of its own, `io.github.henildevs.deskweave.icon`, all three are gone
+(R6, R7, R8). Apple names `Contents/Helpers` as a place for such programs. Its `Info.plist` says `LSUIElement`: no Dock icon.
+
+**Its name must not be "Weave".** When it was, `open -a Weave` found the icon and not the app (R7). As "Weave Icon" it does not get in the way (R8). That name
+should also be the one in the list of macOS 26; we could not see that page.
+
+## What people see
+
+| | |
+|---|---|
+| Picture | the W of the other systems, drawn by `icon_view::draw` at 18 and 36 pixels, as a "template": macOS colours it itself, for light, dark and tinted bars. All six states can be told apart at both sizes (R1, R3) |
+| Click | opens the menu. Apple asks for a menu there, and a double click on Weave opens the app already |
+| Menu | the entries of `icon_view.rs`, no list of its own. The texts change while it is open: "Bring the pointer back" came and went (R2). "Turn off for now", "Turn on again", "Open Weave" and "Quit" did what they say, with the mouse or the keys (R10) |
+| Hint | how things are, in words, as on the other systems |
+| Settings | "Icon in the menu bar", with the switch. If macOS does not show it: "macOS does not show it right now" |
+| Pop-up when a device wants to connect | not here, as today: the request waits in the app. See "Left out" |
+
+**An open menu does not disturb the mouse.** Tried with the test that drives another computer: the pointer crosses, moves, clicks, drags, scrolls and
+types there and comes home, while the menu on the Mac stays open. None of it reaches the menu, because Weave takes the events before any program (R2, R6).
+
+**"Bring the pointer back" can hardly be clicked** while this Mac drives: its own mouse is on the other computer. The keys and the edge are the way home. The
+entry stays because the list is the same everywhere, and VoiceOver or a second person with a screen connection can use it.
+
+### When the W is not there
+
+| Case | What happens | What we do |
+|---|---|---|
+| The bar is full, or the menus of the app in front reach that far | macOS hides what does not fit, without a sign. It comes back by itself. We get `occlusionState` without "visible" (R1, R4). Around the notch it should be the same; no Mac at GitHub has one | the settings say "macOS does not show it right now". Nothing pops up |
+| Turned off in System Settings, Menu Bar, "Allow in the Menu Bar" (macOS 26) | a new icon is allowed from the start. Turned off, it goes, and after a new start of Weave it stays away; allowed again, it is back within 5 s (R3, R8; in R7 not within 8 s). We changed it in the file of the setting, because the page does not open there | the same sentence. There is no official way for a program to ask, and Apple calls it people's choice. We never ask for it |
+| Dragged out with Command held down | macOS 15: it does not go, because we do not allow that (`behavior` stays empty). **macOS 26 takes it out all the same and remembers it** (R4) | the same sentence. The way back should be System Settings, Menu Bar |
+| macOS 27 | GitHub has no such machine. It has a menu of its own for what does not fit. Developers report there that `occlusionState` no longer tells whether an icon is seen | then the sentence does not come. Nothing else depends on it |
+
+- `isVisible` is no help: it said yes in every case but one (R1, R3, R4).
+- At the start the answer jumps between yes and no for about a second. So the icon tells the service what stayed the same for 2 s, and
+  always once after its start: if it is not allowed, macOS does not call at all (R8).
+- **Nothing may depend on the W.** Everything it offers is in the app, too, also "Quit Weave". Apple asks for exactly that.
+
+## How it works
+
+```mermaid
+flowchart LR
+  S["deskweaved<br/>decides what is shown"] -- "state and entries, one line of JSON" --> I["deskweave-icon<br/>shows the W and the menu"]
+  I -- "shown yes or no; chosen 5" --> S
+```
+
+- **The line between them** is a pair of connected sockets that the service makes and gives the icon as its input and output. No name, no file, no
+  port: no other program can reach it. It is not the control socket, so the icon can press the entries of its menu and nothing else.
+- **To the icon:** `["Connected",[{"id":1,"label":"Connected: Laptop","enabled":false}, …]]`, only when something changed and at most four times a second, as on
+  Linux. **From the icon:** `shown true`, `shown false` or `chosen <id>`. The service looks up the ID in the list that it sent last. An unknown one does nothing.
+- **The end:** each side ends when the line breaks. The service gives the icon 1.5 s, then it ends it (`TIME_TO_LEAVE`, as on Windows).
+- **The version** goes along as the only argument. After an update the old service would start the new icon: with another version it ends at once and
+  shows nothing, until Weave is started again. The app says that already ("Another version of Weave still runs").
+- **The icon** has one thread of ours, in the loop of macOS (`NSApplication`, kind `accessory`). macOS adds 2 to 5 that sleep. It hears the line through a dispatch source of
+  the main queue, which also runs while a menu is open. No timer, but one for the 2 s.
+- **Nothing new in the service:** no thread, no timer, no part of macOS. It waits for the line like for every other socket.
+
+### No new library
+
+`objc2`, `objc2-foundation` and `objc2-app-kit` are there for the clipboard and the dragging. More of their features are turned on, and with them comes
+`objc2-core-foundation` 0.3.2, which `Cargo.lock` has already for the app. All three licences are free (MIT, or MIT, Apache-2.0 and Zlib). `scripts/check-licences.sh`
+knows them. The loop and the sockets are calls of the system. Nothing GPL, and no code of other programs of this kind was looked at.
+
+### The switch
+
+It has all three already: Cargo feature `icon`, the switch in the settings and `deskweave feature off icon`, and the lock by an administrator (plan 05). Only the
+exceptions for macOS go. `iconShown` in the settings stands for "macOS does not show it". It is on from the start, as on the other systems.
+
+## When something goes wrong
+
+| What | What happens | Tried |
+|---|---|---|
+| The icon breaks | the service writes one line into its log, starts it once more after 30 s, and after that only when something changes. No loop that burns the processor | R2 |
+| The icon hangs | the service answers in 0.03 s, "Turn off for now" in 0.06 s. A double click opens the app. Turning the icon off ends it after 1.5 s | R2, R8 |
+| The service breaks | the icon sees the broken line and is gone within a second | R2, R8 |
+| The service hangs | the menu still opens, the choice waits. A double click opens the app, which says what is wrong | R8 |
+| "Quit" in the menu | the service ends, and the icon with it | R10 |
+| macOS or somebody ends the icon (log out, Activity Monitor) | like "breaks" | R8 |
+| The program is missing | "no icon in the panel" in the log, once more after 30 s | by a test |
+| Nobody is logged in at the screen (Weave started over the network) | **as in the try, the program crashes** on macOS 15 and leaves a crash report each time. So it asks first whether there is a screen (`CGSessionCopyCurrentDictionary`) and ends quietly | the crash: R10. The question: not yet |
+| Weave.app is replaced while it runs | works as today; the W stays until Weave is started again | R8 |
+| The menu bar starts after us | the W appears when the bar is there | R4 on macOS 15. On 26 the bar was started again under a running icon: it came back (R8) |
+
+## The parts
+
+One PR. Lines are guesses from the code of the tries, tests come on top.
+
+| File | What | Lines |
+|---|---|---|
+| `crates/deskweave/src/mac_icon.rs` | the service's side: starts the program, the line, the end | 90 |
+| `crates/deskweave/src/mac_panel.rs` | the item, the picture, the menu, "seen or not" | 200 |
+| `crates/deskweave/src/bin/deskweave-icon.rs` | the program: only calls `mac_panel::run`. Empty on other systems, and in none of their packages | 15 |
+| `icon_view.rs` | `State` and `Item` can be written as JSON. `MARK`: on a Mac nothing marks a shortcut, so `_` stays single | 10 |
+| `features.rs`, `lib.rs`, `app.rs`, `daemon.rs`, `tray.rs`, `control/settings.rs` | the exceptions for macOS go. `tray.rs` finds the program in `../Helpers/Weave Icon.app/Contents/MacOS/` or, while developing, beside the service | 20 |
+| `crates/deskweave-ui/src/words.rs` | "Icon in the menu bar", "macOS does not show it right now" | 8 |
+| `scripts/mac-app.sh`, `scripts/try-mac-image.sh`, `ci.yml`, `release.yml` | the fourth program, its folder, its `Info.plist`, a small `icon.icns` for the list of macOS 26; the checks of the signature, the home folder and the oldest macOS for it, too; its ID in `fits` | 40 |
+| `scripts/ci_plan.py` | the two new files need `macos-intel`, `macos-tests` and `mac-image`, and no Linux or Windows | 4 |
+| `docs/architecture.md`, `docs/features.md`, `CHANGELOG.md`, the help of `deskweave` | "None on macOS yet", "(Linux, Windows)" and "On a Mac there is neither yet" go. Section 5 gets no new exception for threads | 25 |
+
+`codesign --deep` signs the inner bundle, too, and the strict check accepts it (R8). `pkill -x 'deskweave-ui|deskweaved'` in the scripts needs no change: with the
+service the icon goes.
+
+## Limits
+
+The limits of the service stay: 8192 KiB and 20 ms in 30 s, now also **measured with the icon on**. Before, this row did not exist on a Mac.
+
+| New row in `scripts/budget.sh`, only macOS | Limit | Measured |
+|---|---|---|
+| Size of `deskweave-icon` | 460,800 bytes | 356,232 |
+| Own memory of the icon (footprint) at rest | 6144 KiB | 4612 to 5100 |
+| All memory of the icon (RSS), as a backstop | 28,672 KiB | 17,108 to 24,496 |
+| Processor in 30 s at rest | 50 ms | 0.2 to 17 ms |
+| Icon turned off | no process `deskweave-icon` | none |
+
+- After the menu was opened once, the icon keeps 2 to 3 MB more. A hundred openings add 0.6 MB, most of it in the
+  first forty, and a hundred new states nothing (R10).
+- `MAX_BYTES` of the disk image: 4,560,000 for each kind of processor. The new program adds about 0.15 MB there (guess). If that is too much, it is raised in the PR,
+  with the measured number.
+
+## Tests
+
+| Test | Fails if somebody (planted mistake) |
+|---|---|
+| `mac_icon`, against a made-up program (a shell script): sends the state at once and only changes; an ID that was not offered does nothing; a broken line ends it; one that does not listen is ended after 1.5 s and does not hold up `status` | sends each time; trusts the ID; waits without a limit |
+| `mac_icon`: another version ends without showing anything; as a user without a screen (`sudo -u nobody`) it ends without a crash report | leaves a check out |
+| `icon_view`: a name with `_` and `&` stands in the menu of a Mac as it is | doubles it |
+| `features`, `watch`: the exceptions for macOS go, so the tests of Linux and Windows run on the Mac, too | leaves one gate |
+| On a real Mac (`macos-tests`), with the real program: an item is there; `status` says that it is shown; its entries come from `icon_view`; off: no process; on: a process again; service killed: no process | forgets to kill, or to start again |
+| The driving test runs a second time with the icon on and its menu open | lets the icon take the pointer or the keys |
+| `try-mac-image.sh`, with the finished image: the W is there, **then a double click and `open -a Weave` open the app**, also after closing it; the inner bundle has its own ID, `LSUIElement`, version and signature | puts the program beside the others (the mistake of R6), or calls it "Weave" (R7) |
+| `budget.sh`: the rows above, and the service with the icon on | loads the part for menus into the service |
+
+The last but one is the most important: the mistake of the first idea shows only in a finished `Weave.app`.
+
+**By hand, by the owner, with the app only** (one Mac and one other computer; not before the PR is merged):
+
+1. Open Weave. The W is in the menu bar. Look at it with a light, a dark and a coloured desktop picture, and in dark mode.
+2. Click it, choose "Open Weave", then "Turn off for now" and "Turn on again".
+3. Move the pointer to the other computer and back. The arrow under the W comes and goes.
+4. Settings: turn the icon off, then on.
+5. If the Mac has a notch: open an app with many menus. If the W goes, the settings of Weave say so.
+6. "Quit" in the menu. The W is gone.
+7. Log out and in, with "When you log in" turned on. The W comes by itself.
+
+## Left out, and why
+
+| | Why |
+|---|---|
+| Pop-ups on a Mac ("wants to connect") | needs Apple's permission for messages and a question to people. The new program has the ID that this needs, so it can come later there |
+| A shortcut for the menu, pictures in the menu | nobody asked; macOS 27 hides pictures in menus anyway |
+| Asking people to allow the icon, or explaining it in a pop-up | their choice. The settings of Weave say how it is |
+| The icon without the service | Weave does not run then, and the W would say something wrong |
+
+## Tried, and only read
+
+Everything on GitHub's Macs, in branches of a fork that are deleted again, on 25 December 2026. The code of the tries is not in this repository.
+
+| Run | What | Where |
+|---|---|---|
+| R1 51756525100 | a probe: memory, processor, looks, sizes of the picture, full bar | macOS 15.8 Intel and Apple silicon, 26.7 Intel |
+| R2 51758006881 | the real service with (a), (b) in one file and (b) as an own program: rest, off, killed, hung, start, launchd, driving with an open menu | 15.8 and 26.7, Intel |
+| R3 51757418718 | twice the scale, the list of macOS 26, full bar | the same |
+| R4 51758093001 | long menus, dragged out, the bare loop, a bar that starts later | the same |
+| R6 51760539792 | the whole app: double click, Finder, and the bundle of its own | 26.7 Intel |
+| R7 51762320417, 51762347209 | the program in its own bundle, called "Weave" | 15.8 Intel and Apple silicon, 26.7 Intel |
+| R8 51764340783 | **the way that is decided**, complete: "Weave Icon" | 15.8 Apple silicon, 26.7 Intel |
+| R9 51765139327 | the driving test with the open menu, six times, and twice with the menu of another program | 15.8 Intel |
+| R10 51765321444 | each entry of the menu, a hundred openings, started as a user without a screen | 15.8 and 26.7, Intel |
+
+**Not tried:** a real tinted bar (GitHub's Macs draw it opaque, whatever the desktop picture is), a notch, macOS 13, 14 and 27, two displays, VoiceOver, a real
+login (`launchd` was only told to start it), macOS 26 on Apple silicon (no machine was free), and our release certificate on the inner bundle (the tries were signed "ad hoc").
+
+**One test failed:** the driving test in R7, on macOS 15, one time in three. The most likely reason is the try itself: it took a picture of the
+screen in the middle, and after 2 s without an answer (`SILENCE`) the pointer comes home, as it should. With a shorter pause it passed six times of six (R9). The PR
+puts this test into CI, so it would show there again.
+
+**Read:** Apple, Human Interface Guidelines, [The menu bar](https://developer.apple.com/design/human-interface-guidelines/the-menu-bar) (a menu and not a
+pop-over; people decide; do not rely on it; macOS hides what does not fit); [NSStatusItem](https://developer.apple.com/documentation/appkit/nsstatusitem),
+[NSStatusBar](https://developer.apple.com/documentation/appkit/nsstatusbar) ("not guaranteed to be available at all times"); [Placing content in a
+bundle](https://developer.apple.com/documentation/bundleresources/placing-content-in-a-bundle) (`Contents/Helpers`); Apple Support, [Change Menu Bar
+settings](https://support.apple.com/guide/mac-help/mchlad96d366/mac). Only as search results, not read in full: Apple's forum, threads 788101 (no way to ask for "Allow in the
+Menu Bar") and 836113 (`occlusionState` on macOS 27).
