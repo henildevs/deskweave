@@ -48,7 +48,9 @@ fn is_broken(daemon: &DaemonGuard) -> bool {
 }
 
 /// The real menu bar only in CI.
-fn may_use_the_bar(test: &str) -> bool {
+fn may_use_the_bar() -> bool {
+    let thread = std::thread::current();
+    let test = thread.name().unwrap_or_default();
     assert!(test.contains("menu_bar"), "CI starts them by this name");
     let may = std::env::var("DESKWEAVE_TEST_ICON").is_ok_and(|on| on == "macos");
     if !may {
@@ -164,7 +166,7 @@ fn looks_new<'a>(before: &[u8], now: impl IntoIterator<Item = &'a u8>) -> bool {
 /// There macOS would end a program that shows something, and report a crash.
 #[test]
 fn the_menu_bar_of_another_user_gets_no_icon() {
-    if !may_use_the_bar("the_menu_bar_of_another_user") {
+    if !may_use_the_bar() {
         return;
     }
     let mut icon = Command::new("sudo");
@@ -195,7 +197,7 @@ fn is_only_in_the_bar() {
 
 #[test]
 fn the_icon_is_in_the_menu_bar_and_says_how_things_are() {
-    if !may_use_the_bar("the_icon_is_in_the_menu_bar") {
+    if !may_use_the_bar() {
         return;
     }
     let _bar = BAR.lock().unwrap_or_else(PoisonError::into_inner);
@@ -267,7 +269,7 @@ impl Drop for Hides {
 
 #[test]
 fn a_menu_bar_that_hides_itself_is_no_trouble() {
-    if !may_use_the_bar("a_menu_bar_that_hides_itself") {
+    if !may_use_the_bar() {
         return;
     }
     let _bar = BAR.lock().unwrap_or_else(PoisonError::into_inner);
