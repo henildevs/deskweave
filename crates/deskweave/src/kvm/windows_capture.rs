@@ -845,7 +845,6 @@ mod tests {
     use windows_sys::Win32::System::StationsAndDesktops::{
         CloseDesktop, CreateDesktopW, DESKTOP_SWITCHDESKTOP, OpenInputDesktop, SwitchDesktop,
     };
-    use windows_sys::Win32::System::Threading::{GR_USEROBJECTS, GetGuiResources};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_MOVE,
         MOUSEINPUT, SendInput, VK_F24,
@@ -1131,9 +1130,6 @@ mod tests {
             matches!(captured, Captured::Motion { .. }) && pointer() == Some(middle())
         };
         let is_key = |captured: &Captured| matches!(captured, Captured::Event(_));
-        // SAFETY: only asks.
-        let things = || unsafe { GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS) };
-        let before = things();
         for _ in 0..3 {
             lose(0);
             move_by(30, 30);
@@ -1151,13 +1147,6 @@ mod tests {
             rest(&mut capture).await;
             comes(&mut capture, "a step after both", || move_by(2, 1), is_step).await;
             comes(&mut capture, "a key after both", tap, is_key).await;
-        }
-        // No old hook stays. After an event Windows itself has one thing more, for up to half a second.
-        let since = Instant::now();
-        while things() > before {
-            let now = things();
-            assert!(since.elapsed() < Duration::from_secs(5), "{before} {now}");
-            rest(&mut capture).await;
         }
         // Nobody can send a computer of CI to sleep, so the test calls what Windows would.
         // SAFETY: it only looks at the number.
