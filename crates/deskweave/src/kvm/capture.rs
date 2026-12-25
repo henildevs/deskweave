@@ -30,8 +30,8 @@ pub enum Captured {
         dy: f64,
     },
     Event(EventKind),
-    /// The pointer touched the edge that leads back (Wayland).
-    AtBackEdge,
+    /// The pointer touched the edge that leads back (Wayland), here if the desktop tells it.
+    AtBackEdge(Option<f64>),
     /// A button was let go while the input was ours, but it was pressed before: home believes that
     /// it is held. If it can be injected, press it now, and only we see it; see
     /// [`Capture::cannot_repair`]. The next three come only from GNOME.
@@ -294,7 +294,7 @@ impl Capture {
             #[cfg(target_os = "linux")]
             Self::X11(c) => c.stop(edge, position),
             #[cfg(target_os = "linux")]
-            Self::Wayland(c) => c.release().await,
+            Self::Wayland(c) => c.stop(position).await,
             #[cfg(target_os = "macos")]
             Self::MacOs(c) => c.stop(edge, position),
             #[cfg(windows)]

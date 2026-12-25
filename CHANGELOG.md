@@ -17,6 +17,8 @@
 - On sway and similar desktops, a computer without a keyboard of its own can be controlled, too. When you set another keyboard layout there, what
   you type from the other computer follows. If several are set and you switch between them, the first one is used, as before. Caps Lock is as on the
   computer where you type.
+- When your mouse is at a computer with GNOME, the pointer goes over the edge at the height where you push it, and comes back at the height where it left the
+  other computer. Before, it always arrived in the middle. With KDE, sway and similar desktops, and with GNOME 47 and 51, it still does.
 
 ## 0.2.0
 
