@@ -325,10 +325,13 @@ pub fn not_sent(files: usize) -> String {
         _ => format!("{files} were not sent"),
     }
 }
-pub fn came(files: u64, size: &str, when: &str) -> String {
-    match files {
-        0 | 1 => format!("{size}, {when}"),
-        _ => format!("and {} more, {size}, {when}", files - 1),
+pub fn came(is_folder: bool, files: u64, size: &str, when: &str) -> String {
+    let more = files.max(1) - 1;
+    match (is_folder, more) {
+        (false, 0) => format!("{size}, {when}"),
+        (true, 0) => format!("Folder, {size}, {when}"),
+        (false, _) => format!("and {more} more, {size}, {when}"),
+        (true, _) => format!("Folder and {more} more, {size}, {when}"),
     }
 }
 /// This desktop cannot show a file, but it can be said where it is.
@@ -702,6 +705,8 @@ pub fn size(bytes: u64) -> String {
 pub const THIS_COMPUTER: &str = "This computer";
 pub const NAME: &str = "Name";
 pub const OTHERS_SEE: &str = "Others see this name";
+pub const ONE_COLOUR: &str = "All your computers show this one in it";
+pub const SOME_TAKEN: &str = "Crossed out: another device has it";
 /// Who a message is from, in our words: its title and text can pretend to be anybody.
 pub fn from(app: &str, device: &str) -> String {
     let app = if app.is_empty() {
@@ -730,9 +735,9 @@ pub const HIDDEN: &str = "Something secret";
 pub const OTHER_KIND: &str = "Something that cannot be shown";
 pub const HIDE: &str = "Hide";
 pub const NOT_COPIED: &str = "Something else was copied since then.";
-pub fn image(width: u64, height: u64) -> String {
-    format!("Image, {width} by {height}")
-}
+pub const PICTURE: &str = "Picture";
+/// Files and folders, on the page of a device.
+pub const CAME: &str = "Received";
 pub const RECEIVED: &str = "Received files";
 pub const CHANGE: &str = "Change";
 pub const LOOK: &str = "Look";
@@ -777,6 +782,7 @@ pub const VERSION: &str = "Version";
 // One device: its settings
 pub const ONLY_YOU: &str = "Only you see this name";
 pub const COLOUR: &str = "Colour";
+pub const CHANGED_THERE: &str = "You change it on that computer, in the settings";
 pub const STANDS: &str = "Stands";
 pub const FORGET_WHAT: &str =
     "They share nothing any more. To connect again, you compare the code once more.";

@@ -199,7 +199,14 @@ pub fn from_png(png: &[u8]) -> Option<Vec<u8>> {
     decoder.set_ignore_iccp_chunk(true);
     decoder.set_transformations(Transformations::normalize_to_color8() | Transformations::ALPHA);
     let bits = &mut dib[NEWEST..];
-    let read = decoder.read_info().and_then(|mut all| all.next_frame(bits));
+    let read = decoder.read_info().and_then(|mut all| {
+        // `png` 0.18.1 panics at a palette that ends in the middle of a colour.
+        let palette = all.info().palette.as_ref();
+        if palette.is_some_and(|p| p.len() % 3 != 0) {
+            return Err(io::Error::from(io::ErrorKind::InvalidData).into());
+        }
+        all.next_frame(bits)
+    });
     let frame = read
         .inspect_err(|e| debug!("clipboard: no bitmap from a PNG: {e}"))
         .ok()?;
@@ -505,6 +512,25 @@ mod tests {
         let png = png_of(ColorType::Grayscale, eight, (1, 3), &[1, 2, 3]);
         let expected = grey(&[[1, 255], [2, 255], [3, 255]]);
         assert_eq!(read(&from_png(&png).expect("a bitmap")), Some(expected));
+    }
+
+    /// It ended the service when a program asked for the picture as a bitmap.
+    #[test]
+    fn a_palette_that_ends_in_the_middle_of_a_colour_makes_no_bitmap() {
+        let with = |bytes: usize| {
+            let mut png = Vec::new();
+            let mut encoder = Encoder::new(&mut png, 1, 1);
+            encoder.set_color(ColorType::Indexed);
+            encoder.set_palette(vec![9; bytes]);
+            let mut writer = encoder.write_header().expect("a header");
+            writer.write_image_data(&[0]).expect("written");
+            writer.finish().expect("written");
+            png
+        };
+        assert!(from_png(&with(3)).is_some());
+        for bytes in [1, 2, 4, 5, 299] {
+            assert!(from_png(&with(bytes)).is_none(), "{bytes}");
+        }
     }
 
     #[test]

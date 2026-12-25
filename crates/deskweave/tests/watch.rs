@@ -11,6 +11,7 @@ use std::thread;
 use common::peer::*;
 use common::watcher::Watcher;
 use common::{DaemonGuard, DaemonOptions, break_config, break_trust, wait_until};
+use deskweave::colour::Colour;
 use deskweave::packet::{self, Packet};
 use deskweave_core::ipc::{ErrorBody, ErrorCode};
 use rustls::{ClientConnection, Stream};
@@ -40,6 +41,11 @@ fn a_watcher_hears_what_has_changed_and_nothing_else() {
 
     // One change, one line.
     peer.send(&Packet::ping(None));
+    assert_eq!(watcher.hears_only(&["devices"]), 1);
+    let ours = call(&daemon, "settings", json!({})).expect("settings")["colour"].clone();
+    let name = if ours == "sky" { "leaf" } else { "sky" };
+    let picked = true;
+    peer.send(&Colour { name, picked }.packet());
     assert_eq!(watcher.hears_only(&["devices"]), 1);
     let args = json!({ "id": id, "label": "Studio" });
     call(&daemon, "device", args).expect("a label");
@@ -480,7 +486,7 @@ fn the_settings_of_this_computer() {
     let set = |daemon: &DaemonGuard, args: Value| call(daemon, "settings", args);
     let mut first = json!({
         "name": "Desk", "look": "system", "folder": "", "paused": false,
-        "startAtLogin": false,
+        "startAtLogin": false, "colour": Colour::first(&daemon.device_id).name,
     });
     // Only where there is an icon.
     if cfg!(all(feature = "icon", not(target_os = "macos"))) {
@@ -508,7 +514,7 @@ fn the_settings_of_this_computer() {
             "{wrong}"
         );
     }
-    assert_eq!(set(&daemon, json!({})), Ok(first));
+    assert_eq!(set(&daemon, json!({})), Ok(first.clone()));
 
     let mut watcher = Watcher::start(&daemon, json!({})).expect("watch");
     set(&daemon, json!({ "look": "dark" })).expect("saved");
@@ -537,7 +543,7 @@ fn the_settings_of_this_computer() {
     let daemon = DaemonGuard::start_in(tmp, as_it_was());
     let mut expected = json!({
         "name": "Küche 2", "look": "dark", "folder": "", "paused": false,
-        "startAtLogin": false,
+        "startAtLogin": false, "colour": first["colour"],
     });
     if cfg!(all(feature = "icon", not(target_os = "macos"))) {
         expected["icon"] = json!(false);
@@ -573,8 +579,12 @@ fn lists(peer: &RawLinkPeer) -> [Vec<String>; 2] {
 #[test]
 fn a_pause_wins_over_everything_and_forgets_nothing() {
     let only_ping = [
-        vec!["kdeconnect.ping".to_owned()],
-        vec!["kdeconnect.ping".to_owned()],
+        ["kdeconnect.ping", "deskweave.colour"]
+            .map(str::to_owned)
+            .to_vec(),
+        ["kdeconnect.ping", "deskweave.colour"]
+            .map(str::to_owned)
+            .to_vec(),
     ];
     let mut daemon = DaemonGuard::start(DaemonOptions {
         allow: &["files", "clipboard", "be-controlled", "notifications"],
@@ -623,7 +633,7 @@ fn a_pause_wins_over_everything_and_forgets_nothing() {
         assert_ne!(entry["state"], "on", "{entry}");
     }
 
-    // They come back with only ping, and nothing else passes.
+    // They come back with only ping and the colour, and nothing else passes.
     for peer in &mut peers {
         peer.connect_again(&daemon);
         assert_eq!(lists(peer), only_ping);

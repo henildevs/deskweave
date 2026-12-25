@@ -42,12 +42,14 @@ fn fails(d: &DaemonGuard, verb: &str, args: Value) -> (ErrorCode, String) {
     call(d, verb, args).expect_err("it must fail")
 }
 
-/// What an identity of ours says that we take and send, without `ping`, which is always there.
+/// What an identity of ours says that we take and send, without `ping` and the colour, which are always there.
 fn lists(identity: &Packet) -> (Vec<String>, Vec<String>) {
     let list = |name| {
         let mut all = identity.body_string_list(name);
-        assert!(all.contains(&packet::TYPE_PING.to_owned()));
-        all.retain(|t| t != packet::TYPE_PING);
+        for always in [packet::TYPE_PING, packet::TYPE_COLOUR] {
+            assert!(all.contains(&always.to_owned()));
+            all.retain(|t| t != always);
+        }
         all
     };
     (list("incomingCapabilities"), list("outgoingCapabilities"))

@@ -118,6 +118,7 @@ From TwinDesk `SECURITY.md` and KDE Connect `core/backends/lan/lanlinkprovider.c
 - From an unpaired device, only `kdeconnect.identity` and `kdeconnect.pair` are processed.
   Everything else is dropped and logged at `debug`; the first such packet of a link is answered with
   `pair: false`.
+- From a paired device, at most 30 new colours in 60 s count (`deskweave.colour`), also over several links. Each is a write to the disk.
 
 ### 4.5 Fast input lane (computer to computer)
 
@@ -200,7 +201,7 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   and a policy does not lock it. For users: [features.md](features.md).
 
   A pause (`set_paused`, plan 06a) wins over every choice and forgets none: `allows` says no to
-  everything, and each link starts again with only ping. It lasts over a restart. Only the icon
+  everything, and each link starts again with only ping and the colour. It lasts over a restart. Only the icon
   stays, because its menu is the way back.
 
   The core cannot be switched off: identity, discovery broadcast, links, pairing and the
@@ -250,6 +251,12 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
 - `clipboard` with `"show": true` gives the text that was copied last, if a device sent it and
   nothing was copied since. A text or link that somebody shared is in `files` and `files-text`. No
   other answer, no log and no watcher's line has copied text.
+- `clipboard-picture` does the same for a picture. Its answer has `last`, as in `clipboard`, and `bytes`: so many bytes
+  of PNG follow the line, or 0 if there is nothing to show. The daemon unpacks nothing and keeps no copy: it reads the
+  clipboard once more if another program has the picture by then. The window asks only while the page of that device is
+  open, for one at a time, and once more if the room for it changes. It makes the picture small row by row as it comes
+  in, and refuses more than 40 million pixels. An older daemon does not know the command; then the window says
+  "Picture".
 
 ## 7. Files and folders
 

@@ -10,8 +10,9 @@ use log::warn;
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
+use crate::colour::{self, Colour};
 use crate::{fsutil, packet, tls};
 
 #[derive(Debug, Clone)]
@@ -30,8 +31,10 @@ pub struct TrustedDevice {
     pub allow: Option<Vec<String>>,
     /// The user's own name for it, cleaned as one from the network.
     pub label: Option<String>,
-    /// One of [`COLOURS`].
-    pub colour: Option<String>,
+    /// Picked here. It counts only for a device that tells no colour of its own.
+    pub colour: Option<&'static str>,
+    /// Its own one, as it told us last.
+    pub own_colour: Option<Colour>,
     /// When it was last connected, in seconds.
     pub last_seen: Option<i64>,
 }
@@ -41,9 +44,11 @@ impl TrustedDevice {
     pub fn shown_name(&self) -> &str {
         self.label.as_ref().unwrap_or(&self.device_name)
     }
-}
 
-pub const COLOURS: [&str; 6] = ["slate", "coral", "leaf", "sand", "sky", "plum"];
+    pub fn shown_colour(&self) -> Option<&'static str> {
+        self.own_colour.map(|own| own.name).or(self.colour)
+    }
+}
 
 #[derive(Serialize)]
 struct TrustRecord<'a> {
@@ -65,6 +70,8 @@ struct TrustRecord<'a> {
     label: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     colour: Option<&'a str>,
+    #[serde(rename = "ownColour", skip_serializing_if = "Option::is_none")]
+    own_colour: Option<Map<String, Value>>,
     #[serde(rename = "lastSeen", skip_serializing_if = "Option::is_none")]
     last_seen: Option<i64>,
 }
@@ -182,7 +189,8 @@ impl TrustStore {
                 label: (rec["label"].as_str())
                     .map(packet::sanitize_name)
                     .filter(|label| !label.is_empty()),
-                colour: text("colour").filter(|c| COLOURS.contains(&c.as_str())),
+                colour: colour::named(&rec["colour"]),
+                own_colour: rec["ownColour"].as_object().and_then(Colour::read),
                 last_seen: rec["lastSeen"].as_i64(),
                 device_id: device_id.clone(),
             };
@@ -259,7 +267,8 @@ impl TrustStore {
             // Always there, so that the old switches count only once.
             allow: dev.allow.as_deref().unwrap_or_default(),
             label: dev.label.as_deref(),
-            colour: dev.colour.as_deref(),
+            colour: dev.colour,
+            own_colour: dev.own_colour.map(Colour::json),
             last_seen: dev.last_seen,
         };
         let bytes = serde_json::to_vec_pretty(&rec)
@@ -347,6 +356,7 @@ pub(crate) mod tests {
             allow: Some(allow.iter().map(|id| (*id).to_owned()).collect()),
             label: None,
             colour: None,
+            own_colour: None,
             last_seen: None,
         }
     }
@@ -378,7 +388,10 @@ pub(crate) mod tests {
                 last_address: Some(Ipv4Addr::new(10, 0, 0, 7)),
                 allow: Some(vec!["clipboard".to_owned(), "of-the-future".to_owned()]),
                 label: Some("Mine".to_owned()),
-                colour: Some("plum".to_owned()),
+                colour: Some("plum"),
+                own_colour: Colour::read(
+                    &serde_json::from_str(r#"{"colour": "sky", "picked": true}"#).unwrap(),
+                ),
                 last_seen: Some(1797865999),
             })
             .expect("save");
@@ -413,7 +426,11 @@ pub(crate) mod tests {
             (dev.shown_name(), dev.last_seen),
             ("Mine", Some(1797865999))
         );
-        assert_eq!(dev.colour.as_deref(), Some("plum"));
+        assert_eq!(
+            (dev.colour, dev.shown_colour()),
+            (Some("plum"), Some("sky"))
+        );
+        assert_eq!(dev.own_colour.map(|own| own.picked), Some(true));
 
         let saved = fs::read_to_string(&file_path).expect("read");
         for other in ["\"fd00::1\"", "\"10.0.0.7:1716\"", "5", "null"] {
@@ -428,6 +445,8 @@ pub(crate) mod tests {
             ("label", serde_json::json!("\u{1b}\u{202e} ")),
             ("label", serde_json::json!(5)),
             ("colour", serde_json::json!("pink")),
+            ("ownColour", serde_json::json!({ "colour": "pink" })),
+            ("ownColour", serde_json::json!("sky")),
             ("lastSeen", serde_json::json!("today")),
         ] {
             let mut file: Value = serde_json::from_str(&saved).expect("JSON");
@@ -438,9 +457,10 @@ pub(crate) mod tests {
             let left = [
                 dev.label.is_some(),
                 dev.colour.is_some(),
+                dev.own_colour.is_some(),
                 dev.last_seen.is_some(),
             ];
-            let expected = ["label", "colour", "lastSeen"].map(|name| name != field);
+            let expected = ["label", "colour", "ownColour", "lastSeen"].map(|name| name != field);
             assert_eq!(left, expected, "{field}");
         }
 

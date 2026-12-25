@@ -31,7 +31,7 @@ use crate::features::{self, Reason, Refusal};
 use crate::link::{ReadLine, read_line_limited};
 use crate::memory::release_memory;
 #[cfg(feature = "clipboard")]
-use clipboard::clipboard_command;
+use clipboard::{clipboard_command, send_picture};
 use devices::{
     choice_command, connect_command, device_command, pair_command, pairing_command, ping_command,
 };
@@ -48,11 +48,12 @@ const UNKNOWN_CMD_LIMIT: usize = 64;
 const MAX_WATCHERS: usize = 4;
 /// The commands of the features that can be left out of a build, each with the feature that the answer
 /// names then. In a build with the feature its own arm in `handle_command` comes first.
-const LEFT_OUT: [(&str, &str); 6] = [
+const LEFT_OUT: [(&str, &str); 7] = [
     ("send", features::FILES_SEND),
     ("files", features::FILES_RECEIVE),
     ("files-text", features::FILES_RECEIVE),
     ("clipboard", features::CLIPBOARD),
+    ("clipboard-picture", features::CLIPBOARD_IMAGES),
     ("kvm", features::KVM_RECEIVE),
     ("notifications", features::NOTIFICATIONS_RECEIVE),
 ];
@@ -233,6 +234,15 @@ pub async fn handle_connection(stream: UnixStream, app: Rc<AppState>, shutdown: 
             };
             let changes = app.link_ctx.registry.borrow().changes.clone();
             return changes.tell(&front, reader, write_half).await;
+        }
+
+        #[cfg(feature = "clipboard")]
+        if req.cmd == "clipboard-picture" {
+            if let Err(e) = send_picture(req.id, &app, &mut write_half).await {
+                debug!("control socket write error: {e}");
+                break;
+            }
+            continue;
         }
 
         let resp = handle_command(&req, Rc::clone(&app)).await;

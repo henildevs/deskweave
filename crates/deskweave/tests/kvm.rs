@@ -244,6 +244,7 @@ impl PairedPeer {
         });
     }
 
+    /// The next one that is about the mouse: the colour can come at any time.
     fn read_packet(&mut self) -> Packet {
         let mut line = Vec::new();
         self.rt.block_on(async {
@@ -256,7 +257,11 @@ impl PairedPeer {
             .expect("read packet");
             assert!(n > 0, "unexpected EOF from daemon");
         });
-        packet::decode(&line).expect("decode packet")
+        let packet = packet::decode(&line).expect("decode packet");
+        if packet.packet_type == packet::TYPE_COLOUR {
+            return self.read_packet();
+        }
+        packet
     }
 
     fn send_lane(&mut self, target_port: u16, body: &LaneBody) -> Vec<u8> {

@@ -1932,6 +1932,186 @@ fn an_image_that_is_saved_again_goes_out_once_and_never_back() {
     d.stop();
 }
 
+/// Only while it is the last one, and only for whoever may send pictures. A clipboard manager may have it by then.
+#[test]
+fn the_picture_of_a_device_can_be_seen_while_it_is_the_last() {
+    let Some(mode) = require_mode("the_picture_of_a_device") else {
+        return;
+    };
+    let _guard = CLIP_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (pmin, pmax) = free_payload_port_range();
+    let mut d = DaemonGuard::start(DaemonOptions {
+        payload_port_min: Some(pmin),
+        payload_port_max: Some(pmax),
+        allow: &["clipboard"],
+        ..Default::default()
+    });
+    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
+    let id = "77770000777700007777000077770015";
+    let mut peer = RawPeer::connect(addr, id, "SeenPeer");
+    peer.pair_with(&d);
+    assert!(d.picture().1.is_empty(), "nothing was copied");
+
+    let sends = |png: &[u8]| {
+        // The daemon takes the first free one for its own.
+        let server = peer.offer_payload("1.png", png.to_vec(), pmax);
+        wait_until("the picture of the device", || {
+            let (last, picture) = d.picture();
+            picture == png && last["device"] == id && last["kind"] == "image"
+        });
+        server.join().expect("payload server finished");
+        d.picture().0["number"].clone()
+    };
+    // Both have the same size in pixels, and can come in the same second.
+    let first = sends(TINY_PNG);
+    let large = [TINY_PNG, &[7; 3_000_000]].concat();
+    assert_ne!(sends(&large), first);
+
+    let is_image = |p: &Packet| p.packet_type == packet::TYPE_CLIPBOARD_FILE;
+    if mode == "x11" {
+        // A clipboard manager. The daemon has nothing any more, and must ask it.
+        let (mut start, mut saved_again, mut n) = (Instant::now(), Vec::new(), 0);
+        wait_until("the picture of the manager", || {
+            // On a slow computer it may come too late, and counts as something new.
+            n += 1;
+            let large = [TINY_PNG, &vec![n; 3_000_000]].concat();
+            sends(&large);
+            saved_again = [&large, &b"again"[..]].concat();
+            start = Instant::now();
+            write_system_clipboard_png(&mode, &saved_again);
+            (0..20).any(|_| {
+                thread::sleep(Duration::from_millis(50));
+                d.picture().1 == saved_again
+            })
+        });
+        if start.elapsed() < Duration::from_secs(2) {
+            // After this time the same bytes would count as something new.
+            thread::sleep(Duration::from_millis(2100));
+            for _ in 0..2 {
+                let (last, picture) = d.picture();
+                assert!(picture == saved_again, "{} bytes: {last}", picture.len());
+                assert_eq!(last["device"], id);
+            }
+            let back = peer.recv_matching(Duration::from_secs(1), is_image);
+            assert!(back.is_none(), "looking at it sent it back");
+        }
+    }
+
+    peer.send(&Packet::clipboard("a text"));
+    wait_until("no picture beside a text", || {
+        let (last, picture) = d.picture();
+        last["kind"] == "text" && picture.is_empty()
+    });
+    // Else it may be reported after the next copy.
+    wait_for_clipboard(&mode, "a text", Duration::from_secs(3));
+    thread::sleep(Duration::from_millis(300));
+    sends(TINY_PNG);
+    let is_mine = |last: &Value| last["kind"] == "image" && last["device"].is_null();
+    let mut n = 0;
+    wait_until("no picture that was copied here", || {
+        // Within 2 s after one of a device, one of the same size counts as that one, saved again.
+        n += 1;
+        write_system_clipboard_png(&mode, &[&large, &b"mine"[..], &[n]].concat());
+        thread::sleep(Duration::from_millis(500));
+        let (last, picture) = d.picture();
+        assert!(picture.is_empty() || !is_mine(&last), "{last}");
+        is_mine(&last)
+    });
+
+    sends(&large);
+    d.choose("deny", id, &["clipboard-images"]);
+    assert!(d.picture().1.is_empty(), "the right is gone");
+    d.stop();
+}
+
+/// A clipboard manager has the picture, and it is slow.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_changes_while_the_picture_is_read_again_is_not_shown() {
+    let Some(mode) = require_mode("what_changes_while_the_picture_is_read_again") else {
+        return;
+    };
+    if mode != "x11" {
+        return println!("skipped: only X11 asks the clipboard manager");
+    }
+    let _guard = CLIP_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (pmin, pmax) = free_payload_port_range();
+    let mut d = DaemonGuard::start(DaemonOptions {
+        payload_port_min: Some(pmin),
+        payload_port_max: Some(pmax),
+        allow: &["clipboard"],
+        ..Default::default()
+    });
+    let addr: SocketAddr = format!("127.0.0.1:{}", d.tcp_port).parse().expect("addr");
+    let id = "77770000777700007777000077770016";
+    let mut peer = RawPeer::connect(addr, id, "SeenPeer");
+    peer.pair_with(&d);
+    // Without it, the daemon would leave the clipboard alone as soon as the first one is gone.
+    let mut stays = RawPeer::connect(addr, "77770000777700007777000077770017", "OtherPeer");
+    stays.pair_with(&d);
+
+    let signal = |to: &std::process::Child, signal: &str| {
+        let pid = to.id().to_string();
+        let sent = Command::new("kill").args([signal, &pid]).status();
+        assert!(sent.expect("kill runs").success());
+    };
+    let ends = |mut program: std::process::Child| {
+        program.kill().expect("ended");
+        program.wait().expect("waited");
+    };
+    // What the window gets, and how long it waits, if this happens after it has asked. The manager stands still, and
+    // `happens` can send it a signal.
+    let asked_while = |happens: &dyn Fn(&std::process::Child)| {
+        let (mut manager, mut n) = (None, 0);
+        wait_until("the picture of the manager", || {
+            // On a slow computer it may come too late, and counts as something new.
+            n += 1;
+            let picture = [TINY_PNG, &[n]].concat();
+            let server = peer.offer_payload("1.png", picture.clone(), pmax);
+            wait_until("the picture of the device", || d.picture().1 == picture);
+            server.join().expect("payload server finished");
+            let saved_again = [&picture, &b"again"[..]].concat();
+            let mut xclip = Command::new("xclip");
+            xclip.args(["-quiet", "-selection", "clipboard", "-t", "image/png", "-i"]);
+            let mut child = spawn(xclip.stdin(Stdio::piped()).stderr(Stdio::null()));
+            let mut stdin = child.stdin.take().expect("stdin");
+            stdin.write_all(&saved_again).expect("write png");
+            drop(stdin);
+            if let Some(old) = manager.replace(child) {
+                ends(old);
+            }
+            (0..20).any(|_| {
+                thread::sleep(Duration::from_millis(50));
+                d.picture().1 == saved_again
+            })
+        });
+        let manager = manager.expect("it runs");
+        signal(&manager, "-STOP");
+        let (last, waited) = thread::scope(|scope| {
+            let asked = scope.spawn(|| (Instant::now(), d.picture(), Instant::now()));
+            thread::sleep(Duration::from_millis(200));
+            happens(&manager);
+            let (start, (last, picture), end) = asked.join().expect("an answer");
+            assert!(picture.is_empty(), "{} bytes: {last}", picture.len());
+            (last, end - start)
+        });
+        ends(manager);
+        (last, waited)
+    };
+    let (last, waited) = asked_while(&|_| peer.send(&Packet::clipboard("newer")));
+    assert_eq!(last["kind"], "text");
+    assert!(waited < Duration::from_secs(2), "it waited for the old one");
+    asked_while(&|manager| {
+        d.choose("deny", id, &["clipboard-images"]);
+        signal(manager, "-CONT");
+    });
+    d.stop();
+}
+
 /// The Mac sends an image at once.
 #[cfg(target_os = "linux")]
 #[test]

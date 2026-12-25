@@ -174,7 +174,7 @@ component Standing inherits Rectangle {
     // The side of the open one says it itself.
     property <bool> tells: aimed && (Drag.on == device.id || !device.open);
     if device.moving || device.line != "" || tells: Rectangle {
-        y: name.y + 18px;
+        y: name.y + name.height - 0.9px; // a line is higher than its letters
         width: line.width + 14px;
         height: line.height + 3px;
         border-radius: 7px;
@@ -326,7 +326,7 @@ export component Map inherits Rectangle {
     // Nobody else is here yet.
     if root.devices.length == 1 && root.shelf.length == 0 && Do.can-add: Button {
         x: (root.width - self.width) / 2;
-        y: root.y-of(Place.middle) + root.screen * 0.625 + 44px;
+        y: root.y-of(Place.middle) + root.screen * 0.625 + 62px;
         width: self.preferred-width;
         press: { text: Say.add, act: Act.add, main: true };
     }

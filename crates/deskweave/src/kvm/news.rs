@@ -1,74 +1,124 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! What there is to tell about dragged files: some came along with the pointer of another computer, or
-//! ours were not sent. On Linux `dropped.rs` makes a pop-up of it. Only the newest drag is known.
+//! What there is to tell about dragged files: some came along with the pointer of another computer, ours were
+//! let go over there, or ours were not sent. On Linux `dropped.rs` makes a pop-up of it.
 
+use std::collections::VecDeque;
 use std::time::Instant;
+
+/// Of so many drags, the newest ones, something can still be told.
+const MAX_DRAGS: usize = 8;
 
 #[derive(Debug, Default)]
 pub struct News {
     /// Goes up with each drag.
     pub number: u64,
-    pub about: Option<About>,
+    /// The oldest first.
+    pub drags: VecDeque<Drag>,
     /// The disk is asked for the name of the receive folder: one question at a time.
     pub asks: bool,
 }
 
 #[derive(Debug)]
+pub struct Drag {
+    pub number: u64,
+    pub about: About,
+}
+
+#[derive(Debug)]
 pub enum About {
-    Comes(Coming),
+    Comes(Carried),
+    /// Ours were let go on another computer.
+    Goes(Carried),
     /// Ours were not sent, and why.
     Stays(String),
 }
 
 #[derive(Debug)]
-pub struct Coming {
+pub struct Carried {
+    /// The other computer.
     pub device: String,
     pub files: u64,
     /// When the button was let go. Only what begins soon after that is the drop.
     pub let_go: Option<Instant>,
     /// The name of the receive folder, as soon as the disk has said it.
     pub folder: Option<String>,
+    pub job: Job,
+}
+
+/// Which transfer the files of a drag are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Job {
+    /// It has not begun yet.
+    #[default]
+    Open,
+    Is(u64),
+    /// It was stopped here. Nothing more is said of it, also when `files` has forgotten it. The next drag
+    /// still has to know its number. It goes as any drag does, see [`MAX_DRAGS`].
+    Stopped(u64),
+    /// It did not begin in time.
+    Never,
 }
 
 impl News {
     fn tell(&mut self, about: About) {
         self.number += 1;
-        self.about = Some(about);
+        let number = self.number;
+        self.drags.push_back(Drag { number, about });
+        if self.drags.len() > MAX_DRAGS {
+            self.drags.pop_front();
+        }
     }
 
     /// The pointer of `device` came in. `files`: how many it says that it brings.
     pub fn entered(&mut self, device: &str, files: Option<u64>) {
         self.left();
         if let Some(files) = files.filter(|n| (1..=super::carry::MAX_FILES as u64).contains(n)) {
-            self.tell(About::Comes(Coming {
-                device: device.to_owned(),
-                files,
-                let_go: None,
-                folder: None,
-            }));
+            self.tell(About::Comes(carried(device, files, None)));
         }
     }
 
     /// `device` says what became of its files: they were let go here, or (0) none will come.
     pub fn let_go(&mut self, device: &str, files: u64, now: Instant) {
-        match &mut self.about {
-            Some(About::Comes(c)) if c.device == device => match files {
-                0 => self.about = None,
-                _ => _ = c.let_go.get_or_insert(now),
-            },
-            _ => {}
+        let is_it = |d: &Drag| matches!(&d.about, About::Comes(c) if c.device == device);
+        let Some(at) = self.drags.iter().rposition(is_it) else {
+            return;
+        };
+        if files == 0 {
+            self.drags.remove(at);
+        } else if let About::Comes(c) = &mut self.drags[at].about {
+            c.let_go.get_or_insert(now);
         }
+    }
+
+    /// Ours were let go on `device`.
+    pub fn goes(&mut self, device: &str, files: u64, now: Instant) {
+        self.tell(About::Goes(carried(device, files, Some(now))));
     }
 
     /// Nobody drives this computer any more. What was not let go here goes home with the pointer.
     pub fn left(&mut self) {
-        let is_held = |about: &mut About| matches!(about, About::Comes(c) if c.let_go.is_none());
-        self.about.take_if(is_held);
+        let is_held = |d: &Drag| matches!(&d.about, About::Comes(c) if c.let_go.is_none());
+        self.drags.retain(|drag| !is_held(drag));
     }
 
-    pub fn stays(&mut self, why: &str) {
+    /// Ours stay here. `device`: they were let go there already, but none has begun to go.
+    pub fn stays(&mut self, device: Option<&str>, why: &str) {
+        let is_it = |d: &Drag| matches!(&d.about, About::Goes(c) if Some(&*c.device) == device && c.job == Job::Open);
+        if let Some(at) = self.drags.iter().rposition(is_it) {
+            self.drags.remove(at);
+        }
         self.tell(About::Stays(why.to_owned()));
+    }
+}
+
+fn carried(device: &str, files: u64, let_go: Option<Instant>) -> Carried {
+    Carried {
+        device: device.to_owned(),
+        files,
+        let_go,
+        folder: None,
+        job: Job::Open,
     }
 }
 
@@ -81,9 +131,9 @@ mod tests {
     use super::*;
     use crate::packet;
 
-    /// The files of the drag that is known, and whether they were let go here.
+    /// The files of the newest drag, and whether they were let go here.
     fn coming(rig: &Rig) -> Option<(u64, bool)> {
-        match &rig.mgr.news.borrow().about {
+        match rig.mgr.news.borrow().drags.back().map(|drag| &drag.about) {
             Some(About::Comes(c)) => Some((c.files, c.let_go.is_some())),
             _ => None,
         }
@@ -190,9 +240,43 @@ mod tests {
             let at = now - Duration::from_secs(9) + Duration::from_secs(later);
             rig.mgr.handle_packet(PEER, packet, at).await;
         }
-        let Some(About::Comes(coming)) = &rig.mgr.news.borrow().about else {
+        {
+            let news = rig.mgr.news.borrow();
+            let Some(About::Comes(coming)) = news.drags.back().map(|drag| &drag.about) else {
+                panic!("it is gone");
+            };
+            assert_eq!(coming.let_go, Some(now - Duration::from_secs(9)));
+        }
+        // The next drag, and then the news that none of its files will come: the first one is still known.
+        enter(&mut rig, 6, json!(4)).await;
+        says(&mut rig, 6, json!(4)).await;
+        assert_eq!(rig.mgr.news.borrow().drags.len(), 2);
+        says(&mut rig, 6, json!(0)).await;
+        assert_eq!(coming(&rig), Some((3, true)));
+    }
+
+    #[test]
+    fn only_the_newest_drags_are_known() {
+        let mut news = News::default();
+        let now = Instant::now();
+        for files in 1..=20 {
+            news.entered("a", Some(files));
+            news.let_go("a", files, now);
+        }
+        let numbers: Vec<_> = news.drags.iter().map(|drag| drag.number).collect();
+        assert_eq!(numbers, (13..=20).collect::<Vec<_>>());
+        // Ours: what has begun to go is not what stays here.
+        let mut news = News::default();
+        news.goes("a", 1, now);
+        news.goes("b", 2, now);
+        let Some(About::Goes(first)) = news.drags.front_mut().map(|drag| &mut drag.about) else {
             panic!("it is gone");
         };
-        assert_eq!(coming.let_go, Some(now - Duration::from_secs(9)));
+        first.job = Job::Is(5);
+        for device in [Some("a"), Some("b"), None] {
+            news.stays(device, "a test");
+        }
+        let left: Vec<_> = news.drags.iter().map(|drag| drag.number).collect();
+        assert_eq!(left, [1, 3, 4, 5]);
     }
 }

@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::os::fd::{AsRawFd, RawFd};
+use std::rc::Rc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
@@ -66,6 +67,8 @@ struct IncomingRead {
     oversized: bool,
     /// Neither text nor an image that we want, or its owner does not give it.
     is_other: bool,
+    /// We know it already, see `read_again`.
+    again: bool,
     max_bytes: usize,
     buf: Vec<u8>,
     kind: ReadKind,
@@ -81,6 +84,7 @@ impl IncomingRead {
             data_done: false,
             oversized: false,
             is_other: false,
+            again: false,
             max_bytes: MAX_TEXT_BYTES,
             buf: Vec::new(),
             kind: ReadKind::Text(TextFormat::Utf8),
@@ -133,6 +137,7 @@ impl IncomingRead {
                     text,
                     image_png: None,
                     concealed: self.hint_concealed,
+                    ..Change::default()
                 }
             }
             ReadKind::ImagePng => {
@@ -149,6 +154,7 @@ impl IncomingRead {
                     text: None,
                     image_png,
                     concealed: self.hint_concealed,
+                    ..Change::default()
                 }
             }
         }
@@ -157,7 +163,7 @@ impl IncomingRead {
 
 enum OwnedSelection {
     Text(String),
-    ImagePng(Vec<u8>),
+    ImagePng(Rc<Vec<u8>>),
 }
 
 struct OutgoingIncr {
@@ -373,8 +379,18 @@ impl X11Backend {
         self.own(OwnedSelection::Text(text.to_owned()));
     }
 
-    pub fn set_image(&mut self, png: &[u8]) {
-        self.own(OwnedSelection::ImagePng(png.to_vec()));
+    pub fn set_image(&mut self, png: Rc<Vec<u8>>) {
+        self.own(OwnedSelection::ImagePng(png));
+    }
+
+    /// A clipboard manager has taken over what we put there, so we ask it. What is being read just now is what comes
+    /// next anyway.
+    pub fn read_again(&mut self) -> bool {
+        if !self.closed && self.incoming.is_none() {
+            self.start_read();
+            self.incoming.iter_mut().for_each(|read| read.again = true);
+        }
+        !self.closed
     }
 
     fn own(&mut self, content: OwnedSelection) {
@@ -753,7 +769,10 @@ impl X11Backend {
             .is_some_and(|r| r.data_done && !r.hint_pending);
         if ready {
             let read = self.incoming.take()?;
-            Some(read.into_change())
+            Some(Change {
+                again: read.again,
+                ..read.into_change()
+            })
         } else {
             None
         }
@@ -837,7 +856,7 @@ impl X11Backend {
             }
             OwnedSelection::ImagePng(png) => {
                 if ev.target == self.atoms.image_png {
-                    (self.atoms.image_png, png.clone())
+                    (self.atoms.image_png, png.to_vec())
                 } else {
                     self.send_selection_notify(&ev, x11rb::NONE);
                     return;
