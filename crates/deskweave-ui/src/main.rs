@@ -48,7 +48,7 @@ const TAKE_BACK: Duration = Duration::from_secs(6);
 /// How long it looks for another computer than the one that it shows. All that are there answer in
 /// this time.
 const LOOKS: Duration = Duration::from_secs(4);
-/// How often it asks whether macOS allows it by now, while the window says that it does not.
+/// How often it asks whether the system allows it by now, while the window says that it does not.
 const ASK_AGAIN: Duration = Duration::from_secs(2);
 /// How long the text of another device is shown.
 const READABLE: Duration = Duration::from_secs(20);
@@ -301,7 +301,7 @@ fn open() -> Result<App, slint::PlatformError> {
                 if desk.all["files"]["why"] == "folder_missing" {
                     desk.look_at("files");
                 }
-                if desk.waits_for_macos() {
+                if desk.waits_for_system() {
                     desk.look_at("kvm");
                 }
             }),
@@ -774,8 +774,8 @@ impl Desk {
         }
     }
 
-    fn waits_for_macos(&self) -> bool {
-        answers::waits_for_macos(&self.all, cfg!(target_os = "macos"))
+    fn waits_for_system(&self) -> bool {
+        answers::waits_for_system(&self.all, std::env::consts::OS)
     }
 
     fn take(&mut self, Answers(asked, answers): Answers) {
@@ -814,8 +814,8 @@ impl Desk {
                 self.say_for(says, Some(WARNED));
             }
         }
-        // The switch is in the settings of macOS, and nobody tells when it is turned.
-        if self.waits_for_macos() && !self.asks_again {
+        // The switch is in the settings of the system, and nobody tells when it is turned.
+        if self.waits_for_system() && !self.asks_again {
             self.asks_again = true;
             later(ASK_AGAIN, |desk| {
                 desk.asks_again = false;

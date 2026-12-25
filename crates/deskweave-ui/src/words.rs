@@ -564,6 +564,36 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             "This computer was used from far away",
             "No other one can control it while a remote desktop is open.",
         ),
+        // The same while this computer controlled the other one, or was about to.
+        "raised_home" => (
+            "An administrator's program is in front here",
+            concat!(
+                "Windows does not let ",
+                name!(),
+                " hear its keys, so your pointer stays here. Bring another program to the front, then go over the edge again."
+            ),
+        ),
+        "locked_home" => (
+            "This computer was locked, or asked for permission",
+            "So your pointer came back here. When that is done, go over the edge again.",
+        ),
+        "remote_home" => (
+            "This computer is used from far away",
+            "It can control others again when the remote desktop is closed.",
+        ),
+        "asleep_home" => (
+            "This computer went to sleep",
+            "So your pointer came back here. Go over the edge again.",
+        ),
+        "mouse_hung" => (
+            "The mouse got stuck",
+            concat!(
+                name!(),
+                " gave it back to this computer and tries again by itself. If that does not help, quit ",
+                name!(),
+                " and open it again."
+            ),
+        ),
         "bad_name" => (
             "This name does not work",
             "It has 1 to 32 letters or digits, and none of \" ' , ; : . ! ? ( ) [ ] < >",
