@@ -286,7 +286,8 @@ mod tests {
             }
         };
         assert!(crate::windows_library::has_all(&["user32.dll"], &[]));
-        assert_eq!(count(), 0);
+        // The thread of the test before may still be ending.
+        wait_for(0);
         let mut watch = Watch::open();
         for _ in 0..50 {
             drop(watch);

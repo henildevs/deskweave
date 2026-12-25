@@ -48,7 +48,7 @@ const TAKE_BACK: Duration = Duration::from_secs(6);
 /// How long it looks for another computer than the one that it shows. All that are there answer in
 /// this time.
 const LOOKS: Duration = Duration::from_secs(4);
-/// How often it asks whether macOS allows it by now, while the window says that it does not.
+/// How often it asks whether the system allows it by now, while the window says that it does not.
 const ASK_AGAIN: Duration = Duration::from_secs(2);
 /// How long the text of another device is shown.
 const READABLE: Duration = Duration::from_secs(20);
@@ -301,7 +301,7 @@ fn open() -> Result<App, slint::PlatformError> {
                 if desk.all["files"]["why"] == "folder_missing" {
                     desk.look_at("files");
                 }
-                if desk.waits_for_macos() {
+                if desk.waits_for_system() {
                     desk.look_at("kvm");
                 }
             }),
@@ -774,8 +774,8 @@ impl Desk {
         }
     }
 
-    fn waits_for_macos(&self) -> bool {
-        answers::waits_for_macos(&self.all, cfg!(target_os = "macos"))
+    fn waits_for_system(&self) -> bool {
+        answers::waits_for_system(&self.all, std::env::consts::OS)
     }
 
     fn take(&mut self, Answers(asked, answers): Answers) {
@@ -814,8 +814,8 @@ impl Desk {
                 self.say_for(says, Some(WARNED));
             }
         }
-        // The switch is in the settings of macOS, and nobody tells when it is turned.
-        if self.waits_for_macos() && !self.asks_again {
+        // The switch is in the settings of the system, and nobody tells when it is turned.
+        if self.waits_for_system() && !self.asks_again {
             self.asks_again = true;
             later(ASK_AGAIN, |desk| {
                 desk.asks_again = false;
@@ -2175,7 +2175,9 @@ impl Desk {
             Some(Away::Ending) => Some(bar(w::ENDING.into(), "", "")),
             Some(Away::NotStarted(why)) if why == w::MOVE_FIRST => Some(bar(why.clone(), "", "")),
             #[cfg(windows)]
-            Some(Away::NotStarted(why)) if why == w::NOT_RAISED => Some(bar(why.clone(), "", "")),
+            Some(Away::NotStarted(why)) if [w::NOT_RAISED, w::NOT_BESIDE].contains(&&**why) => {
+                Some(bar(why.clone(), "", ""))
+            }
             Some(Away::Stopped) => Some(bar(w::NOT_RUNNING.into(), w::START, "start")),
             Some(Away::NotStarted(why)) => {
                 let why = why.split(" (os error").next().unwrap_or_default();
@@ -3579,6 +3581,16 @@ mod tests {
         assert_eq!(desk.known().name, w::THIS_COMPUTER);
         let bar = desk.known().bar.expect("a bar");
         assert_eq!((&*bar.text, &*bar.press.text), (w::MOVE_FIRST, ""));
+    }
+
+    /// The whole sentence has room only without a button: the last words are what helps.
+    #[cfg(windows)]
+    #[test]
+    fn without_its_service_it_says_only_what_to_do() {
+        let mut desk = Desk::new(slint::Weak::default(), channel().0);
+        desk.lose(Away::NotStarted(w::NOT_BESIDE.into()));
+        let bar = desk.known().bar.expect("a bar");
+        assert_eq!((&*bar.text, &*bar.press.text), (w::NOT_BESIDE, ""));
     }
 
     #[test]
