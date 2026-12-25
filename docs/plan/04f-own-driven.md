@@ -154,8 +154,8 @@ Each is a pull request of its own, and useful alone. Lines without tests.
    "ended, and not locked" stays off: somebody stopped it by hand.
    - `kvm/again.rs`. The crossing starts the opening in the background, as the switch does (`start_receiving`), but straight through the portal, after a look whether it is locked. It is never cancelled: a token is good for one `Start`. The `enter` is kept for 500 ms at most, then comes `return`.
      Nothing waits inside `handle_packet`. Only with a saved token, so that no question ever comes up by itself.
-   - Whether it is locked, asked for 2 s at most after the end, as GNOME says it only a moment later: `GetActive` of `org.gnome.Shell`, then of `org.freedesktop.ScreenSaver` (KDE), then the lock hint
-     of logind. Not each desktop sets that hint, so its "no" counts only after a "yes". See "Tried with a real lock screen".
+   - Whether it is locked, asked for 2 s at most after the end, as GNOME says it only a moment later: `GetActive` of `org.gnome.Shell`, then of `org.freedesktop.ScreenSaver` (KDE).
+     Not logind: the two that were tried both answer, and its "no" says nothing where a desktop does not tell it. See "Tried with a real lock screen".
    - It is opened only if the desktop says that it is **not** locked: so nothing reaches a lock screen that did not before. Where nobody can tell, it stays off, and the app says so.
    - A sentence for each case in the app, plain, no raw text of a program.
 3. **sway and the like (about 520), then `input-emulation` goes.** `kvm/virtual_input.rs`. `wayland-protocols-wlr` and `-misc` become our own dependencies; both are in the
@@ -240,7 +240,7 @@ Whether the licence changes is the owner's decision, and not part of this.
 |---|---|---|---|
 | 1 | The queue: adding up, order, 10,000, 5 s, scrolling for longer than that, only what is held is let go | unit | a move that overtakes a click; a release that is dropped |
 | 1 | A pretended portal and a libei server: token old, new, refused, not ours; silent, closed, gone; paused with a key held; two screens of different height; hanging for a moment, for too long, with too many keys; the other computer, the right or the switch gone meanwhile | unit | old file deleted without the new one; mode 0644; no notice of the end; only the first screen |
-| 2 | The pretended portal, with a lock that is told later, never, or by logind only; refused while locked, and by the user; no token; the portal gone, slow or silent; the other computer, its right or the switch gone meanwhile; another computer comes | unit | opened while locked, or without a token; a `leave` that is not heard; an `enter` kept for ever; two openings at once |
+| 2 | The pretended portal, with a lock that is told later or never; refused while locked, and by the user; no token; the portal gone, slow or silent; the other computer, its right or the switch gone meanwhile; another computer comes | unit | opened while locked, or without a token; a `leave` that is not heard; an `enter` kept for ever; two openings at once |
 | 1 | 30,000 moves at once do not stay in memory | `tests/kvm.rs`, X11 | one step for each turn |
 | 1 | **GNOME 46**: a way in and back (is there), and now the place, a key, a second start without a question | `scripts/gnome-desktop-test.py` | token not saved |
 | 1, 2 | GNOME 48, 50, 51 and KDE 6.8 | by hand on a branch `try/`. KDE belongs into CI with 04g | |

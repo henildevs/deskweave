@@ -165,13 +165,22 @@ impl KvmManager {
 
     /// Finds out in the background whether it was a lock.
     pub(super) fn find_out(&mut self, end: End) {
-        let Some(desktop) = self.desktop() else {
-            return;
-        };
+        if let Some(desktop) = self.desktop() {
+            self.ask_desktop(desktop, Some(end));
+        }
+    }
+
+    /// Why it ended, or else to open again. One task for both: each kind of task is 2.5 KB of program.
+    fn ask_desktop(&self, desktop: Rc<Desktop>, ended: Option<End>) {
         let ctl_tx = self.ctl_tx.clone();
         tokio::task::spawn_local(async move {
-            let locked = desktop.was_locked(end).await;
-            let _ = ctl_tx.send(KvmCtl::DesktopEnded(end, locked));
+            let _ = ctl_tx.send(match ended {
+                Some(end) => KvmCtl::DesktopEnded(end, desktop.was_locked(end).await),
+                None => {
+                    let opened = desktop.open_again().await;
+                    KvmCtl::BackendOpened(opened.unwrap_or_else(Backend::none))
+                }
+            });
         });
     }
 
@@ -227,12 +236,8 @@ impl KvmManager {
             return;
         }
         self.opening = true;
-        let ctl_tx = self.ctl_tx.clone();
         // It goes on when nobody waits any more: the permission is good for one start.
-        tokio::task::spawn_local(async move {
-            let opened = desktop.open_again().await;
-            let _ = ctl_tx.send(KvmCtl::BackendOpened(opened.unwrap_or_else(Backend::none)));
-        });
+        self.ask_desktop(desktop, None);
     }
 
     fn turn_away(&self, knock: &Knock, why: &str) {

@@ -400,7 +400,7 @@ holds changed copies of other people's packages, each with its licence and the r
   | X11 | Weave waits with it, and all of it arrives later | is let go then |
   | sway and the like | the first keys arrive, the next are lost | can stay pressed until the key is pressed again (plan 04f, step 3) |
 - **After a lock of GNOME** a computer can be controlled again from the next crossing on (`kvm/again.rs`, plan 04f, step 2). The desktop does not say why it ended the control, so Weave asks for
-  up to 2 s whether the screen is locked: GNOME Shell, then KDE, then logind. If it is not, somebody stopped it, and it stays off; the same where nobody can tell, and if the part
+  up to 2 s whether the screen is locked: GNOME Shell, then KDE. If it is not, somebody stopped it, and it stays off; the same where nobody can tell, and if the part
   of the desktop behind the portal crashes. Then GNOME also asks again whether Weave may capture the input, after each lock, until the capture has a saved permission, too (plan 04e, part 3).
   KDE does not end the control at a lock: what comes then goes to its lock screen, as from a real keyboard.
 - **GNOME 46 can crash** when a keyboard layout is added or removed while another computer may control this one. That is an error of GNOME, also with other programs that
