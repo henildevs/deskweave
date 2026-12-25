@@ -317,7 +317,9 @@ its own and goes on. For what comes behind it:
   link. So the sender does not wait before that file
   and does not announce it again: if the link ends, the transfer fails.
 - "Cancel" at the receiver ends what is there now. During a break the sender does not hear of it, and offers the next file when
-  the link is back. A second "Cancel" ends that, too.
+  the link is back. For 30 s the receiver refuses such a file: its two totals are those of what was cancelled, and its name is not that of
+  the first file of it. With that name, the same files are sent once more. A TCP connection that is closed at once tells the sender, so it stops.
+  An empty file has none and is just dropped.
 - If the connection of a file itself breaks, that file fails. Nothing goes on in the middle.
 
 ### Folder packets (`deskweave.files.folder`)
