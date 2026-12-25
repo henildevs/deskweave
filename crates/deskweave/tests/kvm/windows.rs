@@ -6,7 +6,7 @@
 use std::collections::VecDeque;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, mpsc};
 use std::thread::JoinHandle;
 
@@ -950,82 +950,75 @@ fn everything_pressed_from_there_is_let_go() {
     by_hand(VK_RSHIFT, KEYEVENTF_KEYUP);
 }
 
-/// Other programs that listen to every step of the mouse, as some do. While this is set they hang, and Windows waits
-/// 300 ms for each of them.
-static HANGS: AtomicBool = AtomicBool::new(false);
+/// A program that listens to every step of the mouse, as some do, and takes this many ms for each. Windows waits up to
+/// 300 ms, and throws a program out that often takes longer.
+static TAKES: AtomicU64 = AtomicU64::new(0);
 
 unsafe extern "system" fn on_mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    while HANGS.load(Relaxed) {
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    std::thread::sleep(Duration::from_millis(TAKES.load(Relaxed)));
     // SAFETY: hands on what came.
     unsafe { CallNextHookEx(null_mut(), code, wparam, lparam) }
 }
 
-struct Listeners(Vec<(u32, JoinHandle<()>)>);
+struct Listener(u32, Option<JoinHandle<()>>);
 
-impl Listeners {
-    fn new(count: usize) -> Self {
-        let listen = |_| {
-            let (tell, told) = mpsc::channel();
-            let thread = std::thread::spawn(move || {
-                // SAFETY: the hook belongs to this thread and ends with it, and the message is ours to write.
-                unsafe {
-                    let hook =
-                        SetWindowsHookExW(WH_MOUSE_LL, Some(on_mouse), GetModuleHandleW(null()), 0);
-                    assert!(!hook.is_null(), "no hook");
-                    tell.send(GetCurrentThreadId()).expect("the test waits");
-                    let mut message = zeroed();
-                    while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {}
-                    UnhookWindowsHookEx(hook);
-                }
-            });
-            (told.recv().expect("it listens"), thread)
-        };
-        Self((0..count).map(listen).collect())
+impl Listener {
+    fn new() -> Self {
+        let (tell, told) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            // SAFETY: the hook belongs to this thread and ends with it, and the message is ours to write.
+            unsafe {
+                let program = GetModuleHandleW(null());
+                let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(on_mouse), program, 0);
+                assert!(!hook.is_null(), "no hook");
+                tell.send(GetCurrentThreadId()).expect("the test waits");
+                let mut message = zeroed();
+                while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {}
+                UnhookWindowsHookEx(hook);
+            }
+        });
+        Self(told.recv().expect("it listens"), Some(thread))
     }
 }
 
-impl Drop for Listeners {
+impl Drop for Listener {
     fn drop(&mut self) {
-        HANGS.store(false, Relaxed);
-        for (id, thread) in self.0.drain(..) {
-            // SAFETY: only numbers go over.
-            unsafe { PostThreadMessageW(id, WM_QUIT, 0, 0) };
-            let _ = thread.join();
-        }
+        TAKES.store(0, Relaxed);
+        // SAFETY: only numbers go over.
+        unsafe { PostThreadMessageW(self.0, WM_QUIT, 0, 0) };
+        let _ = self.1.take().map(JoinHandle::join);
     }
 }
 
 /// A short moment costs nothing. After a long one the pointer goes home, nothing stays pressed, and what else came from
 /// that computer does not wait any longer.
 #[test]
-fn a_program_that_hangs_does_not_hold_the_rest_up() {
+fn a_slow_program_does_not_hold_the_rest_up() {
     const TURNS: usize = 2000;
-    let Some(_guard) = on_windows("windows_hangs") else {
+    let Some(_guard) = on_windows("windows_slow") else {
         return;
     };
     let daemon = start_daemon();
     let mut driver = Driver::new(&daemon);
     let screen = Screen::open();
-    let listeners = Listeners::new(2);
+    let listener = Listener::new();
     let turn = |driver: &mut Driver| driver.event("scroll", json!({"axis": "vertical", "v120": 1}));
     let turned = || {
         let got = GOT.lock().unwrap();
         got.iter().filter(|got| *got == "wheel -1").count()
     };
 
-    // Two fingers on a touchpad for 2 s. The other program hangs in the first one.
+    // Two fingers on a touchpad for 2 s. The program is slow in the first one.
     driver.enter_window();
     screen.settle();
     let since = Instant::now();
-    HANGS.store(true, Relaxed);
+    TAKES.store(250, Relaxed);
     for n in 0..TURNS {
         while since.elapsed() < Duration::from_millis(n as u64) {
             std::thread::sleep(Duration::from_millis(1));
         }
         if since.elapsed() > Duration::from_secs(1) {
-            HANGS.store(false, Relaxed);
+            TAKES.store(0, Relaxed);
         }
         turn(&mut driver);
     }
@@ -1034,7 +1027,7 @@ fn a_program_that_hangs_does_not_hold_the_rest_up() {
 
     driver.holds(&HELD);
     screen.settle();
-    HANGS.store(true, Relaxed);
+    TAKES.store(250, Relaxed);
     let since = Instant::now();
     (0..TURNS).for_each(|_| turn(&mut driver));
     driver.peer.send_packet(&Packet::ping(None));
@@ -1049,14 +1042,13 @@ fn a_program_that_hangs_does_not_hold_the_rest_up() {
         },
     );
     let after = since.elapsed();
-    println!("the packet behind the input came after {after:?}");
     assert!(after > Duration::from_secs(5), "too soon: {after:?}");
     assert!(after < Duration::from_secs(12), "{after:?}");
     driver.is_given_back(Some("hangs"));
     wait_until("nothing is pressed", || {
         HELD.iter().all(|key| !is_down(*key))
     });
-    drop(listeners);
+    drop(listener);
     screen.settle();
     // Nothing of it comes later, and there is a way in again.
     driver.enter_window();
