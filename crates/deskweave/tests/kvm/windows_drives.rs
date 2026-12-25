@@ -978,7 +978,8 @@ fn a_fast_mouse_costs_little() {
         share
     };
     let still = share("the mouse stands still", 0);
-    // Twice, because the machines of GitHub are now and then twice as slow. A mistake costs too much both times.
+    // Twice, because the machines of GitHub are now and then twice as slow. The limit only finds a mistake that
+    // costs much: to wake the service at each step costs 1 to 3 % more, because Windows hands over many steps at once.
     let fast = share("a fast mouse", 8000).min(share("once more", 8000));
     assert!(still < 1.0 && fast < 5.0, "{still} {fast}");
     // Each step waits for our answer then, so it costs more. This program is not an optimised one, and other programs
