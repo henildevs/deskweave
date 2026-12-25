@@ -6,33 +6,35 @@ use std::sync::Arc;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
+use rustls::server::ParsedCertificate;
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::{
     CertificateError, ClientConfig, DigitallySignedStruct, DistinguishedName, Error as TlsError,
     ServerConfig, SignatureScheme,
 };
-use x509_cert::Certificate;
-use x509_cert::der::{Decode, Encode};
+use x509_cert::der::{Decode, asn1::AnyRef};
+use x509_cert::name::Name;
 
 use crate::packet;
 
 /// Extracts the subject Common Name (CN) from a DER-encoded X.509 certificate.
 pub fn cert_device_id(der: &[u8]) -> Option<String> {
-    let cert = Certificate::from_der(der).ok()?;
-    let cn = cert.tbs_certificate().subject().common_name().ok()??;
+    // What rustls checks the signature with, too: whatever it refuses has no name here. It does not give the name itself.
+    ParsedCertificate::try_from(&CertificateDer::from(der)).ok()?;
+    let cert = AnyRef::from_der(der).ok()?;
+    let mut rest = AnyRef::from_der_partial(cert.value()).ok()?.0.value();
+    // Before the subject: version, serial number, algorithm, issuer, dates.
+    for _ in 0..5 {
+        rest = AnyRef::from_der_partial(rest).ok()?.1;
+    }
+    let cn = Name::from_der_partial(rest).ok()?.0.common_name().ok()??;
     Some(cn.value().into_owned())
 }
 
 /// Extracts the DER-encoded `SubjectPublicKeyInfo` from a DER-encoded X.509 certificate.
 pub fn cert_spki_der(der: &[u8]) -> Vec<u8> {
-    Certificate::from_der(der)
-        .ok()
-        .and_then(|cert| {
-            cert.tbs_certificate()
-                .subject_public_key_info()
-                .to_der()
-                .ok()
-        })
+    ParsedCertificate::try_from(&CertificateDer::from(der))
+        .map(|cert| cert.subject_public_key_info().to_vec())
         .unwrap_or_default()
 }
 
@@ -221,6 +223,25 @@ mod tests {
         let cert_der = identity::parse_cert_pem(&cert_pem).expect("parse cert pem");
         assert_eq!(cert_device_id(cert_der.as_ref()), Some(device_id));
         assert_eq!(cert_spki_der(cert_der.as_ref()), spki_der);
+    }
+
+    /// Not the name of the one who signed it: a certificate of ours has the same name in both places.
+    #[test]
+    fn the_name_is_that_of_the_subject() {
+        let named = |name: &str| {
+            let mut params = rcgen::CertificateParams::default();
+            params.distinguished_name = rcgen::DistinguishedName::new();
+            let dn = &mut params.distinguished_name;
+            dn.push(rcgen::DnType::OrganizationName, "KDE");
+            dn.push(rcgen::DnType::CommonName, name);
+            params
+        };
+        let key = rcgen::KeyPair::generate().expect("a key");
+        let issuer = rcgen::Issuer::new(named("issuer"), &key);
+        let cert = named("subject").signed_by(&key, &issuer).expect("signed");
+        assert_eq!(cert_device_id(cert.der()).as_deref(), Some("subject"));
+        let cut = &cert.der()[..cert.der().len() - 1];
+        assert_eq!((cert_device_id(cut), cert_spki_der(cut)), (None, vec![]));
     }
 
     #[test]
