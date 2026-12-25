@@ -443,7 +443,7 @@ async fn serve(
         started: Instant::now(),
         config_dir,
         login: Login::new(cfg.test_mode),
-        #[cfg(all(feature = "icon", not(target_os = "macos")))]
+        #[cfg(feature = "icon")]
         tray: crate::tray::Tray::default(),
         features,
         changing: tokio::sync::Mutex::new(()),
@@ -525,7 +525,7 @@ async fn serve(
     tokio::task::spawn_local(follow_changes(Rc::clone(&app)));
 
     let shutdown = Rc::<Notify>::default();
-    #[cfg(all(feature = "icon", not(target_os = "macos")))]
+    #[cfg(feature = "icon")]
     let tray = crate::tray::start(&app, &shutdown, cfg.test_mode);
 
     info!(
@@ -600,7 +600,7 @@ async fn serve(
             mdns.stop().await;
         }
     }
-    #[cfg(all(feature = "icon", not(target_os = "macos")))]
+    #[cfg(feature = "icon")]
     crate::tray::stop(&app, tray).await;
     #[cfg(feature = "clipboard")]
     app.clipboard.closed().await;
@@ -923,7 +923,7 @@ mod drag_tests {
                 let body = body.as_object().expect("a map").clone();
                 let packet = packet::Packet::new(packet::TYPE_SHARE, body);
                 let mut registry = ctx.registry.borrow_mut();
-                registry.handle_packet(PEER, link.expect("a link"), packet);
+                registry.handle_packet(PEER, link.expect("a link"), packet, None);
             };
             // Empty files need no connection.
             let file = |name, of| comes(json!({ "filename": name, "numberOfFiles": of }));

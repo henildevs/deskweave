@@ -234,7 +234,7 @@ mod tests {
             let body = json!({ "route": 5, "files": 3 });
             let body = body.as_object().cloned().expect("a map");
             let packet = packet::Packet::new(packet::TYPE_KVM_PING, body);
-            let at = now - Duration::from_secs(9) + Duration::from_secs(later);
+            let at = now - Duration::from_millis(9) + Duration::from_millis(later);
             rig.mgr.handle_packet(PEER, packet, at).await;
         }
         {
@@ -242,7 +242,7 @@ mod tests {
             let Some(About::Comes(coming)) = news.drags.back().map(|drag| &drag.about) else {
                 panic!("it is gone");
             };
-            assert_eq!(coming.let_go, Some(now - Duration::from_secs(9)));
+            assert_eq!(coming.let_go, Some(now - Duration::from_millis(9)));
         }
         // The next drag, and then the news that none of its files will come: the first one is still known.
         enter(&mut rig, 6, json!(4)).await;

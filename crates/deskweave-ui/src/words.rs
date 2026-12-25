@@ -816,15 +816,21 @@ pub const BY_ITSELF: &str = "Start by itself";
 pub const AT_LOGIN: &str = "When you log in";
 pub const ICON: &str = if cfg!(windows) {
     "Icon beside the clock"
+} else if cfg!(target_os = "macos") {
+    "Icon in the menu bar"
 } else {
     "Icon in the panel"
 };
 pub const ICON_SHOWS: &str = "Shows where your pointer is";
 pub const NO_PANEL: &str = if cfg!(windows) {
     "Windows does not show it right now"
+} else if cfg!(target_os = "macos") {
+    "macOS does not show it right now"
 } else {
     "This desktop shows no such icons"
 };
+/// Also if its program is not there.
+pub const ICON_BROKE: &str = "It broke. Turn it off and on again.";
 pub const SWAP_CONTROL: &str = if cfg!(target_os = "macos") {
     "Swap Control and Command"
 } else if cfg!(windows) {

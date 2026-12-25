@@ -529,6 +529,7 @@ pub fn known(all: &Value, now: u64) -> Known {
         // It is about the keys of a computer that controls this one.
         swap_control: (kvm["swapControl"].as_bool()).filter(|_| kvm["receive"] == true),
         no_panel: settings["iconShown"] == false,
+        icon_broke: settings["iconBroken"] == true,
         paused: is_paused,
         no_network: no_network && !paired.is_empty(),
         pointer: match kvm["state"].as_str() {
@@ -1195,6 +1196,9 @@ mod tests {
             all["settings"]["iconShown"] = json!(shown);
             assert_eq!(known(&all, NOW).no_panel, !shown);
         }
+        assert!(!known(&all, NOW).icon_broke);
+        all["settings"]["iconBroken"] = json!(true);
+        assert!(known(&all, NOW).icon_broke);
     }
 
     #[test]

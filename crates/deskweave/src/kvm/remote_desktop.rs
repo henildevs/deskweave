@@ -23,6 +23,7 @@ use super::edge_portal::{
     CALL, Options, PATH, RELEASE, Results, START, answer, ask, call, connect_input, find_portal,
     is_from, portal_version, read, session_in, take, text,
 };
+use super::hangs;
 use super::lane::ScrollAxis;
 use super::late::Late;
 use super::receiver::{InjectOp, ScreenRect};
@@ -123,11 +124,6 @@ pub struct RemoteDesktop {
     begun: u32,
     late: Late,
     is_gnome: bool,
-}
-
-fn hangs() -> Reason {
-    // The other computer has no sentence for this word, and says that it is not possible right now.
-    Reason::new("hangs", "the desktop stands still")
 }
 
 /// The clock of the desktop, in microseconds.
@@ -511,10 +507,10 @@ pub(super) mod tests {
     use zbus::zvariant::{self, DynamicType, Value};
 
     use super::super::Backend;
+    use super::super::LONGEST;
     use super::super::capture::Captured;
     use super::super::edge_portal::Results;
     use super::super::edge_portal::tests::{ms, soon, try_all, until};
-    use super::super::late::LONGEST;
     use super::super::receiver::Edge;
     use super::super::tests::{PEER, Rig};
     use super::super::wayland::WaylandBackend;

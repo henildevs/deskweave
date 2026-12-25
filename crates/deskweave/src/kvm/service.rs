@@ -206,8 +206,10 @@ pub(super) async fn on_event(mgr: &mut KvmManager, ev: KvmEvent) {
             device_id,
             packet,
             at,
+            room,
         } => {
             mgr.handle_packet(&device_id, packet, at).await;
+            drop(room);
         }
     }
 }

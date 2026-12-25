@@ -3,15 +3,13 @@
 //! What waits while the desktop stands still and reads nothing.
 
 use std::collections::VecDeque;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
+use super::LONGEST;
 use super::receiver::InjectOp;
 
 /// Only a guard for the memory: nobody types so many keys within [`LONGEST`].
 const MOST: usize = 10_000;
-/// What waits longer, waits for a desktop that hangs. Who sees that stops typing, and what was typed
-/// before could go to another program when the desktop wakes up.
-pub const LONGEST: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 
 #[derive(Default)]
 pub struct Late {
@@ -146,6 +144,8 @@ impl Late {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::super::lane::ScrollAxis::{self, Horizontal, Vertical};
     use super::*;
 

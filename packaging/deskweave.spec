@@ -19,9 +19,9 @@ Requires: libxkbcommon.so.0()(64bit) libxkbcommon-x11.so.0()(64bit) libwayland-c
 Recommends: xdg-desktop-portal
 
 %description
-One mouse and keyboard for several computers with Linux or macOS, a shared
-clipboard, and files from one to the other. The notifications of an Android
-phone, through the KDE Connect app.
+One mouse and keyboard for several computers with Linux, macOS or Windows,
+a shared clipboard, and files from one to the other. The notifications of an
+Android phone, through the KDE Connect app.
 
 %install
 cp -a "%{root}/." "%{buildroot}/"

@@ -4,6 +4,8 @@
 
 #[cfg(all(target_os = "linux", any(feature = "notifications", feature = "icon")))]
 pub mod desktop;
+#[cfg(all(target_os = "macos", feature = "icon"))]
+pub mod mac_bar;
 #[cfg(all(target_os = "linux", feature = "icon"))]
 pub mod panel;
 pub mod peer;
