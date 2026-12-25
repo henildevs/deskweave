@@ -97,17 +97,21 @@ impl Line {
     }
 }
 
-/// `None`: it cannot be shown, something else was copied since `last`, or the daemon is older and knows no pictures.
-fn copied_picture(
-    mut line: Line,
-    last: &Value,
-    fit: (u32, u32),
-) -> Option<SharedPixelBuffer<Rgb8Pixel>> {
-    let answer = line.ask("clipboard-picture", &json!({})).ok()?;
-    let bytes = answer["bytes"]
-        .as_u64()
-        .filter(|_| answer["last"] == *last)?;
-    picture::small(line.0.take(bytes), fit)
+/// A small picture. `None`: it cannot be shown, something else was copied since, or the daemon is older and knows no pictures.
+pub type Small = Option<SharedPixelBuffer<Rgb8Pixel>>;
+
+/// The daemon did not answer in time. Later it may.
+#[derive(Debug)]
+pub struct Silent;
+
+fn copied_picture(mut line: Line, last: &Value, fit: (u32, u32)) -> Result<Small, Silent> {
+    let answer = match line.ask("clipboard-picture", &json!({})) {
+        Err(no) if no.why == "silent" => return Err(Silent),
+        answer => answer.unwrap_or_default(),
+    };
+    let bytes = answer["bytes"].as_u64();
+    let bytes = bytes.filter(|_| answer["last"] == *last);
+    Ok(bytes.and_then(|bytes| picture::small(line.0.take(bytes), fit)))
 }
 
 impl From<io::Error> for No {
@@ -188,15 +192,17 @@ pub fn look(command: &'static str, then: impl FnOnce(Answers) + Send + 'static) 
     });
 }
 
-/// Fetches the picture of which the daemon said `last`, and makes it as small as `fit`. `None`: it cannot be shown.
+/// Fetches the picture of which the daemon said `last`, and makes it as small as `fit`.
 pub fn see(
     last: Value,
     fit: (u32, u32),
-    then: impl FnOnce(Option<SharedPixelBuffer<Rgb8Pixel>>) + Send + 'static,
+    then: impl FnOnce(Result<Small, Silent>) + Send + 'static,
 ) {
     thread::spawn(move || {
-        let line = short().ok();
-        then(line.and_then(|line| copied_picture(line, &last, fit)));
+        then(match short() {
+            Ok(line) => copied_picture(line, &last, fit),
+            Err(_) => Ok(None),
+        });
     });
 }
 
@@ -511,11 +517,17 @@ mod tests {
             there.write_all(rest).expect("sent");
             there.shutdown(std::net::Shutdown::Write).expect("ended");
             let small = copied_picture(Line(BufReader::new(here)), &last, (9, 9));
+            let small = small.expect("an answer");
             assert_eq!(small.is_some(), is_seen, "{answer}");
             let mut asked = String::new();
             BufReader::new(there).read_line(&mut asked).expect("asked");
             assert!(asked.contains("clipboard-picture"), "{asked}");
         }
+        let (here, _silent) = UnixStream::pair().expect("a pair");
+        let moment = Some(Duration::from_millis(50));
+        here.set_read_timeout(moment).expect("set");
+        let small = copied_picture(Line(BufReader::new(here)), &last, (9, 9));
+        assert!(small.is_err(), "it may come later");
     }
 
     #[test]

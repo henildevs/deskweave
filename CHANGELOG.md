@@ -4,8 +4,9 @@
 
 - When you cancel files that are coming while the connection is broken for a moment, they stay cancelled. Before, the next one came as soon as the
   connection was back, and you had to cancel again.
-- A file that is only in a cloud drive (OneDrive, iCloud) can take its time: it is fetched before the other computer hears of it. Before, that one gave
-  up after 30 seconds, and the files behind it were lost, too.
+- You can send a file that is only in a cloud drive also if it needs longer than 30 seconds until it begins to come. Before, the other computer gave
+  up, and the files behind it did not arrive either.
+- When Weave was busy for a long moment, the small picture of what you copied last stayed away for good. Now it comes as soon as it can.
 - On Linux, an old pop-up about dragged files no longer stays on the screen beside the new one, if the desktop refuses to change it.
 
 ## 0.1.2
