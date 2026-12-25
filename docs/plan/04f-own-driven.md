@@ -208,7 +208,7 @@ It is not small enough to belong here. `input-capture` can go when each desktop 
 
 - **KDE first**, by `edge_portal.rs`: tried once, 20 of 20 ways back work on Plasma 6.8. Not tried: going away, held buttons, several screens. 503 KB less.
 - **sway and the like**: a layer shell of our own (04e: prototype 18 of 20). About 100 KB less, and 12 packages.
-- **GNOME 47, 51 and unknown versions**: the cause of the hanging drags on 51, and a decision about the others.
+- **GNOME 47, 51.0, 51.1 and unknown versions**: the cause of the hanging drags on 51, and a decision about the others.
 
 **After 04g the Linux program contains nothing of Lan Mouse.** Then, before the licence *could* change:
 

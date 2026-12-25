@@ -1778,6 +1778,16 @@ pub(super) mod tests {
                     .asked
                     .ends_with(&steps.map(String::from))
             );
+            // The height counts along the new screens, without a new session.
+            desk.world.borrow_mut().barrier = 3;
+            desk.says("Activated", 2, (3200.0, 559.0)).await;
+            assert_eq!(soon(portal.next()).await, Ok(Told::Begin(Edge::Right)));
+            desk.sends(Some(2), &[]);
+            assert_eq!(portal.place(), Some(559.0 / 1079.0));
+            portal.come_home_at(0.5);
+            portal.release(1.0);
+            desk.settles(&mut portal).await;
+            assert_eq!(desk.given_back(), Some((3198.0, 540.0)));
         };
         try_all(async {
             test("50.1", "CreateSession").await;
