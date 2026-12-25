@@ -363,7 +363,7 @@ After that your pointer comes back, so that nothing lands in another program lat
 when it works. It may also be lost if another computer that controlled this one before goes away during the hang.
 
 When a computer with GNOME is locked, nobody can control it from another one. After you have unlocked it, go over the edge again: it works by itself.
-If you stop the control in the bar at the top of GNOME, it stays off until you turn it on again in Weave on that computer, or Weave starts there again. After each lock GNOME
+If you stop the control in the bar at the top of GNOME, it stays off until you turn it on again in Weave on that computer, or Weave starts there again. Only if you lock the screen in the same second, it can come back after the unlock: GNOME does not tell the two apart. After each lock GNOME
 asks again whether Weave may capture the input, as it does at each start. KDE lets a computer be controlled while it is locked, too.
 
 On GNOME 46 (Ubuntu 24.04), do not add or remove a keyboard layout while `be-controlled` is allowed for a device: GNOME can crash then, and with it all programs that are
