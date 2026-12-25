@@ -196,6 +196,10 @@ def self_test():
     systems = "['ubuntu:22.04', 'ubuntu:24.04', 'ubuntu:26.04', 'debian:12', 'debian:13', 'fedora:45', 'opensuse/leap:16.0']"
     assert f"        system: {systems}\n" in jobs["linux-try"] and "        os: [macos-26-intel, macos-15-intel, macos-26]\n" in jobs["mac-try"]
     assert all("sha256sum --check --strict" in jobs[job] for job in ("linux-try", "windows-try")) and "shasum -a 256 -c" in jobs["mac-try"]
+    # Each installer is really tried, and an update with the newer one.
+    for job, tries in {"linux-try": 'scripts/try-package.sh "$SYSTEM" packages newer', "mac-try": f"scripts/try-mac-image.sh image/{FILES[2]} x86_64 arm64",
+                       "windows-try": f"./scripts/try-windows.ps1 installer/{WINDOWS_FILE} newer/{WINDOWS_FILE} pictures"}.items():
+        assert f"\n      - run: {tries}\n" in jobs[job], f"{job} does not try what people get"
     assert re.search(r"uses: actions/attest@.*\n        with:\n          subject-path: files/\*\n", jobs["draft"])
     for script in re.findall(r"^( +)run: \|\n((?:\1  .*\n|\n)+)", workflow, re.M):
         assert "${{" not in script[1], "values go into a script by `env`"
