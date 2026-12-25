@@ -396,7 +396,7 @@ holds changed copies of other people's packages, each with its licence and the r
 
   | | What was typed meanwhile | What was held |
   |---|---|---|
-  | GNOME, KDE (plan 04f) | up to 5 s arrive later, in order. After that nothing does, and the pointer goes back to the other computer | is let go when the desktop goes on |
+  | GNOME, KDE (plan 04f) | under 5 s: all of it arrives later, in order. After 5 s the pointer goes back to the other computer, and what was typed since the start may be lost | is let go when the desktop goes on |
   | X11 | Weave waits with it, and all of it arrives later | is let go then |
   | sway and the like | the first keys arrive, the next are lost | can stay pressed until the key is pressed again (plan 04f, step 3) |
 - **After a lock of GNOME** a computer can be controlled again from the next crossing on (`kvm/again.rs`, plan 04f, step 2). The desktop does not say why it ended the control, so Weave asks for

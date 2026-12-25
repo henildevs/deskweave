@@ -3,8 +3,7 @@
 //! Being controlled comes back by itself after the desktop has ended it (GNOME, KDE): at the next crossing,
 //! after a lock of the screen or when the portal has gone. Not when somebody stopped it by hand.
 
-use std::cell::Cell;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -12,13 +11,11 @@ use log::{debug, info};
 use serde_json::json;
 use tokio::time::{sleep, timeout};
 use zbus::Message;
-use zbus::export::serde::Serialize;
 use zbus::message::Flags;
-use zbus::zvariant::{DynamicType, Value};
 
 use super::edge_portal::{PORTAL_ENDED, RELEASE, ask};
 use super::remote_desktop::{RemoteDesktop, Token};
-use super::wayland::WaylandBackend;
+use super::wayland::{WaylandBackend, is_gnome};
 use super::{Backend, KvmCtl, KvmManager, body_u32};
 use crate::dbus;
 use crate::features::Reason;
@@ -31,24 +28,17 @@ const LOCKS: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 2000 
 const LOOK: Duration = Duration::from_millis(100);
 
 const AFTER_LOCK: &str = "after_lock";
+const PORTAL_GONE: &str = "portal_gone";
 
-/// The words are in the app.
-fn after_lock() -> Reason {
-    Reason::new(
-        AFTER_LOCK,
-        "the screen was locked; it comes back at the next crossing",
-    )
-}
-
-fn portal_gone() -> Reason {
-    let text = "the portal of the desktop ended; it comes back at the next crossing";
-    Reason::new("portal_gone", text)
-}
-
-/// Also when nobody can tell whether it was a lock.
-fn desktop_ended() -> Reason {
-    let text = "the desktop ended it; it may have been a lock; to go on, allow be-controlled again";
-    Reason::new("desktop_ended", text)
+/// The app has words of its own for each.
+fn because(why: &'static str) -> Reason {
+    let text = match why {
+        AFTER_LOCK => "the screen was locked; it comes back at the next crossing",
+        PORTAL_GONE => "the portal of the desktop ended; it comes back at the next crossing",
+        "stopped_here" => "it was stopped on this computer; to go on, allow be-controlled again",
+        _ => "the desktop ended it; it may have been a lock; to go on, allow be-controlled again",
+    };
+    Reason::new(why, text)
 }
 
 /// What ended.
@@ -62,11 +52,8 @@ pub enum End {
 
 pub struct Desktop {
     pub bus: PathBuf,
-    pub system_bus: PathBuf,
     pub token: Token,
     pub is_gnome: bool,
-    /// It tells logind when it is locked. Not each desktop does, so without this a "no" says nothing.
-    pub tells_logind: Cell<bool>,
 }
 
 impl Desktop {
@@ -74,10 +61,8 @@ impl Desktop {
         let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
         Ok(Self {
             bus: dbus::bus_path()?,
-            system_bus: "/run/dbus/system_bus_socket".into(),
             token: Token::here()?,
-            is_gnome: desktop.contains("GNOME"),
-            tells_logind: Cell::new(false),
+            is_gnome: is_gnome(&desktop),
         })
     }
 
@@ -85,31 +70,35 @@ impl Desktop {
         RemoteDesktop::open(&self.bus, &self.token, self.is_gnome).await
     }
 
-    /// `None` if nobody can tell. Three questions, 1 s at most for each.
+    /// `None` if nobody can tell. Two questions, 1 s at most for each.
     async fn is_locked(&self) -> Option<bool> {
-        // Not `org.gnome.ScreenSaver`: a program of 33 MB is started for that name.
-        let gnome = ("org.gnome.Shell", "/org/gnome/ScreenSaver");
-        let kde = (
-            "org.freedesktop.ScreenSaver",
-            "/org/freedesktop/ScreenSaver",
-        );
-        for (to, interface) in [(gnome, "org.gnome.ScreenSaver"), (kde, kde.0)] {
-            let locked = is_so(&self.bus, question(to, (interface, "GetActive"), &())).await;
-            if locked.is_some() {
-                return locked;
+        let mut bus = timeout(RELEASE, dbus::connect(&self.bus))
+            .await
+            .ok()?
+            .ok()?;
+        for (to, path, interface) in [
+            // Not the name `org.gnome.ScreenSaver`: a program of 33 MB is started for that.
+            (
+                "org.gnome.Shell",
+                "/org/gnome/ScreenSaver",
+                "org.gnome.ScreenSaver",
+            ),
+            (
+                "org.freedesktop.ScreenSaver",
+                "/org/freedesktop/ScreenSaver",
+                "org.freedesktop.ScreenSaver",
+            ),
+        ] {
+            let question = Message::method_call(path, "GetActive").and_then(|m| {
+                let question = m.destination(to)?.interface(interface)?;
+                question.with_flags(Flags::NoAutoStart)?.build(&())
+            });
+            let answer = ask(&mut bus, &question.ok()?, RELEASE).await;
+            if let Some(locked) = answer.ok().and_then(|a| a.body().deserialize().ok()) {
+                return Some(locked);
             }
         }
-        let logind = (
-            "org.freedesktop.login1",
-            "/org/freedesktop/login1/session/auto",
-        );
-        let get = ("org.freedesktop.DBus.Properties", "Get");
-        let hint = ("org.freedesktop.login1.Session", "LockedHint");
-        let locked = is_so(&self.system_bus, question(logind, get, &hint)).await?;
-        if locked {
-            self.tells_logind.set(true);
-        }
-        self.tells_logind.get().then_some(locked)
+        None
     }
 
     /// Whether a lock was why it ended, or did not begin.
@@ -132,33 +121,10 @@ impl Desktop {
                 let portal = WaylandBackend::Portal(Box::new(self.open().await?));
                 Ok(Backend::Wayland(portal))
             }
-            Some(true) => Err(after_lock()),
+            Some(true) => Err(because(AFTER_LOCK)),
             None => Err("the desktop does not say whether it is locked".into()),
         }
     }
-}
-
-/// A question that starts no program.
-fn question(
-    (to, path): (&str, &str),
-    (interface, method): (&str, &str),
-    body: &(impl Serialize + DynamicType),
-) -> zbus::Result<Message> {
-    let question = Message::method_call(path, method)?.destination(to)?;
-    let question = question.interface(interface)?;
-    question.with_flags(Flags::NoAutoStart)?.build(body)
-}
-
-/// The answer to it, yes or no.
-async fn is_so(bus: &Path, question: zbus::Result<Message>) -> Option<bool> {
-    let question = question.ok()?;
-    let asked = async {
-        let mut bus = dbus::connect(bus).await?;
-        ask(&mut bus, &question, RELEASE).await
-    };
-    let reply = timeout(RELEASE, asked).await.ok()?.ok()?.body();
-    let plain = reply.deserialize::<bool>().ok();
-    plain.or_else(|| reply.deserialize::<Value>().ok()?.try_into().ok())
 }
 
 /// An `enter` that waits for the desktop.
@@ -185,7 +151,7 @@ impl Again {
 
 impl KvmManager {
     pub(super) async fn portal_ended(&mut self, e: &str) {
-        self.backend_gone(desktop_ended()).await;
+        self.backend_gone(because("desktop_ended")).await;
         let is_portal = e == PORTAL_ENDED;
         self.find_out(if is_portal { End::Portal } else { End::Session });
     }
@@ -215,17 +181,15 @@ impl KvmManager {
         }
         // Without it the desktop would ask, and nobody has asked for that.
         let has_token = self.desktop().is_some_and(|d| d.token.is_saved());
-        let reason = match (end, locked) {
-            (_, Some(true)) if has_token => after_lock(),
-            (End::Portal, Some(false)) if has_token => portal_gone(),
+        let why = match (end, locked) {
+            (_, Some(true)) if has_token => AFTER_LOCK,
+            (End::Portal, Some(false)) if has_token => PORTAL_GONE,
             (End::Refused, _) => return,
-            (End::Session, Some(false)) => {
-                let text = "it was stopped on this computer; to go on, allow be-controlled again";
-                Reason::new("stopped_here", text)
-            }
-            _ => desktop_ended(),
+            (End::Session, Some(false)) => "stopped_here",
+            _ => "desktop_ended",
         };
-        self.again.may = matches!(reason.why, Some(AFTER_LOCK | "portal_gone"));
+        self.again.may = matches!(why, AFTER_LOCK | PORTAL_GONE);
+        let reason = because(why);
         info!("kvm: {}", reason.text);
         self.backend = Backend::none(reason);
         self.mark();
@@ -318,7 +282,7 @@ impl KvmManager {
             self.find_out(End::Refused);
         } else if self.again.may && why != Some(AFTER_LOCK) {
             // It did not work this time.
-            self.backend = Backend::none(portal_gone());
+            self.backend = Backend::none(because(PORTAL_GONE));
         }
         let is_locked = why == Some(AFTER_LOCK);
         if let Some(knock) = self.again.knock.take() {
@@ -372,14 +336,12 @@ mod tests {
             rig.link(OTHER, None).await;
             rig.mgr.ctl_tx = ctl_tx;
             rig.mgr.again.desktop = Some(Rc::new(Desktop {
-                system_bus: bus.clone(),
                 bus,
                 token: Token {
                     ours: token,
                     old: None,
                 },
                 is_gnome: true,
-                tells_logind: Cell::new(false),
             }));
             let mut home = Self {
                 rig,
@@ -512,27 +474,14 @@ mod tests {
     #[test]
     fn it_stays_off_where_nobody_can_tell_a_lock() {
         try_all(async {
-            // Not each desktop tells logind, so its "no" says nothing at first.
-            for hint in [None, Some(false)] {
-                for portal in [false, true] {
-                    let change = |w: &mut World| (w.locked, w.hint) = (None, hint);
-                    let mut home = Home::new(change).await;
-                    home.ends(portal, "desktop_ended").await;
-                    home.rig.mgr.again.may = false;
-                    let since = Instant::now();
-                    home.go_on("it is known", |_| since.elapsed() > ms(500))
-                        .await;
-                    home.stays_off("desktop_ended").await;
-                }
+            for portal in [false, true] {
+                let mut home = Home::new(|w| w.locked = None).await;
+                home.ends(portal, "desktop_ended").await;
+                let since = Instant::now();
+                home.go_on("it is known", |_| since.elapsed() > ms(500))
+                    .await;
+                home.stays_off("desktop_ended").await;
             }
-            let change = |w: &mut World| (w.locked, w.hint) = (None, Some(true));
-            let mut home = Home::new(change).await;
-            home.ends(false, AFTER_LOCK).await;
-            home.rig.packet(ENTER, enter(1)).await;
-            home.is_sent_back(1, "locked").await;
-            home.world.borrow_mut().hint = Some(false);
-            home.rig.packet(ENTER, enter(2)).await;
-            home.is_let_in(2).await;
         });
     }
 

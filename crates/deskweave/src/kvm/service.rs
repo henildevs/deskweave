@@ -23,8 +23,8 @@ const START_WAIT: Duration = Duration::from_secs(2);
 const STOP_WAIT: Duration = Duration::from_secs(3);
 /// So that an error of the lane that lasts does not keep the processor busy. Meanwhile all goes over TLS.
 const LANE_REST: Duration = Duration::from_millis(100);
-/// A link reads thousands of packets in one turn. After a step that was this quick the next one follows in the same
-/// turn: else they pile up faster than they are done, and 30 000 moves took 30 MB.
+/// A link reads thousands of packets in one turn. For so long one after the other is done in the same turn, too:
+/// else they pile up faster than they are done, and 30 000 moves took 30 MB.
 pub(super) const QUICK: Duration = Duration::from_millis(5);
 /// `WSAEMSGSIZE`: Windows calls it an error if a datagram does not fit. Other systems cut it off.
 const TOO_LARGE: i32 = 10040;
@@ -138,17 +138,16 @@ pub(super) async fn run(
 ) {
     let mut buf = vec![0u8; lane::MAX_DATAGRAM_LEN + 1];
     loop {
-        // A step can take long, and there may be hundreds in the queue: who asks to stop gets a turn after each
-        // that is not quick.
+        // There may be thousands in the queue: who asks for something gets a turn again and again.
         tokio::task::yield_now().await;
         let sock = mgr.lane_socket.clone();
         let deadline = mgr.next_timer_deadline();
         tokio::select! {
             _ = &mut stop_rx => break,
             Some(ev) = event_rx.recv() => {
+                let since = Instant::now();
                 let mut next = Some(ev);
                 while let Some(ev) = next.take() {
-                    let since = Instant::now();
                     on_event(&mut mgr, ev).await;
                     if since.elapsed() < QUICK {
                         next = event_rx.try_recv().ok();

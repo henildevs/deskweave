@@ -7,9 +7,10 @@ use std::time::{Duration, Instant};
 
 use super::receiver::InjectOp;
 
-/// More than this, or longer, waits only for a desktop that hangs. Who sees that stops typing, and what
-/// was typed before could go to another program when the desktop wakes up.
-const MOST: usize = 1000;
+/// Only a guard for the memory: nobody types so many keys within [`LONGEST`].
+const MOST: usize = 10_000;
+/// What waits longer, waits for a desktop that hangs. Who sees that stops typing, and what was typed
+/// before could go to another program when the desktop wakes up.
 pub const LONGEST: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 
 #[derive(Default)]
@@ -43,8 +44,11 @@ fn add(to: &mut InjectOp, op: InjectOp) -> bool {
     true
 }
 
-fn is_scroll(op: InjectOp) -> bool {
-    matches!(op, InjectOp::Scroll { .. } | InjectOp::ScrollSmooth { .. })
+fn adds_up(op: InjectOp) -> bool {
+    matches!(
+        op,
+        InjectOp::Move { .. } | InjectOp::Scroll { .. } | InjectOp::ScrollSmooth { .. }
+    )
 }
 
 impl Late {
@@ -54,10 +58,9 @@ impl Late {
         if self.gave_up || does_nothing {
             return;
         }
-        // Two fingers scroll along both axes in turn, so not only the last one is looked at.
-        let scrolls = self.queue.iter().rev().take_while(|(_, op)| is_scroll(*op));
-        let near = if is_scroll(op) { scrolls.count() } else { 1 };
-        let mut near = self.queue.iter_mut().rev().take(near);
+        // Moves and both wheels come in turn, so not only the last one is looked at.
+        let near = self.queue.iter_mut().rev();
+        let mut near = near.take_while(|(_, before)| adds_up(*before));
         if near.any(|(_, before)| add(before, op)) {
             return;
         }
@@ -89,6 +92,11 @@ impl Late {
         let now = Instant::now();
         self.queue = self.held.iter().map(|op| (now, *op)).collect();
         (self.gave_up, self.is_news) = (true, true);
+    }
+
+    /// Who sent it may not control this computer any more.
+    pub fn forget(&mut self) {
+        self.queue.retain(|(_, op)| op.lets_go());
     }
 
     /// `all_read`: whether the desktop has read all that was written.
@@ -170,6 +178,10 @@ mod tests {
             axis: Vertical,
             value,
         };
+        let warp = InjectOp::Warp {
+            edge: super::super::receiver::Edge::Left,
+            position: 0.5,
+        };
         let late = late(&[
             moved(2.0),
             moved(3.0),
@@ -186,6 +198,9 @@ mod tests {
             step(Vertical, -120),
             moved(5.0),
             step(Vertical, 7),
+            moved(1.0),
+            warp,
+            moved(8.0),
         ]);
         let want = [
             InjectOp::Move { dx: 5.0, dy: 2.0 },
@@ -195,9 +210,10 @@ mod tests {
             step(Horizontal, 30),
             smooth(2.5),
             key(30, false),
-            step(Vertical, -120),
-            moved(5.0),
-            step(Vertical, 7),
+            step(Vertical, -113),
+            InjectOp::Move { dx: 6.0, dy: 2.0 },
+            warp,
+            moved(8.0),
         ];
         assert_eq!(all(late), want);
     }
@@ -249,6 +265,7 @@ mod tests {
         // The desktop has not read the first one.
         late.sent(key(30, true), at(5));
         late.push(key(30, false), at(6));
+        late.push(key(31, true), at(7));
         late.sent(key(30, false), at(7));
         assert_eq!(late.limit(), Some(at(5) + LONGEST));
         late.all_read();

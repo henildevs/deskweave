@@ -258,10 +258,10 @@ pub(super) fn landing_point(
 ) -> Option<(i32, i32)> {
     let (x, y) = entry_point(monitors, edge, position)?;
     Some(match edge {
-        Edge::Left => (x + 1, y),
-        Edge::Right => (x - 1, y),
-        Edge::Top => (x, y + 1),
-        Edge::Bottom => (x, y - 1),
+        Edge::Left => (x.saturating_add(1), y),
+        Edge::Right => (x.saturating_sub(1), y),
+        Edge::Top => (x, y.saturating_add(1)),
+        Edge::Bottom => (x, y.saturating_sub(1)),
     })
 }
 
@@ -792,6 +792,16 @@ mod tests {
         assert_eq!(entry_point(&apart, Edge::Left, 0.0), Some((0, 0)));
         assert_eq!(entry_point(&apart, Edge::Right, 0.0), Some((599, 0)));
         assert_eq!(entry_point(&[], Edge::Left, 0.5), None);
+        // What a desktop says is not always true.
+        for edge in EDGES {
+            for at in [i32::MIN, i32::MAX] {
+                let far = [rect(at, 0, 1, 1), rect(0, at, 1, 1)];
+                assert!(
+                    far.iter()
+                        .all(|r| landing_point(&[*r], edge, 0.0).is_some())
+                );
+            }
+        }
 
         for monitors in [&mac, &gap, &apart] {
             for edge in EDGES {
