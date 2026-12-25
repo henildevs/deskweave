@@ -9,6 +9,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::io::Error;
+use std::mem::zeroed;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
@@ -27,11 +28,12 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::Input::{MOUSE_MOVE_ABSOLUTE, RAWINPUT, RIM_TYPEMOUSE};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, CreateWindowExW, DestroyWindow, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, KillTimer,
-    LWA_ALPHA, MSLLHOOKSTRUCT, PostMessageW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOWNOACTIVATE,
-    SetCursorPos, SetLayeredWindowAttributes, SetTimer, SetWindowsHookExW, ShowWindow,
-    UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_TIMER, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CallNextHookEx, CreateWindowExW, DestroyWindow, HC_ACTION, HHOOK, HOOKPROC, HWND_TOPMOST,
+    KBDLLHOOKSTRUCT, KillTimer, LWA_ALPHA, MSLLHOOKSTRUCT, PM_NOREMOVE, PM_QS_SENDMESSAGE,
+    PeekMessageW, PostMessageW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
+    SWP_NOSIZE, SetCursorPos, SetLayeredWindowAttributes, SetTimer, SetWindowPos,
+    SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP,
+    WM_TIMER, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use super::capture::{Captured, Watch};
@@ -39,15 +41,17 @@ use super::crossing::{Held, landing_point};
 use super::receiver::Edge;
 use super::service::wait_deadline;
 use super::windows::{MARK, is_down, metric, pointer, screens};
-use super::windows_core::{Core, Input, Key, MOVED, Mouse};
+use super::windows_core::{Core, Input, Key, MOVED, Mouse, is_finger};
 use super::windows_input::{CLASS, Ear, Listener, here};
 use super::windows_watch::hindrance;
 use crate::features::Reason;
+use crate::netwatch;
 
 /// The daemon waits so long until the hooks are in.
 const BEGIN_WAIT: Duration = Duration::from_secs(1);
 /// So often the daemon asks the thread whether it still answers, while the hooks are in. If it hangs, Windows holds each
 /// step of the mouse for 0.3 s. Questions are counted, and not the time, so a computer that slept is no alarm.
+/// At each question the thread also puts in new hooks, see [`Here::renew`].
 const ASK_EVERY: Duration = Duration::from_millis(500);
 const QUESTIONS: u32 = 3;
 /// So often the daemon tries to look into the core, each time after 1 ms. The thread needs it for microseconds.
@@ -59,10 +63,19 @@ const WAKE_EVERY: Duration = Duration::from_millis(2);
 /// that was on its way when the pointer came home.
 const LOOK_EVERY: u32 = 20;
 
+/// The word for a thread that is not there when it is needed. The daemon tries it again.
+const HUNG: &str = "mouse_hung";
+
 /// What the daemon and the thread itself post to the thread. `BACK`: the pointer goes to this place.
 const BEGIN: u32 = WM_APP + 1;
 const BACK: u32 = WM_APP + 2;
 const ASK: u32 = WM_APP + 3;
+
+/// The mouse, then the keyboard.
+const HOOKS: [(i32, HOOKPROC); 2] = [
+    (WH_MOUSE_LL, Some(on_mouse)),
+    (WH_KEYBOARD_LL, Some(on_key)),
+];
 
 struct Shared {
     core: Mutex<Core>,
@@ -129,6 +142,23 @@ impl Shared {
         }
         result
     }
+}
+
+/// `what`: `WH_...`. Null: Windows refuses it.
+fn put_in(what: i32, function: HOOKPROC) -> HHOOK {
+    // SAFETY: the function has the type that Windows asks for, and is there as long as this program.
+    unsafe { SetWindowsHookExW(what, function, GetModuleHandleW(null()), 0) }
+}
+
+/// The word for the app: it is about this computer, whose pointer has come home or stays there.
+fn at_home(reason: Reason) -> Reason {
+    let why = match reason.why {
+        Some("raised") => "raised_home",
+        Some("locked") => "locked_home",
+        Some("remote") => "remote_home",
+        _ => return reason,
+    };
+    Reason::new(why, reason.text)
 }
 
 /// Where the pointer comes in at `position` of `edge`. Without a screen it stays where it is.
@@ -215,8 +245,11 @@ impl WindowsCapture {
     /// Takes all input. The thread does it in one go, so that no event comes in between.
     pub async fn start(&mut self) -> Result<(), Reason> {
         if let Some(reason) = hindrance() {
-            // Its short word would say that it is about being controlled.
-            return Err(reason.text.into());
+            return Err(at_home(reason));
+        }
+        #[cfg(feature = "icon")]
+        if crate::windows_thread::HAS_MENU.load(SeqCst) {
+            return Err("the menu of the icon is open".into());
         }
         let taking = self.taking.as_ref().ok_or("nobody listens to the mouse")?;
         let (tell, told) = oneshot::channel();
@@ -297,6 +330,13 @@ impl WindowsCapture {
             }
             tokio::select! {
                 () = shared.wake.notified() => self.look_at = Some(Instant::now() + WAKE_EVERY),
+                // At home it is no news.
+                () = netwatch::SLEEPING.notified() => {
+                    if has_hooks {
+                        let text = "this computer goes to sleep";
+                        return Captured::Lost(Reason::new("asleep_home", text));
+                    }
+                }
                 () = wait_deadline(self.look_at.or(has_hooks.then_some(self.ask_at))) => {}
             }
         }
@@ -320,7 +360,10 @@ impl WindowsCapture {
         if let Some(at) = self.home.take() {
             put_pointer(at);
         }
-        self.broken = Some("the thread for the mouse does not answer".into());
+        self.broken = Some(Reason::new(
+            HUNG,
+            "the thread for the mouse does not answer",
+        ));
     }
 }
 
@@ -357,6 +400,8 @@ struct Here {
     shared: Arc<Shared>,
     /// How far the mouse has moved at home since the core was told.
     step: Cell<(i64, i64)>,
+    /// The last place that a mouse told, if it tells places.
+    place: Cell<Option<(i32, i32)>>,
     /// The window that hides the pointer while it is away. 0: none.
     shade: Cell<isize>,
 }
@@ -372,14 +417,18 @@ impl Ear for Here {
     fn input(&self, input: &RAWINPUT) {
         // SAFETY: the kind says that this one is filled in.
         let mouse = unsafe { input.data.mouse };
-        // A mouse that tells places, such as that of a virtual machine, does not push.
-        if input.header.dwType == RIM_TYPEMOUSE
-            && mouse.ulExtraInformation as usize != MARK
-            && mouse.usFlags & MOUSE_MOVE_ABSOLUTE == 0
-        {
+        let extra = mouse.ulExtraInformation as usize;
+        if input.header.dwType != RIM_TYPEMOUSE || extra == MARK || is_finger(extra) {
+            return;
+        }
+        let at = (mouse.lLastX, mouse.lLastY);
+        if mouse.usFlags & MOUSE_MOVE_ABSOLUTE == 0 {
             let (x, y) = self.step.get();
-            self.step
-                .set((x + i64::from(mouse.lLastX), y + i64::from(mouse.lLastY)));
+            self.step.set((x + i64::from(at.0), y + i64::from(at.1)));
+        } else if self.place.replace(Some(at)).is_some_and(|last| last != at) {
+            // A mouse that tells places, such as that of a virtual machine, does not push. And away it would throw the
+            // pointer far over there. The hook cannot tell it from others.
+            self.lose("a mouse that tells places was moved here".into());
         }
     }
 
@@ -409,25 +458,12 @@ impl Ear for Here {
         !self.shared.has_hooks() || self.shared.core().is_free()
     }
 
-    fn look(&self, window: HWND) {
+    fn look(&self, _: HWND) {
         if !self.shared.has_hooks() {
             return;
         }
-        let Some(reason) = hindrance() else {
-            return;
-        };
-        let now = Instant::now();
-        let left = {
-            let mut core = self.shared.core();
-            let drove = core.leave(now);
-            if drove {
-                core.tell(Captured::Lost(reason.text.into()), now);
-            }
-            drove.then(|| core.left())
-        };
-        if let Some(left) = left {
-            self.come_home(window, landing(left));
-            self.shared.wake.notify_one();
+        if let Some(reason) = hindrance() {
+            self.lose(at_home(reason));
         }
     }
 
@@ -455,6 +491,7 @@ impl Ear for Here {
             BACK if !self.shared.core().is_driving() => self.come_home(window, unpack(place)),
             ASK => {
                 self.shared.asked.store(0, SeqCst);
+                self.renew();
                 // Windows does not always tell of a program with more rights, and then our hooks hear nothing.
                 self.look(window);
             }
@@ -469,6 +506,7 @@ impl Here {
         Self {
             shared: Arc::clone(shared),
             step: Cell::new((0, 0)),
+            place: Cell::new(None),
             shade: Cell::new(0),
         }
     }
@@ -481,11 +519,8 @@ impl Here {
             ))
         };
         TAKEN.set(Some((window, Arc::clone(&self.shared))));
-        let hooks = [(WH_MOUSE_LL, on_mouse as _), (WH_KEYBOARD_LL, on_key as _)];
-        for (place, (kind, function)) in self.shared.hooks.iter().zip(hooks) {
-            // SAFETY: the function has the type that Windows asks for, and is there as long as this program.
-            let hook =
-                unsafe { SetWindowsHookExW(kind, Some(function), GetModuleHandleW(null()), 0) };
+        for (place, (what, function)) in self.shared.hooks.iter().zip(HOOKS) {
+            let hook = put_in(what, function);
             if hook.is_null() {
                 let e = refused("to pass on all input");
                 self.end();
@@ -496,7 +531,7 @@ impl Here {
         // From here until the end of this function no event comes: they all wait for this thread.
         let held = (1..=254).filter(|number| is_down(*number));
         self.shared.core().prepare(held.map(u32::from));
-        put_pointer((metric(SM_CXSCREEN) / 2, metric(SM_CYSCREEN) / 2));
+        put_pointer(middle());
         self.hide_pointer();
         // SAFETY: takes nothing.
         self.shared.core().begin(unsafe { GetTickCount() });
@@ -527,6 +562,89 @@ impl Here {
             SetLayeredWindowAttributes(shade, 0, 1, LWA_ALPHA);
             ShowWindow(shade, SW_SHOWNOACTIVATE);
             self.shade.set(shade as isize);
+        }
+    }
+
+    /// Windows throws out a hook that answered too late, and tells nobody. Then the mouse or the keyboard works here again
+    /// while the pointer is away. So new hooks take the place of the old ones, whether those are still there or not. The
+    /// new one is in before the old one goes, so that nothing gets past.
+    fn renew(&self) {
+        for (place, (what, function)) in self.shared.hooks.iter().zip(HOOKS) {
+            let old = place.load(SeqCst);
+            if old == 0 {
+                return;
+            }
+            let new = put_in(what, function);
+            if new.is_null() {
+                warn!(
+                    "kvm: Windows refuses a new hook: {}",
+                    Error::last_os_error()
+                );
+                continue;
+            }
+            // An event may be on its way to the old one already, and would get past if that went now.
+            // SAFETY: zero is a valid value for each number in it. No message is taken out: this only lets the calls of
+            // other threads in, and the hooks are such calls.
+            unsafe {
+                let how = PM_NOREMOVE | PM_QS_SENDMESSAGE;
+                PeekMessageW(&mut zeroed(), null_mut(), 0, 0, how);
+            }
+            // The daemon may take them out at any time.
+            let goes = match place.compare_exchange(old, new as isize, SeqCst, SeqCst) {
+                Ok(old) => old as HHOOK,
+                Err(_) => new,
+            };
+            // SAFETY: takes a number, and nobody else has it any more.
+            unsafe { UnhookWindowsHookEx(goes) };
+        }
+        if self.shared.core().is_driving() {
+            self.keep_in_the_middle();
+        }
+    }
+
+    /// Without its hook the mouse has moved the pointer, or the screens are others now.
+    fn keep_in_the_middle(&self) {
+        let was = pointer();
+        if was != Some(middle()) {
+            put_pointer(middle());
+        }
+        let at = pointer();
+        if at != was {
+            // The step that waits for us now began at the place before.
+            // SAFETY: takes nothing.
+            self.shared.core().moved(unsafe { GetTickCount() });
+        }
+        let (x, y) = at.unwrap_or_default();
+        // SAFETY: the window belongs to this thread.
+        unsafe {
+            let how = SWP_NOSIZE | SWP_NOACTIVATE;
+            SetWindowPos(
+                self.shade.get() as HWND,
+                HWND_TOPMOST,
+                x - 1,
+                y - 1,
+                0,
+                0,
+                how,
+            );
+        }
+    }
+
+    /// Ends driving, and the daemon hears why.
+    fn lose(&self, reason: Reason) {
+        let Some((window, _)) = here() else { return };
+        let now = Instant::now();
+        let left = {
+            let mut core = self.shared.core();
+            let drove = core.leave(now);
+            if drove {
+                core.tell(Captured::Lost(reason), now);
+            }
+            drove.then(|| core.left())
+        };
+        if let Some(left) = left {
+            self.come_home(window, landing(left));
+            self.shared.wake.notify_one();
         }
     }
 
@@ -574,25 +692,38 @@ impl Drop for Here {
         self.end();
         let mut core = self.shared.core();
         // Nobody reads it if the daemon has ended the thread.
-        let why = "Windows does not tell of the mouse here";
-        core.tell(Captured::Closed(why.into()), Instant::now());
+        let why = Reason::new(HUNG, "Windows does not tell of the mouse here");
+        core.tell(Captured::Closed(why), Instant::now());
         drop(core);
         self.shared.wake.notify_one();
     }
 }
 
+/// The middle of the main screen, where the pointer stands while it is away.
+fn middle() -> (i32, i32) {
+    (metric(SM_CXSCREEN) / 2, metric(SM_CYSCREEN) / 2)
+}
+
+fn is_on(key: u16) -> bool {
+    // SAFETY: takes a number and only answers.
+    unsafe { GetKeyState(key.into()) & 1 != 0 }
+}
+
+/// Then the pointer stays here.
+pub fn is_scroll_lock_on() -> bool {
+    is_on(VK_SCROLL)
+}
+
 /// What is held or switched on.
 fn held() -> Held {
     let any = |keys: &[u16]| keys.iter().any(|key| is_down(*key));
-    // SAFETY: takes a number and only answers.
-    let is_on = |key: u16| unsafe { GetKeyState(key.into()) } & 1 != 0;
     Held {
         button: any(&[VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2]),
         control: any(&[VK_CONTROL]),
         alt: any(&[VK_MENU]),
         shift: any(&[VK_SHIFT]),
         super_key: any(&[VK_LWIN, VK_RWIN]),
-        scroll_lock: is_on(VK_SCROLL),
+        scroll_lock: is_scroll_lock_on(),
         caps_lock: Some(is_on(VK_CAPITAL)),
     }
 }
@@ -665,6 +796,12 @@ unsafe extern "system" fn on_mouse(code: i32, message: WPARAM, event: LPARAM) ->
 
 #[cfg(test)]
 mod tests {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_MOVE,
+        MOUSEINPUT, SendInput, VK_F24,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::PBT_APMSUSPEND;
+
     use super::*;
 
     fn step() -> Input {
@@ -735,6 +872,145 @@ mod tests {
             let here = Here::new(&shared);
             here.posted(null_mut(), BEGIN, (0, 0));
             assert!(!shared.has_hooks() && shared.core().is_free());
+        }
+    }
+
+    /// Hands on a mouse and a keyboard.
+    fn send(input: INPUT) {
+        // SAFETY: one event of the size that is named.
+        assert_eq!(
+            unsafe { SendInput(1, &raw const input, size_of::<INPUT>() as i32) },
+            1
+        );
+    }
+
+    fn move_by(dx: i32, dy: i32) {
+        let mi = MOUSEINPUT {
+            dx,
+            dy,
+            dwFlags: MOUSEEVENTF_MOVE,
+            ..MOUSEINPUT::default()
+        };
+        send(INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 { mi },
+        });
+    }
+
+    /// F24, which no program knows.
+    fn tap() {
+        for flags in [0, KEYEVENTF_KEYUP] {
+            let ki = KEYBDINPUT {
+                wVk: VK_F24,
+                wScan: 0x76,
+                dwFlags: flags,
+                ..KEYBDINPUT::default()
+            };
+            send(INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 { ki },
+            });
+        }
+    }
+
+    /// What `is_it` waits for comes in time, and `again` is done until then.
+    async fn comes(
+        capture: &mut WindowsCapture,
+        what: &str,
+        again: impl Fn(),
+        is_it: impl Fn(&Captured) -> bool,
+    ) -> Captured {
+        let since = Instant::now();
+        loop {
+            assert!(since.elapsed() < Duration::from_secs(10), "{what}");
+            again();
+            let next = timeout(Duration::from_millis(50), capture.next()).await;
+            if let Some(captured) = next.ok().filter(|captured| is_it(captured)) {
+                println!("{what}: after {:?}", since.elapsed());
+                return captured;
+            }
+        }
+    }
+
+    /// Windows throws out a hook that was too slow, and tells nobody. Here the test does it. It takes the mouse and the
+    /// keyboard of this computer, so it runs only when asked: in CI, alone.
+    #[tokio::test]
+    async fn a_hook_that_is_lost_comes_back() {
+        if std::env::var("DESKWEAVE_TEST_KVM").as_deref() != Ok("windows") {
+            return println!("skipped (requires DESKWEAVE_TEST_KVM=windows)");
+        }
+        let mut capture = WindowsCapture::open().expect("user32");
+        capture.watch(&Watch {
+            open: vec![Edge::Right],
+            ..Watch::default()
+        });
+        let height = metric(SM_CYSCREEN) / 2;
+        let push = || {
+            put_pointer((metric(SM_CXSCREEN) - 1, height));
+            move_by(20, 0);
+        };
+        let is_push = |captured: &Captured| matches!(captured, Captured::Push { .. });
+        comes(&mut capture, "a push", push, is_push).await;
+        capture.start().await.expect("nothing hinders it");
+        let shared = Arc::clone(&capture.taking.as_ref().expect("a thread").shared);
+        let lose = |which: usize| {
+            let hook = shared.hooks[which].load(SeqCst);
+            // SAFETY: takes a number. Nobody else hears of it, as when Windows does it.
+            assert_ne!(unsafe { UnhookWindowsHookEx(hook as HHOOK) }, 0);
+        };
+        let is_step = |captured: &Captured| matches!(captured, Captured::Motion { .. });
+        let is_key = |captured: &Captured| matches!(captured, Captured::Event(_));
+        for _ in 0..3 {
+            lose(0);
+            move_by(30, 30);
+            // Else the mouse works here, and the test shows nothing.
+            assert_ne!(pointer(), Some(middle()));
+            comes(&mut capture, "a step", || move_by(2, 1), is_step).await;
+            // The step may come a moment before the thread has put the pointer back.
+            let since = Instant::now();
+            while pointer() != Some(middle()) {
+                assert!(since.elapsed() < Duration::from_secs(5), "{:?}", pointer());
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            // The keyboard was there all the time, and is lost alone now.
+            comes(&mut capture, "a key", tap, is_key).await;
+            lose(1);
+            while timeout(Duration::from_millis(20), capture.next())
+                .await
+                .is_ok()
+            {}
+            comes(&mut capture, "a key again", tap, is_key).await;
+            lose(0);
+            lose(1);
+            comes(&mut capture, "a step after both", || move_by(2, 1), is_step).await;
+            comes(&mut capture, "a key after both", tap, is_key).await;
+        }
+        // Nobody can send a computer of CI to sleep, so the test calls what Windows would.
+        // SAFETY: it only looks at the number.
+        let sleep = || unsafe { netwatch::power_changed(null(), PBT_APMSUSPEND, null()) };
+        let is_lost = |captured: &Captured| matches!(captured, Captured::Lost(_));
+        let next = async {
+            loop {
+                let captured = capture.next().await;
+                if is_lost(&captured) {
+                    return captured;
+                }
+            }
+        };
+        let sleeps = async {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            sleep();
+        };
+        let (lost, ()) = tokio::join!(timeout(Duration::from_secs(5), next), sleeps);
+        let Ok(Captured::Lost(reason)) = lost else {
+            panic!("no news of it")
+        };
+        assert_eq!(reason.why, Some("asleep_home"), "{}", reason.text);
+        capture.stop(Edge::Right, 0.5);
+        let since = Instant::now();
+        while shared.has_hooks() {
+            assert!(since.elapsed() < Duration::from_secs(5));
+            let _ = timeout(Duration::from_millis(20), capture.next()).await;
         }
     }
 }

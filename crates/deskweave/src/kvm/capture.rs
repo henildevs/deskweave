@@ -184,6 +184,17 @@ impl Capture {
         false
     }
 
+    /// Whether Scroll Lock is on and keeps the pointer here. Only Windows says it: the others know the key.
+    pub fn is_scroll_lock_on(&self) -> bool {
+        match self {
+            #[cfg(windows)]
+            Self::Windows(_) => super::windows_capture::is_scroll_lock_on(),
+            #[cfg(test)]
+            Self::Recording(r) => r.is_scroll_lock_on.get(),
+            _ => false,
+        }
+    }
+
     /// Watches these edges from now on. An error means that the capture no longer works.
     pub async fn watch(&mut self, watch: &Watch) -> Result<(), Reason> {
         match self {
@@ -386,6 +397,7 @@ pub mod tests {
         pub injected: Rc<std::cell::Cell<u32>>,
         pub is_wayland: Rc<std::cell::Cell<bool>>,
         pub is_away: Rc<std::cell::Cell<bool>>,
+        pub is_scroll_lock_on: Rc<std::cell::Cell<bool>>,
         #[cfg(feature = "drag")]
         pub system: Rc<RefCell<Option<std::sync::Arc<dyn super::super::carry::System>>>>,
         #[cfg(feature = "drag")]

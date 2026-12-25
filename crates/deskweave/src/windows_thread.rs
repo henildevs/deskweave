@@ -8,6 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::ffi::CStr;
 use std::ptr::{null, null_mut};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
@@ -160,8 +161,10 @@ struct Here {
     colours: Cell<[u32; 2]>,
     /// The number of the pop-up on the screen, or 0.
     pop_up: Cell<u64>,
-    has_menu: Cell<bool>,
 }
+
+/// Our menu is open. The mouse is needed here then.
+pub static HAS_MENU: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static HERE: RefCell<Option<Rc<Here>>> = const { RefCell::new(None) };
@@ -194,7 +197,6 @@ fn run(look: Arc<Mutex<Look>>, tell: UnboundedSender<News>) {
             is_added: Cell::new(false),
             colours: Cell::default(),
             pop_up: Cell::new(0),
-            has_menu: Cell::new(false),
         };
         HERE.set(Some(Rc::new(here)));
         // Never shown, but a real one: others do not hear of a new panel or the end of the session.
@@ -364,7 +366,7 @@ impl Here {
     fn show_menu(&self, window: HWND, (x, y): (i16, i16)) {
         // Windows says Enter twice. It refuses a second menu, but then the panel would be told to take the keyboard
         // back, although the first is still open.
-        if self.has_menu.replace(true) {
+        if HAS_MENU.swap(true, SeqCst) {
             return;
         }
         // SAFETY: The menu is ours until `DestroyMenu`, and the texts live longer than their calls.
@@ -395,7 +397,7 @@ impl Here {
             }
             id
         };
-        self.has_menu.set(false);
+        HAS_MENU.store(false, SeqCst);
         if id != 0 {
             self.tell_front(News::Chosen(id));
         }

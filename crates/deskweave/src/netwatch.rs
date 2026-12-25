@@ -17,6 +17,10 @@ use crate::netif::{self, Adapter};
 #[cfg(windows)]
 #[path = "windows_netwatch.rs"]
 mod windows;
+#[cfg(all(windows, feature = "kvm"))]
+pub use windows::SLEEPING;
+#[cfg(all(test, windows, feature = "kvm"))]
+pub use windows::power_changed;
 #[cfg(all(windows, feature = "icon"))]
 pub use windows::woken;
 #[cfg(windows)]

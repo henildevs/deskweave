@@ -153,8 +153,7 @@ pub(crate) static FEATURES: &[Feature] = &[
     Feature {
         id: KVM_SEND,
         section: "kvm",
-        // Windows cannot do it before plan 19h3. Its tests see both, because the lists of packets are pairs.
-        built: cfg!(all(feature = "kvm", any(not(windows), debug_assertions))),
+        built: cfg!(feature = "kvm"),
         global: false,
         needs: &[],
         incoming: KVM_DRIVEN_TYPES,

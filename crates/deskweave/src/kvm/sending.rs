@@ -69,14 +69,16 @@ pub(super) struct Sending {
     /// It could not be opened, or stopped working. Only new settings try again: on GNOME and KDE
     /// each try asks the user.
     pub(super) failed: bool,
-    /// On a Mac nobody is asked, so it tries again by itself, but not before this.
-    #[cfg(any(target_os = "macos", test))]
+    /// On a Mac and on Windows nobody is asked, so it tries again by itself, but not before this.
+    #[cfg(any(target_os = "macos", windows, test))]
     try_at: Option<Instant>,
     watch: Watch,
     crossing: Crossing,
     locked: bool,
     /// [`Held::caps_lock`] at the last push.
     caps_lock: Option<bool>,
+    /// [`Held::scroll_lock`] at the last push, if the system tells it.
+    scroll_lock: bool,
     driving: Option<Driving>,
     driven: Option<Driven>,
     /// The session that `driven` was before, and when it ended.
@@ -99,12 +101,13 @@ impl Sending {
             waiting: Vec::new(),
             opening: false,
             failed: false,
-            #[cfg(any(target_os = "macos", test))]
+            #[cfg(any(target_os = "macos", windows, test))]
             try_at: None,
             watch: Watch::default(),
             crossing: Crossing::new(CrossModifier::None),
             locked: false,
             caps_lock: None,
+            scroll_lock: false,
             driving: None,
             driven: None,
             ended: None,
@@ -117,7 +120,7 @@ impl Sending {
     }
 
     /// A capture that failed is tried again, at most once in this time.
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", windows, test))]
     pub(super) fn may_try(&mut self, now: Instant) -> bool {
         const TRY_AGAIN: Duration = Duration::from_secs(2);
         let may = self.failed && self.try_at.is_none_or(|at| now >= at);
@@ -492,7 +495,12 @@ impl KvmManager {
             self.sending.capture.let_go().await;
             return;
         }
-        // Windows does not tell which keys are pressed at home, but that Scroll Lock is on.
+        // Windows does not tell which keys are pressed at home, but that Scroll Lock is on. Then the app has to say why
+        // the pointer stays.
+        if held.scroll_lock != self.sending.scroll_lock {
+            self.sending.scroll_lock = held.scroll_lock;
+            self.mark();
+        }
         held.scroll_lock |= self.sending.locked;
         self.sending.caps_lock = held.caps_lock;
         #[cfg(feature = "drag")]
@@ -1148,7 +1156,8 @@ impl KvmManager {
         status["route"] = json!(route);
         status["noMouse"] = json!(s.driving.as_ref().is_some_and(|d| d.no_mouse));
         status["lane"] = json!(if lane_up { "up" } else { "down" });
-        status["locked"] = json!(s.driven.as_ref().map_or(s.locked, |d| d.locked));
+        let is_locked = || s.locked || s.capture.is_scroll_lock_on();
+        status["locked"] = json!(s.driven.as_ref().map_or_else(is_locked, |d| d.locked));
         status["lastEnd"] = s.last_end.clone();
         status["capture"] = json!(s.capture.name());
         if let Some(reason) = s.capture.reason() {
@@ -1508,6 +1517,32 @@ mod tests {
                 .await;
             }
             assert_eq!(h.state(), state);
+        }
+    }
+
+    /// The app has to say why the pointer stays: once for each change, not for each step of the mouse.
+    #[tokio::test]
+    async fn scroll_lock_that_is_on_is_told() {
+        let mut h = Home::new().await;
+        let changed = h.rig.mgr.changes.subscribe();
+        for is_on in [true, false] {
+            h.capture.is_scroll_lock_on.set(is_on);
+            assert_eq!(h.rig.mgr.status_json()["locked"], is_on);
+            for is_news in [true, false] {
+                let before = *changed.borrow();
+                h.now += Duration::from_millis(50);
+                h.captured(Captured::Push {
+                    edge: Edge::Right,
+                    outward: 1.0,
+                    position: Some(0.25),
+                    held: Held {
+                        scroll_lock: is_on,
+                        ..Held::default()
+                    },
+                })
+                .await;
+                assert_eq!(*changed.borrow() != before, is_news, "{is_on}");
+            }
         }
     }
 

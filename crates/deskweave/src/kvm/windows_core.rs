@@ -168,6 +168,11 @@ impl Core {
         self.is_away = false;
     }
 
+    /// The pointer was put to another place at `time`, and is still away.
+    pub fn moved(&mut self, time: u32) {
+        self.crossed_at = Some(time);
+    }
+
     /// What a hook reports. `extra`: its `dwExtraInfo`.
     pub fn event(&mut self, input: Input, extra: usize, now: Instant) -> Answer {
         if extra == MARK {
@@ -176,6 +181,10 @@ impl Core {
                 pass: true,
                 ..Answer::default()
             };
+        }
+        if self.is_driving() && matches!(input, Input::Mouse(_)) && is_finger(extra) {
+            // It touches something here, and its place says nothing over there.
+            return Answer::default();
         }
         if let Input::Mouse(mouse) = input
             && mouse.message == MOVED
@@ -294,6 +303,12 @@ impl Core {
     }
 }
 
+/// Whether an event of the mouse comes from a finger or a pen on the screen:
+/// [so Microsoft marks them](https://learn.microsoft.com/en-us/windows/win32/tablet/system-events-and-mouse-messages).
+pub fn is_finger(extra: usize) -> bool {
+    extra as u32 & 0xFFFF_FF00 == 0xFF51_5700
+}
+
 /// The key as a number of its own, and its evdev code. The code is the number, if there is one: a key may be let go
 /// at another place than it was pressed at, such as Print Screen when Alt goes up in between.
 fn read(key: Key) -> (Thing, Option<u16>) {
@@ -394,6 +409,42 @@ mod tests {
 
     fn stroke(code: u16) -> Vec<Captured> {
         vec![typed(code, true), typed(code, false)]
+    }
+
+    /// It would throw the pointer to its own place, far over there.
+    #[test]
+    fn a_finger_on_the_screen_moves_and_clicks_nothing_there() {
+        let mut core = driving();
+        // The lowest byte is the number of the finger. Windows fills the upper half of the number as it likes.
+        for extra in [0xFF51_5700_u64, 0xFF51_5781, 0xFFFF_FFFF_FF51_5702] {
+            for input in [step(AT + 1), mouse(LEFT_DOWN, 0), mouse(LEFT_UP, 0)] {
+                let answer = core.event(input, extra as usize, Instant::now());
+                assert_eq!(answer, Answer::default());
+                assert!(core.pop().is_none());
+            }
+        }
+        for not_one in [0, 0xFF51_5600, 0x5157_0001] {
+            assert!(!is_finger(not_one));
+        }
+        // At home it is as always.
+        assert!(core.leave(Instant::now()));
+        core.came_home(AT);
+        assert!(
+            core.event(mouse(LEFT_DOWN, 0), 0xFF51_5781, Instant::now())
+                .pass
+        );
+    }
+
+    /// Without this the step that was on its way would count from the wrong place.
+    #[test]
+    fn after_the_pointer_was_put_somewhere_else_old_steps_do_not_count() {
+        let mut core = driving();
+        core.moved(AT + 50);
+        for (time, count) in [(AT + 50, 0), (AT + 51, 1)] {
+            let (pass, told) = does(&mut core, step(time));
+            assert_eq!((pass, told.len()), (false, count), "{time}");
+        }
+        assert!(core.is_driving());
     }
 
     #[test]
