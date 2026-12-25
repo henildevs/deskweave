@@ -4,21 +4,23 @@
 
 - Each Wayland desktop gives its edges to our own code: `input-capture` and `input-event` go, and with them the last code of Lan Mouse (issue #59).
 - No desktop gets worse than today in a way that people meet often. Where one does, this plan says so, with numbers.
-- The service gets about 600 KB smaller, and 13 packages less are built.
+- The service gets at least 500 KB smaller (503 KB were measured for step 2), and 13 packages less are built.
 
 Only public protocol texts, crates under MIT or Apache, and tries. No source of Lan Mouse or of another GPL program is opened.
 
 **Before it:** plan 04f, all three steps, and 04e part 3 (GNOME 51.2 and the saved permission, `task/04e3-capture-token`). This plan uses both.
+The height at the edge on GNOME is a pull request of its own and comes first (`fix/height-at-the-edge`); this plan brings it to the others.
 
 ## What people see
 
 | When you control another computer from this one | Today | After |
 |---|---|---|
-| KDE, GNOME: your pointer arrives on the other computer | always in the middle of the edge | at the height where it left (step 1) |
-| sway and the like: the same | in the middle | at that height (step 3) |
+| KDE: your pointer arrives on the other computer | always in the middle of the edge | at the height where it left, and home at the height where it came back (step 1) |
+| sway and the like: the same | in the middle | at that height (step 3). Home: where it left |
 | KDE: Weave starts | asks each time | once, if KDE keeps the permission; to be tried (step 1) |
 | KDE: another computer comes in through a new edge | asks, and the mouse part of Weave stands still, very likely until the answer, as was found on GNOME 51 | does not stand still. Whether it asks: to be tried (step 1) |
-| KDE: the part for permissions ends or hangs while your pointer is away | may stay away | comes home, as on GNOME; to be tried (step 1) |
+| KDE: the part for permissions **ends** while your pointer is away | may stay away | comes home, as on GNOME; to be tried (step 1) |
+| KDE: that part, or KDE itself, **hangs** while your pointer is away | nobody can promise anything | the same. What helps: Weave's pop-up says so, and the emergency keys (Meta+Shift+Escape on KDE) |
 | GNOME 51.0: another computer comes in through a new edge | asks, and the edge is dead after it | works (step 2) |
 | GNOME 51.0: a file or text dragged to the edge | hangs in 4 of 140 | **hangs in 9 and 19 of 140** (two tries), until the next click (step 2) |
 | GNOME 45 and 47 | works | **not possible**, and the app says so (step 2). See below: hardly anybody has them |
@@ -35,7 +37,7 @@ From repology.org, 26 December.
 |---|---|
 | GNOME | 46 (Ubuntu 24.04), 48 (Debian 13), 49 (CentOS Stream 10, Fedora 43), 50 (Ubuntu 26.04, Fedora 44), **51.0 (Ubuntu 26.10, Debian 14)**, 51.2 (Fedora 45, Arch, Tumbleweed) |
 | GNOME 45, 47 | openSUSE Leap 15.6; Ubuntu 24.10 and Fedora 41. All of them have ended |
-| KDE | 6.3 (Debian 13), 6.6 (Ubuntu 26.04), 6.7 (Ubuntu 26.10, Debian 14, Fedora 43), 6.8 (Fedora 44 and 45, Arch, Tumbleweed) |
+| KDE | 5.27 (Kubuntu 24.04, Debian 12), 6.3 (Debian 13), 6.4 (Leap 16.0), 6.6 (Ubuntu 26.04, Leap 16.1), 6.7 (Ubuntu 26.10, Debian 14 with 6.7.4, Fedora 43), 6.8 (Fedora 44 and 45, Arch, Tumbleweed) |
 | sway | 1.9 to 1.12 |
 
 ## Which way on which desktop
@@ -44,19 +46,29 @@ From repology.org, 26 December.
 |---|---|---|
 | GNOME 46, 48 to 50 | `edge_portal.rs`, as today | as today |
 | GNOME 51 and later | the same, without the strip of 04e | once |
-| **KDE** | **the same code**, other names | see step 1 |
+| **KDE 6** | **the same code**, other names | see step 1 |
+| KDE 5.27, if its portal does not know InputCapture at all | strips, see below | **never** |
 | sway, Hyprland, niri, COSMIC, Wayfire, river, labwc, Mir and others with a layer shell | **`edge_strips.rs`, new** | never, as today |
 | GNOME 45 and 47, Cage, Weston, others with neither | "Not possible on this desktop" | |
+
+**The choice is made once, before anything is asked, and it is written down in one place:** GNOME: the portal. KDE: the portal. All others: strips. A user who said no, a portal that does not answer, or one that
+ends, **never leads to strips**: the app says why there is no capture, as today. The one exception is a KDE whose portal answers and says that it has no InputCapture. That is not a no of the user, as nobody was asked.
+KDE 5.27 is probably one. It is a few lines: the portal's `version` is read anyway, and "no such interface" is another answer than silence. The docs say that KDE 5.27 asks nobody.
+If it takes more than that, or strips do not work on 5.27, KDE 5.27 becomes "not possible on this desktop".
 
 `wayland_capture.rs` stays above both, with its rules for a push, for held buttons and for a drag. `Inner::Library` becomes `Inner::Strips`.
 Hyprland has a portal of its own since 1.4.0 (July 2026). The layer shell works on older ones, too, and asks nothing, so it comes first there, and one way is enough.
 
 ### KDE: the portal
 
-`edge_portal.rs` worked there already in one try: 20 of 20 ways back on Plasma 6.8.4, each after 0.36 s, as with the library. **Nothing else was tried on KDE:** not the way there, no drag, no second screen. What is GNOME's in it becomes a value:
+The way back worked there once: one run with `edge_portal.rs` on Plasma 6.8.4, 20 of 20, each after 0.36 s, as with the library. **Nothing else was tried on KDE:** not the way there, no drag, no second screen. What is GNOME's in it becomes a value:
 
 - The name of the desktop's part: `org.freedesktop.impl.portal.desktop.kde`. We wait for it at the start and end the session there if the portal is dead.
-  Before Plasma 6.6.7 KDE itself does not notice a dead portal, and all input stays away ([523515](https://bugs.kde.org/show_bug.cgi?id=523515)).
+  KDE itself does not notice a dead portal before Plasma 6.6.7 and in 6.7.0 to 6.7.4, and all input stays away ([523515](https://bugs.kde.org/show_bug.cgi?id=523515), repaired in 6.6.7 and 6.7.5).
+  **Debian 14 has 6.7.4**, so there our own end of the session has to do it, and that is where it is tried.
+- The lock screen. If the input stays ours while KDE locks, nobody can type the password. So: does KDE end the capture when it locks, also when it locks by itself after a while? If not, Weave listens for KDE's own word
+  (`org.freedesktop.ScreenSaver`, `ActiveChanged`) and gives the input back at once. Without one of the two step 1 is not merged.
+- The place in `Activated` lies outside the screens as a rule. `position` in `crossing.rs` keeps it between 0 and 1. Whether KDE takes a place in `Release`: to be tried. If not, the pointer comes home where it left.
 - Whether edges can be set again on the same session (`again`). By the specification they can, after `Enable`. GNOME before 50 cannot. KDE: to be tried.
 - The version of the desktop is not asked. An unknown KDE counts as the newest one.
 - The permission: the portal has version 2 on Plasma 6.8 in Fedora 45, so the token of 04e part 3 is sent. If KDE gives none back, it asks at each start, as today.
@@ -66,10 +78,12 @@ Hyprland has a portal of its own since 1.4.0 (July 2026). The layer shell works 
 
 Five public protocols; `wayland-client` and `wayland-protocols*` are in the tree. No new package, no thread. One more connection to the desktop, only while an edge is watched.
 
-1. A see-through layer surface along each stretch where the desktop ends (`outer_edges` in `crossing.rs`, places from xdg-output): 1 pixel thick, layer `overlay`, exclusive zone -1, **no keyboard**.
-2. The pointer enters it: `Told::Begin`, with the height. The pointer is locked (`zwp_locked_pointer_v1`), and relative motion says how far the hand pushes. Until `locked` comes no push counts, as the
-   protocol promises no lock.
-3. It crosses: only now the strip asks for the keyboard (`exclusive`) and for the desktop's own shortcuts (`zwp_keyboard_shortcuts_inhibitor_v1`). Before that all keys go home as if nothing was there.
+1. A see-through layer surface along each stretch where the desktop ends (`outer_edges` in `crossing.rs`, places from xdg-output): 1 pixel thick, layer `overlay`, exclusive zone -1, **no keyboard**
+   unless `crossModifier` is set (see below).
+2. The pointer enters it: `Told::Begin`, with the height. **It is not locked yet.** At the end of the screen it stops by itself, and relative motion goes on telling how far the hand pushes. Does it leave the strip: over.
+3. It crosses. In this order: ask for the lock (`zwp_locked_pointer_v1`), ask for the keyboard (`exclusive`), ask for the desktop's own shortcuts (`zwp_keyboard_shortcuts_inhibitor_v1`), then wait for the keyboard to
+   come (`wl_keyboard.enter`). If the lock is not there by then, it is taken away and asked for once more. If both are not there within 1 s, or the pointer has left the strip: `Told::Lost`, home.
+   The reason for this order: sway gives a lock only to a surface that has the keyboard already, labwc wants to know of the lock before the keyboard comes, and KWin wants the keyboard, too. No `sync` before the crossing.
 4. Giving back: lock and shortcuts go, keyboard `none`, then a `sync`. Its answer is `Told::Home`. The pointer may still lie in the strip, and nothing "enters" then, so an outward motion there counts as a new touch.
 5. `unlocked`, the keyboard leaves, the strip is `closed`, or the inhibitor says `inactive`: the desktop took the input back, `Told::Lost`.
 6. Screens change: new strips. Nobody is asked, so no `Told::Anew`.
@@ -81,6 +95,13 @@ to be written, and a capture writes only a few requests. If the desktop does not
 
 **Refused for KDE:** strips there, too. KWin has all five protocols, and nobody would be asked. But KDE asks on purpose, and the portal is proven. It stays the way out if step 1 stops (see "Stop here").
 
+**`crossModifier`** ("cross only while Control is held"): Wayland tells the state of Control only to who has the keyboard. So **only if it is set**, the strip takes the keyboard at the touch already, not at the crossing.
+What is typed while the pointer lies at the edge then goes nowhere; the docs say it. Who has not set it notices nothing: all keys go home until the crossing.
+
+**Keys that are held at the crossing** stand in the list of `wl_keyboard.enter`. They are not sent to the other computer, as they were pressed for a program here. Their release comes to us, and is dropped, as the other computer
+never saw a press. Control, Alt, Shift and Super count for `crossModifier`, but are not sent either: to use one over there, press it there. That is what our portal code does. On the way home the other computer lets go of all
+that was pressed there, and the program here gets the keyboard with the list of what is still held.
+
 ### Our own events
 
 `Told::Input` carries `Motion`, `Modifiers` or an `EventKind` from `lane.rs`, in place of `input_event::Event`. Two translations become one.
@@ -91,12 +112,12 @@ Each is a pull request of its own, useful alone, and nothing has to follow it. L
 
 | | What | Lines | `deskweaved`, today 5,293,512 |
 |---|---|---|---|
-| 1 | **KDE through our own portal code, and the height** on GNOME and KDE | about +90 | about +2 KB |
+| 1 | **KDE through our own portal code**, with the height | about +70 | to be measured |
 | 2 | **GNOME 51.0 and unknown versions, too. The portal part of the library goes**, with `ashpd` | about +30, -20 | **-503 KB** (measured) |
-| 3 | **Strips. `input-capture`, `input-event` and `allow-git` go** | about +450, -250 | about -100 KB, 12 packages less |
+| 3 | **Strips. `input-capture`, `input-event` and `allow-git` go** | about +450, -250 | less, to be measured. 12 packages less |
 
 **Step 1** also brings a test on a real KDE into CI, beside `gnome`: Fedora 45 in a container, when `kvm` changes, about 3 minutes. The harness exists (`desk.py` of the tries of 04f), about 200 lines.
-The height: `Activated` tells the place already, we only throw it away. `Captured::Push` uses "there is a place" as a sign for a drag today; that has to be a field of its own first, or drags change.
+The height is there with the pull request for GNOME. KDE only needs the tries, and the two sentences in the docs that name it.
 
 **Step 2** is small, but it takes something away: see "Decided". With it goes the abort at the end after the portal was started anew.
 
@@ -106,48 +127,62 @@ The height: `Activated` tells the place already, we only throw it away. `Capture
 
 ## What must be tried, and where
 
-"Library" and "ours" always side by side, 20 rounds each, before the pull request.
+**First, before any of the 450 lines,** with small programs that are thrown away:
+
+1. KDE 6.7.4 in the harness of 04f, with the library: does it start, ask and capture? Half a day.
+2. On it, with our portal code: the way there, the portal killed, the lock screen.
+3. sway 1.9 and labwc: the order of lock and keyboard from step 3 above. Half a day.
+
+What they show stands below in "Found before the start".
+
+Then "library" and "ours" always side by side before each pull request. The bare pointer 100 rounds, all else 20.
 
 | Step | Where | What |
 |---|---|---|
-| 1 | Fork: KDE 6.8 (Fedora 45), 6.7 (Ubuntu 26.10, Debian 14), 6.6.7 (Ubuntu 26.04) | away and back, all four edges; two screens of different height; new edge and new screen on the same session, and whether it asks; the token; a place in `Release`; wheel, Shift, Super |
+| 1 | Fork: KDE 6.8 (Fedora 45), **6.7.4 (Debian 14)**, 6.6 (Ubuntu 26.04, Leap 16.1) | away and back, all four edges; a panel that hides itself at the edge; KWin's own actions at edges and corners; scaling 1.25 and 1.5; two screens of different height; new edge and new screen on the same session, and whether it asks; the token; a place in `Release`; wheel, Shift, Super |
 | 1 | the same | seven kinds of drag as in 04e, early and late: what crosses with the button held, what hangs. Whether XWayland tells it there as on GNOME |
-| 1 | the same | portal, KDE's part and Weave killed and stopped while the pointer is away; the lock screen; Super+Shift+Escape |
+| 1 | the same, "killed" above all on 6.7.4 | portal, KDE's part and Weave killed and stopped while the pointer is away; the lock screen, by hand and by itself after a while; Meta+Shift+Escape |
 | 2 | Fork: GNOME 51.0 (Ubuntu 26.10) and 51.2 | the drags of 04e; a new edge; the portal started anew, and Weave ends with code 0 |
-| 3 | Container here: sway 1.9. Fork: sway 1.10 to 1.12, labwc 0.7 and 0.20 | all of the first two rows; scaling 1.5; sway stopped 3 s and killed; a lock screen; a full screen program; a click on the last pixel right after coming home |
-| 3 | Fork, half a day for all of them: Hyprland, niri, COSMIC | away and back, a key, a held button. If one does not start without a screen, it stays "not tried" |
+| 3 | Container here: sway 1.9. Fork: sway 1.10 to 1.12, labwc 0.7 and 0.20 | all of the first two rows; scaling 1.5; sway stopped 3 s and killed; a lock screen; a full screen program; a click on the last pixel right after coming home; crossings with `crossModifier` and with a key held |
+| 3 | Fork: KDE 5.27 (Ubuntu 24.04) | has its portal InputCapture? If not: strips, away and back |
+| 3 | Fork, half a day for all of them: Hyprland, niri, COSMIC | away and back, a key, a held button. Hyprland with two screens: it was reported to lose a lock at another screen ([4464](https://github.com/hyprwm/Hyprland/issues/4464)). If one does not start without a screen, it stays "not tried" |
 
 In every pull request afterwards: step 1 with the pretended portal of 04e, which gets a KDE without a saved permission and one whose edges cannot be set again; step 3 with a client in `tests/kvm/sway.rs` that watches what home gets.
-Planted mistakes, at least: no `Enable` after new edges; GNOME's name on KDE; a crossing before `locked`; keyboard taken at the touch; no `Home` without the `sync`; the strip at the inner edge of two screens; `unlocked` not noticed.
+Tests of their own: `crossModifier` set and not set, a key held at the crossing, its release after it.
+Planted mistakes, at least: no `Enable` after new edges; GNOME's name on KDE; **strips after a refusal, and after a portal that is silent**; the lock asked for at the touch, and only after the keyboard came; no second request
+for the lock; keyboard taken at the touch without `crossModifier`; a held key sent over; no `Home` without the `sync`; the strip at the inner edge of two screens; `unlocked` not noticed.
 
 ## What can go wrong
 
 | What | Then |
 |---|---|
-| The desktop never locks the pointer (strips) | no push counts, nothing crosses, and the app says "not possible on this desktop" after three touches |
+| The desktop never locks the pointer (strips) | each crossing ends after 1 s at home; after three crossings in a row the app says "not possible on this desktop" |
 | The desktop hangs while the pointer is away | nothing moves here, as with every program. Giving back has 1 s, then the connection goes, and home has all when the desktop goes on |
 | Weave hangs while the pointer is away | portal: the desktop's own keys. **Strips: no way out by the protocol if the desktop has no such keys**; sway: another console. As today |
 | Weave dies | the desktop takes strips and lock away with the connection |
 | Another program has an `exclusive` layer, too (a start menu, a lock screen) | the desktop chooses one. If the keyboard leaves us: `Lost`, home |
-| No inhibitor (labwc, river, Mir) | the desktop's own shortcuts work here, also while the pointer is away |
+| No inhibitor (labwc, river, Mir) | the desktop's own shortcuts work here, also while the pointer is away: Alt+Tab changes the program on this computer |
 | Two programs share an edge, or a panel lies there | the last pixel of an edge that leads somewhere is ours, as today. A panel can still be clicked beside it |
 | KDE answers `Release`, but keeps the input | as on GNOME: when the input stops counts, not the answer; then the socket, then the session |
 
 ## Limits that stay
 
 - Touchpad gestures do not cross. Neither way tells them.
-- KDE 6.3 of Debian 13, and all before 6.6: the same code, untried unless the tools get it to run.
+- One seat: with two mice and two pointers on one computer, only the first can cross.
+- KDE 6.3 of Debian 13 and 6.4 of Leap 16.0: the same code, untried unless the tools get it to run.
 - GNOME 51 loses a drag at the edge now and then, with every way that was tried. Without a capture none hangs. The cause seems to be in GNOME: it hides the pointer while the input is captured. Not proven.
 - What is held in a program of Wayland is known only on GNOME 46 to 50 (the strip of 04e), and on sway and the like if the tries show it.
 - Fine wheels, Num Lock and layouts: as in 04f.
 
 ## Stop here
 
-- **Step 1:** two working days for the tries. If, on 6.8 or 6.7, fewer than 20 of 20 crossings and ways back work, or the input does not come home after a killed portal, or more drags hang than with the library, and the cause is not found
-  in that time: KDE keeps the library, step 2 does not come, and we ask again whether strips are the way for KDE.
-- **Step 2:** if more than 20 of 140 drags hang on 51.0 with what gets merged, it waits for Ubuntu 26.10 to get 51.2.
-- **Step 3:** three working days until 20 of 20 on sway 1.9, 1.12 and labwc. If not, the library's layer shell stays. 503 of the 600 KB are won by then.
-- None of the steps changes the queue, the rules of a push or `Repair`. If one needs to, it is too big: back to this plan.
+- **Step 1:** two working days for the tries. If, on 6.8 or 6.7, fewer than 100 of 100 crossings and ways back of the bare pointer work, or the input does not come home after a killed portal or for a lock screen, or more than
+  10 drags in 140 hang above what hangs with the library, and the cause is not found in that time: KDE keeps the library, step 2 does not come, and we ask again whether strips are the way for KDE.
+- **Step 2:** 9 and 19 of 140 hung in two tries, so one try of 140 says little. It is tried with 280 rounds on 51.0. More than 55 that hang: it waits for Ubuntu 26.10 to get 51.2.
+- **Step 3:** three working days until 100 of 100 of the bare pointer, and 20 of 20 of all else, on sway 1.9, 1.12 and labwc. If not, the library's layer shell stays. The 503 KB of step 2 are won by then.
+  The prototype of 04e managed 18 of 20 there. **Why the two failed was never written down** (a missing lock would fit), so the first try has to show them or their cause.
+- None of the steps changes the queue, the rules of a push or `Repair`. If one needs to, it is too big: back to this plan. The place in `Captured::Push` and what `on_injected` in `sending.rs` makes of it are not
+  meant: the height needs both, and the pull request for GNOME has done it.
 
 ## Decided
 
@@ -164,4 +199,5 @@ Planted mistakes, at least: no `Enable` after new edges; GNOME's name on KDE; a 
 - [layer shell](https://wayland.app/protocols/wlr-layer-shell-unstable-v1), [pointer constraints](https://wayland.app/protocols/pointer-constraints-unstable-v1), [relative pointer](https://wayland.app/protocols/relative-pointer-unstable-v1),
   [shortcuts inhibitor](https://wayland.app/protocols/keyboard-shortcuts-inhibit-unstable-v1), [xdg-output](https://wayland.app/protocols/xdg-output-unstable-v1), with their tables of desktops
 - KDE bug [523515](https://bugs.kde.org/show_bug.cgi?id=523515); [xdg-desktop-portal-hyprland 1.4.0](https://github.com/hyprwm/xdg-desktop-portal-hyprland/releases/tag/v1.4.0)
+- How sway and labwc deal with a lock and the keyboard: told by the reviewer of this plan in own words. Whoever writes step 3 does not open their sources. KWin: [D13492](https://phabricator.kde.org/D13492)
 - The tries: 04e ("GNOME 51", "Tried again on GNOME 51.2"), 04f (sizes; KDE run 51777385810)
