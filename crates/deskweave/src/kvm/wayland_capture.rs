@@ -44,6 +44,11 @@ use crate::features::Reason;
 
 const LEFT_BUTTON: u16 = 0x110;
 
+/// The desktop does not say whose motion took the input. So long after the last thing that we injected
+/// it is taken for that, and later for a hand. On GNOME ours came back within 1 ms, and within 44 ms on a
+/// computer with far too much to do.
+const OURS: Duration = Duration::from_millis(250);
+
 const TERMINATE_TRY: Duration = Duration::from_millis(100);
 const TERMINATE_TRIES: u32 = 15;
 
@@ -278,6 +283,8 @@ pub struct WaylandCapture {
     missed: Vec<u16>,
     /// The edge that took the input last.
     edge: Edge,
+    /// When something of the computer that drives this one was injected last.
+    injected: Option<Instant>,
     drag: Drag,
     #[cfg(all(feature = "kvm-portal", feature = "notifications"))]
     say_stuck: fn(),
@@ -375,6 +382,7 @@ impl WaylandCapture {
             pressed: Vec::new(),
             missed: Vec::new(),
             edge: Edge::Left,
+            injected: None,
             #[cfg(all(feature = "kvm-portal", feature = "notifications"))]
             say_stuck: || drop(tokio::task::spawn_local(crate::notify::linux::say_stuck())),
         }
@@ -415,6 +423,24 @@ impl WaylandCapture {
     pub async fn release(&mut self) {
         if !matches!(self.mode, Mode::Repairing(_)) {
             self.give_back().await;
+        }
+    }
+
+    pub fn is_away(&self) -> bool {
+        match &self.inner {
+            #[cfg(feature = "kvm-portal")]
+            Inner::Portal(portal) => portal.is_away(),
+            Inner::Library(_) => false,
+        }
+    }
+
+    /// The computer that drives this one is about to send something, so a push here ends. With our own
+    /// portal it waits until home has the input. With the library its first motion or key can get lost,
+    /// and a key can hang.
+    pub async fn injected(&mut self) {
+        self.injected = Some(Instant::now());
+        if matches!(self.mode, Mode::Pushing(..)) {
+            self.release().await;
         }
     }
 
@@ -666,10 +692,21 @@ impl WaylandCapture {
                 }
                 Ok(Told::Lost) => {
                     self.release().await;
-                    None
+                    Some(Captured::Home)
                 }
-                Ok(Told::Home) => self.repair(Seen::Home).await,
+                Ok(Told::Home) => self.repair(Seen::Home).await.or(Some(Captured::Home)),
                 Ok(Told::Begin(edge)) => self.begin(edge).await,
+                // Soon after something was injected it can be from there, also when the other computer has just
+                // left with a key held. Later it is a hand, which gets the input back with its first key.
+                Ok(Told::Input(Event::Keyboard(KeyboardEvent::Key { key, state, .. })))
+                    if self.mode != Mode::Driving
+                        && self.injected.is_some_and(|at| at.elapsed() < OURS)
+                        && self.is_away() =>
+                {
+                    let pressed = state != 0;
+                    let code = u16::try_from(key).ok();
+                    code.map(|code| Captured::Swallowed { code, pressed })
+                }
                 Ok(Told::Input(event)) => match (self.button(&event).await, self.mode) {
                     (Some(captured), _) => Some(captured),
                     (_, Mode::Free | Mode::Repairing(_)) => None,
@@ -778,9 +815,15 @@ impl WaylandCapture {
             return self.drag(DragSeen::Edge(edge)).await;
         }
         self.push_ends();
-        if !self.watch.driven && self.watch.open.contains(&edge) {
-            self.mode = Mode::Pushing(edge, Instant::now() + PUSH_GAP);
-            let now = Instant::now();
+        let now = Instant::now();
+        let may_push = match self.watch.driven {
+            true => {
+                self.watch.hand.contains(&edge) && self.injected.is_none_or(|at| now >= at + OURS)
+            }
+            false => self.watch.open.contains(&edge),
+        };
+        if may_push {
+            self.mode = Mode::Pushing(edge, now + PUSH_GAP);
             match &mut self.strip {
                 Some((at, _, until)) if *at == edge => {
                     if self.trust.proven {
@@ -1335,6 +1378,39 @@ mod tests {
         assert_eq!(c.mode, Mode::Driving);
     }
 
+    #[tokio::test]
+    async fn while_driven_only_what_was_not_injected_is_a_push() {
+        let mut c = gnome(asked_again).await;
+        c.watch.driven = true;
+        c.watch.back = Some(Edge::Right);
+        c.watch.hand = vec![Edge::Right, Edge::Top];
+
+        // More than twice the 44 ms that were measured.
+        c.injected = Some(Instant::now() - Duration::from_millis(100));
+        assert_eq!(c.begin(Edge::Right).await, Some(Captured::AtBackEdge));
+        assert_eq!(c.begin(Edge::Top).await, None);
+        assert_eq!(c.mode, Mode::Free, "given back at once");
+
+        c.injected = Some(Instant::now() - OURS);
+        assert_eq!(c.begin(Edge::Left).await, None);
+        assert_eq!(c.mode, Mode::Free, "it leads nowhere");
+        c.ask = Some(free);
+        for edge in [Edge::Right, Edge::Top] {
+            assert_eq!(c.begin(edge).await, None);
+            assert!(c.asking.is_some(), "whether a hand holds something");
+            let (time, dx, dy) = (0, 3.0, 0.0);
+            let out = Event::Pointer(PointerEvent::Motion { time, dx, dy });
+            assert!(matches!(
+                c.push(edge, out).await,
+                Some(Captured::Push { .. })
+            ));
+            assert!(matches!(c.mode, Mode::Pushing(..)));
+            c.injected().await;
+            assert_eq!(c.mode, Mode::Free, "what comes next is not for us");
+            c.injected = None;
+        }
+    }
+
     #[cfg(feature = "kvm-portal")]
     #[test]
     fn a_button_is_not_let_go_before_gnome_has_the_input_again() {
@@ -1364,7 +1440,68 @@ mod tests {
             };
             repair.until += Duration::from_secs(3600); // So only this can end it:
             desk.stops();
+            assert_eq!(soon(c.next()).await, Captured::Home);
             assert_eq!(soon(c.next()).await, Captured::GiveRelease(LEFT));
+        });
+    }
+
+    #[cfg(feature = "kvm-portal")]
+    #[test]
+    fn it_tells_when_the_desktop_itself_took_the_input_home() {
+        use crate::kvm::edge_portal::tests::{ready, soon, takes, try_all};
+        try_all(async {
+            let (desk, mut portal) = ready("46.0").await;
+            takes(&desk, &mut portal, 1).await;
+            let mut c = WaylandCapture::with(Inner::Portal(Box::new(portal)), None);
+            c.mode = Mode::Pushing(Edge::Right, Instant::now() + Duration::from_secs(3600));
+            assert!(c.is_away());
+            desk.says("Deactivated", 1, (0.0, 0.0)).await;
+            assert_eq!(soon(c.next()).await, Captured::Home);
+            assert!(!c.is_away());
+        });
+    }
+
+    #[cfg(feature = "kvm-portal")]
+    #[test]
+    fn soon_after_an_injection_it_tells_which_key_did_not_get_home() {
+        use crate::kvm::edge_portal::tests::{ready, soon, try_all};
+        try_all(async {
+            // Also when control has just ended, and not for a hand that types while controlled.
+            for (driven, ours) in [(true, true), (false, true), (true, false), (false, false)] {
+                let (desk, portal) = ready("46.0").await;
+                let mut c = WaylandCapture::with(Inner::Portal(Box::new(portal)), None);
+                c.watch.driven = driven;
+                c.injected = Some(Instant::now() - if ours { Duration::ZERO } else { OURS });
+                let (time, key, state) = (0, 30, 0);
+                desk.sends(
+                    Some(1),
+                    &[Event::Keyboard(KeyboardEvent::Key { time, key, state })],
+                );
+                desk.says("Activated", 1, (1920.0, 300.0)).await;
+                if ours {
+                    let (code, pressed) = (30, false);
+                    let told = soon(c.next()).await;
+                    assert_eq!(told, Captured::Swallowed { code, pressed });
+                }
+                assert_eq!(soon(c.next()).await, Captured::Home);
+            }
+        });
+    }
+
+    #[cfg(feature = "kvm-portal")]
+    #[test]
+    fn a_key_for_the_other_computer_is_never_one_that_did_not_get_home() {
+        use crate::kvm::edge_portal::tests::{ready, soon, takes, try_all};
+        try_all(async {
+            let (desk, mut portal) = ready("46.0").await;
+            takes(&desk, &mut portal, 1).await;
+            let mut c = WaylandCapture::with(Inner::Portal(Box::new(portal)), None);
+            c.mode = Mode::Driving;
+            c.injected = Some(Instant::now());
+            let (time, key, state) = (0, 30, 1);
+            let key = Event::Keyboard(KeyboardEvent::Key { time, key, state });
+            desk.sends(None, std::slice::from_ref(&key));
+            assert_eq!(Some(soon(c.next()).await), captured(key));
         });
     }
 
