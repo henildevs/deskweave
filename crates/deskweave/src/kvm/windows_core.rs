@@ -525,6 +525,15 @@ mod tests {
         ] {
             assert_eq!(sends(&mut core, &mut keys, key(it, pressed)), (sent, None));
         }
+        // The second time, too, home hears nothing of it.
+        for (it, pressed) in [
+            (MADE_UP_CTRL, true),
+            (ALT_GR, true),
+            (MADE_UP_CTRL, false),
+            (ALT_GR, false),
+        ] {
+            assert!(!does(&mut core, key(it, pressed)).0);
+        }
         assert!(core.leave(Instant::now()) && core.has_left(Instant::now()));
 
         // The pointer comes home while AltGr is held.
@@ -846,6 +855,8 @@ mod tests {
                 assert_eq!(does(&mut core, key(it, pressed)), (true, vec![]));
             }
         }
+        // A key of its own without a place, louder, does go there.
+        assert_eq!(does(&mut core, key((0xAF, 0), true)).1, [typed(115, true)]);
         // Alt was let go first, so Print Screen comes up at another place.
         assert_eq!(
             does(&mut core, key((0x2C, 0x54), true)).1,
