@@ -117,6 +117,20 @@ function Install($file, $expected = 0) {
     $code = Invoke-Program $file '/S'
     if ($code -ne $expected) { throw "$file ends with $code, not with $expected" }
 }
+# The same, while another program (a virus scanner, say) holds a new file: until the files have changed places for a second, or to the end.
+function Install-Held($file, $expected, [switch] $ToTheEnd) {
+    $process = Start-Process $file '/S' -PassThru
+    $null = $process.Handle
+    $held = Wait-Until 'its new file' { try { [IO.File]::Open("$place\deskweave-new\licences.txt", 'Open', 'Read', 'None') } catch {} }
+    if (!$ToTheEnd) {
+        $null = Wait-Until 'the old files go' { Test-Path "$place\deskweave-old" }
+        Start-Sleep 1
+        $held.Close()
+    }
+    if (!$process.WaitForExit(60000)) { $process.Kill(); throw "$file does not end" }
+    $held.Close()
+    if ($process.ExitCode -ne $expected) { throw "$file ends with $($process.ExitCode), not with $expected" }
+}
 # It copies itself into the temporary folder, and the copy goes on alone.
 function Get-Uninstaller { Get-Process | Where-Object Path -like '*\~nsu*' }
 function Remove-Weave {
@@ -186,8 +200,16 @@ function Assert-Connected {
 }
 
 try {
-    Step "installing $oldVersion without a word"
-    Install $Old
+    Step 'the first time, and another program holds a new file'
+    Install-Held $Old 2 -ToTheEnd
+    # Only what was held can still be there.
+    $left = (Get-ChildItem -Recurse -File $place -ErrorAction Ignore).FullName
+    if ($left -and $left -ne "$place\deskweave-new\licences.txt") { throw "left: $left" }
+    foreach ($gone in $key, $link) { if (Test-Path $gone) { throw "$gone is there" } }
+    Remove-Item -Recurse $place -ErrorAction Ignore
+
+    Step "installing $oldVersion without a word, and a new file is held for a second"
+    Install-Held $Old 0
     Assert-Installed $oldVersion
     if (Get-Ours) { throw 'it runs, although nobody opened it' }
     if (Test-Path $settings) { throw 'it made settings, although nobody opened it' }
@@ -261,8 +283,15 @@ try {
     $null = New-Item -ItemType Directory "$place\deskweave-old"
     Move-Item "$place\deskweave-ui.exe" "$place\deskweave-old"
     $held = [IO.File]::Open("$place\licences.txt", 'Open', 'Read', 'None')
-    Install $Old 2
+    $installer = Start-Process $Old -PassThru
+    $null = $installer.Handle
+    $page = Get-Page
+    Press $page ([Win]::GetDlgItem($page, 1))
+    $box = Wait-Until 'it says so' { $box = [Win]::FindWindow('#32770', $name); if ([Win]::Text($box) -match 'Another program holds') { $box } } 40
+    Press $box ([Win]::GetDlgItem($box, 2)) # Cancel
+    if (!$installer.WaitForExit(10000) -or $installer.ExitCode -ne 2) { throw 'it does not end with 2' }
     $held.Close()
+    $null = Wait-Until 'the old app is open again' { (Get-Ours | Where-Object Name -eq deskweave-ui).MainWindowTitle }
     if ((Get-State $place) -ne $state) { throw 'something has changed' }
     Assert-Installed $newVersion
 
@@ -282,6 +311,11 @@ try {
     if ((Get-State $place | Out-String) -notlike "*$($state.Split("`n")[0])*") { throw 'something has changed' }
     Install $New
     if ((Get-State $place) -ne $state) { throw 'something is left' }
+
+    Step 'an update that brings a file, and a new one is held for a second'
+    Remove-Item "$place\licence.txt"
+    Install-Held $New 0
+    if ((Get-State $place) -ne $state) { throw 'something is missing' }
 
     Step 'an update on a full disk'
     $free = (Get-Volume -FilePath $at).SizeRemaining
@@ -323,6 +357,7 @@ try {
     Assert-Connected
 
     Step 'removing it with a click, and the settings, too'
+    Set-ItemProperty $run $name '"C:\elsewhere\deskweaved.exe"' # the start at login of another copy
     $null = New-Item -ItemType Directory "$folder\elsewhere"
     'mine' | Set-Content "$folder\elsewhere\mine.txt"
     $null = New-Item -ItemType Junction "$settings\elsewhere" -Target "$folder\elsewhere"
@@ -332,6 +367,7 @@ try {
     Start-Sleep -Milliseconds 300
     Press $page ([Win]::GetDlgItem($page, 1))
     Wait-Until 'all is gone' { !(Test-Path $place) -and !(Test-Path $settings) -and !(Test-Path $key) -and !(Get-Uninstaller) } | Out-Null
+    if ((Get-ItemProperty $run).$name -ne '"C:\elsewhere\deskweaved.exe"') { throw 'the start at login of another copy is gone' }
     if (!(Test-Path "$folder\elsewhere\mine.txt")) { throw 'it deleted something outside of its folders' }
     if (Get-Ours) { throw 'it still runs' }
     Step 'good'

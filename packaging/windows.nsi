@@ -84,7 +84,7 @@ UninstPage custom un.Start un.Chosen
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
-; Every file. What is no longer in a later version has to stay in the steps TAKE and GIVE_BACK.
+; Every file. A name that a later version no longer has stays in this list: an older one is still updated and removed.
 !macro FILES do
   !insertmacro ${do} "deskweaved.exe"
   !insertmacro ${do} "deskweave.exe"
@@ -95,11 +95,10 @@ UninstPage custom un.Start un.Chosen
   !insertmacro ${do} "font-license.txt"
 !macroend
 
-; Each of these three can be repeated: what is done already, it leaves alone.
+; Each of these can be repeated: what is done already, it leaves alone. ChangePlaces knows which one is right at what time.
 !macro TAKE file ; Windows allows another name also for a program that runs
   ${If} $Failed == ""
   ${AndIf} ${FileExists} "$INSTDIR\${file}"
-  ${AndIfNot} ${FileExists} "${OLD}\${file}"
     ClearErrors
     Rename "$INSTDIR\${file}" "${OLD}\${file}"
     ${If} ${Errors}
@@ -117,16 +116,16 @@ UninstPage custom un.Start un.Chosen
     ${EndIf}
   ${EndIf}
 !macroend
-!macro GIVE_BACK file
-  ${IfNot} ${FileExists} "${NEW}\${file}" ; so the one in its place is new. While removing there is no such folder
+!macro PUT_BACK file ; $0: one could not go
+  ${If} ${FileExists} "$INSTDIR\${file}"
+    ClearErrors
     Rename "$INSTDIR\${file}" "${NEW}\${file}"
-  ${EndIf}
-  ${If} ${FileExists} "${OLD}\${file}"
-    Rename "${OLD}\${file}" "$INSTDIR\${file}"
+    ${If} ${Errors}
+      StrCpy $0 1
+    ${EndIf}
   ${EndIf}
 !macroend
-
-; After an earlier time that was cut off while the files changed places. With one in its place, it does nothing.
+; With one in its place, it does nothing.
 !macro BRING_BACK file
   Rename "${OLD}\${file}" "$INSTDIR\${file}"
 !macroend
@@ -291,9 +290,10 @@ FunctionEnd
 
 ; Old files out, new ones in. $Failed: another program holds one of them, all is as before, and the person gave up.
 Function ${un}ChangePlaces
-  !insertmacro FILES BRING_BACK
+  !insertmacro FILES BRING_BACK ; an earlier time may have been cut off
+  StrCpy $2 "" ; 1: what was left by an earlier time is gone
+  StrCpy $3 "" ; 1: all old files are out, so what is in their place is new. Else it is old
   ${Do}
-    StrCpy $2 "" ; 1: what was left by an earlier time is gone
     ${For} $1 1 20
       StrCpy $Failed ""
       ${If} $2 == ""
@@ -303,10 +303,15 @@ Function ${un}ChangePlaces
           StrCpy $Failed 1
         ${Else}
           StrCpy $2 1
-          CreateDirectory "${OLD}"
         ${EndIf}
       ${EndIf}
-      !insertmacro FILES TAKE
+      CreateDirectory "${OLD}"
+      ${If} $3 == ""
+        !insertmacro FILES TAKE
+        ${If} $Failed == ""
+          StrCpy $3 1
+        ${EndIf}
+      ${EndIf}
       !insertmacro FILES PUT
       ${If} $Failed == ""
         Return
@@ -314,7 +319,16 @@ Function ${un}ChangePlaces
       Sleep 500 ; a virus scanner looks at new files for a moment
     ${Next}
     ${For} $1 1 20
-      !insertmacro FILES GIVE_BACK
+      ${If} $3 == 1
+        StrCpy $0 ""
+        !insertmacro FILES PUT_BACK
+        ${If} $0 == ""
+          StrCpy $3 ""
+        ${EndIf}
+      ${EndIf}
+      ${If} $3 == ""
+        !insertmacro FILES BRING_BACK
+      ${EndIf}
       RMDir "${OLD}" ; only if it is empty
       ${IfNot} ${FileExists} "${OLD}\*.*"
         ${ExitFor}
@@ -322,8 +336,9 @@ Function ${un}ChangePlaces
       Sleep 200
     ${Next}
     MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Another program holds a file in$\r$\n$INSTDIR$\r$\n$\r$\nIt may be a virus scanner. Wait a moment, then press Retry.$\r$\n$\r$\nNothing was changed so far." /SD IDCANCEL IDRETRY +2
-    Return
+    ${Break}
   ${Loop}
+  !insertmacro FILES BRING_BACK ; as many as can, if not all could go back
 FunctionEnd
 !macroend
 !insertmacro SHARED ""
@@ -427,6 +442,10 @@ Section
     Call ChangePlaces
   ${EndIf}
   ${If} $Failed != ""
+    ${IfNot} ${Silent}
+    ${AndIf} ${FileExists} "$INSTDIR\deskweave-ui.exe"
+      Exec '"$INSTDIR\deskweave-ui.exe"' ; it was asked to end, and nothing has changed
+    ${EndIf}
     Call GiveUp
   ${EndIf}
   RMDir "${NEW}"
@@ -489,10 +508,9 @@ Section Uninstall
     Quit
   ${EndIf}
 
-  ; The start at login. Another program may have the same name there.
+  ; The start at login, but not that of a copy somewhere else.
   ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${NAME}"
-  StrCpy $0 $0 "" -16
-  ${If} $0 == '\deskweaved.exe"'
+  ${If} $0 == '"$INSTDIR\deskweaved.exe"'
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${NAME}"
   ${EndIf}
   Delete "$SMPROGRAMS\${NAME}.lnk"

@@ -516,11 +516,11 @@ Both removed everything they had installed. NSIS is not on GitHub's machine, so 
 **19i as built.** `scripts/windows-installer.ps1` makes `deskweave-windows-x86_64.exe` from the three programs and the licences, `packaging/windows.nsi` says what it does.
 
 - **Nothing is half there.** All new files are written beside the old ones, into `deskweave-new`. Then the programs are asked to end: `deskweave stop`, and `taskkill` without force for the
-  app. After 10 s it says what to do, with Retry and Cancel. Only then the files change places, by a new name on the same disk, and the old ones go. If one step fails, all go back. It
+  app. After 10 s it says what to do, with Retry and Cancel, and after Cancel the old app opens again. Only then the files change places, by a new name on the same disk, and the old ones go. If one step fails, all go back. It
   asks for twice the room before it writes, and starts only once at a time. What a cut in between leaves behind, the next start puts right.
 - **Where:** `%LOCALAPPDATA%\Programs`, always. It ignores `/D=`, because files are deleted there. Run "as administrator" it stops: it would install for that person, and our programs refuse to run that way.
 - **Removing** takes the programs, the entries and the start at login. Settings, key and paired devices stay, unless the box is ticked. Links in there are not followed: `RMDir /r` of NSIS does
-  follow them, so it is not used at all (R18).
+  follow them, so it is not used at all (R18). A quiet removal (`/S`) that fails still ends with 0: the uninstaller goes on in a copy of itself, and NSIS does not wait for it.
 - **The installer itself is a 32-bit program,** because NSIS has no other. What it installs has 64 bits.
 - **Light, dark and high contrast.** In dark the buttons stay light: Windows has no documented way to dark ones. The picture is there in five sizes, for 100 to 200 percent.
 - **Going back** to an older version is possible; it says which version takes the place of which.
