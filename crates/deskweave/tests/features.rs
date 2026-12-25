@@ -224,6 +224,43 @@ fn taking_away_works_even_if_it_cannot_be_saved() {
     }
 }
 
+/// It may have been given when the right was gone already, and Weave ended before it knew.
+#[test]
+#[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+fn a_start_without_the_right_forgets_the_permissions_of_the_desktop() {
+    for (is_paused, is_locked) in [(false, false), (false, true), (true, false)] {
+        let tmp = DaemonGuard::new_temp();
+        let [config, data, run] = ["config", "data", "run"].map(|d| tmp.path().join(d));
+        for dir in [&config, &data] {
+            fs::create_dir(dir).expect("mkdir");
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).expect("chmod");
+        }
+        let saved = json!({ "paused": is_paused });
+        fs::write(config.join("config.json"), saved.to_string()).expect("write config");
+        let files = ["capture.token", "kvm-restore-token"].map(|name| data.join(name));
+        for file in &files {
+            fs::write(file, "saved").expect("write");
+        }
+        let policy = tmp.path().join("policy.json");
+        let off = json!({ "off": ["kvm-receive", "kvm-send"] });
+        fs::write(&policy, off.to_string()).expect("write policy");
+        fs::set_permissions(&policy, fs::Permissions::from_mode(0o644)).expect("chmod");
+        let opts = DaemonOptions {
+            mdns: true, // keeps the helper from writing its own config
+            mdns_port: Some(common::free_udp_port()),
+            policy: is_locked.then_some(policy),
+            ..DaemonOptions::default()
+        };
+        let d = DaemonGuard::start_with_dirs(tmp, opts, config, data, run);
+        // It answers when it has begun.
+        let answer = d.ipc_call("kvm", Map::new());
+        assert_eq!(answer.error.is_some(), is_locked);
+        let left = files.map(|file| fs::read_to_string(file).expect("read"));
+        let expected = if is_paused { "saved" } else { "" };
+        assert_eq!(left, [expected; 2], "locked: {is_locked}");
+    }
+}
+
 #[test]
 // Windows keeps the policy in the registry, see `windows_policy.rs`.
 #[cfg(all(unix, feature = "clipboard", feature = "kvm"))]

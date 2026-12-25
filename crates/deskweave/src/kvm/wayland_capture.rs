@@ -1194,6 +1194,27 @@ mod tests {
         }
     }
 
+    /// The library waits for the answer, so the rest must not wait for the library.
+    #[tokio::test]
+    async fn the_library_may_ask_for_each_other_set_of_edges() {
+        use Edge::{Left, Right};
+        let at = |edges: &[Edge]| Watch {
+            placed: edges.to_vec(),
+            ..Watch::default()
+        };
+        let mut c = gnome(free).await;
+        for (before, now, asks) in [
+            (&[][..], &[Right][..], true),
+            (&[Right], &[Right], false),
+            (&[Right], &[Left], true),
+            (&[Right, Left], &[Right], true),
+            (&[Right, Left], &[Left, Right], false),
+        ] {
+            c.watch(&at(before)).await.expect("watch");
+            assert_eq!(c.may_ask(&at(now)), asks, "{before:?} {now:?}");
+        }
+    }
+
     #[tokio::test]
     async fn a_button_that_home_holds_is_let_go_there() {
         let mut c = gnome(free).await;
@@ -1433,6 +1454,27 @@ mod tests {
             assert_eq!(c.mode, Mode::Free, "what comes next is not for us");
             c.injected = None;
         }
+    }
+
+    /// It must not begin again by itself: it may have been somebody who stopped it.
+    #[cfg(feature = "kvm-portal")]
+    #[test]
+    fn where_the_permission_is_saved_an_end_is_no_change() {
+        use crate::kvm::edge_portal::tests::{ready, try_all};
+
+        try_all(async {
+            for (version, end) in [("50.1", Captured::Anew), ("51.2", Captured::Ended)] {
+                let (desk, portal) = ready(version).await;
+                let mut c = WaylandCapture::with(Inner::Portal(Box::new(portal)), None);
+                let other = Watch {
+                    placed: vec![Edge::Left],
+                    ..Watch::default()
+                };
+                assert!(!c.may_ask(&other), "only the library waits");
+                desk.ends().await;
+                assert_eq!(c.soon().await, end);
+            }
+        });
     }
 
     #[cfg(feature = "kvm-portal")]

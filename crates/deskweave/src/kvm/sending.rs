@@ -37,7 +37,7 @@ fn starting() -> Reason {
 }
 
 fn stopped() -> Reason {
-    let text = "the desktop ended it, or somebody stopped it here; after a lock it comes back by itself, else allow control again";
+    let text = "the desktop ended it, or somebody stopped it here; after a lock it comes back by itself if the desktop has saved the permission; else allow control again";
     Reason::new("control_stopped", text)
 }
 
@@ -68,7 +68,7 @@ struct Driven {
 
 pub(super) struct Sending {
     /// The settings, `receive` aside.
-    config: KvmConfig,
+    pub(super) config: KvmConfig,
     pub(super) capture: Capture,
     /// The button that [`KvmManager::missed_release`] has pressed here, and must let go.
     pressed: Option<u16>,
@@ -2895,6 +2895,10 @@ mod tests {
             }
             assert_eq!(h.rig.mgr.status_json()["captureReason"], "no");
             assert_eq!(h.capture.take(), ["close"]);
+            // One that begins may ask as well, and only once.
+            h.rig.mgr.sending.opening = false;
+            h.rig.mgr.apply_config(settings("right")).await;
+            assert!(h.rig.mgr.sending.opening);
             // It is needed to come home.
             let mut h = Home::driving().await;
             h.capture.asks.set(true);
@@ -2902,6 +2906,38 @@ mod tests {
             more.neighbours.insert("left".into(), "another".into());
             h.rig.mgr.apply_config(more).await;
             assert!(!h.capture.asks.get() && h.rig.mgr.sending.capture.is_open());
+        };
+        tokio::task::LocalSet::new().run_until(test).await;
+    }
+
+    #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+    #[tokio::test]
+    async fn the_pointer_is_home_when_the_desktop_ends_the_capture() {
+        let mut h = Home::driving().await;
+        h.captured(Captured::Ended).await;
+        assert_eq!(h.state(), "home");
+    }
+
+    #[tokio::test]
+    async fn a_question_while_somebody_is_here_holds_nothing_up() {
+        let test = async {
+            let mut h = Home::driven().await;
+            let (ctl_tx, mut ctl) = mpsc::unbounded_channel();
+            h.rig.mgr.ctl_tx = ctl_tx;
+            h.rig.mgr.sending.opening = false;
+            h.capture.asks.set(true);
+            let mut more = settings("right");
+            more.neighbours.insert("top".into(), "another".into());
+            h.rig.mgr.apply_config(more.clone()).await;
+            assert!(h.capture.asks.get() && h.rig.mgr.sending.opening);
+            // No second question before the first one is answered, and none for a right that is gone.
+            more.send = false;
+            h.rig.mgr.apply_config(more).await;
+            h.rig
+                .mgr
+                .handle_ctl(ctl.recv().await.expect("an answer"))
+                .await;
+            assert!(!h.rig.mgr.sending.opening);
         };
         tokio::task::LocalSet::new().run_until(test).await;
     }

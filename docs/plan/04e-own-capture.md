@@ -220,16 +220,19 @@ prototype worked in 18 of 20 rounds, and bytes are no reason for it: it takes 83
 
 ## The permission
 
-- Version 2 of the portal gives a token at each start. It is good once, so the new one is saved each time: `capture.token` in the data
+- Version 2 of the portal gives a token at each start. By the documents of the portal it is good once, so the new one is saved each time (GNOME 51.2 took an old one, too, 3 of 3 times): `capture.token` in the data
   folder, mode 0600, written to a new file and renamed. It is good only for this user on this desktop, and is never logged.
-- No file, a broken one, or one that the desktop does not know: it asks. We never ask twice in one start. If nothing new comes, the file is emptied.
-- Nobody may be controlled from here, and nobody may control this computer: the session ends and the file goes. An admin lock counts first, as today. A
-  pause keeps it. Whoever is only controlled needs a capture, too, for the way home, so the file stays while one of the two is allowed.
+- No file, a broken one, or one that the desktop does not know: it asks. We never ask twice in one start. After a "no", or if nothing new comes, the file is emptied, also if there was none.
+  So Weave knows afterwards that somebody said no, and does not ask again after a lock when another computer comes in. It asks when one of the two is allowed again, or at the next start.
+- Nobody may be controlled from here, and nobody may control this computer: the session ends and the file is emptied. It is looked at again after each
+  answer of the desktop, which may come when the right is gone already, and at each start, also when an administrator has locked both. A pause keeps it. Whoever is only controlled
+  needs a capture, too, for the way home, so it stays while one of the two is allowed. The permission to be controlled (`kvm-restore-token`) goes the same way with `be-controlled`.
 - **The session ends.** GNOME does not say why, and another one would begin without a question. So the rule is that of plan 04f, step 2: Weave asks GNOME for
   0.7 s whether the screen is locked. If it is, the capture begins again when it is unlocked, by itself: Weave waits for GNOME's word (`ActiveChanged`), without a
-  timer. If it is not, somebody stopped it, and it stays off until one of the two is allowed again or Weave starts again. Another setting does not begin it.
+  timer. If it is not, somebody stopped it, and it stays off until one of the two is allowed again or Weave starts again. Another setting does not begin it, but the end of a pause does.
 - Without a saved permission it stays off after a lock, too. GNOME would ask after each lock, and nobody has asked for that.
-- Weave that starts at a locked screen waits for the unlock. GNOME would refuse, and the permission would be used up.
+- Weave that starts at a locked screen waits for the unlock, as GNOME would refuse. If the lock comes while it opens, GNOME refuses or its portal ends. So after each failure Weave asks for 0.7 s
+  over a new connection whether the screen is locked. If it is, nobody has said no: the permission stays, and it begins again at the unlock.
 - Tried on GNOME 51 with xdg-desktop-portal 1.21.1: 3 of 3 starts did not ask, and were ready after 6 to 77 ms. GNOME 46 and
   50: 3 of 3 asked.
 
@@ -245,7 +248,7 @@ prototype worked in 18 of 20 rounds, and bytes are no reason for it: it takes 83
 | GNOME's own "Stop" in the bar, while the pointer is on the other computer | **0** | home at once, and it stays off: after another setting and after a lock, too. Allowed again: back, without a question |
 | GNOME's part behind the portal is killed | **0** | the same: it looks like a stop |
 | GNOME does not know the permission | 1 | "no": off, the file is empty. Allowed again: it asks once more |
-| `control` is taken away, then `be-controlled` too | 0 | the capture ends; the file goes with the second one |
+| `control` is taken away, then `be-controlled` too | 0 | the capture ends; the permission goes with the second one |
 
 GNOME shows the capture in its bar only while the pointer is away. In between, "Stop" there ends only the control of this computer.
 Runs 51833589900, 51834498673, 51835593714 and 51836303941 of the fork.

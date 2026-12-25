@@ -16,6 +16,8 @@
   megabytes of memory.
 - GNOME 51.2 and later asks only once whether Weave may capture the mouse and the keyboard, if "Remember this selection" stays ticked. Before, it
   asked at each start and after each lock. After a lock you can also control other computers again right away.
+- When you allow nobody any more to control a computer with GNOME or KDE, Weave forgets the permission of the desktop, too. When you allow it
+  again, the desktop asks again.
 
 ## 0.2.0
 

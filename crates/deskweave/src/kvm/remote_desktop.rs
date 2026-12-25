@@ -34,7 +34,7 @@ use crate::fsutil;
 
 const REMOTE: &str = "org.freedesktop.portal.RemoteDesktop";
 
-/// What the desktop gave the last time, so that it does not ask the user again. Each is good for one start.
+/// What the desktop gave the last time, so that it does not ask the user again. By its documents each is good for one start.
 pub struct Token {
     pub(super) ours: PathBuf,
     /// Up to 0.1 a library kept it, in a file that a real Lan Mouse uses, too.
@@ -61,9 +61,18 @@ impl Token {
         Ok(Self { ours, old: None })
     }
 
-    /// Nobody may be controlled from here any more. The next time the desktop asks.
+    /// Nobody may use it any more: the next time the desktop asks. An empty file, as without one the old one would count.
     pub fn forget(&self) {
-        let _ = std::fs::remove_file(&self.ours);
+        if self.is_saved()
+            && let Err(e) = fsutil::write_private(&self.ours, b"")
+        {
+            log::warn!("kvm: the permission of the desktop stays: {e}");
+        }
+    }
+
+    /// Somebody said no, or does not want it to be saved.
+    pub(super) fn is_empty(&self) -> bool {
+        std::fs::metadata(&self.ours).is_ok_and(|file| file.len() == 0)
     }
 
     /// From now on the old one is not ours: control was off when this version started for the first time.
@@ -92,16 +101,15 @@ impl Token {
     }
 
     /// Saves what a start has brought, in place of the one that it was given.
-    pub(super) fn renew(&self, used: Option<(String, bool)>, started: Option<&mut Results>) {
-        match started.and_then(|started| take::<String>(started, "restore_token")) {
+    pub(super) fn renew(&self, used: Option<(String, bool)>, started: &mut Results) {
+        match take::<String>(started, "restore_token") {
             Some(new) => self.save(&new, used.is_some_and(|(_, is_old)| is_old)),
-            // The one that it was given is used up. With it the next start would ask, by itself.
-            None if used.is_some() => self.save("", false),
-            None => {}
+            // With the one that it was given the next start might ask, by itself.
+            None => self.save("", false),
         }
     }
 
-    fn save(&self, token: &str, was_old: bool) {
+    pub(super) fn save(&self, token: &str, was_old: bool) {
         if let Err(e) = fsutil::write_private(&self.ours, token.as_bytes()) {
             log::warn!("kvm: the desktop will ask again at the next start: {e}");
         } else if let Some(old) = self.old.as_ref().filter(|_| was_old) {
@@ -248,7 +256,7 @@ impl RemoteDesktop {
         let start = call(portal, PATH, REMOTE, "Start", &(session, "", options));
         ask(bus, &start, CALL).await?;
         let mut started = answer(bus, portal, "/start", None).await?;
-        token.renew(saved, Some(&mut started));
+        token.renew(saved, &mut started);
         Ok(())
     }
 

@@ -186,20 +186,9 @@ async fn apply_settings(app: &AppState, also: &[&str], turns_on: bool) -> Option
     if (also.contains(&"kvm") || before.kvm != config.kvm)
         && let Ok(kvm) = &app.kvm
     {
-        let receive = also.contains(&features::KVM_RECEIVE);
-        let capture = receive || also.contains(&features::KVM_SEND);
-        let again = crate::kvm::Allowed { receive, capture };
+        let again = crate::kvm::Allowed::of(also);
         kvm.apply(config.kvm.clone(), turns_on, again).await;
         changes.mark(changes::KVM);
-    }
-    // Not for a pause. Who is only controlled needs the capture, too: the pointer goes home through it.
-    #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
-    if !config.kvm.send
-        && !config.kvm.receive
-        && !app.features.is_paused()
-        && let Ok(token) = crate::kvm::remote_desktop::Token::of_capture()
-    {
-        token.forget();
     }
     #[cfg(feature = "notifications")]
     if also.contains(&"notifications") || before.notifications != config.notifications {

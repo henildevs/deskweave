@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
-mod again;
+pub mod again;
 pub mod capture;
 #[cfg(feature = "drag")]
 pub mod carry;
@@ -29,7 +29,7 @@ mod macos_capture;
 pub mod news;
 pub mod receiver;
 #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
-pub mod remote_desktop;
+mod remote_desktop;
 pub mod sending;
 pub mod service;
 #[cfg(target_os = "linux")]
@@ -105,6 +105,15 @@ pub struct Allowed {
     pub receive: bool,
     /// In both directions: a pointer that has come from another computer goes home through it.
     pub capture: bool,
+}
+
+impl Allowed {
+    /// Among these features.
+    pub fn of(ids: &[&str]) -> Self {
+        let receive = ids.contains(&crate::features::KVM_RECEIVE);
+        let capture = receive || ids.contains(&crate::features::KVM_SEND);
+        Self { receive, capture }
+    }
 }
 
 fn hangs() -> Reason {
@@ -651,11 +660,18 @@ impl KvmManager {
             KvmCtl::BackendOpened(backend) => {
                 self.on_backend_opened(backend).await;
                 #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
-                self.after_opening().await;
+                {
+                    self.forget_permissions();
+                    self.after_opening().await;
+                }
             }
             #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
             KvmCtl::DesktopEnded(end, locked) => self.on_desktop_ended(end, locked),
-            KvmCtl::CaptureOpened(capture) => self.on_capture_opened(capture).await,
+            KvmCtl::CaptureOpened(capture) => {
+                #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+                self.forget_permissions();
+                self.on_capture_opened(capture).await;
+            }
             #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
             KvmCtl::CaptureMayBegin => {
                 (self.sending.stopped, self.sending.failed) = (false, false);
@@ -690,6 +706,8 @@ impl KvmManager {
             self.start_receiving();
         }
         self.configure_sending(config).await;
+        #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+        self.forget_permissions();
     }
 
     /// Turns receiving on. The backend opens in its own task: on GNOME and KDE that waits for the

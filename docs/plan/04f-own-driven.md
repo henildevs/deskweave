@@ -137,6 +137,7 @@ read. Rare modifiers and locks are left out, unless a sample needs them. The tex
 - At the end the socket is closed: both let go of what is held, also if they read it only later.
 
 **The token.** Ours lies in `kvm-restore-token` in the data folder, mode 0600, as `docs/architecture.md` always said. Each is good for one `Start`, which brings the next.
+Since plan 04e, part 3, it is forgotten when nobody may control this computer any more, but not for a pause.
 The library kept its own in `$XDG_CACHE_HOME/lan-mouse/remote-desktop.token` (or `~/.cache`), mode 0644, one line. **It may belong to a real Lan Mouse.** So it is read only if there is none of ours and
 control was on already when the new version started for the first time; else an empty file of ours says "do not look there". The new one is written first, to the disk; then the old file is
 deleted, only the file. After a refusal it stays. Going back to an older Weave asks once.
