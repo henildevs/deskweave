@@ -220,7 +220,7 @@ prototype worked in 18 of 20 rounds, and bytes are no reason for it: it takes 83
 
 ## The permission
 
-- Version 2 of the portal gives a token at each start. By the documents of the portal it is good once, so the new one is saved each time (GNOME 51.2 took an old one, too, 3 of 3 times): `capture.token` in the data
+- Version 2 of the portal gives a token at each start. By the documents of the portal it is good once, so the new one is saved each time (on GNOME 51.2 the same one came each time): `capture.token` in the data
   folder, mode 0600, written to a new file and renamed. It is good only for this user on this desktop, and is never logged.
 - No file, a broken one, or one that the desktop does not know: it asks. We never ask twice in one start. After a "no", or if nothing new comes, the file is emptied, also if there was none.
   So Weave knows afterwards that somebody said no, and does not ask again after a lock when another computer comes in. It asks when one of the two is allowed again, or at the next start.
@@ -248,10 +248,16 @@ prototype worked in 18 of 20 rounds, and bytes are no reason for it: it takes 83
 | GNOME's own "Stop" in the bar, while the pointer is on the other computer | **0** | home at once, and it stays off: after another setting and after a lock, too. Allowed again: back, without a question |
 | GNOME's part behind the portal is killed | **0** | the same: it looks like a stop |
 | GNOME does not know the permission | 1 | "no": off, the file is empty. Allowed again: it asks once more |
+| Locked 10 to 60 ms after Weave starts, 20 times | 1 after the unlock | the lock broke the start off, and the portal knew the permission no more. Before the repair it stayed off as if somebody had said no |
+| Locked 0 to 50 ms after an unlock, 12 times | 0, or 1 of the portal | back each time |
+| A "no", then a lock, and the other computer comes in, 2 times | 0 | the "no" stays |
+| The question is answered when both rights are gone, 2 times | 1 | nothing is saved, also after a restart |
 | `control` is taken away, then `be-controlled` too | 0 | the capture ends; the permission goes with the second one |
 
 GNOME shows the capture in its bar only while the pointer is away. In between, "Stop" there ends only the control of this computer.
-Runs 51833589900, 51834498673, 51835593714 and 51836303941 of the fork.
+If the lock comes within the first 0.1 s of a start, GNOME can leave a question about the control on the screen that belongs to nothing any more. Who answers that one ends GNOME's part of the
+portal, and the capture stays off as after a stop by hand. That is GNOME's error, and rare.
+Runs 51833589900, 51834498673, 51835593714, 51836303941, 51848103702 and 51849744001 of the fork.
 
 **How often it asks, tried with part 2.** Here each new session asks. "Library" is today's way:
 
