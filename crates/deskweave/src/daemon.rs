@@ -299,8 +299,7 @@ async fn serve(
     }
 
     let server_cfg =
-        match tls::build_server_config(identity.cert_der.clone_key(), identity.key_der.clone_key())
-        {
+        match tls::build_server_config(identity.cert_der.clone(), identity.key_der.clone_key()) {
             Ok(c) => c,
             Err(e) => {
                 error!("failed to build TLS server config: {e}");
@@ -308,8 +307,7 @@ async fn serve(
             }
         };
     let client_cfg =
-        match tls::build_client_config(identity.cert_der.clone_key(), identity.key_der.clone_key())
-        {
+        match tls::build_client_config(identity.cert_der.clone(), identity.key_der.clone_key()) {
             Ok(c) => c,
             Err(e) => {
                 error!("failed to build TLS client config: {e}");
@@ -620,16 +618,6 @@ async fn serve(
     0
 }
 
-trait CertClone {
-    fn clone_key(&self) -> Self;
-}
-
-impl CertClone for rustls::pki_types::CertificateDer<'static> {
-    fn clone_key(&self) -> Self {
-        self.clone().into_owned()
-    }
-}
-
 /// Ctrl+Break, or the console is closed: then Windows waits 5 s for our end.
 #[cfg(windows)]
 struct Terminate(CtrlBreak, CtrlClose);
@@ -821,7 +809,7 @@ mod drag_tests {
 
     const PEER: &str = "0123456789abcdef0123456789abcdef";
 
-    /// The files of a daemon that is linked with a computer which takes files.
+    /// The files of a daemon that is linked with a computer which takes files. What comes goes into `dir`.
     fn files(
         allow: &[&str],
         dir: &Path,
@@ -860,7 +848,9 @@ mod drag_tests {
             test_mode: false,
         });
         let config = identity::FilesConfig {
+            receive: true,
             send: true,
+            folder: dir.to_str().expect("a path").to_owned(),
             ..Default::default()
         };
         let limits = PayloadLimits {
@@ -913,6 +903,85 @@ mod drag_tests {
             }
         };
         LocalSet::new().run_until(test).await;
+    }
+
+    /// The list of transfers forgets one when twenty others have ended after it. Here that is the drag before.
+    #[tokio::test]
+    #[cfg(all(target_os = "linux", feature = "icon"))]
+    async fn a_drag_is_told_by_its_own_files_also_when_others_are_forgotten() {
+        use crate::icon::Stage;
+        use crate::kvm::news::{About, Job, News};
+        use serde_json::json;
+        let test = async |waited: u64, is_cancelled: bool| {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let (files, ctx, _link) = files(&[features::FILES_RECEIVE], tmp.path());
+            let link = ctx.registry.borrow().devices[PEER]
+                .link
+                .as_ref()
+                .map(|l| l.id);
+            let comes = |body: serde_json::Value| {
+                let body = body.as_object().expect("a map").clone();
+                let packet = packet::Packet::new(packet::TYPE_SHARE, body);
+                let mut registry = ctx.registry.borrow_mut();
+                registry.handle_packet(PEER, link.expect("a link"), packet);
+            };
+            // Empty files need no connection.
+            let file = |name, of| comes(json!({ "filename": name, "numberOfFiles": of }));
+            let news = RefCell::new(News::default());
+            let said = RefCell::new(Vec::new());
+            // Looks as the icon does, until this is so.
+            let looks_until = async |is_so: &dyn Fn() -> bool| {
+                let begin = Instant::now();
+                loop {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    let registry = ctx.registry.borrow();
+                    let (notes, ..) =
+                        crate::dropped::look(&mut news.borrow_mut(), &registry, &files);
+                    for note in notes.into_iter().filter(|n| n.stage == Stage::End) {
+                        let word = (note.number, note.title);
+                        if !said.borrow().contains(&word) {
+                            said.borrow_mut().push(word);
+                        }
+                    }
+                    if is_so() {
+                        break;
+                    }
+                    assert!(begin.elapsed() < Duration::from_secs(5), "{said:?}");
+                }
+            };
+            let drag = |files, let_go| {
+                news.borrow_mut().entered(PEER, Some(files));
+                news.borrow_mut().let_go(PEER, files, let_go);
+            };
+            let now = Instant::now();
+            drag(1, now);
+            // It had to wait for the small one so long.
+            let before = now.checked_sub(Duration::from_secs(waited));
+            drag(2, before.expect("a time"));
+            file("small", 1);
+            looks_until(&|| said.borrow().len() == 1).await;
+            file("large", 2);
+            let is_found = |about: &About| matches!(about, About::Comes(c) if c.job == Job::Is(2));
+            looks_until(&|| news.borrow().drags.iter().any(|d| is_found(&d.about))).await;
+            if is_cancelled {
+                assert!(files.cancel(2).is_ok());
+            }
+            let texts = 20 - u64::from(is_cancelled);
+            (0..texts).for_each(|n| comes(json!({ "text": n.to_string() })));
+            looks_until(&|| files.found(1).is_none()).await;
+            assert!(files.found(2).is_some());
+            let folder = tmp.path().file_name().expect("a name").display();
+            let mut all = vec![(1, format!("1 file is in {folder}"))];
+            if !is_cancelled {
+                file("its end", 2);
+                looks_until(&|| said.borrow().len() == 2).await;
+                all.push((2, format!("2 files are in {folder}")));
+            }
+            assert_eq!(*said.borrow(), all, "{waited} {is_cancelled}");
+        };
+        for (waited, is_cancelled) in [(0, false), (11, false), (11, true)] {
+            LocalSet::new().run_until(test(waited, is_cancelled)).await;
+        }
     }
 
     #[tokio::test]

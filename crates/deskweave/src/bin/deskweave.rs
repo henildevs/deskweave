@@ -148,24 +148,32 @@ fn send_request(
     ipc::decode_response(&line).map_err(|_| SendError::BadResponse)
 }
 
-fn call_daemon(sock_path: &Path, cmd: &str, args: Map<String, Value>) -> Result<Value, ExitCode> {
+/// Why the command ends early. The words for it are said already.
+#[derive(Clone, Copy)]
+enum Stop {
+    Failed = 1,
+    /// It was not called as the help says.
+    Usage = 2,
+}
+
+fn call_daemon(sock_path: &Path, cmd: &str, args: Map<String, Value>) -> Result<Value, Stop> {
     let resp = match send_request(sock_path, cmd, args) {
         Ok(r) => r,
         Err(SendError::NotRunning) => {
             eprintln!("deskweaved is not running");
-            return Err(ExitCode::from(1));
+            return Err(Stop::Failed);
         }
         Err(SendError::Busy) => {
             eprintln!("error: deskweaved is busy; try again");
-            return Err(ExitCode::from(1));
+            return Err(Stop::Failed);
         }
         Err(SendError::BadResponse) => {
             eprintln!("error: bad response from deskweaved");
-            return Err(ExitCode::from(1));
+            return Err(Stop::Failed);
         }
         Err(SendError::TooLong) => {
             eprintln!("error: these are too many at once; nothing was sent");
-            return Err(ExitCode::from(1));
+            return Err(Stop::Failed);
         }
         Err(SendError::Io(e)) => {
             if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut {
@@ -174,7 +182,7 @@ fn call_daemon(sock_path: &Path, cmd: &str, args: Map<String, Value>) -> Result<
             } else {
                 eprintln!("error: {e}");
             }
-            return Err(ExitCode::from(1));
+            return Err(Stop::Failed);
         }
     };
 
@@ -184,7 +192,7 @@ fn call_daemon(sock_path: &Path, cmd: &str, args: Map<String, Value>) -> Result<
         let msg = error.map_or_else(|| "unknown error".to_owned(), |e| e.message);
         let hint = if is_older { "; restart deskweaved" } else { "" };
         eprintln!("error: {}{hint}", for_terminal(&msg));
-        return Err(ExitCode::from(1));
+        return Err(Stop::Failed);
     }
 
     match resp.result {
@@ -194,10 +202,7 @@ fn call_daemon(sock_path: &Path, cmd: &str, args: Map<String, Value>) -> Result<
             }
             Ok(val)
         }
-        None => {
-            eprintln!("error: bad response from deskweaved");
-            Err(ExitCode::from(1))
-        }
+        None => Err(bad_response()),
     }
 }
 
@@ -241,26 +246,28 @@ fn device_args(dev: &Value, word: &str) -> Map<String, Value> {
 const SAME_CODE: &str = "several requests have this code: reject them all and ask again";
 const SAME_NAME: &str = "several devices match; use the whole ID:";
 
-fn ambiguous(error: &str, devices: &[&Value]) -> ExitCode {
+fn ambiguous(error: &str, devices: &[&Value]) -> Stop {
     eprintln!("error: {error}");
     for dev in devices {
         eprintln!("  {}  {}", text(dev, "id"), shown_name(dev));
     }
-    ExitCode::from(1)
+    Stop::Failed
 }
 
-fn all_devices(sock_path: &Path) -> Result<Vec<Value>, ExitCode> {
+fn bad_response() -> Stop {
+    eprintln!("error: bad response from deskweaved");
+    Stop::Failed
+}
+
+fn all_devices(sock_path: &Path) -> Result<Vec<Value>, Stop> {
     devices_and_pause(sock_path).map(|(devices, _)| devices)
 }
 
-fn devices_and_pause(sock_path: &Path) -> Result<(Vec<Value>, bool), ExitCode> {
+fn devices_and_pause(sock_path: &Path) -> Result<(Vec<Value>, bool), Stop> {
     let mut result = call_daemon(sock_path, "devices", Map::new())?;
     match result["devices"].take() {
         Value::Array(devices) => Ok((devices, result["paused"] == true)),
-        _ => {
-            eprintln!("error: bad response from deskweaved");
-            Err(ExitCode::from(1))
-        }
+        _ => Err(bad_response()),
     }
 }
 
@@ -277,7 +284,7 @@ fn meant<'a>(devices: &'a [Value], cmd: &str, word: &str) -> Vec<&'a Value> {
 
 /// The ID of the one that is meant. What fits none goes to the daemon as it is, which says what is
 /// wrong.
-fn device_id(devices: &[Value], cmd: &str, word: &str) -> Result<String, ExitCode> {
+fn device_id(devices: &[Value], cmd: &str, word: &str) -> Result<String, Stop> {
     match meant(devices, cmd, word)[..] {
         [] => Ok(word.to_owned()),
         [dev] => Ok(text(dev, "id").to_owned()),
@@ -286,21 +293,21 @@ fn device_id(devices: &[Value], cmd: &str, word: &str) -> Result<String, ExitCod
 }
 
 /// `pair`, `accept`, `reject`, `unpair` and `ping`.
-fn cmd_device(sock_path: &Path, cmd: &str, word: &str) -> ExitCode {
+fn cmd_device(sock_path: &Path, cmd: &str, word: &str) -> Result<(), Stop> {
     let by_code = matches!(cmd, "accept" | "reject");
-    let devices = match all_devices(sock_path) {
-        Ok(devices) => devices,
-        Err(code) => return code,
-    };
+    let devices = all_devices(sock_path)?;
     let dev = match find(&devices, cmd, word)[..] {
         [] if by_code && word.len() < MIN_ID_LEN => {
             eprintln!("error: no request has this code. A request ends after 30 seconds.");
-            return ExitCode::from(1);
+            return Err(Stop::Failed);
         }
         [] => &Value::Null, // the daemon says what is wrong
         [dev] => dev,
         ref several => {
-            return ambiguous(if by_code { SAME_CODE } else { SAME_NAME }, several);
+            return Err(ambiguous(
+                if by_code { SAME_CODE } else { SAME_NAME },
+                several,
+            ));
         }
     };
     if !dev.is_null() && text(dev, "id") != word {
@@ -309,14 +316,11 @@ fn cmd_device(sock_path: &Path, cmd: &str, word: &str) -> ExitCode {
             let (name, code) = (shown_name(dev), text(dev, "verification"));
             eprintln!("{name} already asks to pair (code {code})");
             eprintln!("{HOW_TO_ACCEPT}");
-            return ExitCode::from(1);
+            return Err(Stop::Failed);
         }
     }
 
-    let result = match call_daemon(sock_path, cmd, device_args(dev, word)) {
-        Ok(result) => result,
-        Err(code) => return code,
-    };
+    let result = call_daemon(sock_path, cmd, device_args(dev, word))?;
     match cmd {
         "pair" if text(&result, "pair_state") != "paired" => {
             let (name, id) = (shown_name(dev), text(dev, "id"));
@@ -336,10 +340,7 @@ fn cmd_device(sock_path: &Path, cmd: &str, word: &str) -> ExitCode {
         }
         "pair" | "accept" => {
             let (name, id) = (shown_name(dev), text(dev, "id"));
-            let choices = match all_devices(sock_path) {
-                Ok(devices) => choices(&devices, id),
-                Err(code) => return code,
-            };
+            let choices = choices(&all_devices(sock_path)?, id);
             println!(
                 "{}",
                 choices.unwrap_or_else(|| format!("{name} is paired."))
@@ -349,27 +350,21 @@ fn cmd_device(sock_path: &Path, cmd: &str, word: &str) -> ExitCode {
         "unpair" => println!("unpaired"),
         _ => println!("ping sent"),
     }
-    ExitCode::SUCCESS
+    Ok(())
 }
 
-fn print_json(val: &Value) -> ExitCode {
+fn print_json(val: &Value) -> Result<(), Stop> {
     match serde_json::to_string(val) {
         Ok(line) => {
             println!("{line}");
-            ExitCode::SUCCESS
+            Ok(())
         }
-        Err(_) => {
-            eprintln!("error: bad response from deskweaved");
-            ExitCode::from(1)
-        }
+        Err(_) => Err(bad_response()),
     }
 }
 
-fn cmd_status(sock_path: &Path, json_out: bool) -> ExitCode {
-    let result = match call_daemon(sock_path, "status", Map::new()) {
-        Ok(r) => r,
-        Err(code) => return code,
-    };
+fn cmd_status(sock_path: &Path, json_out: bool) -> Result<(), Stop> {
+    let result = call_daemon(sock_path, "status", Map::new())?;
 
     if json_out {
         return print_json(&result);
@@ -427,12 +422,9 @@ fn cmd_status(sock_path: &Path, json_out: bool) -> ExitCode {
             } else {
                 println!("addresses: {}", addr_list.join(", "));
             }
-            ExitCode::SUCCESS
+            Ok(())
         }
-        _ => {
-            eprintln!("error: bad response from deskweaved");
-            ExitCode::from(1)
-        }
+        _ => Err(bad_response()),
     }
 }
 
@@ -447,30 +439,25 @@ fn is_gone(pipe: &Path) -> bool {
     UnixStream::connect(pipe).is_err_and(|e| e.kind() == ErrorKind::NotFound)
 }
 
-fn cmd_stop(sock_path: &Path) -> ExitCode {
-    if let Err(code) = call_daemon(sock_path, "shutdown", Map::new()) {
-        return code;
-    }
+fn cmd_stop(sock_path: &Path) -> Result<(), Stop> {
+    call_daemon(sock_path, "shutdown", Map::new())?;
 
     let deadline = Instant::now() + STOP_TIMEOUT;
     loop {
         if is_gone(sock_path) {
             println!("stopped");
-            return ExitCode::SUCCESS;
+            return Ok(());
         }
         if Instant::now() >= deadline {
             eprintln!("error: timed out waiting for deskweaved to stop");
-            return ExitCode::from(1);
+            return Err(Stop::Failed);
         }
         thread::sleep(STOP_POLL_INTERVAL);
     }
 }
 
-fn cmd_devices(sock_path: &Path, json_out: bool) -> ExitCode {
-    let (devices, is_paused) = match devices_and_pause(sock_path) {
-        Ok(answer) => answer,
-        Err(code) => return code,
-    };
+fn cmd_devices(sock_path: &Path, json_out: bool) -> Result<(), Stop> {
+    let (devices, is_paused) = devices_and_pause(sock_path)?;
 
     if json_out {
         return print_json(&Value::Array(devices));
@@ -481,7 +468,7 @@ fn cmd_devices(sock_path: &Path, json_out: bool) -> ExitCode {
     }
     if devices.is_empty() {
         println!("no devices");
-        return ExitCode::SUCCESS;
+        return Ok(());
     }
 
     for dev in &devices {
@@ -515,7 +502,7 @@ fn cmd_devices(sock_path: &Path, json_out: bool) -> ExitCode {
             _ => {}
         }
     }
-    ExitCode::SUCCESS
+    Ok(())
 }
 
 /// The words that a device may use, also if they are off for now. IDs stand in the note only where the parts of a word differ.
@@ -595,12 +582,7 @@ fn choices(devices: &[Value], id: &str) -> Option<String> {
 }
 
 /// `allow` and `deny`.
-fn cmd_choice(
-    sock_path: &Path,
-    cmd: &str,
-    device: &str,
-    words: &[&str],
-) -> Result<ExitCode, ExitCode> {
+fn cmd_choice(sock_path: &Path, cmd: &str, device: &str, words: &[&str]) -> Result<(), Stop> {
     let devices = all_devices(sock_path)?;
     let id = device_id(&devices, cmd, device)?;
     if cmd == "allow"
@@ -608,7 +590,7 @@ fn cmd_choice(
         && let Some(choices) = choices(&devices, &id)
     {
         println!("{choices}");
-        return Ok(ExitCode::SUCCESS);
+        return Ok(());
     }
     let args = json!({ "id": id, "features": words });
     let args = args.as_object().cloned().unwrap_or_default();
@@ -629,7 +611,7 @@ fn cmd_choice(
             may if may.is_empty() => println!("It may do nothing now."),
             may => println!("It may still use: {may}"),
         }
-        return Ok(ExitCode::SUCCESS);
+        return Ok(());
     }
     println!("{name} may now:");
     for (w, note) in allowed(&entry) {
@@ -660,7 +642,7 @@ fn cmd_choice(
             }
         }
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(())
 }
 
 /// Not one where another computer is: `kvm place` would take that away.
@@ -686,7 +668,7 @@ fn what_to_do_there(dev: &Value, word: &str) -> String {
 }
 
 /// For the switches of older versions, which counted for all devices.
-fn moved(switch: &str, word: &str) -> ExitCode {
+fn moved(switch: &str, word: &str) -> Result<(), Stop> {
     eprintln!("error: each device has its own choice now. Type:");
     if switch == "on" {
         eprintln!("  deskweave allow <device> {word}");
@@ -694,14 +676,11 @@ fn moved(switch: &str, word: &str) -> ExitCode {
         eprintln!("  deskweave deny <device> {word}");
         eprintln!("or, for all devices:  deskweave feature off {word}");
     }
-    ExitCode::from(2)
+    Err(Stop::Usage)
 }
 
-fn cmd_clipboard(sock_path: &Path) -> ExitCode {
-    let result = match call_daemon(sock_path, "clipboard", Map::new()) {
-        Ok(r) => r,
-        Err(code) => return code,
-    };
+fn cmd_clipboard(sock_path: &Path) -> Result<(), Stop> {
+    let result = call_daemon(sock_path, "clipboard", Map::new())?;
 
     let sync = result.get("sync").and_then(Value::as_bool);
     let images = result.get("images").and_then(Value::as_bool);
@@ -718,21 +697,15 @@ fn cmd_clipboard(sock_path: &Path) -> ExitCode {
             for note in result["notes"].as_array().into_iter().flatten() {
                 println!("{}", note.as_str().unwrap_or(""));
             }
-            ExitCode::SUCCESS
+            Ok(())
         }
-        _ => {
-            eprintln!("error: bad response from deskweaved");
-            ExitCode::from(1)
-        }
+        _ => Err(bad_response()),
     }
 }
 
-fn cmd_kvm(sock_path: &Path, change: Option<(&str, Value)>) -> ExitCode {
+fn cmd_kvm(sock_path: &Path, change: Option<(&str, Value)>) -> Result<(), Stop> {
     let change = change.map(|(name, value)| (name.to_owned(), value));
-    let result = match call_daemon(sock_path, "kvm", change.into_iter().collect()) {
-        Ok(r) => r,
-        Err(code) => return code,
-    };
+    let result = call_daemon(sock_path, "kvm", change.into_iter().collect())?;
 
     let receive = result.get("receive").and_then(Value::as_bool);
     let backend = result.get("backend").and_then(Value::as_str);
@@ -754,12 +727,9 @@ fn cmd_kvm(sock_path: &Path, change: Option<(&str, Value)>) -> ExitCode {
             if result["swapControl"] == true {
                 println!("Control and Command (Super) change places in what comes from others");
             }
-            ExitCode::SUCCESS
+            Ok(())
         }
-        _ => {
-            eprintln!("error: bad response from deskweaved");
-            ExitCode::from(1)
-        }
+        _ => Err(bad_response()),
     }
 }
 
@@ -835,11 +805,8 @@ fn print_transfer(t: &Value) {
     }
 }
 
-fn cmd_files(sock_path: &Path, args: Map<String, Value>) -> ExitCode {
-    let result = match call_daemon(sock_path, "files", args) {
-        Ok(r) => r,
-        Err(code) => return code,
-    };
+fn cmd_files(sock_path: &Path, args: Map<String, Value>) -> Result<(), Stop> {
+    let result = call_daemon(sock_path, "files", args)?;
     for switch in ["receive", "send"] {
         let on = result[switch] == true;
         println!(
@@ -854,11 +821,11 @@ fn cmd_files(sock_path: &Path, args: Map<String, Value>) -> ExitCode {
     if transfers.into_iter().flatten().any(|t| t["kind"] == "text") {
         println!("the last text: deskweave files text");
     }
-    ExitCode::SUCCESS
+    Ok(())
 }
 
 /// `send [--no-wait] <device> <file, folder or link>...`. After `--`, nothing is a link.
-fn cmd_send(sock_path: &Path, args: &[&str]) -> ExitCode {
+fn cmd_send(sock_path: &Path, args: &[&str]) -> Result<(), Stop> {
     let (wait, args) = match args {
         ["--no-wait", rest @ ..] => (false, rest),
         all => (true, all),
@@ -882,15 +849,12 @@ fn cmd_send(sock_path: &Path, args: &[&str]) -> ExitCode {
                 Ok(Ok(path)) => paths.push(path),
                 _ => {
                     eprintln!("error: '{}' cannot be sent", for_terminal(item));
-                    return ExitCode::from(1);
+                    return Err(Stop::Failed);
                 }
             }
         }
     }
-    let id = match all_devices(sock_path).and_then(|all| device_id(&all, "send", device)) {
-        Ok(id) => id,
-        Err(code) => return code,
-    };
+    let id = all_devices(sock_path).and_then(|all| device_id(&all, "send", device))?;
     let is_folder = |path: &String| Path::new(path).is_dir();
     let what = match &paths[..] {
         [path] if is_folder(path) => {
@@ -902,35 +866,29 @@ fn cmd_send(sock_path: &Path, args: &[&str]) -> ExitCode {
     };
     let args = json!({ "id": id, "paths": paths, "urls": urls });
     let args = args.as_object().cloned().unwrap_or_default();
-    let result = match call_daemon(sock_path, "send", args) {
-        Ok(result) => result,
-        Err(code) => return code,
-    };
+    let result = call_daemon(sock_path, "send", args)?;
     match result["transfer"].as_u64() {
         None => println!("sent"),
         Some(id) if wait => return watch_sending(sock_path, id, &what),
         Some(id) => println!("transfer {id} started"),
     }
-    ExitCode::SUCCESS
+    Ok(())
 }
 
 /// Shows a transfer until it ends. `what` is sent.
-fn watch_sending(sock_path: &Path, id: u64, what: &str) -> ExitCode {
+fn watch_sending(sock_path: &Path, id: u64, what: &str) -> Result<(), Stop> {
     let show = std::io::stdout().is_terminal();
     println!("transfer {id} started. Ctrl-C ends only this display. To stop it, type:");
     println!("  deskweave files cancel {id}");
     loop {
-        let result = match call_daemon(sock_path, "files", Map::new()) {
-            Ok(result) => result,
-            Err(code) => return code,
-        };
+        let result = call_daemon(sock_path, "files", Map::new())?;
         let transfers = result["transfers"].as_array().into_iter().flatten();
         let Some(t) = transfers.into_iter().find(|t| t["id"] == id) else {
             eprintln!(
                 "error: the transfer is not listed any more, so its result is unknown. Sending was \
                  turned off, or many others ended since."
             );
-            return ExitCode::from(1);
+            return Err(Stop::Failed);
         };
         let state = text(t, "state");
         if show {
@@ -943,17 +901,17 @@ fn watch_sending(sock_path: &Path, id: u64, what: &str) -> ExitCode {
             }
             if state == "done" {
                 println!("sent {}{}", for_terminal(what), not_sent(t));
-                return ExitCode::SUCCESS;
+                return Ok(());
             }
             let error = t["error"].as_str().unwrap_or("it was cancelled");
             eprintln!("error: {}", for_terminal(error));
-            return ExitCode::from(1);
+            return Err(Stop::Failed);
         }
         thread::sleep(PROGRESS_INTERVAL);
     }
 }
 
-fn cmd_files_folder(sock_path: &Path, folder: &str) -> ExitCode {
+fn cmd_files_folder(sock_path: &Path, folder: &str) -> Result<(), Stop> {
     let path = match folder {
         "default" => String::new(),
         // Not `canonicalize`: a link stays the user's choice.
@@ -961,7 +919,7 @@ fn cmd_files_folder(sock_path: &Path, folder: &str) -> ExitCode {
             Ok(path) => path.to_string_lossy().into_owned(),
             Err(e) => {
                 eprintln!("error: {path}: {e}");
-                return ExitCode::from(2);
+                return Err(Stop::Usage);
             }
         },
     };
@@ -969,10 +927,10 @@ fn cmd_files_folder(sock_path: &Path, folder: &str) -> ExitCode {
     cmd_files(sock_path, args)
 }
 
-fn cmd_files_cancel(sock_path: &Path, number: &str) -> ExitCode {
+fn cmd_files_cancel(sock_path: &Path, number: &str) -> Result<(), Stop> {
     let Ok(id) = number.parse::<u64>() else {
         eprintln!("error: '{number}' is not a number of a transfer");
-        return ExitCode::from(2);
+        return Err(Stop::Usage);
     };
     let args = Map::from_iter([("cancel".to_owned(), json!(id))]);
     cmd_files(sock_path, args)
@@ -1015,14 +973,10 @@ fn print_notification(item: &Value, device: &str) {
     }
 }
 
-fn cmd_notifications(sock_path: &Path, change: Option<(&str, Value)>) -> ExitCode {
+fn cmd_notifications(sock_path: &Path, change: Option<(&str, Value)>) -> Result<(), Stop> {
     let change = change.map(|(name, value)| (name.to_owned(), value));
-    let answers = call_daemon(sock_path, "notifications", change.into_iter().collect())
-        .and_then(|list| Ok((list, call_daemon(sock_path, "devices", Map::new())?)));
-    let (result, devices) = match answers {
-        Ok(answers) => answers,
-        Err(code) => return code,
-    };
+    let result = call_daemon(sock_path, "notifications", change.into_iter().collect())?;
+    let devices = call_daemon(sock_path, "devices", Map::new())?;
     let on = result["receive"] == true;
     println!("receive: {}", if on { "on" } else { "off" });
     let reason = result["reason"].as_str().map(|r| format!(" ({r})"));
@@ -1036,7 +990,7 @@ fn cmd_notifications(sock_path: &Path, change: Option<(&str, Value)>) -> ExitCod
         let device = devices.find(|d| d["id"] == item["device"]);
         print_notification(item, device.map_or("?", |d| shown_name(d)));
     }
-    ExitCode::SUCCESS
+    Ok(())
 }
 
 /// `dismiss`, `action` and `reply`.
@@ -1066,33 +1020,26 @@ fn change_notification(what: &str, number: &str, button: Option<&str>) -> Result
     Ok(json!({ "n": n, "text": reply.strip_suffix('\n').unwrap_or(&reply) }))
 }
 
-fn cmd_change_notification(
-    what: &str,
-    number: &str,
-    button: Option<&str>,
-) -> Result<ExitCode, ExitCode> {
+fn cmd_change_notification(what: &str, number: &str, button: Option<&str>) -> Result<(), Stop> {
     let change = change_notification(what, number, button).map_err(|e| {
         eprintln!("error: {e}");
-        ExitCode::from(2)
+        Stop::Usage
     })?;
-    Ok(cmd_notifications(&sock_path()?, Some((what, change))))
+    cmd_notifications(&sock_path()?, Some((what, change)))
 }
 
-fn cmd_files_text(sock_path: &Path) -> ExitCode {
-    let result = match call_daemon(sock_path, "files-text", Map::new()) {
-        Ok(r) => r,
-        Err(code) => return code,
-    };
+fn cmd_files_text(sock_path: &Path) -> Result<(), Stop> {
+    let result = call_daemon(sock_path, "files-text", Map::new())?;
     let Some(text) = result["text"].as_str() else {
         eprintln!("no text received");
-        return ExitCode::from(1);
+        return Err(Stop::Failed);
     };
     if std::io::stdout().is_terminal() {
         println!("{}", for_terminal(text));
     } else {
         print!("{text}");
     }
-    ExitCode::SUCCESS
+    Ok(())
 }
 
 /// Without the codes that could control the terminal.
@@ -1103,27 +1050,17 @@ fn for_terminal(text: &str) -> String {
         .collect()
 }
 
-fn cmd_features(sock_path: &Path, json_out: bool) -> ExitCode {
-    let result = match call_daemon(sock_path, "features", Map::new()) {
-        Ok(r) => r,
-        Err(code) => return code,
-    };
+fn cmd_features(sock_path: &Path, json_out: bool) -> Result<(), Stop> {
+    let result = call_daemon(sock_path, "features", Map::new())?;
     if json_out {
         return print_json(&result);
     }
-    match all_devices(sock_path) {
-        Ok(devices) => match who_may(&result, &devices) {
-            Some(lines) => {
-                println!("{lines}");
-                ExitCode::SUCCESS
-            }
-            None => {
-                eprintln!("error: deskweaved is an older version; restart deskweaved");
-                ExitCode::from(1)
-            }
-        },
-        Err(code) => code,
-    }
+    let Some(lines) = who_may(&result, &all_devices(sock_path)?) else {
+        eprintln!("error: deskweaved is an older version; restart deskweaved");
+        return Err(Stop::Failed);
+    };
+    println!("{lines}");
+    Ok(())
 }
 
 /// Who may use what: a line for each word that is of use here. What is not a name of a device is in
@@ -1192,39 +1129,30 @@ fn who_may(result: &Value, devices: &[Value]) -> Option<String> {
 }
 
 /// `on`: `None` only shows it.
-fn cmd_login(sock_path: &Path, on: Option<bool>) -> ExitCode {
+fn cmd_login(sock_path: &Path, on: Option<bool>) -> Result<(), Stop> {
     let args = on.map(|on| ("startAtLogin".to_owned(), json!(on)));
-    let result = match call_daemon(sock_path, "settings", Map::from_iter(args)) {
-        Ok(r) => r,
-        Err(code) => return code,
-    };
+    let result = call_daemon(sock_path, "settings", Map::from_iter(args))?;
     let is_on = result["startAtLogin"] == true;
     println!("start at login: {}", if is_on { "on" } else { "off" });
-    ExitCode::SUCCESS
+    Ok(())
 }
 
-fn cmd_feature(sock_path: &Path, id: &str, on: bool) -> ExitCode {
+fn cmd_feature(sock_path: &Path, id: &str, on: bool) -> Result<(), Stop> {
     let mut args = Map::from_iter([("id".to_owned(), json!(id))]);
     args.insert("on".to_owned(), json!(on));
-    let result = match call_daemon(sock_path, "feature", args) {
-        Ok(r) => r,
-        Err(code) => return code,
-    };
+    let result = call_daemon(sock_path, "feature", args)?;
     if !features::global().any(|global| global == id) {
         println!("no device may use {id} now");
-        return ExitCode::SUCCESS;
+        return Ok(());
     }
     let entries = result["features"].as_array();
     let entry = entries.and_then(|all| all.iter().find(|e| e["id"] == id));
     match entry {
         Some(entry) => {
             println!("{id} {}", feature_state(entry));
-            ExitCode::SUCCESS
+            Ok(())
         }
-        None => {
-            eprintln!("error: bad response from deskweaved");
-            ExitCode::from(1)
-        }
+        None => Err(bad_response()),
     }
 }
 
@@ -1237,20 +1165,23 @@ fn usage_of(cmd: &str) -> impl Iterator<Item = &'static str> {
     USAGE.lines().filter(is_its)
 }
 
-fn missing_arg() -> ExitCode {
+fn missing_arg() -> Result<(), Stop> {
     eprintln!("deskweave: missing argument\n{USAGE}");
-    ExitCode::from(2)
+    Err(Stop::Usage)
 }
 
-fn sock_path() -> Result<PathBuf, ExitCode> {
+fn sock_path() -> Result<PathBuf, Stop> {
     paths::socket_path().map_err(|e| {
         eprintln!("error: {e}");
-        ExitCode::from(2)
+        Stop::Usage
     })
 }
 
 fn main() -> ExitCode {
-    run().unwrap_or_else(|code| code)
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(stop) => ExitCode::from(stop as u8),
+    }
 }
 
 /// `Err`: the message is printed already.
@@ -1258,22 +1189,22 @@ fn main() -> ExitCode {
     clippy::too_many_lines,
     reason = "a flat list: one arm for each command"
 )]
-fn run() -> Result<ExitCode, ExitCode> {
+fn run() -> Result<(), Stop> {
     let args = std::env::args_os().skip(1).map(|arg| arg.into_string());
     let args: Vec<String> = match args.collect() {
         Ok(args) => args,
         Err(arg) => {
             let arg = for_terminal(&arg.to_string_lossy());
             eprintln!("error: '{arg}' is not valid UTF-8");
-            return Err(ExitCode::from(2));
+            return Err(Stop::Usage);
         }
     };
     if args.is_empty() {
         eprintln!("{USAGE}");
-        return Err(ExitCode::from(2));
+        return Err(Stop::Usage);
     }
 
-    let code = match args
+    match args
         .iter()
         .map(String::as_str)
         .collect::<Vec<_>>()
@@ -1281,11 +1212,11 @@ fn run() -> Result<ExitCode, ExitCode> {
     {
         ["--version"] | ["-V"] => {
             println!("deskweave {}", deskweave_core::VERSION);
-            ExitCode::SUCCESS
+            Ok(())
         }
         ["--help"] | ["-h"] => {
             println!("{USAGE}");
-            ExitCode::SUCCESS
+            Ok(())
         }
         ["status"] => cmd_status(&sock_path()?, false),
         ["status", "--json"] => cmd_status(&sock_path()?, true),
@@ -1302,13 +1233,13 @@ fn run() -> Result<ExitCode, ExitCode> {
                 "{} to {addr}",
                 if is_there { "connected" } else { "connecting" }
             );
-            ExitCode::SUCCESS
+            Ok(())
         }
         ["refresh"] => {
             let result = call_daemon(&sock_path()?, "refresh", Map::new())?;
             let n = result["announced"].as_u64().unwrap_or(0);
             println!("announced to {n} address(es)");
-            ExitCode::SUCCESS
+            Ok(())
         }
         ["pair" | "accept" | "reject" | "unpair" | "ping"] => missing_arg(),
         [
@@ -1320,7 +1251,7 @@ fn run() -> Result<ExitCode, ExitCode> {
         }
         ["allow" | "deny"] => missing_arg(),
         [cmd @ ("allow" | "deny"), device, words @ ..] => {
-            cmd_choice(&sock_path()?, cmd, device, words)?
+            cmd_choice(&sock_path()?, cmd, device, words)
         }
         ["clipboard"] => cmd_clipboard(&sock_path()?),
         ["clipboard", on @ ("on" | "off")] => moved(on, "clipboard"),
@@ -1354,10 +1285,10 @@ fn run() -> Result<ExitCode, ExitCode> {
             missing_arg()
         }
         ["notifications", what @ ("dismiss" | "reply"), number] => {
-            cmd_change_notification(what, number, None)?
+            cmd_change_notification(what, number, None)
         }
         ["notifications", "action", number, button] => {
-            cmd_change_notification("action", number, Some(button))?
+            cmd_change_notification("action", number, Some(button))
         }
         ["features"] => cmd_features(&sock_path()?, false),
         ["features", "--json"] => cmd_features(&sock_path()?, true),
@@ -1370,7 +1301,7 @@ fn run() -> Result<ExitCode, ExitCode> {
             } else {
                 println!("everything is on again as before");
             }
-            ExitCode::SUCCESS
+            Ok(())
         }
         ["login"] => cmd_login(&sock_path()?, None),
         ["login", switch @ ("on" | "off")] => cmd_login(&sock_path()?, Some(*switch == "on")),
@@ -1382,15 +1313,14 @@ fn run() -> Result<ExitCode, ExitCode> {
                 rest.join(" ")
             );
             usage_of(cmd).for_each(|line| eprintln!("{line}"));
-            ExitCode::from(2)
+            Err(Stop::Usage)
         }
         [unknown, ..] => {
             eprintln!("deskweave: unknown command '{unknown}'\n{USAGE}");
-            ExitCode::from(2)
+            Err(Stop::Usage)
         }
         [] => unreachable!("checked args.is_empty() above"),
-    };
-    Ok(code)
+    }
 }
 
 #[cfg(test)]

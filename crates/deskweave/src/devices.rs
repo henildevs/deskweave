@@ -11,7 +11,7 @@ use tokio::sync::mpsc::{UnboundedSender, WeakUnboundedSender};
 use tokio::sync::{Notify, watch};
 
 use crate::changes::{self, Changes};
-use crate::colour::Colour;
+use crate::colour::{self, Colour};
 use crate::features::{self, Features};
 use crate::identity::Identity;
 #[cfg(feature = "kvm")]
@@ -522,18 +522,9 @@ impl Registry {
                 self.renamed();
             }
         }
-        if !meta
-            .incoming_capabilities
-            .iter()
-            .any(|t| t == packet::TYPE_COLOUR)
-            && let Some(mut older) = self.trust.get(&meta.id).cloned()
-            && older.own_colour.take().is_some()
-        {
+        if !meta.incoming_capabilities.contains(packet::TYPE_COLOUR) {
             // It went back to an older version, so what it told once holds no more.
-            if let Err(e) = self.trust.keep(older) {
-                warn!("failed to save the colour of {}: {e}", meta.id);
-            }
-            self.coloured.notify_one();
+            self.set_own_colour(&meta.id, None);
         }
 
         let entry = self
@@ -1048,10 +1039,8 @@ impl Registry {
             debug!("ignoring a colour from {device_id} that we do not know");
             return;
         };
-        let Some(mut device) = self.trust.get(device_id).cloned() else {
-            return;
-        };
-        if device.own_colour.replace(own) == Some(own) {
+        let is_new = |device: &TrustedDevice| device.own_colour != Some(own);
+        if !self.trust.get(device_id).is_some_and(is_new) {
             return;
         }
         let Some(entry) = self.devices.get_mut(device_id) else {
@@ -1067,25 +1056,35 @@ impl Registry {
             return;
         }
         entry.colours = Some((since, came + 1));
+        self.set_own_colour(device_id, Some(own));
+        // It may have dropped ours, before its user said yes. What is not new gets no answer, so this ends.
+        self.tell_colour(device_id);
+    }
+
+    /// Keeps what a paired device told, or that it tells none.
+    fn set_own_colour(&mut self, device_id: &str, own: Option<Colour>) {
+        let device = self.trust.get(device_id);
+        let Some(mut device) = device.filter(|d| d.own_colour != own).cloned() else {
+            return;
+        };
+        device.own_colour = own;
         if let Err(e) = self.trust.keep(device) {
             warn!("failed to save the colour of {device_id}: {e}");
         }
         self.changes.mark(changes::DEVICES);
         self.coloured.notify_one();
-        // It may have dropped ours, before its user said yes. What is not new gets no answer, so this ends.
-        self.tell_colour(device_id);
     }
 
     /// What this computer takes instead of `ours`, see [`Colour::gives_way`].
     pub fn other_colour(&self, ours: Colour) -> Option<Colour> {
-        let (mut told, mut saved) = (Vec::new(), Vec::new());
-        for device in self.trust.iter() {
-            match device.own_colour {
-                Some(own) => told.push((device.device_id.as_str(), own)),
-                None => saved.extend(device.colour),
-            }
-        }
-        ours.gives_way(&self.our_id, &told, &saved)
+        let theirs = self
+            .trust
+            .iter()
+            .filter_map(|device| match device.own_colour {
+                Some(own) => Some((device.device_id.as_str(), own)),
+                None => device.colour.map(colour::here),
+            });
+        ours.gives_way(&self.our_id, &theirs.collect::<Vec<_>>())
     }
 
     fn may_receive(&self, device_id: &str, packet_type: &str) -> bool {
@@ -1314,6 +1313,17 @@ mod tests {
         let (since, _) = entry.colours.expect("counted");
         entry.colours = Some((since.checked_sub(COLOUR_TIME).expect("a time"), MAX_COLOURS));
         assert!(counts(&mut probe, "leaf") && counts(&mut probe, "coral"));
+
+        // What is picked here for it does not count beside what it tells.
+        let mut device = probe.registry.trust.get(ID).expect("paired").clone();
+        device.colour = Some("sky");
+        probe.registry.trust.keep(device).expect("save");
+        let ours = |name| Colour {
+            name,
+            picked: false,
+        };
+        assert_eq!(probe.registry.other_colour(ours("sky")), None);
+        assert!(probe.registry.other_colour(ours("coral")).is_some());
     }
 
     #[test]
@@ -1375,6 +1385,31 @@ mod tests {
         let mut probe = Probe::new(&all);
         for unknown in ["kdeconnect.runcommand.request", "deskweave.kvm.new"] {
             assert!(!probe.hears(unknown) && !probe.registry.may_send(ID, unknown));
+        }
+
+        // With every right, but the device does not list the type, or is not paired any more.
+        while probe.link.try_recv().is_ok() {}
+        let goes = |probe: &mut Probe, packet_type: &str| {
+            let packet = Packet::new(packet_type, serde_json::Map::new());
+            let sent = probe.registry.send_to_peer_if_capable(ID, &packet);
+            assert_eq!(probe.link.try_recv().is_ok(), sent, "{packet_type}");
+            sent
+        };
+        let built = FEATURES.iter().filter(|f| f.built && !f.global);
+        let types: Vec<&str> = built.flat_map(|f| f.outgoing).copied().collect();
+        for packet_type in &types {
+            assert!(goes(&mut probe, packet_type), "{packet_type}");
+            let entry = probe.registry.devices.get_mut(ID).expect("listed");
+            entry.incoming_capabilities.remove(*packet_type);
+            assert!(!goes(&mut probe, packet_type), "{packet_type} not listed");
+            let entry = probe.registry.devices.get_mut(ID).expect("listed");
+            entry
+                .incoming_capabilities
+                .insert((*packet_type).to_owned());
+        }
+        probe.registry.trust.remove(ID).expect("removed");
+        for packet_type in types {
+            assert!(!goes(&mut probe, packet_type), "{packet_type} not paired");
         }
     }
 
