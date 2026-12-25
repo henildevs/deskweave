@@ -180,7 +180,7 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   network was quiet for 2 s, we look, and once more 10 s later.
   A link always hears the device and its own end, also while the device takes nothing of what we write (`carry` in
   `link.rs`). What was said before the end gets one more second. The time limit for writing is as long as Linux waits by itself, so that
-  a slow network or a phone that sleeps loses nothing that it kept before; it runs only while something waits. A packet
+  a phone that sleeps for a while keeps its link; it runs only while something waits. A packet
   that was begun is finished, or the link ends with it. Steps of the mouse that wait next to each other become one.
   When we did not end the link of a paired device ourselves, we call this one device after about 2, 14, 62 and 74 s, until it
   is back (`LOST_CALLS`). The other side can believe in the dead link for a minute, and does not listen before.

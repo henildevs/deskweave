@@ -40,9 +40,9 @@ pub const CALL_AGAIN_AFTER: Duration = Duration::from_millis(1100);
 const ANSWER_WAIT: Duration = Duration::from_secs(3);
 
 /// A link is lost when for so long there was no room for more, although something waits. A device that takes only a
-/// little can lose it, too: Linux tells of room when about a third of its buffer is free. As long as
-/// Linux waits by itself for an answer (`TCP_USER_TIMEOUT`), so that a phone that sleeps for a while or a bad Wi-Fi
-/// loses no link that it kept until now. The pointer does not wait for this: it comes home after 2 s of silence.
+/// little can lose it, too: Linux tells of room when about a third of its buffer is free. As long as Linux waits by
+/// itself for an answer (`TCP_USER_TIMEOUT`), so that a phone that sleeps for a while keeps its link. The pointer does
+/// not wait for this: it comes home after 2 s of silence.
 const WRITE_WAIT: Duration = Duration::from_mins(1);
 /// So much may wait for one device, in bytes: four of the largest packets, or 16 of the longest texts that are copied.
 /// What a device misses by this, it gets with its next link, as after every lost one.
