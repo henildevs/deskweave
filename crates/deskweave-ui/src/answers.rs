@@ -15,13 +15,6 @@ const WORDS: [(&str, &[&str]); 6] = [
     ("drag", &["files-drag"]),
     ("be-controlled", &["kvm-receive"]),
 ];
-/// The words of the daemon for the edges.
-pub const EDGES: [(&str, Place); 4] = [
-    ("left", Place::Left),
-    ("right", Place::Right),
-    ("top", Place::Above),
-    ("bottom", Place::Below),
-];
 /// In the order in which devices get them.
 pub const TONES: [(&str, Tone); 6] = [
     ("coral", Tone::Coral),
@@ -165,8 +158,9 @@ fn choices(device: &Value) -> Vec<(&'static str, Switch)> {
 }
 
 pub fn place(all: &Value, id: &str) -> Place {
-    let edge = |e: &&(&str, Place)| all["kvm"]["neighbours"][e.0] == id;
-    EDGES.iter().find(edge).map_or(Place::Nowhere, |e| e.1)
+    let places = [Place::Left, Place::Right, Place::Above, Place::Below];
+    let is_there = |place: &Place| edge(*place).is_some_and(|e| all["kvm"]["neighbours"][e] == id);
+    places.into_iter().find(is_there).unwrap_or(Place::Nowhere)
 }
 
 /// The one thing to say about a device, the most important first.
