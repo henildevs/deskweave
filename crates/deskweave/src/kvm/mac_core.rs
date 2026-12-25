@@ -1,25 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Derived from TwinDesk (GPL-3.0-only) @ 1004343: mac-helper/Sources/macshare-helper/Capture.swift
 
-//! What the capture of a Mac does with each event: report it, let it pass, or keep it from the
-//! programs here. No call into the system, so that it is tested on Linux, too. `macos_capture.rs`
-//! asks it for each event, on the thread of the tap.
+//! What the events of a Mac mean, and what they do at home and while driven. `hold_core.rs` decides
+//! for the time when another computer is driven. No call into the system, so that it is tested on
+//! Linux, too. `macos_capture.rs` asks it for each event, on the thread of the tap.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::ops::{Deref, DerefMut};
 use std::time::{Duration, Instant};
 
 use super::capture::{Captured, Watch};
-use super::crossing::{Held, at_outer_edge, outward};
+use super::crossing::Held;
+use super::hold_core::{Answer, Did, Hold, Thing};
+#[cfg(test)]
+use super::hold_core::{QUEUE_MAX, RELEASE_WAIT};
 use super::keys::KEY_CAPS_LOCK;
 use super::lane::{EventKind, ScrollAxis};
 use super::mac_events::{MediaKey, is_down, key_from_mac};
-use super::receiver::{Edge, ScreenRect};
+#[cfg(test)]
+use super::receiver::Edge;
+use super::receiver::ScreenRect;
 
-/// While driving, a daemon that takes nothing out of the queue for so long does not work any more.
-const STUCK: Duration = Duration::from_millis(1500);
-const QUEUE_MAX: usize = 1024;
-/// The longest wait for the user to let go of what was pressed for the other computer.
-pub const RELEASE_WAIT: Duration = Duration::from_secs(3);
 /// How old the list of displays may be: one may have been unplugged.
 const DISPLAYS_AGE: Duration = Duration::from_millis(500);
 
@@ -63,27 +63,6 @@ pub struct Input {
     pub count: Option<i64>,
 }
 
-/// What to do now. Nothing of it may happen while the lock is held.
-#[derive(Debug, Default, PartialEq)]
-pub struct Answer {
-    /// The programs here get the event.
-    pub pass: bool,
-    pub wake: bool,
-    /// Nobody else gives the mouse back: do it now, with the pointer there.
-    pub home: Option<(Edge, f64)>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum State {
-    /// At home, or driven: see [`Watch::driven`].
-    Free,
-    /// The tap that can keep events is there and lets everything pass.
-    Starting,
-    Driving,
-    /// At home again, but something that was pressed for the other computer is still held.
-    Leaving(Instant),
-}
-
 /// Which events a tap is needed for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tap {
@@ -111,9 +90,6 @@ impl Tap {
     }
 }
 
-/// A key or a button, for what is held.
-type Thing = u32;
-
 fn button(number: i64) -> Thing {
     0x1_0000 + number.clamp(0, 0xFF) as u32
 }
@@ -122,31 +98,12 @@ fn media(key: MediaKey) -> Thing {
     0x2_0000 + u32::from(key.what)
 }
 
-enum What {
-    Motion,
-    Down(Thing, Option<EventKind>),
-    Repeat(Thing),
-    Up(Thing, Option<EventKind>),
-    CapsLock,
-    Scroll,
-    /// A media key that the other computer does not have, or no key at all.
-    NotOurs,
-    Other,
-}
-
+#[derive(Default)]
 pub struct Core {
-    state: State,
+    hold: Hold,
     watch: Watch,
     displays: Vec<ScreenRect>,
     read_at: Option<Instant>,
-    /// Edges where the pointer was with the last motion.
-    touched: Vec<Edge>,
-    /// Where the pointer touched an edge last.
-    left: (Edge, f64),
-    /// Pressed while driving. The programs here must not get its release, but that of all others:
-    /// they saw the press.
-    pressed: BTreeSet<Thing>,
-    queue: VecDeque<(Instant, Captured)>,
     /// The system has turned off a tap that only looks.
     pub is_dead: bool,
     /// How often the left button was pressed and let go.
@@ -155,21 +112,18 @@ pub struct Core {
     pub count: Option<i64>,
 }
 
-impl Default for Core {
-    fn default() -> Self {
-        Self {
-            state: State::Free,
-            watch: Watch::default(),
-            displays: Vec::new(),
-            read_at: None,
-            touched: Vec::new(),
-            left: (Edge::Left, 0.5),
-            pressed: BTreeSet::new(),
-            queue: VecDeque::new(),
-            is_dead: false,
-            clicks: 0,
-            count: None,
-        }
+/// The capture asks for both parts in one place.
+impl Deref for Core {
+    type Target = Hold;
+
+    fn deref(&self) -> &Hold {
+        &self.hold
+    }
+}
+
+impl DerefMut for Core {
+    fn deref_mut(&mut self) -> &mut Hold {
+        &mut self.hold
     }
 }
 
@@ -180,74 +134,21 @@ impl Core {
         self.read_at = None;
         self.touched.clear();
         // What was typed here while another computer controlled this one means something else now.
-        if self.state == State::Free {
+        if self.is_free() {
             self.queue.clear();
         }
     }
 
     pub fn tap(&self) -> Option<Tap> {
-        match self.state {
-            State::Free if self.watch.driven => Some(Tap::Look),
-            State::Free if !self.watch.drags.is_empty() => Some(Tap::Drags),
-            State::Free => (!self.watch.open.is_empty()).then_some(Tap::Moves),
-            _ => Some(Tap::Keep),
+        if !self.is_free() {
+            Some(Tap::Keep)
+        } else if self.watch.driven {
+            Some(Tap::Look)
+        } else if !self.watch.drags.is_empty() {
+            Some(Tap::Drags)
+        } else {
+            (!self.watch.open.is_empty()).then_some(Tap::Moves)
         }
-    }
-
-    pub fn is_driving(&self) -> bool {
-        self.state == State::Driving
-    }
-
-    /// When to stop waiting for what is held.
-    pub fn leaves_at(&self) -> Option<Instant> {
-        match self.state {
-            State::Leaving(at) => Some(at),
-            _ => None,
-        }
-    }
-
-    pub fn left(&self) -> (Edge, f64) {
-        self.left
-    }
-
-    pub fn pop(&mut self) -> Option<Captured> {
-        Some(self.queue.pop_front()?.1)
-    }
-
-    /// Before the tap that can keep events is made.
-    pub fn prepare(&mut self) {
-        self.state = State::Starting;
-        self.pressed.clear();
-    }
-
-    /// There is no such tap.
-    pub fn give_up(&mut self) {
-        self.state = State::Free;
-    }
-
-    pub fn begin(&mut self) {
-        self.queue.clear();
-        self.state = State::Driving;
-    }
-
-    /// Whether it drove until now. If not, somebody else has given the mouse back already.
-    pub fn leave(&mut self, now: Instant) -> bool {
-        let drove = self.is_driving();
-        if drove {
-            self.queue.clear();
-            self.state = State::Leaving(now + RELEASE_WAIT);
-        }
-        drove
-    }
-
-    /// Whether the tap has nothing left to keep.
-    pub fn has_left(&mut self, now: Instant) -> bool {
-        let over = |at| self.pressed.is_empty() || now >= at;
-        let is_over = self.leaves_at().is_some_and(over);
-        if is_over {
-            self.state = State::Free;
-        }
-        is_over
     }
 
     /// Whether the displays must be read before this event.
@@ -267,89 +168,33 @@ impl Core {
     }
 
     pub fn event(&mut self, input: &Input, now: Instant) -> Answer {
-        let waiting = self.queue.len();
-        let mut answer = Answer {
-            pass: true,
-            ..Answer::default()
-        };
         if input.kind >= TURNED_OFF {
-            if self.is_driving() {
-                self.lose("macOS turned the capture off", now);
-                answer.home = Some(self.left);
-            }
             self.is_dead = true;
-            answer.wake = true;
-            return answer;
-        }
-        if self.is_driving() && self.is_stuck(now) {
-            self.lose(concat!(deskweave_core::name!(), " did not keep up"), now);
-            answer.home = Some(self.left);
+            return Answer {
+                pass: true,
+                wake: true,
+                home: self.lose("macOS turned the capture off", now),
+            };
         }
         if input.kind == LEFT_DOWN || input.kind == LEFT_UP {
             self.clicks += 1;
             self.count = input.count;
         }
-        match self.state {
-            State::Free if self.watch.driven => self.look(input, now),
-            State::Free if [MOVED, LEFT_DRAGGED].contains(&input.kind) => {
-                self.at_edges(input, now);
-            }
-            State::Free | State::Starting => {}
-            State::Driving => answer.pass = self.keep(input, now),
-            State::Leaving(_) => {
-                match what(input) {
-                    // Nobody saw its release: it belongs to the programs here now.
-                    What::Down(it, _) => {
-                        self.pressed.remove(&it);
-                    }
-                    What::Up(it, _) => answer.pass = !self.pressed.remove(&it),
-                    What::Repeat(it) => answer.pass = !self.pressed.contains(&it),
-                    _ => {}
-                }
-                answer.wake = self.pressed.is_empty();
-            }
+        if !self.is_free() {
+            let (did, told) = what(input);
+            return self.hold.event(did, told.into_iter().flatten(), now);
         }
-        answer.wake |= answer.home.is_some() || self.queue.len() > waiting;
-        answer
-    }
-
-    fn is_stuck(&self, now: Instant) -> bool {
-        let oldest = self.queue.front();
-        self.queue.len() >= QUEUE_MAX
-            || oldest.is_some_and(|(at, _)| now.saturating_duration_since(*at) > STUCK)
-    }
-
-    fn lose(&mut self, why: &'static str, now: Instant) {
-        self.leave(now);
-        self.queue.push_back((now, Captured::Lost(why.into())));
-    }
-
-    fn report(&mut self, captured: Captured, now: Instant) {
-        // Only when the daemon hangs. While driving, `is_stuck` ends it before.
-        if self.queue.len() >= QUEUE_MAX {
-            self.queue.pop_front();
+        let waiting = self.queue.len();
+        if self.watch.driven {
+            self.look(input, now);
+        } else if [MOVED, LEFT_DRAGGED].contains(&input.kind) {
+            self.at_edges(input, now);
         }
-        self.queue.push_back((now, captured));
-    }
-
-    fn report_input(&mut self, kind: impl IntoIterator<Item = EventKind>, now: Instant) {
-        for kind in kind {
-            self.report(Captured::Event(kind), now);
+        Answer {
+            pass: true,
+            wake: self.queue.len() > waiting,
+            home: None,
         }
-    }
-
-    /// Motion adds up while nobody takes it, and keeps the time of its beginning.
-    fn report_motion(&mut self, (x, y): (i64, i64), now: Instant) {
-        if (x, y) == (0, 0) {
-            return;
-        }
-        if let Some((_, Captured::Motion { dx, dy })) = self.queue.back_mut() {
-            *dx += x as f64;
-            *dy += y as f64;
-            return;
-        }
-        let (dx, dy) = (x as f64, y as f64);
-        self.report(Captured::Motion { dx, dy }, now);
     }
 
     fn at_edges(&mut self, input: &Input, now: Instant) {
@@ -369,137 +214,97 @@ impl Core {
             true => &self.watch.drags,
             false => &self.watch.open,
         };
-        for edge in edges.clone() {
-            let position = at_outer_edge(&self.displays, edge, input.at.0, input.at.1);
-            let was_there = self.touched.contains(&edge);
-            let mut outward = outward(edge, dx, dy);
-            if let Some(position) = position {
-                self.left = (edge, position);
-                if !was_there {
-                    self.touched.push(edge);
-                }
-            } else if was_there {
-                // This ends the push.
-                self.touched.retain(|e| *e != edge);
-                outward = outward.min(-1.0);
-            } else {
-                continue;
-            }
-            let push = Captured::Push {
-                edge,
-                outward,
-                position,
-                held,
-            };
-            self.report(push, now);
-        }
+        self.hold
+            .at_edges(edges, &self.displays, input.at, (dx, dy), held, now);
     }
 
     /// While driven: what somebody does here.
     fn look(&mut self, input: &Input, now: Instant) {
-        match what(input) {
-            What::Motion => self.report_motion(input.delta, now),
-            What::Down(_, kind) | What::Up(_, kind) => self.report_input(kind, now),
-            What::Scroll if !input.runs_out => self.report_input(scrolled(input), now),
-            _ => {}
+        let (did, told) = what(input);
+        match did {
+            Did::Move(right, down) => self.tell_move(right, down, now),
+            Did::Press(_) | Did::Release(_) => {}
+            Did::Other if input.kind == SCROLL && !input.runs_out => {}
+            _ => return,
         }
-    }
-
-    /// While driving. Returns whether the programs here get it nevertheless.
-    fn keep(&mut self, input: &Input, now: Instant) -> bool {
-        match what(input) {
-            What::Motion => self.report_motion(input.delta, now),
-            What::Down(it, kind) => {
-                self.pressed.insert(it);
-                self.report_input(kind, now);
-            }
-            What::Up(it, kind) => {
-                self.report_input(kind, now);
-                return !self.pressed.remove(&it);
-            }
-            What::CapsLock => {
-                let code = KEY_CAPS_LOCK;
-                let press = |pressed| EventKind::Key { code, pressed };
-                self.report_input([press(true), press(false)], now);
-            }
-            What::Scroll => self.report_input(scrolled(input), now),
-            What::NotOurs => return true,
-            // The sender repeats by itself.
-            What::Repeat(_) | What::Other => {}
+        for kind in told.into_iter().flatten() {
+            self.tell(Captured::Event(kind), now);
         }
-        false
     }
 }
 
-fn what(input: &Input) -> What {
+/// What it is here, and for another computer.
+fn what(input: &Input) -> (Did, [Option<EventKind>; 2]) {
+    let held = |it, pressed, kind| match pressed {
+        true => (Did::Press(it), [kind, None]),
+        false => (Did::Release(it), [kind, None]),
+    };
     let click = |number: i64, pressed| {
         let code = u16::try_from(number).ok().filter(|n| *n < 5);
         let kind = code.map(|n| EventKind::Button {
             code: 272 + n,
             pressed,
         });
-        match pressed {
-            true => What::Down(button(number), kind),
-            false => What::Up(button(number), kind),
-        }
+        held(button(number), pressed, kind)
     };
     let typed = |pressed| {
         let code = key_from_mac(input.key);
         let kind = code.map(|code| EventKind::Key { code, pressed });
-        match pressed {
-            true => What::Down(input.key.into(), kind),
-            false => What::Up(input.key.into(), kind),
-        }
+        held(input.key.into(), pressed, kind)
     };
+    let nothing = [None, None];
     match input.kind {
-        MOVED | LEFT_DRAGGED | RIGHT_DRAGGED | OTHER_DRAGGED => What::Motion,
+        MOVED | LEFT_DRAGGED | RIGHT_DRAGGED | OTHER_DRAGGED => {
+            (Did::Move(input.delta.0, input.delta.1), nothing)
+        }
         LEFT_DOWN => click(0, true),
         LEFT_UP => click(0, false),
         RIGHT_DOWN => click(1, true),
         RIGHT_UP => click(1, false),
         OTHER_DOWN => click(input.button, true),
         OTHER_UP => click(input.button, false),
-        KEY_DOWN if input.repeat => What::Repeat(input.key.into()),
+        KEY_DOWN if input.repeat => (Did::Repeat(input.key.into()), nothing),
         KEY_DOWN => typed(true),
         KEY_UP => typed(false),
         FLAGS_CHANGED => match key_from_mac(input.key) {
             // It comes once for each switch.
-            Some(KEY_CAPS_LOCK) => What::CapsLock,
-            Some(code) => is_down(code, input.flags).map_or(What::Other, typed),
-            None => What::Other,
+            Some(code @ KEY_CAPS_LOCK) => {
+                let press = |pressed| Some(EventKind::Key { code, pressed });
+                (Did::Other, [press(true), press(false)])
+            }
+            Some(code) => is_down(code, input.flags).map_or((Did::Other, nothing), typed),
+            None => (Did::Other, nothing),
         },
-        SCROLL => What::Scroll,
+        SCROLL => (Did::Other, scrolled(input)),
         MEDIA => {
             let Some((key, code)) = input.media.and_then(|key| Some((key, key.code()?))) else {
-                return What::NotOurs;
+                return (Did::OnlyHere, nothing);
             };
-            let kind = |pressed| Some(EventKind::Key { code, pressed });
-            match key.down {
-                true if key.repeat => What::Repeat(media(key)),
-                true => What::Down(media(key), kind(true)),
-                false => What::Up(media(key), kind(false)),
+            let pressed = key.down;
+            match pressed && key.repeat {
+                true => (Did::Repeat(media(key)), nothing),
+                false => held(media(key), pressed, Some(EventKind::Key { code, pressed })),
             }
         }
-        _ => What::Other,
+        _ => (Did::Other, nothing),
     }
 }
 
-fn scrolled(input: &Input) -> impl Iterator<Item = EventKind> {
+fn scrolled(input: &Input) -> [Option<EventKind>; 2] {
     let (down, right) = input.scroll;
-    let smooth = input.smooth;
     [
         (ScrollAxis::Vertical, down),
         (ScrollAxis::Horizontal, right),
     ]
-    .into_iter()
-    .filter(|(_, value)| *value != 0.0)
-    .map(move |(axis, value)| match smooth {
-        true => EventKind::ScrollSmooth { axis, value },
-        // One line is one notch.
-        false => EventKind::Scroll {
-            axis,
-            v120: (value * 120.0) as i32,
-        },
+    .map(|(axis, value)| {
+        (value != 0.0).then_some(match input.smooth {
+            true => EventKind::ScrollSmooth { axis, value },
+            // One line is one notch.
+            false => EventKind::Scroll {
+                axis,
+                v120: (value * 120.0) as i32,
+            },
+        })
     })
 }
 
@@ -1072,5 +877,134 @@ mod tests {
         core.leave(Instant::now());
         assert!(core.has_left(Instant::now()));
         assert_eq!(core.tap(), None);
+    }
+
+    #[test]
+    fn the_daemon_is_woken_only_for_something_new() {
+        let now = Instant::now();
+        let mut core = driving();
+        let mut wakes = |input: Input| core.event(&input, now).wake;
+        assert!(wakes(moved(0.0, 0.0, (1, 0))));
+        // It joins what waits already.
+        assert!(!wakes(moved(0.0, 0.0, (1, 0))));
+        assert!(!wakes(pressed(FLAGS_CHANGED, 0x3F)), "nothing is told");
+        assert!(wakes(shift(true)));
+        assert!(wakes(volume_up(false, true)), "a release is never a repeat");
+        core.leave(now);
+        let answer = core.event(&moved(0.0, 0.0, (1, 0)), now);
+        assert!(answer.pass && !answer.wake, "something is still held");
+    }
+
+    #[test]
+    fn while_leaving_only_what_was_pressed_there_is_held_back() {
+        let now = Instant::now();
+        let mut core = driving();
+        core.event(&shift(true), now);
+        // Number 0, as the letter.
+        core.event(&pressed(LEFT_DOWN, 0), now);
+        core.leave(now);
+        let repeat = Input {
+            repeat: true,
+            ..pressed(KEY_DOWN, LETTER)
+        };
+        let wheel = Input {
+            scroll: (1.0, 0.0),
+            ..pressed(SCROLL, 0)
+        };
+        let caps_lock = pressed(FLAGS_CHANGED, 0x39);
+        let no_key = pressed(MEDIA, 0);
+        let release = pressed(KEY_UP, LETTER);
+        for input in [repeat, wheel, caps_lock, no_key, release] {
+            assert!(core.event(&input, now).pass, "{input:?}");
+        }
+        assert_eq!(said(&mut core), []);
+        assert!(!core.event(&shift(false), now).pass);
+    }
+
+    #[test]
+    fn a_new_wish_does_not_hide_that_the_input_was_lost() {
+        let now = Instant::now();
+        let mut core = driving();
+        core.event(&pressed(0xFFFF_FFFE, 0), now);
+        core.watch(&Watch::default());
+        assert!(matches!(said(&mut core)[..], [Captured::Lost(_)]));
+    }
+
+    #[test]
+    fn what_only_looks_like_a_hand_is_told_while_driving_only() {
+        let now = Instant::now();
+        let runs_out = Input {
+            scroll: (4.0, 0.0),
+            smooth: true,
+            runs_out: true,
+            ..pressed(SCROLL, 0)
+        };
+        let caps_lock = pressed(FLAGS_CHANGED, 0x39);
+        for (mut core, told) in [(driving(), 3), (core(&[], true), 0)] {
+            core.event(&runs_out, now);
+            core.event(&caps_lock, now);
+            assert_eq!(said(&mut core).len(), told);
+        }
+    }
+
+    #[test]
+    fn only_motion_pushes_against_an_edge() {
+        let now = Instant::now();
+        let mut core = core(&[], false);
+        core.watch(&Watch {
+            drags: vec![Edge::Right],
+            ..Watch::default()
+        });
+        for kind in [LEFT_DOWN, LEFT_UP] {
+            let click = Input {
+                kind,
+                ..moved(999.0, 250.0, (30, 0))
+            };
+            let answer = core.event(&click, now);
+            assert!(answer.pass && !answer.wake && said(&mut core).is_empty());
+        }
+    }
+
+    #[test]
+    fn while_driven_a_release_is_told_too() {
+        let mut core = core(&[], true);
+        core.event(&pressed(KEY_UP, LETTER), Instant::now());
+        assert_eq!(said(&mut core), [typed(30, false)]);
+    }
+
+    #[test]
+    fn a_daemon_that_hangs_does_not_keep_the_keyboard_of_somebody_who_types_on() {
+        let start = Instant::now();
+        let mut core = driving();
+        let home_after = |ms| {
+            let now = start + Duration::from_millis(ms);
+            core.event(&pressed(KEY_DOWN, LETTER), now).home.is_some()
+        };
+        // The oldest that waits counts, not the newest.
+        let is_home = [0, 700, 1500, 1501].map(home_after);
+        assert_eq!(is_home, [false, false, false, true]);
+    }
+
+    #[test]
+    fn leaving_twice_does_not_take_longer() {
+        let now = Instant::now();
+        let mut core = driving();
+        core.event(&pressed(KEY_DOWN, LETTER), now);
+        assert!(core.leave(now));
+        assert!(!core.leave(now + Duration::from_secs(2)));
+        assert!(core.has_left(now + RELEASE_WAIT));
+    }
+
+    #[test]
+    fn a_click_stays_between_the_steps_before_and_after_it() {
+        let now = Instant::now();
+        let mut core = driving();
+        let step = moved(500.0, 250.0, (2, 0));
+        for input in [step, pressed(LEFT_DOWN, 0), step] {
+            core.event(&input, now);
+        }
+        let motion = Captured::Motion { dx: 2.0, dy: 0.0 };
+        let told = said(&mut core);
+        assert!(matches!(&told[..], [a, Captured::Event(_), b] if *a == motion && *b == motion));
     }
 }

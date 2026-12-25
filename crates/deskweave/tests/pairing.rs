@@ -47,6 +47,22 @@ fn connect_and_wait(a: &DaemonGuard, b: &DaemonGuard) {
     });
 }
 
+fn state(d: &DaemonGuard, id: &str) -> Value {
+    let device = d.find_device(id);
+    device.map_or(json!("gone"), |d| d["pair_state"].clone())
+}
+
+fn pair(a: &DaemonGuard, b: &DaemonGuard) {
+    assert!(a.run_cli(&["pair", &b.device_id]).status.success());
+    wait_until("B sees request", || {
+        state(b, &a.device_id) == "requested_by_peer"
+    });
+    assert!(b.run_cli(&["accept", &a.device_id]).status.success());
+    wait_until("both paired", || {
+        state(a, &b.device_id) == "paired" && state(b, &a.device_id) == "paired"
+    });
+}
+
 /// What a computer is offered. In a small build there is less, or nothing.
 fn says_paired(says: &str, name: &str) {
     let start = format!("{name} is paired. It may do nothing yet. ");
@@ -171,8 +187,7 @@ fn pair_reject_leaves_both_unpaired_without_trust_files() {
 
     assert!(a.run_cli(&["pair", &b.device_id]).status.success());
     wait_until("B sees request", || {
-        b.find_device(&a.device_id)
-            .is_some_and(|d| d["pair_state"] == "requested_by_peer")
+        state(&b, &a.device_id) == "requested_by_peer"
     });
 
     let out = b.run_cli(&["reject", &a.device_id]);
@@ -180,10 +195,7 @@ fn pair_reject_leaves_both_unpaired_without_trust_files() {
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "rejected");
 
     wait_until("both back to not_paired", || {
-        a.find_device(&b.device_id)
-            .is_some_and(|d| d["pair_state"] == "not_paired")
-            && b.find_device(&a.device_id)
-                .is_some_and(|d| d["pair_state"] == "not_paired")
+        state(&a, &b.device_id) == "not_paired" && state(&b, &a.device_id) == "not_paired"
     });
     assert!(!a.trusted_path(&b.device_id).exists());
     assert!(!b.trusted_path(&a.device_id).exists());
@@ -205,17 +217,11 @@ fn pair_timeout_resets_both_sides() {
 
     assert!(a.run_cli(&["pair", &b.device_id]).status.success());
     wait_until("both in pairing state", || {
-        a.find_device(&b.device_id)
-            .is_some_and(|d| d["pair_state"] == "requested")
-            && b.find_device(&a.device_id)
-                .is_some_and(|d| d["pair_state"] == "requested_by_peer")
+        state(&a, &b.device_id) == "requested" && state(&b, &a.device_id) == "requested_by_peer"
     });
 
     wait_until("both timed out to not_paired", || {
-        a.find_device(&b.device_id)
-            .is_some_and(|d| d["pair_state"] == "not_paired")
-            && b.find_device(&a.device_id)
-                .is_some_and(|d| d["pair_state"] == "not_paired")
+        state(&a, &b.device_id) == "not_paired" && state(&b, &a.device_id) == "not_paired"
     });
 }
 
@@ -226,8 +232,7 @@ fn peer_initiated_pair_accepted_with_pair_command() {
 
     assert!(b.run_cli(&["pair", &a.device_id]).status.success());
     wait_until("A sees requested_by_peer", || {
-        a.find_device(&b.device_id)
-            .is_some_and(|d| d["pair_state"] == "requested_by_peer")
+        state(&a, &b.device_id) == "requested_by_peer"
     });
 
     let out = a.run_cli(&["pair", &b.device_id]);
@@ -235,10 +240,7 @@ fn peer_initiated_pair_accepted_with_pair_command() {
     says_paired(&String::from_utf8_lossy(&out.stdout), "Beta");
 
     wait_until("both paired", || {
-        a.find_device(&b.device_id)
-            .is_some_and(|d| d["pair_state"] == "paired")
-            && b.find_device(&a.device_id)
-                .is_some_and(|d| d["pair_state"] == "paired")
+        state(&a, &b.device_id) == "paired" && state(&b, &a.device_id) == "paired"
     });
 }
 
@@ -253,16 +255,7 @@ fn ping_requires_pairing_and_increments_counter() {
     assert!(!resp.ok);
     assert_eq!(resp.error.expect("error").code, ErrorCode::BadState);
 
-    assert!(a.run_cli(&["pair", &b.device_id]).status.success());
-    wait_until("B sees request", || {
-        b.find_device(&a.device_id)
-            .is_some_and(|d| d["pair_state"] == "requested_by_peer")
-    });
-    assert!(b.run_cli(&["accept", &a.device_id]).status.success());
-    wait_until("both paired", || {
-        a.find_device(&b.device_id)
-            .is_some_and(|d| d["pair_state"] == "paired")
-    });
+    pair(&a, &b);
 
     let out = a.run_cli(&["ping", &b.device_id]);
     assert!(out.status.success());
@@ -280,18 +273,7 @@ fn restart_keeps_pairing_with_pinned_cert() {
     let (mut a, b) = start_pair();
     connect_and_wait(&a, &b);
 
-    assert!(a.run_cli(&["pair", &b.device_id]).status.success());
-    wait_until("B sees request", || {
-        b.find_device(&a.device_id)
-            .is_some_and(|d| d["pair_state"] == "requested_by_peer")
-    });
-    assert!(b.run_cli(&["accept", &a.device_id]).status.success());
-    wait_until("both paired", || {
-        a.find_device(&b.device_id)
-            .is_some_and(|d| d["pair_state"] == "paired")
-            && b.find_device(&a.device_id)
-                .is_some_and(|d| d["pair_state"] == "paired")
-    });
+    pair(&a, &b);
 
     let trust_file = a.trusted_path(&b.device_id);
     let record = || -> Value {
@@ -341,16 +323,7 @@ fn unpair_connected_removes_trust_on_both_sides() {
     let (a, b) = start_pair();
     connect_and_wait(&a, &b);
 
-    assert!(a.run_cli(&["pair", &b.device_id]).status.success());
-    wait_until("B sees request", || {
-        b.find_device(&a.device_id)
-            .is_some_and(|d| d["pair_state"] == "requested_by_peer")
-    });
-    assert!(b.run_cli(&["accept", &a.device_id]).status.success());
-    wait_until("both paired", || {
-        a.find_device(&b.device_id)
-            .is_some_and(|d| d["pair_state"] == "paired")
-    });
+    pair(&a, &b);
 
     let out = a.run_cli(&["unpair", &b.device_id]);
     assert!(out.status.success());
@@ -371,16 +344,7 @@ fn unpair_offline_removes_trust_file_and_succeeds() {
     let (a, mut b) = start_pair();
     connect_and_wait(&a, &b);
 
-    assert!(a.run_cli(&["pair", &b.device_id]).status.success());
-    wait_until("B sees request", || {
-        b.find_device(&a.device_id)
-            .is_some_and(|d| d["pair_state"] == "requested_by_peer")
-    });
-    assert!(b.run_cli(&["accept", &a.device_id]).status.success());
-    wait_until("both paired", || {
-        a.find_device(&b.device_id)
-            .is_some_and(|d| d["pair_state"] == "paired")
-    });
+    pair(&a, &b);
 
     let b_id = b.device_id.clone();
     let _ = b.stop();
@@ -434,16 +398,7 @@ fn error_codes_and_order() {
         ErrorCode::BadState
     );
 
-    assert!(a.run_cli(&["pair", &b.device_id]).status.success());
-    wait_until("B sees request", || {
-        b.find_device(&a.device_id)
-            .is_some_and(|d| d["pair_state"] == "requested_by_peer")
-    });
-    assert!(b.run_cli(&["accept", &a.device_id]).status.success());
-    wait_until("both paired", || {
-        a.find_device(&b.device_id)
-            .is_some_and(|d| d["pair_state"] == "paired")
-    });
+    pair(&a, &b);
 
     let b_id = b.device_id.clone();
     let _ = b.stop();
@@ -552,17 +507,28 @@ fn heard(peer: &RawLinkPeer) -> Vec<bool> {
     words.collect()
 }
 
-fn state(d: &DaemonGuard, id: &str) -> Value {
-    let device = d.find_device(id);
-    device.map_or(json!("gone"), |d| d["pair_state"].clone())
-}
-
 fn not_paired(d: &DaemonGuard, id: &str) {
     wait_until("the pairing has ended", || {
         let state = state(d, id);
         state == "not_paired" || state == "gone"
     });
     assert!(!d.trusted_path(id).exists());
+}
+
+/// A asks, and still has to say yes itself. Returns the code.
+#[cfg(any(unix, feature = "clipboard"))]
+fn b_says_yes(a: &DaemonGuard, b: &DaemonGuard) -> Value {
+    let ask = json!({ "id": b.device_id, "confirm": true });
+    let code = call(a, "pair", ask).expect("asked")["verification"].clone();
+    wait_until("B hears it", || {
+        state(b, &a.device_id) == "requested_by_peer"
+    });
+    let yes = json!({ "id": a.device_id, "code": code });
+    call(b, "accept", yes).expect("yes");
+    wait_until("A hears it", || {
+        state(a, &b.device_id) == "accepted_by_peer"
+    });
+    code
 }
 
 /// We ask, and the peer says yes at once. Returns the code.
@@ -731,16 +697,7 @@ fn their_yes_outlives_the_link() {
 fn who_was_unpaired_while_away_hears_it_at_the_next_link() {
     let (a, b) = start_pair();
     connect_and_wait(&a, &b);
-    let ask = json!({ "id": b.device_id, "confirm": true });
-    let code = call(&a, "pair", ask).expect("asked")["verification"].clone();
-    wait_until("B hears it", || {
-        state(&b, &a.device_id) == "requested_by_peer"
-    });
-    let yes = json!({ "id": a.device_id, "code": code });
-    call(&b, "accept", yes).expect("yes");
-    wait_until("A hears it", || {
-        state(&a, &b.device_id) == "accepted_by_peer"
-    });
+    let code = b_says_yes(&a, &b);
     // Ends the link. Without announcements nobody makes a new one here.
     b.choose("allow", &a.device_id, &["clipboard"]);
     wait_until("the link is gone", || {
@@ -921,16 +878,7 @@ fn a_no_that_is_lost_with_the_link_is_said_again() {
     for no in ["unpair", "reject"] {
         let (a, mut b) = start_pair();
         connect_and_wait(&a, &b);
-        let ask = json!({ "id": b.device_id, "confirm": true });
-        let code = call(&a, "pair", ask).expect("asked")["verification"].clone();
-        wait_until("B hears it", || {
-            state(&b, &a.device_id) == "requested_by_peer"
-        });
-        let yes = json!({ "id": a.device_id, "code": code });
-        call(&b, "accept", yes).expect("yes");
-        wait_until("A hears it", || {
-            state(&a, &b.device_id) == "accepted_by_peer"
-        });
+        b_says_yes(&a, &b);
         let args = json!({ "id": b.device_id });
         if no == "unpair" {
             call(&a, "accept", args.clone()).expect("yes");
@@ -1203,20 +1151,30 @@ fn nobody_takes_the_colour_that_is_saved_for_a_phone() {
     let phone = RawLinkPeer::connect(&d, &phone, "Phone", lists, make_cert_with_cn(&phone));
     d.wait_for_link(&phone.id);
     phone.pair(&d);
-    let paint = |name: &str| call(&d, "device", json!({ "id": phone.id, "colour": name }));
+    let paint = |id: &str, name: &str| {
+        let args = json!({ "id": id, "colour": name });
+        call(&d, "device", args).expect("saved");
+    };
 
     // It cannot take another one, so we do.
     let first = own_colour(&d);
-    paint(&first).expect("saved");
+    paint(&phone.id, &first);
     wait_until("another one", || own_colour(&d) != first);
     // Nor do we take it when a computer wants ours.
     let ours = own_colour(&d);
     let mut free = COLOURS.into_iter().filter(|c| *c != ours);
-    paint(free.next().expect("five")).expect("saved");
-    let peer = RawLinkPeer::connect_and_pair(&d, &"0".repeat(32), "First");
+    paint(&phone.id, free.next().expect("five"));
+    let mut peer = RawLinkPeer::connect_and_pair(&d, &"0".repeat(32), "First");
     peer.send(&colour_packet(&ours));
     wait_until("a third one", || own_colour(&d) != ours);
-    assert_eq!(Some(own_colour(&d).as_str()), free.next());
+    let ours = own_colour(&d);
+    assert_eq!(Some(ours.as_str()), free.next());
+    // That computer goes back to a version without colours: now what is picked here for it counts.
+    paint(&peer.id, &ours);
+    assert_eq!(own_colour(&d), ours);
+    peer.lists.incoming.retain(|t| *t != packet::TYPE_COLOUR);
+    peer.connect_again(&d);
+    wait_until("a fourth one", || own_colour(&d) != ours);
 }
 
 #[test]

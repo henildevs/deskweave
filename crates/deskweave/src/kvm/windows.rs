@@ -33,13 +33,10 @@ use windows_sys::core::BOOL;
 use super::crossing::{at_outer_edge, landing_point, walk};
 use super::lane::ScrollAxis;
 use super::receiver::{Edge, InjectOp, ScreenRect};
+pub use super::windows_keys::MARK;
 use super::windows_keys::{KEY_PAUSE, scan_code};
 use super::windows_watch::{Watch, is_raised};
 use crate::features::Reason;
-
-/// In the extra information of each event that we send. Input without it comes from somebody here, or from
-/// another program.
-pub const MARK: usize = 0x4457_4b56;
 
 /// How long until a release that had no effect is tried again.
 const AGAIN: Duration = Duration::from_secs(1);
@@ -161,7 +158,7 @@ fn key(number: u16, scan: u16, flags: u32) -> Event {
 
 /// While Windows shows another desktop, nothing is down: it lets go of everything itself (R12). While a program with
 /// more rights is in front, it always says no (R13).
-fn is_down(number: u16) -> bool {
+pub(super) fn is_down(number: u16) -> bool {
     // SAFETY: takes a number and only answers.
     unsafe { GetAsyncKeyState(number.into()) < 0 }
 }
@@ -202,7 +199,7 @@ pub(super) fn pointer() -> Option<(i32, i32)> {
 
 /// The screens now, in real pixels: the programs say in their manifest that they know the scale of each. Asked anew
 /// each time, so that a screen that was moved or unplugged needs no handling.
-fn screens() -> Vec<ScreenRect> {
+pub(super) fn screens() -> Vec<ScreenRect> {
     unsafe extern "system" fn add(_: HMONITOR, _: HDC, at: *mut RECT, list: LPARAM) -> BOOL {
         // SAFETY: Windows calls this only inside of `EnumDisplayMonitors` below, with the list that is given there
         // and that nobody else uses meanwhile, and with a rectangle that lives as long as this call.

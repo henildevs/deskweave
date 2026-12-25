@@ -7,6 +7,8 @@ pub mod crossing;
 pub mod drive;
 #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
 mod edge_portal;
+#[cfg(any(target_os = "macos", windows, test))]
+mod hold_core;
 pub mod keys;
 pub mod lane;
 #[cfg(any(target_os = "macos", test))]
@@ -32,6 +34,12 @@ pub mod wayland_capture;
 pub mod wayland_held;
 #[cfg(windows)]
 pub mod windows;
+#[cfg(windows)]
+mod windows_capture;
+#[cfg(any(windows, test))]
+mod windows_core;
+#[cfg(windows)]
+mod windows_input;
 #[cfg(any(windows, test))]
 mod windows_keys;
 #[cfg(windows)]
