@@ -97,7 +97,8 @@ fn mdns_discovery_connects_two_daemons() {
         ..DaemonOptions::default()
     });
 
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // A busy Mac of GitHub once took a little over 5 s.
+    let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         if a.find_device(&b.device_id)
             .is_some_and(|d| d["connected"] == true)

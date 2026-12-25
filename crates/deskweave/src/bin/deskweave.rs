@@ -56,7 +56,7 @@ Commands:
   features [--json]                 Show which devices may use what
   feature off <word>                Take a feature away from all devices
   feature on|off mdns               Turn finding devices by mDNS on or off
-  feature on|off icon               Turn the icon in the panel on or off (Linux, Windows)
+  feature on|off icon               Turn the icon in the panel or menu bar on or off
   login [on|off]                    Show or choose whether deskweaved starts when you log in
   pause on|off                      Turn everything off for now, or on again
 With a phone:

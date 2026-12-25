@@ -403,7 +403,7 @@ impl KvmManager {
             let pressed = false;
             // Not `apply_now`, which may end the capture, too. If it fails, the next input tells.
             let op = InjectOp::Button { code, pressed };
-            if let Err(e) = self.backend.apply(op) {
+            if let Err(e) = self.backend.apply(op).await {
                 debug!("kvm: the button is not let go: {e}");
             }
         }
@@ -431,7 +431,7 @@ impl KvmManager {
         }
         for op in std::mem::take(&mut self.sending.waiting) {
             // As in `give_release`.
-            if let Err(e) = self.backend.apply(op) {
+            if let Err(e) = self.backend.apply(op).await {
                 debug!("kvm: what waited gets lost: {e}");
                 return;
             }

@@ -4,12 +4,12 @@
 
 #[cfg(all(target_os = "linux", any(feature = "notifications", feature = "icon")))]
 pub mod desktop;
+#[cfg(all(target_os = "macos", feature = "icon"))]
+pub mod mac_bar;
 #[cfg(all(target_os = "linux", feature = "icon"))]
 pub mod panel;
 pub mod peer;
 pub mod put_program;
-#[cfg(target_os = "linux")]
-pub mod sway;
 pub mod watcher;
 
 use std::fs;
