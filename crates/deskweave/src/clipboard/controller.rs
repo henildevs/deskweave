@@ -426,9 +426,9 @@ impl ClipboardController {
                 let name = device_name(link_ctx, &device_id);
                 let id = device_id.clone();
                 let copies = {
-                    let mut sync = self.sync.borrow_mut();
-                    sync.copies = sync.copies.wrapping_add(1);
-                    sync.copies
+                    let sync = self.sync.borrow();
+                    sync.copied();
+                    sync.copies()
                 };
                 let fetch = self.transfers.spawn(async move {
                     let bytes = match payload::fetch(
@@ -520,13 +520,16 @@ fn handle_local_change(
                 let bytes_clone = Rc::clone(&bytes);
                 let byte_len = bytes.len();
                 let (sync, name) = (Rc::clone(sync), device_name(link_ctx, &peer_id));
+                let newer = sync.borrow().newer();
                 transfers.spawn(async move {
                     let target = payload::OfferTarget {
                         peer_ip,
                         cert_der,
                         tx,
                     };
-                    match payload::offer(server_cfg, &ps, target, pkt_clone, bytes_clone).await {
+                    match payload::offer(server_cfg, &ps, target, pkt_clone, bytes_clone, newer)
+                        .await
+                    {
                         Ok(()) => {
                             sync.borrow_mut().note(&peer_id, None);
                             clipboard::log_sent_image(byte_len, &[peer_id]);
@@ -711,7 +714,7 @@ async fn run_clipboard_backend(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::payload::PayloadLimits;
+    use crate::devices::LinkMsg;
     use crate::tls;
     use crate::trust::{TrustStore, tests::device};
 
@@ -741,28 +744,106 @@ mod tests {
         assert_eq!(given(false, false), None, "it was copied here");
     }
 
-    /// The device had the right when the offer came in.
-    #[tokio::test]
-    async fn an_offer_that_waited_here_needs_the_right_too() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let ours = identity::load_or_create(&tmp.path().join("a"), &tmp.path().join("b"));
+    fn context(folder: &std::path::Path) -> Rc<LinkContext> {
+        let ours = identity::load_or_create(&folder.join("a"), &folder.join("b"));
         let ours = ours.expect("identity");
         let credentials = || (ours.cert_der.clone(), ours.key_der.clone_key());
         let (cert, key) = credentials();
         let server_cfg = tls::build_server_config(cert, key).expect("server");
         let (cert, key) = credentials();
         let client_cfg = tls::build_client_config(cert, key).expect("client");
-        let mut trust = TrustStore::load(tmp.path()).expect("load");
-        trust.keep(device(ID, &["clipboard"])).expect("save");
+        let trust = TrustStore::load(folder).expect("load");
         let registry = Registry::new(trust, &ours, Rc::default());
-        let ctx = Rc::new(LinkContext {
+        Rc::new(LinkContext {
             registry: Rc::new(RefCell::new(registry)),
             identity: Rc::new(ours),
             server_cfg,
             client_cfg,
             pair_timeout: std::time::Duration::from_secs(1),
             test_mode: true,
-        });
+        })
+    }
+
+    /// More devices than there are places: each gets the picture, but not one that is old by then.
+    #[tokio::test(start_paused = true)]
+    async fn a_picture_also_gets_to_the_devices_that_have_to_wait() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ctx = context(tmp.path());
+        let mut links = Vec::new();
+        for n in 0..=payload::MAX_OPEN_OFFERS {
+            let id = n.to_string().repeat(32);
+            let mut registry = ctx.registry.borrow_mut();
+            let device = device(&id, &[features::CLIPBOARD, features::CLIPBOARD_IMAGES]);
+            registry.trust.keep(device).expect("save");
+            let (tx, link) = mpsc::unbounded_channel();
+            let types = [packet::TYPE_CLIPBOARD, packet::TYPE_CLIPBOARD_FILE];
+            let meta = crate::devices::LinkMeta {
+                id,
+                name: "Laptop".to_owned(),
+                device_type: "laptop".to_owned(),
+                protocol_version: 8,
+                cert_der: Vec::new(),
+                addr: "127.0.0.1:1716".parse().expect("address"),
+                ours: "127.0.0.1:1716".parse().expect("address"),
+                incoming_capabilities: types.map(str::to_owned).into(),
+                outgoing_capabilities: std::collections::HashSet::new(),
+                listed: registry.capabilities_for(&[]),
+                lane_keys: None,
+            };
+            registry.add_link(meta, tx).expect("accepted");
+            links.push(link);
+        }
+        let state = Rc::new(PayloadState::new(PayloadLimits::default()));
+        let sync = clipboard::Sync::new_with_images(true, false, true, 1000);
+        let (sync, tasks) = (Rc::new(RefCell::new(sync)), Tasks::default());
+        let copy = |text: Option<&str>, image_png: Option<Vec<u8>>| {
+            let change = clipboard::Change {
+                text: text.map(str::to_owned),
+                image_png,
+                ..clipboard::Change::default()
+            };
+            handle_local_change(change, &sync, &ctx, &state, &tasks);
+        };
+        let picture = |n: u8| Some([&clipboard::PNG_SIGNATURE[..], &[n]].concat());
+        // How many devices were told of a picture, and of a text, since the last time.
+        let mut told = async |after: Duration| {
+            tokio::time::sleep(after).await;
+            let messages = links
+                .iter_mut()
+                .flat_map(|link| std::iter::from_fn(|| link.try_recv().ok()));
+            messages.fold((0, 0), |(pictures, texts), message| match message {
+                LinkMsg::Send(p) if p.packet_type == packet::TYPE_CLIPBOARD_FILE => {
+                    (pictures + 1, texts)
+                }
+                LinkMsg::Send(p) if p.packet_type == packet::TYPE_CLIPBOARD => {
+                    (pictures, texts + 1)
+                }
+                _ => (pictures, texts),
+            })
+        };
+        let soon = Duration::from_millis(10);
+        // Nobody fetches it, so the places are free when the offers run out.
+        let later = PayloadLimits::default().timeout + soon;
+        let run = async {
+            copy(None, picture(1));
+            assert_eq!(told(soon).await, (payload::MAX_OPEN_OFFERS, 0));
+            assert_eq!(told(later).await, (1, 0), "the last one had to wait");
+            told(later).await;
+            copy(None, picture(2));
+            assert_eq!(told(soon).await, (payload::MAX_OPEN_OFFERS, 0));
+            copy(Some("newer"), None);
+            assert_eq!(told(later).await, (0, 1 + payload::MAX_OPEN_OFFERS));
+        };
+        tokio::task::LocalSet::new().run_until(run).await;
+    }
+
+    /// The device had the right when the offer came in.
+    #[tokio::test]
+    async fn an_offer_that_waited_here_needs_the_right_too() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ctx = context(tmp.path());
+        let device = device(ID, &["clipboard"]);
+        ctx.registry.borrow_mut().trust.keep(device).expect("save");
         let cfg = identity::ClipboardConfig {
             sync: true,
             images: true,
