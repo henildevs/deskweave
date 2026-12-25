@@ -185,11 +185,10 @@ where a file comes from, not that the program is good.
 This finds a damaged download. It does not help against somebody who can change the release itself.
 
 **The thorough way:** GitHub has signed how each file was built. With its program [`gh`](https://cli.github.com), after `gh auth login`, which needs an account
-at GitHub:
+at GitHub. Use the name of your own file, and type all of it in one line:
 
 ```sh
-gh attestation verify deskweave-mac-universal.dmg --repo henildevs/deskweave \
-  --signer-workflow henildevs/deskweave/.github/workflows/release.yml --source-ref refs/heads/main
+gh attestation verify deskweave-windows-x86_64.exe --repo henildevs/deskweave --signer-workflow henildevs/deskweave/.github/workflows/release.yml --source-ref refs/heads/main
 ```
 
 It must say that the verification succeeded. Then this file was built by our
