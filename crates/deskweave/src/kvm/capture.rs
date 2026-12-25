@@ -84,6 +84,8 @@ pub enum Capture {
     Wayland(Box<super::wayland_capture::WaylandCapture>),
     #[cfg(target_os = "macos")]
     MacOs(Box<super::macos_capture::MacCapture>),
+    #[cfg(windows)]
+    Windows(super::windows_capture::WindowsCapture),
     None {
         reason: Reason,
     },
@@ -91,14 +93,6 @@ pub enum Capture {
     Recording(tests::Recorder),
 }
 
-#[cfg_attr(
-    windows,
-    allow(
-        unreachable_patterns,
-        unused_variables,
-        reason = "no kind of its own before plan 19h2"
-    )
-)]
 impl Capture {
     pub fn none(reason: impl Into<Reason>) -> Self {
         Self::None {
@@ -146,8 +140,8 @@ impl Capture {
             }
         }
 
-        #[cfg(windows)] // plan 19h2
-        Self::none("this program cannot control others from Windows yet")
+        #[cfg(windows)]
+        super::windows_capture::WindowsCapture::open().map_or_else(Self::none, Self::Windows)
     }
 
     pub fn name(&self) -> &'static str {
@@ -158,6 +152,8 @@ impl Capture {
             Self::Wayland(_) => "wayland",
             #[cfg(target_os = "macos")]
             Self::MacOs(_) => "macos",
+            #[cfg(windows)]
+            Self::Windows(_) => "windows",
             Self::None { .. } => "none",
             #[cfg(test)]
             Self::Recording(_) => "recording",
@@ -197,6 +193,11 @@ impl Capture {
             Self::Wayland(c) => c.watch(watch).await.map_err(Reason::from),
             #[cfg(target_os = "macos")]
             Self::MacOs(c) => c.watch(watch),
+            #[cfg(windows)]
+            Self::Windows(c) => {
+                c.watch(watch);
+                Ok(())
+            }
             Self::None { .. } => Ok(()),
             #[cfg(test)]
             Self::Recording(r) => r.watch(watch).map_err(Reason::from),
@@ -212,6 +213,8 @@ impl Capture {
             Self::Wayland(c) => c.start().map_err(Reason::from),
             #[cfg(target_os = "macos")]
             Self::MacOs(c) => c.start(),
+            #[cfg(windows)]
+            Self::Windows(c) => c.start().await,
             Self::None { reason } => Err(reason.clone()),
             #[cfg(test)]
             Self::Recording(r) => r.start(),
@@ -272,6 +275,8 @@ impl Capture {
             Self::Wayland(c) => c.release().await,
             #[cfg(target_os = "macos")]
             Self::MacOs(c) => c.stop(edge, position),
+            #[cfg(windows)]
+            Self::Windows(c) => c.stop(edge, position),
             Self::None { .. } => {}
             #[cfg(test)]
             Self::Recording(r) => r.log(format!("stop {edge:?} {position}")),
@@ -340,6 +345,8 @@ impl Capture {
             Self::Wayland(c) => c.next().await,
             #[cfg(target_os = "macos")]
             Self::MacOs(c) => c.next().await,
+            #[cfg(windows)]
+            Self::Windows(c) => c.next().await,
             _ => std::future::pending().await,
         }
     }
@@ -352,6 +359,8 @@ impl Capture {
             Self::Wayland(c) => c.close().await,
             #[cfg(target_os = "macos")]
             Self::MacOs(c) => c.close(),
+            #[cfg(windows)]
+            Self::Windows(c) => drop(c),
             Self::None { .. } => {}
             #[cfg(test)]
             Self::Recording(r) => r.log("close"),

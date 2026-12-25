@@ -12,7 +12,7 @@ use std::time::Duration;
 use deskweave_core::pipe;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::time::{Instant, timeout_at};
-use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, HWND};
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -135,7 +135,7 @@ impl Ear for Here {
         }
     }
 
-    fn look(&self) {
+    fn look(&self, _: HWND) {
         if let Some(reason) = hindrance() {
             self.tell(Captured::Hindered(reason));
         }

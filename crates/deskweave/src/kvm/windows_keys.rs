@@ -75,7 +75,6 @@ pub fn scan_code(code: u16) -> Option<u16> {
 
 /// The evdev code of the key that a hook reports with this number (`VK_...`) at this place. The other way round of
 /// [`scan_code`], with all that Windows reports differently from what it takes.
-#[cfg(test)] // and on Windows with plan 19h2
 pub fn code_of(number: u32, place: u16) -> Option<u16> {
     /// 0xA6 to 0xB7: keys for browsers, sound and programs. Some keyboards report them without a place.
     const BY_NUMBER: [u16; 18] = [

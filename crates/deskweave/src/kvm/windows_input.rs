@@ -23,7 +23,8 @@ use windows_sys::Win32::UI::Input::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EVENT_SYSTEM_DESKTOPSWITCH,
     EVENT_SYSTEM_FOREGROUND, GetMessageW, HWND_MESSAGE, MSG, PM_NOREMOVE, PeekMessageW,
-    PostMessageW, RegisterClassW, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE, WM_INPUT, WNDCLASSW,
+    PostMessageW, RegisterClassW, SetCursor, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE, WM_INPUT,
+    WM_SETCURSOR, WM_TIMER, WNDCLASSW,
 };
 use windows_sys::core::{PCWSTR, w};
 
@@ -31,13 +32,24 @@ use windows_sys::core::{PCWSTR, w};
 /// At 500 moves a second the daemon takes 5.2 % of a processor core with it, 8.0 % without, and 5.0 % if nobody listens (x64).
 /// A hand here is noticed up to this much later.
 const REST: Duration = Duration::from_millis(10);
-const CLASS: PCWSTR = w!("deskweaved input");
+/// Of all windows of the thread.
+pub const CLASS: PCWSTR = w!("deskweaved input");
 
 /// What the thread is there for. All of it is called on the thread, and dropped there.
 pub trait Ear {
     fn input(&self, input: &RAWINPUT);
+    /// All that waited was read. Whether the thread may rest now.
+    fn may_rest(&self) -> bool {
+        true
+    }
     /// Another program is in front, or another desktop is shown. Also once at the start.
-    fn look(&self);
+    fn look(&self, window: HWND);
+    /// What [`Listener::post`] has sent, or a timer. Any program can send such a message.
+    fn posted(&self, _window: HWND, _message: u32, _what: (WPARAM, LPARAM)) {}
+    /// Whether the thread may end, if the daemon does not need it any more.
+    fn may_end(&self) -> bool {
+        true
+    }
 }
 
 struct Shared {
@@ -76,24 +88,28 @@ impl Listener {
     pub fn listens(&self) -> bool {
         self.0.window.load(SeqCst) != 0
     }
+
+    /// `false`: nobody will get it.
+    pub fn post(&self, message: u32, first: WPARAM, second: LPARAM) -> bool {
+        let window = self.0.window.load(SeqCst);
+        // SAFETY: only numbers go over. If the window is gone, Windows refuses it.
+        window != 0 && unsafe { PostMessageW(window as HWND, message, first, second) } != 0
+    }
 }
 
 impl Drop for Listener {
     fn drop(&mut self) {
         self.0.is_off.store(true, SeqCst);
-        let window = self.0.window.load(SeqCst);
-        if window != 0 {
-            // SAFETY: only numbers go over. If the window is gone, Windows refuses it.
-            unsafe { PostMessageW(window as HWND, WM_APP, 0, 0) };
-        }
+        // It only wakes.
+        self.post(WM_APP, 0, 0);
     }
 }
 
 thread_local! {
-    static HERE: RefCell<Option<Rc<dyn Ear>>> = const { RefCell::new(None) };
+    static HERE: RefCell<Option<(HWND, Rc<dyn Ear>)>> = const { RefCell::new(None) };
 }
 
-fn here() -> Option<Rc<dyn Ear>> {
+fn here() -> Option<(HWND, Rc<dyn Ear>)> {
     HERE.with_borrow(Option::clone)
 }
 
@@ -130,7 +146,7 @@ fn run(shared: &Shared, kinds: &[u16], ear: Rc<dyn Ear>) {
             program,
             null(),
         );
-        HERE.set(Some(Rc::clone(&ear)));
+        HERE.set(Some((window, Rc::clone(&ear))));
         let hooks = [EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_DESKTOPSWITCH].map(|event| {
             let how = WINEVENT_OUTOFCONTEXT;
             SetWinEventHook(event, event, null_mut(), Some(on_news), 0, 0, how)
@@ -139,15 +155,15 @@ fn run(shared: &Shared, kinds: &[u16], ear: Rc<dyn Ear>) {
         if is_ready && listen(window, kinds) {
             shared.window.store(window as isize, SeqCst);
             // Of what came before this, nobody told.
-            ear.look();
+            ear.look(window);
             let mut message = MSG::default();
             // It gives 0 for WM_QUIT, which any program can send. Only `is_off` ends this.
-            while !shared.is_off.load(SeqCst)
+            while !(shared.is_off.load(SeqCst) && ear.may_end())
                 && GetMessageW(&raw mut message, null_mut(), 0, 0) != -1
             {
                 DispatchMessageW(&raw const message);
-                if message.message == WM_INPUT
-                    && PeekMessageW(&raw mut message, null_mut(), 0, 0, PM_NOREMOVE) == 0
+                if PeekMessageW(&raw mut message, null_mut(), 0, 0, PM_NOREMOVE) == 0
+                    && ear.may_rest()
                 {
                     thread::sleep(REST);
                 }
@@ -188,13 +204,24 @@ unsafe extern "system" fn on_message(
     match message {
         WM_INPUT => {
             if let Some(input) = read(lparam as HRAWINPUT)
-                && let Some(ear) = here()
+                && let Some((_, ear)) = here()
             {
                 ear.input(&input);
             }
         }
         // Any program can send this one, and Windows would take our window away.
         WM_CLOSE => return 0,
+        // Over our own window that hides the pointer there is none.
+        WM_SETCURSOR => {
+            // SAFETY: without a pointer it only takes the one that is shown away.
+            unsafe { SetCursor(null_mut()) };
+            return 1;
+        }
+        WM_TIMER | WM_APP.. => {
+            if let Some((window, ear)) = here() {
+                ear.posted(window, message, (wparam, lparam));
+            }
+        }
         _ => {}
     }
     // SAFETY: these are the arguments that Windows gave us. It also clears up after `WM_INPUT` there.
@@ -211,8 +238,8 @@ unsafe extern "system" fn on_news(
     _: u32,
     _: u32,
 ) {
-    if let Some(ear) = here() {
-        ear.look();
+    if let Some((window, ear)) = here() {
+        ear.look(window);
     }
 }
 
