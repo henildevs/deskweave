@@ -444,7 +444,7 @@ impl RawLinkPeer {
                 == Some("requested_by_peer")
         });
         let out = daemon.run_cli(&["accept", &self.id]);
-        assert!(out.status.success());
+        assert!(out.status.success(), "{out:?}");
         wait_until("daemon marks peer paired", || {
             daemon
                 .find_device(&self.id)

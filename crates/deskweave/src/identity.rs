@@ -281,7 +281,8 @@ fn default_device_name() -> String {
         .unwrap_or_default();
 
     #[cfg(target_os = "macos")]
-    let raw = std::process::Command::new("scutil")
+    // With its whole path: macOS counts what we start as Weave, with its permissions.
+    let raw = std::process::Command::new("/usr/sbin/scutil")
         .args(["--get", "ComputerName"])
         .output()
         .ok()

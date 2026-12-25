@@ -20,6 +20,7 @@ One app that does what TwinDesk does for computers and Android phones (see
 | 1 | Linux x86-64: X11, and Wayland on GNOME 45+, KDE Plasma 6.1+, wlroots (sway, Hyprland) | Main development platform |
 | 1 | macOS 13+ on Intel (`x86_64-apple-darwin`) | macOS 26 is the last Intel release. Rust has this target at Tier 2 since 1.90, so our CI is the safety net. |
 | 1 | Android 10+ and LineageOS 18.1+ phones | Through the stock **KDE Connect** app (F-Droid build, no Google services) and ADB. We write no phone app. |
+| 1 | Windows 11 (`x86_64-pc-windows-msvc`) | Windows on ARM runs the same programs; the tests run there after a merge. Windows 10 should work, but nothing tests it (plan 19). |
 | 1 | macOS 13+ on Apple silicon (`aarch64-apple-darwin`) | In the same disk image as Intel. Only a release builds that half, and starts it on such a Mac; the tests run there after a merge. |
 | 1 | Windows 11 (`x86_64-pc-windows-msvc`). Windows 10 should work, but nothing tests it | Built and tested in every pull request that touches programs. What is still missing stands in plan 19. |
 | 2 (later) | Linux arm64 | Should mostly just build |
@@ -371,7 +372,7 @@ settings window under 30 MB; nothing at all for the media process while no sessi
 | KDE Connect interop | stock `kdeconnectd` from Ubuntu 26.04 packages (KDE Connect 25.12, protocol 8) under `dbus-run-session` | Linux (`ubuntu-26.04`), from milestone 2 |
 | Linux packages | `scripts/try-package.sh`: install, start, update while it runs and remove, in clean containers. Only installing uses the internet, for the libraries of the system | Ubuntu 22.04 and Fedora; seven systems for a release (`release.yml`) |
 | Disk image for the Mac | `scripts/try-mac-image.sh`: open it, copy the app, its signature and parts, start and end it; from the image no daemon starts | macOS Intel; for a release also macOS 15 and Apple silicon |
-| Installer for Windows | `scripts/try-windows.ps1`: install, update while it runs, remove; a file in use, a service that hangs, a cut-off update, a full disk, started twice; pictures of its pages. Not in a release yet | Windows |
+| Installer for Windows | `scripts/try-windows.ps1`: install, update while it runs, remove; a file in use, a service that hangs, a cut-off update, a full disk, started twice; pictures of its pages | Windows; for a release also with a higher version of the same programs |
 | Real hardware (two machines, Wayland prompts, phone) | manual checklist per milestone | later, by the owner |
 
 Tests never use the internet, never need hardware, and never sleep more than 2 s in total
