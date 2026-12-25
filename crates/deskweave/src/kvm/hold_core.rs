@@ -105,12 +105,6 @@ impl Hold {
         self.left
     }
 
-    /// Whether it was pressed for the other computer and is still held.
-    #[cfg(any(windows, test))]
-    pub fn has_there(&self, it: Thing) -> bool {
-        self.pressed.contains(&it)
-    }
-
     pub fn pop(&mut self) -> Option<Captured> {
         self.queue.pop_front().map(|(_, captured)| captured)
     }

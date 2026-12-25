@@ -154,6 +154,8 @@ mod tests {
             (0xA6, 0, 158), // without a place
             (0xAD, 0, 113),
             (0xAF, 0, 115),
+            (0xB0, 0, 163), // the next track
+            (0xB1, 0, 165),
             (0xB3, 0, 164),
             (0xB7, 0, 140),
         ];

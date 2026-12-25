@@ -45,7 +45,6 @@ const ALT_GR_CTRL: u32 = MADE_UP | 0x1D;
 
 const LEFT_CTRL: u16 = 29;
 const RIGHT_CTRL: u16 = 97;
-const RIGHT_ALT: u16 = 100;
 const HANGUL: u16 = 122;
 const HANJA: u16 = 123;
 
@@ -86,10 +85,11 @@ pub struct Core {
     hold: Hold,
     /// Where the pointer may leave.
     open: Vec<Edge>,
-    /// Keys that are down. The hook does not say whether one is only repeated.
+    /// Keys that went down since the hooks are in. The hook does not say whether one is only repeated.
     down: BTreeSet<Thing>,
-    /// Those of [`Self::is_stroke`] that went down over there.
-    strokes: BTreeSet<Thing>,
+    /// Keys that are held since before that, by their numbers. Windows has one number for two keys, such as an arrow and
+    /// 4 on the number pad, and does not say which one it is. So a key with such a number counts as held until it is let go.
+    from_home: BTreeSet<u32>,
     /// When the pointer crossed, until the first step after that.
     crossed_at: Option<u32>,
 }
@@ -142,21 +142,12 @@ impl Core {
         self.queue.len() > waiting
     }
 
-    /// Before the hooks can keep something. `held`: the keys that are down now.
-    pub fn prepare(&mut self, held: impl IntoIterator<Item = Key>) {
+    /// Before the hooks can keep something. `held`: the numbers (`VK_...`) of what is down now.
+    pub fn prepare(&mut self, held: impl IntoIterator<Item = u32>) {
         // For Windows, the mode of a Japanese keyboard counts as a key that is always held.
-        let is_held = |key: &Key| !MODES.contains(&key.number);
-        let held = held.into_iter().filter(is_held);
-        self.down = held.map(|key| read(key).0).collect();
-        // Windows does not say here whether the Ctrl is real.
-        if [LEFT_CTRL, RIGHT_ALT]
-            .iter()
-            .all(|code| self.down.contains(&(*code).into()))
-        {
-            self.down.insert(ALT_GR_CTRL);
-        }
-        self.strokes.clear();
-        self.crossed_at = None;
+        let is_held = |number: &u32| !MODES.contains(number);
+        self.from_home = held.into_iter().filter(is_held).collect();
+        self.down.clear();
         self.hold.prepare();
     }
 
@@ -186,60 +177,52 @@ impl Core {
         let pressed = key.flags & UP == 0;
         let (it, code) = read(key);
         let send = |pressed| code.map(|code| EventKind::Key { code, pressed });
-        let stroke = (Did::Other, [send(true), send(false)]);
-        let is_stroke = is_stroke(key, code);
-        if key.number == CHARACTER || is_power(key) {
+        // A program that sends a key by its number only means the programs here, too.
+        let is_typed = key.number == CHARACTER || key.place == 0 && code.is_none();
+        if is_typed || is_power(key) {
             return (Did::OnlyHere, NOTHING);
         }
         if it == ALT_GR_CTRL {
-            return self.alt_gr_ctrl(pressed);
+            return self.alt_gr_ctrl(pressed, key.number);
         }
         if key.place & MADE_UP != 0 {
             // Shift, let go for a moment so that the number pad gives arrows. The other computer does that itself.
             return (Did::Other, NOTHING);
         }
-        if pressed && is_stroke {
-            match self.is_driving() {
-                true => self.strokes.insert(it),
-                false => self.down.insert(it),
+        // With Shift, one of them is Caps Lock, and it may be let go without Shift.
+        if is_stroke(key, code) && !self.down.contains(&it) {
+            return match pressed {
+                true => (Did::Other, [send(true), send(false)]),
+                false if self.from_home.remove(&key.number) => (Did::Release(it), NOTHING),
+                false => (Did::Other, NOTHING),
             };
-            return stroke;
         }
         if pressed {
-            return self.press(it, send(true));
+            return self.press(it, key.number, send(true));
         }
-        let was_stroke = self.strokes.remove(&it);
-        if !self.down.remove(&it) && (was_stroke || is_stroke) {
-            return match code {
-                // Keyboards from Korea report these only when they are let go.
-                Some(HANGUL | HANJA) if !was_stroke => stroke,
-                // Told already, or the mode that a key from Japan ends with the next press.
-                _ => (Did::Other, NOTHING),
-            };
+        if !self.down.remove(&it) {
+            self.from_home.remove(&key.number);
         }
         (Did::Release(it), [send(false), None])
     }
 
-    fn press(&mut self, it: Thing, told: Option<EventKind>) -> (Did, Told) {
-        match self.down.insert(it) {
-            true => (Did::Press(it), [told, None]),
-            false => (Did::Repeat(it), NOTHING),
+    fn press(&mut self, it: Thing, number: u32, told: Option<EventKind>) -> (Did, Told) {
+        if self.from_home.contains(&number) || !self.down.insert(it) {
+            return (Did::Repeat(it), NOTHING);
         }
+        (Did::Press(it), [told, None])
     }
 
     /// The other computer makes its own, if its layout has AltGr.
-    fn alt_gr_ctrl(&mut self, pressed: bool) -> (Did, Told) {
+    fn alt_gr_ctrl(&mut self, pressed: bool, number: u32) -> (Did, Told) {
         let it = ALT_GR_CTRL;
         if pressed {
-            return self.press(it, None);
+            return self.press(it, number, None);
         }
-        self.down.remove(&it);
-        let is_there = |code: Thing| self.hold.has_there(code);
-        if is_there(it) || is_there(LEFT_CTRL.into()) {
+        if self.down.remove(&it) || !self.from_home.remove(&number) {
             return (Did::Release(it), NOTHING);
         }
         // At the crossing it looked like a real Ctrl that is held. That is over, here and there.
-        self.down.remove(&LEFT_CTRL.into());
         let release = EventKind::Key {
             code: LEFT_CTRL,
             pressed: false,
@@ -297,10 +280,7 @@ fn read(key: Key) -> (Thing, Option<u16>) {
     // The highest bit of the byte says for some keys that they are let go. The flags say that, too.
     let place = (key.place & 0x7F) as u16 | if key.flags & EXTENDED == 0 { 0 } else { 0xE000 };
     let code = code_of(key.number, place);
-    let unknown = match place {
-        0 => key.number << 16,
-        _ => 0x1_0000 | Thing::from(place),
-    };
+    let unknown = 0x1_0000 | Thing::from(place);
     (code.map_or(unknown, Thing::from), code)
 }
 
@@ -311,7 +291,8 @@ fn is_power(key: Key) -> bool {
 }
 
 /// Keys of Japanese and Korean keyboards that switch how one types. Windows may never say that such a key was let go,
-/// and then it would repeat on the other computer for ever. So each report is one stroke.
+/// and then it would repeat on the other computer for ever. So each press is one stroke. Some keyboards only report that
+/// the key is let go; Windows makes a press of that.
 fn is_stroke(key: Key, code: Option<u16>) -> bool {
     match code {
         // Not Hangul in the place of right Alt, nor Hanja in that of right Ctrl: these keys are held like others.
@@ -368,11 +349,7 @@ mod tests {
 
     fn driving_with(held: &[(u32, u32)]) -> Core {
         let mut core = Core::default();
-        let held = held.iter().map(|it| match key(*it, true) {
-            Input::Key(key) => key,
-            Input::Mouse(_) => unreachable!(),
-        });
-        core.prepare(held);
+        core.prepare(held.iter().map(|(number, _)| *number));
         core.begin(AT);
         core
     }
@@ -559,6 +536,20 @@ mod tests {
         assert!(!does(&mut core, key(ALT_GR, false)).0);
         assert!(core.has_left(Instant::now()));
 
+        // Pressed when the hooks were in and the pointer was not gone yet.
+        let mut core = Core::default();
+        core.prepare([]);
+        for it in [MADE_UP_CTRL, ALT_GR] {
+            assert!(does(&mut core, key(it, true)).0);
+        }
+        core.begin(AT);
+        for it in [MADE_UP_CTRL, ALT_GR] {
+            assert_eq!(does(&mut core, key(it, true)), (false, vec![]));
+        }
+        for it in [MADE_UP_CTRL, ALT_GR] {
+            assert!(does(&mut core, key(it, false)).0);
+        }
+
         // A real Ctrl with it stays pressed there.
         let mut core = driving();
         for it in [CTRL, MADE_UP_CTRL, ALT_GR] {
@@ -626,21 +617,24 @@ mod tests {
 
     #[test]
     fn keys_from_japan_and_korea_are_strokes() {
-        // It is only let go, or only pressed: as the table of Microsoft has it, and as programs see it.
-        for (place, pressed) in [(0x72, false), (0xF2, true), (0xF2, false), (0x72, true)] {
-            let mut core = driving();
-            for _ in 0..3 {
-                let input = key((0x15, place), pressed);
-                assert_eq!(does(&mut core, input), (false, stroke(122)));
-            }
-            assert!(core.leave(Instant::now()) && core.has_left(Instant::now()));
-        }
-        // Both: one stroke.
+        // Hangul and Hanja, with the places that programs send and that Windows reports. For a keyboard that only says
+        // that the key is let go, Windows says each time that it is pressed.
         let mut core = driving();
-        for _ in 0..2 {
-            assert_eq!(does(&mut core, key(HANGUL_KEY, true)).1, stroke(122));
-            assert_eq!(does(&mut core, key(HANGUL_KEY, false)), (false, vec![]));
+        for (it, code) in [
+            (HANGUL_KEY, 122),
+            ((0x15, 0xF2), 122),
+            ((0x19, 0x71), 123),
+            ((0x19, 0xF1), 123),
+            // Hankaku/Zenkaku with Alt.
+            ((0x19, 0x29), 41),
+        ] {
+            for _ in 0..3 {
+                assert_eq!(does(&mut core, key(it, true)), (false, stroke(code)));
+            }
+            assert_eq!(does(&mut core, key(it, false)), (false, vec![]));
         }
+        assert!(core.leave(Instant::now()) && core.has_left(Instant::now()));
+        let mut core = driving();
         // Hankaku/Zenkaku: each press ends one mode and begins the other, and nothing is said when it is let go.
         for (ends, begins) in [(0xF4, 0xF3), (0xF3, 0xF4), (0xF4, 0xF3)] {
             assert_eq!(does(&mut core, key((ends, 0x29), false)), (false, vec![]));
@@ -690,13 +684,49 @@ mod tests {
         }
     }
 
+    /// The next press would end the mode at home, too.
     #[test]
     fn the_mode_of_a_japanese_keyboard_is_no_held_key() {
         for mode in [0xF0, 0xF6] {
-            let mut core = driving_with(&[(mode, 0x3A)]);
-            // Shift and Caps Lock.
-            let caps_lock = does(&mut core, key((0x14, 0x3A), true));
-            assert_eq!(caps_lock, (false, vec![typed(58, true)]));
+            let mut core = driving_with(&[(mode, 0x70)]);
+            assert_eq!(does(&mut core, key((mode, 0x70), false)), (false, vec![]));
+        }
+    }
+
+    /// Windows says that key 0x25 is held, and not which of the two.
+    #[test]
+    fn an_arrow_from_home_is_not_typed_there_and_comes_up_at_home() {
+        for held in [(0x25, 0x14B), (0x25, 0x4B)] {
+            let mut core = driving_with(&[held]);
+            assert_eq!(does(&mut core, key(held, true)), (false, vec![]));
+            assert!(does(&mut core, key(held, false)).0);
+            assert_eq!(does(&mut core, key(held, true)).1.len(), 1);
+        }
+        // Shift changes the number of 4 on the number pad. That is no release of the arrow.
+        let mut core = driving_with(&[(0x25, 0x14B)]);
+        assert_eq!(
+            does(&mut core, key((0x64, 0x4B), true)).1,
+            [typed(75, true)]
+        );
+        assert_eq!(
+            does(&mut core, key((0x25, 0x4B), false)),
+            (false, vec![typed(75, false)])
+        );
+        assert_eq!(does(&mut core, key((0x25, 0x14B), true)), (false, vec![]));
+        assert!(does(&mut core, key((0x25, 0x14B), false)).0);
+    }
+
+    #[test]
+    fn the_second_crossing_knows_nothing_of_the_first() {
+        let mut core = driving_with(&[CTRL]);
+        does(&mut core, key(LETTER, true));
+        let now = Instant::now();
+        assert!(core.leave(now) && core.has_left(now + RELEASE_WAIT));
+        core.prepare([]);
+        core.begin(AT);
+        for (it, code) in [(LETTER, 30), (CTRL, 29)] {
+            let press = does(&mut core, key(it, true));
+            assert_eq!(press, (false, vec![typed(code, true)]));
         }
     }
 
@@ -802,8 +832,16 @@ mod tests {
     #[test]
     fn what_only_this_computer_can_do_stays_here() {
         let mut core = driving();
-        // Sleep, off, and a character that a program types: its place would be the letter A.
-        for it in [(0x5F, 0), (0xFF, 0x15F), (0xFF, 0x15E), (CHARACTER, 0x1E)] {
+        // Sleep, off, awake, a character that a program types (its place would be the letter A), and a letter that it
+        // sends without a place.
+        for it in [
+            (0x5F, 0),
+            (0xFF, 0x15F),
+            (0xFF, 0x15E),
+            (0xFF, 0x163),
+            (CHARACTER, 0x1E),
+            (LETTER.0, 0),
+        ] {
             for pressed in [true, false] {
                 assert_eq!(does(&mut core, key(it, pressed)), (true, vec![]));
             }
@@ -857,6 +895,28 @@ mod tests {
         // Only the first step away says that the push is over.
         assert_eq!(go(&mut core, (990, 250), (-9, 0)), [push(-9.0, None)]);
         assert_eq!(go(&mut core, (980, 250), (-9, 0)), []);
+        // Up and down.
+        watch.open.push(Edge::Bottom);
+        core.watch(&watch);
+        let down = |outward, position| Captured::Push {
+            edge: Edge::Bottom,
+            outward,
+            position,
+            held,
+        };
+        assert_eq!(go(&mut core, (0, 500), (1, 20)), [down(20.0, Some(0.0))]);
+        assert_eq!(go(&mut core, (0, 490), (1, -9)), [down(-9.0, None)]);
+        // In the corner both count, and each push ends by itself.
+        let corner = go(&mut core, (999, 500), (30, 20));
+        assert_eq!(corner, [push(30.0, Some(1.0)), down(20.0, Some(1.0))]);
+        let up = go(&mut core, (999, 250), (0, -9));
+        assert_eq!(up, [push(0.0, Some(0.5)), down(-9.0, None)]);
+        assert_eq!(go(&mut core, (990, 250), (-9, 0)), [push(-9.0, None)]);
+        // Other edges, and what was before counts no more.
+        assert!(core.at_home(&screens, (999, 250), (30, 0), held, now));
+        core.watch(&watch);
+        assert!(core.pop().is_none());
+        assert_eq!(go(&mut core, (990, 250), (-9, 0)), []);
         // While driving, and until everything is let go, the hook gets the steps.
         core.prepare([]);
         core.begin(AT);
