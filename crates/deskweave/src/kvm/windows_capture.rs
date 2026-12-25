@@ -146,6 +146,7 @@ impl Shared {
 
 /// `what`: `WH_...`. Null: Windows refuses it.
 fn put_in(what: i32, function: HOOKPROC) -> HHOOK {
+    // Windows would take it without the module, too, but protection programs look for hooks that name none.
     // SAFETY: the function has the type that Windows asks for, and is there as long as this program.
     unsafe { SetWindowsHookExW(what, function, GetModuleHandleW(null()), 0) }
 }
@@ -404,6 +405,8 @@ struct Here {
     place: Cell<Option<(i32, i32)>>,
     /// The window that hides the pointer while it is away. 0: none.
     shade: Cell<isize>,
+    /// Windows refused a new hook since the pointer left. The log says it once.
+    is_refused: Cell<bool>,
 }
 
 thread_local! {
@@ -508,6 +511,7 @@ impl Here {
             step: Cell::new((0, 0)),
             place: Cell::new(None),
             shade: Cell::new(0),
+            is_refused: Cell::new(false),
         }
     }
 
@@ -519,6 +523,7 @@ impl Here {
             ))
         };
         TAKEN.set(Some((window, Arc::clone(&self.shared))));
+        self.is_refused.set(false);
         for (place, (what, function)) in self.shared.hooks.iter().zip(HOOKS) {
             let hook = put_in(what, function);
             if hook.is_null() {
@@ -575,11 +580,13 @@ impl Here {
                 return;
             }
             let new = put_in(what, function);
-            if new.is_null() {
+            if new.is_null() && !self.is_refused.replace(true) {
                 warn!(
                     "kvm: Windows refuses a new hook: {}",
                     Error::last_os_error()
                 );
+            }
+            if new.is_null() {
                 continue;
             }
             // An event may be on its way to the old one already, and would get past if that went now.
