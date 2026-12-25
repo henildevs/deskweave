@@ -74,8 +74,8 @@ not depend on that one: it looks where the pointer really is. The owner's try by
 - **The daemon's thread does everything else, in order:** creating and destroying taps, disconnecting,
   warping, hiding, showing, connecting. No request between threads, so no late start and no answer to
   wait for.
-- **The callback** takes one mutex and asks the pure part (`mac_core.rs`, no system call, tested on
-  Linux) what to do with the event. It wakes the daemon if something was put into the queue, and when
+- **The callback** takes one mutex and asks the pure part (`mac_core.rs`, and for *driving* and *leaving*
+  `hold_core.rs`, which Windows will share; no system call, tested on Linux) what to do with the event. It wakes the daemon if something was put into the queue, and when
   *leaving* has ended, so that the swallowing tap goes at once. Nobody
   holds the mutex across a system call.
 - **The taps are called by us, not through `core-graphics`.** Its tap frees the closure while a callback
@@ -195,7 +195,7 @@ cannot be made, the capture has failed, and the status says why. A capture at ho
 |---|---|
 | `kvm/mac_events.rs` | new (1): pure, both ways |
 | `kvm/macos.rs` | rewritten (1) |
-| `kvm/mac_core.rs` | new (2): what the capture does with an event, pure |
+| `kvm/mac_core.rs` | new (2): what the capture does with an event, pure. Since 19h0 the rules of *driving* and *leaving* are in `kvm/hold_core.rs` |
 | `kvm/macos_capture.rs` | new (2): taps, thread, system calls |
 | `kvm/capture.rs`, `kvm/sending.rs`, `kvm/service.rs`, `features.rs` | the new capture, `open(ask)` (2) |
 | `kvm/crossing.rs`, `kvm/x11.rs` | `landing_point` is shared (1) |
