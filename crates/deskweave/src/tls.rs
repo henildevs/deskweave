@@ -4,10 +4,11 @@ use std::net::IpAddr;
 use std::sync::Arc;
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::crypto::CryptoProvider;
+use rustls::crypto::{CryptoProvider, KeyProvider};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::server::ParsedCertificate;
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
+use rustls::sign::SigningKey;
 use rustls::{
     CertificateError, ClientConfig, DigitallySignedStruct, DistinguishedName, Error as TlsError,
     ServerConfig, SignatureScheme,
@@ -169,11 +170,28 @@ impl ClientCertVerifier for PeerCertVerifier {
     }
 }
 
+/// Our own key is always ECDSA (`identity.rs`). Without the rest of `ring`, the program is 30 KB smaller. What others sign
+/// with is not touched by this: many phones have an RSA key.
+#[derive(Debug)]
+struct OwnKey;
+
+impl KeyProvider for OwnKey {
+    fn load_private_key(
+        &self,
+        key: PrivateKeyDer<'static>,
+    ) -> Result<Arc<dyn SigningKey>, rustls::Error> {
+        rustls::crypto::ring::sign::any_ecdsa_type(&key)
+    }
+}
+
 fn ring_provider() -> Arc<CryptoProvider> {
     // Plan 02 and docs/architecture.md 4.2 mandate rustls with the `ring` provider (no aws-lc-rs).
     #[allow(deprecated)]
     let provider = rustls::crypto::ring::default_provider();
-    Arc::new(provider)
+    Arc::new(CryptoProvider {
+        key_provider: &OwnKey,
+        ..provider
+    })
 }
 
 pub fn build_server_config(
@@ -223,6 +241,90 @@ mod tests {
         let cert_der = identity::parse_cert_pem(&cert_pem).expect("parse cert pem");
         assert_eq!(cert_device_id(cert_der.as_ref()), Some(device_id));
         assert_eq!(cert_spki_der(cert_der.as_ref()), spki_der);
+    }
+
+    #[derive(Debug)]
+    struct EveryKey;
+
+    impl KeyProvider for EveryKey {
+        fn load_private_key(
+            &self,
+            key: PrivateKeyDer<'static>,
+        ) -> Result<Arc<dyn SigningKey>, rustls::Error> {
+            rustls::crypto::ring::sign::any_supported_type(&key)
+        }
+    }
+
+    /// As many phones have one. We call it, and it calls us.
+    #[test]
+    fn a_device_with_an_rsa_key_can_connect() {
+        const RSA: &str = include_str!("../tests/fixtures/rsa.pem");
+        let theirs = || {
+            let cert = identity::parse_cert_pem(RSA).expect("a certificate");
+            (cert, identity::parse_key_pem(RSA).expect("a key"))
+        };
+        let ours = || {
+            let (_, key, cert, _) = identity::generate_self_signed().expect("identity");
+            let cert = identity::parse_cert_pem(&cert).expect("a certificate");
+            (cert, identity::parse_key_pem(&key).expect("a key"))
+        };
+        for we_call in [true, false] {
+            let verifier = Arc::new(PeerCertVerifier {
+                provider: ring_provider(),
+            });
+            let theirs = theirs();
+            let every_key = Arc::new(CryptoProvider {
+                key_provider: &EveryKey,
+                ..CryptoProvider::clone(&ring_provider())
+            });
+            let (client, server) = if we_call {
+                let server = ServerConfig::builder_with_provider(every_key)
+                    .with_safe_default_protocol_versions()
+                    .expect("versions")
+                    .with_client_cert_verifier(verifier)
+                    .with_single_cert(vec![theirs.0], theirs.1);
+                let (cert, key) = ours();
+                (
+                    build_client_config(cert, key),
+                    Arc::new(server.expect("rsa")),
+                )
+            } else {
+                let client = ClientConfig::builder_with_provider(every_key)
+                    .with_safe_default_protocol_versions()
+                    .expect("versions")
+                    .dangerous()
+                    .with_custom_certificate_verifier(verifier)
+                    .with_client_auth_cert(vec![theirs.0], theirs.1);
+                let (cert, key) = ours();
+                let server = build_server_config(cert, key).expect("ours");
+                (Ok(Arc::new(client.expect("rsa"))), server)
+            };
+            let name = peer_server_name([127, 0, 0, 1].into());
+            let client = client.expect("a client");
+            let mut client = rustls::ClientConnection::new(client, name).expect("a client");
+            let mut server = rustls::ServerConnection::new(server).expect("a server");
+            for _ in 0..4 {
+                let mut there = Vec::new();
+                while client.wants_write() {
+                    client.write_tls(&mut there).expect("write");
+                }
+                let mut there = &there[..];
+                while !there.is_empty() {
+                    server.read_tls(&mut there).expect("read");
+                    server.process_new_packets().expect("it is taken");
+                }
+                let mut back = Vec::new();
+                while server.wants_write() {
+                    server.write_tls(&mut back).expect("write");
+                }
+                let mut back = &back[..];
+                while !back.is_empty() {
+                    client.read_tls(&mut back).expect("read");
+                    client.process_new_packets().expect("it is taken");
+                }
+            }
+            assert!(!client.is_handshaking() && !server.is_handshaking());
+        }
     }
 
     /// Not the name of the one who signed it: a certificate of ours has the same name in both places.
