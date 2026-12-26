@@ -208,7 +208,7 @@ and button starts on the left margin of its area and ends on its right margin. N
 |---|---|
 | Window | 1060 by 640 at first, at least 380 by 480. The size is not remembered. |
 | Header | 56 high. Left the title, right the buttons 32 by 32, the last one with its drawn edge on the margin. |
-| Map | A neutral surface. Up to five screens: left, this one, right, above, below. **All in one size**, 16:10, so that edges and names form lines. What is there stands in the middle, also two computers; while one is held, the map makes room for all five places. Below each its name in the middle, with a dot: filled = connected, ring = not here, accent = needs you. The screen of one that is not here is dark, with a crossed-out Wi-Fi sign; not if everything is turned off. |
+| Map | A neutral surface. Up to five screens: left, this one, right, above, below. **All in one size**, 16:10, so that edges and names form lines. What is there stands in the middle, also two computers; while one is held, the map makes room for all five places. Below each its name in the middle, with a dot: filled = connected, ring = not here, accent = needs you. A few words below the name say what is not as the dot promises (21a). The screen of one that is not here is dark, with a crossed-out Wi-Fi sign; not if everything is turned off. |
 | Shelf | Under a line at the bottom of the map: phones and computers without a place. |
 | Side | 380 wide (340 under 860), in the colour of the open device, grey if it is not here. |
 | Under 640 | One thing at a time: the map, or the side over the whole window, with "All devices" to go back. |
@@ -248,7 +248,7 @@ proportions of the screen. Tried: 0.3 % away from the same drawing in SVG, again
   this computer stays, even if a phone has the same. All of it counts only as long as the device tells none itself. If a computer goes back to an
   older Weave, what it told is forgotten at the next link.
 - **"This computer"** stands below the name of the one in the middle: words say it, not a colour. While the pointer is on another
-  computer and no page is open, the words there are how to come back.
+  computer and no page is open, the words there are how to come back. While another computer controls this one, they say which (21a).
 - **No switch and no policy:** the colour is a part of what a computer is, like its name. It runs nothing.
 - **A limit, because each new colour is written to the disk, told to the app, and may change ours:** at most 30 of one device in 60 s
   count. So a paired device that sends without end, or always takes ours, is heard 30 times in a minute, and changes ours no more often.
@@ -287,7 +287,8 @@ From top to bottom, always in this order:
 4. "Send files" and "Send a folder", if allowed. The second only if the device takes folders (07d).
 5. The choices of `offers` (05d), each a row with an icon, a name, one line and a switch. The table of the daemon
    decides which rows there are; a word that this version of the window does not know is shown with the text of the
-   daemon and a neutral icon.
+   daemon and a neutral icon. For a computer, the last row is where it stands (21a).
+6. "Forget this device". Name and colour are behind the pen.
 
 A switch calls `allow` or `deny`. The link then starts again, which takes one to two seconds (05c). For 3 s after its
 own command the window goes on showing the device as connected, so that nothing flickers.
@@ -307,8 +308,8 @@ All of these are drawn and have a test in `state.rs`. The words are in `words.rs
 
 - **Taking back.** Moving is undone with the old map. "Forget" is sent only after 6 s, or when the window closes;
   until then "Undo" costs nothing.
-- **Dragging on the map** swaps two computers if the place is taken. The same without a mouse: a device has "It
-  stands: left, right, above, below, nowhere" in its row "Mouse and keyboard".
+- **Dragging on the map** swaps two computers if the place is taken. The same without a mouse: a device has the
+  row "Stands": left, right, above, below, nowhere.
 - **When Deskweave was forgotten over there**, the window says so if that device was open; no list of the past is
   kept.
 - **The permission for the local network on a Mac** cannot be asked for by a program. It is a sentence under "Nothing
