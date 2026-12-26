@@ -158,6 +158,9 @@ pub struct DeviceEntry {
     clocks_differ: bool,
     /// Since when its new colours are counted, and how many came. A new link does not start it again.
     colours: Option<(Instant, u8)>,
+    /// What the pop-ups about who goes and is back have told.
+    #[cfg(all(feature = "icon", not(target_os = "macos")))]
+    pub arrival: Option<crate::arrivals::Known>,
 }
 
 impl DeviceEntry {
@@ -256,6 +259,8 @@ impl Registry {
                     request_ends: None,
                     clocks_differ: false,
                     colours: None,
+                    #[cfg(all(feature = "icon", not(target_os = "macos")))]
+                    arrival: None,
                 },
             );
         }
@@ -550,6 +555,8 @@ impl Registry {
                 request_ends: None,
                 clocks_differ: false,
                 colours: None,
+                #[cfg(all(feature = "icon", not(target_os = "macos")))]
+                arrival: None,
             });
 
         // Their yes was for the other certificate. Its link is gone, else this one was refused.

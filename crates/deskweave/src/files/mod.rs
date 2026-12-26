@@ -421,6 +421,14 @@ impl State {
         })
     }
 
+    #[cfg(all(feature = "icon", not(target_os = "macos")))]
+    fn have_failed(&self, device: &str, ago: Duration) -> bool {
+        self.transfers.iter().any(|t| {
+            let ended = matches!(&t.what, What::Files(batch) if batch.last_end.elapsed() <= ago);
+            ended && t.progress == Progress::Failed && t.device == device
+        })
+    }
+
     fn end(&mut self, id: u64, progress: Progress, error: Option<Reason>) {
         self.changes.mark(changes::FILES);
         let at = self.transfers.iter().position(|t| t.id == id);
@@ -1360,6 +1368,12 @@ impl Files {
         active.map(about).collect()
     }
 
+    /// Whether files from or to this device did not arrive in this last time.
+    #[cfg(all(feature = "icon", not(target_os = "macos")))]
+    pub fn have_failed(&self, device: &str, ago: Duration) -> bool {
+        self.state.borrow().have_failed(device, ago)
+    }
+
     /// The files that were let go at `let_go`, here if they come `from_there`, or else on this device: what began
     /// first after that. The drag before it has the transfer `after`.
     /// `Err`: nothing yet, and until when it can still come. `None`: that is open, because the device still sends
@@ -1729,6 +1743,27 @@ mod tests {
         state.end_stopped("a", BATCH_GAP);
         let open = state.open_batch("a").expect("it goes on");
         assert!(open.1.job.is_some());
+    }
+
+    #[test]
+    #[cfg(all(feature = "icon", not(target_os = "macos")))]
+    fn only_files_that_failed_lately_and_of_this_device_are_missing() {
+        let mut state = State::default();
+        for (device, progress) in [
+            ("a", None),
+            ("b", Some(Progress::Done)),
+            ("c", Some(Progress::Failed)),
+        ] {
+            let batch = What::Files(new_batch(2, None));
+            let id = state.add(device, In, Progress::Running, batch);
+            if let Some(progress) = progress {
+                state.end(id, progress, None);
+            }
+        }
+        let missing = |ago| ["a", "b", "c"].map(|device| state.have_failed(device, ago));
+        assert_eq!(missing(Duration::from_secs(60)), [false, false, true]);
+        std::thread::sleep(Duration::from_millis(5));
+        assert_eq!(missing(Duration::ZERO), [false; 3]);
     }
 
     #[test]
