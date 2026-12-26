@@ -614,6 +614,7 @@ mod tests {
             let again = Allowed {
                 receive: again,
                 capture: again,
+                follows: false,
             };
             self.apply_all(config, again).await;
         }

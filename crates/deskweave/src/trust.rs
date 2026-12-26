@@ -37,6 +37,9 @@ pub struct TrustedDevice {
     pub own_colour: Option<Colour>,
     /// When it was last connected, in seconds.
     pub last_seen: Option<i64>,
+    /// Nobody here has chosen where it stands, or both said the same last. So its place follows what it tells. Not
+    /// in a record of an older version: there somebody may have chosen.
+    pub follows: bool,
 }
 
 impl TrustedDevice {
@@ -74,6 +77,8 @@ struct TrustRecord<'a> {
     own_colour: Option<Map<String, Value>>,
     #[serde(rename = "lastSeen", skip_serializing_if = "Option::is_none")]
     last_seen: Option<i64>,
+    #[serde(rename = "placeFollows")]
+    follows: bool,
 }
 
 pub struct TrustStore {
@@ -192,6 +197,7 @@ impl TrustStore {
                 colour: colour::named(&rec["colour"]),
                 own_colour: rec["ownColour"].as_object().and_then(Colour::read),
                 last_seen: rec["lastSeen"].as_i64(),
+                follows: rec["placeFollows"] == true,
                 device_id: device_id.clone(),
             };
             devices.insert(device_id, device);
@@ -270,6 +276,7 @@ impl TrustStore {
             colour: dev.colour,
             own_colour: dev.own_colour.map(Colour::json),
             last_seen: dev.last_seen,
+            follows: dev.follows,
         };
         let bytes = serde_json::to_vec_pretty(&rec)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
@@ -358,6 +365,7 @@ pub(crate) mod tests {
             colour: None,
             own_colour: None,
             last_seen: None,
+            follows: false,
         }
     }
 
@@ -393,6 +401,7 @@ pub(crate) mod tests {
                     &serde_json::from_str(r#"{"colour": "sky", "picked": true}"#).unwrap(),
                 ),
                 last_seen: Some(1797865999),
+                follows: true,
             })
             .expect("save");
 
@@ -431,6 +440,7 @@ pub(crate) mod tests {
             (Some("plum"), Some("sky"))
         );
         assert_eq!(dev.own_colour.map(|own| own.picked), Some(true));
+        assert!(dev.follows);
 
         let saved = fs::read_to_string(&file_path).expect("read");
         for other in ["\"fd00::1\"", "\"10.0.0.7:1716\"", "5", "null"] {
