@@ -107,7 +107,7 @@ pub const MACOS_WILL_ASK: &str = concat!(
 );
 pub const WHERE: &str = "Where does it stand?";
 pub fn where_is(it: &str) -> String {
-    format!("Press the side of this computer where you see {}.", the(it))
+    format!("Press the side where you see {}.", the(it))
 }
 pub const THIS_ONE: &str = "This one";
 /// It cannot be told where it stands.

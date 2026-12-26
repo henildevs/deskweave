@@ -932,13 +932,13 @@ mod tests {
     #[test]
     fn every_system_leads_to_the_first_crossing() {
         for (backend, asks_first, whys) in [
-            ("x11", None, &[][..]),
+            ("x11", false, &[][..]),
             (
                 "portal",
-                Some("desktop"),
+                true,
                 &["portal_asks", "portal_refused", "portal_asks"][..],
             ),
-            ("macos", Some("macos"), &["no_permission"][..]),
+            ("macos", false, &["no_permission"][..]),
         ] {
             let mut device = asks("");
             (device["paired"], device["pair_state"]) = (json!(true), json!("paired"));
@@ -951,7 +951,9 @@ mod tests {
             let page = |desk: &Desk| view(&desk.known(), &desk.shown());
             let said = page(&desk).right.said.text.to_string();
             let warns = said.contains("desktop then asks") || said.contains("macOS may then");
-            assert_eq!(warns, asks_first.is_some(), "{backend}: {said}");
+            // What macOS says before is in the program for macOS only.
+            let should = asks_first || cfg!(target_os = "macos");
+            assert_eq!(warns, should, "{backend}: {said}");
 
             desk.turned -= SEEN;
             desk.act(Act::All, "b");
