@@ -955,8 +955,8 @@ mod tests {
             kvm["asks"] = json!(asks_first);
             desk.all["kvm"] = kvm;
             let page = |desk: &Desk| view(&desk.known(), &desk.shown());
-            let said = page(&desk).right.said.text.to_string();
-            let warns = said.contains("desktop then asks") || said.contains("macOS may then");
+            let said = page(&desk).left.said.text.to_string();
+            let warns = said.contains("Your desktop asks") || said.contains("macOS may then");
             // What macOS says before is in the program for macOS only.
             let should = asks_first || cfg!(target_os = "macos");
             assert_eq!(warns, should, "{backend}: {said}");
@@ -973,6 +973,8 @@ mod tests {
             desk.first()["theyAllow"] = json!(["kvm-send"]);
             for why in whys {
                 desk.all["kvm"]["captureWhy"] = json!(why);
+                // The link starts again meanwhile. What the desktop asks is said all the same.
+                desk.first()["connected"] = json!(*why != "portal_asks");
                 desk.follow();
                 assert_eq!(
                     page(&desk).left.said.title,
@@ -981,6 +983,7 @@ mod tests {
                 );
             }
             desk.all["kvm"]["captureWhy"] = json!(null);
+            desk.first()["connected"] = json!(true);
             desk.follow();
             assert_eq!(page(&desk).left.said.title, w::TRY, "{backend}");
             (desk.all["kvm"]["state"], desk.all["kvm"]["device"]) = (json!("driving"), json!("b"));
