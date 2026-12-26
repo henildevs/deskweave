@@ -681,27 +681,31 @@ fn one(known: &Known, device: &Device) -> Part {
         }
     }
     part.presses = vec![on(&device.id, press(w::FORGET_DEVICE, Act::Forget))];
-    part.lines = device
-        .choices
-        .iter()
-        .map(|&(word, state)| {
-            let on = state == Switch::On;
-            // Before somebody looks for the button, or drops one.
-            let shown = match word {
-                "files" if on && !device.folders => "files without folders",
-                "drag" if on && is("control") == Some(Switch::Off) => "drag without control",
-                _ => word,
-            };
-            switch(device, word, state, shown, edge)
-        })
-        .collect();
+    part.lines = rows(known, device, place);
+    part
+}
+
+/// What it may do, and where it stands.
+fn rows(known: &Known, device: &Device, place: Place) -> Vec<Line> {
+    let has_no_control = device.choices.contains(&("control", Switch::Off));
+    let choice = |&(word, state): &(&'static str, Switch)| {
+        let on = state == Switch::On;
+        // Before somebody looks for the button, or drops one.
+        let shown = match word {
+            "files" if on && !device.folders => "files without folders",
+            "drag" if on && has_no_control => "drag without control",
+            _ => word,
+        };
+        switch(device, word, state, shown, edge(place))
+    };
+    let mut rows: Vec<_> = device.choices.iter().map(choice).collect();
     if device.kind != Kind::Phone && known.controls {
-        part.lines.push(Line {
+        rows.push(Line {
             icon: "place".into(),
             ..stands(place)
         });
     }
-    part
+    rows
 }
 
 /// Where a computer stands, to choose from.
