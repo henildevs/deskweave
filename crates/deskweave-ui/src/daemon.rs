@@ -14,7 +14,7 @@ use std::net::Shutdown;
 use std::os::unix::{ffi::OsStrExt, fs::MetadataExt, net::UnixStream, process::CommandExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Mutex, OnceLock};
@@ -187,16 +187,16 @@ pub fn press(
 }
 
 /// Whether the app is in front. Then it says itself what is new, and the daemon needs no pop-up for it.
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 static FRONT: AtomicBool = AtomicBool::new(false);
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 pub fn front(on: bool) {
     FRONT.store(on, Relaxed);
     say_front();
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 fn say_front() {
     // One after the other, and each says how it is by then: so the last word is true.
     static TURN: Mutex<()> = Mutex::new(());
@@ -297,7 +297,7 @@ fn watch(tell: &impl Fn(News)) -> Result<(), No> {
     let mut line = new_enough(line)?;
     line.ask("watch", &json!({ "window": true }))?;
     line.0.get_ref().set_read_timeout(None)?;
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     say_front();
     *WATCH.lock().expect("nobody panics here") = Some(line.0.get_ref().try_clone()?);
     while let Ok(said) = line.read() {

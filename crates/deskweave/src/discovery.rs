@@ -176,7 +176,7 @@ pub async fn listen_loop(socket: Rc<UdpSocket>, ctx: Rc<LinkContext>, tcp_port: 
         let sock_clone = Rc::clone(&socket);
         let ctx_clone = Rc::clone(&ctx);
 
-        tokio::task::spawn_local(async move {
+        crate::task::spawn(async move {
             let _slot = slot;
             if link::call(&ctx_clone, sender_ip, connect_addr, &device_id, proto).await {
                 return;

@@ -188,7 +188,7 @@ component Standing inherits Rectangle {
             text: root.aimed ? Say.let-go : root.device.moving ? Now.left : root.device.line;
             font-size: root.small;
             font-weight: root.device.needs-you || root.device.used ? 600 : 400;
-            ink: root.device.needs-you ? Look.plain.main : root.device.used ? Look.plain.text : Look.plain.second;
+            ink: root.device.needs-you ? Look.plain.main : root.device.used || root.device.news ? Look.plain.text : Look.plain.second;
         }
     }
 }
@@ -386,7 +386,7 @@ export component Map inherits Rectangle {
                                     spacing: 1px;
                                     called := Words { text: device.name; max-width: root.narrow ? 120px : 180px; font-size: root.narrow ? 12px : 13px; line-height-factor: 0.957; font-weight: device.here ? 600 : 500; ink: device.here ? Look.plain.text : Look.plain.second; }
                                     // No "Let go to send" here: it is longer, and all behind it would move away.
-                                    Words { text: device.moving ? Now.left : device.line; font-size: root.narrow ? 12px : 13px; line-height-factor: 0.957; font-weight: device.needs-you ? 600 : 400; ink: device.needs-you ? Look.plain.main : Look.plain.second; }
+                                    Words { text: device.moving ? Now.left : device.line; font-size: root.narrow ? 12px : 13px; line-height-factor: 0.957; font-weight: device.needs-you ? 600 : 400; ink: device.needs-you ? Look.plain.main : device.news ? Look.plain.text : Look.plain.second; }
                                 }
                             }
                         }

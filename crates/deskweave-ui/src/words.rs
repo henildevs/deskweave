@@ -447,6 +447,16 @@ pub fn may_be_missing(files: usize) -> String {
         _ => format!("{files} may be missing there"),
     }
 }
+/// `folders`: how many of them are folders.
+pub fn arrived(files: u64, folders: u64) -> String {
+    match (files, folders) {
+        (1, 0) => "1 file arrived".into(),
+        (1, _) => "1 folder arrived".into(),
+        (n, 0) => format!("{n} files arrived"),
+        (n, folders) if n == folders => format!("{n} folders arrived"),
+        (n, _) => format!("{n} arrived"),
+    }
+}
 /// `missing`: so many more were to come.
 pub fn came(is_folder: bool, files: u64, missing: u64, size: &str, when: &str) -> String {
     let more = files.max(1) - 1;
@@ -681,6 +691,10 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
         "covered" => (
             "Another app covers the whole screen",
             "It may be a lock screen, so the pointer stays here. Close that app, then go over the edge again.",
+        ),
+        "no_keyboard" => (
+            "Another app keeps the keyboard",
+            "It may be an open menu. Close it, then go over the edge again.",
         ),
         "not_possible" => (
             "Not possible on this desktop",
@@ -957,6 +971,7 @@ const SHORT: &[(&[&str], &str)] = &[
     ),
     (
         &[
+            "no_keyboard",
             "raised",
             "locked",
             "remote",

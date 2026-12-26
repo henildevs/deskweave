@@ -28,11 +28,13 @@ pub struct News {
     /// Something is missing: the next one does not take its place, unless it is about the same job.
     #[cfg(target_os = "linux")]
     pub stays: bool,
-    /// The first job that it tells of, and whether that is the only one. 0: it is about a computer.
+    /// The first job that it tells of. 0: it is about a computer. Only the last job of a device can go on, so if it tells of
+    /// several, it is never the one that does.
     #[cfg(target_os = "linux")]
     pub job: u64,
+    /// Whose files.
     #[cfg(target_os = "linux")]
-    pub is_one: bool,
+    pub device: String,
 }
 
 impl News {
@@ -207,7 +209,7 @@ impl Arrivals {
                 #[cfg(target_os = "linux")]
                 job: 0,
                 #[cfg(target_os = "linux")]
-                is_one: false,
+                device: String::new(),
             };
         }
         self.next = if next == Time::MAX { 0 } else { next };
@@ -215,7 +217,7 @@ impl Arrivals {
 }
 
 /// The files have their pop-ups in the same row: one for both, and time to read each.
-#[cfg(all(target_os = "linux", feature = "files"))]
+#[cfg(feature = "files")]
 impl Arrivals {
     /// When the next one may come.
     pub fn free_at(&self) -> Time {
@@ -465,7 +467,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(target_os = "linux", feature = "files"))]
+    #[cfg(feature = "files")]
     fn who_sends_files_all_the_time_does_not_keep_away_who_went() {
         let mut desk = Desk::new(&[("Mac", true), ("Studio", true)]);
         let files = |desk: &mut Desk| {

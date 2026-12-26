@@ -9,6 +9,8 @@ pub mod crossing;
 pub mod drive;
 #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
 mod edge_portal;
+#[cfg(target_os = "linux")]
+mod edge_strips;
 #[cfg(any(target_os = "macos", windows, test))]
 mod hold_core;
 pub mod keys;
@@ -52,6 +54,8 @@ mod windows_input;
 mod windows_keys;
 #[cfg(windows)]
 mod windows_watch;
+#[cfg(target_os = "linux")]
+mod wire;
 #[cfg(target_os = "linux")]
 pub mod x11;
 #[cfg(target_os = "linux")]
@@ -758,7 +762,7 @@ impl KvmManager {
         }
         self.opening = true;
         let ctl_tx = self.ctl_tx.clone();
-        tokio::task::spawn_local(async move {
+        crate::task::spawn(async move {
             let _ = ctl_tx.send(KvmCtl::BackendOpened(Backend::open().await));
         });
     }

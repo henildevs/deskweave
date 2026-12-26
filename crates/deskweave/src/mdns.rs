@@ -354,7 +354,7 @@ impl Mdns {
         let listen = Rc::clone(&svc).listen_loop(Rc::clone(ctx), Rc::clone(adapters));
         let mdns = Self {
             svc,
-            listener: RefCell::new(Some(tokio::task::spawn_local(listen))),
+            listener: RefCell::new(Some(crate::task::spawn(listen))),
             adapters: Rc::clone(adapters),
             test_mode: ctx.test_mode,
         };
@@ -458,7 +458,7 @@ impl MdnsService {
         self.send_query().await;
 
         let svc = Rc::clone(self);
-        let handle = tokio::task::spawn_local(async move {
+        let handle = crate::task::spawn(async move {
             tokio::time::sleep(REANNOUNCE_DELAY).await;
             svc.send_announcement(&adapters, DEFAULT_TTL).await;
         });
@@ -528,7 +528,7 @@ impl MdnsService {
                     continue;
                 };
                 let ctx_clone = Rc::clone(&ctx);
-                tokio::task::spawn_local(async move {
+                crate::task::spawn(async move {
                     let _slot = slot;
                     if !link::call(&ctx_clone, sender_ip, connect_addr, &dev_id, proto).await {
                         link::call_again(&ctx_clone, sender_ip, connect_addr, &dev_id, proto).await;

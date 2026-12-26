@@ -164,6 +164,7 @@ impl Icon {
     fn show_pop_up(&mut self) {
         if self.arrivals.is_new(self.told_arrivals) {
             self.told_arrivals = self.arrivals.number;
+            debug!("a pop-up: who came or went, or how it went with files");
             let mut body = self.arrivals.title.clone();
             // In one line: `fit` lets no line break through.
             if !self.arrivals.body.is_empty() {
