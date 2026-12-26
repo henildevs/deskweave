@@ -88,6 +88,7 @@ struct Strip {
     told: (u32, u32),
     /// No screen shows it, so what comes then is not for us.
     is_hidden: bool,
+    since: Instant,
 }
 
 impl Strip {
@@ -155,6 +156,8 @@ enum Done {
     /// The keyboard went back for a moment.
     Keys,
     GiveBack,
+    /// A strip got the keyboard and had not asked.
+    NotAsked,
 }
 
 /// What the desktop has, and what it told.
@@ -487,7 +490,13 @@ impl Desk {
             view,
             told: (0, 0),
             is_hidden: false,
+            since: Instant::now(),
         };
+        if self.open.is_some() {
+            let nothing = compositor.create_region(&self.qh, ());
+            strip.surface.set_input_region(Some(&nothing));
+            nothing.destroy();
+        }
         strip.lie();
         // Also where a panel lies.
         strip.layer.set_exclusive_zone(-1);
@@ -509,17 +518,36 @@ impl Desk {
     /// All was given back, and the desktop has worked it off. But KWin 5.27 leaves the keyboard to a strip until that is gone,
     /// and niri for a moment.
     fn is_home(&mut self) {
-        let id = self.focus.take();
-        if let Some(at) = self.strips.iter().position(|s| Some(s.id) == id) {
-            let strip = self.strips.swap_remove(at);
-            self.is_put_back = self.inside.as_ref().is_some_and(|i| i.strip == strip.id);
-            self.end(strip);
-            self.stale = true;
+        if self.renew() {
             self.conn.display().sync(&self.qh, Done::GiveBack);
             return;
         }
         self.back = None;
         self.ready.push_back(Told::Home);
+    }
+
+    /// Another strip instead of the one with the keyboard, if one has it.
+    fn renew(&mut self) -> bool {
+        let id = self.focus.take();
+        let Some(at) = self.strips.iter().position(|s| Some(s.id) == id) else {
+            return false;
+        };
+        let strip = self.strips.swap_remove(at);
+        self.is_put_back = self.inside.as_ref().is_some_and(|i| i.strip == strip.id);
+        self.end(strip);
+        self.stale = true;
+        true
+    }
+
+    /// KWin 5.27 gives the keyboard to a strip that is clicked, and to one that had it before a lock. Then no program gets
+    /// what is typed. A desktop that gives it to each new strip keeps it so, as else this would never end.
+    fn not_asked(&mut self) {
+        let is_clicked = self.open.is_some();
+        let is_it = |s: &Strip| is_clicked || s.since.elapsed() > OPEN;
+        let strip = self.focus.and_then(|id| self.strip(id));
+        if self.taken.is_none() && self.back.is_none() && strip.is_some_and(is_it) {
+            self.renew();
+        }
     }
 
     /// The pointer cannot be on this one any more.
@@ -932,6 +960,10 @@ impl Desk {
             E::Enter { surface, .. } => {
                 let strip = self.strips.iter().find(|s| s.surface == *surface);
                 self.focus = strip.map(|s| s.id);
+                if self.focus.is_some() && self.taken.is_none() {
+                    // The click that brought it comes before the answer, and opens the strips.
+                    self.conn.display().sync(&self.qh, Done::NotAsked);
+                }
             }
             E::Leave { .. } => self.focus = None,
             _ => {}
@@ -1096,6 +1128,7 @@ on!(WlCallback, Done, |desk, _callback, _event, done| {
         Done::Lock => desk.lock_again(),
         Done::Keys => desk.kept_keys(),
         Done::GiveBack => desk.is_home(),
+        Done::NotAsked => desk.not_asked(),
     }
 });
 

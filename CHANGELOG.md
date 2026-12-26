@@ -61,6 +61,8 @@
 - What you move while you hold a mouse button stays here.
 - You can click, scroll and drag at an edge that leads to another computer, such as a scroll bar there. Before, nothing of that arrived.
 - When another app keeps the keyboard for itself, such as an open menu, the pointer comes back, and Weave says why.
+- On KDE Plasma 5.27, what you type reaches your program again after a click at such an edge, and after you unlock the screen. Before, it was lost until you
+  clicked into the program.
 
 ## 0.2.2
 

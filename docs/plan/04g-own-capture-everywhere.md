@@ -295,9 +295,12 @@ Found in step 2, on GNOME 51.0 (Ubuntu 26.10) and 51.2 (Fedora 45), with the rea
 - **The lock of KDE 5.27 needs no listener:** KWin itself takes pointer and keyboard from the strip at a lock, and gives a strip nothing until the unlock (5 of 5, and with the pointer at home). A held button does not cross.
 - **When KWin 5.27 crashes and starts anew,** Weave goes on, but its edges stay closed until control is allowed again or Weave starts again. It was so before.
 - With a portal that knows nothing of InputCapture KDE gets strips; with one that is silent or gone, or after a no, nothing.
-- The service: 4,773,168 bytes before step 3, 4,878,064 after it, 4,742,824 now, all on the main branch of 26 December. Memory of its own with a neighbour, the pointer at home: about 620, 620 and 608 KiB.
+- The service: 4,793,488 bytes before step 3, 4,894,480 after it, 4,760,296 now, all on the main branch of 26 December and built on the same computer. Memory of its own with a neighbour, the pointer at home: about 620, 620 and 608 KiB.
   One thread and no CPU time in 30 s at rest in all three.
 - **A click at an edge** on KDE 5.27: KDE offers no virtual mouse, so the first click only opens the strips for half a second, and the next one gets through (2 of 2).
+- **KWin 5.27 gives the keyboard to a strip that did not ask:** at a click on it (4 of 4), and after the unlock, if the pointer was away at the lock (6 of 6). Nothing typed reached a program
+  until the next click into one. So such a strip goes at once, and a new one comes, open as long as the others are. With a needed key the second click gets through now, not the third.
+  And the pointer does not cross any more while a button is held that was pressed at the edge.
   A build from nothing takes as long as before: 80 s before 04g, 82 s after the three steps, 78 s now, on three computers of the same kind.
 - **No way over the edge** ("Not possible on this desktop"): GNOME 45 and 47, and what has neither a portal nor a layer shell. By the table of wayland.app that is Weston, Cage and GameScope.
   Tried on Weston and Cage: the log says which part is missing.
