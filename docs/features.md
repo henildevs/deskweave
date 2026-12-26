@@ -393,8 +393,8 @@ On sway (tried on 1.9), what another computer types follows the first layout if 
 command, the old one counts until a key is pressed on the keyboard of that computer.
 
 Right Alt works over there, too, as AltGr or for instance as Compose key. Pressed alone, it arrives with the next key or after 0.4 seconds, as Weave first
-waits whether you press it twice. AltGr that you hold while the pointer goes over counts there as well, but GNOME does not tell Weave that it is held: press
-it again there.
+waits whether you press it twice. AltGr that you hold while the pointer goes over counts there for the next key; for more, press it
+again. GNOME does not tell Weave that it is held: press it again there.
 
 How you take back a computer that another one controls:
 

@@ -53,7 +53,8 @@ pub enum Hotkey {
 enum RightAlt {
     #[default]
     Up,
-    /// Down since before watching began, so home saw the press: it goes with the next key, and is no tap.
+    /// It was down when watching began, or another key that the layout has as AltGr. Its release may never come here, so the other
+    /// computer has it only for the next key. It is no tap.
     Before,
     /// Down, but not sent: it may become a tap.
     Waiting,
@@ -80,7 +81,7 @@ impl Keys {
         Self {
             before: bit(held.super_key, SUPER)
                 | bit(held.control, CONTROL)
-                | bit(held.alt || held.right_alt, ALT)
+                | bit(held.alt, ALT)
                 | bit(held.shift, SHIFT),
             right_alt: match held.right_alt {
                 true => RightAlt::Before,
@@ -131,11 +132,21 @@ impl Keys {
         if code == KEY_RIGHT_ALT {
             return self.right_alt(pressed, now);
         }
-        let mut send = Vec::new();
-        if pressed {
-            send.extend(self.before_press());
+        // A modifier that is let go belongs to a tap before it, too.
+        let mut send = match pressed || bit != 0 {
+            true => self.before_press(),
+            false => Vec::new(),
+        };
+        // With Shift there are other characters: that one waits for the key after it.
+        let has_alt_gr = pressed && repeats(code) && self.right_alt == RightAlt::Before;
+        if has_alt_gr {
+            self.right_alt = RightAlt::Up;
+            send.push((KEY_RIGHT_ALT, true));
         }
         send.push((code, pressed));
+        if has_alt_gr {
+            send.push((KEY_RIGHT_ALT, false));
+        }
         (send, None)
     }
 
@@ -154,7 +165,7 @@ impl Keys {
     /// one that is held is part of a shortcut. Both have to go first.
     pub fn before_press(&mut self) -> Vec<(u16, bool)> {
         let mut send = self.take_tap();
-        if matches!(self.right_alt, RightAlt::Waiting | RightAlt::Before) {
+        if self.right_alt == RightAlt::Waiting {
             self.right_alt = RightAlt::Sent;
             send.push((KEY_RIGHT_ALT, true));
         }
@@ -302,6 +313,13 @@ mod tests {
         assert_eq!(r.tap(100), None, "another key in between");
         assert_eq!(r.tap(200), Some(Hotkey::Home));
         assert_eq!(r.late(9000), [], "neither of the two is sent");
+
+        // A letter that is let go only then does not count.
+        let mut r = rig(Held::default());
+        r.key(0, A, true);
+        assert_eq!(r.tap(10), None);
+        r.key(20, A, false);
+        assert_eq!(r.tap(100), Some(Hotkey::Home));
     }
 
     #[test]
@@ -337,6 +355,34 @@ mod tests {
         }
     }
 
+    /// Another layout with Shift and right Alt, in both orders, and Shift with Compose.
+    #[test]
+    fn right_alt_with_shift_is_right_alt_with_shift_there() {
+        let (shift, right_alt) = (LEFT_SHIFT, KEY_RIGHT_ALT);
+        for (first, second) in [(shift, right_alt), (right_alt, shift)] {
+            let nested = [
+                (first, true),
+                (second, true),
+                (second, false),
+                (first, false),
+            ];
+            let crossed = [
+                (first, true),
+                (second, true),
+                (first, false),
+                (second, false),
+            ];
+            for order in [nested, crossed] {
+                let mut r = rig(Held::default());
+                let mut sent = Vec::new();
+                for (code, pressed) in order {
+                    sent.extend(r.key(0, code, pressed).0);
+                }
+                assert_eq!([sent, r.late(401)].concat(), order);
+            }
+        }
+    }
+
     /// Home saw the press, and the other computer has to hear of it before the character.
     #[test]
     fn alt_gr_held_while_crossing_goes_with_the_next_key() {
@@ -344,10 +390,24 @@ mod tests {
             right_alt: true,
             ..Held::default()
         };
-        let mut r = rig(held);
-        assert_eq!(r.key(0, A, true).0, [(KEY_RIGHT_ALT, true), (A, true)]);
-        assert_eq!(r.key(10, A, false).0, [(A, false)]);
-        assert_eq!(r.key(20, KEY_RIGHT_ALT, false).0, [(KEY_RIGHT_ALT, false)]);
+        let [down, up] = TAP;
+        // It is let go here, or its release never comes: a key that the layout has as AltGr, or it was up a moment before.
+        for its_release in [true, false] {
+            let mut r = rig(held);
+            assert_eq!(r.key(0, LEFT_SHIFT, true).0, [(LEFT_SHIFT, true)]);
+            assert_eq!(r.key(5, A, true).0, [down, (A, true), up]);
+            assert_eq!(r.key(10, A, false).0, [(A, false)]);
+            r.key(15, LEFT_SHIFT, false);
+            if its_release {
+                assert_eq!(r.key(20, KEY_RIGHT_ALT, false).0, []);
+            }
+            assert_eq!(r.key(30, A, true).0, [(A, true)]);
+            r.key(40, A, false);
+            assert_eq!(r.key(50, KEY_SCROLL_LOCK, true).1, Some(Hotkey::Lock));
+            r.key(60, KEY_SCROLL_LOCK, false);
+            assert_eq!(r.tap(100), None);
+            assert_eq!(r.tap(200), Some(Hotkey::Home));
+        }
 
         // Let go without a key: nothing is sent, and it is not the first of two taps.
         let mut r = rig(held);

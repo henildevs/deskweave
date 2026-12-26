@@ -1222,7 +1222,7 @@ fn held_modifiers(bits: u32) -> Held {
         shift: bits & 1 != 0,
         control: bits & 4 != 0,
         alt: bits & 8 != 0,
-        // Only on a layout where it is AltGr.
+        // Only on a layout where it is AltGr. Such a layout may have other keys for this, too.
         right_alt: bits & 128 != 0,
         super_key: bits & 64 != 0,
         ..Held::default()
@@ -1261,6 +1261,16 @@ mod tests {
 
     const LEFT: u16 = 0x110;
     const RIGHT: u16 = 0x111;
+
+    #[test]
+    fn alt_gr_is_a_modifier_of_its_own() {
+        let alt_gr = Held {
+            right_alt: true,
+            ..Held::default()
+        };
+        assert_eq!(held_modifiers(128), alt_gr);
+        assert!(!held_modifiers(0xff & !128).right_alt);
+    }
 
     /// It asks as on GNOME, but captures nothing.
     async fn gnome(ask: Ask) -> WaylandCapture {

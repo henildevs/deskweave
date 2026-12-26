@@ -719,7 +719,8 @@ mod tests {
             assert_eq!(sends(&mut core, &mut keys, key(it, true)), (vec![], None));
         }
         let there = sends(&mut core, &mut keys, key(LETTER, true));
-        assert_eq!(there, (vec![(100, true), (30, true)], None));
+        let with_alt_gr = vec![(100, true), (30, true), (100, false)];
+        assert_eq!(there, (with_alt_gr, None));
         sends(&mut core, &mut keys, key(LETTER, false));
         let mut sent = Vec::new();
         for it in [MADE_UP_CTRL, ALT_GR] {
@@ -731,10 +732,7 @@ mod tests {
             };
             sent.extend(keys.key(code, pressed, Instant::now()).0);
         }
-        assert!(
-            sent.contains(&(100, false)),
-            "it does not hang there: {sent:?}"
-        );
+        assert!(sent.iter().all(|(_, pressed)| !pressed), "{sent:?}");
     }
 
     /// Else a character of AltGr would be lost.

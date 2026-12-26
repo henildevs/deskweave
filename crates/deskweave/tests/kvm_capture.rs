@@ -200,14 +200,15 @@ impl Screen {
         assert!(set.status().expect("setxkbmap").success());
     }
 
-    /// The keys that were pressed in the window since the last call, each with whether AltGr was held.
+    /// The keys that were pressed in the window since the last call, each with whether Shift or AltGr was held.
     fn typed(&self) -> Vec<(u16, bool)> {
         self.conn.sync().expect("sync");
         let mut typed = Vec::new();
         while let Some(event) = self.conn.poll_for_event().expect("connection") {
             if let Event::KeyPress(key) = event {
-                let alt_gr = key.state.contains(xproto::KeyButMask::MOD5);
-                typed.push((u16::from(key.detail) - 8, alt_gr));
+                let held = xproto::KeyButMask::SHIFT | xproto::KeyButMask::MOD5;
+                let is_held = u16::from(key.state) & u16::from(held) != 0;
+                typed.push((u16::from(key.detail) - 8, is_held));
             }
         }
         typed
@@ -1281,6 +1282,13 @@ fn right_alt_does_there_what_the_layout_there_says() {
         let accent = [(KEY_RIGHT_ALT, false), (quote, false), (KEY_A, false)];
         assert_eq!(b.typed(), accent, "{layout:?}");
         assert_eq!((b.keys_held(), desk.state()), (vec![], "driving".into()));
+
+        // With Shift, which is let go last.
+        a.key(KEY_SHIFT, true);
+        a.tap(KEY_RIGHT_ALT);
+        a.key(KEY_SHIFT, false);
+        sleep(ms(600));
+        assert_eq!(b.typed(), [(KEY_SHIFT, false), (KEY_RIGHT_ALT, true)]);
 
         a.tap(KEY_RIGHT_ALT);
         a.tap(KEY_RIGHT_ALT);
