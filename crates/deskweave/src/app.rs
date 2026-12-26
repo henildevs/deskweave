@@ -410,7 +410,7 @@ async fn change_rights(
     drop(one_at_a_time);
     for (device, address) in closed {
         let wait = CALL_AGAIN_AFTER.saturating_sub(closed_at.elapsed());
-        tokio::task::spawn_local(link_again(Rc::clone(app), device, address, wait));
+        crate::task::spawn(link_again(Rc::clone(app), device, address, wait));
     }
     for saving in savings {
         if let Err(e) = saving.await {
@@ -636,19 +636,19 @@ pub async fn follow_changes(app: Rc<AppState>) {
     #[cfg(feature = "kvm")]
     {
         let app = Rc::clone(&app);
-        tokio::task::spawn_local(async move {
+        crate::task::spawn(async move {
             let Ok(kvm) = &app.kvm else { return };
             loop {
                 kvm.emergency().await;
                 let app = Rc::clone(&app);
-                tokio::task::spawn_local(async move { after_emergency(&app).await });
+                crate::task::spawn(async move { after_emergency(&app).await });
             }
         });
     }
     #[cfg(feature = "kvm")]
     {
         let app = Rc::clone(&app);
-        tokio::task::spawn_local(async move {
+        crate::task::spawn(async move {
             let placed = Rc::clone(&app.link_ctx.registry.borrow().placed);
             let mut look_again = None;
             loop {
@@ -675,7 +675,7 @@ pub async fn follow_changes(app: Rc<AppState>) {
                 apply_settings(&app, &[], false).await;
             }
             Some((device, address)) = ended.recv() => {
-                tokio::task::spawn_local(call_lost_device(Rc::clone(&app), device, address));
+                crate::task::spawn(call_lost_device(Rc::clone(&app), device, address));
             }
         }
     }

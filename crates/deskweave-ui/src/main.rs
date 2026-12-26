@@ -294,12 +294,16 @@ fn open() -> Result<App, slint::PlatformError> {
             WindowEvent::Focused(false) => in_window(|desk| {
                 desk.hide();
                 #[cfg(target_os = "linux")]
+                daemon::front(false);
+                #[cfg(target_os = "linux")]
                 if let Some(listener) = &desk.listener {
                     listener.focus_lost();
                 }
             }),
             // Draws again: "2 minutes ago" may be an hour ago by now.
             WindowEvent::Focused(true) => in_window(|desk| {
+                #[cfg(target_os = "linux")]
+                daemon::front(true);
                 desk.updated = daemon::was_replaced();
                 // The disk with the folder may be there again.
                 if desk.all["files"]["why"] == "folder_missing" {

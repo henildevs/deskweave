@@ -118,8 +118,23 @@ impl Desk {
         if is_wrong || is_forgotten || last.is_some_and(|at| at.elapsed() < WARNED) {
             return;
         }
-        let mut text = w::not_all_from(&answers::other(&self.all, &from).name);
-        if why != "broken_off" {
+        // After one that failed, the others go on in a transfer of their own.
+        let is_active = |t: &Value| {
+            ["waiting", "running"]
+                .iter()
+                .any(|state| t["state"] == *state)
+        };
+        let more = answers::list(&self.all["files"]["transfers"])
+            .any(|t| t["direction"] == "in" && t["device"] == failed["device"] && is_active(t));
+        let [done, files] = ["filesDone", "files"].map(|key| failed[key].as_u64());
+        let is_over = why == "incomplete"
+            || super::entry(&self.all, &from)["connected"] != true
+            || done
+                .zip(files)
+                .is_some_and(|(done, files)| done + 1 >= files);
+        let known = done.zip(files).filter(|_| is_over && !more);
+        let mut text = w::not_all_from(&answers::other(&self.all, &from).name, known);
+        if !["broken_off", "incomplete"].contains(&&*why) {
             let why = if why == "no_answer" { "not_got" } else { &why };
             let problem = answers::explain(why, &said);
             text = format!("{text} {}. {}", problem.title, problem.text);
@@ -433,6 +448,69 @@ mod tests {
             for _ in 0..2 {
                 assert!(go("failed", "disk_full").is_none() && go("running", "").is_none());
             }
+        }
+    }
+
+    /// A number is said only when no more can come.
+    #[test]
+    fn it_says_how_many_are_here_when_the_sender_stopped() {
+        for (why, connected, done, more, begins) in [
+            (
+                "incomplete",
+                true,
+                2,
+                None,
+                "2 of 5 files from the laptop arrived, 3 did not.",
+            ),
+            (
+                "incomplete",
+                true,
+                0,
+                None,
+                "5 files from the laptop did not arrive.",
+            ),
+            (
+                "broken_off",
+                false,
+                2,
+                None,
+                "2 of 5 files from the laptop arrived, 3 did not.",
+            ),
+            (
+                "disk_full",
+                true,
+                4,
+                None,
+                "4 of 5 files from the laptop arrived, 1 did not.",
+            ),
+            (
+                "disk_full",
+                true,
+                2,
+                None,
+                "Not everything from the laptop has arrived.",
+            ),
+            (
+                "disk_full",
+                true,
+                4,
+                Some("running"),
+                "Not everything from the laptop has arrived.",
+            ),
+        ] {
+            let mut desk = beside();
+            desk.first()["connected"] = json!(connected);
+            desk.hears("files", json!({ "transfers": [] }));
+            let transfer = |id, state: &str| {
+                json!({ "id": id, "direction": "in", "device": "b", "kind": "file", "state": state,
+                    "why": why, "error": "", "files": 5, "filesDone": done })
+            };
+            let rest = more.map(|state| transfer(8, state));
+            let all: Vec<_> = rest.into_iter().chain([transfer(7, "failed")]).collect();
+            desk.hears("files", json!({ "transfers": all }));
+            let says = desk.bar.take().expect("it says so").text;
+            let says = says.replace(['\u{2068}', '\u{2069}'], "");
+            assert!(says.starts_with(begins), "{why} {connected}: {says}");
         }
     }
 
