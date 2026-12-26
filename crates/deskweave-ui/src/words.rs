@@ -119,7 +119,12 @@ pub fn yes_here() -> Yes {
 pub fn yes_on(desktop: &str, language: &str) -> Yes {
     let is_english = ["", "C", "POSIX"].contains(&language)
         || ["en", "C."].iter().any(|start| language.starts_with(start));
-    let is_on = |name| desktop.split(':').any(|part| part == name);
+    // Others call themselves "Budgie:GNOME", and nobody has looked at their dialogs.
+    let is_same = |part| ["ubuntu", "GNOME-Classic"].contains(&part);
+    let is_on = |name| {
+        let mut parts = desktop.split(':').filter(|part| !is_same(part));
+        parts.next() == Some(name) && parts.next().is_none()
+    };
     let (how, before, button) = if is_on("GNOME") && is_english {
         (
             "Turn on the switch,\nthen press Share.",
@@ -1135,6 +1140,12 @@ mod tests {
         let confirm = "Turn on the switch,\nthen confirm.";
         let allow = "Allow it in its dialog.";
         let general = "Say yes in its dialog.";
+        let twice = "Your desktop asks up to twice";
+        let says = |what: &str| format!("{twice}, and may not name {PROGRAM}. {what}");
+        let share_there = says("Turn on the switch there, then press Share.");
+        let confirm_there = says("Turn on the switch there, then confirm.");
+        let allow_there = says("Allow it there. With a tick in the box it does not ask again.");
+        let say_yes = format!("{twice} whether {PROGRAM} may do this. Say yes.");
         for (desktop, language, how, button) in [
             ("GNOME", "en_US.UTF-8", share, Some("Share")),
             ("ubuntu:GNOME", "en_GB:en", share, Some("Share")),
@@ -1142,6 +1153,8 @@ mod tests {
             ("GNOME", "", share, Some("Share")),
             ("GNOME", "de_DE.UTF-8", confirm, Some("")),
             ("GNOME", "ca_ES.UTF-8", confirm, Some("")),
+            ("GNOME-Classic:GNOME", "", share, Some("Share")),
+            ("Budgie:GNOME", "", general, None),
             ("KDE", "de_DE.UTF-8", allow, None),
             ("sway", "", general, None),
             ("", "", general, None),
@@ -1149,15 +1162,13 @@ mod tests {
             let yes = yes_on(desktop, language);
             let said = (yes.how, yes.button);
             assert_eq!(said, (how, button), "{desktop} {language}");
-            let before = desktop_will_ask(true, yes);
-            assert!(
-                before.starts_with("Your desktop asks up to twice"),
-                "{before}"
-            );
-            assert!(
-                !before.contains('\n') && !before.contains("then asks"),
-                "{before}"
-            );
+            let before = match how {
+                _ if how == share => &share_there,
+                _ if how == confirm => &confirm_there,
+                _ if how == allow => &allow_there,
+                _ => &say_yes,
+            };
+            assert_eq!(desktop_will_ask(true, yes), *before, "{desktop} {language}");
         }
     }
 }
