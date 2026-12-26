@@ -1267,11 +1267,13 @@ mod tests {
             (&waits, &asks, true),
             (&asks, &asks, true),
         ] {
-            for (word, of) in [("why", why), ("captureWhy", capture)] {
+            for (word, reason, of) in [
+                ("why", "reason", why),
+                ("captureWhy", "captureReason", capture),
+            ] {
                 all["kvm"][word] = of.clone();
+                all["kvm"][reason] = of.as_str().map_or(Value::Null, |_| json!("closed"));
             }
-            all["kvm"]["reason"] = json!("closed");
-            all["kvm"]["captureReason"] = json!("closed");
             let said = told(&all);
             if !is_asked {
                 assert_eq!(said, well, "{why} {capture}");
