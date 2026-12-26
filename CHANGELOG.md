@@ -2,6 +2,19 @@
 
 ## Next
 
+**When you send files**
+
+- When you cancel files that come in while the connection is away for a moment, the sender hears of it as soon as it is back. Before, it waited for
+  half a minute and then blamed a firewall.
+- When you add files on the phone while others are on their way, and then cancel on the computer, the added ones stay away, too.
+- Cancel now also stops a file that the other computer still fetches from a cloud drive. Before, it came after all if that took longer than half a minute.
+- When you have cancelled files and then send the same ones again in another order, at most the first try is refused. Before, all were for half a minute.
+- Files that are sent together stay one entry in the list, also when one of them has to be fetched from a cloud drive first. Before, that one began a
+  second entry.
+- When the other computer does not take a file, for instance after a cancel there, Weave says so in plain words.
+
+**Mouse and keyboard**
+
 - When your mouse is at a computer with KDE Plasma 6:
   - The pointer goes over the edge at the height where you push it, and comes back at the height where it left the other computer. Before, it always arrived
     in the middle.
@@ -15,7 +28,8 @@
 - When somebody comes in from another computer to one with GNOME and two screens, their pointer comes in at the right height. Before, it could be too low, or on
   the other screen.
 - On Linux with X11, the pointer comes home when the screen of your computer locks. With GNOME on X11 the screen does not lock while the pointer is at
-  another computer: there, bring it home before you leave.
+  another computer: there, bring it home before you leave. If another program covers the whole screen, the pointer stays here, as that may be a lock
+  screen, and the app says so.
 - On a Mac, the pointer comes home sooner when the screen locks.
 - After you turn off sending of passwords, the last copied one is forgotten, too, and pictures on their way stop at once. A password that its password
   manager clears from the clipboard is also forgotten.

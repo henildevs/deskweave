@@ -401,6 +401,12 @@ fn cmd_status(sock_path: &Path, json_out: bool) -> Result<(), Stop> {
     if result["paused"] == true {
         println!("{PAUSED}");
     }
+    let kvm = call_daemon(sock_path, "kvm", &json!({})).unwrap_or_default();
+    if kvm["lastEnd"]["why"] == "covered" {
+        println!(
+            "The pointer stays here: another app covers the whole screen. It may be a lock screen."
+        );
+    }
     if let Some(file) = result["settings_unread"].as_str() {
         println!(
             "the settings cannot be read, so the defaults are used and no change can be saved: {file}"
