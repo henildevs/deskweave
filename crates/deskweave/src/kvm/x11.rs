@@ -42,11 +42,15 @@ pub(super) fn scale(conn: &Display, root: Window) -> f64 {
 }
 
 fn scale_in(settings: &[u8]) -> f64 {
-    let settings = String::from_utf8_lossy(settings);
-    let dpi = settings.lines().find_map(|l| l.strip_prefix("Xft.dpi:"));
-    let dpi = dpi.and_then(|dpi| dpi.trim().parse::<f64>().ok());
-    let dpi = dpi.filter(|dpi| dpi.is_finite());
-    dpi.map_or(1.0, |dpi| (dpi / 96.0).clamp(1.0, 5.0))
+    let mut lines = settings.split(|byte| *byte == b'\n');
+    let dpi = lines.find_map(|line| line.strip_prefix(b"Xft.dpi:"));
+    let digits = dpi.unwrap_or_default().trim_ascii_start();
+    let digits = digits.iter().take_while(|byte| byte.is_ascii_digit());
+    // The whole part is enough. To read a decimal number costs 10 KB.
+    let dpi = digits.fold(0_u32, |dpi, digit| {
+        dpi.saturating_mul(10).saturating_add((digit - b'0').into())
+    });
+    (f64::from(dpi) / 96.0).clamp(1.0, 5.0)
 }
 
 /// All monitors, or the whole `screen` as one where the server does not tell them.
@@ -360,7 +364,9 @@ mod tests {
             ("Xft.dpi:\t72\n", 1.0),
             ("Xft.dpi:\t99999\n", 5.0),
             ("Xft.dpi:\tmany\n", 1.0),
-            ("Xft.dpi:\tNaN\n", 1.0),
+            ("Xft.dpi:\t144.5\n", 1.5),
+            ("Xft.dpi:\t-192\n", 1.0),
+            ("Xft.dpi:", 1.0),
             ("*Xft.dpi:\t192\n", 1.0),
             ("", 1.0),
         ] {

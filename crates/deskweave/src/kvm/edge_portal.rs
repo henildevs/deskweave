@@ -215,29 +215,34 @@ pub(super) async fn ask(
     timeout(limit, reply).await.unwrap_or(Err(SILENT.into()))
 }
 
-type Name = (String, String, String, String);
-type Mode = (String, i32, i32, f64, f64, Vec<f64>, Results);
-/// The answer of GNOME about its screens: a number, what is plugged in, the screens, and more.
-type State = (
-    u32,
-    Vec<(Name, Vec<Mode>, Results)>,
-    Vec<(i32, i32, f64, u32, bool, Vec<Name>, Results)>,
-    Results,
-);
-
-/// See [`Portal::scales`]. GNOME 46 counts its desktop in real pixels, and so the steps, too ("physical", 2). Newer ones
-/// count both scaled ("logical", 1).
+/// See [`Portal::scales`], from GNOME's answer: a number, what is plugged in, the screens, and more. GNOME 46 counts its
+/// desktop in real pixels, and so the steps, too ("physical", 2). Newer ones count both scaled ("logical", 1).
+/// Read bit by bit: a type for all of it would cost 70 KB.
 fn scales(message: &Message) -> Option<Vec<((i32, i32), f64)>> {
-    let (_, _, screens, mut more) = message.body().deserialize::<State>().ok()?;
-    if take::<u32>(&mut more, "layout-mode") != Some(2) {
+    let body = message.body();
+    let state = body.deserialize::<zvariant::Structure>().ok()?;
+    let [_, _, Value::Array(screens), Value::Dict(more)] = state.fields() else {
+        return None;
+    };
+    let is_real = |(name, value): (&Value, &Value)| {
+        *name == Value::from("layout-mode")
+            && matches!(value, Value::Value(mode) if **mode == Value::U32(2))
+    };
+    if !more.iter().any(is_real) {
         return None;
     }
-    let screens = screens.into_iter();
-    Some(
-        screens
-            .map(|(x, y, scale, ..)| ((x, y), scale.max(1.0)))
-            .collect(),
-    )
+    let screen = |screen: &Value| {
+        let Value::Structure(screen) = screen else {
+            return None;
+        };
+        match screen.fields() {
+            [Value::I32(x), Value::I32(y), Value::F64(scale), ..] => {
+                Some(((*x, *y), scale.max(1.0)))
+            }
+            _ => None,
+        }
+    };
+    screens.iter().map(screen).collect()
 }
 
 /// What a request has brought, if this is the answer to it. `Err`: 1 when the user said no, 2 when it ended in another way.
@@ -1248,6 +1253,15 @@ pub(super) mod tests {
     }
 
     type Layout = (u32, Vec<(i32, i32, f64)>);
+    type Name = (String, String, String, String);
+    type Mode = (String, i32, i32, f64, f64, Vec<f64>, Results);
+    /// What GNOME says about its screens.
+    type State = (
+        u32,
+        Vec<(Name, Vec<Mode>, Results)>,
+        Vec<(i32, i32, f64, u32, bool, Vec<Name>, Results)>,
+        Results,
+    );
 
     /// The bus, GNOME Shell and the portal, played by the test.
     #[derive(Clone)]
