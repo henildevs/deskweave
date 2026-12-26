@@ -1205,12 +1205,22 @@ impl Way {
     /// `passes`: the state in which this direction is open, too.
     fn carry(mut from: UnixStream, mut to: UnixStream, passes: u32, state: Arc<AtomicU32>) {
         std::thread::spawn(move || {
-            let (mut part, mut greets) = ([0; 65_536], Self::GREETS);
+            let (mut part, mut greeting) = ([0; 65_536], None);
             while let Ok(n @ 1..) = from.read(&mut part) {
-                while ![Self::OPEN, passes, greets].contains(&state.load(Ordering::SeqCst)) {
+                // The display sometimes writes its greeting in two parts. Its length is in the first.
+                let left = greeting.unwrap_or_else(|| match passes {
+                    Self::DEAF => 8 + 4 * usize::from(u16::from_ne_bytes([part[6], part[7]])),
+                    _ => n,
+                });
+                let open = [
+                    Self::OPEN,
+                    passes,
+                    if left > 0 { Self::GREETS } else { passes },
+                ];
+                while !open.contains(&state.load(Ordering::SeqCst)) {
                     sleep(ms(1));
                 }
-                greets = Self::OPEN;
+                greeting = Some(left.saturating_sub(n));
                 if to.write_all(&part[..n]).is_err() {
                     break;
                 }
