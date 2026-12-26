@@ -50,13 +50,14 @@ group() {  # group <name> <command...>
   "${@:2}" > "${OUT}/$1.out" 2>&1 &
   pids+=($!)
 }
+# Without `-noreset` Xvfb starts anew when its last client leaves, which is between two tests, and the next one may meet that.
 group clipboard-x11 env DESKWEAVE_TEST_CLIPBOARD=x11 \
-  xvfb-run -a -n 91 "${desktop_test[@]}" --test clipboard "${one_at_a_time[@]}"
+  xvfb-run -a -n 91 -s "-screen 0 1280x1024x24 -noreset" "${desktop_test[@]}" --test clipboard "${one_at_a_time[@]}"
 group kvm-x11 env DESKWEAVE_TEST_KVM=x11 \
-  xvfb-run -a -n 101 -s "-screen 0 640x480x24" "${desktop_test[@]}" --test kvm "${one_at_a_time[@]}"
+  xvfb-run -a -n 101 -s "-screen 0 640x480x24 -noreset" "${desktop_test[@]}" --test kvm "${one_at_a_time[@]}"
 # The daemons share the display: nobody looks at the pointer.
 group drag-pop-up-x11 env DESKWEAVE_TEST_KVM=x11 \
-  xvfb-run -a -n 111 "${desktop_test[@]}" --test icon dragged -- --nocapture --test-threads=4
+  xvfb-run -a -n 111 -s "-screen 0 1280x1024x24 -noreset" "${desktop_test[@]}" --test icon dragged -- --nocapture --test-threads=4
 # Each of these tests starts its own two displays, so they do not have to wait for each other.
 group kvm-capture-x11 env DESKWEAVE_TEST_KVM=x11 \
   "${desktop_test[@]}" --test kvm_capture -- --nocapture --test-threads=4
