@@ -103,8 +103,43 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
             ("Let me choose", "Choose mac"),
         ],
     ),
+    (
+        "what-asks",
+        &[
+            BACK,
+            ("Turn on all three", "All mac"),
+            ("Let me choose", "Choose mac"),
+        ],
+    ),
+    (
+        "where",
+        &[
+            BACK,
+            ("Left", "Place 0"),
+            ("Right", "Place 1"),
+            ("Above", "Place 2"),
+            ("Below", "Place 3"),
+            ("Later", "Choose mac"),
+        ],
+    ),
+    // Only the sides where nobody stands.
+    (
+        "where-taken",
+        &[BACK, ("Right", "Place 1"), ("Later", "Choose mac")],
+    ),
+    ("where-asks", &[BACK, ("Later", "Done ")]),
     ("there", &[BACK, ("Later", "Done ")]),
     ("try", &[BACK, ("Skip", "Done ")]),
+    (
+        "try-refused",
+        &[BACK, ("Ask again", "Choice "), ("Later", "Done ")],
+    ),
+    ("try-driven", &[BACK, ("Later", "Done ")]),
+    ("try-older", &[BACK, ("Skip", "Done ")]),
+    (
+        "try-differ",
+        &[BACK, ("Put it on the left", "Place 0"), ("Later", "Done ")],
+    ),
     ("worked", &[BACK, ("Done", "Done ")]),
     ("back", &[BACK, ("Done", "Done ")]),
     ("not-found", &[BACK, ("Try again", "Look "), A_PHONE]),
@@ -242,7 +277,11 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
         "problem",
         &[ALL, ("Turn on", "Choice control on"), SEND, FOLDER, FORGET],
     ),
-    ("nothing-on", &[ALL, FORGET]),
+    (
+        "both-differ",
+        &[ALL, ("Put it on the left", "Place 0"), SEND, FOLDER, FORGET],
+    ),
+    ("nothing-on", &[ALL, ("Set it up", "Guide mac"), FORGET]),
     ("not-here", &[ALL, ("Forget this device", "Forget kitchen")]),
     (
         "gone",
@@ -370,7 +409,7 @@ fn every_switch_and_icon_says_what_it_does() {
             .collect();
         let words = match c.name {
             "phone" | "messages" | "no-folders" => &["notifications", "clipboard", "files"][..],
-            "what" => &["drag"],
+            "what" | "what-asks" => &["drag"],
             _ => &["control", "clipboard", "files", "drag", "be-controlled"],
         };
         let to = |state: &Switch| if *state == Switch::Off { "on" } else { "off" };
@@ -396,7 +435,7 @@ fn every_switch_and_icon_says_what_it_does() {
         let icons: Vec<&str> = match c.view.page {
             Page::Pair => vec!["Close "],
             Page::Map => vec!["Add ", "Settings ", "Close "],
-            Page::Side if c.w > 640.0 => ["Add ", "Settings "]
+            Page::Side if c.w > 740.0 => ["Add ", "Settings "]
                 .into_iter()
                 .chain(edit)
                 .chain(["Close "])
@@ -1351,7 +1390,7 @@ fn every_part_is_found() {
         assert_eq!(count("FileView"), both(|p| p.files.len()), "{}", c.what);
         let problem = both(|p| usize::from(!p.said.problem.title.is_empty()));
         assert_eq!(count("ProblemView"), problem, "{}", c.what);
-        let map = v.page == Page::Map || v.page == Page::Side && c.w > 640.0;
+        let map = v.page == Page::Map || v.page == Page::Side && c.w > 740.0;
         let screens = if map { v.devices.len() } else { 0 };
         assert_eq!(c.by_id("Standing::glass").len(), screens, "{}", c.what);
         assert_eq!(c.by_id("Standing::name").len(), screens, "{}", c.what);
@@ -1385,10 +1424,10 @@ fn every_part_is_found() {
         if v.page == Page::Side && c.h < HIGH.1 as f32 {
             return;
         }
-        let alone = v.page == Page::Pair && c.w <= 640.0 && v.left.said.only_name;
         for part in [&v.left, &v.right] {
             let s = &part.said;
-            let title = if alone && std::ptr::eq(part, &v.left) {
+            // In a narrow window a half without words of its own is only a picture. Its name stands in the other one.
+            let title = if s.only_name && c.w <= 740.0 && v.page == Page::Pair {
                 ""
             } else {
                 s.title.as_str()
@@ -1424,7 +1463,7 @@ fn every_part_is_found() {
 fn buttons_stand_on_the_margin_too() {
     each(&SIZES, |c| {
         let (m, v) = (c.m, &c.view);
-        let half = if c.w <= 640.0 { 0.0 } else { c.w / 2.0 };
+        let half = if c.w <= 740.0 { 0.0 } else { c.w / 2.0 };
         let areas = match v.page {
             Page::Map => vec![],
             Page::Side => vec![(&v.right, c.side(), c.w)],
@@ -1481,14 +1520,17 @@ fn buttons_stand_on_the_margin_too() {
 /// In every step, not only where both halves have buttons.
 #[test]
 fn headings_and_buttons_of_both_halves_stand_in_line() {
-    for size in SIZES.into_iter().filter(|s| s.0 > 640) {
+    for size in SIZES.into_iter().filter(|s| s.0 > 740) {
         for name in made_up::NAMES {
             let c = open(name, Theme::Light, size);
             if c.view.page != Page::Pair {
                 continue;
             }
             let above = [BACK.0, &c.view.bar.press.text];
-            let not_at_the_top = |b: &(String, Rect)| !above.contains(&&*b.0);
+            let spots = &c.view.right.spots;
+            let not_at_the_top = |b: &(String, Rect)| {
+                !above.contains(&&*b.0) && spots.iter().all(|s| s.press.text != b.0)
+            };
             let titles = c.by_id("PartView::title");
             assert_eq!(titles.len(), 2, "{}", c.what);
             assert_eq!(
@@ -1559,9 +1601,12 @@ fn how_things_are_is_said() {
     ] {
         let (known, open) = made_up::situation(name).unwrap();
         let right = view(&known, &open).right;
+        // A Mac has the same key under another name.
+        let is_mac = cfg!(target_os = "macos");
+        let key = if is_mac { "Right Option" } else { "Right Alt" };
         assert_eq!(
             (right.said.text.as_str(), right.lines[0].text.as_str()),
-            (text, first_switch),
+            (text.replace("Right Alt", key).as_str(), first_switch),
             "{name}"
         );
     }

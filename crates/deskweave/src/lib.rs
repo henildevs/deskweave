@@ -66,6 +66,7 @@ pub mod packet;
 pub mod pairing;
 #[cfg(any(feature = "clipboard", feature = "files", feature = "notifications"))]
 pub mod payload;
+pub mod place;
 #[cfg(not(windows))]
 pub mod policy;
 #[cfg(windows)]

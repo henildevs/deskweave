@@ -637,6 +637,7 @@ pub fn capabilities() -> Capabilities {
         colour: None,
         own_colour: None,
         last_seen: None,
+        follows: false,
     };
     features::Features::default().capabilities(Some(&device))
 }

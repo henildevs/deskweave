@@ -255,7 +255,8 @@ impl PairedPeer {
             assert!(n > 0, "unexpected EOF from daemon");
         });
         let packet = packet::decode(&line).expect("decode packet");
-        if packet.packet_type == packet::TYPE_COLOUR {
+        // Both are told at the start of a link, and are no answer to anything here.
+        if [packet::TYPE_COLOUR, packet::TYPE_KVM_PLACE].contains(&&*packet.packet_type) {
             return self.read_packet_within(limit);
         }
         packet
