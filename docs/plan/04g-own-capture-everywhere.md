@@ -239,7 +239,7 @@ Found in step 2, on GNOME 51.0 (Ubuntu 26.10) and 51.2 (Fedora 45), with the rea
   screen there, so it needs the question about the lock first. On KDE with version 1 of the portal it is repaired: a no is marked until the next yes.
 - A capture is opened at most once in a second. If an opening fails for another reason than the lock, it stays off as before, until control is allowed again,
   or until another computer controls this one again after that had ended, too.
-- The service has 4,820,128 bytes, 507,400 less than after step 1. One package less is built.
+- The service has 4,820,608 bytes, 506,920 less than after step 1. One package less is built.
 
 ## Decided
 

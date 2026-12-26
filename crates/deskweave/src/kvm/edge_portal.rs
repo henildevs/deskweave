@@ -362,12 +362,19 @@ fn possible(e: Reason) -> Reason {
 impl Portal {
     /// Waits as long as the user takes to answer. `None`: a KDE without this, and nobody was asked.
     pub async fn open(bus: &Path, token: &Token, is_kde: bool) -> Result<Option<Self>, Reason> {
-        let mut opened = Self::connect(bus, token, is_kde).await;
+        let mut asks = false;
+        let mut opened = Self::connect(bus, token, is_kde, &mut asks).await;
         // KWin or the portal may just be starting again. With a permission nobody is asked, and a no has no permission left.
         for _ in 0..TRIES {
             match &opened {
                 // One that is silent has had its time.
-                Err(e) if is_kde && e.why.is_none() && e.text != SILENT && token.is_saved() => {
+                Err(e)
+                    if is_kde
+                        && !asks
+                        && e.why.is_none()
+                        && e.text != SILENT
+                        && token.is_saved() =>
+                {
                     log::debug!("kvm: it is tried again: {}", e.text);
                 }
                 _ => break,
@@ -377,12 +384,33 @@ impl Portal {
             if !token.is_saved() {
                 break;
             }
-            opened = Self::connect(bus, token, is_kde).await;
+            opened = Self::connect(bus, token, is_kde, &mut asks).await;
         }
         opened.map_err(possible)
     }
 
-    async fn connect(path: &Path, token: &Token, is_kde: bool) -> Result<Option<Self>, Reason> {
+    /// Whether this portal saves a permission. An older one can be there with a new desktop.
+    async fn is_kept(
+        bus: &mut MessageStream,
+        portal: &str,
+        token: &Token,
+        is_kde: bool,
+    ) -> Result<bool, Reason> {
+        match portal_version(bus, portal, CAPTURE).await {
+            // The one of KDE 5.27 has no version, and says more later. Where a permission was saved it had one, and has one
+            // again in a moment.
+            Err(_) if is_kde && !token.is_saved() => Ok(false),
+            version => Ok(version? >= 2),
+        }
+    }
+
+    /// `asks`: this may have asked the user, whatever is saved.
+    async fn connect(
+        path: &Path,
+        token: &Token,
+        is_kde: bool,
+        asks: &mut bool,
+    ) -> Result<Option<Self>, Reason> {
         let mut bus = dbus::connect(path).await?;
         // KDE counts as the newest GNOME: all from 6.3 to 6.8 are alike.
         let (own, major) = if is_kde {
@@ -404,12 +432,8 @@ impl Portal {
             }
         };
         let _ = timeout(START, is_there).await;
-        // An older portal can be there with a new desktop. The one of KDE 5.27 has no version, and says more below.
-        let is_kept = major >= 51
-            && match portal_version(&mut bus, &portal, CAPTURE).await {
-                Err(_) if is_kde => false,
-                version => version? >= 2,
-            };
+        let is_kept = major >= 51 && Self::is_kept(&mut bus, &portal, token, is_kde).await?;
+        *asks = !is_kept;
         let opened = async {
             let session = if is_kept {
                 Self::begin_again(&mut bus, &portal, token, is_kde).await?
@@ -1137,6 +1161,15 @@ pub(super) mod tests {
             desk
         }
 
+        fn times(&self, name: &str) -> usize {
+            self.world
+                .borrow()
+                .asked
+                .iter()
+                .filter(|a| *a == name)
+                .count()
+        }
+
         /// The desktop ends the session.
         pub async fn ends(&self) {
             let session = "org.freedesktop.portal.Session";
@@ -1698,6 +1731,13 @@ pub(super) mod tests {
                 assert_eq!(portal.err().and_then(|e| e.why), why);
                 let token = std::fs::read_to_string(desk.world.borrow().token().ours);
                 assert_eq!(token.unwrap_or("no file".into()), left);
+                // Only KDE is tried again.
+                let starts = match gnome {
+                    "50.1" => 0,
+                    PLASMA => 6,
+                    _ => 1,
+                };
+                assert_eq!(desk.times("Start"), starts, "{gnome} {code} {refuses}");
             }
         });
     }
@@ -1798,6 +1838,23 @@ pub(super) mod tests {
             let world = desk.world.borrow();
             let starts = world.asked.iter().filter(|a| *a == "Start").count();
             assert_eq!(starts, 1);
+        });
+    }
+
+    #[test]
+    fn a_portal_that_would_ask_is_not_tried_again() {
+        try_all(async {
+            // The older one asks each time. And one that does not tell its version may only be about to start.
+            for (version, asked) in [(1, 1), (0, 0)] {
+                let (desk, portal) = desk(PLASMA, |w| {
+                    (w.portal, w.code) = (version, 2);
+                    std::fs::write(w.token().ours, "one").expect("write");
+                })
+                .await;
+                assert_eq!(portal.err().expect("an error").why, Some("not_possible"));
+                assert_eq!(desk.times("CreateSession"), asked, "version {version}");
+                assert!(desk.world.borrow().token().is_saved());
+            }
         });
     }
 
