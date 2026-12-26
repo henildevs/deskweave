@@ -42,8 +42,8 @@ Commands:
   deny <device> <word>...           Take it away
   clipboard                         Show how the clipboard works now
   send <device> <file, folder or link>...  Send them to a paired device
-       After --, nothing is a link. \"sent\": all bytes left this computer; the other device
-       does not confirm that it saved them. --no-wait after \"send\": do not wait for the end.
+       After --, nothing is a link. \"arrived\": the other device has saved them. \"sent\": all
+       bytes left this computer, and it does not say more. --no-wait after \"send\": do not wait for the end.
   files                             Show received files, links and texts, and what is sent
   files folder <path>|default       Choose the folder for received files
   files cancel <number>             Stop a transfer
@@ -759,6 +759,14 @@ fn feature_state(entry: &Value) -> &str {
     }
 }
 
+/// How a transfer ended that went well.
+fn done_word(t: &Value) -> &'static str {
+    match t["confirmed"] == true {
+        true => "arrived",
+        false => "sent",
+    }
+}
+
 fn files_done(t: &Value) -> String {
     let number = |key: &str| t[key].as_u64().unwrap_or(0);
     let total = t["bytes"].as_u64();
@@ -788,7 +796,10 @@ fn print_transfer(t: &Value) {
         Some("text") => format!("text, {} bytes", number("bytes")),
         _ => files_done(t) + &not_sent(t),
     };
-    let (id, direction, state) = (number("id"), text("direction"), text("state"));
+    let (id, direction, mut state) = (number("id"), text("direction"), text("state"));
+    if (&*direction, &*state) == ("out", "done") {
+        state = done_word(t).to_owned();
+    }
     println!("{id:<4} {direction:<3} {state:<10} {what}");
     if let Some(error) = t["error"].as_str() {
         println!("     {}", for_terminal(error));
@@ -895,7 +906,7 @@ fn watch_sending(sock_path: &Path, id: u64, what: &str) -> Result<(), Stop> {
                 println!();
             }
             if state == "done" {
-                println!("sent {}{}", for_terminal(what), not_sent(t));
+                println!("{} {}{}", done_word(t), for_terminal(what), not_sent(t));
                 return Ok(());
             }
             let error = t["error"].as_str().unwrap_or("it was cancelled");

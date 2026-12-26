@@ -57,7 +57,8 @@ impl Desk {
                 Some("done") if self.bar.is_none() => {
                     let skipped = transfer["skipped"].as_u64().unwrap_or(0);
                     let time = if skipped > 0 { WARNED } else { SAID };
-                    self.say_for(w::sent_to(&it, skipped), Some(time));
+                    let arrived = transfer["confirmed"] == true;
+                    self.say_for(w::sent_to(&it, arrived, skipped), Some(time));
                 }
                 Some("done") => {}
                 Some("cancelled") if sent.stopped => {}
@@ -231,7 +232,7 @@ mod tests {
         let how = desk.known().sending.expect("it runs").how;
         assert_eq!(how, w::IS_MOVING, "nobody knows how much comes");
         for (state, text) in [
-            ("done", w::sent_to("laptop", 0)),
+            ("done", w::sent_to("laptop", false, 0)),
             ("cancelled", w::STOPPED.into()),
         ] {
             desk.sent = vec![sent(7, false)];
@@ -434,13 +435,13 @@ mod tests {
         desk.act(Act::Rest, "");
         assert_eq!(desk.tried[0].1["paths"], json!(["/x/Photos"]));
         answer(&mut desk, Ok(json!({ "transfer": 8 })));
-        let done = json!({ "id": 8, "state": "done", "skipped": 3 });
+        let done = json!({ "id": 8, "state": "done", "skipped": 3, "confirmed": true });
         hear(&mut desk, &done);
         let (bar, time) = (
             desk.bar.expect("it says so").text,
             desk.said.expect("time").1,
         );
-        assert_eq!(bar, w::sent_to("laptop", 3));
+        assert_eq!(bar, w::sent_to("laptop", true, 3));
         assert_eq!(time, WARNED, "there is more to read");
     }
 
