@@ -12,7 +12,7 @@ use deskweave_ui::{
 };
 use i_slint_backend_testing::mock_elapsed_time;
 use measure::{Case, Rect, SIZES, contrast, near, open, open_this, words_in};
-use slint::platform::{Key, PointerEventButton::Left, WindowEvent};
+use slint::platform::Key;
 use slint::{
     Color, ComponentHandle, LogicalPosition, PhysicalSize, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer,
 };
@@ -42,6 +42,13 @@ impl Case {
             .filter(|e| !lists.contains(&e.absolute_position()))
             .filter_map(|e| Some((words_in(e)?, Rect::of(e))))
             .collect()
+    }
+    /// The colours to choose from.
+    fn dots(&self) -> Vec<Rect> {
+        let mut dots: Vec<_> = self.any("Pressable").iter().map(Rect::of).collect();
+        dots.retain(|r| near(r.right - r.x, 28.0) && near(r.bottom - r.y, 28.0));
+        dots.sort_by(|a, b| a.x.total_cmp(&b.x));
+        dots
     }
     fn draw(&self) -> Picture {
         Picture(self.app.window().take_snapshot().unwrap())
@@ -233,28 +240,8 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
         &[ALL, ("Forget this device", "Forget mac")],
     ),
     ("paused-device", &[ALL, ("Turn on again", "Resume ")]),
-    (
-        "settings",
-        &[
-            ALL,
-            ("Change", "Folder "),
-            ("Turn off", "Pause "),
-            ("Quit", "Quit "),
-            ("Done", "Map "),
-            ("Keys and help", "Keys "),
-        ],
-    ),
-    (
-        "no-panel",
-        &[
-            ALL,
-            ("Change", "Folder "),
-            ("Turn off", "Pause "),
-            ("Quit", "Quit "),
-            ("Done", "Map "),
-            ("Keys and help", "Keys "),
-        ],
-    ),
+    ("settings", SETTINGS),
+    ("no-panel", SETTINGS),
     (
         "asked",
         &[
@@ -268,26 +255,25 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     ("keys", &[ALL, ("Back", "Settings ")]),
-    (
-        "edit",
-        &[
-            ALL,
-            ("Done", "Open mac"),
-            ("Forget this device", "Forget mac"),
-        ],
-    ),
-    (
-        "edit-computer",
-        &[
-            ALL,
-            ("Done", "Open mac"),
-            ("Forget this device", "Forget mac"),
-        ],
-    ),
+    ("edit", EDIT),
+    ("edit-computer", EDIT),
     (
         "forget",
         &[ALL, ("Forget", "ForgetNow mac"), ("Keep it", "Open mac")],
     ),
+];
+const SETTINGS: &[(&str, &str)] = &[
+    ALL,
+    ("Change", "Folder "),
+    ("Turn off", "Pause "),
+    ("Quit", "Quit "),
+    ("Done", "Map "),
+    ("Keys and help", "Keys "),
+];
+const EDIT: &[(&str, &str)] = &[
+    ALL,
+    ("Done", "Open mac"),
+    ("Forget this device", "Forget mac"),
 ];
 const A_PHONE: (&str, &str) = ("Connect a phone instead", "Phone ");
 const SEND: (&str, &str) = ("Send files", "Send ");
@@ -524,9 +510,7 @@ fn the_colour_that_is_pressed_is_the_one_that_is_meant() {
         let (mut known, open) = made_up::situation("edit").unwrap();
         known.devices[0].tone = tone;
         let c = open_this("edit", &known, &open, Theme::Light, HIGH);
-        let mut dots: Vec<_> = c.any("Pressable").iter().map(Rect::of).collect();
-        dots.retain(|r| near(r.right - r.x, 28.0) && near(r.bottom - r.y, 28.0));
-        dots.sort_by(|a, b| a.x.total_cmp(&b.x));
+        let dots = c.dots();
         assert_eq!(dots.len(), COLOURS.len());
         let picture = c.draw();
         for (i, (r, tone)) in dots.iter().zip(COLOURS).enumerate() {
@@ -557,19 +541,13 @@ fn a_colour_that_is_taken_cannot_be_pressed() {
     for theme in [Theme::Light, Theme::Dark] {
         let (mut known, open) = made_up::situation("settings").unwrap();
         known.tone = Tone::Plum;
-        let dots = |known: &Known| {
-            let c = open_this("settings", known, &open, theme, HIGH);
-            let mut dots: Vec<_> = c.any("Pressable").iter().map(Rect::of).collect();
-            dots.retain(|r| near(r.right - r.x, 28.0) && near(r.bottom - r.y, 28.0));
-            dots.sort_by(|a, b| a.x.total_cmp(&b.x));
-            (c, dots)
-        };
+        let draw = |known: &Known| open_this("settings", known, &open, theme, HIGH);
         known.taken.clear();
-        let all = dots(&known).1;
+        let all = draw(&known).dots();
         assert_eq!(all.len(), COLOURS.len());
         known.taken = vec![Tone::Coral, Tone::Sand, Tone::Slate];
-        let (c, left) = dots(&known);
-        assert_eq!(left.len(), 3);
+        let c = draw(&known);
+        assert_eq!(c.dots().len(), 3);
         let picture = c.draw();
         for (i, (r, tone)) in all.iter().zip(COLOURS).enumerate() {
             let is_taken = known.taken.contains(&tone);
@@ -620,9 +598,8 @@ fn everything_stands_where_it_says() {
     // While one is held, the free places have names.
     let c = open("map-2", Theme::Light, (1060, 640));
     let screens: Vec<_> = c.by_id("Standing::glass").iter().map(Rect::of).collect();
-    c.point(screens[1].middle());
-    let (position, button) = (screens[1].middle(), Left);
-    c.send(WindowEvent::PointerPressed { position, button });
+    let position = screens[1].middle();
+    c.down(position);
     for step in 1..5u8 {
         c.point(LogicalPosition::new(
             position.x - f32::from(step) * 10.0,
@@ -656,21 +633,13 @@ fn where_no_place_can_be_given_nothing_is_pulled_and_there_is_no_plus() {
         let (me, other) = (screens[0].middle(), screens[1].middle());
         // To the other side of this computer, which goes back to the middle of the window meanwhile.
         let to = LogicalPosition::new(me.x - (other.x - me.x) / 2.0, me.y);
-        let button = Left;
-        c.point(other);
-        c.send(WindowEvent::PointerPressed {
-            position: other,
-            button,
-        });
+        c.down(other);
         for step in 1..=10u8 {
             let part = f32::from(step) / 10.0;
             let (x, y) = (to.x - other.x, to.y - other.y);
             c.point(LogicalPosition::new(other.x + x * part, other.y + y * part));
         }
-        c.send(WindowEvent::PointerReleased {
-            position: to,
-            button,
-        });
+        c.up(to);
         let sides = ["Left", "Right", "Above", "Below"];
         let is_place = |heard: &String| sides.iter().any(|side| heard.ends_with(side));
         assert_eq!(c.heard.take().iter().any(is_place), can);
@@ -1130,10 +1099,7 @@ fn who_is_pulled_keeps_a_name_that_can_be_read() {
                 Rect::of(&mine.expect("its name"))
             };
             let (from, before) = (glasses[1].middle(), named(&c));
-            c.send(WindowEvent::PointerPressed {
-                position: from,
-                button: Left,
-            });
+            c.down(from);
             let plain = rgb(c.app.global::<Look>().get_plain().surface);
             // Over this computer, and those to the left, above and below.
             for i in [0, 2, 3, 4] {
@@ -1218,10 +1184,7 @@ fn no_ribbon_is_drawn_again() {
     }
     assert_eq!(asked.take(), [""; 0], "while a file goes on");
     // Who is pulled takes the picture along that it has: asked for once more, but not drawn again.
-    c.send(WindowEvent::PointerPressed {
-        position: from,
-        button: Left,
-    });
+    c.down(from);
     for i in 1..20u8 {
         c.point(LogicalPosition::new(from.x + 10.0 * f32::from(i), from.y));
         c.draw();

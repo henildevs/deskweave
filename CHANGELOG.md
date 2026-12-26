@@ -2,36 +2,55 @@
 
 ## Next
 
-- On a Mac, a W stands in the menu bar. What is below it says how things are, and its menu can bring the pointer back, turn everything off for
-  now, open Weave and quit. You can turn it off in the settings; then it needs no memory.
-- When you control a Linux computer with GNOME, KDE, sway or a similar desktop, your pointer comes in at the edge, at the height where it left the other computer, also with
-  several screens. Before, it appeared where it was last.
-- When the desktop of such a computer hangs, no key stays pressed there any more. After 5 seconds your pointer comes back to you.
-- A computer that is controlled no longer keeps up to 30 MB of memory after a lot of quick mouse movement.
+- When your mouse is at a computer with KDE Plasma 6:
+  - The pointer goes over the edge at the height where you push it, and comes back at the height where it left the other computer. Before, it always arrived
+    in the middle.
+  - KDE no longer asks again when another computer comes in through a new edge. And when a part of KDE restarts, or you take the pointer back with the keys
+    of KDE (Meta+Shift+Escape), you can go over the edge again right away. Before, that did not work until Weave started again.
+  - A new KDE (tried on 6.8.4) asks only once whether Weave may capture the mouse and the keyboard, if you tick "Allow the application to do this without
+    asking next time". Before, it asked at each start.
+  - When KDE locks the screen, also by itself, the pointer comes home. It goes over the edge again after the unlock.
+- When your mouse is at a computer with GNOME 51.0 or 51.1:
+  - The pointer comes back at the height where it left the other computer. Before, it always arrived in the middle.
+  - GNOME asks only once whether Weave may capture the mouse and the keyboard, if "Remember this selection" stays ticked. Before, it asked at each start. GNOME
+    51.2 and later did that already.
+  - GNOME no longer asks again when another computer comes in through a new edge, and you can go over the edge right after it. Before, that did not work until Weave
+    started again.
+- With GNOME 45 and 47 you cannot go over the edge to another computer any more, and Weave says so. Another computer can still control them.
+- GNOME and KDE ask again after a part of the desktop has restarted, if you had said yes without keeping it. Then whoever controls this computer gets back over
+  the edge, too.
+
+## 0.2.1
+
+**When you control a computer with Linux**
+
+- The pointer comes in at the edge, at the height where it left the other computer, also with several screens. Before, it appeared where it was last.
 - After you have locked and unlocked a computer with GNOME, you can control it again right away. Before, you had to turn it off and on again in
-  Weave on that computer. The same when a part of GNOME or KDE has restarted.
-- When a program on a Windows computer makes every step of the mouse very slow while another computer controls it, the pointer goes back as soon
-  as something waited there for 5 seconds. Before, old input could go on arriving for a long time.
-- However much a computer that controls this one sends at once, what waits here has a limit now. Before, Weave could take several hundred
-  megabytes of memory.
-- On sway and similar desktops, a computer without a keyboard of its own can be controlled, too. When you set another keyboard layout there, what
-  you type from the other computer follows. If several are set and you switch between them, the first one is used, as before. Caps Lock is as on the
-  computer where you type.
-- When your mouse is at a computer with GNOME or KDE Plasma 6, the pointer goes over the edge at the height where you push it, and comes back at the height
-  where it left the other computer. Before, it always arrived in the middle. With sway and similar desktops it still does.
-- When your mouse is at a computer with KDE Plasma 6, KDE no longer asks again when another computer comes in through a new edge. And when a part of KDE
-  restarts, or you take the pointer back with the keys of KDE (Meta+Shift+Escape), you can go over the edge again right away. Before, that did not work until
-  Weave started again.
-- A new KDE Plasma 6 (tried on 6.8.4) asks only once whether Weave may capture the mouse and the keyboard, if you tick "Allow the application to do this without asking
-  next time". Before, it asked at each start.
-- When KDE Plasma 6 locks the screen, also by itself, the pointer comes home. It goes over the edge again after the unlock.
-- GNOME 51.0 and 51.1 no longer ask again when another computer comes in through a new edge, and you can go over the edge right after it. Before, that did not work
-  until Weave started again.
-- With GNOME 45 and 47 you cannot go over the edge to another computer any more. Weave says so. Another computer can still control them.
-- GNOME 51 and later asks only once whether Weave may capture the mouse and the keyboard, if "Remember this selection" stays ticked. Before, it
+  Weave there. The same when a part of GNOME or KDE has restarted.
+- When its desktop hangs, no key stays pressed there any more. After 5 seconds your pointer comes back to you.
+- On sway and similar desktops, a computer without a keyboard of its own can be controlled, too, and what you type follows the keyboard layout that
+  is set there. If several are set and you switch between them, the first one is used, as before. Caps Lock is as on the computer where you type.
+
+**When your mouse is at a computer with GNOME**
+
+- The pointer goes over the edge at the height where you push it, and comes back at the height where it left the other computer. Before, it always
+  arrived in the middle. With KDE, sway and similar desktops, and with GNOME 47, 51.0 and 51.1, it still does.
+- GNOME 51.2 and later asks only once whether Weave may capture the mouse and the keyboard, if "Remember this selection" stays ticked. Before, it
   asked at each start and after each lock. After a lock you can also control other computers again right away.
-- When you allow nobody any more to control a computer with GNOME or KDE, Weave forgets the permission of the desktop, too. When you allow it
-  again, the desktop asks again.
+
+**On a Mac**
+
+- A W stands in the menu bar. What is below it says how things are, and its menu can bring the pointer back, turn everything off for now, open Weave
+  and quit. You can turn it off in the settings; then it needs no memory.
+
+**On every computer**
+
+- What other devices send needs far less memory: quick mouse movement, copied texts, files and notifications no longer pile up. Before, Weave could
+  take several hundred megabytes.
+- On Windows, the pointer goes back when a slow program there has held up the mouse for 5 seconds. Before, old input could go on arriving for a long
+  time.
+- When you allow nobody any more to control a computer with GNOME or KDE, Weave forgets the permission of the desktop, too. When you allow it again,
+  the desktop asks again.
 
 ## 0.2.0
 

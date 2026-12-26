@@ -406,7 +406,7 @@ impl ClipboardController {
                 device_id,
                 peer_ip,
                 cert_der,
-                packet,
+                mut packet,
             } => {
                 let (should_fetch, max_bytes) = {
                     let s = self.sync.borrow();
@@ -430,6 +430,7 @@ impl ClipboardController {
                     sync.copied();
                     sync.copies()
                 };
+                packet.keep_payload();
                 let fetch = self.transfers.spawn(async move {
                     let bytes = match payload::fetch(
                         client_cfg, peer_ip, &cert_der, &packet, max_bytes, &limits,
