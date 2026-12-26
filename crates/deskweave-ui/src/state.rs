@@ -1140,7 +1140,7 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
                 },
             });
             (
-                said(w::WHERE, w::where_is(&it.name)),
+                said(w::WHERE, w::WHERE_WHY),
                 Part {
                     spots: spots.collect(),
                     presses: vec![on(&it.id, press(w::LATER, Act::Choose))],
@@ -1181,8 +1181,8 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
                 _ => w::PLACE_FIRST.into(),
             };
             let text = match device {
-                Some(device) if device.older => w::older(&it.name),
-                _ => String::new(),
+                Some(device) if device.older => w::OLDER,
+                _ => "",
             };
             (
                 Part {

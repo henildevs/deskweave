@@ -106,23 +106,17 @@ pub const MACOS_WILL_ASK: &str = concat!(
     " in the System Settings."
 );
 pub const WHERE: &str = "Where does it stand?";
-pub fn where_is(it: &str) -> String {
-    format!("Press the side where you see {}.", the(it))
-}
+pub const WHERE_WHY: &str = "Press the side where you see it.";
 pub const THIS_ONE: &str = "This one";
 /// It cannot be told where it stands.
-pub fn older(it: &str) -> String {
-    format!(
-        "On {}, say where this computer stands, too. {PROGRAM} is older there and does not hear it from here.",
-        the(it)
-    )
-}
+pub const OLDER: &str = concat!(
+    "Say there, too, where this computer stands. ",
+    name!(),
+    " is older there and does not hear it from here."
+);
 pub const BOTH_DIFFER: &str = "Both sides differ";
-pub fn differ_why(it: &str, there: &str, here: &str) -> String {
-    format!(
-        "Somebody chose on {} that it stands {there}. Here it stands {here}.",
-        the(it)
-    )
+pub fn differ_why(there: &str, here: &str) -> String {
+    format!("There, somebody chose that it stands {there}. Here it stands {here}.")
 }
 pub fn put_it(place: &str) -> String {
     format!("Put it {place}")

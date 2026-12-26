@@ -272,7 +272,7 @@ fn differs(all: &Value, device: &Value) -> Option<Problem> {
     }
     let at = |place| PLACES.iter().position(|p| *p == place).unwrap_or(4);
     let words = |place| w::PLACES[at(place)];
-    let why = w::differ_why(&name(device), words(there), words(here));
+    let why = w::differ_why(words(there), words(here));
     Some(Problem {
         press: press(&w::put_it(words(there)), Act::Place, &at(there).to_string()),
         ..say(w::BOTH_DIFFER, &why)

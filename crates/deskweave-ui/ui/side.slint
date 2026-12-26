@@ -80,7 +80,7 @@ export component PartView inherits VerticalLayout {
     }
     if part.spots.length > 0: HorizontalLayout {
         alignment: start;
-        SpotsView { spots: root.part.spots; ink: root.ink; tone: root.ours; wide: root.narrow ? 92px : 112px; }
+        SpotsView { spots: root.part.spots; ink: root.ink; tone: root.ours; wide: !root.narrow ? 112px : root.part.title.character-count > 20 ? 72px : 84px; }
     }
     if part.lines.length > 0: Lines { lines: root.part.lines; ink: root.ink; }
     if part.messages.length > 0: VerticalLayout {
