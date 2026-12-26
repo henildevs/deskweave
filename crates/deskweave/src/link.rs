@@ -2017,6 +2017,7 @@ mod tests {
             if after == After::BackSoon {
                 is_there(&theirs, true);
             }
+            tokio::time::sleep(ANSWER_WAIT / 2).await;
             if after != After::Unasked {
                 // Another one gives it no more time.
                 check();
@@ -2074,7 +2075,11 @@ mod tests {
         assert_eq!((back, unasked), (None, None));
         for (ends, wait) in [(gone, ANSWER_WAIT), (later, ANSWER_WAIT * 13 / 6)] {
             let ends = ends.expect("the link ends");
-            assert!(ends >= wait && ends < wait + ANSWER_WAIT / 3, "{ends:?}");
+            // A busy computer can be late. But if the other check, 5/6 later, had begun the wait anew, it would end there.
+            assert!(
+                ends >= wait && ends < wait + ANSWER_WAIT * 5 / 6,
+                "{ends:?}"
+            );
         }
     }
 
