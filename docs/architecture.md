@@ -111,7 +111,7 @@ From TwinDesk `SECURITY.md` and KDE Connect `core/backends/lan/lanlinkprovider.c
   The 6th request is ignored until the window passes (TwinDesk `shared/pairfail.js`).
 - At most one new connection per remote address, and one per device ID, every 500 ms
   (KDE Connect's rate limit). The limiter tracks at most 1024 keys. If a second address uses the
-  same device ID in this time, it waits for 500 ms, and gets a connection only if the first one has
+  same device ID in this time, it waits for 500 ms after its TLS handshake, and gets a connection only if the first one has
   not got a link: everybody can use the ID of another device. An announcement counts for the
   address that sent it, also if an mDNS answer names another one. A call of ours that fails is
   followed by one more within the same limits, after 1.1 s, or 2.2 s if our ID is the lower
@@ -137,8 +137,13 @@ From TwinDesk `SECURITY.md` and KDE Connect `core/backends/lan/lanlinkprovider.c
   devices. The most for each: about 7 MB for the 64 KiB of input below, 1 MiB of a line that has not ended, a copied picture up to the
   size that is set (10 MB at first), 4 MiB that wait to be written, and four icons of 256 KB, or five while the disk hangs. A device that is not paired can hold 8 KiB of a
   line, and its certificate: with certificates of 60 KB, the 42 that there can be (`MAX_UNPAIRED_LINKS`) took 13 MB when measured, more than
-  the certificates alone. Calls that come in and are not done with their TLS handshake
-  have no common limit either, only the time they may take.
+  the certificates alone.
+- At most 384 calls that came in may be without an encrypted identity (`MAX_UNFINISHED`), and 128 on macOS, because a program may have
+  only 256 files open there at first. One more ends another one, and refuses nobody. So a device gets in while all places are taken. The
+  oldest one ends if it has had 400 ms (`HAD_TIME`); if none has, any one ends. The newest four from the
+  address where a paired device was the last time, and the newest four with its ID, end last (`MAX_KNOWN`). That is a place and no
+  right: both prove nothing. A paired device that has shown its certificate counts no more. All 384 took 9 to 12 MB
+  when measured.
 - For each link at most 4 MiB wait to be written, four of the largest packets there can be. If more waits, or for
   60 s there was no room for more, the link is lost (`MAX_WAITING`, `WRITE_WAIT`).
 - For each link at most 64 KiB of packets for the mouse and the keyboard wait until they are done, counted as they came (`MAX_UNDONE`).

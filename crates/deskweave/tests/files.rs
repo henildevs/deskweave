@@ -233,6 +233,7 @@ fn why(error: &str) -> Option<&'static str> {
         ("does not match link certificate", "broken_off"),
         ("did not take the", "not_taken"),
         ("payload I/O error", "broken_off"),
+        ("too many files open", "too_much_open"),
         ("became shorter", "cannot_read"),
         ("is not a file", "cannot_read"),
         (NO_FILE, "cannot_read"),
@@ -2620,6 +2621,32 @@ fn what_is_checked_before_a_slow_disk_is_checked_again_after_it() {
     phone.choose("allow", &["files-send"]);
     assert_eq!(refusal_after(&["unpair", &id]), "not paired");
     assert!(phone.shares().is_empty());
+}
+
+/// It is not the firewall, and a file that waits for such a place still arrives.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_device_waits_while_the_system_has_no_files_left() {
+    let computer = Computer::sending(&[("DESKWEAVE_PAYLOAD_TIMEOUT_MS", "3000")]);
+    let phone = computer.device(0);
+    let path = computer.file("a", b"1");
+    let id = computer.send(&phone.peer.id, &[&path]);
+    let share = phone.share_number(0);
+    let was = computer.daemon.allow_open_files(3);
+    let mut incoming = phone.fetch(&share);
+    thread::sleep(Duration::from_millis(500));
+    computer.daemon.allow_open_files(was);
+    assert_eq!(incoming.rest(), (b"1".to_vec(), true));
+    computer.wait_for_the_end(id);
+
+    let id = computer.send(&phone.peer.id, &[&path]);
+    let share = phone.share_number(1);
+    let was = computer.daemon.allow_open_files(3);
+    let _incoming = phone.fetch(&share);
+    thread::sleep(Duration::from_millis(3500));
+    computer.daemon.allow_open_files(was);
+    let error = computer.wait_for_failure(id);
+    assert_eq!(error, "'a': this computer has too many files open at once");
 }
 
 /// `send && rm` must not delete a file that did not arrive.

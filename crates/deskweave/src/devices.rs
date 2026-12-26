@@ -258,7 +258,9 @@ pub struct Registry {
     /// Gets each paired device that has ended its link, and where it was.
     ended_tx: Option<UnboundedSender<(String, SocketAddr)>>,
     pub udp_ip_limiter: RateLimiter<IpAddr>,
-    pub tcp_ip_limiter: RateLimiter<IpAddr>,
+    tcp_ip_limiter: RateLimiter<IpAddr>,
+    /// Of its own, so that others never fill it.
+    known_ip_limiter: RateLimiter<IpAddr>,
     pub device_id_limiter: RateLimiter<Claim>,
     pub announced_calls: AnnouncedCalls,
     /// Our own calls that have not failed.
@@ -343,6 +345,7 @@ impl Registry {
             ended_tx: None,
             udp_ip_limiter: RateLimiter::new(),
             tcp_ip_limiter: RateLimiter::new(),
+            known_ip_limiter: RateLimiter::new(),
             device_id_limiter: RateLimiter::new(),
             announced_calls: AnnouncedCalls::default(),
             our_calls: RateLimiter::new(),
@@ -375,12 +378,30 @@ impl Registry {
             })
     }
 
-    /// The lists for whoever has this certificate: only the one in the trust record counts.
+    /// The paired device with this certificate: only the one in the trust record counts.
+    pub fn paired_with(&self, cert_der: &[u8]) -> Option<&TrustedDevice> {
+        let device = self.trust.get(&tls::cert_device_id(cert_der)?);
+        device.filter(|device| device.cert_der == cert_der)
+    }
+
+    /// The lists for whoever has this certificate.
     pub fn capabilities_for(&self, cert_der: &[u8]) -> Capabilities {
-        let id = tls::cert_device_id(cert_der);
-        let device = id.and_then(|id| self.trust.get(&id));
-        let device = device.filter(|device| device.cert_der == cert_der);
-        self.features.capabilities(device)
+        self.features.capabilities(self.paired_with(cert_der))
+    }
+
+    /// Whether a paired device was at this address the last time.
+    pub fn was_paired_at(&self, ip: IpAddr) -> bool {
+        let mut addresses = self.trust.iter().filter_map(|device| device.last_address);
+        addresses.any(|address| ip == address)
+    }
+
+    /// Whether this address has called a moment ago, or there are too many others.
+    pub fn is_call_limited(&mut self, ip: IpAddr, now: Instant) -> bool {
+        if self.was_paired_at(ip) {
+            self.known_ip_limiter.limited(ip, now)
+        } else {
+            self.tcp_ip_limiter.limited(ip, now)
+        }
     }
 
     /// The words of these features that a connected device does not allow on its side yet: it takes
@@ -1781,6 +1802,27 @@ mod tests {
 
         fs::remove_dir_all(tmp.path().join("trusted")).expect("remove");
         assert_eq!(connect("192.168.1.7"), None, "written without a change");
+    }
+
+    #[test]
+    fn a_known_address_may_call_when_the_list_of_the_others_is_full() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ours = identity::load_or_create(&tmp.path().join("a"), &tmp.path().join("b"));
+        let mut trust = TrustStore::load(tmp.path()).expect("load");
+        let known = Ipv4Addr::new(10, 0, 0, 7);
+        let mut phone = crate::trust::tests::device(ID, &[]);
+        phone.last_address = Some(known);
+        trust.keep(phone).wait().expect("save");
+        let mut registry = Registry::new(trust, &ours.expect("identity"), Rc::default());
+        let now = Instant::now();
+        let mut is_limited = |ip: Ipv4Addr| registry.is_call_limited(ip.into(), now);
+        for n in 0..crate::limits::MAX_TRACKED_KEYS {
+            let [.., high, low] = n.to_be_bytes();
+            assert!(!is_limited(Ipv4Addr::new(10, 1, high, low)));
+        }
+        assert!(is_limited(Ipv4Addr::new(10, 2, 0, 1)), "the list is full");
+        assert!(!is_limited(known));
+        assert!(is_limited(known), "once in a moment");
     }
 
     #[test]
