@@ -962,7 +962,7 @@ mod tests {
             desk.act(Act::Place, "1");
             answer(&mut desk, Ok(json!({})));
             desk.all["kvm"]["neighbours"] = json!({ "right": "b" });
-            desk.first()["theyAllow"] = json!(["kvm-receive"]);
+            desk.first()["theyAllow"] = json!(["kvm-send"]);
             for why in whys {
                 desk.all["kvm"]["why"] = json!(why);
                 desk.follow();
