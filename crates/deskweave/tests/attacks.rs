@@ -12,6 +12,8 @@ use common::peer::{
     raw_server_cfg_with,
 };
 use common::{DaemonGuard, DaemonOptions, WAIT_TIMEOUT, wait_until};
+#[cfg(target_os = "linux")]
+use deskweave::limits::MAX_UNFINISHED;
 use deskweave::packet::{self, Packet};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
@@ -286,6 +288,86 @@ fn oversized_identity_without_newline_closed() {
 fn silent_connection_closed_within_1_5s() {
     let a = DaemonGuard::start(DaemonOptions::default());
     send_raw_plaintext_expect_close(&a, b"");
+}
+
+/// Calls from `ip`, says who it is, and nothing more: the daemon waits for its part of the TLS handshake.
+#[cfg(target_os = "linux")]
+async fn half_a_call(daemon: &DaemonGuard, ip: [u8; 4]) -> TcpStream {
+    half_a_call_as(daemon, ip, &format!("{:032x}", u32::from_be_bytes(ip))).await
+}
+
+#[cfg(target_os = "linux")]
+async fn half_a_call_as(daemon: &DaemonGuard, ip: [u8; 4], id: &str) -> TcpStream {
+    let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+    socket.bind(SocketAddr::from((ip, 0))).expect("bind");
+    let target = SocketAddr::from((Ipv4Addr::LOCALHOST, daemon.tcp_port));
+    let mut tcp = socket.connect(target).await.expect("connect");
+    let identity = packet::encode(&Packet::connection_identity(id, "Peer", None));
+    // Who is refused may be gone already.
+    let _ = tcp.write_all(&identity).await;
+    tcp
+}
+
+/// Whether the daemon ends the call within `limit`.
+#[cfg(target_os = "linux")]
+async fn is_ended(tcp: &mut TcpStream, limit: Duration) -> bool {
+    let mut rest = tokio::io::sink();
+    let end = tokio::io::copy(tcp, &mut rest);
+    tokio::time::timeout(limit, end).await.is_ok()
+}
+
+// Only on Linux every address 127.x.y.z is there without a word.
+#[cfg(target_os = "linux")]
+#[test]
+fn unfinished_calls_keep_nobody_out() {
+    let daemon = DaemonGuard::start(DaemonOptions::default());
+    let id = "33333333333333333333333333333333";
+    let mut peer = RawLinkPeer::connect_and_pair(&daemon, id, "Peer");
+    rt().block_on(async {
+        // From where a paired device was. One address may call once in half a second.
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        let mut known = half_a_call(&daemon, [127, 0, 0, 1]).await;
+        // With a new address, and the ID of a paired device.
+        let mut moved = half_a_call_as(&daemon, [127, 4, 0, 1], id).await;
+        let mut calls = Vec::new();
+        for n in 1..=MAX_UNFINISHED + 1 {
+            if n == 4 {
+                // So long that these are the first to end.
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            let [high, low] = u16::try_from(n).expect("small").to_be_bytes();
+            calls.push(half_a_call(&daemon, [127, 3, high, low]).await);
+        }
+        // Less than the time for a TLS handshake.
+        let soon = Duration::from_secs(3);
+        for n in [0, 1, 2] {
+            assert!(is_ended(&mut calls[n], soon).await, "{n} makes room");
+        }
+        let moment = Duration::from_millis(100);
+        for n in [3, MAX_UNFINISHED] {
+            assert!(!is_ended(&mut calls[n], moment).await, "{n} stays");
+        }
+        for call in [&mut known, &mut moved] {
+            assert!(!is_ended(call, moment).await, "it ends last");
+        }
+        // While all places are taken.
+        assert!(!peer.is_closed(), "a link is no unfinished call");
+        peer.connect_again(&daemon);
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn many_calls_from_one_address_end_no_call_of_another() {
+    let daemon = DaemonGuard::start(DaemonOptions::default());
+    rt().block_on(async {
+        let mut old = half_a_call(&daemon, [127, 3, 0, 1]).await;
+        let mut calls = Vec::new();
+        for n in 0..MAX_UNFINISHED + 44 {
+            calls.push(half_a_call_as(&daemon, [127, 3, 0, 2], &format!("{n:032x}")).await);
+        }
+        assert!(!is_ended(&mut old, Duration::from_millis(100)).await);
+    });
 }
 
 #[test]
@@ -580,4 +662,55 @@ fn a_device_cannot_write_lines_or_terminal_codes_in_the_log() {
     assert!(!log.contains("\n[INFO  deskweave] paired") && !log.contains('\u{1b}'));
     let longest = log.lines().map(str::len).max();
     assert!(longest < Some(2100), "{longest:?}");
+}
+
+/// Commands and devices wait meanwhile, and nothing is busy.
+#[cfg(target_os = "linux")]
+#[test]
+fn it_goes_on_when_the_system_has_no_files_left() {
+    use std::io::{BufRead, Write};
+
+    let [a, b] = [(); 2].map(|()| DaemonGuard::start(DaemonOptions::default()));
+    let pid = a.pid().expect("pid");
+    let ticks = || {
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).expect("stat");
+        let fields = stat.rsplit(')').next().expect("fields").split_whitespace();
+        let used = fields.skip(11).take(2);
+        used.map(|t| t.parse::<u64>().expect("ticks")).sum::<u64>()
+    };
+
+    let was = a.allow_open_files(3);
+    let before = ticks();
+    let commands: Vec<_> = (0..50)
+        .map(|_| {
+            let mut command =
+                std::os::unix::net::UnixStream::connect(a.socket_path()).expect("the socket");
+            let asked = b"{\"id\":1,\"cmd\":\"status\",\"args\":{}}\n";
+            command.write_all(asked).expect("a command");
+            command
+        })
+        .collect();
+    let to = (Ipv4Addr::LOCALHOST, a.tcp_port);
+    let calls: Vec<_> = (0..50)
+        .map(|_| std::net::TcpStream::connect(to).expect("the port"))
+        .collect();
+    thread::sleep(Duration::from_secs(2));
+    let used = ticks() - before;
+    assert!(used <= 20, "{used} of 200 ticks");
+    assert_eq!(a.stderr_text().matches("nobody can be let in").count(), 1);
+
+    a.allow_open_files(was);
+    for command in commands {
+        let wait = command.set_read_timeout(Some(WAIT_TIMEOUT));
+        wait.expect("a limit");
+        let mut answer = String::new();
+        let read = std::io::BufReader::new(command).read_line(&mut answer);
+        read.expect("an answer");
+        assert!(answer.contains("\"ok\":true"), "{answer}");
+    }
+    drop(calls);
+    thread::sleep(Duration::from_millis(600)); // One address may call once in half a second.
+    let to = format!("127.0.0.1:{}", a.tcp_port);
+    assert!(b.run_cli(&["connect", &to]).status.success());
+    a.wait_for_link(&b.device_id);
 }
