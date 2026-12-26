@@ -226,7 +226,7 @@ async fn wait_and_drain(async_fd: &AsyncFd<OwnedFd>) -> io::Result<()> {
     }
 }
 
-/// Runs the OS network-change watcher task. Invokes `on_change` 2 s after the last event: with the new
+/// Runs the OS network-change watcher task. Invokes `on_change` 1 s after the last event: with the new
 /// adapter list if the set of `(ip, broadcast)` pairs has changed or, with `true`, the computer has
 /// slept. With `None` the list is the same: an address was away for a moment, or it is one that the
 /// list leaves out.
