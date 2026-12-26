@@ -142,6 +142,7 @@ pub const NAMES: &[&str] = &[
     "moved",
     "pointer-there",
     "driven",
+    "driven-settings",
     "scroll-lock",
     "desktop-asks",
     "notes",
@@ -238,6 +239,12 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             ..Problem::default()
         })
     };
+    let ours = |problem: Problem| {
+        Some(Problem {
+            ours: true,
+            ..problem
+        })
+    };
     let why = w::nothing_why(name == "port-taken");
     let nothing = (w::NOTHING, why.as_str());
     let mac = || Open::Device("mac".into());
@@ -323,23 +330,32 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             known.devices[0].problem = wrong(w::DRIVEN, "");
             Open::Map
         }
+        // This computer was pressed on that map.
+        "driven-settings" => {
+            known.driven = "mac".into();
+            let mut problem = wrong(w::DRIVEN, w::TURN_OFF)?;
+            problem.text = w::DRIVEN_WAYLAND.into();
+            problem.press.act = Act::Pause;
+            known.devices[0].problem = Some(problem);
+            Open::Settings
+        }
         // Each is about this computer, so all that it may control say it.
         "scroll-lock" => {
             for device in known.devices.iter_mut().filter(|d| d.kind != Kind::Phone) {
-                device.problem = wrong(w::LOCKED, "");
+                device.problem = ours(wrong(w::LOCKED, "")?);
             }
             Open::Map
         }
         "desktop-asks" => {
             keep(&mut known, &["mac", "phone"]);
-            known.devices[0].problem = wrong(w::why("portal_asks")?.0, "");
+            known.devices[0].problem = ours(wrong(w::why("portal_asks")?.0, "")?);
             Open::Map
         }
         // Something is wrong with every one of them.
         "notes" => {
-            known.devices[0].problem = wrong(w::why("portal_asks")?.0, "");
-            known.devices[1].problem = wrong(w::why("covered")?.0, "");
-            known.devices[2].problem = wrong(w::why("no_permission")?.0, w::TRY_AGAIN);
+            known.devices[0].problem = ours(wrong(w::why("portal_asks")?.0, "")?);
+            known.devices[1].problem = wrong(w::why("raised")?.0, "");
+            known.devices[2].problem = wrong(w::NO_MOUSE, "");
             known.devices[3].here = true;
             for (at, state) in [(3, Switch::Off), (4, Switch::Half)] {
                 let choices = &mut known.devices[at].choices;
@@ -381,6 +397,7 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
                     main: true,
                     ..Press::default()
                 },
+                ..Problem::default()
             });
             mac()
         }

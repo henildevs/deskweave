@@ -4,9 +4,11 @@
 
 **What the app tells you**
 
-- The map says in a few words why something does not work although the dot is green: "Scroll Lock is on", "Desktop asks you", "Nothing is on". Before, that
-  stood only on the page of the device.
-- While another computer controls this one, its name stands below this computer: "Used by MacBook".
+- The map says in a few words why something does not work although the devices are connected. What lies with this computer stands once, below it:
+  "Scroll Lock is on", "Your desktop asks". Before, that stood only on the page of the device.
+- While another computer controls this one, its name stands below this computer, "Used by MacBook", and the frame of its screen has the colour of the
+  MacBook. A press on it shows how to take it back.
+- A device that is connected while nothing of it is turned on has a green ring instead of a green dot, and "Nothing is on" below its name.
 - The last page of connecting says that you can close the app and Weave goes on, and offers to start it when you log in.
 - Where a computer stands, and "Forget this device", are now on the page of the device. Before, both were behind the pen "Name and colour".
 - When nothing is found, the app also shows the address of this computer, to type on the other one. On Linux it names the firewall as a possible reason.
@@ -26,6 +28,12 @@
 
 **Mouse and keyboard**
 
+- With GNOME, KDE, sway and similar desktops you can take your computer back from another one: push your own mouse to the edge, also while the other mouse
+  never rests, a key is held there, or Scroll Lock is on there. Before, the push did not count then.
+  It does not help while the other mouse makes wide jumps or keeps pulling the pointer away from the edge. For that, let your desktop start `deskweave pause on` for a
+  shortcut, or choose "Turn off for now" in the menu of Weave's icon as soon as you can reach it.
+- The app now says how you take back a computer with such a desktop, and has a button for it. Before, it said that moving the mouse is enough, which is so only with X11,
+  Windows and on a Mac.
 - When your mouse is at a computer with KDE Plasma 6:
   - The pointer goes over the edge at the height where you push it, and comes back at the height where it left the other computer. Before, it always arrived
     in the middle.
@@ -42,6 +50,10 @@
   another computer: there, bring it home before you leave. If another program covers the whole screen, the pointer stays here, as that may be a lock
   screen, and the app says so.
 - On a Mac, the pointer comes home sooner when the screen locks.
+- When you use your own mouse while another computer controls yours, you have it back in peace. If the other one comes in against your hand again and again, it has to
+  wait longer each time, up to 30 seconds. Before, it could come back every second.
+- After you turn off sending of passwords, the last copied one is forgotten, too, and pictures on their way stop at once. A password that its password
+  manager clears from the clipboard is also forgotten.
 
 ## 0.2.1
 

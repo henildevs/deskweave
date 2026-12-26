@@ -26,17 +26,23 @@ these that is true:
 | | The line |
 |---|---|
 | 1 | files are on their way: how long it takes (as before) |
-| 2 | it has a problem (`Device::problem`, chosen in `answers.rs`): its title, in at most about 20 letters |
+| 2 | it has a problem (`Device::problem`, chosen in `answers.rs`) that lies **there**: its title, in at most about 20 letters |
 | 3 | nothing of it is turned on: "Nothing is on". All that is on waits for the other side: "Waits for its yes" |
 | 4 | in the shelf only: "Not here", "No place yet", "Connected" (as before) |
 
 - **When all is well, nothing stands there.** The map stays calm. A device that is not here has its crossed-out sign, and no line.
-- **While another computer controls this one,** its name stands below **this** computer: "Used by MacBook". That is where the pointer is, and
-  where a person looks who wonders who moves it. The name comes last, so only a long name is cut. The page of the MacBook says how to take it back.
+- **What lies with this computer is said once, below this one** (`Problem::ours`, set in `answers.rs`): Scroll Lock, a question or a no of this desktop, a
+  field for a password, a program over the whole screen or of an administrator in front here, a folder that is gone. Below each device it would look
+  like as many faults elsewhere. Of several, one that asks for somebody wins.
+- **While another computer controls this one,** its name stands below this computer before all else: "Used by MacBook". That is where the pointer is,
+  and where a person looks who wonders who moves it. It is the most important line of the app, so it has the ink and the weight of a name, and the
+  frame of this screen has the colour of the MacBook. The name comes last, so only a long name is cut.
+- **A press on this computer** opens its page, and there the same thing stands first, with its sentence and its button: how to take it back, or "Try again".
+- **The dot** is full only where something works. Connected, but nothing on, here or there: a ring in the same green.
 - **The short words** are in `words::short`. It goes by the words of the service, not by their sentences, so a title can be changed without it.
   A test holds all of them against the narrowest place on the map: 380 wide, five computers.
 - **Room:** each computer on the map now has the place for its line, also the lowest one. The screens are 3 % smaller for it in a window of 1060 by 640.
-- **Accent** (dot and words) still means only: something has to be done about it here. "Your desktop asks you" now belongs to it. Scroll Lock
+- **Accent** (dot and words) still means only: something has to be done about it here. "Your desktop asks" now belongs to it. Scroll Lock
   does not: whoever pressed it wanted it.
 
 **On the last page of connecting,** in the half of this computer:
@@ -58,7 +64,7 @@ these that is true:
 
 ### Left out
 
-- A button "Take it back": while another computer controls this one, "Turn off" does it (#168), and the menu of the icon has "Turn off for now".
+- A button "Take it back": while another computer controls this one, "Turn off" does it (#168), one press away, and the menu of the icon has "Turn off for now".
 - Lines for what is still turning on, and for a single choice that waits for the other side: they stand in its row, and the rest works.
 
 ## 21b: connecting, to its end

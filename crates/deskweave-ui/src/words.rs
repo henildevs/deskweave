@@ -498,6 +498,9 @@ pub const NO_NETWORK: &str = "This computer is not in a local network. Once it i
                               by themselves.";
 pub const DRIVEN: &str = "It uses this computer now";
 pub const DRIVEN_WHY: &str = "Move your own mouse to take it back.";
+/// With Wayland the daemon sees that mouse only at an edge.
+pub const DRIVEN_WAYLAND: &str =
+    "To take it back, push your own mouse to the edge that leads there, or turn it off for now.";
 pub const NO_MOUSE: &str = "Its pointer may be invisible";
 pub const NO_MOUSE_WHY: &str =
     "It has no mouse. Plug one in there, or turn on Mouse Keys: Settings, Accessibility, Mouse.";
@@ -793,7 +796,7 @@ pub fn short(title: &str) -> &str {
 }
 const POINTER_BACK: &str = "Pointer came back";
 const SHORT: &[(&[&str], &str)] = &[
-    (&["portal_asks"], "Desktop asks you"),
+    (&["portal_asks"], "Your desktop asks"),
     (&["portal_refused"], "Not allowed yet"),
     (&["no_permission"], "Allow it in macOS"),
     (&["desktop_ended"], "Desktop ended it"),
@@ -823,7 +826,7 @@ const SHORT: &[(&[&str], &str)] = &[
         ],
         POINTER_BACK,
     ),
-    (&["raised_here", "remote_here"], "It could not stay"),
+    (&["raised_here", "remote_here"], "Could not be used"),
     (
         &[
             "too_many",

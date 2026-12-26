@@ -31,7 +31,7 @@ component Glass inherits Rectangle {
     Rectangle {
         border-radius: root.corner;
         border-width: root.frame;
-        border-color: root.device.here ? Look.bezel : Look.metal-dark;
+        border-color: root.device.used ? Look.shades(root.device.by).dark : root.device.here ? Look.bezel : Look.metal-dark;
     }
     if root.device.gone: Icon {
         size: Math.max(15px, Math.min(30px, Math.min(root.width, root.height) * 0.4));
@@ -61,9 +61,11 @@ component Dot inherits Rectangle {
     width: 7px;
     height: 7px;
     border-radius: 3.5px;
-    background: device.needs-you ? Look.plain.main : device.here ? Look.here : transparent;
-    border-width: device.needs-you || device.here ? 0px : 2px;
-    border-color: Look.plain.second;
+    // Full only where something works, or asks for somebody. A ring in the same colour: connected, but nothing is on.
+    property <bool> full: device.needs-you || (device.here && !device.idle);
+    background: !full ? transparent : device.needs-you ? Look.plain.main : Look.here;
+    border-width: full ? 0px : 2px;
+    border-color: device.here ? Look.here : Look.plain.second;
 }
 
 // Presses open a device. Pulled further than a small slip, it follows the pointer until it is let go.
@@ -184,8 +186,8 @@ component Standing inherits Rectangle {
             width: Math.min(self.preferred-width, root.width + root.gap);
             text: root.tells ? Say.let-go : root.device.moving ? Now.left : root.device.line;
             font-size: root.small;
-            font-weight: root.device.needs-you ? 600 : 400;
-            ink: root.device.needs-you ? Look.plain.main : Look.plain.second;
+            font-weight: root.device.needs-you || root.device.used ? 600 : 400;
+            ink: root.device.needs-you ? Look.plain.main : root.device.used ? Look.plain.text : Look.plain.second;
         }
     }
 }

@@ -308,18 +308,23 @@ fn page(known: &Known, open: &Open) -> View {
         },
         ..View::default()
     };
-    let driver = known.device(&known.driven).filter(|_| !known.paused);
+    let driver = known.driver();
+    let ours = known.our_problem().map(|(_, problem)| problem);
     let way_back = known
         .device(&known.pointer)
         .filter(|_| opened.is_none() && !known.paused)
         .and_then(|there| back(there.place));
     view.devices.push(Screen {
         name: w::shown(&known.name).into(),
-        line: match (driver, way_back) {
-            (Some(it), _) => w::used_by(&it.name).into(),
-            (_, Some(edge)) => w::come_back(edge).into(),
+        line: match (driver, ours, way_back) {
+            (Some(it), ..) => w::used_by(&it.name).into(),
+            (_, Some(problem), _) => w::short(&problem.title).into(),
+            (.., Some(edge)) => w::come_back(edge).into(),
             _ => this_one(known).into(),
         },
+        needs_you: driver.is_none() && ours.is_some_and(asks),
+        used: driver.is_some(),
+        by: driver.map(|it| it.tone).unwrap_or_default(),
         tone: known.tone,
         place: Place::Middle,
         here: true,
@@ -416,6 +421,17 @@ impl Known {
     fn is_here(&self, device: &Device) -> bool {
         device.here && !self.paused
     }
+    /// What lies with this computer, and a device that it keeps from working. What asks for somebody comes first.
+    pub fn our_problem(&self) -> Option<(&Device, &Problem)> {
+        let here = self.devices.iter().filter(|d| self.is_here(d));
+        let ours = here.filter_map(|d| Some((d, d.problem.as_ref().filter(|p| p.ours)?)));
+        // The first of those that are the same.
+        ours.min_by_key(|(_, p)| !asks(p))
+    }
+    /// The device that controls this computer.
+    fn driver(&self) -> Option<&Device> {
+        self.device(&self.driven).filter(|_| !self.paused)
+    }
 }
 
 /// The edge of this screen that leads to a device there.
@@ -471,6 +487,7 @@ fn problem(title: impl Into<slint::SharedString>, text: &str, button: Press) -> 
             main: true,
             ..button
         },
+        ..Problem::default()
     }
 }
 
@@ -494,7 +511,14 @@ fn line(name: &str, text: impl Into<slint::SharedString>, kind: LineKind) -> Lin
     }
 }
 
+/// Whether somebody has to do something about it here.
+fn asks(problem: &Problem) -> bool {
+    problem.press.act != Act::None
+        || w::why("portal_asks").is_some_and(|why| problem.title == why.0)
+}
+
 /// What is not as the green dot promises, in a few words. The most important wins, and all is well without any.
+/// What lies with this computer is said once, below this one.
 fn note(device: &Device) -> Option<&str> {
     let is = |states: &[Switch]| {
         let has_any = !device.choices.is_empty();
@@ -502,10 +526,10 @@ fn note(device: &Device) -> Option<&str> {
     };
     match &device.problem {
         _ if device.emergency => Some(w::short(w::EMERGENCY)),
-        Some(problem) => Some(w::short(&problem.title)),
-        None if is(&[Switch::Off]) => Some(w::ALL_IS_OFF),
-        None if is(&[Switch::Off, Switch::Half]) => Some(w::WAITS_THERE),
-        None => None,
+        Some(problem) if !problem.ours => Some(w::short(&problem.title)),
+        _ if is(&[Switch::Off]) => Some(w::ALL_IS_OFF),
+        _ if is(&[Switch::Off, Switch::Half]) => Some(w::WAITS_THERE),
+        _ => None,
     }
 }
 
@@ -515,11 +539,10 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
     let sending = known.sending.as_ref().filter(|s| s.to == device.id && here);
     // That it controls this computer is said below this one, where the pointer is.
     let told = here && known.driven != device.id;
-    let asks = |p: &Problem| {
-        p.press.act != Act::None || w::why("portal_asks").is_some_and(|why| p.title == why.0)
-    };
-    let needs_you = told && (device.emergency || device.problem.as_ref().is_some_and(asks));
-    let line = match note(device).filter(|_| told) {
+    let theirs = device.problem.as_ref().filter(|p| !p.ours);
+    let needs_you = told && (device.emergency || theirs.is_some_and(asks));
+    let note = note(device).filter(|_| told);
+    let line = match note {
         _ if sending.is_some() => "",
         Some(note) => note,
         // On the map the dot says it.
@@ -543,10 +566,12 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
         here,
         gone: !device.here && !known.paused && !known.away,
         needs_you,
+        idle: matches!(note, Some(w::ALL_IS_OFF | w::WAITS_THERE)),
         open,
         pointer: known.pointer == device.id && !known.paused,
         moving: sending.is_some(),
         gets: !known.paused && device.gets(),
+        ..Screen::default()
     }
 }
 
@@ -855,6 +880,15 @@ fn settings(known: &Known) -> Part {
     let presses = vec![main(w::DONE, Act::Map), press(help(known), Act::Keys)];
     let mut part = said(w::shown(&known.name), this_one(known));
     part.said.fixed = true;
+    // Who presses this computer on the map wants to know what the line there means.
+    part.said.problem = match (known.driver(), known.our_problem()) {
+        (Some(it), _) => Problem {
+            title: w::used_by(&it.name).into(),
+            ..it.problem.clone().unwrap_or_default()
+        },
+        (_, Some((_, problem))) => problem.clone(),
+        _ => Problem::default(),
+    };
     Part {
         lines,
         presses,
@@ -1258,13 +1292,13 @@ mod tests {
             (None, [Off, Off], false, w::ALL_IS_OFF, false),
             (None, [Off, Working], false, "", false),
             (
-                wrong(w::LOCKED, Act::None),
+                wrong(w::NO_MOUSE, Act::None),
                 [On, On],
                 false,
-                "Scroll Lock is on",
+                "No mouse there",
                 false,
             ),
-            (wrong(w::LOCKED, Act::None), [On, On], true, "", false),
+            (wrong(w::NO_MOUSE, Act::None), [On, On], true, "", false),
             (
                 wrong(asks, Act::None),
                 [On, On],
@@ -1300,6 +1334,7 @@ mod tests {
                     .find(|d| d.id == "mac");
                 let mac = mac.expect("it is shown");
                 assert_eq!(mac.needs_you, needs, "{line}");
+                assert_eq!(mac.idle, [w::ALL_IS_OFF, w::WAITS_THERE].contains(&line));
                 if place == Place::Right || !line.is_empty() || sends {
                     assert_eq!(mac.line, line);
                 } else {
@@ -1326,6 +1361,51 @@ mod tests {
     }
 
     #[test]
+    fn what_lies_with_this_computer_is_said_once_below_it() {
+        let ours = |title, act| {
+            Some(Problem {
+                ours: true,
+                ..wrong(title, act)?
+            })
+        };
+        let mut known = known();
+        let asks = w::why("portal_asks").expect("known").0;
+        known.devices[0].problem = ours(w::LOCKED, Act::None);
+        known.devices[2].problem = ours(w::LOCKED, Act::None);
+        let seen = |known: &Known| {
+            let view = view(known, &Open::Map);
+            for device in view.devices[1..].iter().chain(&view.shelf) {
+                assert!(!device.needs_you && !device.idle, "{}", device.id);
+                assert!(["", w::CONNECTED, w::NOT_HERE].contains(&&*device.line));
+            }
+            let settings = super::view(known, &Open::Settings).right.said.problem;
+            (
+                view.devices[0].line.to_string(),
+                view.devices[0].needs_you,
+                settings,
+            )
+        };
+        let (line, needs, problem) = seen(&known);
+        assert_eq!((&*line, needs), ("Scroll Lock is on", false));
+        assert_eq!(problem.title, w::LOCKED);
+        // It says so also while the pointer is over there: with Scroll Lock it does not come back past the edge.
+        known.pointer = "mac".into();
+        assert_eq!(seen(&known).0, "Scroll Lock is on");
+        // What asks for somebody comes first, whichever device has it.
+        for (act, title) in [(Act::None, asks), (Act::Choice, w::DID_NOT_WORK)] {
+            known.devices[2].problem = ours(title, act);
+            let (line, needs, problem) = seen(&known);
+            assert_eq!((&*line, needs), (w::short(title), true));
+            assert_eq!((&*problem.title, problem.press.act), (title, act));
+        }
+        known.pointer.clear();
+        for device in &mut known.devices {
+            device.here = false;
+        }
+        assert_eq!(view(&known, &Open::Map).devices[0].line, w::THIS_COMPUTER);
+    }
+
+    #[test]
     fn who_controls_this_computer_is_named_below_it() {
         let mut known = known();
         known.driven = "mac".into();
@@ -1336,11 +1416,21 @@ mod tests {
                 let view = view(&known, &open);
                 assert_eq!(view.devices[0].line, w::used_by("mac"));
                 assert!(view.devices[0].pointer, "it is drawn where it is");
+                assert!(view.devices[0].used && !view.devices[1].used);
+                assert_eq!(view.devices[0].by, known.devices[0].tone);
+                if open == Open::Settings {
+                    let problem = view.right.said.problem;
+                    assert_eq!(
+                        (&*problem.title, problem.press.act),
+                        (&*w::used_by("mac"), act)
+                    );
+                }
                 assert!(view.devices[1].line.is_empty() && !view.devices[1].needs_you);
             }
         }
         known.paused = true;
         assert_eq!(view(&known, &Open::Map).devices[0].line, w::THIS_COMPUTER);
+        assert!(!view(&known, &Open::Map).devices[0].used);
         (known.paused, known.driven) = (false, String::new());
         assert_eq!(view(&known, &Open::Map).devices[0].line, w::THIS_COMPUTER);
     }

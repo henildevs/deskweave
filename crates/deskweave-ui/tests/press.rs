@@ -148,6 +148,7 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ("forgotten", &[("Undo", "Undo ")]),
     ("pointer-there", &[]),
     ("driven", &[]),
+    ("driven-settings", DRIVEN),
     ("scroll-lock", &[]),
     ("desktop-asks", &[]),
     ("notes", &[]),
@@ -284,6 +285,16 @@ const SETTINGS: &[(&str, &str)] = &[
     ("Done", "Map "),
     ("Keys and help", "Keys "),
 ];
+/// Once beside the words that say who uses it, and once in its row.
+const DRIVEN: &[(&str, &str)] = &[
+    ALL,
+    ("Turn off", "Pause "),
+    ("Change", "Folder "),
+    ("Turn off", "Pause "),
+    ("Quit", "Quit "),
+    ("Done", "Map "),
+    ("Keys and help", "Keys "),
+];
 const EDIT: &[(&str, &str)] = &[ALL, ("Done", "Open mac")];
 const FORGET: (&str, &str) = ("Forget this device", "Forget mac");
 const FORGET_IMAC: (&str, &str) = ("Forget this device", "Forget imac");
@@ -359,10 +370,12 @@ fn every_switch_and_icon_says_what_it_does() {
         };
         let to = |state: &Switch| if *state == Switch::Off { "on" } else { "off" };
         let switches = match c.name {
-            "settings" | "no-panel" | "asked" => ["AtLogin ", "Icon ", "SwapControl "]
-                .into_iter()
-                .map(String::from)
-                .collect(),
+            "settings" | "driven-settings" | "no-panel" | "asked" => {
+                ["AtLogin ", "Icon ", "SwapControl "]
+                    .into_iter()
+                    .map(String::from)
+                    .collect()
+            }
             // Asked on the last page of connecting.
             "worked" | "back" => vec!["AtLogin ".into()],
             _ if states.is_empty() => vec![],
@@ -666,7 +679,7 @@ fn where_no_place_can_be_given_nothing_is_pulled_and_there_is_no_plus() {
 #[test]
 fn a_dot_says_who_is_here() {
     for theme in [Theme::Light, Theme::Dark] {
-        for name in ["map-5", "nobody", "problem"] {
+        for name in ["map-5", "nobody", "problem", "notes"] {
             let c = open(name, theme, (1060, 640));
             let picture = c.draw();
             let look = c.app.global::<Look>();
@@ -681,13 +694,20 @@ fn a_dot_says_who_is_here() {
                 let r = Rect::of(dot);
                 let middle = picture.at(r.middle().x, r.middle().y);
                 let plain = look.get_plain();
-                let should = match (device.needs_you, device.here) {
-                    (true, _) => plain.main,
-                    (_, true) => look.get_here(),
-                    _ => plain.surface, // a ring
+                let (should, ring) = match (device.needs_you, device.idle, device.here) {
+                    (true, ..) => (plain.main, plain.main),
+                    (_, true, _) => (plain.surface, look.get_here()),
+                    (.., true) => (look.get_here(), look.get_here()),
+                    _ => (plain.surface, plain.second),
                 };
                 assert_eq!(middle, rgb(should), "{}: {}", c.what, device.name);
                 let edge = picture.at(r.x + 0.5, r.middle().y);
+                assert!(
+                    contrast(edge, rgb(ring)) < 1.3,
+                    "{}: {}",
+                    c.what,
+                    device.name
+                );
                 assert!(
                     contrast(edge, rgb(plain.surface)) > 1.8,
                     "{}: {}",

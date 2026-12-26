@@ -60,7 +60,8 @@ impl Case {
         let bar = bar.first().map_or(self.h, |bar| Rect::of(bar).y);
         let cut = |(text, e)| {
             let mut r = Rect::of(&e);
-            let end = if r.y < bar { bar } else { self.h };
+            // The buttons of the row begin lower, so what begins on its edge lies behind it.
+            let end = if r.y <= bar { bar } else { self.h };
             r.bottom = r.bottom.min(end.max(r.y));
             (text, e, r, end)
         };
@@ -599,10 +600,12 @@ fn every_problem_has_room_on_the_map() {
     ];
     for title in titles.chain(ours) {
         let (mut known, on) = made_up::situation("notes").unwrap();
-        for device in &mut known.devices {
+        for (at, device) in known.devices.iter_mut().enumerate() {
             let problem = device.problem.get_or_insert_default();
             problem.title = title.into();
             problem.press.act = Act::Choice;
+            // One stands below this computer, the others below their own.
+            problem.ours = at == 0;
         }
         let c = open_this("notes", &known, &on, Theme::Light, (380, 480));
         c.texts_are_whole(|_| false);

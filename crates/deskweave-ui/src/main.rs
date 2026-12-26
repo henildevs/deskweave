@@ -882,6 +882,14 @@ impl Desk {
                 self.open = Open::Pair(Differs(answers::other(&self.all, &id), false));
             }
             Act::All => self.all_three(id),
+            // What lies with this computer is said on its own page, too, and belongs to a device all the same.
+            Act::Choice if self.open == Open::Settings => {
+                let ours = self
+                    .known()
+                    .our_problem()
+                    .map(|(device, _)| device.id.clone());
+                self.switch(ours.unwrap_or_default(), of);
+            }
             Act::Choice => self.switch(id, of),
             Act::Send => self.choose(w::SEND, false, |desk, files| desk.send(id, files, false)),
             Act::SendFolder => {

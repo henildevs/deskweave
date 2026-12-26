@@ -97,19 +97,19 @@ orange on the other one.
 
 ## What the map tells you
 
-The first page of the app shows your devices where they stand. A green dot says that a device is connected. If something is not as you
-expect then, a few words stand below its name, and its page says more:
+The first page of the app shows your devices where they stand. A green dot says that a device is connected and something is turned on for it, a green
+ring that nothing is. If something is not as you expect, a few words stand below the computer where the cause lies, and its page says more:
 
 | It says | Meaning |
 |---|---|
 | nothing | all is well |
-| "Used by MacBook", below this computer | the MacBook controls this computer now |
+| "Used by MacBook", below this computer | the MacBook controls this computer now. The frame of its screen has the colour of the MacBook. Press it to see how to take it back |
 | "Go left to come back", below this computer | your pointer is on another computer |
-| "Scroll Lock is on" | the pointer stays here until you press Scroll Lock again |
+| "Scroll Lock is on", below this computer | the pointer stays here until you press Scroll Lock again |
 | "Pointer stayed here", "Pointer came back" | something was in the way, for example a program that covers the whole screen. It goes away after ten minutes, or with "OK" on its page |
-| "Nothing is on" | it is connected, but you allow it nothing yet |
-| "Waits for its yes" | you allow it something, the other side does not yet |
-| words in red, such as "Desktop asks you" | something has to be done here |
+| "Nothing is on", with a green ring | it is connected, but you allow it nothing yet |
+| "Waits for its yes", with a green ring | you allow it something, the other side does not yet |
+| words in red, such as "Your desktop asks" | something has to be done here |
 
 To move a computer to another side, drag it on the map, or choose under "Stands" on its page. "Forget this device" is at the end of the page.
 
@@ -365,22 +365,35 @@ GNOME 47, 51.0 or 51.1 or KDE Plasma 5, it always arrives in the middle for now.
 | Keys | What they do |
 |---|---|
 | Right Alt twice, quickly | the pointer comes back |
-| Ctrl+Alt+Super+Esc (Super is the Windows key) | the pointer comes back, and `control` is taken away from every device, until you allow it again. On the computer that is driven it only ends that; `be-controlled` stays allowed |
+| Ctrl+Alt+Super+Esc (Super is the Windows key) | the pointer comes back, and `control` is taken away from every device, until you allow it again. On a computer that another one controls it only ends that, and `be-controlled` stays allowed; with Wayland the keys do nothing there, see below |
 | Scroll Lock | the pointer stays on the computer where it is; again: it is free |
 
 The first time after each start, a pop-up on Linux says where the pointer is and how it comes back.
 
 On Wayland, Scroll Lock works only while the pointer is on the other computer.
 
+How you take back a computer that another one controls:
+
+- X11, Windows and a Mac: move its own mouse, or press Ctrl+Alt+Super+Esc there.
+- Wayland (GNOME, KDE, sway and the like): push its own mouse to an edge that leads to a computer. Or choose "Turn off for now" in the menu of
+  Weave's icon or in the app, or type `deskweave pause on`. On GNOME you can also stop it in the bar at the top. Weave does not get the keys that
+  are typed there, but you can let your desktop start `deskweave pause on` for a shortcut of your own.
+
 While another computer controls this one, its own mouse still works. On X11, Windows and a Mac, using it ends
 the control at once. On Wayland, Weave sees that mouse only at an edge that leads to a computer: push it
 there as always. That ends the control, and the pointer goes over. If `control` is not allowed for the
-computer there, only the control ends. Such a push does not count while the other computer holds a
-key or a button or has Scroll Lock on, or within a quarter of a second after its mouse or keyboard was used.
-So a mouse over there that trembles on its table keeps the pointer here, too. Files that you drag
-stay here then. This was tried on GNOME, KDE and sway.
+computer there, only the control ends, and also while the other computer is in use at that moment, holds a key or a button, or has Scroll Lock on:
+then push for about half a second, and once more to go over. Both mice move the same pointer, so if the other one keeps pulling it away from the
+edge or makes wide jumps, turn Weave off for now instead: with a shortcut for `deskweave pause on`, or in the menu if you can reach it. Files that you drag stay here. This was tried on GNOME, KDE and sway.
 On sway, the first key that the other computer sends during such a push can get lost, and one that it
-lets go can stay pressed here until it is pressed again. On GNOME and KDE neither happens.
+lets go can stay pressed here until it is pressed again. On GNOME and KDE neither happens. But if somebody over there types very fast (20 keys a second) while their pointer trembles at such an
+edge of a computer with GNOME, about 1 key in 100 gets lost, and 3 clicks in 100.
+
+After you have used your own mouse or the emergency keys, the other computer cannot come in for a second. If it comes in again soon after, against
+your hand, so that you take yours back again at once, it has to wait for 2 seconds, then 4, 8, 16, and at most 30. Its pointer stays there meanwhile,
+and Weave there says that your computer cannot be controlled right now. It begins with one second again after 10 seconds without this, after a visit
+of more than 2 seconds, and when you go over to that computer yourself. So who works at two computers with the mouse of each does not wait. On Wayland your
+mouse takes yours back by a push at the edge. If that takes you more than 2 seconds, the wait does not grow.
 
 If the desktop of the computer that is controlled hangs, on GNOME, KDE, sway and the like, what you type arrives when it goes on, if that takes less than 5 seconds.
 After that your pointer comes back, so that nothing lands in another program later, and what you typed meanwhile may be lost. Go over the edge again

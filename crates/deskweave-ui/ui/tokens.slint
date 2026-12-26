@@ -29,6 +29,10 @@ export struct Device {
     // It is not connected. With everything turned off none is here, and none is gone.
     gone: bool,
     needs-you: bool, open: bool, pointer: bool, moving: bool,
+    // It is connected, and nothing of it is turned on, here or there.
+    idle: bool,
+    // This computer, while the one with the colour `by` controls it.
+    used: bool, by: Tone,
     // Files can be sent to it now.
     gets: bool,
 }
@@ -36,7 +40,9 @@ export struct Line { name: string, text: string, kind: LineKind, icon: string, v
     // Of the colours: bit 0 is for the first one. A paired computer has it.
     taken: int }
 export struct File { name: string, size: string, part: float }
-export struct Problem { title: string, text: string, press: Press }
+export struct Problem { title: string, text: string, press: Press,
+    // It lies with this computer, so the map says it once, below this one.
+    ours: bool }
 export struct Part {
     // `only-name`: this half has nothing to say, it is there for the picture.
     from: string, title: string, only-name: bool, text: string, tone: Tone, code: string, pointer: bool, time: float,

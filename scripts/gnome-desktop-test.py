@@ -11,7 +11,8 @@ import time
 import gi
 from gi.repository import Gio, GLib
 
-from desktop_test import BIN, DIR, Daemon, FarMouse, check, comes, driving, far_screen, lines, log, pair, run, start, wait
+from desktop_test import (BIN, DIR, Daemon, FarMouse, check, comes, driving, far_screen, lines, log, pair, run, start,
+                          takes_back, wait)
 
 LEFT, RIGHT_ALT, KEY_A = 0x110, 100, 30
 WIDTH, HEIGHT = 1280, 720
@@ -257,10 +258,9 @@ def both_mice(far):
     """The pointer of B is here, and stays while its mouse rests. Then the hand here pushes towards B."""
     def visit():
         mouse.to(700, 500)
-        time.sleep(1.1)  # nobody comes in for a second after a hand here ended it
         left = far.where() * HEIGHT
-        far.push(-20, lambda: driving("B"))
-        wait("answer", lambda: lines("A", "kvm: entered route") > entered)
+        # After a hand here ended it, it has to wait.
+        far.push(-20, lambda: lines("A", "kvm: entered route") > entered)
         # It may have moved on along x.
         check("it comes in where it left", comes(lambda: abs(mouse.where()[1] - left) < 9, 2), mouse.where())
         at = mouse.where()
@@ -301,6 +301,10 @@ def both_mice(far):
     check("a window stays here meanwhile", not crossed and driving("B"))
     check("and is let go", not still_held())
     far.push(20, lambda: not driving("B"))
+
+    entered = lines("A", "kvm: entered route")
+    visit()
+    takes_back(far, mouse.by)
 
 
 def height(far, y, down):
