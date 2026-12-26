@@ -273,9 +273,10 @@ pub struct WaylandCapture {
     watch: Watch,
     mode: Mode,
     held: Held,
-    /// Asks whether home holds a button. Only on GNOME: elsewhere a held button is not noticed, and
-    /// nothing is repaired.
+    /// Asks whether home holds a button. Only on GNOME: elsewhere the pointer crosses with it.
     ask: Option<Ask>,
+    /// A button that was pressed at home and let go over there is let go at home, too.
+    repairs: bool,
     /// Asked for this push, and not answered yet.
     asking: Option<Answer>,
     /// The pointer did not get into the one at this edge. It goes at this time.
@@ -356,15 +357,14 @@ fn asks_home(desktop: &str) -> Option<Ask> {
 impl WaylandCapture {
     pub async fn open() -> Result<Self, Reason> {
         info!("kvm: on GNOME and KDE the desktop may ask now whether it may capture the input");
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
         #[cfg(feature = "kvm-portal")]
-        if let Ok(desktop) = std::env::var("XDG_CURRENT_DESKTOP")
-            && (is_on(&desktop, "GNOME") || is_on(&desktop, "KDE"))
+        if (is_on(&desktop, "GNOME") || is_on(&desktop, "KDE"))
             && let Ok(bus) = crate::dbus::bus_path()
             && let token = super::remote_desktop::Token::of_capture()?
             && let Some(portal) = Portal::open(&bus, &token, !is_on(&desktop, "GNOME")).await?
         {
-            let portal = Inner::Portal(Box::new(portal));
-            return Ok(Self::with(portal, asks_home(&desktop)));
+            return Ok(Self::on(&desktop, Inner::Portal(Box::new(portal))));
         }
         // Layer-shell, which asks nobody.
         let inner = InputCapture::new(None).await.map_err(|e| {
@@ -375,10 +375,20 @@ impl WaylandCapture {
             };
             Reason::new("not_possible", text)
         })?;
-        Ok(Self::with(
-            Inner::Library(Box::new(Library::new(inner))),
-            None,
-        ))
+        let inner = Inner::Library(Box::new(Library::new(inner)));
+        Ok(Self::on(&desktop, inner))
+    }
+
+    fn on(desktop: &str, inner: Inner) -> Self {
+        let ask = match inner {
+            Inner::Library(_) => None,
+            #[cfg(feature = "kvm-portal")]
+            Inner::Portal(_) => asks_home(desktop),
+        };
+        let mut capture = Self::with(inner, ask);
+        // Nothing there says that a button is held, so the pointer crosses with it.
+        capture.repairs |= is_on(desktop, "KDE");
+        capture
     }
 
     fn with(inner: Inner, ask: Option<Ask>) -> Self {
@@ -397,6 +407,7 @@ impl WaylandCapture {
             watch: Watch::default(),
             mode: Mode::Free,
             held: Held::default(),
+            repairs: ask.is_some(),
             ask,
             asking: None,
             strip: None,
@@ -805,7 +816,9 @@ impl WaylandCapture {
             self.pressed.swap_remove(ours);
             return None;
         }
-        self.ask?;
+        if !self.repairs {
+            return None;
+        }
         #[cfg(feature = "drag")]
         if self.drag.ending.is_some() {
             if self.mode == Mode::Free {
@@ -1479,7 +1492,7 @@ mod tests {
     #[tokio::test]
     async fn elsewhere_nothing_is_asked_and_nothing_repaired() {
         let mut c = gnome(free).await;
-        c.ask = None;
+        (c.ask, c.repairs) = (None, false);
         assert_eq!(c.begin(Edge::Right).await, None);
         assert_eq!(c.start(), Ok(()));
         assert_eq!(c.button(&button(LEFT, 0)).await, None);
@@ -1622,22 +1635,20 @@ mod tests {
 
     #[cfg(feature = "kvm-portal")]
     #[test]
-    fn on_kde_nobody_is_asked_about_a_button_and_no_file_crosses() {
+    fn on_kde_what_is_held_crosses_and_is_let_go_at_home_and_no_file_crosses() {
         use crate::kvm::edge_portal::tests::{motion, ready, soon, try_all};
         assert!(asks_home("ubuntu:GNOME").is_some());
         try_all(async {
             let (desk, portal) = ready("KDE").await;
-            let mut c = WaylandCapture::with(Inner::Portal(Box::new(portal)), asks_home("KDE"));
+            let mut c = WaylandCapture::on("KDE", Inner::Portal(Box::new(portal)));
             c.watch.open.push(Edge::Right);
             desk.says("Activated", 1, (1920.0, 300.0)).await;
             desk.sends(Some(1), &[motion(4.0)]);
             let pushed = soon(c.next()).await;
             assert!(matches!(pushed, Captured::Push { outward: 4.0, .. }));
             assert_eq!(c.start(), Ok(()));
-            // It was pressed here. What the other computer never saw pressed does it no harm.
             desk.sends(None, &[button(LEFT, 0)]);
-            assert!(matches!(soon(c.next()).await, Captured::Event(_)));
-            assert_eq!(c.mode, Mode::Driving);
+            assert_eq!(soon(c.next()).await, Captured::MissedRelease(LEFT));
             #[cfg(feature = "drag")]
             {
                 c.watch.drags.push(Edge::Right);
