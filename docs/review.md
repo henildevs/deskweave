@@ -59,8 +59,8 @@ Each question has a pull request where it mattered.
 **Tests**
 
 - **Does each new test fail without the change?** Also put mistakes in on purpose. Three once went through all tests (#170).
-- **Does it wait for what it wants to see,** with a limit? A short fixed sleep and then a check fails on a busy computer (#151). When a
-  test is red by chance, find out why and repair it (#104). To run it again is no repair.
+- **Does it wait for what it wants to see,** with a limit? A short fixed sleep and then a check fails on a busy computer. One
+  that measured the memory did so, too, and counts turns now (#151). When a test is red by chance, find out why and repair it (#104). To run it again is no repair.
 - **Did it run?** A test that skips itself has not passed. In CI it fails when something that it needs is missing (#179, #181).
 
 **Before and after**
@@ -115,7 +115,7 @@ A finding that its reviewer already reproduced needs no second check, unless:
 ## 4. Fix
 
 - Each confirmed finding gets its own commit with the message prefix `review fix:`.
-- Each fix comes with a test, where a test can show it. It is asked the same as every new test (gate 1).
+- Each fix comes with a test that fails without the fix, where a test can show it. The other questions for tests (gate 1) count, too.
 - The reviewer who raised a finding re-checks its fix, and reads only the fix.
 - Anything deliberately left unfixed is listed in the PR with the reason, and as a follow-up in
   the next plan.
