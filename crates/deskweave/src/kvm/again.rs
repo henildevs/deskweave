@@ -470,7 +470,7 @@ impl KvmManager {
         let Some(desktop) = self.desktop().filter(|desktop| desktop.gives) else {
             return true;
         };
-        if is_here {
+        if is_here || self.sending.capture.stays() {
             self.again.capture_until = None;
         } else if self.sending.capture.is_open() {
             let until = Instant::now() + Self::left(&desktop.capture);
@@ -501,7 +501,8 @@ impl KvmManager {
     /// See [`Self::ready`].
     pub(super) fn say_who_is_ready(&self) {
         let gives = self.again.desktop.as_ref().is_some_and(|d| d.gives);
-        let holds = gives && (self.sending.capture.is_open() || self.is_active());
+        let capture = &self.sending.capture;
+        let holds = gives && (capture.is_open() && !capture.stays() || self.is_active());
         let ready = (holds && self.pointer().0 == "home").then(|| {
             let is_placed = |id| {
                 let mut edges = self.sending.placed();
@@ -1111,6 +1112,26 @@ mod tests {
             let now = Instant::now() + after;
             self.rig.mgr.tick(now).await;
         }
+    }
+
+    #[test]
+    fn a_capture_that_would_leave_its_session_stays_and_is_no_sign() {
+        try_all(async {
+            let (mut home, _) = with_capture(false, |_| ()).await;
+            home.go_on("both are open", |home| home.has() == (true, true))
+                .await;
+            // As before GNOME 48.
+            let Capture::Recording(capture) = &home.rig.mgr.sending.capture else {
+                unreachable!()
+            };
+            capture.stays.set(true);
+            home.goes().await;
+            home.later(LEFT_ASKS + ms(1000)).await;
+            home.later(LEFT_ASKS * 2).await;
+            assert_eq!(home.has(), (false, true));
+            assert_eq!(home.ready(), None);
+            assert_eq!(home.rig.mgr.next_timer_deadline(), None, "it may sleep");
+        });
     }
 
     /// The pop-ups wait for 15 s until they say that a computer went. The menu and the app do not.

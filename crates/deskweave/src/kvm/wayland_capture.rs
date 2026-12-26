@@ -486,6 +486,11 @@ impl WaylandCapture {
         }
     }
 
+    #[cfg(feature = "kvm-portal")]
+    pub fn stays(&self) -> bool {
+        matches!(&self.inner, Inner::Portal(portal) if portal.stays())
+    }
+
     /// The pointer goes over again after the unlock. The way back of who controls this computer stays open.
     fn is_locked(&self) -> bool {
         match &self.inner {
