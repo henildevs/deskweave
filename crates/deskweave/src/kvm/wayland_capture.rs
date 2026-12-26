@@ -1553,7 +1553,8 @@ mod tests {
         let mut c = look().await;
         let now = Instant::now();
         c.mode = Mode::Looking(now + Duration::from_secs(3600), now - LOOK_END);
-        assert_eq!(c.next().await, Captured::Home);
+        let ended = tokio::time::timeout(Duration::from_secs(5), c.next()).await;
+        assert_eq!(ended, Ok(Captured::Home));
         // Where the pointer goes nowhere there is none.
         c.look_from = None;
         assert_eq!((c.begin(Edge::Left).await, c.mode), (None, Mode::Free));
