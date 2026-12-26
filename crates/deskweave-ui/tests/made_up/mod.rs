@@ -189,6 +189,7 @@ pub const NAMES: &[&str] = &[
     "no-folders",
     "received",
     "arrived",
+    "map-arrived",
     "copied",
     "picture",
     "picture-tall",
@@ -662,6 +663,10 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
                 known.devices[0].arrived = vec![known.devices[0].received.remove(0)];
             }
             mac()
+        }
+        "map-arrived" => {
+            known.devices[0].came = w::arrived(3, 0);
+            Open::Map
         }
         "problem" => {
             known.devices[0].choices[0].1 = Switch::Off;

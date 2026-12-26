@@ -12,12 +12,11 @@ use std::path::Path;
 use std::pin::Pin;
 use std::time::{Duration, Instant};
 
-use futures_core::Stream;
-use input_event::{Event, KeyboardEvent, PointerEvent};
 use reis::ei::{self, button::ButtonState, keyboard::KeyState};
 use reis::event::{DeviceCapability, EiEvent};
 use reis::tokio::EiConvertEventStream;
 use tokio::time::timeout;
+use zbus::export::futures_core::Stream;
 use zbus::export::serde::Serialize;
 use zbus::message::Type;
 use zbus::zvariant::{self, DynamicType, OwnedObjectPath, OwnedValue, Value};
@@ -27,10 +26,11 @@ use super::again::{
     End, LOCKED, LOCKS, SAVER, SAVER_PATH, SHIELD, SHIELD_PATH, ask_lock, is_locked, was_locked,
 };
 use super::crossing::{desktop, entry_point, outer_edges, position};
+use super::lane::{EventKind, ScrollAxis};
 use super::receiver::{Edge, ScreenRect};
 use super::remote_desktop::Token;
 use super::service::wait_deadline;
-use super::wayland_capture::Told;
+use super::wayland_capture::{Input, Told};
 use crate::dbus::{self, BUS_NAME, Problem};
 use crate::features::Reason;
 
@@ -44,6 +44,11 @@ const TRIES: u32 = 5;
 const AGAIN: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 2000 });
 /// So long the desktop's own part of the portal may take to start. If it has not, the portal says why.
 pub(super) const START: Duration = Duration::from_secs(2);
+/// GNOME has a line of its own at the right edge, as high as its top bar, which stops the pointer. It lies where ours does, and
+/// GNOME takes any one of the lines at a place: with one of ours the pointer went over there in half of the cases, with so
+/// many in nearly all. Never so at the left edge, where GNOME's hot corner has a line: there the next one of ours takes the pointer
+/// again at once, and it does not come home.
+const COPIES: usize = 128;
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 pub(super) const PATH: &str = "/org/freedesktop/portal/desktop";
 const CAPTURE: &str = "org.freedesktop.portal.InputCapture";
@@ -121,7 +126,7 @@ pub struct Portal {
     silent: Option<Instant>,
     /// The input has ended. Until then the bus may say that the portal went, or else somebody ended the session.
     over: Option<Instant>,
-    early: Vec<Event>,
+    early: Vec<Input>,
     ready: VecDeque<Told>,
 }
 
@@ -359,7 +364,7 @@ pub(super) async fn portal_version(
     Ok(version.map_or(0, |v| v.unwrap_or(0)))
 }
 
-type Input = (ei::Context, reis::event::Connection, EiConvertEventStream);
+type Connected = (ei::Context, reis::event::Connection, EiConvertEventStream);
 
 /// The socket for the input of a session.
 pub(super) async fn connect_input(
@@ -368,7 +373,7 @@ pub(super) async fn connect_input(
     interface: &str,
     session: &OwnedObjectPath,
     kind: ei::handshake::ContextType,
-) -> Result<Input, Reason> {
+) -> Result<Connected, Reason> {
     let options = &(session, Options::new());
     let connect = call(portal, PATH, interface, "ConnectToEIS", options);
     let socket = ask(bus, &connect, CALL).await?.body();
@@ -665,7 +670,7 @@ impl Portal {
     /// Gives the input back, with the pointer so many pixels inside the edge.
     pub fn release(&mut self, inside: f64) {
         self.ready.extend(self.early.drain(..).map(Told::Input));
-        self.keep_buttons();
+        self.ready.retain(Told::stays);
         let Some((id, edge, (x, y))) = self.active.take() else {
             return;
         };
@@ -696,20 +701,6 @@ impl Portal {
 
     pub fn is_locked(&self) -> bool {
         self.saver.as_ref().is_some_and(|(_, is_locked)| *is_locked)
-    }
-
-    /// The input is home again. A button that was let go before is not forgotten: home may still hold it.
-    /// Nor is a key: see [`Captured::Swallowed`](super::capture::Captured::Swallowed).
-    fn keep_buttons(&mut self) {
-        self.ready.retain(|told| match told {
-            Told::Input(event) => matches!(
-                event,
-                Event::Pointer(PointerEvent::Button { .. })
-                    | Event::Keyboard(KeyboardEvent::Key { .. })
-            ),
-            Told::Begin(_) => false,
-            Told::Lost | Told::Home | Told::Anew | Told::Ended => true,
-        });
     }
 
     /// `Err`: it has ended, and must be closed.
@@ -908,6 +899,17 @@ impl Portal {
                 self.barriers.push((edge, line));
             }
         }
+        if self.own == GNOME {
+            let mut right = self.barriers.clone();
+            right.retain(|barrier| barrier.0 == Edge::Right);
+            // Not where another screen goes further: who comes in there from another computer passes this edge, and would
+            // stay at the second line.
+            let last = right.iter().map(|barrier| barrier.1.0).max();
+            right.retain(|barrier| Some(barrier.1.0) == last);
+            for _ in 1..COPIES {
+                self.barriers.extend_from_slice(&right);
+            }
+        }
         self.screens = screens;
         self.begin(Step::Barriers(set));
         Ok(())
@@ -930,12 +932,12 @@ impl Portal {
     }
 
     fn event(&mut self, event: EiEvent) -> Result<(), String> {
-        let (time, pointer) = (0, Event::Pointer);
-        let axis =
-            |axis, value| (value != 0.0).then(|| pointer(PointerEvent::Axis { time, axis, value }));
-        let wheel = |axis, value| {
-            (value != 0).then(|| pointer(PointerEvent::AxisDiscrete120 { axis, value }))
+        use ScrollAxis::{Horizontal, Vertical};
+        let axis = |axis, value| {
+            (value != 0.0).then_some(Input::Event(EventKind::ScrollSmooth { axis, value }))
         };
+        let wheel =
+            |axis, v120| (v120 != 0).then_some(Input::Event(EventKind::Scroll { axis, v120 }));
         let events = match event {
             EiEvent::SeatAdded(e) => {
                 // GNOME makes no pointer at all if one of the three is missing.
@@ -957,7 +959,7 @@ impl Portal {
                 if self.step.is_some() && self.sending > self.given_back {
                     self.given_back = self.sending;
                     self.ready.extend(self.early.drain(..).map(Told::Input));
-                    self.keep_buttons();
+                    self.ready.retain(Told::stays);
                     self.ready.extend(self.active.take().map(|_| Told::Lost));
                 }
                 // Else what waits for the input to be home waits without end if the portal never says a word.
@@ -971,37 +973,16 @@ impl Portal {
             }
             EiEvent::PointerMotion(e) => {
                 let (dx, dy) = (e.dx.into(), e.dy.into());
-                [Some(pointer(PointerEvent::Motion { time, dx, dy })), None]
+                [Some(Input::Motion { dx, dy }), None]
             }
-            EiEvent::Button(e) => {
-                let (button, state) = (e.button, u32::from(e.state == ButtonState::Press));
-                [
-                    Some(pointer(PointerEvent::Button {
-                        time,
-                        button,
-                        state,
-                    })),
-                    None,
-                ]
-            }
-            EiEvent::ScrollDelta(e) => [axis(0, e.dy.into()), axis(1, e.dx.into())],
-            EiEvent::ScrollDiscrete(e) => [wheel(0, e.discrete_dy), wheel(1, e.discrete_dx)],
-            EiEvent::KeyboardKey(e) => {
-                let (key, state) = (e.key, u8::from(e.state == KeyState::Press));
-                [
-                    Some(Event::Keyboard(KeyboardEvent::Key { time, key, state })),
-                    None,
-                ]
-            }
-            EiEvent::KeyboardModifiers(e) => {
-                let modifiers = KeyboardEvent::Modifiers {
-                    depressed: e.depressed,
-                    latched: e.latched,
-                    locked: e.locked,
-                    group: e.group,
-                };
-                [Some(Event::Keyboard(modifiers)), None]
-            }
+            EiEvent::Button(e) => [Input::button(e.button, e.state == ButtonState::Press), None],
+            EiEvent::ScrollDelta(e) => [axis(Vertical, e.dy.into()), axis(Horizontal, e.dx.into())],
+            EiEvent::ScrollDiscrete(e) => [
+                wheel(Vertical, e.discrete_dy),
+                wheel(Horizontal, e.discrete_dx),
+            ],
+            EiEvent::KeyboardKey(e) => [Input::key(e.key, e.state == KeyState::Press), None],
+            EiEvent::KeyboardModifiers(e) => [Some(Input::Modifiers(e.depressed)), None],
             // Another keyboard layout. The same session goes on with the keyboard that comes next, but that one says nothing
             // before the input is taken again.
             EiEvent::DeviceRemoved(e) if self.is_old && e.device.keymap().is_some() => {
@@ -1026,7 +1007,7 @@ impl Portal {
             }
         }
         if self.active.is_none() {
-            self.keep_buttons();
+            self.ready.retain(Told::stays);
         }
         Ok(())
     }
@@ -1140,6 +1121,8 @@ pub(super) mod tests {
         soon: usize,
         zones: Vec<(u32, u32, i32, i32)>,
         barriers: Vec<(u32, Line)>,
+        /// These were set where one of them is already.
+        copies: Vec<Line>,
         given_back: Vec<(u32, (f64, f64))>,
         pointer: Option<(eis::Context, request::Device)>,
         seat: Option<request::Seat>,
@@ -1222,18 +1205,12 @@ pub(super) mod tests {
         }
     }
 
-    pub fn motion(dx: f64) -> Event {
-        let (time, dy) = (0, 0.0);
-        Event::Pointer(PointerEvent::Motion { time, dx, dy })
+    pub fn motion(dx: f64) -> Input {
+        Input::Motion { dx, dy: 0.0 }
     }
 
-    fn button(state: u32) -> Event {
-        let (time, button) = (0, LEFT);
-        Event::Pointer(PointerEvent::Button {
-            time,
-            button,
-            state,
-        })
+    fn button(state: u32) -> Input {
+        Input::button(LEFT, state != 0).expect("a button")
     }
 
     pub fn try_all(test: impl Future<Output = ()>) {
@@ -1468,7 +1445,12 @@ pub(super) mod tests {
                             let id = take(&mut b, "barrier_id").expect("id");
                             (id, take(&mut b, "position").expect("position"))
                         });
-                        self.world.borrow_mut().barriers = barriers.collect();
+                        let mut seen = std::collections::HashSet::new();
+                        let (barriers, copies): (Vec<(u32, Line)>, Vec<_>) =
+                            barriers.partition(|barrier| seen.insert(barrier.1));
+                        let mut world = self.world.borrow_mut();
+                        world.copies = copies.into_iter().map(|copy| copy.1).collect();
+                        world.barriers = barriers;
                         assert!(matches!(fields[3], Value::U32(5)), "the set of zones");
                     }
                     done = Some(request(&token));
@@ -1558,7 +1540,7 @@ pub(super) mod tests {
         }
 
         /// The input of this capture, and then these events.
-        pub fn sends(&self, id: Option<u32>, events: &[Event]) {
+        pub fn sends(&self, id: Option<u32>, events: &[Input]) {
             let world = self.world.borrow();
             let (context, device) = world.pointer.as_ref().expect("a pointer");
             if let Some(id) = id {
@@ -1566,38 +1548,40 @@ pub(super) mod tests {
             }
             for event in events {
                 match *event {
-                    Event::Pointer(PointerEvent::Motion { dx, dy, .. }) => {
+                    Input::Motion { dx, dy } => {
                         let pointer = device.interface::<eis::Pointer>().expect("pointer");
                         pointer.motion_relative(dx as f32, dy as f32);
                     }
-                    Event::Pointer(PointerEvent::Axis { axis, value, .. }) => {
+                    Input::Event(EventKind::ScrollSmooth { axis, value }) => {
                         let scroll = device.interface::<eis::Scroll>().expect("scroll");
                         let v = value as f32;
-                        let (x, y) = if axis == 0 { (0.0, v) } else { (v, 0.0) };
+                        let is_vertical = axis == ScrollAxis::Vertical;
+                        let (x, y) = if is_vertical { (0.0, v) } else { (v, 0.0) };
                         scroll.scroll(x, y);
                     }
-                    Event::Pointer(PointerEvent::AxisDiscrete120 { axis, value }) => {
+                    Input::Event(EventKind::Scroll { axis, v120 }) => {
                         let scroll = device.interface::<eis::Scroll>().expect("scroll");
-                        let (x, y) = if axis == 0 { (0, value) } else { (value, 0) };
+                        let is_vertical = axis == ScrollAxis::Vertical;
+                        let (x, y) = if is_vertical { (0, v120) } else { (v120, 0) };
                         scroll.scroll_discrete(x, y);
                     }
-                    Event::Keyboard(KeyboardEvent::Key { key, state, .. }) => {
-                        let state = match state {
-                            0 => eis::keyboard::KeyState::Released,
-                            _ => eis::keyboard::KeyState::Press,
+                    Input::Event(EventKind::Key { code, pressed }) => {
+                        let state = match pressed {
+                            false => eis::keyboard::KeyState::Released,
+                            true => eis::keyboard::KeyState::Press,
                         };
                         let keyboard = device.interface::<eis::Keyboard>().expect("keyboard");
-                        keyboard.key(key, state);
+                        keyboard.key(code.into(), state);
                     }
-                    Event::Pointer(PointerEvent::Button { button, state, .. }) => {
-                        let state = match state {
-                            0 => eis::button::ButtonState::Released,
-                            _ => eis::button::ButtonState::Press,
+                    Input::Event(EventKind::Button { code, pressed }) => {
+                        let state = match pressed {
+                            false => eis::button::ButtonState::Released,
+                            true => eis::button::ButtonState::Press,
                         };
                         let device = device.interface::<eis::Button>().expect("button");
-                        device.button(button, state);
+                        device.button(code.into(), state);
                     }
-                    Event::Keyboard(KeyboardEvent::Modifiers { .. }) => panic!("not made"),
+                    Input::Modifiers(_) => panic!("not made"),
                 }
                 device.frame(0);
             }
@@ -1696,6 +1680,7 @@ pub(super) mod tests {
             code: 0,
             zones: vec![(1920, 1080, 0, 0)],
             barriers: Vec::new(),
+            copies: Vec::new(),
             given_back: Vec::new(),
             pointer: None,
             seat: None,
@@ -2174,6 +2159,40 @@ pub(super) mod tests {
                 };
                 soon(unlocked).await;
                 takes(&desk, &mut portal, 2).await;
+            }
+        });
+    }
+
+    #[test]
+    fn at_the_right_edge_of_gnome_many_lines_lie_at_one_place() {
+        try_all(async {
+            let edges = [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom];
+            // The right edge of the first screen goes on above the second one, where the pointer passes that comes in there.
+            let one = vec![(1920, 1080, 0, 0)];
+            let two = vec![(1920, 1080, 0, 0), (1280, 1080, 1920, 100)];
+            let below = vec![(1920, 1080, 0, 0), (1920, 1080, 0, 1080)];
+            for (version, edges, zones, lines, outer) in [
+                ("46.0", &edges[..], one.clone(), 4, vec![1920]),
+                ("46.0", &edges[..], two, 8, vec![3200]),
+                ("46.0", &edges[..], below, 6, vec![1920, 1920]),
+                ("46.0", &edges[..1], one.clone(), 1, vec![]),
+                (PLASMA, &edges[..], one, 4, vec![]),
+            ] {
+                let (desk, portal) = desk(version, |world| world.zones = zones).await;
+                let mut portal = portal.expect("a session").expect("a desktop");
+                portal.watch(edges.to_vec());
+                desk.settles(&mut portal).await;
+                assert_eq!(desk.world.borrow().barriers.len(), lines);
+                let copies = desk.world.borrow().copies.clone();
+                assert_eq!(copies.len(), 127 * outer.len());
+                assert!(copies.iter().all(|line| outer.contains(&line.0)));
+                if let Some(x) = outer.first() {
+                    // The first copy.
+                    desk.world.borrow_mut().barrier = u32::try_from(lines + 1).expect("few");
+                    desk.says("Activated", 1, (f64::from(*x), 5.0)).await;
+                    let begins = Ok(Told::Begin(Edge::Right));
+                    assert_eq!(soon(portal.next()).await, begins);
+                }
             }
         });
     }
@@ -2842,27 +2861,21 @@ pub(super) mod tests {
         try_all(async {
             let (desk, mut portal) = ready("50.1").await;
             takes(&desk, &mut portal, 1).await;
-            let time = 0;
-            let key = |state| {
-                Event::Keyboard(KeyboardEvent::Key {
-                    time,
-                    key: 30,
-                    state,
-                })
-            };
-            let axis = |axis, value| Event::Pointer(PointerEvent::Axis { time, axis, value });
-            let wheel = |axis, value| Event::Pointer(PointerEvent::AxisDiscrete120 { axis, value });
+            use ScrollAxis::{Horizontal, Vertical};
+            let key = |pressed| Input::key(30, pressed).expect("a key");
+            let axis = |axis, value| Input::Event(EventKind::ScrollSmooth { axis, value });
+            let wheel = |axis, v120| Input::Event(EventKind::Scroll { axis, v120 });
             let (dx, dy) = (3.0, -5.0);
             let events = [
-                Event::Pointer(PointerEvent::Motion { time, dx, dy }),
+                Input::Motion { dx, dy },
                 button(1),
                 button(0),
-                axis(0, 10.0),
-                axis(1, -7.0),
-                wheel(0, 120),
-                wheel(1, -120),
-                key(1),
-                key(0),
+                axis(Vertical, 10.0),
+                axis(Horizontal, -7.0),
+                wheel(Vertical, 120),
+                wheel(Horizontal, -120),
+                key(true),
+                key(false),
             ];
             desk.sends(None, &events);
             for event in events {

@@ -5,16 +5,14 @@
 
 use std::collections::HashMap;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, Write};
 use std::os::fd::{AsFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
-use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
 use tokio::time::timeout;
-use wayland_client::backend::WaylandError;
 use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_keyboard::{self, KeymapFormat, WlKeyboard};
 use wayland_client::protocol::wl_output::WlOutput;
@@ -32,7 +30,8 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_v1:
 use super::crossing::{desktop, landing_point};
 use super::lane::ScrollAxis;
 use super::late::{Late, Reader, to_write};
-use super::receiver::{Edge, InjectOp, ScreenRect};
+use super::receiver::{Edge, InjectOp};
+use super::wire::{Screens, flush, socket_of, step, sync, text};
 
 /// One click of a wheel in the pixels of `wl_pointer.axis`, as libinput has it.
 const CLICK: f64 = 15.0;
@@ -52,7 +51,7 @@ const NUM: u32 = 16;
 type Modifiers = HashMap<u16, (u32, bool)>;
 
 /// Those of [`PLAIN`]: Shift, Control, Alt, Super, Caps Lock and Num Lock.
-fn plain() -> Modifiers {
+pub(super) fn plain() -> Modifiers {
     let held = [
         (42, 1),
         (54, 1),
@@ -177,14 +176,6 @@ fn modifiers_of(keymap: &str) -> Option<Modifiers> {
     has_shift.then_some(keys)
 }
 
-struct Output {
-    name: u32,
-    output: WlOutput,
-    xdg: Option<ZxdgOutputV1>,
-    /// Where it is, with its scaling counted.
-    screen: ScreenRect,
-}
-
 /// What the desktop has told.
 #[derive(Default)]
 struct Seen {
@@ -194,8 +185,7 @@ struct Seen {
     keyboard: Option<WlKeyboard>,
     /// New, and not looked at yet.
     keymap: Option<(OwnedFd, u32)>,
-    places: Option<ZxdgOutputManagerV1>,
-    outputs: Vec<Output>,
+    screens: Screens,
     is_synced: bool,
 }
 
@@ -216,55 +206,8 @@ pub struct VirtualInput {
     late: Late,
 }
 
-fn text(e: impl std::fmt::Display) -> String {
-    e.to_string()
-}
-
-fn is_later(e: &WaylandError) -> bool {
-    matches!(e, WaylandError::Io(e) if e.kind() == ErrorKind::WouldBlock)
-}
-
-fn flush(conn: &Connection) -> Result<bool, String> {
-    match conn.flush() {
-        Err(e) if is_later(&e) => Ok(false),
-        done => done.map(|()| true).map_err(text),
-    }
-}
-
-/// Can be dropped at any time.
-async fn step(
-    conn: &Connection,
-    socket: &AsyncFd<UnixStream>,
-    queue: &mut EventQueue<Seen>,
-    seen: &mut Seen,
-) -> Result<(), String> {
-    while queue.dispatch_pending(seen).map_err(text)? == 0 {
-        let Some(guard) = conn.prepare_read() else {
-            continue;
-        };
-        let mut ready = socket.readable().await.map_err(text)?;
-        match guard.read() {
-            Err(e) if is_later(&e) => ready.clear_ready(),
-            done => drop(done.map_err(text)?),
-        }
-    }
-    Ok(())
-}
-
-/// Waits until the desktop has done all that was written.
-async fn sync(
-    conn: &Connection,
-    socket: &AsyncFd<UnixStream>,
-    queue: &mut EventQueue<Seen>,
-    seen: &mut Seen,
-) -> Result<(), String> {
-    seen.is_synced = false;
-    conn.display().sync(&queue.handle(), ());
-    while !seen.is_synced {
-        flush(conn)?;
-        step(conn, socket, queue, seen).await?;
-    }
-    Ok(())
+fn is_synced(seen: &mut Seen) -> &mut bool {
+    &mut seen.is_synced
 }
 
 impl VirtualInput {
@@ -274,13 +217,7 @@ impl VirtualInput {
     }
 
     async fn on(conn: Connection) -> Result<Self, String> {
-        let socket = conn.as_fd().try_clone_to_owned().map_err(text)?;
-        let socket = UnixStream::from(socket);
-        socket.set_nonblocking(true).map_err(text)?;
-        // Not for writing: each time that the desktop reads would wake us.
-        // SAFETY: the `AsyncFd` owns the socket, and nobody takes it out or changes it.
-        let socket = unsafe { AsyncFd::register_with_interest(socket, Interest::READABLE) };
-        let socket = socket.map_err(text)?;
+        let socket = socket_of(&conn)?;
         let mut queue = conn.new_event_queue();
         let qh = queue.handle();
         conn.display().get_registry(&qh, ());
@@ -288,7 +225,7 @@ impl VirtualInput {
         let start = async {
             // What there is; the keyboard and the places of the screens; the keymap.
             for _ in 0..3 {
-                sync(&conn, &socket, &mut queue, &mut seen).await?;
+                sync(&conn, &socket, &mut queue, &mut seen, is_synced).await?;
             }
             Ok::<_, String>(())
         };
@@ -385,7 +322,7 @@ impl VirtualInput {
     }
 
     fn enter(&self, time: u32, edge: Edge, position: f64) -> Option<()> {
-        let screens: Vec<ScreenRect> = self.seen.outputs.iter().map(|o| o.screen).collect();
+        let screens = self.seen.screens.rects();
         let (x, y) = landing_point(&screens, edge, position)?;
         // Counted from the corner of the smallest box around all of them.
         let all = desktop(&screens);
@@ -395,25 +332,6 @@ impl VirtualInput {
         Some(())
     }
 
-    fn scroll(&self, time: u32, axis: ScrollAxis, value: f64, clicks: Option<i32>) {
-        let axis = match axis {
-            ScrollAxis::Vertical => Axis::VerticalScroll,
-            ScrollAxis::Horizontal => Axis::HorizontalScroll,
-        };
-        let source = match clicks {
-            Some(clicks) => {
-                self.pointer.axis_discrete(time, axis, value, clicks);
-                AxisSource::Wheel
-            }
-            None => {
-                self.pointer.axis(time, axis, value);
-                AxisSource::Continuous
-            }
-        };
-        // Not before: sway takes it for the axis that came last.
-        self.pointer.axis_source(source);
-    }
-
     /// libwayland drops what it has not read when somebody hangs up, so this waits until the desktop has done all.
     pub async fn close(mut self) {
         let done = async {
@@ -421,7 +339,14 @@ impl VirtualInput {
                 let socket = to_write(self.socket()).map_err(text)?;
                 socket.writable().await.map_err(text)?;
             }
-            sync(&self.conn, &self.socket, &mut self.queue, &mut self.seen).await
+            sync(
+                &self.conn,
+                &self.socket,
+                &mut self.queue,
+                &mut self.seen,
+                is_synced,
+            )
+            .await
         };
         if let Err(e) = done.await {
             log::debug!("kvm: the last input may be lost: {e}");
@@ -470,9 +395,17 @@ impl Reader for VirtualInput {
             InjectOp::Scroll { axis, v120 } => {
                 // These protocols know only whole clicks. The parts of a fine wheel go out like those of a touchpad.
                 let clicks = (v120 % 120 == 0).then_some(v120 / 120);
-                self.scroll(time, axis, f64::from(v120) / 120.0 * CLICK, clicks);
+                scroll(
+                    &self.pointer,
+                    time,
+                    of(axis),
+                    f64::from(v120) / 120.0 * CLICK,
+                    clicks,
+                );
             }
-            InjectOp::ScrollSmooth { axis, value } => self.scroll(time, axis, value, None),
+            InjectOp::ScrollSmooth { axis, value } => {
+                scroll(&self.pointer, time, of(axis), value, None)
+            }
             InjectOp::Warp { edge, position } => {
                 // That of the last computer. If this one tells its own, that comes right after.
                 self.caps_lock(false);
@@ -492,8 +425,37 @@ impl Reader for VirtualInput {
     }
 }
 
+fn of(axis: ScrollAxis) -> Axis {
+    match axis {
+        ScrollAxis::Vertical => Axis::VerticalScroll,
+        ScrollAxis::Horizontal => Axis::HorizontalScroll,
+    }
+}
+
+/// Its `frame` has to follow.
+pub(super) fn scroll(
+    pointer: &ZwlrVirtualPointerV1,
+    time: u32,
+    axis: Axis,
+    value: f64,
+    clicks: Option<i32>,
+) {
+    let source = match clicks {
+        Some(clicks) => {
+            pointer.axis_discrete(time, axis, value, clicks);
+            AxisSource::Wheel
+        }
+        None => {
+            pointer.axis(time, axis, value);
+            AxisSource::Continuous
+        }
+    };
+    // Not before: sway takes it for the axis that came last.
+    pointer.axis_source(source);
+}
+
 /// A file without a name, which ends with a zero.
-fn in_memory(text: &str) -> io::Result<OwnedFd> {
+pub(super) fn in_memory(text: &str) -> io::Result<OwnedFd> {
     // SAFETY: the name ends with a zero.
     let fd = unsafe { libc::memfd_create(c"keymap".as_ptr(), libc::MFD_CLOEXEC) };
     if fd < 0 {
@@ -505,18 +467,6 @@ fn in_memory(text: &str) -> io::Result<OwnedFd> {
     file.write_all(text.as_bytes())?;
     file.write_all(&[0])?;
     Ok(file.into())
-}
-
-impl Seen {
-    /// Asks where the screens are, as far as nobody has asked yet.
-    fn ask_places(&mut self, qh: &QueueHandle<Self>) {
-        let Some(places) = &self.places else {
-            return;
-        };
-        for o in self.outputs.iter_mut().filter(|o| o.xdg.is_none()) {
-            o.xdg = Some(places.get_xdg_output(&o.output, qh, o.name));
-        }
-    }
 }
 
 impl Dispatch<WlRegistry, ()> for Seen {
@@ -543,31 +493,9 @@ impl Dispatch<WlRegistry, ()> for Seen {
                 "zwp_virtual_keyboard_manager_v1" => {
                     seen.keyboards = Some(registry.bind(name, 1, qh, ()));
                 }
-                "zxdg_output_manager_v1" => {
-                    seen.places = Some(registry.bind(name, version.min(3), qh, ()));
-                    seen.ask_places(qh);
-                }
-                "wl_output" => {
-                    seen.outputs.push(Output {
-                        name,
-                        output: registry.bind(name, 1, qh, ()),
-                        xdg: None,
-                        screen: ScreenRect {
-                            x: 0,
-                            y: 0,
-                            width: 0,
-                            height: 0,
-                        },
-                    });
-                    seen.ask_places(qh);
-                }
-                _ => {}
+                _ => seen.screens.add(registry, name, &interface, version, qh),
             },
-            wl_registry::Event::GlobalRemove { name } => {
-                for gone in seen.outputs.extract_if(.., |o| o.name == name) {
-                    gone.xdg.inspect(ZxdgOutputV1::destroy);
-                }
-            }
+            wl_registry::Event::GlobalRemove { name } => seen.screens.remove(name),
             _ => {}
         }
     }
@@ -637,18 +565,7 @@ impl Dispatch<ZxdgOutputV1, u32> for Seen {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let Some(output) = seen.outputs.iter_mut().find(|o| o.name == *name) else {
-            return;
-        };
-        let screen = &mut output.screen;
-        match event {
-            zxdg_output_v1::Event::LogicalPosition { x, y } => (screen.x, screen.y) = (x, y),
-            zxdg_output_v1::Event::LogicalSize { width, height } => {
-                let size = |n: i32| u32::try_from(n).unwrap_or(0);
-                (screen.width, screen.height) = (size(width), size(height));
-            }
-            _ => {}
-        }
+        seen.screens.told(*name, &event);
     }
 }
 
@@ -660,7 +577,7 @@ delegate_noop!(Seen: ZwpVirtualKeyboardManagerV1);
 delegate_noop!(Seen: ZwpVirtualKeyboardV1);
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::io::Read;
     use std::os::unix::net::UnixStream as Socket;
     use std::sync::mpsc::{Receiver, channel};
@@ -724,7 +641,7 @@ mod tests {
     }
 
     /// Has these, tells what it is asked, and answers only that it has done all (`wl_display.sync`).
-    fn desktop(names: &'static [&str]) -> (Connection, Receiver<Vec<u8>>) {
+    pub(in crate::kvm) fn desktop(names: Vec<&'static str>) -> (Connection, Receiver<Vec<u8>>) {
         let (ours, mut its) = Socket::pair().expect("a socket");
         let (tell, asked) = channel();
         std::thread::spawn(move || {
@@ -745,7 +662,7 @@ mod tests {
                 ) {
                     (1, 0) => say(0, &[0; 4]),
                     (1, 1) => {
-                        for (number, name) in (1_u32..).zip(names) {
+                        for (number, name) in (1_u32..).zip(&names) {
                             let mut text = name.as_bytes().to_vec();
                             text.resize((name.len() / 4 + 1) * 4, 0);
                             let size = name.len() as u32 + 1;
@@ -768,7 +685,7 @@ mod tests {
             &["wl_seat", "zwp_virtual_keyboard_manager_v1"],
             &["wl_seat", "zwlr_virtual_pointer_manager_v1"],
         ] {
-            let error = VirtualInput::on(desktop(names).0).await.err();
+            let error = VirtualInput::on(desktop(names.to_vec()).0).await.err();
             assert_eq!(error.as_deref(), Some("no virtual pointer and keyboard"));
         }
         let (ours, _its) = Socket::pair().expect("a socket");
@@ -783,7 +700,7 @@ mod tests {
     /// Without one the desktop would hang up at the first key.
     #[tokio::test]
     async fn a_keyboard_has_a_keymap_also_where_there_was_none() {
-        let (conn, asked) = desktop(&[
+        let (conn, asked) = desktop(vec![
             "wl_seat",
             "zwlr_virtual_pointer_manager_v1",
             "zwp_virtual_keyboard_manager_v1",

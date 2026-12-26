@@ -37,7 +37,7 @@ pub fn notes(app: &AppState) -> (Vec<Note>, Option<Instant>) {
     if needs_folder && !std::mem::replace(&mut news.asks, true) {
         let (files, news) = (Rc::clone(files), Rc::clone(&kvm.news));
         let changes = registry.changes.clone();
-        tokio::task::spawn_local(async move {
+        crate::task::spawn(async move {
             let folder = files.receive_folder().await;
             let mut news = news.borrow_mut();
             news.asks = false;
@@ -128,6 +128,7 @@ pub fn look(
         let mut step = 0;
         let mut note = match (stage, &carried.folder, dropped) {
             (Stage::End, _, Some(dropped)) if comes => {
+                step = dropped.done;
                 let (title, body) = ended(name, &dropped);
                 end(number, title, body, dropped.paths)
             }
@@ -140,8 +141,8 @@ pub fn look(
             _ if !comes => return true,
             (_, Some(folder), dropped) => {
                 let part = dropped.as_ref().and_then(percent);
-                step = part.map_or(0, |_| said.step);
-                let part = part.filter(|_| step < STEPS);
+                step = part.map_or(0, |_| said.step.into());
+                let part = part.filter(|_| said.step < STEPS);
                 under_way(number, stage, name, carried, folder, part)
             }
             (_, None, _) => {

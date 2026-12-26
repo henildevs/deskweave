@@ -53,7 +53,7 @@ impl Tasks {
     pub fn spawn(&self, task: impl Future<Output = ()> + 'static) -> AbortHandle {
         let mut set = self.0.borrow_mut();
         while set.try_join_next().is_some() {} // forget the ones that are done
-        set.spawn_local(task)
+        set.spawn_local(crate::task::boxed(task))
     }
 
     /// Waits until all of them have ended by themselves. Dropping the future loses nothing.

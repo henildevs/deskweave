@@ -150,7 +150,13 @@ What a person sees: open the lid, and the other computer is there before the han
 - Files that are dragged over the edge keep their own message.
 - "Show in folder" looks first whether the folder is there.
 
-Next: the line on the map, then Windows. A Mac gets nothing new outside the app.
+**Second step: the map**, on every system. Below the device that they came from, where the progress was: "3 files arrived", for ten seconds and without a
+pop-up. Jobs that end within these seconds are added up, for each device on its own. Only what is all here counts; what failed is said by the line on top.
+If the device needs somebody to do something, that stays there instead, and the files are on its page. In the narrow app a page covers the map, and then only
+the page of the device itself shows them.
+
+**Third step: Windows**, with the words and the row of the first step. A press on the message opens the app, where "Show" is; "Show in folder" is only on
+Linux. A Mac gets nothing new outside the app: a message needs one more permission there. Its Dock jumps when a file has come, as before.
 
 ## 21e: no crossing by accident
 

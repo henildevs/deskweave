@@ -2,7 +2,10 @@
 
 #![allow(dead_code)] // Shared across multiple integration test binaries; each uses a subset.
 
-#[cfg(all(target_os = "linux", any(feature = "notifications", feature = "icon")))]
+#[cfg(all(
+    target_os = "linux",
+    any(feature = "notifications", feature = "icon", feature = "kvm-portal")
+))]
 pub mod desktop;
 #[cfg(all(target_os = "macos", feature = "icon"))]
 pub mod mac_bar;

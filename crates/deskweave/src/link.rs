@@ -355,7 +355,7 @@ pub async fn connect_outgoing(
     };
 
     let stream = TlsStream::Server(tls_stream);
-    tokio::task::spawn_local(run_after_tls(
+    crate::task::spawn(run_after_tls(
         ctx,
         stream,
         addr,

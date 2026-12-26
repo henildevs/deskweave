@@ -85,6 +85,12 @@ class FarMouse:
             self.xtst.XTestFakeKeyEvent(self.display, code + 8, down, 0)
         self.x.XSync(self.display, 0)
 
+    def holds(self, code):
+        """Whether this key is pressed there."""
+        keys = ctypes.create_string_buffer(32)
+        self.x.XQueryKeymap(self.display, keys)
+        return bool(keys.raw[(code + 8) // 8] >> code % 8 & 1)
+
     def push(self, dx, done):
         end = time.monotonic() + 10
         while not done():

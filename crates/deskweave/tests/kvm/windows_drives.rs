@@ -563,7 +563,16 @@ fn what_is_held_hangs_on_no_side() {
     by_hand(VK_SCROLL, 0);
     by_hand(VK_SCROLL, KEYEVENTF_KEYUP);
     assert_eq!(get_kvm_status(&daemon)["locked"], false);
+
+    // AltGr that is held at the crossing goes there with the next key.
+    let alt_gr = 0xE038;
+    by_place(alt_gr, 0);
+    there.takes();
     there.enter();
+    tap(0x10); // Q
+    there.gets(&["key 100 down", "key 16 down", "key 100 up", "key 16 up"]);
+    by_place(alt_gr, KEYEVENTF_KEYUP);
+    wait_until("AltGr is up", || all_down().is_empty());
 
     // The emergency keys bring everything home, and none of them is left behind.
     for place in [0x1D, 0x38, 0xE05B, 0x01] {

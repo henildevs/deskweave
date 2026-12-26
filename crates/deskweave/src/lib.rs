@@ -25,7 +25,7 @@ mod dropped;
 pub mod features;
 #[cfg(feature = "files")]
 pub mod files;
-#[cfg(all(target_os = "linux", feature = "icon", feature = "files"))]
+#[cfg(all(not(target_os = "macos"), feature = "icon", feature = "files"))]
 mod files_say;
 pub mod fsutil;
 #[cfg(all(target_os = "linux", feature = "icon"))]
@@ -78,6 +78,7 @@ pub mod policy;
 #[path = "../tests/common/put_program.rs"]
 mod put_program;
 pub mod saving;
+mod task;
 pub mod tls;
 mod tray;
 pub mod trust;
