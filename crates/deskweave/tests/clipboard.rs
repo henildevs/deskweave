@@ -747,9 +747,13 @@ fn a_missing_computer_is_called_when_something_is_copied() {
     there.set_nonblocking(true).expect("nonblocking");
     let options = DaemonOptions {
         discovery_targets: there.local_addr().expect("address").to_string(),
+        allow: &["clipboard"],
         ..DaemonOptions::default()
     };
     let _daemon = DaemonGuard::start_in(tmp, options);
+    // macOS does not tell of a copy. We look for one only while somebody is there who gets it.
+    #[cfg(target_os = "macos")]
+    let _somebody = paired(&_daemon, &"b".repeat(32), "Somebody");
     thread::sleep(Duration::from_secs(1));
     assert!(there.accept().is_err(), "nothing was copied yet");
     let mut copies = 0;

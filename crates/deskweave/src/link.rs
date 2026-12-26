@@ -1372,6 +1372,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_device_that_says_goodbye_has_ended_its_link_itself() {
+        in_time(async {
+            let (_ctx, _id, theirs, (_tx, task)) = line(1000, 900).await;
+            drop(theirs);
+            assert_eq!(task.await.expect("no panic"), End::Theirs);
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn a_slow_device_keeps_its_link_and_one_that_takes_nothing_loses_it() {
         let test = async {
             let (_ctx, _id, mut theirs, (tx, task)) = line(1000, 900).await;
