@@ -70,6 +70,9 @@ const LINK_WAIT: Duration = Duration::from_secs(8);
 const FOLDER_WAIT: Duration = Duration::from_secs(5 * 60);
 /// While a device works on a folder, it says so this many times in that time: every 10 s.
 const BUSY_PER_WAIT: u32 = 30;
+/// Its next file can also be in a cloud drive, and then it needs minutes. So many times the limit for a silent
+/// connection a job is remembered that has not ended for its sender: 10 min.
+const SLOW_FILE: u32 = 20;
 /// So long after files were let go here, they can still begin to come. What comes later is something else.
 #[cfg(all(target_os = "linux", feature = "icon", feature = "drag"))]
 pub const DROP_WAIT: Duration = Duration::from_secs(10);
@@ -238,7 +241,8 @@ impl Job {
 /// does not hear of that, and goes on with the next file.
 struct Stopped {
     job: Job,
-    at: Instant,
+    /// Until then it can go on.
+    until: Instant,
 }
 
 /// The last file that a device announced.
@@ -923,9 +927,7 @@ impl Files {
         let name = name.map(|name| name::clean_name(name, false));
         let name = name.unwrap_or_else(|| packet::now_millis().to_string());
         let (files, bytes) = (number_of_files(packet), total_bytes(packet));
-        let goes_on = |s: &Stopped| {
-            s.job.goes_on(files, bytes, &name) && s.at.elapsed() < self.limits.timeout
-        };
+        let goes_on = |s: &Stopped| s.job.goes_on(files, bytes, &name) && Instant::now() < s.until;
         if state.stopped.get(device).is_some_and(goes_on) {
             debug!("files: {device} goes on with what was cancelled here");
             if size != Some(0) {
@@ -1278,12 +1280,15 @@ impl Files {
         match direction {
             In => {
                 let open = state.open_batch(&device);
-                if let Some(job) = open.and_then(|(_, batch)| batch.job.take()) {
-                    let stopped = Stopped {
-                        job,
-                        at: Instant::now(),
-                    };
-                    state.stopped.insert(device.clone(), stopped);
+                if let Some((_, batch)) = open
+                    && let Some(job) = batch.job.take()
+                {
+                    let mut wait = self.limits.timeout;
+                    if batch.is_idle() {
+                        wait *= SLOW_FILE; // Nobody hears that it was cancelled.
+                    }
+                    let until = Instant::now() + wait;
+                    state.stopped.insert(device.clone(), Stopped { job, until });
                 }
                 // While something waits or moves, the last file is not here yet.
                 if state.devices.contains_key(&device) {

@@ -2022,7 +2022,7 @@ fn what_is_cancelled_during_a_break_does_not_go_on_after_it() {
 
 #[test]
 fn another_transfer_is_welcome_after_a_cancel() {
-    let computer = Computer::start(&[SHORT_LIMIT]);
+    let computer = Computer::start(&[]);
     let phone = computer.device(0);
     let arrives = |name: &str, files: u64, bytes: u64| {
         let body = json!({ "filename": name, "numberOfFiles": files, "totalPayloadSize": bytes });
@@ -2031,14 +2031,28 @@ fn another_transfer_is_welcome_after_a_cancel() {
         wait_until("the file", || computer.has(name));
     };
     let cancel = || computer.cancel(&computer.transfers()[0]["id"]);
-    // Other bytes, another number of files, and the same ones after the limit.
-    for (n, files, bytes, pause) in [(0, 3, 4, 0), (1, 4, 3, 0), (2, 3, 3, 1600)] {
+    // Other bytes, and another number of files.
+    for (n, files, bytes) in [(0, 3, 4), (1, 4, 3)] {
         arrives(&format!("first {n}"), 3, 3);
         cancel();
-        thread::sleep(Duration::from_millis(pause));
         arrives(&format!("next {n}"), files, bytes);
         cancel();
     }
+}
+
+/// The sender still fetches the next file from a cloud drive, for longer than it may be silent.
+#[test]
+fn a_slow_file_does_not_come_after_a_cancel() {
+    let computer = Computer::start(&[SHORT_LIMIT]);
+    let phone = computer.device(0);
+    phone.offer_as(1, -1, one_of(2, "a"));
+    finish(phone.accept(), b"1");
+    wait_until("the first file", || computer.names() == ["a"]);
+    computer.cancel(&computer.transfers()[0]["id"]);
+    thread::sleep(Duration::from_millis(2100));
+    phone.offer_as(2, 1, one_of(2, "cloud"));
+    assert!(phone.is_refused());
+    assert_eq!(computer.names(), ["a"]);
 }
 
 #[test]
