@@ -163,6 +163,117 @@ def takes_back(far, hand):
     check("a hand here has it back while the other mouse trembles", not driving("B") and took < 2, f"after {took:.2f} s")
 
 
+def edge_program():
+    """Fills the screen, and says what it gets."""
+    import gi
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import Gdk, GLib, Gtk
+    names = {Gdk.EventType.BUTTON_PRESS: "press", Gdk.EventType.BUTTON_RELEASE: "release", Gdk.EventType.SCROLL: "scroll",
+             Gdk.EventType.KEY_PRESS: "key", Gdk.EventType.KEY_RELEASE: "up"}
+    say = lambda what: what and print("got", what, flush=True)
+    window = Gtk.Window(title="edge")
+    # The one of GTK is not everywhere as far as the edge.
+    close = Gtk.Button(label="close", halign=Gtk.Align.END, hexpand=True)
+    close.connect("clicked", lambda _: window.close())
+    title = Gtk.Box()
+    title.append(close)
+    window.set_titlebar(title)
+    all_events = Gtk.EventControllerLegacy(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+    all_events.connect("event", lambda it, _: say(names.get(it.get_current_event().get_event_type())) and False)
+    window.add_controller(all_events)
+    window.connect("close-request", lambda _: say("closed") or True)
+    window.maximize()
+    window.present()
+    print("shown", flush=True)
+    GLib.MainLoop().run()
+
+
+def used_at_the_edge(hand, width, title, **env):
+    """What the user does right after the pointer has touched the edge is for the program there. `title`: how high its title is."""
+    def click():
+        hand.button(True)
+        hand.button(False)
+
+    def twice():
+        click()
+        time.sleep(0.06)
+        click()
+
+    def drag():
+        hand.button(True)
+        for _ in range(10):
+            hand.by(-6, 0)
+            time.sleep(0.01)
+        hand.button(False)
+
+    def wheel():
+        for _ in range(3):
+            hand.wheel()
+            time.sleep(0.03)
+
+    def typed(*codes, gap=0.03):
+        """The next one goes down before the last one is up."""
+        for code, last in zip((*codes, None), (None, *codes)):
+            for key, down in (code, True), (last, False):
+                if key:
+                    hand.key(key, down)
+                    time.sleep(gap)
+
+    def held_key():
+        hand.key(30, True)
+        time.sleep(1)  # it repeats
+        hand.key(30, False)
+        for _ in range(10):
+            hand.by(-6, 0)
+            time.sleep(0.02)
+        click()
+
+    def held_button():
+        """The mouse goes on moving for longer than the edge may hold a button."""
+        hand.button(True)
+        for i in range(160):
+            hand.by(-6 if i % 2 else 3, 0)
+            time.sleep(0.025)
+        typed(30)
+        hand.button(False)
+
+    got = lambda: [line[4:] for line in open(f"{DIR}/edge.log", errors="replace").read().splitlines() if line.startswith("got ")]
+    program = start("edge", [sys.executable, os.path.abspath(__file__), BIN], **env)
+    wait("program", lambda: lines("edge", "shown"))
+    time.sleep(2)
+    is_all = lambda want: lambda now: now == want
+    for what, after, y, do, is_right in (
+            ("a click", 0.1, 400, click, is_all("press release")),
+            ("a later click", 0.3, 400, click, is_all("press release")),
+            ("a double click", 0.1, 400, twice, is_all("press release press release")),
+            ("the wheel", 0.1, 400, wheel, is_all("scroll scroll scroll")),
+            ("what is typed", 0.1, 400, lambda: [typed(key) for key in (30, 31, 32)], is_all("key up key up key up")),
+            ("a drag that begins there", 0.1, 400, drag, is_all("press release")),
+            ("the button that closes it", 0.1, title, click, is_all("press release closed")),
+            # What comes at once ends the push, and is lost, but not what comes then.
+            ("fast typing during a push", 0.005, 400, lambda: typed(*range(30, 38)), lambda now: now.count("key") >= 7),
+            ("a click after a held key", 0.005, 400, held_key, lambda now: now.endswith("press release")),
+            ("what is typed with a button held", 0.005, 400, held_button, lambda now: "key up" in now)):
+        bad = []
+        for _ in range(3):
+            hand.to(width - 301, y)
+            time.sleep(0.7)
+            before = len(got())
+            for _ in range(34):  # 40 pixels against the edge, which is no push yet
+                hand.by(10, 0)
+                time.sleep(0.004)
+            time.sleep(after)
+            do()
+            now = lambda: " ".join(got()[before:])
+            comes(lambda: is_right(now()), 1)
+            time.sleep(0.05)
+            if not is_right(now()) or driving():
+                bad.append(now())
+        check(f"{what} at the edge reaches the program", not bad, bad or "")
+    program.kill()
+    program.wait()
+
+
 def run(main):
     try:
         main()
@@ -178,3 +289,7 @@ def run(main):
                 p.kill()
     log("failed:" if failed else "all good", *failed)
     sys.exit(bool(failed))
+
+
+if __name__ == "__main__":
+    edge_program()

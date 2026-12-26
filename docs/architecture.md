@@ -459,6 +459,11 @@ holds changed copies of other people's packages, each with its licence and the r
     edge begins a look: what it sends waits, and what still moves after 250 ms is a hand here, which ends the control. A look
     without a hand is over after 40 ms, and the next one comes 300 ms after it began at the earliest. Tried on GNOME 46 and 51,
     on sway and on KDE 6.8.
+  - On GNOME and KDE the edge takes the whole input when the pointer touches it, and only so Weave learns of a push. It gives it back
+    when the hand stops: at the first touch at once, and during a push after twice the time between two motions (10 to 60 ms,
+    `hold` in `wayland_capture.rs`). What was pushed counts on for 0.6 s. With more than 60 ms between all motions nothing goes over; a slow mouse has
+    8 ms. The first key or step of the wheel in the middle of a push is lost. A button that is pressed there does nothing until it is let go,
+    for 3 s at most.
   - Who has to stay out after a hand here ended the control, and how long, is decided in one place for all systems (`Sending::refuses`, for each
     computer on its own). It goes only by how soon the hand has to do it again, and by how short the
     visit was, as Wayland does not tell whether the hand still moves. A wait is a
