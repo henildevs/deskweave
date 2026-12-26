@@ -18,7 +18,6 @@ use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -611,9 +610,6 @@ fn may_show(next: &mut Instant, burst: u32, now: Instant) -> bool {
     allowed
 }
 
-/// One type for both tasks: each type of task adds 5 KB to the program.
-type Task = Pin<Box<dyn Future<Output = ()>>>;
-
 /// What exists only while receiving is on.
 struct Running {
     registry: Weak<RefCell<Registry>>,
@@ -729,7 +725,7 @@ impl Notifications {
             let _call = calls.acquire().await;
             let _ = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((ip, port))).await;
         };
-        tasks.all.spawn_local(Box::pin(icon) as Task);
+        tasks.all.spawn_local(crate::task::boxed(icon));
     }
 
     /// Without a desktop, so that a test can see what arrives.
@@ -871,7 +867,7 @@ fn start(ctx: &LinkContext, limits: PayloadLimits, icons: PathBuf) {
     let pop_ups = match crate::dbus::bus_path() {
         Ok(bus) => {
             let (registry, wake) = (Rc::clone(&ctx.registry), Rc::clone(&all.store.wake));
-            Some(tokio::task::spawn_local(linux::run(registry, wake, bus)))
+            Some(crate::task::spawn(linux::run(registry, wake, bus)))
         }
         Err(problem) => {
             all.problem = Some(problem);
@@ -913,7 +909,7 @@ impl Registry {
             // A computer never lists its notifications again, so it keeps those it has.
             let registry = Weak::clone(&running.registry);
             let sync = sync(registry, device.to_owned(), running.sync_step);
-            tasks.all.spawn_local(Box::pin(sync) as Task);
+            tasks.all.spawn_local(crate::task::boxed(sync));
             let entries = self.notifications.store.of(device);
             entries.for_each(|e| e.unconfirmed = true);
         }

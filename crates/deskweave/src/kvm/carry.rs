@@ -230,7 +230,7 @@ async fn run(system: &Arc<dyn System>, job: Job) -> Found {
     rx.await.unwrap_or_else(|_| Err("no answer".into()))
 }
 
-/// Boxed as in `files`, for the same reason.
+/// Boxed as in `task`.
 pub fn spawn(future: Pin<Box<dyn Future<Output = ()>>>) {
     tokio::task::spawn_local(future);
 }
@@ -268,7 +268,7 @@ pub async fn take(
     Ok((paths, clicks))
 }
 
-/// Boxed as in `files`, for the same reason.
+/// Boxed as in `task`.
 pub type Taking = Pin<Box<dyn Future<Output = Result<Taken, Reason>>>>;
 
 /// A drag that pushes at an edge, and is asked about or ends now.

@@ -43,7 +43,7 @@ pub struct Tray {
 pub fn start(app: &Rc<AppState>, shutdown: &Rc<Notify>, is_test: bool) -> Option<JoinHandle<()>> {
     app.features.check(features::ICON).ok()?;
     let (app, shutdown) = (Rc::clone(app), Rc::clone(shutdown));
-    Some(tokio::task::spawn_local(async move {
+    Some(crate::task::spawn(async move {
         let changes = app.link_ctx.registry.borrow().changes.clone();
         let press = |press| pressed(&app, &shutdown, press);
         let stops = || app.tray.ends.get();
@@ -189,7 +189,7 @@ fn pressed(app: &Rc<AppState>, shutdown: &Notify, press: icon::Press) {
         }
         icon::Press::Pause(on) => {
             let app = Rc::clone(app);
-            tokio::task::spawn_local(async move {
+            crate::task::spawn(async move {
                 match set_paused(&app, on).await {
                     Ok(None) => {}
                     Ok(Some(reason)) => warn!("{}", reason.text),
@@ -261,7 +261,7 @@ fn start_window(app: &Rc<AppState>, mut command: std::process::Command) {
         Ok((mut ended, mut window)) => {
             app.tray.window_runs.set(true);
             let app = Rc::clone(app);
-            tokio::task::spawn_local(async move {
+            crate::task::spawn(async move {
                 while matches!(window.try_wait(), Ok(None)) {
                     ended.recv().await;
                 }
