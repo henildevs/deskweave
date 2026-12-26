@@ -128,6 +128,11 @@ What a person sees: open the lid, and the other computer is there before the han
 **First step: Linux, outside the app** (`files_say.rs`).
 
 - One message for each device and direction, for all that ended since the last one. A job of which one file failed is one: its rest is waited for.
+  It waits until nothing moves any more and two seconds were quiet, so many small jobs after each other are one message.
+- Who said five and sent two has not sent all: after 10 seconds, or when it is gone, the transfer has failed with `incomplete`, and says how many are here.
+  If the others still come, they join it. A phone or an older Weave that never says how many there are can only be told about what came.
+- "Sent" means today that the bytes have left. The other side confirms only a folder, so a receiver that is killed in the middle of a small file still
+  counts as one that got it. That needs a change of the protocol, later, and until then no message outside the app claims that ordinary files were sent.
 - It shares one row with the messages about who comes and goes (18c): 10 seconds between two, and the files first, as they say why something is missing. What
   is told there is not told again as "Some files did not arrive.", and that line stays for the systems without this step.
 - The next message about files takes the place of the one before. It stays in the list of the desktop, as it is still true later.

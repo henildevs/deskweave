@@ -710,6 +710,48 @@ fn files_that_came_have_one_pop_up_that_shows_them() {
     );
 }
 
+/// A program sends fifty, each for itself. That is one word at the end.
+#[test]
+#[cfg(feature = "files")]
+fn fifty_files_after_each_other_have_one_pop_up() {
+    let desktop = Desktop::start(PLASMA);
+    let mut options = options(&desktop);
+    // One second of quiet, and five between two pop-ups.
+    options.env.push(("DESKWEAVE_AWAY_MS", "7500".to_owned()));
+    let daemon = DaemonGuard::start(options);
+    let peer = RawLinkPeer::connect_and_pair(&daemon, &"a".repeat(32), "Desk");
+    for n in 0..50 {
+        files_come(&peer, &[&n.to_string()]);
+        thread::sleep(Duration::from_millis(150));
+    }
+    let shown = desktop.wait_for(1);
+    assert_eq!(shown.title, "50 files are in Downloads");
+    thread::sleep(Duration::from_secs(2));
+    assert_eq!(titles(&desktop).len(), 1);
+}
+
+#[test]
+#[cfg(feature = "files")]
+fn a_sender_that_stops_is_told_with_what_is_here() {
+    let desktop = Desktop::start(PLASMA);
+    let mut options = options(&desktop);
+    options.env.push(("DESKWEAVE_AWAY_MS", "500".to_owned()));
+    options
+        .env
+        .push(("DESKWEAVE_FILES_BATCH_GAP_MS", "300".to_owned()));
+    let daemon = DaemonGuard::start(options);
+    let peer = RawLinkPeer::connect_and_pair(&daemon, &"a".repeat(32), "Desk");
+    for name in ["1", "2"] {
+        let body = json!({ "filename": name, "numberOfFiles": 5 });
+        let body = body.as_object().cloned().expect("a map");
+        peer.send(&Packet::new(packet::TYPE_SHARE, body));
+    }
+    let shown = desktop.wait_for(1);
+    let why = "From Desk. 3 have not come. The connection broke off, or it was stopped there.";
+    assert_eq!((&*shown.title, &*shown.body), ("2 of 5 files arrived", why));
+    assert_eq!(shown.actions, ["show", "Show in folder"]);
+}
+
 /// The app says it itself then.
 #[test]
 #[cfg(feature = "files")]

@@ -166,13 +166,13 @@ fn look_who_is_here(app: &AppState, view: Option<&mut icon::View>, away: Duratio
     // Before a computer that goes: that is why its files did not come, and then nobody has to say it twice.
     #[cfg(all(target_os = "linux", feature = "files"))]
     {
-        let free = arrivals.free_at();
         // The pop-up about the pointer waits for nobody.
-        let is_free = now >= free && !arrivals.is_lost(&lost);
-        if let Some(news) = crate::files_say::news(app, registry, is_free) {
-            match is_free {
-                true => arrivals.say(now, news),
-                false => view.again = view.again.into_iter().chain(arrivals.at(free)).min(),
+        if !arrivals.is_lost(&lost) {
+            let from = arrivals.at(arrivals.free_at());
+            match crate::files_say::news(app, registry, away * 2 / 15, from) {
+                Ok(Some(news)) => arrivals.say(now, news),
+                Ok(None) => {}
+                Err(at) => view.again = view.again.into_iter().chain([at]).min(),
             }
         }
     }

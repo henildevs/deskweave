@@ -376,8 +376,13 @@ pub fn not_sent(files: usize) -> String {
         _ => format!("{files} were not sent"),
     }
 }
-pub fn came(is_folder: bool, files: u64, size: &str, when: &str) -> String {
+/// `missing`: so many more were to come.
+pub fn came(is_folder: bool, files: u64, missing: u64, size: &str, when: &str) -> String {
     let more = files.max(1) - 1;
+    let size = &match missing {
+        0 => size.to_owned(),
+        _ => format!("{missing} missing, {size}"),
+    };
     match (is_folder, more) {
         (false, 0) => format!("{size}, {when}"),
         (true, 0) => format!("Folder, {size}, {when}"),
@@ -430,8 +435,18 @@ pub fn not_from_here(n: usize) -> String {
 }
 /// They were dropped, and something else is still on its way.
 pub const IS_NEXT: &str = "This is sent next.";
-pub fn not_all_from(it: &str) -> String {
-    format!("Not everything from {} has arrived.", the(it))
+/// `known`: how many are here, and how many there were to be. `None`: more may still come.
+pub fn not_all_from(it: &str, known: Option<(u64, u64)>) -> String {
+    let it = the(it);
+    match known {
+        Some((0, 1)) => format!("A file from {it} did not arrive."),
+        Some((0, files)) => format!("{files} files from {it} did not arrive."),
+        Some((done, files)) if done < files => {
+            let rest = files - done;
+            format!("{done} of {files} files from {it} arrived, {rest} did not.")
+        }
+        _ => format!("Not everything from {it} has arrived."),
+    }
 }
 pub const STOPPED: &str = "Stopped. Not everything has arrived.";
 
@@ -804,6 +819,10 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             "The rest of them may not have arrived.",
         ),
         "timeout" => ("It took too long", "Try again."),
+        "incomplete" => (
+            "It stopped in the middle",
+            "It was stopped there, or the connection broke off.",
+        ),
         "image_failed" => ("A copied image did not arrive", "Copy it once more."),
         "not_saved" => (
             "This could not be saved",

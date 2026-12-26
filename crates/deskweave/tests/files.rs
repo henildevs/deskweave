@@ -244,6 +244,7 @@ fn why(error: &str) -> Option<&'static str> {
         ("what came is not a folder", "broken_off"),
         ("Permission denied", "cannot_read"),
         ("left out", "left_out"),
+        ("other files did not come", "incomplete"),
         ("not enough free disk space", "disk_full"),
         ("does not take files", "peer_refused"),
     ];
@@ -784,8 +785,9 @@ fn a_batch_ends_when_its_files_do_not_come() {
     phone.announce_of(5, "1", 0);
     phone.announce_of(5, "2", 0);
     wait_until("two files", || computer.names().len() == 2);
-    let done = computer.wait_for("done"); // nothing that came has failed
-    assert_eq!((&done["files"], &done["filesDone"]), (&json!(5), &json!(2)));
+    let part = computer.wait_for("failed");
+    assert_eq!((&part["files"], &part["filesDone"]), (&json!(5), &json!(2)));
+    assert_eq!(part["why"], "incomplete");
     phone.announce_of(1, "3", 0);
     wait_until("a new transfer", || computer.transfers().len() == 2);
 
@@ -795,6 +797,98 @@ fn a_batch_ends_when_its_files_do_not_come() {
     let body = json!({ "numberOfFiles": 1, "totalPayloadSize": 0 });
     phone.send(packet::TYPE_SHARE_UPDATE, body, None);
     computer.wait_for("done");
+}
+
+/// Two of five files are here. Then nothing more comes, or its link ends, or it is gone in the middle of the third.
+#[test]
+fn a_sender_that_stops_has_not_sent_everything() {
+    for case in ["stopped", "no network", "killed"] {
+        let computer = Computer::start(&[("DESKWEAVE_FILES_BATCH_GAP_MS", "500")]);
+        let mut sender = computer.device(0);
+        sender.announce_of(5, "1", 0);
+        sender.announce_of(5, "2", 1);
+        finish(sender.accept(), b"2");
+        wait_until("two files", || computer.names() == ["1", "2"]);
+        match case {
+            "stopped" => {}
+            "no network" => sender.hang_up(),
+            _ => {
+                sender.announce_of(5, "3", 1000);
+                let mut stream = sender.accept();
+                stream.write_all(b"3").expect("send");
+                drop((sender, stream));
+            }
+        }
+        let part = computer.wait_for("failed");
+        let why = if case == "killed" {
+            "broken_off"
+        } else {
+            "incomplete"
+        };
+        assert_eq!(part["why"], why, "{case}");
+        let counts = (&part["filesDone"], &part["files"]);
+        assert_eq!(counts, (&json!(2), &json!(5)), "{case}");
+        assert_eq!(computer.names(), ["1", "2"], "{case}");
+    }
+    // One that never says how many there are: each is all that is known.
+    let computer = Computer::start(&[]);
+    let phone = computer.device(0);
+    for name in ["1", "2"] {
+        phone.share(json!({ "filename": name }));
+        wait_until("it is here", || computer.names().contains(&name.to_owned()));
+        let done = computer.wait_for("done");
+        assert_eq!((&done["filesDone"], &done["files"]), (&json!(1), &json!(1)));
+    }
+}
+
+/// The other side of the same: who sends says how many went, and not that all did.
+#[test]
+fn a_receiver_that_goes_has_not_got_everything() {
+    for case in ["no network", "killed"] {
+        let computer = Computer::sending(&[("DESKWEAVE_PAYLOAD_TIMEOUT_MS", "1000")]);
+        let mut receiver = computer.device(0);
+        // The second one is larger than what the system keeps on its way: that counts as sent (plan 21).
+        let long = computer.long_file();
+        let files = [computer.file("1", b"1"), long, computer.file("3", b"3")];
+        let id = computer.send(&receiver.peer.id, &files);
+        assert!(receiver.fetch(&receiver.share_number(0)).rest().1);
+        let second = receiver.share_number(1);
+        if case == "killed" {
+            let mut stream = receiver.fetch(&second);
+            stream.0.read_exact(&mut [0; 1000]).expect("a part");
+            drop((receiver, stream));
+        } else {
+            receiver.hang_up();
+        }
+        wait_until("it fails", || computer.transfer(id)["state"] == "failed");
+        let part = computer.transfer(id);
+        let counts = (&part["filesDone"], &part["files"]);
+        assert_eq!(counts, (&json!(1), &json!(3)), "{case}: {part}");
+    }
+}
+
+/// The second of four breaks off, and its sender goes on with the third. None of them is missing twice.
+#[test]
+fn who_goes_on_after_a_failure_has_no_others_missing() {
+    let computer = Computer::start(&[("DESKWEAVE_FILES_BATCH_GAP_MS", "500")]);
+    let phone = computer.device(0);
+    phone.offer_as(1, 1, one_of(4, "a"));
+    finish(phone.accept(), b"1");
+    phone.offer_as(2, 1, one_of(4, "b"));
+    drop(phone.accept());
+    computer.wait_for("failed");
+    for (id, name) in [(3, "c"), (4, "d")] {
+        phone.offer_as(id, 1, one_of(4, name));
+        finish(phone.accept(), b"1");
+    }
+    let rest = computer.wait_for("done");
+    assert_eq!((&rest["filesDone"], &rest["files"]), (&json!(2), &json!(2)));
+    let first = &computer.transfers()[1];
+    assert_eq!(
+        (&first["filesDone"], &first["files"]),
+        (&json!(1), &json!(4))
+    );
+    assert_eq!(computer.names(), ["a", "c", "d"]);
 }
 
 /// After a file that failed, those that wait go on in a batch of their own.
@@ -2220,7 +2314,8 @@ fn a_slow_file_joins_those_before_it() {
         phone.offer_as(id, 1, one_of(3, name));
         finish(phone.accept(), b"1");
         wait_until("the file", || computer.has(name));
-        computer.wait_for("done"); // nothing came for a while
+        let state = if name == "b" { "done" } else { "failed" };
+        computer.wait_for(state); // nothing came for a while
     }
     let transfers = computer.transfers();
     assert_eq!(transfers.len(), 1);

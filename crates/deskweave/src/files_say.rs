@@ -5,6 +5,7 @@
 //! (`dropped.rs`), with the same words.
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use crate::app::AppState;
 use crate::arrivals::News;
@@ -13,12 +14,19 @@ use crate::features::Reason;
 use crate::files::Dropped;
 use crate::packet::is_harmful;
 
-/// What nobody has said yet. `None`: nothing. `takes`: it is shown now.
-pub fn news(app: &AppState, registry: &Registry, takes: bool) -> Option<News> {
-    let files = app.files.as_ref().ok()?;
+/// What nobody has said yet, or when that can be said: not before `from`, and when a device was quiet for `quiet`.
+pub fn news(
+    app: &AppState,
+    registry: &Registry,
+    quiet: Duration,
+    from: Option<Instant>,
+) -> Result<Option<News>, Instant> {
+    let Ok(files) = &app.files else {
+        return Ok(None);
+    };
     if app.tray.is_in_front.get() && app.window.borrow().strong_count() > 0 {
         files.told(None);
-        return None;
+        return Ok(None);
     }
     let waits = |_device: &str, _comes: bool| {
         // Its own pop-up may still find out that these are the ones.
@@ -28,18 +36,20 @@ pub fn news(app: &AppState, registry: &Registry, takes: bool) -> Option<News> {
         }
         false
     };
-    let (device, comes, files) = files.untold(&waits, takes)?;
+    let Some((device, comes, files)) = files.untold(&waits, quiet, from)? else {
+        return Ok(None);
+    };
     let name = registry.shown_name(&device).unwrap_or("?");
     let (title, body) = match comes {
         true => ended(name, &files),
         false => sent(name, &files),
     };
-    Some(News {
+    Ok(Some(News {
         number: 0,
         title,
         body,
         files: Some(files.paths),
-    })
+    }))
 }
 
 /// How it ended: the title and the text.
@@ -52,12 +62,28 @@ pub fn ended(from: &str, dropped: &Dropped) -> (String, String) {
         let title = format!("{all} {are} in {}", name_of(folder));
         return (title, format!("From {from}."));
     }
-    // After a file that fails, the others go on in a transfer of their own: nobody knows yet how many come.
-    let title = match files {
-        1 => format!("{all} did not arrive"),
+    let why = why(dropped.error.as_ref(), files);
+    if done > 0 && done < files {
+        let title = format!("{done} of {files} files arrived");
+        // They may still come, if it is only slow there.
+        let is_late = dropped
+            .error
+            .as_ref()
+            .is_some_and(|e| e.why == Some("incomplete"));
+        let not = match (is_late, files - done) {
+            (false, _) => "did not",
+            (true, 1) => "has not come",
+            (true, _) => "have not come",
+        };
+        let body = format!("From {from}. {} {not}. {why}", files - done);
+        return (title, body);
+    }
+    let title = match (files, done) {
+        (1, _) => format!("{all} did not arrive"),
+        (_, 0) => format!("The {all} did not arrive"),
+        // More came than the sender had said.
         _ => format!("Not all of the {all} arrived"),
     };
-    let why = why(dropped.error.as_ref(), files);
     (title, format!("From {from}. {why}"))
 }
 
@@ -106,7 +132,7 @@ pub fn count(files: u64, folders: u64) -> String {
 /// For people. The window has more words for the same.
 fn why(error: Option<&Reason>, files: u64) -> String {
     let Some(error) = error else {
-        return "The rest did not come.".to_owned();
+        return WRONG.to_owned();
     };
     let text = match error.why {
         Some("disk_full") => "The disk here is full.",
@@ -116,7 +142,7 @@ fn why(error: Option<&Reason>, files: u64) -> String {
             "It could not be fetched. A firewall there may block it."
         }
         Some("no_answer") => "They could not be fetched. A firewall there may block it.",
-        Some("broken_off" | "timeout") => BROKEN_OFF,
+        Some("broken_off" | "timeout" | "incomplete") => BROKEN_OFF,
         Some("left_out") => "There were too many at once.",
         // Its own text is for the log, and for the window.
         _ => WRONG,
@@ -182,19 +208,24 @@ pub mod tests {
             pair("3 folders are in Down loads", "From Studio.")
         );
         let mut some = dropped(3, 2, done);
-        let rest = "From Studio. The rest did not come.";
-        assert_eq!(say(&some), pair("Not all of the 3 files arrived", rest));
+        some.error = Some(Reason::new("incomplete", "x"));
+        let rest =
+            "From Studio. 1 has not come. The connection broke off, or it was stopped there.";
+        assert_eq!(say(&some), pair("2 of 3 files arrived", rest));
         some.error = Some(Reason::new("disk_full", "not enough free disk space"));
         let full = "From Studio. The disk here is full.";
-        for done in [0, 2, 3] {
+        for (done, title) in [
+            (0, "The 3 files did not arrive"),
+            (3, "Not all of the 3 files arrived"),
+        ] {
             some.done = done;
-            assert_eq!(say(&some), pair("Not all of the 3 files arrived", full));
+            assert_eq!(say(&some), pair(title, full));
         }
         (some.files, some.done) = (1, 0);
         assert_eq!(say(&some), pair("1 file did not arrive", full));
         for (files, title, it) in [
             (1, "1 file did not arrive", "It"),
-            (3, "Not all of the 3 files arrived", "They"),
+            (3, "The 3 files did not arrive", "They"),
         ] {
             let body = "could not be fetched. A firewall there may block it.";
             (some.files, some.error) = (files, Some(Reason::new("no_answer", "x")));

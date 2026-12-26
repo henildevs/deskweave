@@ -23,6 +23,9 @@
 - On Linux a short message says when files have come, from a computer or a phone: "3 files are in Downloads", with "Show in folder". Before, only files that
   you dragged over the edge had one. It also comes when files did not arrive or were not sent, with the reason, also for those from the menu of the file
   manager. While the app is in front it stays away, and it never names a file, as it can stand on a locked screen.
+- A sender that stops in the middle no longer counts as if all had arrived. On every system the app says it, and on Linux the message, too: "2 of 5 files
+  arrived", how many have not come, and why.
+- A program that sends fifty files one after the other gives one message at the end, not fifty.
 - If that folder is not there any more, "Show in folder" says so.
 
 **Connecting, to its end**

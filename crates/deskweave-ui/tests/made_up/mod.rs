@@ -605,17 +605,17 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
                 line(
                     "files",
                     "Invoice March.pdf",
-                    w::came(false, 1, "1.2 MB", "just now"),
+                    w::came(false, 1, 0, "1.2 MB", "just now"),
                 ),
                 line(
                     "folder",
                     "site.old",
-                    w::came(true, 1, "3.1 MB", "7 minutes ago"),
+                    w::came(true, 1, 0, "3.1 MB", "7 minutes ago"),
                 ),
                 line(
                     "files",
                     "IMG_2041.jpg",
-                    w::came(false, 12, "48.0 MB", "2 hours ago"),
+                    w::came(false, 12, 3, "48.0 MB", "2 hours ago"),
                 ),
             ];
             if name == "arrived" {
