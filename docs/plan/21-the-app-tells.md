@@ -77,10 +77,14 @@ these that is true:
 **The steps,** the same on every system: the code, "What should work between them?", **"Where does it stand?"**, "One moment" while the other side has
 not said yes, "Try it", "That works". `connecting.rs` chooses the step, `pair()` in `state.rs` draws it.
 
-- **The permission is asked for inside the steps.** Before "Turn on all three" one sentence says that the desktop asks, at the latest when both have
-  said yes, that it asks for Weave, and how often: once or twice on GNOME and KDE, for macOS that a switch has to be turned on. While it asks, after a
-  no, or when macOS has not allowed it yet, the left half says that instead of "Try it", with "Ask again" or "Try again", and "Later". After the yes
-  it goes on by itself. Nobody is told to push the pointer while it cannot go over.
+- **The permission is asked for inside the steps.** Before "Turn on all three" one sentence says that the desktop asks, how often at most, that it may not
+  name Weave, and what to press there; for macOS that a switch has to be turned on. That has to stand before: the dialog of the desktop lies over the
+  app. It stands in the left half, which is this computer, on GNOME with a drawing of the switch and the button. Seen on real desktops: GNOME 46 and 51
+  want a switch and then "Share", KDE Plasma 6.8 has "Allow", with a box for the next time. The names of buttons are said only in English, and a
+  desktop that nobody has looked at gets the general words (`yes_on` in `words.rs`). While it asks, after a no, or when macOS has not
+  allowed it yet, the left half says that instead of "Try it", in short lines that stay readable beside the dialog, with "Ask again" or "Try again", and "Later". After the yes it goes on by itself.
+  Nobody is told to push the pointer while it cannot go over. The sentence before names no moment: the question for the edges comes only when both
+  have said yes.
 - **The place is asked for, never guessed.** A picture with this computer in the middle and four places round it; a taken one shows who stands there.
   Who says yes first is asked. The other one waits a moment for what was told, and goes on with the opposite place.
   If it is told of none, or there is an older version, it asks, too.

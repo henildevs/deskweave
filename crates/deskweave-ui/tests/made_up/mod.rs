@@ -130,6 +130,7 @@ pub const NAMES: &[&str] = &[
     "waiting",
     "what",
     "what-asks",
+    "what-asks-gnome",
     "where",
     "where-taken",
     "where-asks",
@@ -308,8 +309,9 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
         "waiting" => Open::Pair(Step::Waiting(other(), 0.7)),
         "what" => Open::Pair(Step::What(other())),
         // The desktop of this computer wants a yes for it.
-        "what-asks" => {
-            known.asks = Asks::Desktop;
+        "what-asks" | "what-asks-gnome" => {
+            let desktop = if name == "what-asks" { "KDE" } else { "GNOME" };
+            known.asks = Asks::Desktop(w::yes_on(desktop, "en_US.UTF-8"));
             Open::Pair(Step::What(other()))
         }
         "where" | "where-taken" | "where-asks" => {

@@ -112,6 +112,14 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "what-asks-gnome",
+        &[
+            BACK,
+            ("Turn on all three", "All mac"),
+            ("Let me choose", "Choose mac"),
+        ],
+    ),
+    (
         "where",
         &[
             BACK,
@@ -410,7 +418,7 @@ fn every_switch_and_icon_says_what_it_does() {
             .collect();
         let words = match c.name {
             "phone" | "messages" | "no-folders" => &["notifications", "clipboard", "files"][..],
-            "what" | "what-asks" => &["drag"],
+            "what" | "what-asks" | "what-asks-gnome" => &["drag"],
             _ => &["control", "clipboard", "files", "drag", "be-controlled"],
         };
         let to = |state: &Switch| if *state == Switch::Off { "on" } else { "off" };

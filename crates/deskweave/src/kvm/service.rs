@@ -17,8 +17,9 @@ use super::{Allowed, KvmCtl, KvmManager, lane};
 use crate::devices::{KvmEvent, Registry};
 use crate::identity::KvmConfig;
 
-/// How long turning something on waits for the backends. After it the status says "starting".
-const START_WAIT: Duration = Duration::from_secs(2);
+/// How long turning something on waits for the backends. After it the status says "starting". Not longer: the dialog of
+/// the desktop is there by then, and the app says only after this what it is about.
+const START_WAIT: Duration = Duration::from_secs(1);
 /// Longer than a backend may take to close, so that all is closed when "off" is answered.
 const STOP_WAIT: Duration = Duration::from_secs(3);
 /// So that an error of the lane that lasts does not keep the processor busy. Meanwhile all goes over TLS.
