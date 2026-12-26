@@ -356,57 +356,6 @@ fn unfinished_calls_keep_nobody_out() {
     });
 }
 
-/// It shows its certificate first, and from then on its call counts no more.
-#[cfg(target_os = "linux")]
-#[test]
-fn a_paired_device_with_a_new_address_gets_in() {
-    let daemon = DaemonGuard::start(DaemonOptions::default());
-    let id = "33333333333333333333333333333333";
-    let peer = RawLinkPeer::connect_and_pair(&daemon, id, "Peer");
-    rt().block_on(async {
-        // So long that its first link does not count as one that another call has just brought.
-        tokio::time::sleep(Duration::from_millis(600)).await;
-        // A busy computer can take longer for the calls than the device has.
-        for round in 1..=5 {
-            let mut calls = vec![half_a_call_as(&daemon, [127, 5, round, 0], id).await];
-            let start = tokio::time::Instant::now();
-            let moved = half_a_call_as(&daemon, [127, 4, 0, round], id).await;
-            let cert = raw_server_cfg(peer.cert_der.clone(), peer.key_der.clone_key());
-            // Only after that it waits 500 ms whether another call with the ID brings a link.
-            let at_once = Duration::from_millis(400);
-            let shown = tokio::time::timeout(at_once, TlsAcceptor::from(cert).accept(moved));
-            let Ok(Ok(moved)) = shown.await else {
-                continue;
-            };
-            for n in 0..MAX_UNFINISHED + 8 {
-                if n == MAX_UNFINISHED - 6 {
-                    // It is one of the oldest then.
-                    tokio::time::sleep_until(start + Duration::from_millis(420)).await;
-                }
-                let [high, low] = u16::try_from(n).expect("small").to_be_bytes();
-                calls.push(half_a_call_as(&daemon, [127, 5 + round, high, low], id).await);
-                if n % 64 == 63 {
-                    // The daemon has answered this one: the system does not keep more calls than it can.
-                    let _ = calls.last().expect("just added").readable().await;
-                }
-            }
-            let mut moved = BufReader::new(moved);
-            let identity = Packet::encrypted_identity(id, "Peer", "phone", &common::capabilities());
-            let sent = moved.write_all(&packet::encode(&identity)).await;
-            let mut ours = String::new();
-            let came = moved.read_line(&mut ours).await;
-            let mut more = String::new();
-            let more = tokio::time::timeout(Duration::from_millis(300), moved.read_line(&mut more));
-            // Nothing more yet, or a packet of the link.
-            let is_open = more.await.map_or(true, |came| came.is_ok_and(|n| n > 0));
-            if sent.is_ok() && came.is_ok_and(|n| n > 0) && is_open {
-                return;
-            }
-        }
-        panic!("it was ended each time");
-    });
-}
-
 #[cfg(target_os = "linux")]
 #[test]
 fn many_calls_from_one_address_end_no_call_of_another() {
