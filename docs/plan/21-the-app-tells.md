@@ -123,6 +123,10 @@ What a person sees: open the lid, and the other computer is there before the han
   side, or the desktop stopped telling us of copies; then the line on the map says "The clipboard is stuck". First find out whether it can happen.
 - **Measured:** seconds until the first crossing works again, a table of system, direction and cause, before and after. By a script where that can be
   done in a container or on GitHub's machines, by hand where a real lid is needed.
+- **Decided:** a missing computer is called when the network changes, when the app opens, when something is copied that is shared, and when a file is to
+  go. Not when the pointer pushes at the edge: for that Weave would have to watch the pointer while nobody is there. And no call repeats at rest.
+- **What remains:** a break somewhere in the middle of the network, that neither computer notices and that lasts longer than about two minutes. Nobody
+  calls then until one of those four things happens.
 
 ## 21d: files say when they are there
 
