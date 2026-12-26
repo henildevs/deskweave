@@ -868,7 +868,7 @@ fn a_phone_can_answer_the_second_request() {
     assert_eq!(items(&daemon)[0]["n"], 2, "it never went away");
 }
 
-/// Offers of icons that nobody answers hold only a few sockets, and all are in the list.
+/// Offers of icons that nobody answers hold only a few sockets and little memory, and all are in the list.
 #[test]
 #[cfg(target_os = "linux")]
 fn icon_offers_cannot_use_up_the_sockets() {
@@ -890,11 +890,20 @@ fn icon_offers_cannot_use_up_the_sockets() {
         ..Default::default()
     });
     let phone = Device::phone(&daemon, 1, "Phone");
+    let idle = own_memory_kib(&daemon);
     for n in 0..40 {
-        phone.offer(json!({ "id": n }), 1000, port);
+        let mut packet = news(json!({ "id": n }));
+        packet.with_payload_info(1000, port);
+        // Nobody needs this, and 26 of them would be 13 MB.
+        let info = packet.payload_transfer_info.as_mut().expect("set");
+        info.insert("more".to_owned(), json!("x".repeat(500_000)));
+        phone.peer.send(&packet);
     }
     phone.sync();
     assert_eq!(items(&daemon).len(), 40);
+    let more = own_memory_kib(&daemon).saturating_sub(idle);
+    println!("MORE {more}");
+    assert!(more < 5_000, "{more} KiB more");
     // Four at once, until the 3 s are over. Then the 26 that a phone can have open are called to
     // end its wait, some of them twice.
     let next = |seconds| calls.recv_timeout(Duration::from_secs(seconds));

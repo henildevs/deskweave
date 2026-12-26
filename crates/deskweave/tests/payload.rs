@@ -5,6 +5,7 @@
 mod common;
 
 use std::future::pending;
+use std::io::ErrorKind::{TimedOut, WouldBlock};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::pin::Pin;
 use std::rc::Rc;
@@ -13,7 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use common::peer::*;
-use common::{DaemonGuard, DaemonOptions, wait_until};
+use common::{DaemonGuard, DaemonOptions, WAIT_TIMEOUT, wait_until};
 use deskweave::clipboard::{PNG_SIGNATURE, sha256};
 use deskweave::devices::LinkMsg;
 use deskweave::packet::Packet;
@@ -628,6 +629,14 @@ fn fetch_refuses_payload_server_with_other_valid_cert() {
     );
 }
 
+/// The daemon hung up at once, and not because the other side did not answer for 5 s: of that it tells. So a test can
+/// wait longer than that, for a slow computer.
+fn nothing_was_given_up(mut d: DaemonGuard) {
+    d.stop();
+    let log = d.stderr_text();
+    assert!(!log.contains("image fetch from"), "{log}");
+}
+
 // No backend runs here, as without a desktop: the transfer must end all the same.
 #[test]
 fn turning_off_ends_a_running_transfer() {
@@ -647,12 +656,12 @@ fn turning_off_ends_a_running_transfer() {
         peer.send(&pkt);
         // The daemon starts its handshake, and gets no answer.
         let (mut conn, _) = listener.accept().expect("accept");
-        conn.set_read_timeout(Some(Duration::from_secs(2)))
-            .expect("timeout");
+        conn.set_read_timeout(Some(WAIT_TIMEOUT)).expect("timeout");
         d.choose("deny", &peer.id, &[switch]);
         let ended = std::io::copy(&mut conn, &mut std::io::sink());
         assert!(ended.is_ok(), "{switch} denied: {ended:?}");
     }
+    nothing_was_given_up(d);
 }
 
 /// Images stay on for the other device, so the end of the feature is not what ends the transfer.
@@ -676,15 +685,15 @@ fn denying_images_ends_a_transfer_also_if_another_device_keeps_them() {
         peer.send(&pkt);
         let (conn, _) = common::until_some("the fetch", || listener.accept().ok());
         conn.set_nonblocking(false).expect("blocking");
-        conn.set_read_timeout(Some(Duration::from_secs(2)))
-            .expect("timeout");
+        conn.set_read_timeout(Some(WAIT_TIMEOUT)).expect("timeout");
         conn
     };
     let mut conn = is_fetching(&loses);
     d.choose("deny", &loses.id, &["clipboard-images"]);
     let ended = std::io::copy(&mut conn, &mut std::io::sink());
     assert!(ended.is_ok(), "{ended:?}");
-    is_fetching(&keeps);
+    let _still = is_fetching(&keeps);
+    nothing_was_given_up(d);
 }
 
 /// Otherwise one device could make us hold any number of images at the same time.
@@ -704,15 +713,19 @@ fn a_new_image_ends_the_fetch_of_the_last_one() {
         pkt.with_payload_info(TINY_PNG.len() as u64, pmin);
         peer.send(&pkt);
         let (conn, _) = listener.accept().expect("accept");
-        conn.set_read_timeout(Some(Duration::from_secs(2)))
+        conn.set_read_timeout(Some(Duration::from_millis(500)))
             .expect("timeout");
         conn
     });
+    // The daemon ends the old one before it calls for the new one, and answers this later. So however slow the computer
+    // is, the old one has ended now.
+    d.devices_json();
     let ended = fetches.each_mut().map(|conn| {
         let end = std::io::copy(conn, &mut std::io::sink());
-        end.is_ok()
+        end.map_err(|e| e.kind())
     });
-    assert_eq!(ended, [true, false]);
+    assert!(ended[0].is_ok(), "{ended:?}");
+    assert!(matches!(ended[1], Err(WouldBlock | TimedOut)), "{ended:?}");
 }
 
 /// The connection came about, so no firewall is in the way.
