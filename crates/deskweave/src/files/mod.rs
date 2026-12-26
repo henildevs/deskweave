@@ -388,6 +388,16 @@ impl Transfer {
         self.direction == Out && self.progress == Progress::Waiting && self.error.is_some()
     }
 
+    /// Not while it waits for its device, or behind one that does: that can last a day, and nothing else has to wait
+    /// for it. Behind one that runs, that one goes on.
+    #[cfg(all(feature = "icon", not(target_os = "macos")))]
+    fn goes_on(&self) -> bool {
+        match self.progress {
+            Progress::Waiting => self.direction == In,
+            progress => progress.is_active(),
+        }
+    }
+
     /// Files that have ended, and nobody has said how.
     #[cfg(all(feature = "icon", not(target_os = "macos")))]
     fn is_news(&self) -> bool {
@@ -573,12 +583,8 @@ impl State {
     #[cfg(all(feature = "icon", not(target_os = "macos")))]
     fn has_news(&self, device: &str) -> bool {
         let mut its = self.transfers.iter().filter(|t| t.device == device);
-        // One that waits does not keep its computer from being gone, once it is said. Nor do those behind it.
-        let goes_on = |t: &Transfer| match t.progress {
-            Progress::Waiting if t.direction == Out => t.is_away() && !t.is_wait_told,
-            progress => progress.is_active(),
-        };
-        its.any(|t| goes_on(t) || t.is_news()) || self.forgotten.iter().any(|old| old.0 == device)
+        its.any(|t| t.goes_on() || t.is_news() || (t.is_away() && !t.is_wait_told))
+            || self.forgotten.iter().any(|old| old.0 == device)
     }
 
     fn end(&mut self, id: u64, progress: Progress, error: Option<Reason>) {
@@ -720,6 +726,25 @@ impl State {
         Some(job)
     }
 
+    /// The first word that is due: about a job that waits, or files that have ended. The other one stays for the next look.
+    #[cfg(all(not(target_os = "macos"), feature = "icon"))]
+    fn untold_any(
+        &mut self,
+        waits: &dyn Fn(&str, bool) -> bool,
+        (quiet, away): (Duration, Duration),
+        from: Option<Instant>,
+    ) -> Result<Option<(String, bool, Dropped)>, Instant> {
+        let waiting = self.untold_wait(away, from);
+        if let Ok(Some(_)) = waiting {
+            return waiting;
+        }
+        match (waiting, self.untold(waits, quiet, from)) {
+            (Err(at), Err(other)) => Err(other.min(at)),
+            (Err(at), Ok(None)) => Err(at),
+            (_, ended) => ended,
+        }
+    }
+
     /// A job that waits for its device, once.
     #[cfg(all(not(target_os = "macos"), feature = "icon"))]
     fn untold_wait(
@@ -763,7 +788,7 @@ impl State {
         for (device, direction) in new.chain(old) {
             let with = |t: &&Transfer| t.is_with(device, direction);
             let mut others = self.transfers.iter().filter(with);
-            if waits(device, direction == In) || others.any(|t| t.progress.is_active()) {
+            if waits(device, direction == In) || others.any(Transfer::goes_on) {
                 continue;
             }
             let ends = self.transfers.iter().filter(with);
@@ -1749,13 +1774,7 @@ impl Files {
         from: Option<Instant>,
     ) -> Result<Option<(String, bool, Dropped)>, Instant> {
         let mut state = self.state.borrow_mut();
-        let waiting = state.untold_wait(away, from);
-        match (&waiting, state.untold(waits, quiet, from)) {
-            (Ok(Some(_)), _) => waiting,
-            (Err(at), Err(other)) => Err(other.min(*at)),
-            (Err(_), Ok(None)) => waiting,
-            (_, ended) => ended,
-        }
+        state.untold_any(waits, (quiet, away), from)
     }
 
     /// The jobs that wait for a device that has to come back.
@@ -2330,6 +2349,33 @@ mod tests {
         // Who heard that it waits also hears that it arrived.
         state.end(id, Progress::Done, None);
         assert!(state.has_news("a"));
+    }
+
+    /// Both are due at the same moment, and files to the same device had failed before.
+    #[test]
+    #[cfg(all(not(target_os = "macos"), feature = "icon"))]
+    fn no_word_is_lost_beside_one_about_a_job_that_waits() {
+        let mut state = State::default();
+        for device in ["b", "a"] {
+            let failed = What::Files(new_batch(2, None));
+            let id = state.add(device, Out, Progress::Running, failed);
+            state.end(id, Progress::Failed, Some(Reason::new("not_taken", "x")));
+        }
+        let waiting = What::Files(new_batch(3, None));
+        let id = state.add("a", Out, Progress::Waiting, waiting);
+        state.transfers.back_mut().expect("it").error = Some(Reason::new("away", "x"));
+        let _behind_it = state.add("a", Out, Progress::Waiting, What::Files(new_batch(1, None)));
+        let mut word = || {
+            let now = (Duration::ZERO, Duration::ZERO);
+            let said = state.untold_any(&|_, _| false, now, None).expect("now");
+            said.map(|(device, _, files)| (device, files.files, files.id == id))
+        };
+        let mut words = [word(), word(), word()].map(|word| word.expect("three words"));
+        assert_eq!(word(), None);
+        words.sort();
+        let [a, b] = ["a", "b"].map(str::to_owned);
+        assert_eq!(words, [(a.clone(), 2, false), (a, 3, true), (b, 2, false)]);
+        assert!(!state.has_news("a") && !state.has_news("b"));
     }
 
     #[test]
