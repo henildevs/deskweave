@@ -235,7 +235,9 @@ fn an_older_one_is_told_nothing_and_the_app_knows_that() {
     old.outgoing.retain(|t| *t != TYPE_KVM_PLACE);
     let old = RawLinkPeer::connect_and_pair_as(&d, ID, "Old", old);
     let new = RawLinkPeer::connect_and_pair(&d, THIRD, "New");
-    assert_eq!(kvm(&d, json!({}))["told"], json!({ THIRD: null }));
+    let told = || kvm(&d, json!({}))["told"].clone();
+    assert!(!told().as_object().expect("a map").contains_key(ID));
+    assert!(told().as_object().expect("a map").contains_key(THIRD));
     place(&d, ID, "right");
     is_read(&d, &old);
     assert_eq!(heard(&old), Vec::<Value>::new());

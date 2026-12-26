@@ -51,7 +51,7 @@ export component App inherits Window {
     in property <bool> can-edit;
     in property <string> turn;
 
-    property <bool> narrow: root.width <= 640px;
+    property <bool> narrow: root.width <= 740px;
     property <length> m: narrow ? 18px : root.width <= 860px ? 22px : 28px;
     property <length> side-width: page != Page.side ? 0px : narrow ? root.width : root.width <= 860px ? 340px : 380px;
     // Of a picture in a row there: without the edges of the side, of the list and of the row.

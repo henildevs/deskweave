@@ -328,7 +328,7 @@ fn everything_stands_on_the_margin() {
             "{}: the last button ends at {last}",
             c.what
         );
-        let half = if c.w <= 640.0 { 0.0 } else { c.w / 2.0 };
+        let half = if c.w <= 740.0 { 0.0 } else { c.w / 2.0 };
         // Where an area begins and ends.
         let areas = match c.app.get_page() {
             Page::Map => vec![],
@@ -416,7 +416,7 @@ fn both_halves_are_equal() {
 #[test]
 fn all_screens_have_one_size_and_stand_in_lines() {
     each(&[Theme::Light], |c| {
-        let shown = c.app.get_page() == Page::Map || c.app.get_page() == Page::Side && c.w > 640.0;
+        let shown = c.app.get_page() == Page::Map || c.app.get_page() == Page::Side && c.w > 740.0;
         let screens: Vec<Rect> = c.by_id("Standing::glass").iter().map(Rect::of).collect();
         assert_eq!(!screens.is_empty(), shown, "{}", c.what);
         let Some(one) = screens.first() else { return };
@@ -553,7 +553,7 @@ fn the_map_keeps_its_distances() {
                 c.what
             );
         }
-        if c.w <= 640.0 && c.h >= 600.0 && ["map-3", "map-5"].contains(&c.name) {
+        if c.w <= 740.0 && c.h >= 600.0 && ["map-3", "map-5"].contains(&c.name) {
             assert!(
                 near(left, c.m) && near(right, to - c.m),
                 "{}: {left} to {right}",
@@ -599,8 +599,8 @@ fn every_problem_has_room_on_the_map() {
         words::EMERGENCY,
     ];
     // The smallest window, and the lowest ones on both sides of each width where the map changes.
-    let low = [380, 640, 641, 659, 660, 860, 861].map(|w| (w, 480));
-    let higher = [490, 510, 560].map(|h| (641, h));
+    let low = [380, 659, 660, 740, 741, 860, 861].map(|w| (w, 480));
+    let higher = [490, 510, 560].map(|h| (741, h));
     let sizes: Vec<_> = low.into_iter().chain(higher).collect();
     for title in titles.chain(ours) {
         let (mut known, on) = made_up::situation("notes").unwrap();
@@ -623,6 +623,10 @@ fn every_problem_has_room_on_the_map() {
         for size in &sizes {
             open(name, Theme::Light, *size).texts_are_whole(|_| false);
         }
+    }
+    // Beside an open page the map has the least room.
+    for size in [(741, 480), (741, 640), (860, 480), (861, 480)] {
+        open("driven-settings", Theme::Light, size).texts_are_whole(|_| false);
     }
 }
 
@@ -1342,7 +1346,7 @@ fn a_field_hands_over_its_text_before_the_press() {
         if size.1 > 600 {
             assert_eq!(typed("edit", |c| c.button("Done")), ["Open mac", "Map "]);
         }
-        if size.0 > 640 {
+        if size.0 > 740 {
             let device = |c: &Case| Rect::of(&c.by_id("Standing::glass")[1]);
             assert_eq!(typed("edit", device), ["Open mac", "Map "]);
         }

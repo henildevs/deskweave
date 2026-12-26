@@ -67,8 +67,19 @@ fn first_of(values: [&Value; 2]) -> String {
     found.unwrap_or_default()
 }
 
+/// One of our own words would say something else on the map, as in "Used by nobody".
 fn name(device: &Value) -> String {
-    first_of([&device["label"], &device["name"]])
+    let name = first_of([&device["label"], &device["name"]]);
+    let shown = w::shown(&name).trim().to_lowercase();
+    let is_ours = |ours: &str| shown == ours.to_lowercase();
+    match ["nobody", w::THIS_COMPUTER, w::PROGRAM]
+        .iter()
+        .any(|ours| is_ours(ours))
+    {
+        true if is_phone(device) => format!("{} {name}", w::PHONE),
+        true => format!("{} {name}", w::COMPUTER),
+        false => name,
+    }
 }
 
 pub fn is_phone(device: &Value) -> bool {
@@ -259,10 +270,12 @@ fn differs(all: &Value, device: &Value) -> Option<Problem> {
     if is_away || here == there || here == Place::Nowhere || there == Place::Nowhere {
         return None;
     }
-    let at = PLACES.iter().position(|place| *place == there)?;
+    let at = |place| PLACES.iter().position(|p| *p == place).unwrap_or(4);
+    let words = |place| w::PLACES[at(place)];
+    let why = w::differ_why(&name(device), words(there), words(here));
     Some(Problem {
-        press: press(&w::put_it(w::PLACES[at]), Act::Place, &at.to_string()),
-        ..say(w::BOTH_DIFFER, &w::differ_why(&name(device), w::PLACES[at]))
+        press: press(&w::put_it(words(there)), Act::Place, &at(there).to_string()),
+        ..say(w::BOTH_DIFFER, &why)
     })
 }
 
@@ -604,6 +617,7 @@ pub fn known(all: &Value, now: u64) -> Known {
                 .contains(&f["state"]);
             f["id"] == "kvm-send" && !is_off
         }),
+        locked: kvm["locked"] == true,
         asks: match kvm["asks"] == true {
             true => Asks::Desktop,
             false if cfg!(target_os = "macos") => Asks::Macos,
@@ -749,6 +763,27 @@ mod tests {
     fn wrong(all: &Value) -> (String, String) {
         let problem = side(all, "mac").said.problem;
         (problem.title.into(), problem.press.text.into())
+    }
+
+    #[test]
+    fn a_name_that_is_our_own_word_says_what_it_is() {
+        for (called, shown) in [
+            ("nobody", "Computer nobody"),
+            ("\u{200E}This Computer ", "Computer \u{200E}This Computer "),
+            ("weave", "Computer weave"),
+            ("Weaver", "Weaver"),
+            ("", ""),
+        ] {
+            assert_eq!(name(&json!({ "name": called })), shown);
+        }
+        assert_eq!(
+            name(&json!({ "name": "Nobody", "type": "phone" })),
+            "Phone Nobody"
+        );
+        assert_eq!(
+            name(&json!({ "name": "nobody", "label": "Studio" })),
+            "Studio"
+        );
     }
 
     #[test]

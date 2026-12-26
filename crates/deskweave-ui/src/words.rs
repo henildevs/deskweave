@@ -118,8 +118,11 @@ pub fn older(it: &str) -> String {
     )
 }
 pub const BOTH_DIFFER: &str = "Both sides differ";
-pub fn differ_why(it: &str, place: &str) -> String {
-    format!("On {}, somebody chose that it stands {place}.", the(it))
+pub fn differ_why(it: &str, there: &str, here: &str) -> String {
+    format!(
+        "Somebody chose on {} that it stands {there}. Here it stands {here}.",
+        the(it)
+    )
 }
 pub fn put_it(place: &str) -> String {
     format!("Put it {place}")

@@ -58,6 +58,8 @@ pub struct Known {
     pub away: bool,
     /// This computer can control others. If not, nothing speaks of its keys, and "Try it" begins there.
     pub controls: bool,
+    /// Scroll Lock keeps the pointer where it is.
+    pub locked: bool,
     pub asks: Asks,
     pub devices: Vec<Device>,
     /// What the open device has copied last, if it is a picture and here.
@@ -453,8 +455,11 @@ impl Known {
         // The first of those that are the same.
         ours.min_by_key(|(_, p)| !asks(p))
     }
-    /// With Scroll Lock on, the pointer does not come back past the edge.
+    /// With Scroll Lock on, the pointer does not come back past the edge. A device may have worse to say.
     fn is_locked(&self) -> bool {
+        if self.locked {
+            return true;
+        }
         let problems = self.devices.iter().filter(|d| self.is_here(d));
         let mut problems = problems.filter_map(|d| d.problem.as_ref());
         problems.any(|p| p.title == w::LOCKED)
@@ -1136,7 +1141,7 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
                 said(w::WHERE, w::where_is(&it.name)),
                 Part {
                     spots: spots.collect(),
-                    presses: vec![on(&it.id, press(w::CHOOSE, Act::Choose))],
+                    presses: vec![on(&it.id, press(w::LATER, Act::Choose))],
                     ..said(w::shown(&it.name), "")
                 },
             )
@@ -1491,7 +1496,15 @@ mod tests {
         for (act, title) in [(Act::None, asks), (Act::Choice, w::DID_NOT_WORK)] {
             known.devices[2].problem = ours(title, act);
             assert_eq!(seen(&known).0, "Scroll Lock is on");
-            let lock = known.devices[0].problem.take();
+            let lock = known.devices[0]
+                .problem
+                .replace(wrong(w::NO_MOUSE, Act::None).unwrap());
+            known.locked = true;
+            assert_eq!(
+                super::view(&known, &Open::Map).devices[0].line,
+                "Scroll Lock is on"
+            );
+            (known.locked, known.devices[0].problem) = (false, None);
             let back = w::come_back("left");
             let (line, needs, problem) = seen(&known);
             assert_eq!((&*line, needs), (&*back, false), "{title}");

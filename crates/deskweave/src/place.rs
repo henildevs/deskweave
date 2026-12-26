@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use log::{debug, info, warn};
 use serde_json::{Map, Value};
 
-use crate::devices::{Registry, counts};
+use crate::devices::{DeviceEntry, Registry, counts};
 use crate::features;
 use crate::packet::{Packet, TYPE_KVM_PLACE};
 
@@ -182,10 +182,11 @@ impl Registry {
     }
 
     /// For the app: what was chosen on each connected computer, `none` also for nothing, and null until it has told.
-    /// One that does not know the packet is not there.
+    /// One that does not list the packet is not there: it is older, or does not allow it.
     pub fn told(&self) -> Value {
-        let knows = |id: &str| self.peer_accepts_packet(id, TYPE_KVM_PLACE);
-        let here = self.devices.iter().filter(|(id, _)| knows(id));
+        let knows =
+            |d: &DeviceEntry| d.is_connected() && d.incoming_capabilities.contains(TYPE_KVM_PLACE);
+        let here = self.devices.iter().filter(|(_, entry)| knows(entry));
         let told = here.map(|(id, entry)| {
             let chosen = |told: Told| told.edge.filter(|_| told.chosen).unwrap_or(NONE);
             let edge = entry.told.map(chosen);

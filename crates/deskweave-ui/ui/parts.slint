@@ -591,7 +591,16 @@ export component SpotsView inherits Rectangle {
         if spot.name != "": Rectangle {
             border-radius: 9px;
             background: root.ink.card;
-            Words { text: spot.name; ink: root.ink.second; font-size: 13px; width: Math.min(self.preferred-width, parent.width - 12px); }
+            Words {
+                text: spot.name;
+                ink: root.ink.second;
+                font-size: 13px;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+                width: parent.width - 8px;
+                height: Math.min(self.preferred-height, parent.height - 8px);
+                low: self.preferred-height > self.height + 0.5px;
+            }
         }
         if spot.name == "": free := Pressable {
             press: spot.press;

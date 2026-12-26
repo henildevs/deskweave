@@ -201,7 +201,7 @@ crates/deskweave-ui/
 
 ### Look
 
-**One grid.** `--m` = 28 (window wider than 860), 22 (over 640), 18 (else). Every title, heading, text, field, list
+**One grid.** `--m` = 28 (window wider than 860), 22 (over 740), 18 (else). Every title, heading, text, field, list
 and button starts on the left margin of its area and ends on its right margin. No own indents. A test measures it.
 
 | Part | Rule |
@@ -211,7 +211,7 @@ and button starts on the left margin of its area and ends on its right margin. N
 | Map | A neutral surface. Up to five screens: left, this one, right, above, below. **All in one size**, 16:10, so that edges and names form lines. What is there stands in the middle, also two computers; while one is held, the map makes room for all five places. Below each its name in the middle, with a dot: filled = connected, ring = not here, accent = needs you. A few words below the name say what is not as the dot promises (21a). The screen of one that is not here is dark, with a crossed-out Wi-Fi sign; not if everything is turned off. |
 | Shelf | Under a line at the bottom of the map: phones and computers without a place. |
 | Side | 380 wide (340 under 860), in the colour of the open device, grey if it is not here. |
-| Under 640 | One thing at a time: the map, or the side over the whole window, with "All devices" to go back. |
+| Up to 740 | One thing at a time: the map, or the side over the whole window, with "All devices" to go back. |
 | Connecting | Two equal halves. In both the picture ends, the heading starts and the buttons stand at the same height. |
 
 **One ribbon** of five bands runs through all screens, on a ground that gets darker. It is one world, in which this
@@ -271,7 +271,7 @@ the main button is filled with it. No text stands on 20 %, also not on a pressed
 side is not paler than the first. Every text has a contrast of at least 4.5, measured in a test.
 
 **Type.** Mona Sans (OFL), cut to what the window uses and with a name of its own, in the program: 13 small, 14 text,
-28 name of the open device (weight 750; 25 if longer than 34 characters, 23 under 640). Corners: 9 for what can be
+28 name of the open device (weight 750; 25 if longer than 34 characters, 23 up to 740). Corners: 9 for what can be
 pressed, 12 for groups and the window.
 
 **What can be pressed looks like it.** A button has a surface. No underlined words in place of buttons, no icon
