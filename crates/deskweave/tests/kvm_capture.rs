@@ -1036,7 +1036,6 @@ fn capture_a_hand_on_the_driven_computer_takes_it_back() {
     };
     let keys = [KEY_CTRL, KEY_ALT, KEY_SUPER, KEY_ESC].map(|key| key as u8 + 8);
     let hands: [(&str, &dyn Fn()); 3] = [
-        // First, as these do not count: from the second hand in a row on it has to wait longer.
         ("the emergency keys", &|| {
             for event in [
                 xinput::DEVICE_KEY_PRESS_EVENT,
@@ -1066,8 +1065,8 @@ fn capture_a_hand_on_the_driven_computer_takes_it_back() {
         desk.wait_home(ms(500));
         assert_eq!(status(&desk.driven)["state"], "home");
         assert_eq!(desk.a.grabbed(), FREE);
-        // It cannot come back at once.
-        sleep(ms(1100));
+        // It cannot come back at once, and after the second time not for 2 s.
+        sleep(ms(2100));
     }
 }
 

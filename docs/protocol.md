@@ -545,7 +545,7 @@ the mouse of the receiver itself, or it takes `kvm-receive` away there, the rece
 
 One sender drives a receiver at a time. A new `enter` from another one ends the session of the
 first with `return`. A computer that drives another one ignores `enter`.
-For one second after somebody used the mouse here to take control back, `enter` is answered with
+For one second after somebody used the mouse or the emergency keys here to take control back, `enter` is answered with
 `return`. The computer that lost it waits twice as long each time that this happens again within 10 s after its last wait: 2 s, 4 s and so on,
 at most 30 s. After the first second the `return` has the `why` `not_now`. The wait is forgotten when the pointer goes from here to that computer.
 

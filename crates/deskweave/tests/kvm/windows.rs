@@ -1136,7 +1136,6 @@ fn a_hand_here_takes_over() {
     // SAFETY: only numbers go in.
     let mouse = |how, dx| unsafe { mouse_event(how, dx, 0, 0, 0) };
     let hands: [(&str, &dyn Fn()); 3] = [
-        // First, as these do not count: from the second hand in a row on it has to wait longer.
         ("the emergency keys", &|| {
             chord.iter().for_each(|key| by_place(*key, 0));
             chord
@@ -1164,9 +1163,9 @@ fn a_hand_here_takes_over() {
         uses();
         driver.is_given_back(None);
         wait_until("all is let go", || HELD.iter().all(|key| !is_down(*key)));
-        // It cannot come back at once.
+        // It cannot come back at once, and after the second time not for 2 s.
         driver.is_refused(None);
-        std::thread::sleep(Duration::from_secs(1));
+        std::thread::sleep(Duration::from_secs(2));
     }
     assert_eq!(get_kvm_status(&daemon)["lastEnd"], Value::Null);
     assert_eq!(daemon.stop().code(), Some(0));

@@ -550,8 +550,7 @@ impl KvmManager {
             // TwinDesk lets a key typed here go to the program here, and only the chord is ours.
             if let EventKind::Key { code, pressed } = kind {
                 if driven.keys.key(code, pressed, now).1 == Some(Hotkey::Emergency) {
-                    self.sending.taken_back = Some(now);
-                    self.give_back("the emergency keys were pressed here", json!({}))
+                    self.take_back("the emergency keys were pressed here", now)
                         .await;
                 }
             } else if driven.mouse.clicked(now) {
@@ -2814,15 +2813,15 @@ mod tests {
         h.rig.mgr.go_home("test", None).await;
         assert_eq!(h.wins(soon).await, 1);
 
-        // The emergency keys do what they always did.
-        for _ in 0..3 {
-            h.now += Duration::from_secs(1);
+        // The emergency keys count, too.
+        for wait in [2, 4] {
+            h.now += Duration::from_secs(wait / 2);
             let now = h.now;
             h.rig.mgr.on_driven(PEER, Edge::Left, now).await;
             for (code, pressed) in [CTRL, ALT, SUPER, ESC].map(|code| (code, true)) {
                 h.key(code, pressed).await;
             }
-            assert_eq!((h.state().as_str(), h.waits()), ("home", 1));
+            assert_eq!((h.state().as_str(), h.waits()), ("home", wait));
         }
     }
 
