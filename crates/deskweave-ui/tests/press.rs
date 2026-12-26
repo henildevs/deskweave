@@ -313,8 +313,10 @@ fn every_button_says_what_it_does() {
                 "{}",
                 c.what
             );
+            // The row at the bottom stands before what scrolls.
+            let bar = c.by_id("Side::bar").first().map_or(c.h, |b| Rect::of(b).y);
             for ((text, r), (_, says)) in found.into_iter().zip(expected) {
-                if r.bottom <= c.h {
+                if r.bottom <= bar || (r.y >= bar && r.bottom <= c.h) {
                     assert_eq!(c.press(r.middle()), [*says], "{}: {text}", c.what);
                 } else {
                     assert!(
