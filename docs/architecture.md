@@ -432,7 +432,9 @@ holds changed copies of other people's packages, each with its licence and the r
   - **How high the pointer goes over** is a number from 0 to 1 along the whole desktop, all screens together (`position` in `crossing.rs`), both ways.
     With our own capture on GNOME and KDE the portal tells it, and takes the place to come home to. With the library (sway and the like) nobody tells it:
     the pointer goes over in the middle of the edge, and comes home where it left. Plan 04g ends that.
-    GNOME has a line of its own at the right edge beside its top bar. On about every second start it comes before ours, and there the pointer does not go over.
+    GNOME has a line of its own at the right edge beside its top bar (33 px), which stops the pointer, and where several lines lie at one place it takes any
+    one of them, for as long as they are there. So we lay ours there 64 times. In about 1 of 70 sessions GNOME's still comes first: push a bit lower, or
+    start Weave again.
   - On Wayland, keys that are held when control returns go to the program in front, because input
     cannot be held back after the capture ends.
   - Caps Lock becomes the same at a crossing only where the system tells and takes it: a computer with X11 or a Mac

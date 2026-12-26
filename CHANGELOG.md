@@ -25,6 +25,8 @@
 - A new KDE Plasma 6 (tried on 6.8.4) asks only once whether Weave may capture the mouse and the keyboard, if you tick "Allow the application to do this without asking
   next time". Before, it asked at each start.
 - When KDE Plasma 6 locks the screen, also by itself, the pointer comes home. It goes over the edge again after the unlock.
+- With GNOME, the pointer now nearly always goes over the right edge beside the top bar, too. Before, in about every second session it did not, until Weave
+  started again.
 - GNOME 51.0 and 51.1 no longer ask again when another computer comes in through a new edge, and you can go over the edge right after it. Before, that did not work
   until Weave started again.
 - With GNOME 45 and 47 you cannot go over the edge to another computer any more. Weave says so. Another computer can still control them.
