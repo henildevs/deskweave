@@ -353,7 +353,16 @@ if [[ "$OS" == "Darwin" && -z "$KIND" ]]; then
   check "\`deskweave-icon\` file size" "$(wc -c < "$ICON_BIN" | tr -d '[:space:]')" "<=" "$MAX_ICON_BYTES" bytes
   check "Icon: own memory (footprint)" "$((${own:-99999999} / 1024))" "<=" "$MAX_ICON_OWN_KIB" KiB
   check "Icon: total memory (RSS)" "$(ps -o rss= -p "$pid" | tr -d '[:space:]')" "<=" "$MAX_ICON_RSS_KIB" KiB
-  check "Icon: CPU time over 30 s" "$(($(read_cpu_ms "$pid") - icon_cpu))" "<=" "$MAX_ICON_CPU_MS" ms
+  used="$(($(read_cpu_ms "$pid") - icon_cpu))"
+  # A new runner tells all programs once, some minutes after its start, that the look of the desktop has changed. Then macOS draws
+  # our icon again: 50 and 130 ms. An icon that does not rest is over the limit the second time, too.
+  if ((used > MAX_ICON_CPU_MS)); then
+    rows+=("| Icon: CPU time over 30 s, the first time | ${used} ms | <= ${MAX_ICON_CPU_MS} ms | measured again |")
+    icon_cpu="$(read_cpu_ms "$pid")"
+    sleep 30
+    used="$(($(read_cpu_ms "$pid") - icon_cpu))"
+  fi
+  check "Icon: CPU time over 30 s" "$used" "<=" "$MAX_ICON_CPU_MS" ms
 fi
 # Every daemon stops when it is told to, with exit code 0.
 for name in $DAEMONS; do
