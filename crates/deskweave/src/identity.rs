@@ -729,6 +729,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_length_is_written_in_the_shortest_way() {
+        let starts: [(usize, &[u8]); 6] = [
+            (0, &[TEXT, 0]),
+            (127, &[TEXT, 127]),
+            (128, &[TEXT, 0x81, 128]),
+            (255, &[TEXT, 0x81, 255]),
+            (256, &[TEXT, 0x82, 1, 0]),
+            (512, &[TEXT, 0x82, 2, 0]),
+        ];
+        for (length, start) in starts {
+            let written = der(TEXT, &[&vec![7; length]]);
+            assert!(written.starts_with(start), "{length}");
+            assert_eq!(written.len(), start.len() + length);
+        }
+    }
+
     /// Somebody who knows nothing of our libraries.
     #[cfg(target_os = "linux")]
     #[test]
