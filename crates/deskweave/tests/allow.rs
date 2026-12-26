@@ -111,7 +111,9 @@ fn each_device_sees_only_what_it_may_use() {
     ]
     .map(str::to_owned)
     .to_vec();
-    let outgoing = [share, folder, saved].map(str::to_owned).to_vec();
+    let outgoing = [share, folder, saved, packet::TYPE_REST]
+        .map(str::to_owned)
+        .to_vec();
     assert_eq!(lists(&other.listed), (incoming, outgoing));
 
     // A device keeps its link while another one changes, and when nothing changes for it.

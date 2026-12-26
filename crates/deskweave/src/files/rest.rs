@@ -14,7 +14,7 @@ use super::{new_batch, number_of_files, total_bytes};
 use crate::packet::{self, Packet};
 
 /// The answers. A proper end without one means: this file is here.
-const GO_ON: u8 = 1;
+pub(super) const GO_ON: u8 = 1;
 const NO: u8 = 2;
 
 /// The last job of a device.

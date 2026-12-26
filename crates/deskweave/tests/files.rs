@@ -149,7 +149,10 @@ impl Computer {
 
     /// Another Deskweave.
     fn device(&self, n: u16) -> Device<'_> {
-        self.device_that_lists(n, common::capabilities())
+        let mut lists = common::capabilities();
+        lists.incoming.retain(|t| *t != packet::TYPE_REST);
+        lists.outgoing.retain(|t| *t != packet::TYPE_REST);
+        self.device_that_lists(n, lists)
     }
 
     /// One that does not know folders, and gives no answer for a file.
@@ -161,11 +164,9 @@ impl Computer {
         self.device_that_lists(n, lists)
     }
 
-    /// One that may ask for the rest of a job.
+    /// One that may ask for the rest of a job, and lets us ask.
     fn one_that_asks(&self, n: u16) -> Device<'_> {
-        let mut lists = common::capabilities();
-        lists.outgoing.push(packet::TYPE_REST);
-        self.device_that_lists(n, lists)
+        self.device_that_lists(n, common::capabilities())
     }
 
     fn device_that_lists(&self, n: u16, lists: Capabilities) -> Device<'_> {
@@ -258,6 +259,10 @@ fn why(error: &str) -> Option<&'static str> {
         ("other files did not come", "incomplete"),
         ("not enough free disk space", "disk_full"),
         ("does not take files", "peer_refused"),
+        ("has changed since", "changed"),
+        ("the rest was stopped there", "stopped_there"),
+        ("breaks off again and again", "breaks_off"),
+        ("did not come back", "stayed_away"),
     ];
     let known = words.iter().find(|(text, _)| error.contains(text));
     known.map(|(_, why)| *why)
@@ -445,6 +450,31 @@ impl Device<'_> {
             .iter()
             .filter(|p| [packet::TYPE_SHARE, packet::TYPE_FOLDER].contains(&&*p.packet_type));
         shares.cloned().collect()
+    }
+
+    /// Whether the rest may come, after this many questions.
+    fn question(&self, before: usize) -> Packet {
+        let asks = |p: &Packet| p.body_bool("rest") == Some(true);
+        let questions = || self.shares().into_iter().filter(asks);
+        wait_until("a question", || questions().count() > before);
+        questions().nth(before).expect("it")
+    }
+
+    /// Answers a question with this byte.
+    fn says(&self, question: &Packet, answer: u8) -> Incoming {
+        let mut stream = self.fetch(question);
+        stream.0.write_all(&[answer]).expect("answer");
+        stream.0.flush().expect("answer");
+        stream
+    }
+
+    /// Lets the first of these files arrive, and breaks off at the second one.
+    fn breaks_off_after_one(&self, files: &[String]) -> u64 {
+        let id = self.computer.send(&self.peer.id, files);
+        assert!(self.fetch(&self.share_number(0)).rest().1);
+        wait_until("the second", || self.shares().len() > 1);
+        drop(self.fetch(&self.shares()[1]));
+        id
     }
 
     /// The packet with this number, from 0. No other may be there yet.
@@ -4309,7 +4339,7 @@ fn a_receiver_that_ends_before_the_name_has_not_got_the_file() {
         t["saving"] == true && t["filesDone"] == 1
     });
     b.stop();
-    wait_until("it fails", || newest(&a)["state"] == "failed");
+    wait_until("it waits for it", || newest(&a)["why"] == "away");
     let there = names_in(&b.tmp.path().join("Downloads"));
     let there = there.iter().filter(|name| !name.starts_with('.')).count();
     assert_eq!((&newest(&a)["filesDone"], there), (&json!(1), 1));
@@ -4598,4 +4628,179 @@ fn a_question_that_makes_no_sense_is_not_answered() {
     plain.offer_place((7, 0), 1, "a");
     arrives(plain.accept());
     computer.wait_for("done");
+}
+
+fn three_files(computer: &Computer) -> [String; 3] {
+    ["a", "b", "c"].map(|name| computer.file(name, name.repeat(LONG_PART).as_bytes()))
+}
+
+/// So long that the next file is not on its way before the break is seen.
+const LONG_PART: usize = 4 << 20;
+
+#[test]
+fn the_rest_is_sent_after_a_break() {
+    let computer = Computer::sending(&[]);
+    let mut other = computer.one_that_asks(0);
+    let files = three_files(&computer);
+    let id = other.breaks_off_after_one(&files);
+    let first = other.shares()[0].clone();
+    assert_eq!(
+        (first.body_i64("job"), first.body_i64("place")),
+        (Some(first.id), Some(0))
+    );
+    let about = |p: &Packet| {
+        let number = |key| p.body_i64(key).expect(key);
+        assert_eq!(number("job"), first.id);
+        let part = LONG_PART as i64;
+        let bytes = number("totalPayloadSize");
+        assert_eq!(bytes % part, 0);
+        (number("place"), number("numberOfFiles"), bytes / part)
+    };
+    let question = other.question(0);
+    assert_eq!(about(&question), (1, 2, 2), "only what is missing");
+    // It breaks off before the answer, and the device is gone for a moment.
+    drop(other.fetch(&question));
+    other.hang_up();
+    wait_until("it waits", || computer.transfer(id)["why"] == "away");
+    let waiting = computer.transfer(id);
+    assert_eq!(
+        (&waiting["state"], &waiting["filesDone"]),
+        (&json!("waiting"), &json!(1))
+    );
+    other.peer.connect_again(&computer.daemon);
+    let mut stream = other.says(&other.question(0), 1);
+    assert_eq!(stream.rest().0, "b".repeat(LONG_PART).as_bytes());
+    wait_until("the third", || {
+        other.shares().iter().any(|p| about(p).0 == 2)
+    });
+    let third = other.shares().pop().expect("it");
+    assert_eq!((about(&third), third.body_bool("rest")), ((2, 2, 2), None));
+    assert!(other.fetch(&third).rest().1);
+    computer.wait_for_the_end(id);
+    let done = computer.transfer(id);
+    assert_eq!(
+        (&done["filesDone"], &done["confirmed"], &done["error"]),
+        (&json!(3), &json!(true), &Value::Null)
+    );
+    assert_eq!(done["bytesDone"], done["bytes"], "nothing counts twice");
+}
+
+#[test]
+fn a_file_that_is_there_after_a_break_is_not_sent_again() {
+    let computer = Computer::sending(&[]);
+    let other = computer.one_that_asks(0);
+    let files = three_files(&computer);
+    let id = computer.send(&other.peer.id, &files[..2]);
+    let mut stream = other.fetch(&other.share_number(0));
+    // It is saved, but nobody hears that.
+    stream.read(LONG_PART);
+    drop(stream);
+    let mut stream = other.fetch(&other.question(0));
+    let Incoming(tls) = &mut stream;
+    tls.conn.complete_io(&mut tls.sock).expect("handshake");
+    stream.0.conn.send_close_notify();
+    stream.0.flush().expect("it is here");
+    let second = |p: &Packet| p.body_str("filename") == Some("b") && p.body_i64("place") == Some(1);
+    let is_new = |p: &Packet| second(p) && p.body_i64("numberOfFiles") == Some(1);
+    wait_until("the second", || other.shares().iter().any(is_new));
+    let next = other.shares().into_iter().find(is_new).expect("it");
+    assert_eq!(next.body_bool("rest"), None);
+    assert!(other.fetch(&next).rest().1);
+    computer.wait_for_the_end(id);
+    assert_eq!(computer.transfer(id)["filesDone"], 2);
+}
+
+#[test]
+fn a_job_that_was_stopped_there_ends() {
+    let computer = Computer::sending(&[]);
+    let other = computer.one_that_asks(0);
+    let files = three_files(&computer);
+    let id = other.breaks_off_after_one(&files);
+    let _stream = other.says(&other.question(0), 2);
+    computer.wait_for_failure(id);
+    let failed = computer.transfer(id);
+    assert_eq!(
+        (&failed["why"], &failed["filesDone"]),
+        (&json!("stopped_there"), &json!(1))
+    );
+    let count = other.shares().len();
+    thread::sleep(Duration::from_millis(2500));
+    assert_eq!(other.shares().len(), count, "no question any more");
+}
+
+#[test]
+fn what_waits_for_a_device_can_be_stopped_here() {
+    let computer = Computer::sending(&[]);
+    let mut other = computer.one_that_asks(0);
+    let files = three_files(&computer);
+    let id = other.breaks_off_after_one(&files);
+    other.hang_up();
+    wait_until("it waits", || computer.transfer(id)["why"] == "away");
+    computer.cancel(id);
+    let stopped = computer.transfer(id);
+    assert_eq!(
+        (&stopped["state"], &stopped["why"]),
+        (&json!("cancelled"), &Value::Null)
+    );
+    other.peer.connect_again(&computer.daemon);
+    thread::sleep(Duration::from_millis(2500));
+    assert_eq!(other.shares().len(), 0, "of the new link");
+    // Without the right it ends, too.
+    let id = other.breaks_off_after_one(&files);
+    drop(other.fetch(&other.question(0)));
+    wait_until("it waits", || computer.transfer(id)["why"] == "away");
+    computer
+        .daemon
+        .choose("deny", &other.peer.id.clone(), &["files"]);
+    let error = computer.wait_for_failure(id);
+    assert!(error.contains("no longer allowed"), "{error}");
+}
+
+#[test]
+fn a_file_that_has_changed_is_not_sent_after_a_break() {
+    let computer = Computer::sending(&[]);
+    let mut other = computer.one_that_asks(0);
+    let files = three_files(&computer);
+    let id = other.breaks_off_after_one(&files);
+    other.hang_up();
+    fs::write(&files[1], b"something else").expect("write");
+    other.peer.connect_again(&computer.daemon);
+    let error = computer.wait_for_failure(id);
+    assert!(error.starts_with("'b': it has changed"), "{error}");
+}
+
+#[test]
+fn a_job_does_not_wait_for_ever() {
+    let limit = [("DESKWEAVE_FILES_REST_WAIT_MS", "1000")];
+    let computer = Computer::sending(&limit);
+    let mut other = computer.one_that_asks(0);
+    let files = three_files(&computer);
+    let id = other.breaks_off_after_one(&files);
+    other.hang_up();
+    let error = computer.wait_for_failure(id);
+    assert!(error.contains("did not come back"), "{error}");
+}
+
+/// Each time it takes the file again, and none arrives.
+#[test]
+fn a_device_that_breaks_off_again_and_again_gets_nothing_more() {
+    let computer = Computer::sending(&[]);
+    let other = computer.one_that_asks(0);
+    let files = three_files(&computer);
+    let id = other.breaks_off_after_one(&files);
+    let mut count = 0;
+    while computer.transfer(id)["state"] != "failed" {
+        let asked = Instant::now();
+        drop(other.says(&other.question(count), 1));
+        count += 1;
+        wait_until("one more, or the end", || {
+            let asks = |p: &Packet| p.body_bool("rest") == Some(true);
+            let more = other.shares().into_iter().filter(asks).count() > count;
+            more || computer.transfer(id)["state"] == "failed"
+        });
+        let is_over = computer.transfer(id)["state"] == "failed";
+        assert!(is_over || asked.elapsed() > Duration::from_millis(1500));
+    }
+    assert_eq!(count, 10);
+    assert_eq!(computer.transfer(id)["why"], "breaks_off");
 }

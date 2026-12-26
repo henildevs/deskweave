@@ -4,6 +4,7 @@
 //! (`deskweave.files.folder`). Nothing that arrives is ever opened. This is the list of transfers, and
 //! receiving; `send.rs` is sending, and `rest.rs` goes on after a break.
 
+mod ask;
 #[cfg_attr(windows, path = "windows_dir.rs")]
 mod dir;
 pub mod disk;
@@ -54,6 +55,8 @@ use rest::{LastJob, Place};
 
 /// What the receiver says while it still writes. The other bytes are in `rest.rs`.
 const BUSY: u8 = 0;
+/// So long the rest of a job waits for a device that is away.
+const REST_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
 const BUFFER_BYTES: usize = 256 * 1024;
 /// TwinDesk's `FILE_MAX_BYTES`.
 const MAX_FILE_BYTES: u64 = 16 << 40;
@@ -853,6 +856,7 @@ pub struct Files {
     batch_gap: Duration,
     folder_wait: Duration,
     link_wait: Duration,
+    rest_wait: Duration,
     folder: RefCell<String>,
     state: RefCell<State>,
     /// So that a watcher hears of a batch that ends because its next file does not come.
@@ -868,13 +872,14 @@ pub struct Files {
 impl Files {
     pub fn start(cfg: FilesConfig, limits: PayloadLimits, ctx: &Rc<LinkContext>) -> Rc<Self> {
         let (mut batch_gap, mut folder_wait) = (BATCH_GAP, FOLDER_WAIT);
-        let mut link_wait = LINK_WAIT;
+        let (mut link_wait, mut rest_wait) = (LINK_WAIT, REST_WAIT);
         if ctx.test_mode {
             disk::Fake::install_from_env();
             for (name, time) in [
                 ("DESKWEAVE_FILES_BATCH_GAP_MS", &mut batch_gap),
                 ("DESKWEAVE_FILES_FOLDER_WAIT_MS", &mut folder_wait),
                 ("DESKWEAVE_FILES_LINK_WAIT_MS", &mut link_wait),
+                ("DESKWEAVE_FILES_REST_WAIT_MS", &mut rest_wait),
             ] {
                 let ms = std::env::var(name).ok().and_then(|ms| ms.parse().ok());
                 *time = ms.map_or(*time, Duration::from_millis);
@@ -887,6 +892,7 @@ impl Files {
             batch_gap,
             folder_wait,
             link_wait,
+            rest_wait,
             folder: RefCell::new(cfg.folder),
             state: RefCell::new(State {
                 changes: ctx.registry.borrow().changes.clone(),

@@ -137,7 +137,12 @@ pub(crate) static FEATURES: &[Feature] = &[
         global: false,
         needs: &[],
         incoming: &[],
-        outgoing: &[packet::TYPE_SHARE, packet::TYPE_FOLDER, packet::TYPE_SAVED],
+        outgoing: &[
+            packet::TYPE_SHARE,
+            packet::TYPE_FOLDER,
+            packet::TYPE_SAVED,
+            packet::TYPE_REST,
+        ],
         switch: |c| &mut c.files.send,
     },
     Feature {
@@ -956,10 +961,13 @@ mod tests {
         let mut outgoing = incoming.clone();
         if cfg!(feature = "files") {
             let share = "kdeconnect.share.request";
-            let own = ["deskweave.files.folder", "deskweave.files.saved"];
+            let own = [
+                "deskweave.files.folder",
+                "deskweave.files.saved",
+                "deskweave.files.rest",
+            ];
             outgoing.extend([&[share][..], &own].concat());
             incoming.extend([&[share, "kdeconnect.share.request.update"][..], &own].concat());
-            incoming.push("deskweave.files.rest");
         }
         let drive = [
             "deskweave.kvm.enter",
