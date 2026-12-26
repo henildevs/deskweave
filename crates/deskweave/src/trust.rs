@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 
 use crate::colour::{self, Colour};
 use crate::saving::{self, Saving, Turn};
-use crate::{fsutil, packet, tls};
+use crate::{fsutil, identity, packet, tls};
 
 #[derive(Debug, Clone)]
 pub struct TrustedDevice {
@@ -366,52 +366,13 @@ impl TrustStore {
     }
 }
 
-/// Encodes DER certificate bytes as a PEM `CERTIFICATE` block with standard 64-char lines.
 pub fn der_to_cert_pem(der: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut b64 = String::with_capacity(der.len().div_ceil(3) * 4);
-    for chunk in der.chunks(3) {
-        let b0 = u32::from(chunk[0]);
-        let b1 = if chunk.len() > 1 {
-            u32::from(chunk[1])
-        } else {
-            0
-        };
-        let b2 = if chunk.len() > 2 {
-            u32::from(chunk[2])
-        } else {
-            0
-        };
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        b64.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
-        b64.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
-        if chunk.len() > 1 {
-            b64.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
-        } else {
-            b64.push('=');
-        }
-        if chunk.len() > 2 {
-            b64.push(TABLE[(n & 0x3f) as usize] as char);
-        } else {
-            b64.push('=');
-        }
-    }
-
-    let mut pem = String::from("-----BEGIN CERTIFICATE-----\n");
-    for line in b64.as_bytes().chunks(64) {
-        if let Ok(s) = std::str::from_utf8(line) {
-            pem.push_str(s);
-            pem.push('\n');
-        }
-    }
-    pem.push_str("-----END CERTIFICATE-----\n");
-    pem
+    identity::pem("CERTIFICATE", der)
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::identity;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 

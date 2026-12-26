@@ -219,19 +219,13 @@ fn wait_for(mut is_so: impl FnMut() -> bool) -> bool {
 #[test]
 fn after_a_crash_the_next_one_starts() {
     let port = free_ports(1);
-    let mut first = DaemonGuard::start(DaemonOptions {
-        tcp_port: port.to_string(),
-        ..DaemonOptions::default()
-    });
-    first.crash();
-    let dirs = [&first.config_dir, &first.data_dir, &first.runtime_dir].map(Clone::clone);
-    let [config, data, runtime] = dirs;
-    let options = DaemonOptions {
+    let options = || DaemonOptions {
         tcp_port: port.to_string(),
         ..DaemonOptions::default()
     };
-    let again =
-        DaemonGuard::start_with_dirs(DaemonGuard::new_temp(), options, config, data, runtime);
+    let mut first = DaemonGuard::start(options());
+    first.crash();
+    let again = first.again(options());
     assert_eq!(again.device_id, first.device_id);
 }
 

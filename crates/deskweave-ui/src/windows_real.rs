@@ -33,8 +33,7 @@ unsafe extern "system" {
 
 /// As a double click starts them: each window is a process of its own.
 fn window(home: &Path, role: &str) -> Child {
-    let mut window = Command::new(home.join("window.exe"));
-    window.args(["--exact", role, "--ignored", "--nocapture"]);
+    let mut window = window_for(&home.join("window.exe"), role);
     window.spawn().expect("a window")
 }
 
@@ -169,7 +168,7 @@ fn first() {
         // A second start brings this window to the front, and ends.
         let home = std::env::current_exe().expect("a path");
         let home = home.parent().expect("a folder");
-        ends_well(window(home, "windows_real::second"), "the second window");
+        ends_well(window(home, "by_hand::second"), "the second window");
 
         // A daemon that hangs.
         // SAFETY: The handle stays open until this process ends.
@@ -285,14 +284,6 @@ fn explorer() {
     });
     // SAFETY: Only numbers go in.
     unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) }.expect("it closes");
-}
-
-#[test]
-#[ignore = "started by first"]
-fn second() {
-    let app = open().expect("a window");
-    slint::run_event_loop_until_quit().expect("the loop runs");
-    assert!(!app.window().is_visible(), "it was never shown");
 }
 
 #[test]
@@ -437,14 +428,6 @@ fn set_screen(width: i32, height: i32, step: i32) -> RECT {
     })
 }
 
-struct Daemon(Child);
-impl Drop for Daemon {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
 /// The daemon that the windows start. If it lived on after a test that failed, it would hold the output of
 /// the test open, and CI would wait for that.
 struct Stop(Command);
@@ -476,24 +459,17 @@ fn a_window_on_windows() {
         ] {
             command.env(format!("DESKWEAVE_{name}"), home.join(value));
         }
-        command
+        on_port(command, port, theirs)
             .env("HOME", home) // there is its Downloads
-            .env("DESKWEAVE_TEST_MODE", "1")
-            .env("DESKWEAVE_TCP_PORT", "0");
-        command
-            .env("DESKWEAVE_MDNS_PORT", "0")
-            .env("DESKWEAVE_UDP_PORT", port);
-        let theirs = format!("127.0.0.1:{theirs}");
-        command.env("DESKWEAVE_DISCOVERY_TARGETS", theirs);
-        command.env("OTHER", &other).env("DESKWEAVED", &program);
+            .env("OTHER", &other)
+            .env("DESKWEAVED", &program);
     };
     let mut daemon = Command::new(&program);
     for_one(&mut daemon, &other, "17162", "17161");
-    let _other = Daemon(daemon.spawn().expect("a daemon"));
+    let _other = Program(daemon.spawn().expect("a daemon"));
 
     let start = |role: &str, data: Option<&Path>| {
-        let mut window = Command::new(home.join("window.exe"));
-        window.args(["--exact", role, "--ignored", "--nocapture"]);
+        let mut window = window_for(&home.join("window.exe"), role);
         for_one(&mut window, &home, "17161", "17162");
         if let Some(data) = data {
             window.env("DESKWEAVE_DATA_DIR", data);
@@ -507,14 +483,8 @@ fn a_window_on_windows() {
     let mut first = start("windows_real::first", None);
     let first = first.wait().expect("a child");
 
-    let mut window = Command::new(home.join("window.exe"));
+    let mut window = window_for(&home.join("window.exe"), "windows_real::raised");
     for_one(&mut window, &home, "17161", "17162");
-    window.args([
-        "--exact",
-        "windows_real::raised",
-        "--ignored",
-        "--nocapture",
-    ]);
     window.env("DESKWEAVE_TEST_RAISED", "1");
     ends_well(window.spawn().expect("a window"), "raised");
 
@@ -528,14 +498,8 @@ fn a_window_on_windows() {
             ("1024x768+0", "1"),
         ];
         for (screens, scale) in alone.map(|screens| (screens, "")).chain(double) {
-            let mut window = Command::new(home.join("window.exe"));
+            let mut window = window_for(&home.join("window.exe"), "windows_real::placed");
             for_one(&mut window, &home, "17161", "17162");
-            window.args([
-                "--exact",
-                "windows_real::placed",
-                "--ignored",
-                "--nocapture",
-            ]);
             window.env("SCREENS", screens);
             if !scale.is_empty() {
                 window.env("SLINT_SCALE_FACTOR", scale);

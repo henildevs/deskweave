@@ -1035,28 +1035,25 @@ fn kvm_x11_silence_releases_a_held_key() {
 }
 
 #[cfg(target_os = "linux")]
+fn controlled() -> DaemonOptions {
+    DaemonOptions {
+        allow: &["be-controlled"],
+        ..DaemonOptions::default()
+    }
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn kvm_x11_a_choice_survives_a_restart() {
     if !require_specific("kvm_x11_restart", "x11") {
         return;
     }
     let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let tmp = DaemonGuard::new_temp();
-    let dirs = ["config", "data", "run"].map(|n| tmp.path().join(n));
-    let [c, d, r] = dirs;
-    let start = || {
-        let opts = DaemonOptions {
-            allow: &["be-controlled"],
-            ..DaemonOptions::default()
-        };
-        let own = DaemonGuard::new_temp();
-        DaemonGuard::start_with_dirs(own, opts, c.clone(), d.clone(), r.clone())
-    };
-    let mut daemon = start();
+    let mut daemon = DaemonGuard::start(controlled());
     let peer = PairedPeer::connect_and_pair(&daemon, "4423456789abcdef0123456789abcdef");
     drop(peer);
     let _ = daemon.stop();
-    let mut daemon = start();
+    let mut daemon = daemon.again(controlled());
     wait_until("the X11 backend is open", || {
         get_kvm_status(&daemon)["backend"] == "x11"
     });
@@ -1069,18 +1066,8 @@ fn kvm_x11_a_choice_survives_a_restart() {
 #[test]
 fn who_allows_control_already_keeps_the_permission_of_before() {
     let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let tmp = DaemonGuard::new_temp();
-    let [c, d, r] = ["config", "data", "run"].map(|n| tmp.path().join(n));
-    let token = d.join("kvm-restore-token");
-    let start = || {
-        let opts = DaemonOptions {
-            allow: &["be-controlled"],
-            ..DaemonOptions::default()
-        };
-        let own = DaemonGuard::new_temp();
-        DaemonGuard::start_with_dirs(own, opts, c.clone(), d.clone(), r.clone())
-    };
-    let mut daemon = start();
+    let mut daemon = DaemonGuard::start(controlled());
+    let token = daemon.data_dir.join("kvm-restore-token");
     get_kvm_status(&daemon);
     // From now on only this file counts.
     wait_until("an empty file", || {
@@ -1093,7 +1080,7 @@ fn who_allows_control_already_keeps_the_permission_of_before() {
     let _ = daemon.stop();
     // As after an update from 0.1.
     fs::remove_file(&token).expect("remove");
-    let mut daemon = start();
+    let mut daemon = daemon.again(controlled());
     assert_eq!(get_kvm_status(&daemon)["receive"], true);
     assert!(!token.exists());
     let _ = daemon.stop();

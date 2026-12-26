@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! For the tests with a real window: presses what a hand would press, and waits for what an eye would see.
 use super::*;
+use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc;
 use std::thread::{sleep, spawn};
@@ -98,6 +99,41 @@ pub fn code() -> String {
         Step::Code(_, one, two, _) => format!("{one} {two}"),
         _ => String::new(),
     })
+}
+
+/// It ends with the test.
+pub struct Program(pub Child);
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// This program once more, for one test with a window.
+pub fn window_for(program: &Path, role: &str) -> Command {
+    let mut window = Command::new(program);
+    window.args(["--exact", role, "--ignored", "--nocapture"]);
+    window
+}
+
+/// Its daemon is at this port, and looks for the other computer only at `theirs`.
+pub fn on_port<'a>(program: &'a mut Command, port: &str, theirs: &str) -> &'a mut Command {
+    program
+        .env("DESKWEAVE_TEST_MODE", "1")
+        .env("DESKWEAVE_TCP_PORT", "0")
+        .env("DESKWEAVE_MDNS_PORT", "0")
+        .env("DESKWEAVE_UDP_PORT", port)
+        .env("DESKWEAVE_DISCOVERY_TARGETS", format!("127.0.0.1:{theirs}"))
+}
+
+#[test]
+#[ignore = "started by another test, while a window is there"]
+fn second() {
+    let app = open().expect("a window");
+    slint::run_event_loop_until_quit().expect("the loop runs");
+    assert!(!app.window().is_visible(), "it was never shown");
 }
 
 pub fn daemon_pid() -> u64 {

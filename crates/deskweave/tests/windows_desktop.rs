@@ -309,11 +309,8 @@ fn asks_to_connect(daemon: &DaemonGuard) -> RawLinkPeer {
 
 /// Stops it, and starts it with the same folders.
 fn start_again(mut daemon: DaemonGuard) -> DaemonGuard {
-    let dirs = [&daemon.config_dir, &daemon.data_dir, &daemon.runtime_dir];
-    let [config, data, runtime] = dirs.map(Clone::clone);
-    let tmp = std::mem::replace(&mut daemon.tmp, DaemonGuard::new_temp());
     assert!(daemon.stop().success());
-    let daemon = DaemonGuard::start_with_dirs(tmp, options(), config, data, runtime);
+    let daemon = daemon.again(options());
     wait_until("the icon", || is_shown(&daemon) == Some(true));
     daemon
 }
