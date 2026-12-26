@@ -234,7 +234,10 @@ Found in step 2, on GNOME 51.0 (Ubuntu 26.10) and 51.2 (Fedora 45), with the rea
 - Another computer comes in through each of the other edges: nobody is asked, and a bare push crosses afterwards (5 of 5). With the library it was 0 of 5.
 - When the part of the portal that is the desktop's own is killed, being controlled comes back at the next crossing (tried on KDE 6.8.4). On GNOME only the pretended desktop of the tests has tried it.
 - When the portal of GNOME is killed, capturing works again after it was turned off and on, nobody is asked, and Weave ends with code 0.
-- The service has 4,813,328 bytes, 513,576 less than after step 1. One package less is built.
+- The input can end a moment before the bus tells why. Then Weave took it for a stop by hand, and being controlled stayed off. Now it asks the bus.
+- A capture is opened at most once in a second. If an opening fails for another reason than the lock, it stays off as before, until control is allowed again,
+  or until another computer controls this one again after that had ended, too.
+- The service has 4,820,128 bytes, 507,400 less than after step 1. One package less is built.
 
 ## Decided
 
