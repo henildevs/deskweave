@@ -99,8 +99,9 @@ their own PR.
 **After the merge** `main` repeats nothing: its files have just passed in the pull request. Only when the
 stored builds became old (libraries, the version of Rust, `ci.yml`) do all jobs run there, because pull
 requests load those builds from `main`. Meanwhile `stored-builds.yml` deletes the old ones, because GitHub keeps
-only 10 GB and else throws out some that are needed. The full run, with everything that a pull request left out, with
-Apple silicon and the icon on macOS 15, is started by hand for each new state of `main`, in a fork, so that it takes no machine
+only 10 GB and else throws out some that are needed. The full run has everything that a pull request left out. Only it also has Apple silicon, the icon on macOS 15, the
+newest GNOME and sway (`gnome-newest` and `sway-newest`), and real lock screens: that of GNOME, and eight of X11 (`x11-lockers`). A pull
+request has GNOME 46, sway 1.9 and the newest KDE. These three run there, too, when their own scripts or `ci.yml` have changed, or when they have not run for a week. It is started by hand for each new state of `main`, in a fork, so that it takes no machine
 away from a pull request:
 
 ```sh
