@@ -167,7 +167,10 @@ impl View {
                 [] => String::new(),
                 names => format!("Ready for {}. ", names.join(", ")),
             };
-            items.push(Item::text(READY, ready + "Nobody controls this computer"));
+            items.push(Item::text(
+                READY,
+                ready + concat!("Nobody is in control through ", name!()),
+            ));
         }
         if self.state() == State::Away {
             items.push(Item::button(GO_HOME, "Bring the pointer back"));
@@ -732,10 +735,13 @@ mod tests {
         view.ready = Some(vec!["Desk".to_owned()]);
         assert_eq!(
             labels(&view)[1],
-            "Ready for Desk. Nobody controls this computer"
+            concat!("Ready for Desk. Nobody is in control through ", name!())
         );
         view.ready = Some(Vec::new());
-        assert_eq!(labels(&view)[1], "Nobody controls this computer");
+        assert_eq!(
+            labels(&view)[1],
+            concat!("Nobody is in control through ", name!())
+        );
         view.ready = None;
 
         view.pointer = ("driven", "Desk".to_owned());

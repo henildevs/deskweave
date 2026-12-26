@@ -20,7 +20,7 @@ use zbus::{Message, MessageStream};
 use super::edge_portal::{CALL, PORTAL_ENDED, RELEASE, ask, read};
 use super::remote_desktop::{RemoteDesktop, Token};
 use super::wayland::{WaylandBackend, is_gnome};
-use super::{Backend, KvmCtl, KvmManager, body_u32, systems_here};
+use super::{Backend, KvmCtl, KvmManager, PeerState, body_u32, systems_here};
 use crate::dbus;
 use crate::features::Reason;
 use crate::identity::KvmConfig;
@@ -360,7 +360,7 @@ impl KvmManager {
             return;
         }
         let is_enter = packet.packet_type == packet::TYPE_KVM_ENTER;
-        let may = (self.again.may || self.again.rests) && peer.may.strong_count() > 0;
+        let may = (self.again.may || self.again.rests) && peer.may_control();
         if !is_enter || !may {
             return;
         }
@@ -442,12 +442,14 @@ impl KvmManager {
         if token.is_saved() { LEFT } else { LEFT_ASKS }
     }
 
-    /// Opens or closes the control when somebody comes, or when the last one goes.
+    /// The permission to be controlled is in use only while a computer is connected that may control this one, and
+    /// [the capture](Self::holds_capture) only while one is connected that this one may control, and that stands at an edge,
+    /// or that may need it to go home.
     pub(super) fn hold_control(&mut self) {
         let Some(desktop) = self.desktop().filter(|desktop| desktop.gives) else {
             return;
         };
-        if self.peers.values().any(|peer| peer.may.strong_count() > 0) {
+        if self.peers.values().any(PeerState::may_control) {
             self.again.control_until = None;
             if self.again.rests && self.receive && !self.opening {
                 if desktop.token.is_saved() {
@@ -505,9 +507,10 @@ impl KvmManager {
                 let mut edges = self.sending.placed();
                 edges.any(|edge| self.sending.neighbour(edge) == Some(id))
             };
-            let may = self.peers.iter().filter(|(id, peer)| {
-                peer.may.strong_count() > 0 || peer.takes_enter && is_placed(*id)
-            });
+            let may = self
+                .peers
+                .iter()
+                .filter(|(id, peer)| peer.may_control() || peer.ways.takes_enter && is_placed(*id));
             let mut may: Vec<_> = may.map(|(id, _)| id.clone()).collect();
             may.sort_unstable();
             may
@@ -575,10 +578,15 @@ mod tests {
     use super::super::service::wait_deadline;
     use super::super::tests::{PEER, Rig};
     use super::*;
+    use crate::devices::Ways;
     use crate::features::{KVM_RECEIVE, KVM_SEND};
 
     const ENTER: &str = packet::TYPE_KVM_ENTER;
     const OTHER: &str = "other";
+    const NEITHER: Ways = Ways {
+        takes_enter: false,
+        may_control: false,
+    };
 
     fn enter(route: u32) -> Json {
         json!({"route": route, "edge": "right", "position": 0.25})
@@ -1256,16 +1264,55 @@ mod tests {
             let first = until(&home);
             assert!(first.0.is_some() && first.1.is_some());
             for _ in 0..2 {
-                home.rig.link_without_rights(OTHER).await;
+                home.rig.link_as(OTHER, None, NEITHER).await;
                 home.rig.mgr.update_capture().await;
                 assert_eq!(until(&home), first);
                 assert_eq!(home.ready(), Some(Vec::new()));
                 home.rig.mgr.on_link_lost(OTHER).await;
                 assert_eq!(until(&home), first);
             }
-            home.rig.link_without_rights(OTHER).await;
+            home.rig.link_as(OTHER, None, NEITHER).await;
             home.later(LEFT + ms(1000)).await;
             assert_eq!(home.has(), (false, false));
+        });
+    }
+
+    #[test]
+    fn each_permission_counts_only_who_needs_it() {
+        try_all(async {
+            for mix in 0..16 {
+                let [may_control, takes_enter, is_placed, is_here] =
+                    [1, 2, 4, 8].map(|bit| mix & bit != 0);
+                let (mut home, mut config) = with_capture(true, |_| ()).await;
+                if !is_placed {
+                    // The place of somebody who is not here.
+                    config.neighbours = [("right".to_owned(), "third".to_owned())].into();
+                    home.apply_all(config, Allowed::default()).await;
+                }
+                home.goes().await;
+                let ways = Ways {
+                    takes_enter,
+                    may_control,
+                };
+                if is_here {
+                    home.rig.link_as(OTHER, None, ways).await;
+                }
+                home.later(LEFT + ms(1000)).await;
+                let control = is_here && may_control;
+                let capture = is_here && takes_enter && is_placed;
+                assert_eq!(home.has(), (control, capture), "{mix}");
+                let ready = (control || capture).then(|| vec![OTHER.to_owned()]);
+                assert_eq!(home.ready(), ready, "{mix}");
+                // Who comes alone opens only what it needs.
+                home.goes().await;
+                home.later(LEFT + ms(1000)).await;
+                assert_eq!(home.has(), (false, false));
+                if is_here {
+                    home.rig.link_as(OTHER, None, ways).await;
+                    let mgr = &home.rig.mgr;
+                    assert_eq!((mgr.opening, mgr.sending.opening), (control, capture));
+                }
+            }
         });
     }
 

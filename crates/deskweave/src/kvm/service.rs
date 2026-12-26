@@ -186,11 +186,11 @@ pub(super) async fn on_event(mgr: &mut KvmManager, ev: KvmEvent) {
             device_id,
             peer_ip,
             lane_keys,
-            takes_enter,
+            ways,
             tx,
             may,
         } => {
-            mgr.on_peer_ready(device_id, peer_ip, lane_keys, tx, may, takes_enter)
+            mgr.on_peer_ready(device_id, peer_ip, lane_keys, tx, may, ways)
                 .await;
         }
         KvmEvent::LinkLost {

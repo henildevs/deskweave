@@ -72,7 +72,7 @@ use tokio::sync::mpsc::{UnboundedSender, WeakUnboundedSender};
 use tokio::sync::{Notify, oneshot, watch};
 
 use crate::changes::{self, Changes};
-use crate::devices::LinkMsg;
+use crate::devices::{LinkMsg, Ways};
 use crate::features::Reason;
 use crate::identity::KvmConfig;
 use crate::packet::{self, Packet};
@@ -499,9 +499,7 @@ struct PeerState {
     tx: WeakUnboundedSender<LinkMsg>,
     /// Gone: it may not drive any more, and the news of that waits behind these packets.
     may: Weak<()>,
-    /// Its edge opens only then: else each push there would hold the pointer until it is clear that
-    /// nobody answers.
-    takes_enter: bool,
+    ways: Ways,
     /// The route of the last `enter` that we sent on this link.
     last_sent_route: u32,
 }
@@ -539,6 +537,14 @@ pub struct KvmManager {
     pub files: Option<carry::Files>,
     #[cfg(feature = "drag")]
     pub news: Rc<RefCell<news::News>>,
+}
+
+impl PeerState {
+    /// It may control this computer, now.
+    #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+    fn may_control(&self) -> bool {
+        self.ways.may_control && self.may.strong_count() > 0
+    }
 }
 
 impl KvmManager {
@@ -838,7 +844,7 @@ impl KvmManager {
         lane_keys: Option<RawLaneKeys>,
         tx: WeakUnboundedSender<LinkMsg>,
         may: Weak<()>,
-        takes_enter: bool,
+        ways: Ways,
     ) {
         if self.is_driving_device(&device_id) {
             self.remember_end("lost");
@@ -852,7 +858,7 @@ impl KvmManager {
             receiver: Receiver::new(),
             tx,
             may,
-            takes_enter,
+            ways,
             last_sent_route: 0,
         };
         self.peers.insert(device_id, peer);
@@ -1349,19 +1355,18 @@ pub(crate) mod tests {
             keys: Option<RawLaneKeys>,
             takes_enter: bool,
         ) {
+            let ways = Ways {
+                takes_enter,
+                may_control: true,
+            };
+            self.link_as(device, keys, ways).await;
+        }
+
+        pub async fn link_as(&mut self, device: &str, keys: Option<RawLaneKeys>, ways: Ways) {
             let tx = self.link_tx.downgrade();
             let may = Rc::downgrade(&self.may);
             self.mgr
-                .on_peer_ready(device.to_owned(), LOCALHOST, keys, tx, may, takes_enter)
-                .await;
-        }
-
-        /// It may not control this computer, and does not let this one in.
-        #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
-        pub async fn link_without_rights(&mut self, device: &str) {
-            let tx = self.link_tx.downgrade();
-            self.mgr
-                .on_peer_ready(device.to_owned(), LOCALHOST, None, tx, Weak::new(), false)
+                .on_peer_ready(device.to_owned(), LOCALHOST, keys, tx, may, ways)
                 .await;
         }
 

@@ -278,7 +278,7 @@ impl KvmManager {
         let connected = |edge: &Edge| {
             let device = self.sending.neighbour(*edge);
             let peer = device.and_then(|device| self.peers.get(device));
-            peer.is_some_and(|peer| peer.takes_enter)
+            peer.is_some_and(|peer| peer.ways.takes_enter)
         };
         // While driving, somebody may need the capture to come home.
         let free = self.sending.driving.is_none() && self.sending.driven.is_none();
@@ -286,7 +286,7 @@ impl KvmManager {
         #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
         let is_here = !open.is_empty()
             || self.sending.back.is_some()
-                && self.peers.values().any(|peer| peer.may.strong_count() > 0);
+                && self.peers.values().any(super::PeerState::may_control);
         let hand = open.iter().copied().chain(self.sending.back);
         let hand = hand.filter(|_| self.sending.driven.is_some()).collect();
         let open: Vec<Edge> = open.into_iter().filter(|_| free).collect();
