@@ -72,15 +72,16 @@ component Dot inherits Rectangle {
 component Grab inherits Rectangle {
     in property <Device> device;
     out property <bool> hover: touch.has-hover;
-    out property <bool> focused: focus.has-focus;
+    // Not while files are held over the app: then only who gets them has a ring.
+    out property <bool> focused: focus.has-focus && !Drag.over;
     // Files that somebody holds over it.
     // The pointer is where this can be seen: a list may be scrolled.
     in property <bool> in-sight: true;
     property <int> under: in-sight && Drag.over && device.place != Place.middle && Drag.x >= self.absolute-position.x && Drag.y >= self.absolute-position.y
         && Drag.x < self.absolute-position.x + self.width && Drag.y < self.absolute-position.y + self.height ? Drag.turn : -1;
     changed under => { if (under >= 0) { Drag.on = device.id; } else if (Drag.on == device.id) { Drag.on = ""; } }
-    // Where they are over nothing, the side of the open one shows it.
-    out property <bool> aimed: Drag.over && Drag.to == device.id && device.gets && (Drag.on == device.id || !device.open);
+    // Its side may show it, too, but not every page of it does.
+    out property <bool> aimed: Drag.over && Drag.to == device.id && device.gets;
     property <bool> pulled;
     // `first`: it was not pulled before.
     callback pull(first: bool, x: length, y: length);

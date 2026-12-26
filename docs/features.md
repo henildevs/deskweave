@@ -439,7 +439,10 @@ when the first device gets it, and when Weave starts.
 On GNOME, a text or a window that you drag against the edge stays on this computer, and a file does
 unless you [allowed that](#dragging-files-over-the-edge). The pointer may cross for a moment, and comes back when you let go. For that, allow `be-controlled` too,
 for at least one device: without it, what you let go at the edge can hang on the pointer until the
-next click. On other Wayland desktops this can happen in any case.
+next click.
+
+On KDE Plasma 6 the pointer goes over the edge with a file, a text or a window. When you let go, it comes back, and what you dragged is let go at the edge of this
+computer. That needs `be-controlled` as well, for at least one device. Without it a file or a text stays on the pointer: Escape frees it.
 
 To cross only while a key is held, set `"crossModifier"` in the `kvm` part of `config.json` to
 `control`, `alt`, `shift` or `super`, and restart Weave.

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // What the screens are put together from.
-import { Look, Course, Ink, Press, Act, Line, LineKind, File, Problem, Place, Spot, Shades, Switch, Tone, Do, Say } from "tokens.slint";
+import { Look, Drag, Course, Ink, Press, Act, Line, LineKind, File, Problem, Place, Spot, Shades, Switch, Tone, Do, Say } from "tokens.slint";
 
 // Every text. The description is for the tests: the colour, and whether something is missing.
 export component Words inherits Text {
@@ -111,7 +111,7 @@ export component Pressable inherits Rectangle {
     // It goes away when it is pressed. Then the window takes the keyboard back.
     in property <bool> once;
     out property <bool> hover: touch.has-hover;
-    out property <bool> focused: focus.has-focus;
+    out property <bool> focused: focus.has-focus && !Drag.over;
     callback clicked;
     callback key(event: KeyEvent) -> EventResult;
     key(_) => { reject }

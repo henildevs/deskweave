@@ -40,6 +40,8 @@
   ends again and again, Weave tries four times; then "Try again" in the app brings it back. Before, that did not work until another computer came in, or you
   allowed it again.
 - With GNOME 45 and 47 you cannot go over the edge to another computer any more, and Weave says so. Another computer can still control them.
+- When your mouse is at a computer with KDE Plasma 6, a file, a text or a window that you drag over the edge no longer hangs on the pointer after you let go. The
+  pointer comes back, and what you dragged is let go at the edge of your computer. For that, one of your devices must be allowed to control it. Else press Escape.
 
 ## 0.2.2
 
