@@ -2076,6 +2076,56 @@ fn reads_the_second_copy(case: &str, is_secret: bool) {
     rt.block_on(backend.close());
 }
 
+/// It begins to send pieces again and again.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_program_that_never_ends_its_answer_does_not_stop_the_clipboard() {
+    use std::sync::atomic::Ordering;
+    use x11rb::protocol::xproto::PropMode;
+    use x11rb::wrapper::ConnectionExt as _;
+
+    let name = "a_program_that_never_ends_its_answer_does_not_stop_the_clipboard";
+    let Some(_guard) = alone(name).filter(|(mode, _)| mode == "x11") else {
+        return;
+    };
+    let (rt, mut backend) = open_backend();
+    let mut run = || {
+        let next =
+            async { tokio::time::timeout(Duration::from_millis(5), backend.next_change()).await };
+        let _ = rt.block_on(next);
+    };
+    let (first, second) = (X11SlowOwner::start(), X11SlowOwner::start());
+    first.own();
+    let question = common::until_some("a question", || {
+        run();
+        first.question()
+    });
+    let is_over = std::sync::atomic::AtomicBool::new(false);
+    let took = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let (start, incr) = (Instant::now(), first.atom("INCR"));
+            while !is_over.load(Ordering::Relaxed) && start.elapsed() < Duration::from_secs(8) {
+                let (window, property) = (question.requestor, question.property);
+                let mode = PropMode::REPLACE;
+                let written =
+                    first
+                        .conn
+                        .change_property8(mode, window, property, incr, &[9, 0, 0, 0]);
+                written.expect("write");
+                first.conn.sync().expect("sync");
+            }
+        });
+        second.own();
+        let start = Instant::now();
+        while second.question().is_none() && start.elapsed() < Duration::from_secs(8) {
+            run();
+        }
+        is_over.store(true, Ordering::Relaxed);
+        start.elapsed()
+    });
+    assert!(took < Duration::from_secs(4), "asked after {took:?}");
+}
+
 /// GNOME Shell crashes if it refuses a question of a window that is gone.
 #[test]
 #[cfg(target_os = "linux")]

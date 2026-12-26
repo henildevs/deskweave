@@ -373,10 +373,8 @@ impl X11Backend {
                 None => ready.await,
                 Some(_) => match timeout_at(self.asked + LAST_ANSWER, ready).await {
                     Ok(ready) => ready,
-                    // ponytail: what comes even later is taken for an answer of the new owner. A name for each read would tell.
                     Err(_) => {
-                        self.old_pieces = false;
-                        self.begin_read();
+                        self.go_on();
                         continue;
                     }
                 },
@@ -497,12 +495,8 @@ impl X11Backend {
     fn stop_reading(&mut self) {
         self.next_read = None;
         if self.incoming.take().is_some_and(|read| read.in_incr) {
-            self.pieces_come();
+            (self.old_pieces, self.asked) = (true, Instant::now());
         }
-    }
-
-    fn pieces_come(&mut self) {
-        (self.old_pieces, self.asked) = (true, Instant::now());
     }
 
     fn start_read(&mut self, again: bool) {
@@ -512,10 +506,18 @@ impl X11Backend {
         }
     }
 
-    /// The one who had to answer first has done it.
+    /// Reads what is waiting to be read, if the owner before it has said all, or had its time. So one that sends pieces for ever
+    /// is no hindrance.
     fn go_on(&mut self) {
-        if let Some(again) = self.next_read {
+        let Some(again) = self.next_read else {
+            return;
+        };
+        if self.asked.elapsed() < LAST_ANSWER {
             self.start_read(again);
+        } else {
+            // ponytail: what comes even later is taken for an answer of the new owner. A name for each read would tell.
+            self.old_pieces = false;
+            self.begin_read();
         }
     }
 
@@ -527,7 +529,7 @@ impl X11Backend {
             .get_property(false, self.window, property, kind, 0, 0);
         if let Some(about) = about.ok().and_then(|about| about.reply().ok()) {
             if about.type_ == self.atoms.incr {
-                self.pieces_come();
+                self.old_pieces = true; // The time goes on, or one could begin anew for ever.
             } else if about.type_ != x11rb::NONE && about.bytes_after == 0 {
                 self.old_pieces = false; // the last one is empty
             }
