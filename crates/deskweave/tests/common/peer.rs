@@ -259,7 +259,7 @@ pub struct RawLinkPeer {
     pub send_tx: mpsc::UnboundedSender<Vec<u8>>,
     /// All that came after the identity.
     pub packets: Arc<Mutex<Vec<Packet>>>,
-    name: String,
+    pub name: String,
     /// What it lists the next time it connects.
     pub lists: Capabilities,
     /// The identity that the daemon sent.

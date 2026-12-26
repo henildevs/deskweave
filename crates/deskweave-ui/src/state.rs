@@ -45,6 +45,8 @@ pub struct Known {
     /// `None`: this Deskweave does not have it.
     pub at_login: Option<bool>,
     pub icon: Option<bool>,
+    /// A pop-up when a computer goes or is back.
+    pub arrivals: Option<bool>,
     /// Control and Command (Super) change places in what another computer types here.
     pub swap_control: Option<bool>,
     /// The icon is on, but nothing on this desktop shows it.
@@ -875,6 +877,12 @@ fn settings(known: &Known) -> Part {
         w::ICON_SHOWS
     };
     lines.extend(own_switch(w::ICON, shows, known.icon, Act::Icon));
+    lines.extend(own_switch(
+        w::ARRIVALS,
+        w::ARRIVALS_SHOWS,
+        known.arrivals,
+        Act::Arrivals,
+    ));
     lines.extend(own_switch(
         w::SWAP_CONTROL,
         w::FROM_OTHERS,

@@ -537,6 +537,8 @@ pub struct KvmManager {
     pub files: Option<carry::Files>,
     #[cfg(feature = "drag")]
     pub news: Rc<RefCell<news::News>>,
+    /// The device from which the pointer came home last because the connection broke, and how often that was.
+    pub lost: Rc<RefCell<(String, u64)>>,
 }
 
 impl PeerState {
@@ -571,6 +573,7 @@ impl KvmManager {
             files: None,
             #[cfg(feature = "drag")]
             news: Rc::default(),
+            lost: Rc::default(),
         }
     }
 
@@ -847,7 +850,7 @@ impl KvmManager {
         ways: Ways,
     ) {
         if self.is_driving_device(&device_id) {
-            self.remember_end("lost");
+            self.remember_lost();
         } else {
             self.forget_lost(&device_id);
         }

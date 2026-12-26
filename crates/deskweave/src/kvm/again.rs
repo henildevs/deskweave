@@ -1113,6 +1113,42 @@ mod tests {
         }
     }
 
+    /// The pop-ups wait for 15 s until they say that a computer went. The menu and the app do not.
+    #[test]
+    #[cfg(feature = "icon")]
+    fn who_is_away_for_a_moment_is_not_named() {
+        use crate::arrivals::{AWAY, Arrivals};
+        try_all(async {
+            let (mut home, _) = with_capture(true, |_| ()).await;
+            home.go_on("both are open", |home| home.has() == (true, true))
+                .await;
+            let (mut arrivals, mut known) = (Arrivals::new(AWAY, 0), None);
+            let start = arrivals.now();
+            let mut is_told = |home: &Home, second: u64| {
+                let is_here = home.rig.mgr.peers.contains_key(PEER);
+                let mut computers = [(PEER, "Mac", is_here, &mut known)].into_iter();
+                let lost = <(String, u64)>::default();
+                arrivals.look(start + second * 1000, &mut computers, &lost, &|_, _| false);
+                !arrivals.news.title.is_empty()
+            };
+            let both = Some(vec![OTHER.to_owned(), PEER.to_owned()]);
+            let one = Some(vec![OTHER.to_owned()]);
+            assert_eq!((is_told(&home, 0), home.ready()), (false, both.clone()));
+
+            home.rig.mgr.on_link_lost(PEER).await;
+            assert_eq!((is_told(&home, 1), home.ready()), (false, one.clone()));
+            assert_eq!((is_told(&home, 15), home.ready()), (false, one.clone()));
+            home.rig.link(PEER, None).await;
+            assert_eq!((is_told(&home, 15), home.ready()), (false, both));
+
+            home.rig.mgr.on_link_lost(PEER).await;
+            assert_eq!((is_told(&home, 20), home.ready()), (false, one.clone()));
+            assert_eq!((is_told(&home, 35), home.ready()), (true, one));
+            home.rig.mgr.on_link_lost(OTHER).await;
+            assert_eq!(home.ready(), Some(Vec::new()));
+        });
+    }
+
     #[test]
     fn a_permission_is_in_use_only_while_somebody_is_there_for_it() {
         try_all(async {

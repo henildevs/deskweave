@@ -1324,3 +1324,18 @@ fn the_colour_is_only_for_paired_devices_that_know_it() {
         assert_eq!(refused, Err(ErrorCode::BadArgs));
     }
 }
+
+/// Many phones have such a key. Ours is another one.
+#[test]
+fn a_device_with_an_rsa_key_can_be_paired() {
+    const RSA: &str = include_str!("fixtures/rsa.pem");
+    let daemon = DaemonGuard::start(DaemonOptions::default());
+    let id = "55555555555555555555555555555555";
+    let cert = deskweave::identity::parse_cert_pem(RSA).expect("a certificate");
+    let key = deskweave::identity::parse_key_pem(RSA).expect("a key");
+    let lists = common::capabilities();
+    let mut phone = RawLinkPeer::connect(&daemon, id, "Phone", lists, (cert, key));
+    phone.pair(&daemon);
+    phone.connect_again(&daemon);
+    daemon.wait_for_link(id);
+}

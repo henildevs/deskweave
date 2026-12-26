@@ -424,6 +424,58 @@ fn the_window_hears_whether_there_is_a_panel() {
     wait_until("the bus is gone", || shown() == Some(false));
 }
 
+#[test]
+fn who_goes_and_is_back_has_one_pop_up_each_time() {
+    let desktop = Desktop::start(PLASMA);
+    let mut options = options(&desktop);
+    options.env.push(("DESKWEAVE_AWAY_MS", "500".to_owned()));
+    let daemon = DaemonGuard::start(options);
+    let mut peer = RawLinkPeer::connect_and_pair(&daemon, &"a".repeat(32), "Studio");
+    peer.hang_up();
+    let gone = desktop.wait_for(1);
+    assert_eq!(
+        (&*gone.title, &*gone.body),
+        ("“Studio” is not here any more", "")
+    );
+    assert!(gone.transient && gone.actions.is_empty() && gone.urgency == 1);
+    // Meanwhile it says that it is a phone. What was told of it still counts.
+    for name in ["Pixel", "Studio"] {
+        peer.name = name.to_owned();
+        peer.connect_again(&daemon);
+        thread::sleep(Duration::from_millis(300));
+    }
+    let back = desktop.wait_for(2);
+    assert_eq!((&*back.title, back.replaces), ("“Studio” is connected", 0));
+
+    // A phone comes and goes all day.
+    let mut phone = RawLinkPeer::connect_and_pair(&daemon, &"b".repeat(32), "Pixel");
+    phone.hang_up();
+    thread::sleep(Duration::from_secs(2));
+
+    // Off, and nobody hears of what happened meanwhile.
+    call(&daemon, "settings", json!({ "arrivals": false }));
+    peer.hang_up();
+    thread::sleep(Duration::from_secs(2));
+    call(&daemon, "settings", json!({ "arrivals": true }));
+    thread::sleep(Duration::from_secs(2));
+    assert_eq!(titles(&desktop).len(), 2);
+    peer.connect_again(&daemon);
+    assert_eq!(desktop.wait_for(3).title, "“Studio” is connected");
+    // The same while all is turned off for now.
+    call(&daemon, "pause", json!({ "on": true }));
+    peer.hang_up();
+    thread::sleep(Duration::from_secs(2));
+    assert_eq!(titles(&desktop).len(), 3);
+}
+
+fn titles(desktop: &Desktop) -> Vec<String> {
+    desktop
+        .shown()
+        .into_iter()
+        .map(|shown| shown.title)
+        .collect()
+}
+
 /// A device that wants to connect. The daemon takes one call in 500 ms.
 fn ask(daemon: &DaemonGuard, id: &str, name: &str) -> RawLinkPeer {
     thread::sleep(Duration::from_millis(600));

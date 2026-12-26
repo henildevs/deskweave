@@ -289,6 +289,7 @@ fn a_policy_locks_features_off() {
     let off = [
         "mdns",
         "icon",
+        "arrivals",
         "clipboard",
         "files-receive",
         "files-send",

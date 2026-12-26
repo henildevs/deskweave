@@ -198,6 +198,9 @@ there will be no paid Apple account, so macOS warns at the first start, and the 
 Everything else about packaging, and what the first release shows to be missing. First the icon in the menu bar
 of a Mac, see `18b-mac-icon.md`.
 
+### 18c Which computer went, and which is back
+A pop-up on Linux and Windows. Plan: [`18c-comes-and-goes.md`](18c-comes-and-goes.md).
+
 ### 19 Windows
 Parts: 19a, 19b, 19c, 19d, 19e, 19f1, 19f2, 19f3, 19g1, 19g2, 19g3, 19h0, 19h1, 19h2, 19h3, 19i, 19j
 

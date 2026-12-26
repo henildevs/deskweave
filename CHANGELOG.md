@@ -2,6 +2,8 @@
 
 ## Next
 
+- On Linux with X11, a picture or text that you copy right after something else gets to your other devices. Before, it could get lost when the computer was busy.
+
 **What the app tells you**
 
 - The map says in a few words why something does not work although the devices are connected. What lies with this computer stands once, below it:
@@ -15,6 +17,12 @@
 - When nothing is found, the app also shows the address of this computer, to type on the other one. On Linux it names the firewall as a possible reason.
 - The page with the code shows how much time is left.
 - "Quit Weave" says that this computer cannot be reached then.
+
+**Which computer went, and which is back**
+
+- On Linux and Windows a short message now says when one of your computers has gone ("MacBook is not here any more"), and when it is back. A gap of less
+  than 15 seconds says nothing, and phones never do. If your pointer was over there, you hear at once that it is back here. To turn it off: "Say who goes and
+  comes back" in the settings, or `deskweave feature off arrivals`.
 
 **When your mouse is at a computer with GNOME or KDE**
 

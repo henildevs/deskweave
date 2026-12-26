@@ -44,10 +44,13 @@ pub struct View {
     #[cfg(target_os = "linux")]
     pub notes: Vec<Note>,
     /// When there will be something else to see, if nothing changes before.
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     pub again: Option<Instant>,
     /// The desktop may show that something is shared, but nobody uses it now. Those who may, and are here.
     pub ready: Option<Vec<String>>,
+    /// Which computer went or is back.
+    #[cfg(not(target_os = "macos"))]
+    pub arrivals: crate::arrivals::News,
 }
 
 pub struct Request {

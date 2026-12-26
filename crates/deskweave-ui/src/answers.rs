@@ -569,6 +569,8 @@ pub fn known(all: &Value, now: u64) -> Known {
             .map_or(Theme::System, |i| THEMES[i]),
         at_login: settings["startAtLogin"].as_bool(),
         icon: settings["icon"].as_bool(),
+        // It comes from the icon, so without that there is nothing to choose.
+        arrivals: (settings["arrivals"].as_bool()).filter(|_| settings["icon"] == true),
         // It is about the keys of a computer that controls this one.
         swap_control: (kvm["swapControl"].as_bool()).filter(|_| kvm["receive"] == true),
         no_panel: settings["iconShown"] == false,

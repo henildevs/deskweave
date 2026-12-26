@@ -960,6 +960,15 @@ impl KvmManager {
         }
     }
 
+    /// The same, and the connection was why.
+    pub(super) fn remember_lost(&mut self) {
+        self.remember_end("lost");
+        if let Some(d) = &self.sending.driving {
+            let mut lost = self.lost.borrow_mut();
+            *lost = (d.device.clone(), lost.1 + 1);
+        }
+    }
+
     fn forget_cover(&mut self) {
         if self.sending.last_end["why"] == "covered" {
             self.sending.last_end = Value::Null;
@@ -1033,7 +1042,7 @@ impl KvmManager {
                     if let Some(tx) = self.peers.get(&d.device).and_then(|p| p.tx.upgrade()) {
                         let _ = tx.send(LinkMsg::Check);
                     }
-                    self.remember_end("lost");
+                    self.remember_lost();
                     self.go_home(why, None).await;
                 }
             }
@@ -1428,6 +1437,11 @@ mod tests {
                 .await;
         }
 
+        /// How often the connection was why the pointer came home.
+        fn lost(&self) -> u64 {
+            self.rig.mgr.lost.borrow().1
+        }
+
         /// The `why` of `lastEnd`.
         fn last_end(&self) -> Value {
             self.rig.mgr.status_json()["lastEnd"]["why"].clone()
@@ -1751,6 +1765,7 @@ mod tests {
             h.key(RIGHT_ALT, pressed).await;
         }
         h.assert_home_once("Right Alt twice", true, right);
+        assert_eq!(h.lost(), 0, "the user did it");
 
         for (after, case) in [(1000, "not accepted"), (2000, "silence")] {
             let mut h = Home::driving().await;
@@ -1778,6 +1793,7 @@ mod tests {
             assert_eq!(sent[sent.len() - 2..], ["check", "leave"], "{case}");
             assert_eq!(sent.iter().filter(|t| *t == "check").count(), 1, "{case}");
             assert_eq!(h.last_end(), "lost", "{case}");
+            assert_eq!(*h.rig.mgr.lost.borrow(), (PEER.to_owned(), 1), "{case}");
             // It is back, or another device comes.
             h.rig.link("another", None).await;
             assert_eq!(h.last_end(), "lost", "{case}");
@@ -1800,11 +1816,13 @@ mod tests {
             service::on_event(&mut h.rig.mgr, event).await;
             h.assert_home_once("link lost", true, right);
             assert_eq!(h.last_end(), expected, "not if the user took it away");
+            assert_eq!(h.lost(), u64::from(may_control));
         }
 
         let mut h = Home::driving().await;
         h.rig.link(PEER, None).await;
         assert_eq!(h.last_end(), "lost", "the device has started again");
+        assert_eq!(h.lost(), 1);
         h.now += Duration::from_secs(1);
         h.push(Edge::Right).await;
         assert_eq!(
@@ -1823,6 +1841,7 @@ mod tests {
         }
         h.assert_home_once("input lost", true, right);
         assert_eq!(h.last_end(), "lost");
+        assert_eq!(h.lost(), 0, "the connection was not why");
 
         let mut h = Home::driving().await;
         let typed = Reason::new("password_field", "typed");
@@ -1840,7 +1859,7 @@ mod tests {
         assert_eq!(h.capture.take(), [right, "close"], "capture ended");
         assert_eq!(h.sent_types(), ["leave"]);
         assert_eq!(h.rig.mgr.status_json()["captureReason"], "gone");
-        assert_eq!(h.last_end(), "lost");
+        assert_eq!((h.last_end(), h.lost()), (json!("lost"), 0));
 
         let mut h = Home::driving().await;
         let mut off = settings("right");

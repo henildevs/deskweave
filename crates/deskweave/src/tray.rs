@@ -17,6 +17,8 @@ use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
 use crate::app::{AppState, set_paused};
+#[cfg(not(target_os = "macos"))]
+use crate::arrivals::{self, Arrivals};
 use crate::devices::DeviceEntry;
 use crate::pairing::PairState;
 use crate::{changes, features, icon_view as icon};
@@ -32,6 +34,9 @@ pub struct Tray {
     window_runs: std::cell::RefCell<Option<crate::windows_start::Program>>,
     /// The daemon ends.
     ends: Cell<bool>,
+    /// `None` while nobody wants to hear of it.
+    #[cfg(not(target_os = "macos"))]
+    arrivals: std::cell::RefCell<Option<Arrivals>>,
 }
 
 /// `None`: the icon is not possible here. `shutdown` ends the daemon.
@@ -42,11 +47,21 @@ pub fn start(app: &Rc<AppState>, shutdown: &Rc<Notify>, is_test: bool) -> Option
         let changes = app.link_ctx.registry.borrow().changes.clone();
         let press = |press| pressed(&app, &shutdown, press);
         let stops = || app.tray.ends.get();
+        let time = |name| {
+            let ms = std::env::var(name).ok().filter(|_| is_test)?;
+            ms.parse().ok().map(Duration::from_millis)
+        };
+        let wait = time("DESKWEAVE_ICON_WAIT_MS");
+        #[cfg(not(target_os = "macos"))]
+        let away = time("DESKWEAVE_AWAY_MS").unwrap_or(arrivals::AWAY);
         let view = || {
-            let view = view(&app);
+            #[cfg_attr(target_os = "macos", expect(unused_mut))]
+            let mut view = view(&app);
             if view.is_none() {
                 app.tray.shown.set(None); // when it is on again, there is a new answer
             }
+            #[cfg(not(target_os = "macos"))]
+            look_who_is_here(&app, view.as_mut(), away);
             view
         };
         let shown = |shown| {
@@ -54,9 +69,6 @@ pub fn start(app: &Rc<AppState>, shutdown: &Rc<Notify>, is_test: bool) -> Option
                 changes.mark(changes::SETTINGS);
             }
         };
-        let wait = std::env::var("DESKWEAVE_ICON_WAIT_MS").ok();
-        let wait = wait.filter(|_| is_test).and_then(|ms| ms.parse().ok());
-        let wait = wait.map(Duration::from_millis);
         icon::run(&changes, view, press, stops, shown, wait).await;
     }))
 }
@@ -118,6 +130,45 @@ fn view(app: &AppState) -> Option<icon::View> {
         (view.notes, view.again) = crate::dropped::notes(app);
     }
     Some(view)
+}
+
+/// `away`: so long nobody hears that a computer went.
+#[cfg(not(target_os = "macos"))]
+fn look_who_is_here(app: &AppState, view: Option<&mut icon::View>, away: Duration) {
+    let mut arrivals = app.tray.arrivals.borrow_mut();
+    let registry = &mut *app.link_ctx.registry.borrow_mut();
+    // Off, too, while everything is. When it is on again, what was before is no news.
+    let is_on = app.applied.borrow().arrivals;
+    let Some(view) = view.filter(|_| is_on) else {
+        *arrivals = None;
+        (registry.devices.values_mut()).for_each(|device| device.arrival = None);
+        return;
+    };
+    // Without these features nobody is lost there, and no files fail.
+    let lost = <(String, u64)>::default();
+    #[cfg(feature = "kvm")]
+    let lost = (app.kvm.as_ref()).map_or(lost, |kvm| kvm.lost.borrow().clone());
+    #[cfg(feature = "files")]
+    let have_failed = |device: &str, ago| {
+        let files = app.files.as_ref();
+        files.is_ok_and(|files| files.have_failed(device, ago))
+    };
+    #[cfg(not(feature = "files"))]
+    let have_failed = |_: &str, _| false;
+    let mut computers = registry.devices.values_mut().filter_map(|device| {
+        let Some(trusted) = registry.trust.get(&device.id) else {
+            device.arrival = None;
+            return None;
+        };
+        // A phone comes and goes all day. But a computer that says it is one for a moment does not start anew.
+        let is_computer = features::COMPUTERS.contains(&&*device.device_type);
+        let (name, is_here) = (trusted.shown_name(), device.is_connected());
+        is_computer.then_some((&*device.id, name, is_here, &mut device.arrival))
+    });
+    let arrivals = arrivals.get_or_insert_with(|| Arrivals::new(away, lost.1));
+    arrivals.look(arrivals.now(), &mut computers, &lost, &have_failed);
+    view.arrivals = arrivals.news.clone();
+    view.again = view.again.into_iter().chain(arrivals.next()).min();
 }
 
 fn pressed(app: &Rc<AppState>, shutdown: &Notify, press: icon::Press) {

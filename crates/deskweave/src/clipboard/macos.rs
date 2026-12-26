@@ -179,6 +179,10 @@ impl MacosBackend {
                 None
             };
 
+            // Something else was copied meanwhile, so the types above may not be those of this text.
+            if pb.changeCount() != count {
+                continue;
+            }
             return Change {
                 text,
                 image_png,
