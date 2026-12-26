@@ -12,6 +12,9 @@
 - A sender that stops in the middle no longer counts as if all had arrived. On every system the app says it, and on Linux and Windows the message, too: "2 of 5 files
   arrived", how many have not come, and why.
 - A program that sends fifty files one after the other gives one message at the end, not fifty.
+- A sent file counts only when the other computer has saved it. Before, it counted as soon as it was on its way, also when the disk over there was full.
+  Both computers need this version for that. Weave says "Arrived" only then, and "Sent" to a phone or an older version, which do not say whether they
+  saved a file.
 - If that folder is not there any more, "Show in folder" says so.
 - When a computer goes in the middle of a file, you hear first that the file did not arrive, and then that the computer is not here any more. Before, it was
   often the other way round.
