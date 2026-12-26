@@ -445,7 +445,7 @@ impl RemoteDesktop {
             devices,
             ..
         } = self;
-        // The socket first: GNOME 46 can crash when a session ends that still has one (2 of 119 times, and 0 of 480 this way).
+        // The socket first: GNOME 46 can crash when a session ends that still has one.
         drop((context, connection, input, devices));
         let interface = "org.freedesktop.portal.Session";
         let close = call(&portal, &session, interface, "Close", &());
