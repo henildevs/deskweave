@@ -504,7 +504,7 @@ holds changed copies of other people's packages, each with its licence and the r
     entered through, can bring the permission dialog again, as it needs a new portal session. Not
     on GNOME from 50 on and on KDE Plasma 6, where the edges can be set again (`docs/plan/04e-own-capture.md`).
     **On GNOME 45 and 47 watching the edges is not possible** (plan 04g, step 2): 47 stands still when a second session begins. A GNOME that is newer than all that were tried is taken for the newest one.
-    **Before GNOME 48** (tried on 46) a keyboard that comes anew is another layout, and the session goes on; only a pointer that comes anew is another screen.
+    **Before GNOME 48** (tried on 46) a keyboard that comes anew is another layout, and the session goes on (a pointer that is away comes home, because the new keyboard says nothing before the next crossing); only a pointer that comes anew is another screen.
     A session that is not needed any more is turned off (`Disable`) and not closed, and its connection stays as long as Weave runs, so that the layout can be changed
     then. It cannot be used again. Each new one needs a yes of the user, so there are few: at most 28 KiB each here. While nobody is there the capture stays open: it shows no sign. Its edges stay set, too:
     after a list without edges a session takes nothing any more, also when they are set again (tried on 46, 0 of 30).

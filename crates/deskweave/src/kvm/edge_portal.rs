@@ -681,6 +681,14 @@ impl Portal {
         self.release = Some(Instant::now() + RELEASE);
     }
 
+    /// What was taken cannot go on, so the input goes home now.
+    fn comes_home(&mut self) {
+        if self.active.is_some() {
+            self.release(1.0);
+            self.ready.push_back(Told::Lost);
+        }
+    }
+
     /// From the first sign of a capture, which comes before the portal's, until GNOME has really ended it.
     pub fn is_away(&self) -> bool {
         self.is_early() || self.active.is_some() || self.release.is_some()
@@ -767,9 +775,8 @@ impl Portal {
             && header.member().is_some_and(|m| m == "ActiveChanged")
         {
             *is_locked = message.body().deserialize().unwrap_or(*is_locked);
-            if *is_locked && self.active.is_some() {
-                self.release(1.0);
-                self.ready.push_back(Told::Lost);
+            if *is_locked {
+                self.comes_home();
             }
             return Ok(());
         }
@@ -995,8 +1002,10 @@ impl Portal {
                 };
                 [Some(Event::Keyboard(modifiers)), None]
             }
-            // Another keyboard layout. The same session goes on with the keyboard that comes next.
+            // Another keyboard layout. The same session goes on with the keyboard that comes next, but that one says nothing
+            // before the input is taken again.
             EiEvent::DeviceRemoved(e) if self.is_old && e.device.keymap().is_some() => {
+                self.comes_home();
                 return Ok(());
             }
             // GNOME 46 says nothing else when a screen comes or goes. On 50 new barriers do it, too.
@@ -2443,6 +2452,13 @@ pub(super) mod tests {
                 if version == "46.0" {
                     assert!(timeout(ms(50), portal.next()).await.is_err());
                     takes(&desk, &mut portal, 1).await;
+                    // The keyboard that is taken has gone, and with it the keys that bring the pointer home.
+                    keys.remove();
+                    desk.keyboard();
+                    assert_eq!(soon(portal.next()).await, Ok(Told::Lost));
+                    assert_eq!(desk.settles(&mut portal).await, 1);
+                    assert_eq!(desk.given_back(), Some((1919.0, 300.0)));
+                    takes(&desk, &mut portal, 2).await;
                     portal.release(1.0);
                     assert_eq!(desk.settles(&mut portal).await, 1);
                     let world = desk.world.borrow();
