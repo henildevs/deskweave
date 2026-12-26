@@ -953,6 +953,45 @@ fn nobody_goes_over_from_a_lock_screen() {
     assert_eq!(events(), at_home, "nothing is looked at");
 }
 
+/// The tests above only pretend. `scripts/x11-lockers.sh` starts this one with each of the real ones.
+#[test]
+fn a_real_lock_screen_gets_the_input() {
+    let Ok(locker) = std::env::var("DESKWEAVE_TEST_LOCKER") else {
+        println!("a_real_lock_screen_gets_the_input: skipped (requires DESKWEAVE_TEST_LOCKER)");
+        return;
+    };
+    let bus = std::env::var("DBUS_SESSION_BUS_ADDRESS").expect("a bus of its own");
+    let desk = Desk::with(vec![("DBUS_SESSION_BUS_ADDRESS", bus)]);
+    let a = &desk.a;
+    desk.drive();
+    let mut locker_program = Command::new("sh")
+        .args(["-c", &locker])
+        .env("DISPLAY", &a.display)
+        .spawn()
+        .expect("sh");
+    // Somebody moves the mouse all the time. Some need seconds to start, and try again only after a while.
+    let start = Instant::now();
+    while desk.state() != "home" {
+        assert!(start.elapsed() < ms(30_000), "the pointer is still away");
+        a.move_by(1, 0);
+        sleep(ms(20));
+    }
+    println!("home {:?} after the start of {locker}", start.elapsed());
+    wait_until("it has the mouse and the keyboard", || {
+        a.grabbed() == (true, true)
+    });
+    a.put_pointer(WIDTH - 20, HEIGHT / 4);
+    for _ in 0..200 {
+        a.move_by(30, 0);
+        sleep(ms(10));
+        assert_eq!(desk.state(), "home");
+    }
+    assert_eq!(a.grabbed(), (true, true));
+    // What it has started ends with its display.
+    let _ = locker_program.kill();
+    let _ = locker_program.wait();
+}
+
 #[test]
 fn a_program_that_holds_the_x_server_stops_nothing() {
     if !mode_is("a_program_that_holds_the_x_server_stops_nothing", "x11") {

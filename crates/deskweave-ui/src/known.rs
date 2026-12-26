@@ -308,6 +308,21 @@ mod tests {
         assert!(view.devices.iter().chain(&view.shelf).all(|d| !d.gone));
     }
 
+    /// The button for what lies with this computer works on its own page, as on the page of a device.
+    #[test]
+    fn the_desktop_is_asked_again_from_the_page_of_this_computer() {
+        for page in [Open::Settings, Open::Device("b".into())] {
+            let mut desk = beside_with(json!({ "kvm-send": "on" }));
+            desk.first()["offers"] = json!(["control"]);
+            desk.all["kvm"] = json!({ "captureWhy": "portal_refused" });
+            desk.open = page;
+            let press = view(&desk.known(), &desk.shown()).right.said.problem.press;
+            desk.act(press.act, &press.of);
+            let args = json!({ "id": "b", "features": ["control"] });
+            assert_eq!(desk.tried[0], ("deny", args));
+        }
+    }
+
     /// The link starts again after a change; until then nothing flickers.
     #[test]
     fn a_switch_keeps_the_device_here() {

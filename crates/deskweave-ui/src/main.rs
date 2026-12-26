@@ -162,6 +162,8 @@ struct Desk {
     /// How often it asked by itself.
     #[cfg(test)]
     looked: std::cell::Cell<u32>,
+    #[cfg(test)]
+    drawn: std::cell::Cell<u32>,
     /// What waits for the answers to them, and for the dialog.
     #[cfg(test)]
     waits: Vec<Then<Vec<Result<Value, No>>>>,
@@ -494,6 +496,8 @@ impl Desk {
             gave: Vec::new(),
             #[cfg(test)]
             looked: std::cell::Cell::default(),
+            #[cfg(test)]
+            drawn: std::cell::Cell::default(),
             #[cfg(test)]
             waits: Vec::new(),
             #[cfg(test)]
@@ -882,6 +886,14 @@ impl Desk {
                 self.open = Open::Pair(Differs(answers::other(&self.all, &id), false));
             }
             Act::All => self.all_three(id),
+            // What lies with this computer is said on its own page, too, and belongs to a device all the same.
+            Act::Choice if self.open == Open::Settings => {
+                let ours = self
+                    .known()
+                    .our_problem()
+                    .map(|(device, _)| device.id.clone());
+                self.switch(ours.unwrap_or_default(), of);
+            }
             Act::Choice => self.switch(id, of),
             Act::Send => self.choose(w::SEND, false, |desk, files| desk.send(id, files, false)),
             Act::SendFolder => {
@@ -1498,6 +1510,28 @@ mod tests {
         }
     }
 
+    /// The page of this computer says what one device has, and that need not be the first.
+    #[test]
+    fn try_again_goes_to_the_device_that_has_the_problem() {
+        let mut desk = beside_with(json!({ "clipboard": "on" }));
+        let mut other = desk.first().clone();
+        (other["id"], other["name"]) = (json!("c"), json!("studio"));
+        (other["connected"], other["offers"]) = (json!(true), json!(["be-controlled"]));
+        other["features"] = json!({ "kvm-receive": "on" });
+        desk.all["devices"]["devices"] = json!([desk.first().clone(), other]);
+        desk.all["kvm"] = json!({ "why": "not_possible", "reason": "" });
+        desk.open = Open::Settings;
+        let press = view(&desk.known(), &desk.shown()).right.said.problem.press;
+        assert_eq!(press.of, "be-controlled again");
+        desk.act(press.act, &press.of);
+        let ids: Vec<_> = desk
+            .tried
+            .iter()
+            .map(|(what, args)| (*what, &args["id"]))
+            .collect();
+        assert_eq!(ids, [("deny", &json!("c")), ("allow", &json!("c"))]);
+    }
+
     #[test]
     fn it_asks_macos_again_until_the_permission_is_there() {
         on_the_clock(beside());
@@ -1563,7 +1597,7 @@ mod tests {
         let unknown = |desk: &mut Desk| {
             // They differ, and the daemon ends before it has said that it refused.
             desk.open = Open::Pair(Step::Differs(other_one(), false));
-            let was = Open::Pair(Step::Code(other_one(), "9B4F".into(), "21C7".into()));
+            let was = Open::Pair(Step::Code(other_one(), "9B4F".into(), "21C7".into(), 1.0));
             desk.entered(&was);
             answer(desk, no("gone"));
         };

@@ -80,8 +80,8 @@ class FarMouse:
         self.x.XQueryPointer(self.display, root, *(ctypes.byref(v) for v in found))
         return at[1].value / (FAR_HEIGHT - 1)
 
-    def key(self, code):
-        for down in 1, 0:
+    def key(self, code, *downs):
+        for down in downs or (1, 0):
             self.xtst.XTestFakeKeyEvent(self.display, code + 8, down, 0)
         self.x.XSync(self.display, 0)
 

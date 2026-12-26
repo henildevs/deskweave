@@ -95,7 +95,7 @@ pub fn step(open: &Open) -> &Step {
 pub fn code() -> String {
     until("the code", |d| matches!(step(&d.open), Step::Code(..)));
     look(|d| match step(&d.open) {
-        Step::Code(_, one, two) => format!("{one} {two}"),
+        Step::Code(_, one, two, _) => format!("{one} {two}"),
         _ => String::new(),
     })
 }

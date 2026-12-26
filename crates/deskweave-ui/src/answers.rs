@@ -182,12 +182,16 @@ fn problem(all: &Value, device: &Value, now: u64) -> Option<Problem> {
         problem.press = press(button, Act::Choice, &format!("{word} again"));
         problem
     };
+    let ours = |problem| Problem {
+        ours: true,
+        ..problem
+    };
     let is_text = |v: &Value| v.is_string();
     if list(&device["offers"]).next().is_none() {
         let mut whys = list(&all["features"]["features"]).map(|f| &f["why"]);
         return whys
             .find(|why| text(why).starts_with("policy"))
-            .map(|why| explain(&text(why), ""));
+            .map(|why| ours(explain(&text(why), "")));
     }
     if kvm["state"] == "driven" && kvm["device"] == *id {
         return Some(match kvm["backend"].as_str() {
@@ -208,29 +212,62 @@ fn problem(all: &Value, device: &Value, now: u64) -> Option<Problem> {
         let waits = kvm["captureWhy"] == "nobody_here";
         let is_off = is_text(&kvm["captureWhy"]) || has_place && is_text(&kvm["captureReason"]);
         if is_off && !waits {
-            return Some(ask("control", &kvm["captureWhy"], &kvm["captureReason"]));
+            let asked = ask("control", &kvm["captureWhy"], &kvm["captureReason"]);
+            return Some(ours(asked));
         }
         if kvm["locked"] == true {
-            return Some(say(w::LOCKED, w::LOCKED_WHY));
+            return Some(ours(say(w::LOCKED, w::LOCKED_WHY)));
         }
     }
     // It opens for the first one that may, and this one may only now.
     let waits = kvm["why"] == "nobody_here";
     let is_off = !waits && (is_text(&kvm["why"]) || is_text(&kvm["reason"]));
     if is_on(device, "be-controlled") && is_off {
-        return Some(ask("be-controlled", &kvm["why"], &kvm["reason"]));
+        let asked = ask("be-controlled", &kvm["why"], &kvm["reason"]);
+        return Some(ours(asked));
     }
     let copies = &all["clipboard"];
     // An image that did not arrive is said only of the device where it was lost.
     let is_its = copies["why"] != "image_failed" || list(&copies["notesOf"]).any(|of| of == id);
     if is_on(device, "clipboard") && is_text(&copies["why"]) && is_its {
-        return Some(explain(&text(&copies["why"]), ""));
+        return Some(Problem {
+            ours: copies["why"] != "image_failed",
+            ..explain(&text(&copies["why"]), "")
+        });
     }
     if is_on(device, "files") && is_text(&all["files"]["why"]) {
-        return Some(explain(&text(&all["files"]["why"]), ""));
+        return Some(ours(explain(&text(&all["files"]["why"]), "")));
     }
     interrupted(all, device, now)
 }
+
+/// What ended it, or why it did not even begin, or the files stayed here. And whether that lies with this computer.
+const ENDS: [(&str, bool); 24] = [
+    ("password_field", true),
+    ("covered", true),
+    ("too_many", false),
+    ("is_folder", false),
+    ("cannot_read", false),
+    ("peer_refused", false),
+    ("drag_keys", false),
+    ("drag_cross_key", false),
+    ("drag_no_file", false),
+    ("drag_no_end", false),
+    ("drag_slow", false),
+    ("drag_needs_control", false),
+    ("drag_off", false),
+    ("raised", false),
+    ("locked", false),
+    ("remote", false),
+    ("not_now", false),
+    ("raised_here", true),
+    ("remote_here", true),
+    ("raised_home", true),
+    ("locked_home", true),
+    ("remote_home", true),
+    ("asleep_home", true),
+    ("places_home", true),
+];
 
 /// Why the pointer, or what it carried, did not stay on this device. Nothing has to be done about it,
 /// so it comes last and can be put away.
@@ -247,21 +284,20 @@ fn interrupted(all: &Value, device: &Value, now: u64) -> Option<Problem> {
     if end["device"] != *id || !is_new || !is_on(device, word) {
         return None;
     }
-    let (title, text) = match why {
-        "lost" if !is_here(device) => (w::NO_ANSWER, w::NO_ANSWER_WHY),
+    let (title, text, ours) = match why {
+        "lost" if !is_here(device) => (w::NO_ANSWER, w::NO_ANSWER_WHY, false),
         // All others are about a computer that is there.
         _ if !is_here(device) => return None,
-        "lost" => (w::CAME_BACK, w::CAME_BACK_WHY),
-        // It did not even begin, or the files stayed here.
-        "password_field" | "covered" | "too_many" | "is_folder" | "cannot_read"
-        | "peer_refused" | "drag_keys" | "drag_cross_key" | "drag_no_file" | "drag_no_end"
-        | "drag_slow" | "drag_needs_control" | "drag_off" | "raised" | "locked" | "remote"
-        | "not_now" | "raised_here" | "remote_here" | "raised_home" | "locked_home"
-        | "remote_home" | "asleep_home" | "places_home" => w::why(why)?,
+        "lost" => (w::CAME_BACK, w::CAME_BACK_WHY, false),
         // Such as a locked screen, which everybody knows.
-        _ => return None,
+        _ => {
+            let (_, ours) = ENDS.iter().find(|end| end.0 == why)?;
+            let (title, text) = w::why(why)?;
+            (title, text, *ours)
+        }
     };
     Some(Problem {
+        ours,
         press: press(w::OK, Act::None, "lost"),
         title: title.into(),
         text: text.into(),
@@ -547,6 +583,10 @@ pub fn known(all: &Value, now: u64) -> Known {
             Some("driving") => text(&kvm["device"]),
             _ => String::new(),
         },
+        driven: match kvm["state"].as_str() {
+            Some("driven") => text(&kvm["device"]),
+            _ => String::new(),
+        },
         devices: devices.collect(),
         sending: transfer(all).map(|t| {
             let [bytes, there, files, done] = ["bytes", "bytesDone", "files", "filesDone"]
@@ -642,6 +682,12 @@ mod tests {
 
     fn side(all: &Value, id: &str) -> Part {
         view(&known(all, NOW), &Open::Device(id.into())).right
+    }
+
+    /// The lines on the map: of this computer, then of the laptop.
+    fn map(all: &Value) -> Vec<String> {
+        let map = view(&known(all, NOW), &Open::Map).devices;
+        map.iter().map(|d| d.line.to_string()).collect()
     }
 
     /// What stands in the frame for problems, and its button.
@@ -783,6 +829,7 @@ mod tests {
         let mut all = all();
         mac(&mut all)["features"] = json!({ "clipboard": "off", "kvm-send": "off" });
         assert_eq!(side(&all, "mac").said.text, w::NOTHING_ON);
+        assert_eq!(map(&all)[1], w::ALL_IS_OFF);
     }
 
     #[test]
@@ -888,6 +935,7 @@ mod tests {
         assert_eq!(known(&all, NOW).pointer, "");
         assert_eq!(wrong(&all).0, w::DRIVEN);
         assert!(known(&all, NOW).devices[1].problem.is_none());
+        assert_eq!(map(&all)[0], w::used_by("MacBook"));
         for (backend, text, button) in [
             ("x11", w::DRIVEN_WHY, ""),
             ("windows", w::DRIVEN_WHY, ""),
@@ -898,13 +946,17 @@ mod tests {
             let problem = side(&all, "mac").said.problem;
             assert_eq!((&*problem.text, &*problem.press.text), (text, button));
         }
+        all["kvm"]["state"] = json!("driving");
+        assert_eq!(known(&all, NOW).driven, "");
     }
 
     #[test]
     fn kept_by_scroll_lock() {
         let mut all = all();
+        assert_eq!(map(&all)[0], "This computer");
         all["kvm"]["locked"] = json!(true);
         assert_eq!(wrong(&all).0, w::LOCKED);
+        assert_eq!(map(&all)[..2], ["Scroll Lock is on", ""]);
     }
 
     #[test]
@@ -1092,6 +1144,73 @@ mod tests {
         assert_eq!(came("/d/a", false, 3), file);
     }
 
+    /// Everything that can be wrong, and on whose side. What is new has to come in here: nothing else is shown.
+    #[test]
+    fn every_problem_stands_below_the_computer_that_has_it() {
+        let end = |why: &str| json!({ "lastEnd": { "why": why, "device": "mac", "at": NOW } });
+        let driven = json!({ "state": "driven", "device": "mac" });
+        let no_mouse = json!({ "state": "driving", "device": "mac", "noMouse": true });
+        let mut kinds = vec![
+            ("kvm", driven, false),
+            ("kvm", no_mouse, false),
+            ("kvm", json!({ "locked": true }), true),
+            ("kvm", json!({ "captureReason": "a sentence" }), true),
+            ("kvm", json!({ "reason": "a sentence" }), true),
+            ("kvm", end("lost"), false),
+        ];
+        let titled = "portal_asks portal_refused no_permission not_possible after_lock portal_gone stopped_here \
+            control_stopped desktop_ended";
+        for why in titled.split_whitespace().chain(["a new word"]) {
+            kinds.push(("kvm", json!({ "captureWhy": why }), true));
+            kinds.push(("kvm", json!({ "why": why }), true));
+        }
+        for why in ["not_possible", "disk_full", "image_failed"] {
+            let (its, id) = (why != "image_failed", "mac");
+            let copies = json!({ "why": why, "notesOf": [id] });
+            kinds.push(("clipboard", copies, its));
+        }
+        for why in ["folder_missing", "cannot_write", "disk_full"] {
+            kinds.push(("files", json!({ "why": why }), true));
+        }
+        for (why, ours) in ENDS {
+            assert!(w::why(why).is_some(), "{why}");
+            let is_here = ["_here", "_home"].iter().any(|end| why.ends_with(end));
+            assert_eq!(
+                ours,
+                is_here || ["password_field", "covered"].contains(&why),
+                "{why}"
+            );
+            kinds.push(("kvm", end(why), ours));
+        }
+        for (part, says, ours) in kinds {
+            let mut all = all();
+            mac(&mut all)["features"]["kvm-receive"] = json!("on");
+            for (field, value) in says.as_object().expect("an object") {
+                all[part][field] = value.clone();
+            }
+            let known = known(&all, NOW);
+            let problem = known.devices[0].problem.as_ref();
+            let problem = problem.unwrap_or_else(|| panic!("nothing is said: {says}"));
+            assert_eq!(problem.ours, ours, "{says}");
+            let lines = map(&all);
+            let below = if ours { 0 } else { 1 };
+            if known.driven.is_empty() {
+                assert_eq!(lines[below], w::short(&problem.title), "{says}");
+                assert_ne!(lines[1 - below], w::short(&problem.title), "{says}");
+            }
+        }
+        // An administrator turned everything off.
+        let mut all = all();
+        all["features"]["features"][0]["why"] = json!("policy_locked");
+        mac(&mut all)["offers"] = json!([]);
+        assert!(
+            known(&all, NOW).devices[0]
+                .problem
+                .as_ref()
+                .is_some_and(|p| p.ours)
+        );
+    }
+
     #[test]
     fn no_place_is_not_a_problem() {
         let mut all = all();
@@ -1111,6 +1230,78 @@ mod tests {
             all["kvm"][reason] = json!("closed");
             assert_eq!(wrong(&all).0, "");
         }
+    }
+
+    /// Whether this computer asks for somebody, and all titles of problems: on the map, on the page of the laptop,
+    /// in the settings and on the last page of connecting.
+    fn told(all: &Value) -> (bool, Vec<String>) {
+        let known = known(all, NOW);
+        let map = view(&known, &Open::Map);
+        let last = Step::Worked(other(all, "mac"));
+        let pages = [Open::Device("mac".into()), Open::Settings, Open::Pair(last)];
+        let sides = pages.iter().flat_map(|open| {
+            let view = view(&known, open);
+            [view.left.said.problem, view.right.said.problem]
+        });
+        let titles = sides.map(|p| p.title.to_string());
+        let lines = map.devices.iter().take(2).map(|d| d.line.to_string());
+        let said = lines.chain(titles).filter(|t| !t.is_empty());
+        (map.devices[0].needs_you, said.collect())
+    }
+
+    #[test]
+    fn the_app_asks_for_a_permission_only_when_the_desktop_does() {
+        let mut all = all();
+        for id in ["kvm-send", "kvm-receive"] {
+            mac(&mut all)["features"][id] = json!("on");
+        }
+        let well = told(&all);
+        assert!(!well.0 && !well.1.contains(&w::DID_NOT_WORK.into()));
+        let (waits, asks) = (json!("nobody_here"), json!("portal_asks"));
+        for (why, capture, is_asked) in [
+            (&waits, &waits, false),
+            (&waits, &Value::Null, false),
+            (&Value::Null, &waits, false),
+            // One of them opens now, the other one has nobody.
+            (&asks, &waits, true),
+            (&waits, &asks, true),
+            (&asks, &asks, true),
+        ] {
+            for (word, of) in [("why", why), ("captureWhy", capture)] {
+                all["kvm"][word] = of.clone();
+            }
+            all["kvm"]["reason"] = json!("closed");
+            all["kvm"]["captureReason"] = json!("closed");
+            let said = told(&all);
+            if !is_asked {
+                assert_eq!(said, well, "{why} {capture}");
+                continue;
+            }
+            assert!(said.0, "{why} {capture}");
+            let title = w::why("portal_asks").expect("known").0;
+            assert_eq!(said.1[0], w::short(title));
+            let sides = said.1.iter().filter(|t| *t == title);
+            assert_eq!(sides.count(), 2, "{:?}", said.1);
+        }
+    }
+
+    #[test]
+    fn who_is_in_control_is_not_only_ready() {
+        let mut all = all();
+        all["kvm"]["ready"] = json!(["mac"]);
+        let about = |all: &Value| {
+            let said = view(&known(all, NOW), &Open::Settings).right.said;
+            (said.text.to_string(), said.problem.title.to_string())
+        };
+        assert_eq!(
+            about(&all),
+            (w::why_ready(&["MacBook".into()]), String::new())
+        );
+        all["kvm"]["state"] = json!("driven");
+        all["kvm"]["device"] = json!("mac");
+        let (text, title) = about(&all);
+        assert_eq!(title, w::used_by("MacBook"));
+        assert!(!text.contains("Nobody"), "{text}");
     }
 
     #[test]

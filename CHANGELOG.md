@@ -2,6 +2,22 @@
 
 ## Next
 
+**What the app tells you**
+
+- The map says in a few words why something does not work although the devices are connected. What lies with this computer stands once, below it:
+  "Scroll Lock is on", "Your desktop asks". Before, that stood only on the page of the device.
+- While another computer controls this one, its name stands below this computer, "Used by MacBook", and the frame of its screen has the colour of the
+  MacBook. A press on it shows how to take it back.
+- The name of the device whose page is open stands on a filled ground. Before, a red ring stood around its screen.
+- A device that is connected while nothing of it is turned on has a green ring instead of a green dot, and "Nothing is on" below its name.
+- The last page of connecting says that you can close the app and Weave goes on, and offers to start it when you log in.
+- Where a computer stands, and "Forget this device", are now on the page of the device. Before, both were behind the pen "Name and colour".
+- When nothing is found, the app also shows the address of this computer, to type on the other one. On Linux it names the firewall as a possible reason.
+- The page with the code shows how much time is left.
+- "Quit Weave" says that this computer cannot be reached then.
+
+**When your mouse is at a computer with GNOME or KDE**
+
 - When your mouse is at a computer with GNOME 51.0 or 51.1:
   - The pointer comes back at the height where it left the other computer. Before, it always arrived in the middle.
   - GNOME asks only once whether Weave may capture the mouse and the keyboard, if "Remember this selection" stays ticked. Before, it asked at each start. GNOME

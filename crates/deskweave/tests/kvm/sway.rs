@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use wayland_client::protocol::{
-    wl_buffer, wl_compositor, wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool,
-    wl_surface,
+    wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_shm,
+    wl_shm_pool, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
@@ -228,7 +228,7 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for Program {
         shown: &xdg_surface::XdgSurface,
         event: xdg_surface::Event,
         (): &(),
-        _: &Connection,
+        conn: &Connection,
         qh: &QueueHandle<Self>,
     ) {
         let xdg_surface::Event::Configure { serial } = event else {
@@ -246,6 +246,20 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for Program {
         surface.damage(0, 0, w, h);
         surface.commit();
         p.say(format!("shown {w}x{h}"));
+        conn.display().sync(qh, ());
+    }
+}
+
+impl Dispatch<wl_callback::WlCallback, ()> for Program {
+    fn event(
+        p: &mut Self,
+        _: &wl_callback::WlCallback,
+        _: wl_callback::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        p.say("the compositor knows it".to_owned());
     }
 }
 
@@ -319,6 +333,11 @@ impl Desk {
             sway,
             _tmp: tmp,
         };
+        // On a busy computer the program is there later than the pointer, which then never enters it.
+        wait_until("the program is shown", || {
+            let log = desk.log.lock().expect("log");
+            log.iter().any(|l| l == "the compositor knows it")
+        });
         desk.enter("left", 0.5);
         wait_until("the pointer is in the program", || {
             let log = desk.log.lock().expect("log");
