@@ -118,6 +118,8 @@ fn view(app: &AppState) -> Option<icon::View> {
     if let Ok(kvm) = &app.kvm {
         let (state, device) = &*kvm.pointer.borrow();
         view.pointer = (state, device.as_deref().map(name).unwrap_or_default());
+        let ready = crate::control::kvm::ready(app);
+        view.ready = ready.map(|ids| ids.iter().map(|id| name(id)).collect());
     }
     #[cfg(feature = "files")]
     if let Ok(files) = &app.files {
@@ -163,14 +165,21 @@ fn look_who_is_here(app: &AppState, view: Option<&mut icon::View>, away: Duratio
     let have_failed = |_: &str, _| false;
     let arrivals = arrivals.get_or_insert_with(|| Arrivals::new(away, lost.1));
     let now = arrivals.now();
+    #[cfg(all(target_os = "linux", feature = "files"))]
+    let is_next = arrivals.is_next(now);
+    #[cfg(all(target_os = "linux", feature = "files"))]
+    let mut may_be_more = is_next;
     // Before a computer that goes: that is why its files did not come, and then nobody has to say it twice.
     #[cfg(all(target_os = "linux", feature = "files"))]
     {
         // The pop-up about the pointer waits for nobody.
-        if !arrivals.is_lost(&lost) {
+        if !arrivals.is_lost(&lost) && !is_next {
             let from = arrivals.at(arrivals.free_at());
             match crate::files_say::news(app, registry, away * 2 / 15, from) {
-                Ok(Some(news)) => arrivals.say(now, news),
+                Ok(Some(news)) => {
+                    arrivals.say(now, news);
+                    may_be_more = true;
+                }
                 Ok(None) => {}
                 Err(at) => view.again = view.again.into_iter().chain([at]).min(),
             }
@@ -190,6 +199,12 @@ fn look_who_is_here(app: &AppState, view: Option<&mut icon::View>, away: Duratio
     arrivals.look(now, &mut computers, &lost, &have_failed);
     view.arrivals = arrivals.news.clone();
     view.again = view.again.into_iter().chain(arrivals.next()).min();
+    #[cfg(all(target_os = "linux", feature = "files"))]
+    if may_be_more {
+        // Another device can have files that nobody has told yet.
+        let files = arrivals.at(arrivals.free_at());
+        view.again = view.again.into_iter().chain(files).min();
+    }
 }
 
 fn pressed(app: &Rc<AppState>, shutdown: &Notify, press: icon::Press) {

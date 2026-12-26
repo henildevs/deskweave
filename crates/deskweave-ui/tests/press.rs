@@ -112,6 +112,14 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "what-asks-gnome",
+        &[
+            BACK,
+            ("Turn on all three", "All mac"),
+            ("Let me choose", "Choose mac"),
+        ],
+    ),
+    (
         "where",
         &[
             BACK,
@@ -295,6 +303,10 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("paused-device", &[ALL, ("Turn on again", "Resume ")]),
     ("settings", SETTINGS),
+    ("ready-about", SETTINGS),
+    ("ready-nobody", SETTINGS),
+    ("waits-at-edge", SETTINGS),
+    ("ready-asks", SETTINGS),
     ("no-panel", SETTINGS),
     (
         "asked",
@@ -374,13 +386,10 @@ fn every_button_says_what_it_does() {
                 "{}",
                 c.what
             );
-            // The foot of the page can cover half of the last one in sight.
-            let foot = c.h - 68.0;
+            // The row at the bottom stands before what scrolls.
+            let bar = c.by_id("Side::bar").first().map_or(c.h, |b| Rect::of(b).y);
             for ((text, r), (_, says)) in found.into_iter().zip(expected) {
-                if c.scrolls() && r.y < foot && r.bottom > foot {
-                    continue;
-                }
-                if r.bottom <= c.h {
+                if r.bottom <= bar || (r.y >= bar && r.bottom <= c.h) {
                     assert_eq!(c.press(r.middle()), [*says], "{}: {text}", c.what);
                 } else {
                     assert!(
@@ -409,12 +418,13 @@ fn every_switch_and_icon_says_what_it_does() {
             .collect();
         let words = match c.name {
             "phone" | "messages" | "no-folders" => &["notifications", "clipboard", "files"][..],
-            "what" | "what-asks" => &["drag"],
+            "what" | "what-asks" | "what-asks-gnome" => &["drag"],
             _ => &["control", "clipboard", "files", "drag", "be-controlled"],
         };
         let to = |state: &Switch| if *state == Switch::Off { "on" } else { "off" };
         let switches = match c.name {
-            "settings" | "driven-settings" | "no-panel" | "asked" => {
+            "settings" | "ready-about" | "ready-nobody" | "waits-at-edge" | "ready-asks"
+            | "driven-settings" | "no-panel" | "asked" => {
                 ["AtLogin ", "Icon ", "Arrivals ", "SwapControl "]
                     .into_iter()
                     .map(String::from)

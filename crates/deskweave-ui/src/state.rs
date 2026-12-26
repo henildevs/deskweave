@@ -54,6 +54,10 @@ pub struct Known {
     /// Or the program that shows it on a Mac is not there, or broke.
     pub icon_broke: bool,
     pub paused: bool,
+    /// The desktop may show that something is shared, but nobody uses it now. Those who may, and are here.
+    pub ready: Option<Vec<String>>,
+    /// The desktop lets Weave wait at the edges all the time, also while nobody is here. Before GNOME 48.
+    pub waits_at_edge: bool,
     /// This computer has no address in a local network, and nobody is connected.
     pub no_network: bool,
     /// Deskweave does not run, or does not answer.
@@ -86,7 +90,8 @@ pub struct Known {
 pub enum Asks {
     #[default]
     Nobody,
-    Desktop,
+    /// And how to say yes there.
+    Desktop(w::Yes),
     Macos,
 }
 
@@ -950,7 +955,14 @@ fn settings(known: &Known) -> Part {
         ..line(w::QUIT_ALL, w::QUIT_STOPS, LineKind::Button)
     });
     let presses = vec![main(w::DONE, Act::Map), press(help(known), Act::Keys)];
-    let mut part = said(w::shown(&known.name), this_one(known));
+    // Who is in control stands below, in the frame.
+    let below = match (&known.ready, known.driver()) {
+        (_, Some(_)) => this_one(known).to_owned(),
+        (Some(names), _) => w::why_ready(names),
+        _ if known.waits_at_edge => w::WAITS_AT_EDGE.to_owned(),
+        _ => this_one(known).to_owned(),
+    };
+    let mut part = said(w::shown(&known.name), below);
     part.said.fixed = true;
     // Who presses this computer on the map wants to know what the line there means.
     part.said.problem = match (known.driver(), known.our_problem()) {
@@ -1135,24 +1147,33 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
             };
             let mice = ["control", "be-controlled"].map(|word| words.contains(&word));
             let first = match known.asks {
-                Asks::Desktop if mice.contains(&true) => w::desktop_will_ask(mice == [true; 2]),
+                Asks::Desktop(yes) if mice.contains(&true) => {
+                    w::desktop_will_ask(mice == [true; 2], yes)
+                }
                 Asks::Macos if mice.contains(&true) => w::MACOS_WILL_ASK.into(),
                 _ => String::new(),
             };
             let (names, mouse, turn_on) = w::these(&words);
-            let mouse = [mouse, &first].join(" ").trim().to_owned();
             let presses = vec![
                 on(&it.id, main(turn_on, Act::All)),
                 on(&it.id, press(w::CHOOSE, Act::Choose)),
             ];
-            (
-                said(w::WHAT_WORKS, text),
-                Part {
-                    lines: also(known, &it.id),
-                    presses,
-                    ..said(names, mouse)
-                },
-            )
+            // This half is this computer, and its desktop asks.
+            let mut left = said(w::WHAT_WORKS, [text, first].join(" ").trim());
+            if let Asks::Desktop(w::Yes {
+                button: Some(button),
+                ..
+            }) = known.asks
+                && mice.contains(&true)
+            {
+                (left.said.has_dialog, left.said.button) = (true, button.into());
+            }
+            let right = Part {
+                lines: also(known, &it.id),
+                presses,
+                ..said(names, mouse)
+            };
+            (left, right)
         }
         Step::Where(it) => {
             other = it;
@@ -2017,6 +2038,16 @@ mod tests {
         known.paused = true;
         known.pointer = "mac".into();
         assert_eq!(view(&known, &Open::Map).devices[0].line, w::THIS_COMPUTER);
+        known.ready = Some(vec!["MacBook".into()]);
+        assert_eq!(view(&known, &Open::Map).devices[0].line, w::THIS_COMPUTER);
+        assert!(
+            view(&known, &Open::Settings)
+                .right
+                .said
+                .text
+                .contains("Nobody controls this")
+        );
+        known.ready = None;
         let gone = known.devices.pop().unwrap();
         known.undo = Some(Undo::Forgot(Box::new(gone)));
         assert_eq!(view(&known, &Open::Map).bar.press.act, Act::Undo);

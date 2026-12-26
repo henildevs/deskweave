@@ -1327,11 +1327,13 @@ fn gnome_goes_our_own_way_to_the_edge_and_each_way_says_why_not() {
             ..DaemonOptions::default()
         });
         let id = "5123456789abcdef0123456789abcdef";
-        let _peer = PairedPeer::connect_and_pair(&daemon, id);
+        let mut peer = PairedPeer::connect_and_pair(&daemon, id);
         daemon.choose("allow", id, &["control"]);
         let place = json!({"place": {"device": id, "edge": "left"}});
         let place = daemon.ipc_call("kvm", place.as_object().expect("an object").clone());
         assert!(place.ok, "{:?}", place.error);
+        // GNOME and KDE are not asked before it is here.
+        peer.connect_again(&daemon);
         wait_until("it says why", || {
             get_kvm_status(&daemon)["captureWhy"] == "not_possible"
         });

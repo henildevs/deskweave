@@ -23,7 +23,7 @@ use crate::devices::{LinkMeta, LinkMsg, Registry};
 use crate::identity::Identity;
 #[cfg(feature = "kvm")]
 use crate::kvm::lane::{self, RawLaneKeys, TlsRole};
-use crate::limits::RATE_LIMIT_WINDOW;
+use crate::limits::{Place, RATE_LIMIT_WINDOW};
 use crate::netif;
 use crate::packet::{self, Packet};
 use crate::tls;
@@ -355,7 +355,14 @@ pub async fn connect_outgoing(
     };
 
     let stream = TlsStream::Server(tls_stream);
-    tokio::task::spawn_local(run_after_tls(ctx, stream, addr, peer_cert_der, target));
+    tokio::task::spawn_local(run_after_tls(
+        ctx,
+        stream,
+        addr,
+        peer_cert_der,
+        target,
+        None,
+    ));
     true
 }
 
@@ -364,18 +371,13 @@ pub async fn connect_outgoing(
     clippy::too_many_lines,
     reason = "one check after the other, each with its own line in the log"
 )]
-pub async fn handle_incoming(ctx: Rc<LinkContext>, stream: TcpStream, addr: SocketAddr) {
+pub async fn handle_incoming(
+    ctx: Rc<LinkContext>,
+    stream: TcpStream,
+    addr: SocketAddr,
+    place: Place,
+) {
     let ip = addr.ip().to_canonical();
-    if ctx
-        .registry
-        .borrow_mut()
-        .tcp_ip_limiter
-        .limited(ip, Instant::now())
-    {
-        debug!("rate-limiting incoming TCP connection from {ip}");
-        return;
-    }
-
     configure_tcp(&stream);
     let mut reader = BufReader::new(stream);
 
@@ -443,6 +445,11 @@ pub async fn handle_incoming(ctx: Rc<LinkContext>, stream: TcpStream, addr: Sock
         return;
     };
 
+    // Also with a new address.
+    if place.borrow().is_none() && ctx.registry.borrow().trust.get(&device_id).is_some() {
+        place.replace(Some(device_id.clone()));
+    }
+
     let (refused, is_elsewhere) = {
         let (mut reg, now) = (ctx.registry.borrow_mut(), Instant::now());
         // Two computers that find each other call each other at the same time. Exactly one call may
@@ -458,7 +465,7 @@ pub async fn handle_incoming(ctx: Rc<LinkContext>, stream: TcpStream, addr: Sock
             || reg.incoming_id_limiter.limited(claim, now);
         (refused, is_elsewhere)
     };
-    if refused || (is_elsewhere && other_call_wins(&ctx, &device_id).await) {
+    if refused {
         debug!("rate-limiting incoming connection from device {device_id}");
         return;
     }
@@ -488,12 +495,20 @@ pub async fn handle_incoming(ctx: Rc<LinkContext>, stream: TcpStream, addr: Sock
         }
     };
 
+    // A paired device has proved who it is now, so its call counts no more. The wait comes after that.
+    let is_paired = ctx.registry.borrow().paired_with(&peer_cert_der).is_some();
+    let place = (!is_paired).then_some(place);
+    if is_elsewhere && other_call_wins(&ctx, &device_id).await {
+        debug!("{device_id} has a link from another address");
+        return;
+    }
     run_after_tls(
         ctx,
         TlsStream::Client(tls_stream),
         addr,
         peer_cert_der,
         Some((device_id, proto)),
+        place,
     )
     .await;
 }
@@ -555,6 +570,7 @@ async fn run_after_tls(
     addr: SocketAddr,
     peer_cert_der: Vec<u8>,
     expected: Option<(String, u16)>,
+    place: Option<Place>,
 ) {
     #[cfg(feature = "kvm")]
     let lane_keys = export_lane_keys(&tls_stream, addr);
@@ -620,6 +636,7 @@ async fn run_after_tls(
             return;
         }
     };
+    drop(place);
 
     let pkt = match packet::decode(&line) {
         Ok(p) => p,
@@ -1054,6 +1071,7 @@ mod tests {
         ours: TlsStream<TcpStream>,
         addr: SocketAddr,
         their_cert: Vec<u8>,
+        their_key: rustls::pki_types::PrivateKeyDer<'static>,
         _tmp: tempfile::TempDir,
     }
 
@@ -1065,7 +1083,7 @@ mod tests {
         let ours = ours.expect("identity");
         let our_credentials = || (ours.cert_der.clone(), ours.key_der.clone_key());
         let (id, theirs) = credentials();
-        let their_cert = theirs.0.to_vec();
+        let (their_cert, their_key) = (theirs.0.to_vec(), theirs.1.clone_key());
         let mut record = device(&id, &["files-send"]);
         record.cert_der = their_cert.clone();
         let mut trust = TrustStore::load(tmp.path()).expect("load");
@@ -1093,6 +1111,7 @@ mod tests {
             ours: server,
             addr,
             their_cert,
+            their_key,
             _tmp: tmp,
         }
     }
@@ -1104,6 +1123,38 @@ mod tests {
             outgoing: Vec::new(),
         };
         packet::encode(&Packet::encrypted_identity(id, "Peer", "phone", &lists))
+    }
+
+    /// Our own identity comes after a look at its certificate, and before it has said anything itself.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_paired_device_that_has_shown_its_certificate_is_no_unfinished_call() {
+        for is_paired in [true, false] {
+            let it = paired().await;
+            let (id, theirs) = match is_paired {
+                true => (it.id, (it.their_cert.into(), it.their_key)),
+                false => credentials(),
+            };
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await;
+            let listener = listener.expect("bind");
+            let mut tcp = TcpStream::connect(listener.local_addr().expect("address"))
+                .await
+                .expect("connect");
+            let (stream, addr) = listener.accept().await.expect("accept");
+            let place = Place::default();
+            let kept = Rc::downgrade(&place);
+            let device = async {
+                let says = packet::encode(&Packet::connection_identity(&id, "Peer", None));
+                tcp.write_all(&says).await.expect("write");
+                let config = tls::build_server_config(theirs.0, theirs.1).expect("server");
+                let mut tls = TlsAcceptor::from(config).accept(tcp).await.expect("tls");
+                tls.read_u8().await.expect("our identity");
+                kept.strong_count() == 0
+            };
+            tokio::select! {
+                () = handle_incoming(it.ctx, stream, addr, place) => panic!("it ended"),
+                is_given_back = device => assert_eq!(is_given_back, is_paired),
+            }
+        }
     }
 
     async fn sender(ctx: &LinkContext, id: &str) -> mpsc::UnboundedSender<LinkMsg> {
@@ -1124,7 +1175,7 @@ mod tests {
         let (ctx, id) = (it.ctx, it.id);
         let ours = it.ours.get_ref().0.local_addr().expect("our address");
         let local = tokio::task::LocalSet::new();
-        let link = run_after_tls(Rc::clone(&ctx), it.ours, it.addr, it.their_cert, None);
+        let link = run_after_tls(Rc::clone(&ctx), it.ours, it.addr, it.their_cert, None, None);
         local.spawn_local(link);
         let peer = async {
             let (read, mut write) = tokio::io::split(it.theirs);
@@ -1180,7 +1231,7 @@ mod tests {
         let ours = SockRef::from(it.ours.get_ref().0).set_send_buffer_size(10_000);
         let theirs = SockRef::from(it.theirs.get_ref().0).set_recv_buffer_size(10_000);
         ours.and(theirs).expect("small buffers");
-        let link = run_after_tls(Rc::clone(&ctx), it.ours, it.addr, it.their_cert, None);
+        let link = run_after_tls(Rc::clone(&ctx), it.ours, it.addr, it.their_cert, None, None);
         let task = tokio::task::spawn_local(link);
         let mut theirs = it.theirs;
         theirs.write_all(&hello(&id)).await.expect("write");
@@ -1861,7 +1912,7 @@ mod tests {
         sending.expect("a large buffer");
         let ours = it.ours.get_ref().0.as_raw_fd();
         let theirs = (SockRef::from(it.theirs.get_ref().0).try_clone()).expect("their socket");
-        let link = run_after_tls(Rc::clone(&ctx), it.ours, it.addr, it.their_cert, None);
+        let link = run_after_tls(Rc::clone(&ctx), it.ours, it.addr, it.their_cert, None, None);
         let link = tokio::task::spawn_local(link);
         let (read, mut write) = tokio::io::split(it.theirs);
         write.write_all(&hello(&id)).await.expect("write");

@@ -164,7 +164,7 @@ pub async fn show(
         }
     }
     // A pop-up would stay with a button that does nothing.
-    for kind in [REQUEST, FILES, ARRIVALS, CAME] {
+    for kind in 0..icon.pop_ups.len() {
         icon.close_pop_up(kind);
     }
     let leave = async {
@@ -209,8 +209,9 @@ struct Icon {
     items: Vec<Item>,
     /// Of the menu.
     revision: u32,
-    /// One [`REQUEST`], one about dragged [`FILES`], one about [`ARRIVALS`], and one about files that [`CAME`] or not.
-    pop_ups: [Option<PopUp>; 4],
+    /// One [`REQUEST`], one about dragged [`FILES`], one about [`ARRIVALS`], one about files that [`CAME`], and the last ones
+    /// that say what is missing.
+    pop_ups: [Option<PopUp>; MISSING + 4],
     /// The number of the last news about those.
     told_arrivals: u64,
     told: Told,
@@ -234,6 +235,8 @@ const REQUEST: usize = 0;
 const FILES: usize = 1;
 const ARRIVALS: usize = 2;
 const CAME: usize = 3;
+/// From here on.
+const MISSING: usize = 4;
 
 /// The button of a pop-up about these files.
 fn button(files: &[PathBuf]) -> Vec<&'static str> {
@@ -254,6 +257,8 @@ struct PopUp {
     shown: Option<(u32, String)>,
     /// That program is the notification service.
     is_sure: bool,
+    /// See [`News::job`]. 0: none that can go on.
+    job: u64,
     /// What its button shows, and what lets the file manager come to the front.
     files: Vec<PathBuf>,
     token: String,
@@ -348,8 +353,16 @@ impl Icon {
         if self.next_arrivals().is_some_and(is_due) {
             self.told_arrivals = self.view.arrivals.number;
             let news = self.view.arrivals.clone();
+            // Its sender was slow and has gone on: what was missing is told anew.
+            let is_same = |p: &PopUp| p.job != 0 && p.job == news.job;
+            for kind in MISSING..self.pop_ups.len() {
+                if self.pop_ups[kind].as_ref().is_some_and(is_same) {
+                    self.close_pop_up(kind);
+                }
+            }
             let (kind, files) = match news.files {
                 None => (ARRIVALS, Vec::new()),
+                Some(files) if news.stays => (self.free_or_oldest(), files),
                 Some(files) => (CAME, files),
             };
             // A new one, for the reason in `show_note`.
@@ -357,6 +370,8 @@ impl Icon {
             self.notify(kind, news.title, news.body, button(&files), 1);
             if let Some(pop_up) = &mut self.pop_ups[kind] {
                 pop_up.files = files;
+                // One that counts several jobs stays: of the others something is still missing.
+                pop_up.job = if news.is_one { news.job } else { 0 };
             }
         }
     }
@@ -459,6 +474,7 @@ impl Icon {
             replaces,
             shown: None,
             is_sure,
+            job: 0,
             files: Vec::new(),
             token: String::new(),
         });
@@ -470,6 +486,13 @@ impl Icon {
         let files: Vec<String> = files.iter().map(|path| uri(path)).collect();
         let call = call(FILE_MANAGER, FILE_MANAGER_PATH, FILE_MANAGER, "ShowItems");
         self.send(build(call, vec![files.into(), token.into()]));
+    }
+
+    /// Whoever was away finds each one that says what is missing, but not without end.
+    fn free_or_oldest(&self) -> usize {
+        let kinds = MISSING..self.pop_ups.len();
+        let asked = |kind: &usize| self.pop_ups[*kind].as_ref().map(|pop_up| pop_up.asked);
+        kinds.min_by_key(asked).unwrap_or(CAME)
     }
 
     fn close_pop_up(&mut self, kind: usize) {

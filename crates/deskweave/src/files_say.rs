@@ -44,11 +44,15 @@ pub fn news(
         true => ended(name, &files),
         false => sent(name, &files),
     };
+    let stays = files.error.is_some() || files.done < files.files;
     Ok(Some(News {
         number: 0,
         title,
         body,
         files: Some(files.paths),
+        stays,
+        job: files.id,
+        is_one: files.is_one,
     }))
 }
 
@@ -104,6 +108,7 @@ pub fn sent(to: &str, dropped: &Dropped) -> (String, String) {
         }
         Some("no_answer") => "They were not fetched. A firewall here may block it.",
         Some("folder_too_big") => "The folder is too big.",
+        Some("too_much_open") => "Too much is open on this computer. Try again in a moment.",
         Some("peer_refused") => "It does not take files from here.",
         Some("broken_off" | "not_taken" | "timeout") => BROKEN_OFF,
         Some("unanswered") => "The connection broke off before the last answer.",
@@ -183,6 +188,7 @@ pub mod tests {
         let path = |n: u64| PathBuf::from(format!("/home/me/Down loads/{n}"));
         Dropped {
             id: 1,
+            is_one: true,
             progress,
             error: None,
             files,

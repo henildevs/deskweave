@@ -236,6 +236,7 @@ fn why(error: &str) -> Option<&'static str> {
         ("does not match link certificate", "broken_off"),
         ("did not take the", "not_taken"),
         ("payload I/O error", "broken_off"),
+        ("too many files open", "too_much_open"),
         ("became shorter", "cannot_read"),
         ("is not a file", "cannot_read"),
         (NO_FILE, "cannot_read"),
@@ -895,6 +896,39 @@ fn who_goes_on_after_a_failure_has_no_others_missing() {
         (&json!(1), &json!(4))
     );
     assert_eq!(computer.names(), ["a", "c", "d"]);
+}
+
+/// One of six fails, two later ones do not get through any more, and then all are sent once more. All are here then.
+#[test]
+fn the_same_files_once_more_after_a_failure_are_a_new_job() {
+    let computer = Computer::start(&[("DESKWEAVE_FILES_BATCH_GAP_MS", "500")]);
+    let phone = computer.device(0);
+    let mut id = 0;
+    let mut send = |name: &str, is_whole: bool| {
+        id += 1;
+        phone.offer_as(id, 1, one_of(6, name));
+        let stream = phone.accept();
+        match is_whole {
+            true => finish(stream, b"1"),
+            false => drop(stream),
+        }
+    };
+    let failed = || {
+        let all = computer.transfers();
+        all.iter().filter(|t| t["state"] == "failed").count()
+    };
+    send("a", true);
+    send("b", false);
+    wait_until("the second fails", || failed() == 1);
+    send("c", true);
+    send("d", false);
+    wait_until("the fourth fails", || failed() == 2);
+    for name in ["a", "b", "c", "d", "e", "f"] {
+        send(name, true);
+    }
+    let all = computer.wait_for("done");
+    assert_eq!((&all["filesDone"], &all["files"]), (&json!(6), &json!(6)));
+    assert_eq!(failed(), 2);
 }
 
 /// After a file that failed, those that wait go on in a batch of their own.
@@ -2721,6 +2755,32 @@ fn what_is_checked_before_a_slow_disk_is_checked_again_after_it() {
     phone.choose("allow", &["files-send"]);
     assert_eq!(refusal_after(&["unpair", &id]), "not paired");
     assert!(phone.shares().is_empty());
+}
+
+/// It is not the firewall, and a file that waits for such a place still arrives.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_device_waits_while_the_system_has_no_files_left() {
+    let computer = Computer::sending(&[("DESKWEAVE_PAYLOAD_TIMEOUT_MS", "3000")]);
+    let phone = computer.device(0);
+    let path = computer.file("a", b"1");
+    let id = computer.send(&phone.peer.id, &[&path]);
+    let share = phone.share_number(0);
+    let was = computer.daemon.allow_open_files(3);
+    let mut incoming = phone.fetch(&share);
+    thread::sleep(Duration::from_millis(500));
+    computer.daemon.allow_open_files(was);
+    assert_eq!(incoming.rest(), (b"1".to_vec(), true));
+    computer.wait_for_the_end(id);
+
+    let id = computer.send(&phone.peer.id, &[&path]);
+    let share = phone.share_number(1);
+    let was = computer.daemon.allow_open_files(3);
+    let _incoming = phone.fetch(&share);
+    thread::sleep(Duration::from_millis(3500));
+    computer.daemon.allow_open_files(was);
+    let error = computer.wait_for_failure(id);
+    assert_eq!(error, "'a': this computer has too many files open at once");
 }
 
 /// `send && rm` must not delete a file that did not arrive.
