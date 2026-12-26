@@ -47,6 +47,15 @@ pub(super) enum Content {
 }
 
 impl Content {
+    /// Whether it is what the user has chosen. No file is ever put together from two moments. The folders are counted
+    /// again instead.
+    fn is_still(&self, item: &Item) -> bool {
+        match self {
+            Self::File(file) => (file.size, file.modified) == item.seen,
+            Self::Folder(_) => true,
+        }
+    }
+
     /// Nobody knows that of a folder.
     pub(super) fn size(&self) -> Option<u64> {
         match self {
@@ -262,25 +271,30 @@ impl Files {
         items: &mut [Item],
         guard: &mpsc::Sender<()>,
     ) -> Result<(), Reason> {
-        // All of them before the first packet: it needs the sum, and a long pause between two items
-        // ends the batch on the other side.
-        for item in &mut *items {
-            if item.folder.is_some() {
+        let mut job = Going::default();
+        loop {
+            let done = self.arrived(id);
+            let is_new = job.breaks == 0;
+            // All of them before the first packet: it needs the sum, and a long pause between two items
+            // ends the batch on the other side.
+            for item in &mut items[done..] {
+                let Some(before) = item.folder else {
+                    continue;
+                };
                 let counted = self.count(id, item, guard).await?;
+                if !is_new && counted != before {
+                    return Err(changed());
+                }
                 item.folder = Some(counted);
-                if let Some(batch) = self.state.borrow_mut().batch(id) {
+                if let (true, Some(batch)) = (is_new, self.state.borrow_mut().batch(id)) {
                     batch.folders.push(counted.1);
                     batch.sent_folders += 1;
                 }
             }
-        }
-        if let Some(batch) = self.state.borrow_mut().batch(id) {
-            batch.bytes = Some(disk::bytes_of(items));
-        }
-        let mut job = Going::default();
-        loop {
+            if let Some(batch) = self.state.borrow_mut().batch(id) {
+                batch.bytes = Some(disk::bytes_of(items));
+            }
             let mut unsaved = None;
-            let done = self.arrived(id);
             let sending = self.send_files(id, device, items, done, &mut job, &mut unsaved, guard);
             let Err(e) = sending.await else {
                 return Ok(());
@@ -323,8 +337,8 @@ impl Files {
         while let Some((item, content)) = next {
             self.now_at(id, item.name());
             let content = content.map_err(cannot_read)?;
-            if job.breaks > 0 {
-                self.is_same(id, item, &content, guard).await?;
+            if job.breaks > 0 && !content.is_still(item) {
+                return Err(changed());
             }
             // Nobody says that an empty file has arrived. Only the fetching of the next one shows it, if both were
             // announced on the same link. So the next one fails with that link.
@@ -671,6 +685,10 @@ fn is_hung_up(e: &io::Error) -> bool {
         e.kind(),
         UnexpectedEof | ConnectionReset | ConnectionAborted | BrokenPipe
     )
+}
+
+fn changed() -> Reason {
+    Reason::new("changed", "it has changed since it was chosen")
 }
 
 fn is_off() -> Refusal {

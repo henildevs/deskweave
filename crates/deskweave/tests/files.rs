@@ -4979,6 +4979,33 @@ fn a_file_that_has_changed_is_not_sent_after_a_break() {
     assert!(error.starts_with("'b': it has changed"), "{error}");
 }
 
+/// Nobody can compare each file in it, but how many there are, and their bytes.
+#[test]
+fn a_folder_goes_on_after_a_break_if_it_is_still_the_same() {
+    let computer = Computer::sending(&[]);
+    let mut other = computer.one_that_asks(0);
+    let folder = computer.folder("photos", 2);
+    let id = computer.send(&other.peer.id, &[&folder]);
+    drop(other.fetch(&other.share_number(0)));
+    let question = other.question(0);
+    assert_eq!(question.packet_type, packet::TYPE_FOLDER);
+    let mut stream = other.says(&question, 1);
+    let (content, ended) = stream.rest();
+    assert!(ended && content.ends_with(b"E"));
+    computer.wait_for_the_end(id);
+    assert_eq!(computer.transfer(id)["folders"], json!([]), "it has ended");
+
+    other.peer.connect_again(&computer.daemon);
+    let id = computer.send(&other.peer.id, &[&folder]);
+    let share = other.share_number(0);
+    drop(other.fetch(&share));
+    other.hang_up();
+    fs::write(Path::new(&folder).join("one more"), b"1").expect("write");
+    other.peer.connect_again(&computer.daemon);
+    let error = computer.wait_for_failure(id);
+    assert!(error.contains("it has changed"), "{error}");
+}
+
 #[test]
 fn a_job_does_not_wait_for_ever() {
     let limit = [("DESKWEAVE_FILES_REST_WAIT_MS", "1000")];

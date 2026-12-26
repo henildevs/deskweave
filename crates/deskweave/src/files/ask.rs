@@ -8,12 +8,10 @@ use std::time::{Duration, Instant};
 use log::info;
 use serde_json::json;
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
 use tokio_rustls::server::TlsStream;
 
-use super::disk::Item;
 use super::rest::GO_ON;
-use super::send::{Content, Link, gone};
+use super::send::{Link, gone};
 use super::{Files, Progress, Reason};
 use crate::devices::LinkMsg;
 use crate::packet::{self, Packet};
@@ -137,23 +135,6 @@ impl Files {
                 Err(Reason::new("stopped_there", text))
             }
         }
-    }
-
-    /// Whether it is still what the user has chosen. No file is ever put together from two moments.
-    pub(super) async fn is_same(
-        &self,
-        id: u64,
-        item: &Item,
-        content: &Content,
-        guard: &mpsc::Sender<()>,
-    ) -> Result<(), Reason> {
-        let is_same = match (content, item.folder) {
-            (Content::Folder(_), Some(before)) => self.count(id, item, guard).await? == before,
-            (Content::File(file), _) => (file.size, file.modified) == item.seen,
-            (Content::Folder(_), None) => false,
-        };
-        let changed = || Reason::new("changed", "it has changed since it was chosen");
-        is_same.then_some(()).ok_or_else(changed)
     }
 
     /// Tells the device that nothing more of the job comes. If it does not hear that, it hears no question either.
