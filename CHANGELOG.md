@@ -29,6 +29,13 @@
 - With GNOME, the pointer now nearly always goes over the right edge beside the top bar, too. Before, it stopped there in about
   half of the cases, until another computer connected again.
 
+**When you type on another computer**
+
+- Right Alt pressed alone arrives there, so it works as Compose key, or to change the layout. It arrives with the next key, or after 0.4 seconds. Twice
+  quickly still brings the pointer back. Before, it never arrived alone.
+- When you hold AltGr while the pointer goes over the edge, it counts for the next key: AltGr+Q gives @ on a German keyboard. Before, it gave q. With
+  GNOME you still have to press it again there.
+
 ## 0.2.3
 
 **The sign for sharing, and the questions of your desktop**
