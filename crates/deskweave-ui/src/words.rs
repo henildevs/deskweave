@@ -95,10 +95,74 @@ pub fn these(words: &[&str]) -> (String, &'static str, &'static str) {
     }
 }
 pub const CHOOSE: &str = "Let me choose";
+/// How to say yes where the desktop asks.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Yes {
+    /// While it asks. The dialog lies over the app, so the lines are short.
+    pub how: &'static str,
+    /// Before it asks. `None`: we have not seen its dialogs.
+    pub before: Option<&'static str>,
+    /// For a drawing of a switch and a button: the word on that. Empty: not known in this language.
+    pub button: Option<&'static str>,
+}
+
+/// The desktop is the one that this program runs in, too.
+pub fn yes_here() -> Yes {
+    let read = |name: &str| std::env::var(name).unwrap_or_default();
+    let languages = ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"].map(read);
+    let language = languages.iter().find(|language| !language.is_empty());
+    let language = language.map_or("", String::as_str);
+    yes_on(&read("XDG_CURRENT_DESKTOP"), language)
+}
+
+/// Only a desktop whose dialogs we have seen gets more than the general words.
+pub fn yes_on(desktop: &str, language: &str) -> Yes {
+    let is_english = ["", "C", "POSIX"].contains(&language)
+        || ["en", "C."].iter().any(|start| language.starts_with(start));
+    // Others call themselves "Budgie:GNOME", and nobody has looked at their dialogs.
+    let is_same = |part| ["ubuntu", "GNOME-Classic"].contains(&part);
+    let is_on = |name| {
+        let mut parts = desktop.split(':').filter(|part| !is_same(part));
+        parts.next() == Some(name) && parts.next().is_none()
+    };
+    let (how, before, button) = if is_on("GNOME") && is_english {
+        (
+            "Turn on the switch,\nthen press Share.",
+            Some("Turn on the switch there, then press Share."),
+            Some("Share"),
+        )
+    } else if is_on("GNOME") {
+        (
+            "Turn on the switch,\nthen confirm.",
+            Some("Turn on the switch there, then confirm."),
+            Some(""),
+        )
+    } else if is_on("KDE") {
+        (
+            "Allow it in its dialog.",
+            Some("Allow it there. With a tick in the box it does not ask again."),
+            None,
+        )
+    } else {
+        ("Say yes in its dialog.", None, None)
+    };
+    Yes {
+        how,
+        before,
+        button,
+    }
+}
+
 /// Before it is turned on. `both`: it is controlled and controls, and the desktop asks for each.
-pub fn desktop_will_ask(both: bool) -> String {
+pub fn desktop_will_ask(both: bool, yes: Yes) -> String {
     let times = if both { " up to twice" } else { "" };
-    format!("Your desktop then asks{times} whether {PROGRAM} may do this. Say yes.")
+    match yes.before {
+        // The desktop knows our name only if it started us.
+        Some(before) => {
+            format!("Your desktop asks{times}, and may not name {PROGRAM}. {before}")
+        }
+        None => format!("Your desktop asks{times} whether {PROGRAM} may do this. Say yes."),
+    }
 }
 pub const MACOS_WILL_ASK: &str = concat!(
     "macOS may then want you to allow ",
@@ -574,7 +638,7 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             "This computer is in no network",
             "Both have to be in the same one.",
         ),
-        "portal_asks" => ("Your desktop asks you", "Say yes in its dialog."),
+        "portal_asks" => ("Your desktop asks you", yes_here().how),
         "portal_refused" => (
             "Your desktop did not allow it",
             "It asks you once more if you want.",
@@ -1067,5 +1131,44 @@ mod tests {
             }
         }
         assert_eq!(short("The disk is full"), "The disk is full");
+    }
+
+    /// No desktop gets words that do not stand in its dialog.
+    #[test]
+    fn how_to_say_yes_fits_the_desktop_and_its_language() {
+        let share = "Turn on the switch,\nthen press Share.";
+        let confirm = "Turn on the switch,\nthen confirm.";
+        let allow = "Allow it in its dialog.";
+        let general = "Say yes in its dialog.";
+        let twice = "Your desktop asks up to twice";
+        let says = |what: &str| format!("{twice}, and may not name {PROGRAM}. {what}");
+        let share_there = says("Turn on the switch there, then press Share.");
+        let confirm_there = says("Turn on the switch there, then confirm.");
+        let allow_there = says("Allow it there. With a tick in the box it does not ask again.");
+        let say_yes = format!("{twice} whether {PROGRAM} may do this. Say yes.");
+        for (desktop, language, how, button) in [
+            ("GNOME", "en_US.UTF-8", share, Some("Share")),
+            ("ubuntu:GNOME", "en_GB:en", share, Some("Share")),
+            ("GNOME", "C.UTF-8", share, Some("Share")),
+            ("GNOME", "", share, Some("Share")),
+            ("GNOME", "de_DE.UTF-8", confirm, Some("")),
+            ("GNOME", "ca_ES.UTF-8", confirm, Some("")),
+            ("GNOME-Classic:GNOME", "", share, Some("Share")),
+            ("Budgie:GNOME", "", general, None),
+            ("KDE", "de_DE.UTF-8", allow, None),
+            ("sway", "", general, None),
+            ("", "", general, None),
+        ] {
+            let yes = yes_on(desktop, language);
+            let said = (yes.how, yes.button);
+            assert_eq!(said, (how, button), "{desktop} {language}");
+            let before = match how {
+                _ if how == share => &share_there,
+                _ if how == confirm => &confirm_there,
+                _ if how == allow => &allow_there,
+                _ => &say_yes,
+            };
+            assert_eq!(desktop_will_ask(true, yes), *before, "{desktop} {language}");
+        }
     }
 }
