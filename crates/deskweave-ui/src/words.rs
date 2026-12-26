@@ -123,19 +123,19 @@ pub fn yes_on(desktop: &str, language: &str) -> Yes {
     let (how, before, button) = if is_on("GNOME") && is_english {
         (
             "Turn on the switch,\nthen press Share.",
-            Some("turn on the switch there, then press Share."),
+            Some("Turn on the switch there, then press Share."),
             Some("Share"),
         )
     } else if is_on("GNOME") {
         (
             "Turn on the switch,\nthen confirm.",
-            Some("turn on the switch there, then confirm."),
+            Some("Turn on the switch there, then confirm."),
             Some(""),
         )
     } else if is_on("KDE") {
         (
             "Allow it in its dialog.",
-            Some("allow it there. With a tick in the box it does not ask again."),
+            Some("Allow it there. With a tick in the box it does not ask again."),
             None,
         )
     } else {
@@ -154,7 +154,7 @@ pub fn desktop_will_ask(both: bool, yes: Yes) -> String {
     match yes.before {
         // The desktop knows our name only if it started us.
         Some(before) => {
-            format!("Your desktop asks{times}, perhaps without naming {PROGRAM}: {before}")
+            format!("Your desktop asks{times}, and may not name {PROGRAM}. {before}")
         }
         None => format!("Your desktop asks{times} whether {PROGRAM} may do this. Say yes."),
     }

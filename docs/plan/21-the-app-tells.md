@@ -81,8 +81,8 @@ not said yes, "Try it", "That works". `connecting.rs` chooses the step, `pair()`
   name Weave, and what to press there; for macOS that a switch has to be turned on. That has to stand before: the dialog of the desktop lies over the
   app. It stands in the left half, which is this computer, on GNOME with a drawing of the switch and the button. Seen on real desktops: GNOME 46 and 51
   want a switch and then "Share", KDE Plasma 6.8 has "Allow", with a box for the next time. The names of buttons are said only in English, and a
-  desktop that nobody has looked at gets the general words (`yes_on` in `words.rs`). While it asks, the same is said in short lines, beside the dialog. While it asks, after a no, or when macOS has not allowed
-  it yet, the left half says that instead of "Try it", with "Ask again" or "Try again", and "Later". After the yes it goes on by itself.
+  desktop that nobody has looked at gets the general words (`yes_on` in `words.rs`). While it asks, after a no, or when macOS has not
+  allowed it yet, the left half says that instead of "Try it", in short lines that stay readable beside the dialog, with "Ask again" or "Try again", and "Later". After the yes it goes on by itself.
   Nobody is told to push the pointer while it cannot go over.
 - **The place is asked for, never guessed.** A picture with this computer in the middle and four places round it; a taken one shows who stands there.
   Who says yes first is asked. The other one waits a moment for what was told, and goes on with the opposite place.

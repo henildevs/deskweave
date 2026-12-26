@@ -265,7 +265,7 @@ export component Toggle inherits Pressable {
     }
 }
 
-// What a dialog of the desktop wants: the switch, then the button. A picture, nothing in it can be pressed.
+// What a dialog of the desktop wants, in this order. Grey, as it is a picture: nothing in it can be pressed.
 export component DialogDrawing inherits HorizontalLayout {
     in property <string> button;
     in property <Ink> ink;
@@ -277,25 +277,27 @@ export component DialogDrawing inherits HorizontalLayout {
         border-width: 1px;
         border-color: root.ink.line;
         Rectangle { x: 14px; y: 18px; width: 62px; height: 6px; border-radius: 3px; background: root.ink.line; }
-        Rectangle {
+        Words { x: share.x - 16px; y: share.y; height: share.height; text: "2"; ink: root.ink.second; font-size: 12px; vertical-alignment: center; }
+        share := Rectangle {
             x: parent.width - self.width - 10px;
             y: 10px;
             width: Math.max(52px, word.preferred-width + 20px);
             height: 22px;
             border-radius: 6px;
-            background: root.ink.main;
-            word := Words { text: root.button; ink: root.ink.on-main; font-size: 12px; font-weight: 600; }
+            background: root.ink.line;
+            word := Words { text: root.button; ink: root.ink.second; font-size: 12px; }
         }
         Rectangle { y: 42px; height: 1px; background: root.ink.line; }
         Rectangle { x: 14px; y: 57px; width: 90px; height: 6px; border-radius: 3px; background: root.ink.line; }
-        Rectangle {
+        Words { x: switch.x - 16px; y: switch.y; height: switch.height; text: "1"; ink: root.ink.second; font-size: 12px; vertical-alignment: center; }
+        switch := Rectangle {
             x: parent.width - self.width - 10px;
             y: 51px;
             width: 32px;
             height: 18px;
             border-radius: 9px;
-            background: root.ink.main;
-            Rectangle { x: 17px; y: 3px; width: 12px; height: 12px; border-radius: 6px; background: root.ink.surface; }
+            background: root.ink.line;
+            Rectangle { x: 17px; y: 3px; width: 12px; height: 12px; border-radius: 6px; background: root.ink.second; }
         }
     }
 }
