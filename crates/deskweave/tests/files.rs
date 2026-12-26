@@ -155,9 +155,16 @@ impl Computer {
     /// One that does not know folders, and gives no answer for a file.
     fn phone(&self, n: u16) -> Device<'_> {
         let mut lists = common::capabilities();
-        let own = [packet::TYPE_FOLDER, packet::TYPE_SAVED];
+        let own = [packet::TYPE_FOLDER, packet::TYPE_SAVED, packet::TYPE_REST];
         lists.incoming.retain(|t| !own.contains(t));
         lists.outgoing.retain(|t| !own.contains(t));
+        self.device_that_lists(n, lists)
+    }
+
+    /// One that may ask for the rest of a job.
+    fn one_that_asks(&self, n: u16) -> Device<'_> {
+        let mut lists = common::capabilities();
+        lists.outgoing.push(packet::TYPE_REST);
         self.device_that_lists(n, lists)
     }
 
@@ -388,6 +395,21 @@ impl Device<'_> {
             size,
             json!({ "filename": name, "numberOfFiles": 3, "again": again }),
         );
+    }
+
+    /// The file at this place of a job, with so many that are still to come.
+    fn offer_place(&self, (job, place): (i64, i64), files: u64, name: &str) {
+        let mut body = one_of(files, name);
+        (body["job"], body["place"]) = (json!(job), json!(place));
+        self.send(packet::TYPE_SHARE, body, Some(1));
+    }
+
+    /// Whether it may still come. The answer is that of the computer.
+    fn asks(&self, (job, place): (i64, i64), files: u64, name: &str) -> Tls {
+        let mut body = one_of(files, name);
+        (body["job"], body["place"], body["rest"]) = (json!(job), json!(place), json!(true));
+        self.send(packet::TYPE_SHARE, body, Some(1));
+        self.accept()
     }
 
     fn offer_as(&self, id: i64, size: i64, body: Value) {
@@ -4300,6 +4322,429 @@ fn a_receiver_that_ends_before_the_name_has_not_got_the_file() {
     let there = names_in(&b.tmp.path().join("Downloads"));
     let there = there.iter().filter(|name| !name.starts_with('.')).count();
     assert_eq!((&newest(&a)["filesDone"], there), (&json!(1), 1));
+}
+
+/// What the computer says to a question.
+#[derive(Debug, PartialEq)]
+enum Answer {
+    GoOn,
+    No,
+    IsHere,
+    Nothing,
+}
+
+fn answer_to(stream: &mut Tls) -> Answer {
+    let mut byte = [0];
+    match stream.read(&mut byte) {
+        Ok(0) => Answer::IsHere,
+        Ok(_) if byte == [1] => Answer::GoOn,
+        Ok(_) => {
+            assert_eq!(byte, [2]);
+            assert!(is_confirmed(stream), "it closes properly");
+            Answer::No
+        }
+        Err(_) => Answer::Nothing,
+    }
+}
+
+/// Sends a file, and waits until it is saved.
+fn arrives(mut stream: Tls) {
+    stream.write_all(b"1").expect("send content");
+    stream.conn.send_close_notify();
+    stream.flush().expect("send the end");
+    assert!(is_confirmed(&mut stream));
+}
+
+/// Three files, and the connection of the second one breaks off. Returns the number of the transfer.
+fn breaks_off(computer: &Computer, other: &Device, job: i64) -> Value {
+    other.offer_place((job, 0), 3, "a");
+    arrives(other.accept());
+    other.offer_place((job, 1), 3, "b");
+    drop(other.accept());
+    let failed = computer.wait_for("failed");
+    assert_eq!(
+        (&failed["filesDone"], &failed["restMayCome"]),
+        (&json!(1), &json!(true))
+    );
+    failed["id"].clone()
+}
+
+#[test]
+fn the_rest_of_a_job_comes_after_a_break() {
+    let computer = Computer::start(&[]);
+    let mut other = computer.one_that_asks(0);
+    breaks_off(&computer, &other, 7);
+    other.peer.connect_again(&computer.daemon);
+    let mut stream = other.asks((7, 1), 2, "b");
+    assert_eq!(answer_to(&mut stream), Answer::GoOn);
+    // One more break. The question can come again.
+    drop(stream);
+    wait_until("it ends", || {
+        let all = computer.transfers();
+        all.iter().filter(|t| t["state"] == "failed").count() == 2
+    });
+    let may_come = |t: &Value| t["restMayCome"] == true;
+    let all = computer.transfers();
+    assert_eq!(
+        all.iter().filter(|t| may_come(t)).count(),
+        1,
+        "the last one"
+    );
+    let mut stream = other.asks((7, 1), 2, "b");
+    assert_eq!(answer_to(&mut stream), Answer::GoOn);
+    arrives(stream);
+    other.offer_place((7, 2), 2, "c");
+    arrives(other.accept());
+    let done = computer.wait_for("done");
+    assert_eq!(
+        (&done["files"], &done["filesDone"]),
+        (&json!(2), &json!(2)),
+        "a job of its own"
+    );
+    assert!(!computer.transfers().iter().any(may_come));
+    assert_eq!(computer.names(), ["a", "b", "c"]);
+}
+
+#[test]
+fn what_is_here_already_does_not_come_twice() {
+    let computer = Computer::start(&[]);
+    let other = computer.one_that_asks(0);
+    // The sender does not hear that the first one is saved.
+    other.offer_place((7, 0), 2, "a");
+    finish(other.accept(), b"1");
+    wait_until("it is saved", || computer.names() == ["a"]);
+    let count = computer.transfers().len();
+    assert_eq!(answer_to(&mut other.asks((7, 0), 2, "a")), Answer::IsHere);
+    assert_eq!(computer.transfers().len(), count, "nothing to list");
+    other.offer_place((7, 1), 2, "b");
+    arrives(other.accept());
+    computer.wait_for("done");
+    assert_eq!(answer_to(&mut other.asks((7, 1), 1, "b")), Answer::IsHere);
+    assert_eq!(computer.names(), ["a", "b"]);
+}
+
+#[test]
+fn a_break_between_two_files_ends_what_was_there() {
+    let computer = Computer::start(&[]);
+    let other = computer.one_that_asks(0);
+    other.offer_place((7, 0), 2, "a");
+    arrives(other.accept());
+    let mut stream = other.asks((7, 1), 1, "b");
+    assert_eq!(answer_to(&mut stream), Answer::GoOn);
+    let states = || {
+        let all = computer.transfers();
+        let state = |t: &Value| t["state"].as_str().map(str::to_owned);
+        all.iter().filter_map(state).collect::<Vec<_>>()
+    };
+    assert_eq!(states(), ["running", "failed"]);
+    arrives(stream);
+    computer.wait_for("done");
+    assert_eq!(states(), ["done", "failed"]);
+}
+
+/// This computer was restarted between two files, and the sender did not hear of it.
+#[test]
+fn a_file_before_the_first_one_that_was_seen_is_not_here() {
+    let computer = Computer::start(&[]);
+    let mut other = computer.one_that_asks(0);
+    other.offer_place((7, 2), 3, "c");
+    arrives(other.accept());
+    assert_eq!(answer_to(&mut other.asks((7, 1), 2, "b")), Answer::No);
+    // The same when the right was gone for a moment.
+    breaks_off(&computer, &other, 8);
+    other.choose("deny", &["files"]);
+    other.choose("allow", &["files"]);
+    other.offer_place((8, 2), 3, "c");
+    arrives(other.accept());
+    assert_eq!(answer_to(&mut other.asks((8, 1), 2, "b")), Answer::No);
+}
+
+#[test]
+fn a_new_job_with_the_number_of_the_last_one_begins_from_nothing() {
+    let computer = Computer::start(&[]);
+    let other = computer.one_that_asks(0);
+    for (place, name) in [(0, "a"), (1, "b")] {
+        other.offer_place((7, place), 2, name);
+        arrives(other.accept());
+    }
+    other.offer_place((7, 0), 2, "c");
+    arrives(other.accept());
+    assert_eq!(answer_to(&mut other.asks((7, 1), 1, "d")), Answer::GoOn);
+}
+
+/// The one before it is still open, and waits for its second file.
+#[test]
+fn a_new_job_does_not_count_for_the_last_one() {
+    let computer = Computer::start(&[]);
+    let other = computer.one_that_asks(0);
+    other.offer_place((7, 0), 2, "a");
+    arrives(other.accept());
+    other.offer_place((8, 0), 1, "b");
+    arrives(other.accept());
+    let done = computer.wait_for("done");
+    assert_eq!((&done["files"], &done["filesDone"]), (&json!(1), &json!(1)));
+    let all = computer.transfers();
+    let open = all.iter().find(|t| t["state"] == "running").expect("it");
+    assert_eq!((&open["files"], &open["filesDone"]), (&json!(2), &json!(1)));
+}
+
+/// As after a restart between two files.
+#[test]
+fn a_stop_holds_also_for_a_job_whose_first_file_was_not_seen() {
+    let computer = Computer::start(&[]);
+    let other = computer.one_that_asks(0);
+    other.offer_place((7, 1), 4, "b");
+    let mut stream = other.accept();
+    computer.cancel(&computer.wait_for("running")["id"]);
+    assert_eq!(answer_to(&mut stream), Answer::Nothing);
+    for (place, name) in [(2, "c"), (3, "d")] {
+        other.offer_place((7, place), 4, name);
+        assert!(other.is_refused());
+    }
+    assert!(computer.names().is_empty());
+}
+
+#[test]
+fn receiving_that_was_off_forgets_the_job() {
+    let computer = Computer::start(&[]);
+    let mut other = computer.one_that_asks(0);
+    breaks_off(&computer, &other, 7);
+    computer.cli(&["feature", "off", "files-receive"]);
+    other.choose("allow", &["files"]);
+    assert_eq!(answer_to(&mut other.asks((7, 1), 2, "b")), Answer::No);
+}
+
+/// They become a transfer of their own.
+#[test]
+fn what_waits_behind_a_file_that_breaks_off_may_still_come() {
+    let computer = Computer::start(&[]);
+    let other = computer.one_that_asks(0);
+    other.offer_place((7, 0), 2, "a");
+    let first = other.accept();
+    other.offer_place((7, 1), 2, "b");
+    other.sync();
+    drop(first);
+    drop(other.accept());
+    wait_until("both have failed", || {
+        let all = computer.transfers();
+        all.iter().filter(|t| t["state"] == "failed").count() == 2
+    });
+    let newest = computer.wait_for("failed");
+    assert_eq!(newest["restMayCome"], true);
+    assert_eq!(answer_to(&mut other.asks((7, 0), 2, "a")), Answer::GoOn);
+}
+
+#[test]
+fn a_new_job_is_welcome_after_a_cancel_also_if_it_looks_like_the_old_one() {
+    let computer = Computer::start(&[]);
+    let other = computer.one_that_asks(0);
+    other.offer_place((7, 0), 2, "a");
+    let mut stream = other.accept();
+    computer.cancel(&computer.wait_for("running")["id"]);
+    assert_eq!(answer_to(&mut stream), Answer::Nothing);
+    other.offer_place((8, 0), 2, "b");
+    arrives(other.accept());
+    assert_eq!(computer.names(), ["b"]);
+}
+
+/// A sender that does not wait for the answer.
+#[test]
+fn a_file_right_behind_a_question_belongs_to_the_rest() {
+    let computer = Computer::start(&[]);
+    let other = computer.one_that_asks(0);
+    other.offer_place((7, 0), 3, "a");
+    arrives(other.accept());
+    let mut stream = other.asks((7, 1), 2, "b");
+    other.offer_place((7, 2), 2, "c");
+    other.sync();
+    assert_eq!(answer_to(&mut stream), Answer::GoOn);
+    arrives(stream);
+    arrives(other.accept());
+    assert_eq!(computer.names(), ["a", "b", "c"]);
+    let done = computer.wait_for("done");
+    assert_eq!((&done["files"], &done["filesDone"]), (&json!(2), &json!(2)));
+    let all = computer.transfers();
+    let is_open = |t: &Value| t["state"] == "running" || t["state"] == "waiting";
+    assert!(!all.iter().any(is_open), "{all:?}");
+}
+
+/// Else it could keep a processor busy.
+#[test]
+fn a_sender_cannot_talk_on_after_the_answer() {
+    let computer = Computer::start(&[]);
+    let other = computer.one_that_asks(0);
+    let mut stream = other.asks((7, 0), 1, "a");
+    let start = Instant::now();
+    while stream.write_all(&[0; 1024]).is_ok() {
+        assert!(start.elapsed() < Duration::from_secs(5), "it listens on");
+    }
+}
+
+#[test]
+fn a_file_before_a_later_one_does_not_count_as_saved() {
+    let computer = Computer::start(&[]);
+    let other = computer.one_that_asks(0);
+    other.offer_place((7, 0), 2, "a");
+    drop(other.accept());
+    computer.wait_for("failed");
+    other.offer_place((7, 1), 2, "b");
+    arrives(other.accept());
+    assert_eq!(answer_to(&mut other.asks((7, 0), 2, "a")), Answer::GoOn);
+}
+
+#[test]
+fn what_was_stopped_after_a_break_does_not_go_on() {
+    let computer = Computer::start(&[]);
+    let other = computer.one_that_asks(0);
+    let id = breaks_off(&computer, &other, 7);
+    let count = computer.transfers().len();
+    computer.cancel(&id);
+    let stopped = computer.transfers().remove(0);
+    assert_eq!(
+        (&stopped["id"], &stopped["state"], &stopped["restMayCome"]),
+        (&id, &json!("cancelled"), &json!(false))
+    );
+    for _ in 0..2 {
+        assert_eq!(answer_to(&mut other.asks((7, 1), 2, "b")), Answer::No);
+    }
+    // Nor without a question.
+    other.offer_place((7, 1), 3, "b");
+    assert!(other.is_refused());
+    assert_eq!(computer.transfers().len(), count);
+    // The same files in a new job are welcome.
+    for (place, name) in ["a", "b", "c"].into_iter().enumerate() {
+        other.offer_place((8, place as i64), 3, name);
+        arrives(other.accept());
+    }
+    computer.wait_for("done");
+    assert_eq!(answer_to(&mut other.asks((7, 1), 2, "b")), Answer::No);
+}
+
+#[test]
+fn what_was_stopped_before_a_break_does_not_go_on() {
+    let computer = Computer::start(&[]);
+    let mut other = computer.one_that_asks(0);
+    other.offer_place((7, 0), 2, "a");
+    let mut stream = other.accept();
+    computer.cancel(&computer.wait_for("running")["id"]);
+    assert_eq!(answer_to(&mut stream), Answer::Nothing);
+    other.peer.connect_again(&computer.daemon);
+    assert_eq!(answer_to(&mut other.asks((7, 0), 2, "a")), Answer::No);
+    // And what is stopped after it went on.
+    breaks_off(&computer, &other, 8);
+    let mut stream = other.asks((8, 1), 2, "b");
+    assert_eq!(answer_to(&mut stream), Answer::GoOn);
+    computer.cancel(&computer.wait_for("running")["id"]);
+    assert_eq!(answer_to(&mut stream), Answer::Nothing);
+    assert_eq!(answer_to(&mut other.asks((8, 1), 2, "b")), Answer::No);
+    assert_eq!(computer.names(), ["a"]);
+}
+
+#[test]
+fn a_question_waits_for_the_old_try() {
+    let computer = Computer::start(&[]);
+    let other = computer.one_that_asks(0);
+    let is_quiet = |stream: &mut Tls| {
+        let limit = |ms| Some(Duration::from_millis(ms));
+        stream.sock.set_read_timeout(limit(400)).expect("limit");
+        assert_eq!(answer_to(stream), Answer::Nothing, "not yet");
+        stream.sock.set_read_timeout(limit(8000)).expect("limit");
+    };
+    // It breaks off after all.
+    other.offer_place((7, 0), 2, "a");
+    let old = other.accept();
+    let mut stream = other.asks((7, 0), 2, "a");
+    is_quiet(&mut stream);
+    drop(old);
+    assert_eq!(answer_to(&mut stream), Answer::GoOn);
+    arrives(stream);
+    // It arrives after all.
+    other.offer_place((7, 1), 2, "b");
+    let old = other.accept();
+    let mut stream = other.asks((7, 1), 1, "b");
+    is_quiet(&mut stream);
+    finish(old, b"1");
+    assert_eq!(answer_to(&mut stream), Answer::IsHere);
+    drop(stream); // as every sender does then
+    assert_eq!(computer.names(), ["a", "b"]);
+    // It is stopped while the question waits.
+    other.offer_place((8, 0), 1, "c");
+    let _old = other.accept();
+    let mut stream = other.asks((8, 0), 1, "c");
+    computer.cancel(&computer.wait_for("running")["id"]);
+    assert_eq!(answer_to(&mut stream), Answer::Nothing);
+    assert_eq!(answer_to(&mut other.asks((8, 0), 1, "c")), Answer::No);
+}
+
+#[test]
+fn a_folder_begins_again_as_a_whole() {
+    let computer = Computer::start(&[]);
+    let other = computer.one_that_asks(0);
+    let body = |is_question: bool| {
+        json!({ "name": "photos", "entries": 1, "bytes": 1, "numberOfFiles": 1, "job": 7, "place": 0,
+            "rest": is_question })
+    };
+    other.send(packet::TYPE_FOLDER, body(false), Some(-1));
+    let mut stream = other.accept();
+    stream.write_all(&file("x", b"1", 0)).expect("a part");
+    drop(stream);
+    computer.wait_for("failed");
+    other.send(packet::TYPE_FOLDER, body(true), Some(-1));
+    let mut stream = other.accept();
+    assert_eq!(answer_to(&mut stream), Answer::GoOn);
+    let all = [file("x", b"1", 0), b"E".to_vec()].concat();
+    stream.write_all(&all).expect("all of it");
+    stream.conn.send_close_notify();
+    stream.flush().expect("send the end");
+    assert!(is_confirmed(&mut stream));
+    assert_eq!(computer.names(), ["photos"]);
+}
+
+#[test]
+fn only_a_job_that_is_known_and_may_be_saved_goes_on() {
+    let computer = Computer::start(&[]);
+    let (mut other, third) = (computer.one_that_asks(0), computer.one_that_asks(1));
+    // It was restarted, or it is the job of somebody else.
+    assert_eq!(answer_to(&mut other.asks((7, 0), 2, "a")), Answer::No);
+    breaks_off(&computer, &other, 7);
+    assert_eq!(answer_to(&mut third.asks((7, 1), 2, "b")), Answer::No);
+    assert_eq!(answer_to(&mut other.asks((6, 1), 2, "b")), Answer::No);
+    // The right was taken away meanwhile.
+    other.choose("deny", &["files"]);
+    other.choose("allow", &["files"]);
+    assert_eq!(answer_to(&mut other.asks((7, 1), 2, "b")), Answer::No);
+    // It could not be saved here.
+    let mut body = one_of(1, "big");
+    (body["job"], body["place"]) = (json!(9), json!(0));
+    other.send(packet::TYPE_SHARE, body, Some(i64::MAX));
+    let _stream = other.accept();
+    wait_until("it fails", || {
+        computer.transfers()[0]["error"] == "the file is too big"
+    });
+    assert_eq!(computer.transfers()[0]["restMayCome"], false);
+    assert_eq!(answer_to(&mut other.asks((9, 0), 1, "big")), Answer::No);
+    assert_eq!(computer.names(), ["a"]);
+}
+
+#[test]
+fn a_question_that_makes_no_sense_is_not_answered() {
+    let computer = Computer::start(&[]);
+    // One that does not list the name, and one that does not say which file it means.
+    let (plain, other) = (computer.device(0), computer.one_that_asks(1));
+    let question = |device: &Device, place: Value| {
+        let mut body = one_of(1, "a");
+        (body["job"], body["place"], body["rest"]) = (json!(7), place, json!(true));
+        device.send(packet::TYPE_SHARE, body, Some(1));
+        assert!(device.is_not_called());
+    };
+    question(&plain, json!(0));
+    question(&other, json!(-1));
+    question(&other, Value::Null);
+    assert!(computer.transfers().is_empty());
+    // For one that does not list it, a job is only a field that we do not know.
+    plain.offer_place((7, 0), 1, "a");
+    arrives(plain.accept());
+    computer.wait_for("done");
 }
 
 /// How a sender ends the connection after the last byte.

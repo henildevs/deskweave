@@ -102,9 +102,15 @@ fn each_device_sees_only_what_it_may_use() {
     other.connect_again(&d);
     let (share, folder) = (packet::TYPE_SHARE, packet::TYPE_FOLDER);
     let saved = packet::TYPE_SAVED;
-    let incoming = [share, packet::TYPE_SHARE_UPDATE, folder, saved]
-        .map(str::to_owned)
-        .to_vec();
+    let incoming = [
+        share,
+        packet::TYPE_SHARE_UPDATE,
+        folder,
+        saved,
+        packet::TYPE_REST,
+    ]
+    .map(str::to_owned)
+    .to_vec();
     let outgoing = [share, folder, saved].map(str::to_owned).to_vec();
     assert_eq!(lists(&other.listed), (incoming, outgoing));
 
@@ -533,8 +539,10 @@ fn a_phone_and_a_computer_are_offered_what_fits() {
 fn allow_says_if_the_other_side_does_not_allow_it_yet() {
     let d = DaemonGuard::start(DaemonOptions::default());
     let mut lists = capabilities();
-    let files = [packet::TYPE_SHARE, packet::TYPE_FOLDER, packet::TYPE_SAVED];
-    lists.incoming.retain(|t| !files.contains(t));
+    let own = [packet::TYPE_FOLDER, packet::TYPE_SAVED, packet::TYPE_REST];
+    lists
+        .incoming
+        .retain(|t| *t != packet::TYPE_SHARE && !own.contains(t));
     let mut peer = RawLinkPeer::connect_and_pair_as(&d, ID, "One", lists);
     let hint =
         "One does not allow this yet. If it has Weave, allow it there too, with the word files.";
