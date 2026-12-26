@@ -501,16 +501,18 @@ impl KvmManager {
     pub(super) fn say_who_is_ready(&self) {
         let gives = self.again.desktop.as_ref().is_some_and(|d| d.gives);
         let capture = &self.sending.capture;
-        let holds = gives && (capture.is_open() && !capture.stays() || self.is_active());
+        let (is_open, is_active) = (capture.is_open(), self.is_active());
+        let holds = gives && (is_open && !capture.stays() || is_active);
         let ready = (holds && self.pointer().0 == "home").then(|| {
             let is_placed = |id| {
                 let mut edges = self.sending.placed();
                 edges.any(|edge| self.sending.neighbour(edge) == Some(id))
             };
-            let may = self
-                .peers
-                .iter()
-                .filter(|(id, peer)| peer.may_control() || peer.ways.takes_enter && is_placed(*id));
+            // Each only for the permission that is in use.
+            let may = self.peers.iter().filter(|(id, peer)| {
+                is_active && peer.may_control()
+                    || is_open && peer.ways.takes_enter && is_placed(*id)
+            });
             let mut may: Vec<_> = may.map(|(id, _)| id.clone()).collect();
             may.sort_unstable();
             may
@@ -1136,6 +1138,65 @@ mod tests {
             assert_eq!(home.ready(), None);
             assert_eq!(home.rig.mgr.status_json()["captureStays"], true);
             assert_eq!(home.rig.mgr.next_timer_deadline(), None, "it may sleep");
+        });
+    }
+
+    #[test]
+    fn ready_names_only_who_needs_what_is_in_use() {
+        try_all(async {
+            let (mut home, _) = with_capture(true, |_| ()).await;
+            home.go_on("both are open", |home| home.has() == (true, true))
+                .await;
+            // This one is placed, and may not control this computer. The other one may only that.
+            let ways = Ways {
+                takes_enter: true,
+                may_control: false,
+            };
+            home.rig.link_as(OTHER, None, ways).await;
+            let only = |id: &str| Some(vec![id.to_owned()]);
+            let both = Some(vec![OTHER.to_owned(), PEER.to_owned()]);
+            assert_eq!(home.ready(), both);
+            let mgr = &mut home.rig.mgr;
+            let open = std::mem::replace(
+                &mut mgr.sending.capture,
+                Capture::none(Reason::from("a no")),
+            );
+            assert_eq!(home.ready(), only(PEER));
+            home.rig.mgr.sending.capture = open;
+            home.rig.mgr.backend = Backend::none(because("stopped_here"));
+            assert_eq!(home.ready(), only(OTHER));
+        });
+    }
+
+    #[test]
+    fn the_service_says_who_is_ready() {
+        try_all(async {
+            let (mut home, _) = with_capture(true, |_| ()).await;
+            home.go_on("both are open", |home| home.has() == (true, true))
+                .await;
+            let ready = Rc::clone(&home.rig.mgr.ready);
+            assert_eq!(*ready.borrow(), None);
+            let ctl_tx = home.rig.mgr.ctl_tx.clone();
+            let (_event_tx, event_rx) = unbounded_channel();
+            let (stop_tx, stop_rx) = oneshot::channel();
+            let pointer = Rc::default();
+            let run =
+                super::super::service::run(home.rig.mgr, event_rx, home.ctl, stop_rx, pointer);
+            let user = async {
+                let (reply, _status) = oneshot::channel();
+                assert!(ctl_tx.send(KvmCtl::Status(reply)).is_ok());
+                while ready.borrow().is_none() {
+                    sleep(ms(1)).await;
+                }
+                drop(stop_tx);
+            };
+            timeout(ms(20_000), async { tokio::join!(run, user) })
+                .await
+                .expect("it says so");
+            assert_eq!(
+                *ready.borrow(),
+                Some(vec![OTHER.to_owned(), PEER.to_owned()])
+            );
         });
     }
 
