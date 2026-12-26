@@ -1493,6 +1493,15 @@ mod dragged {
         rustls::StreamOwned::new(tls, call)
     }
 
+    /// This sender lists `deskweave.files.saved`. So it says goodbye and reads until the answer, as Weave does.
+    /// What it does not read can become a reset, and that can take away the last bytes.
+    fn is_saved(mut file: rustls::StreamOwned<rustls::ServerConnection, std::net::TcpStream>) {
+        use std::io::{Read, Write};
+        file.conn.send_close_notify();
+        file.flush().expect("flush");
+        file.read_to_end(&mut Vec::new()).expect("the answer");
+    }
+
     #[test]
     fn dragged_files_that_take_long_say_how_far_they_are() {
         use std::io::Write;
@@ -1530,10 +1539,7 @@ mod dragged {
         thread::sleep(Duration::from_millis(1500));
         assert_eq!(about_files(&desktop).len(), told, "it goes on for ever");
         file.write_all(&[7; 60]).expect("write");
-        // It lists `deskweave.files.saved`, so without this it would have stopped the file.
-        file.conn.send_close_notify();
-        file.flush().expect("flush");
-        drop(file);
+        is_saved(file);
         let end = wait_for(&desktop, "1 file is in Downloads", "From Stbudio.");
         assert_eq!(end.id, part.id);
 
@@ -1555,10 +1561,7 @@ mod dragged {
         });
         assert!(stays_closed, "it comes back");
         file.write_all(&[7; 60]).expect("write");
-        // It lists `deskweave.files.saved`, so without this it would have stopped the file.
-        file.conn.send_close_notify();
-        file.flush().expect("flush");
-        drop(file);
+        is_saved(file);
         let end = wait_for(&desktop, "1 file is in Downloads", "From Stbudio.");
         assert!(is_own(&desktop, &end));
     }

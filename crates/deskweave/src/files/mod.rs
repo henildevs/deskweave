@@ -1468,9 +1468,10 @@ impl Files {
         let copied = self.copy(entry.transfer, &mut stream, created, is_awaited, guard);
         let (arrived, bytes, closed) = copied.await.map_err(why_not_saved)?;
         let complete = match (entry.size, &arrived) {
-            // More is kept: a phone announces what its media library says, and sends the real file.
-            // But who waits for the answer ends properly, or has stopped it.
-            (Some(size), _) => bytes >= size && (!is_awaited || closed && !is_reset(&stream)),
+            // However it ends, and whoever sends it. Who stops it now cannot be told from who is only gone, and a whole
+            // file that is thrown away is worse than one that comes after all. More is kept, too: a phone announces
+            // what its media library says, and sends the real file.
+            (Some(size), _) => bytes >= size,
             (None, Arriving::File(_)) => closed,
             (None, Arriving::Folder(tree)) => closed && tree.is_complete() && !is_reset(&stream),
         };
