@@ -34,6 +34,8 @@ these that is true:
 - **What lies with this computer is said once, below this one** (`Problem::ours`, set in `answers.rs`): Scroll Lock, a question or a no of this desktop, a
   field for a password, a program over the whole screen or of an administrator in front here, a folder that is gone. Below each device it would look
   like as many faults elsewhere. Of several, one that asks for somebody wins.
+- **While the pointer is away, the way back stands there,** "Go left to come back", whatever else this computer needs. Only Scroll Lock stands
+  before it, as it is the reason why one cannot come back. What ends by itself, such as a locked screen, is never in accent.
 - **While another computer controls this one,** its name stands below this computer before all else: "Used by MacBook". That is where the pointer is,
   and where a person looks who wonders who moves it. It is the most important line of the app, so it has the ink and the weight of a name, and the
   frame of this screen has the colour of the MacBook. The name comes last, so only a long name is cut.
@@ -65,6 +67,8 @@ these that is true:
 ### Left out
 
 - A button "Take it back": while another computer controls this one, "Turn off" does it (#168), one press away, and the menu of the icon has "Turn off for now".
+- On Wayland the page of who controls this computer names "the edge that leads there". A computer without a place has none, and
+  then the sentence should name only "Turn off".
 - Lines for what is still turning on, and for a single choice that waits for the other side: they stand in its row, and the rest works.
 
 ## 21b: connecting, to its end

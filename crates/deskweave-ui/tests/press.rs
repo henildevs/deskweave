@@ -719,6 +719,24 @@ fn a_dot_says_who_is_here() {
     }
 }
 
+/// The frame of this computer has the colour of who controls it.
+#[test]
+fn a_frame_says_who_controls_it() {
+    for theme in [Theme::Light, Theme::Dark] {
+        for (name, is_used) in [("map-5", false), ("driven", true)] {
+            let c = open(name, theme, (1060, 640));
+            let look = c.app.global::<Look>();
+            let glass = Rect::of(&c.any("Glass")[0]);
+            let should = match is_used {
+                true => look.invoke_shades(c.view.devices[1].tone).dark,
+                false => look.get_bezel(),
+            };
+            let seen = c.draw().at(glass.x + 1.5, glass.middle().y);
+            assert!(contrast(seen, rgb(should)) < 1.05, "{}: {seen:?}", c.what);
+        }
+    }
+}
+
 /// The line of the sign goes through the middle of the screen.
 #[test]
 fn a_sign_says_who_is_gone() {

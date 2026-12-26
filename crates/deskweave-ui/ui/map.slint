@@ -239,7 +239,8 @@ export component Map inherits Rectangle {
     property <length> words: narrow ? 48px : 52px;
     // If the row almost fills the width, it ends exactly on the margins. In a low narrow window the names need room.
     property <length> full: (wide - 3 * screen) / 2;
-    property <length> gap: full < 48px ? full : narrow ? 40px : loose * u;
+    // The screens of a low window are small, and the line below this computer needs more than one of them.
+    property <length> gap: full < 48px ? full : Math.max(narrow ? 40px : loose * u, Math.min(full * 0.75, 150px - screen));
     property <length> tall: screen * 0.625 + words;
     property <length> gap-y: Math.max(0px, (room - 8px - 3 * tall) / 4);
 

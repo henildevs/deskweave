@@ -598,6 +598,10 @@ fn every_problem_has_room_on_the_map() {
         words::CAME_BACK,
         words::EMERGENCY,
     ];
+    // The smallest window, and the lowest ones on both sides of each width where the map changes.
+    let low = [380, 640, 641, 659, 660, 860, 861].map(|w| (w, 480));
+    let higher = [490, 510, 560].map(|h| (641, h));
+    let sizes: Vec<_> = low.into_iter().chain(higher).collect();
     for title in titles.chain(ours) {
         let (mut known, on) = made_up::situation("notes").unwrap();
         for (at, device) in known.devices.iter_mut().enumerate() {
@@ -607,10 +611,18 @@ fn every_problem_has_room_on_the_map() {
             // One stands below this computer, the others below their own.
             problem.ours = at == 0;
         }
-        let c = open_this("notes", &known, &on, Theme::Light, (380, 480));
-        c.texts_are_whole(|_| false);
-        let says = |t: &(String, _)| t.0 == words::short(title);
-        assert!(c.texts().iter().filter(|t| says(t)).count() >= 4, "{title}");
+        for size in &sizes {
+            let c = open_this("notes", &known, &on, Theme::Light, *size);
+            c.texts_are_whole(|_| false);
+            let says = |t: &(String, _)| t.0 == words::short(title);
+            assert!(c.texts().iter().filter(|t| says(t)).count() >= 4, "{title}");
+        }
+    }
+    // Who is here, and the way back.
+    for name in ["driven", "pointer-there"] {
+        for size in &sizes {
+            open(name, Theme::Light, *size).texts_are_whole(|_| false);
+        }
     }
 }
 

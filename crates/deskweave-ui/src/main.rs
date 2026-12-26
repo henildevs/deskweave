@@ -162,6 +162,8 @@ struct Desk {
     /// How often it asked by itself.
     #[cfg(test)]
     looked: std::cell::Cell<u32>,
+    #[cfg(test)]
+    drawn: std::cell::Cell<u32>,
     /// What waits for the answers to them, and for the dialog.
     #[cfg(test)]
     waits: Vec<Then<Vec<Result<Value, No>>>>,
@@ -494,6 +496,8 @@ impl Desk {
             gave: Vec::new(),
             #[cfg(test)]
             looked: std::cell::Cell::default(),
+            #[cfg(test)]
+            drawn: std::cell::Cell::default(),
             #[cfg(test)]
             waits: Vec::new(),
             #[cfg(test)]
@@ -1504,6 +1508,28 @@ mod tests {
             assert_eq!(commands, sent, "{of}");
             assert_eq!(desk.busy.is_empty(), sent.is_empty());
         }
+    }
+
+    /// The page of this computer says what one device has, and that need not be the first.
+    #[test]
+    fn try_again_goes_to_the_device_that_has_the_problem() {
+        let mut desk = beside_with(json!({ "clipboard": "on" }));
+        let mut other = desk.first().clone();
+        (other["id"], other["name"]) = (json!("c"), json!("studio"));
+        (other["connected"], other["offers"]) = (json!(true), json!(["be-controlled"]));
+        other["features"] = json!({ "kvm-receive": "on" });
+        desk.all["devices"]["devices"] = json!([desk.first().clone(), other]);
+        desk.all["kvm"] = json!({ "why": "not_possible", "reason": "" });
+        desk.open = Open::Settings;
+        let press = view(&desk.known(), &desk.shown()).right.said.problem.press;
+        assert_eq!(press.of, "be-controlled again");
+        desk.act(press.act, &press.of);
+        let ids: Vec<_> = desk
+            .tried
+            .iter()
+            .map(|(what, args)| (*what, &args["id"]))
+            .collect();
+        assert_eq!(ids, [("deny", &json!("c")), ("allow", &json!("c"))]);
     }
 
     #[test]
