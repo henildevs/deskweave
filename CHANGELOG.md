@@ -12,6 +12,11 @@
 - A program that sends fifty files one after the other gives one message at the end, not fifty.
 - If that folder is not there any more, "Show in folder" says so.
 
+**When your mouse is at a computer with GNOME**
+
+- With GNOME, the pointer now nearly always goes over the right edge beside the top bar, too. Before, it stopped there in about
+  half of the cases, until another computer connected again.
+
 ## 0.2.3
 
 **The sign for sharing, and the questions of your desktop**
