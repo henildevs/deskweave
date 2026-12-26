@@ -30,7 +30,7 @@ pub fn text(v: &Value) -> String {
     v.as_str().unwrap_or_default().into()
 }
 
-fn list(v: &Value) -> impl Iterator<Item = &Value> {
+pub fn list(v: &Value) -> impl Iterator<Item = &Value> {
     v.as_array().into_iter().flatten()
 }
 
@@ -484,6 +484,8 @@ fn received(all: &Value, id: &str, when: impl Fn(&Value) -> String) -> Vec<Line>
         let name = Path::new(path).file_name()?.to_str()?;
         let size = w::size(t["bytesDone"].as_u64().unwrap_or(0));
         let files = t["filesDone"].as_u64().unwrap_or(1);
+        let is_part = t["why"] == "incomplete";
+        let all = t["files"].as_u64().filter(|_| is_part).unwrap_or(files);
         // The only time that the daemon tells in milliseconds.
         let at = (t["at"].as_u64().unwrap_or(0) / 1000).into();
         let is_folder = t["received"][0]["isFolder"].as_bool();
@@ -493,7 +495,14 @@ fn received(all: &Value, id: &str, when: impl Fn(&Value) -> String) -> Vec<Line>
                 .map_or("", |yes| if yes { "folder" } else { "files" })
                 .into(),
             name: w::file(name).into(),
-            text: w::came(is_folder == Some(true), files, &size, &when(&at)).into(),
+            text: w::came(
+                is_folder == Some(true),
+                files,
+                all.saturating_sub(files),
+                &size,
+                &when(&at),
+            )
+            .into(),
             kind: LineKind::Button,
             press: Press {
                 main: false,
@@ -1229,7 +1238,7 @@ mod tests {
         assert_eq!(mac.received.len(), 1);
         let line = &mac.received[0];
         assert_eq!((&*line.name, &*line.press.of), ("a b.txt", "/d/a b.txt"));
-        assert_eq!(line.text, w::came(false, 2, "5 KB", "2 minutes ago"));
+        assert_eq!(line.text, w::came(false, 2, 0, "5 KB", "2 minutes ago"));
         assert_eq!(line.icon, "", "an older daemon does not say what it is");
         assert!(known.device("phone").expect("there").received.is_empty());
         let coming = known.sending.expect("something moves");
