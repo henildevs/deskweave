@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Derived from TwinDesk (GPL-3.0-only) @ 1004343: linux-helper/src/capture.c
 
-//! Input capture on Wayland: with `edge_portal.rs` on GNOME, and else with Lan Mouse's
-//! `input-capture`, which has the InputCapture portal (KDE, Hyprland) or layer-shell (sway and other
-//! wlroots). The pointer is taken as soon as it touches an edge, so until a push has crossed,
+//! Input capture on Wayland: with `edge_portal.rs` on GNOME and KDE, and else with Lan Mouse's
+//! `input-capture`, which has the InputCapture portal (Hyprland) or layer-shell (sway and other
+//! wlroots, KDE 5.27). The pointer is taken as soon as it touches an edge, so until a push has crossed,
 //! everything here must be ready to give it back.
 
 use std::mem::ManuallyDrop;
@@ -334,19 +334,29 @@ fn edges(watch: &Watch) -> Vec<Edge> {
     watch.placed.iter().copied().chain(back).collect()
 }
 
+/// By `XDG_CURRENT_DESKTOP`, for example "ubuntu:GNOME".
+fn is_on(desktop: &str, wanted: &str) -> bool {
+    desktop.split(':').any(|name| name == wanted)
+}
+
+/// See [`WaylandCapture::ask`].
+fn asks_home(desktop: &str) -> Option<Ask> {
+    let ask: Ask = |edge| Box::pin(held_at_home(None, edge, LIMIT));
+    is_on(desktop, "GNOME").then_some(ask)
+}
+
 impl WaylandCapture {
     pub async fn open() -> Result<Self, Reason> {
         info!("kvm: on GNOME and KDE the desktop may ask now whether it may capture the input");
         let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-        let gnome = desktop.split(':').any(|name| name == "GNOME");
-        let ask: Ask = |edge| Box::pin(held_at_home(None, edge, LIMIT));
+        let ask = asks_home(&desktop);
         #[cfg(feature = "kvm-portal")]
-        if gnome
+        if (is_on(&desktop, "GNOME") || is_on(&desktop, "KDE"))
             && let Ok(bus) = crate::dbus::bus_path()
             && let token = super::remote_desktop::Token::of_capture()?
-            && let Some(portal) = Portal::open(&bus, &token).await?
+            && let Some(portal) = Portal::open(&bus, &token, !is_on(&desktop, "GNOME")).await?
         {
-            return Ok(Self::with(Inner::Portal(Box::new(portal)), Some(ask)));
+            return Ok(Self::with(Inner::Portal(Box::new(portal)), ask));
         }
         // It tries the portal, then layer-shell, but not if the user said no.
         let inner = InputCapture::new(None).await.map_err(|e| {
@@ -364,7 +374,7 @@ impl WaylandCapture {
         })?;
         Ok(Self::with(
             Inner::Library(Box::new(Library::new(inner))),
-            gnome.then_some(ask),
+            ask,
         ))
     }
 
@@ -372,7 +382,7 @@ impl WaylandCapture {
         Self {
             #[cfg(feature = "drag")]
             drag: Drag {
-                is_possible: !matches!(inner, Inner::Library(_)),
+                is_possible: ask.is_some() && !matches!(inner, Inner::Library(_)),
                 ends: mpsc::unbounded_channel(),
                 asked: None,
                 ending: None,
@@ -472,6 +482,15 @@ impl WaylandCapture {
             #[cfg(feature = "kvm-portal")]
             Inner::Portal(portal) => portal.place(),
             Inner::Library(_) => None,
+        }
+    }
+
+    /// The pointer goes over again after the unlock. The way back of who controls this computer stays open.
+    fn is_locked(&self) -> bool {
+        match &self.inner {
+            #[cfg(feature = "kvm-portal")]
+            Inner::Portal(portal) => portal.is_locked(),
+            Inner::Library(_) => false,
         }
     }
 
@@ -882,7 +901,7 @@ impl WaylandCapture {
             }
             false => self.watch.open.contains(&edge),
         };
-        if may_push {
+        if may_push && !self.is_locked() {
             self.mode = Mode::Pushing(edge, now + PUSH_GAP);
             match &mut self.strip {
                 Some((at, _, until)) if *at == edge => {
@@ -1545,6 +1564,62 @@ mod tests {
             desk.stops();
             assert_eq!(soon(c.next()).await, Captured::Home);
             assert_eq!(soon(c.next()).await, Captured::GiveRelease(LEFT));
+        });
+    }
+
+    #[cfg(feature = "kvm-portal")]
+    #[test]
+    fn on_kde_nobody_is_asked_about_a_button_and_no_file_crosses() {
+        use crate::kvm::edge_portal::tests::{motion, ready, soon, try_all};
+        assert!(asks_home("ubuntu:GNOME").is_some());
+        try_all(async {
+            let (desk, portal) = ready("KDE").await;
+            let mut c = WaylandCapture::with(Inner::Portal(Box::new(portal)), asks_home("KDE"));
+            c.watch.open.push(Edge::Right);
+            desk.says("Activated", 1, (1920.0, 300.0)).await;
+            desk.sends(Some(1), &[motion(4.0)]);
+            let pushed = soon(c.next()).await;
+            assert!(matches!(pushed, Captured::Push { outward: 4.0, .. }));
+            assert_eq!(c.start(), Ok(()));
+            // It was pressed here. What the other computer never saw pressed does it no harm.
+            desk.sends(None, &[button(LEFT, 0)]);
+            assert!(matches!(soon(c.next()).await, Captured::Event(_)));
+            assert_eq!(c.mode, Mode::Driving);
+            #[cfg(feature = "drag")]
+            {
+                c.watch.drags.push(Edge::Right);
+                assert!(!c.takes_files());
+            }
+        });
+    }
+
+    #[cfg(feature = "kvm-portal")]
+    #[test]
+    fn after_the_unlock_the_pointer_goes_over_again() {
+        use crate::kvm::edge_portal::tests::{motion, ready, soon, try_all};
+        try_all(async {
+            let (desk, portal) = ready("KDE").await;
+            let mut c = WaylandCapture::with(Inner::Portal(Box::new(portal)), None);
+            c.watch.open.push(Edge::Right);
+            desk.locks(":1.3", true).await;
+            desk.says("Activated", 1, (1920.0, 300.0)).await;
+            desk.sends(Some(1), &[motion(400.0)]);
+            assert_eq!(soon(c.next()).await, Captured::Home);
+            assert_eq!(c.mode, Mode::Free);
+
+            (c.watch.driven, c.watch.back) = (true, Some(Edge::Right));
+            c.watch.hand.push(Edge::Right);
+            desk.says("Activated", 2, (1920.0, 300.0)).await;
+            desk.sends(Some(2), &[]);
+            let back = soon(c.next()).await;
+            assert!(matches!(back, Captured::AtBackEdge(Some(_))), "{back:?}");
+
+            (c.watch.driven, c.watch.back) = (false, None);
+            desk.locks(":1.3", false).await;
+            assert_eq!(soon(c.next()).await, Captured::Home);
+            desk.says("Activated", 3, (1920.0, 300.0)).await;
+            desk.sends(Some(3), &[motion(4.0)]);
+            assert!(matches!(soon(c.next()).await, Captured::Push { .. }));
         });
     }
 

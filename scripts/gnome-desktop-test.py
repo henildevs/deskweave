@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Run by gnome-desktop-test.sh, which says what this is. With `window NAME` it is a window to drag and to mark text in,
 and with `window NAME FILE...` one to drag these files out of."""
-import ctypes
 import json
 import os
 import subprocess
@@ -12,9 +11,10 @@ import time
 import gi
 from gi.repository import Gio, GLib
 
+from desktop_test import BIN, DIR, Daemon, FarMouse, check, comes, driving, far_screen, lines, log, pair, run, start, wait
+
 LEFT, RIGHT_ALT, KEY_A = 0x110, 100, 30
 WIDTH, HEIGHT = 1280, 720
-FAR_HEIGHT = 800
 SHELL, REMOTE = "org.gnome.Shell", "org.gnome.Mutter.RemoteDesktop"
 
 
@@ -50,47 +50,8 @@ if sys.argv[1] == "window":
     window(*sys.argv[2:])
     sys.exit()
 
-BIN, ROUNDS, DIR = sys.argv[1], int(sys.argv[2]), os.environ["TRY_DIR"]
-START = time.monotonic()
+ROUNDS = int(sys.argv[2])
 bus = Gio.bus_get_sync(Gio.BusType.SESSION)
-started, failed = [], []
-
-
-def log(*words):
-    print(f"{time.monotonic() - START:6.1f}", *words, flush=True)
-
-
-def check(what, good, more=""):
-    log("ok  " if good else "FAIL", what, more)
-    if not good:
-        failed.append(what)
-
-
-def start(name, argv, **env):
-    out = open(f"{DIR}/{name}.log", "ab")
-    env = {k: v for k, v in {**os.environ, **env}.items() if v is not None}
-    started.append(subprocess.Popen(argv, stdout=out, stderr=out, env=env))
-    return started[-1]
-
-
-def lines(name, text):
-    return open(f"{DIR}/{name}.log", errors="replace").read().count(text)
-
-
-def wait(what, condition, limit=20.0):
-    end = time.monotonic() + limit
-    while time.monotonic() < end:
-        if found := condition():
-            return found
-        time.sleep(0.005)
-    raise RuntimeError(f"no {what} within {limit} s")
-
-
-def comes(condition, limit):
-    try:
-        return bool(wait("", condition, limit))
-    except RuntimeError:
-        return False
 
 
 def call(name, path, iface, method, sig=None, *args):
@@ -180,78 +141,6 @@ class Mouse:
             self.pushing = None
 
 
-class FarMouse:
-    """The mouse of the other computer, which is an X server without a screen."""
-
-    def __init__(self, display):
-        self.x, self.xtst = ctypes.CDLL("libX11.so.6"), ctypes.CDLL("libXtst.so.6")
-        self.x.XOpenDisplay.restype = ctypes.c_void_p
-        self.display = ctypes.c_void_p(self.x.XOpenDisplay(display.encode()))
-        # Without a window that has the keyboard, Weave believes that somebody took it away.
-        root = ctypes.c_ulong(self.x.XDefaultRootWindow(self.display))
-        window = ctypes.c_ulong(self.x.XCreateSimpleWindow(self.display, root, 0, 0, 100, 100, 0, 0, 0))
-        self.x.XMapWindow(self.display, window)
-        self.x.XSync(self.display, 0)
-        self.x.XSetInputFocus(self.display, window, 1, 0)
-
-    def by(self, dx, dy):
-        self.xtst.XTestFakeRelativeMotionEvent(self.display, dx, dy, 0)
-        self.x.XSync(self.display, 0)
-        time.sleep(0.004)
-
-    def where(self):
-        """How high its pointer is, from 0 to 1."""
-        at = [ctypes.c_int() for _ in range(5)]
-        window = ctypes.c_ulong()
-        root = ctypes.c_ulong(self.x.XDefaultRootWindow(self.display))
-        found = (window, window, *at)
-        self.x.XQueryPointer(self.display, root, *(ctypes.byref(v) for v in found))
-        return at[1].value / (FAR_HEIGHT - 1)
-
-    def key(self, code):
-        for down in 1, 0:
-            self.xtst.XTestFakeKeyEvent(self.display, code + 8, down, 0)
-        self.x.XSync(self.display, 0)
-
-    def push(self, dx, done):
-        end = time.monotonic() + 10
-        while not done():
-            if time.monotonic() > end:
-                raise RuntimeError("the other mouse does not get there")
-            self.by(dx, 0)
-
-
-class Daemon:
-    def __init__(self, name, port, **env):
-        home = f"{DIR}/{name}"
-        os.makedirs(home + "/config")
-        os.mkdir(home + "/run", 0o700)
-        with open(home + "/config/config.json", "w") as f:
-            json.dump({"deviceName": name, "mdns": False, "icon": False}, f)
-        self.name, self.port, self.starts = name, port, 0
-        self.env = dict(DESKWEAVE_RUNTIME_DIR=home + "/run", DESKWEAVE_CONFIG_DIR=home + "/config",
-                        DESKWEAVE_DATA_DIR=home + "/data", DESKWEAVE_TCP_PORT=str(port), DESKWEAVE_UDP_PORT=str(port),
-                        DESKWEAVE_LOG="debug", DESKWEAVE_DISCOVERY_TARGETS="", DESKWEAVE_TEST_MODE="1",
-                        DESKWEAVE_TEST_NO_CLIPBOARD="1", DESKWEAVE_POLICY_FILE=home + "/no-policy.json", **env)
-        self.start()
-
-    def start(self):
-        self.starts += 1
-        self.process = start(self.name, [BIN + "/deskweaved"], **self.env)
-        wait(f"daemon {self.name}", lambda: lines(self.name, "ready socket=") == self.starts)
-
-    def cli(self, *args):
-        env = {k: v for k, v in {**os.environ, **self.env}.items() if v is not None}
-        done = subprocess.run([BIN + "/deskweave", *args], env=env, capture_output=True, text=True, timeout=30)
-        if done.returncode:
-            raise RuntimeError(f"{self.name}: {args}: {done.stdout} {done.stderr}")
-        return done.stdout
-
-    def peer(self, field):
-        devices = json.loads(self.cli("devices", "--json") or "[]")
-        return devices[0].get(field) if devices else None
-
-
 def allow(daemon, *args):
     """Allows it, and says yes to what GNOME asks then."""
     known = {w[0] for w in windows()}
@@ -268,10 +157,6 @@ def allow(daemon, *args):
         time.sleep(0.4)  # the switch moves, and the button is grey until then
     wait("end of the question", lambda: frame(title) is None)
     asking.wait(30)
-
-
-def driving(name="A"):
-    return lines(name, "kvm: driving") > lines(name, "the pointer is back")
 
 
 def go_home():
@@ -474,24 +359,10 @@ def main():
     wait("windows", lambda: frame("window") and frame("x11") and frame("files"), 40)
     mouse = Mouse()
 
-    start("xvfb", ["Xvfb", ":77", "-screen", "0", f"1280x{FAR_HEIGHT}x24", "-nolisten", "tcp"])
-    wait("Xvfb", lambda: os.path.exists("/tmp/.X11-unix/X77"))
+    screen = far_screen()
     a = Daemon("A", 1826, **env)
-    b = Daemon("B", 1827, DISPLAY=":77", WAYLAND_DISPLAY=None, XDG_SESSION_TYPE="x11")
-    a.cli("connect", f"127.0.0.1:{b.port}")
-    wait("link", lambda: a.peer("connected") and b.peer("connected"))
-    id_a, id_b = b.peer("device_id") or b.peer("id"), a.peer("device_id") or a.peer("id")
-    a.cli("pair", id_b)
-    wait("question", lambda: b.peer("pair_state") == "requested_by_peer")
-    b.cli("accept", id_a)
-    wait("pair", lambda: a.peer("paired") and b.peer("paired"))
-
-    def linked():
-        """Pairing ends the link, and a real computer is found again by itself. Here nothing is searched."""
-        if a.peer("connected") and b.peer("connected"):
-            return True
-        a.cli("connect", f"127.0.0.1:{b.port}")
-        time.sleep(0.5)
+    b = Daemon("B", 1827, **screen)
+    id_a, id_b, linked = pair(a, b)
     b.cli("allow", id_a, "be-controlled")
     b.cli("allow", id_a, "files")
     a.cli("allow", id_b, "drag")
@@ -536,17 +407,4 @@ def main():
     check("the strip was not given up", not lines("A", "does not say whether a window"))
 
 
-try:
-    main()
-except Exception as e:
-    check(f"{type(e).__name__}: {e}", False)
-finally:
-    for p in reversed(started):
-        p.terminate()
-    for p in reversed(started):
-        try:
-            p.wait(5)
-        except subprocess.TimeoutExpired:
-            p.kill()
-log("failed:" if failed else "all good", *failed)
-sys.exit(bool(failed))
+run(main)

@@ -1,5 +1,18 @@
 # What is new in Weave
 
+## Next
+
+- When your mouse is at a computer with KDE Plasma 6:
+  - The pointer goes over the edge at the height where you push it, and comes back at the height where it left the other computer. Before, it always arrived
+    in the middle.
+  - KDE no longer asks again when another computer comes in through a new edge. And when a part of KDE restarts, or you take the pointer back with the keys
+    of KDE (Meta+Shift+Escape), you can go over the edge again right away. Before, that did not work until Weave started again.
+  - A new KDE (tried on 6.8.4) asks only once whether Weave may capture the mouse and the keyboard, if you tick "Allow the application to do this without
+    asking next time". Before, it asked at each start.
+  - When KDE locks the screen, also by itself, the pointer comes home. It goes over the edge again after the unlock.
+- GNOME and KDE ask again after a part of the desktop has restarted, if you had said yes without keeping it. Then whoever controls this computer gets back over
+  the edge, too.
+
 ## 0.2.1
 
 **When you control a computer with Linux**
