@@ -395,16 +395,15 @@ impl WaylandCapture {
         {
             return Ok(Self::on(&desktop, portal));
         }
-        // A layer shell asks nobody. GNOME has none, and KDE 5.27 comes here without a portal for it.
-        let strips = if is_on(&desktop, "GNOME") {
-            Err(match cfg!(feature = "kvm-portal") {
-                true => "there is no session bus".to_owned(),
-                false => "this program was built without portal support".to_owned(),
-            })
-        } else {
-            Strips::open().await
-        };
-        let strips = strips.map_err(|e| Reason::new("not_possible", e))?;
+        // A layer shell asks nobody. GNOME has none, but others that name themselves after it have one, like Phosh. And KDE 5.27
+        // comes here without a portal for it.
+        let strips = Strips::open().await.map_err(|e| {
+            let text = match cfg!(feature = "kvm-portal") {
+                true => e,
+                false => format!("this program was built without portal support; {e}"),
+            };
+            Reason::new("not_possible", text)
+        })?;
         Ok(Self::with(Inner::Strips(Box::new(strips)), None))
     }
 

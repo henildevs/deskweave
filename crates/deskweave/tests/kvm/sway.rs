@@ -1965,16 +1965,20 @@ fn sway_that_ends_is_noticed_at_once() {
 }
 
 /// So it is with KDE 5.27: its portal knows nothing of this. Where the portal is only gone, KDE may have said no before, and
-/// nothing else is tried.
+/// nothing else is tried. Phosh names itself after GNOME, but there is no GNOME that could answer.
 #[cfg(feature = "kvm-portal")]
 #[test]
-fn sway_as_a_kde_whose_portal_has_no_such_part_gets_strips() {
+fn sway_as_a_kde_or_a_gnome_whose_portal_has_no_such_part_gets_strips() {
     let Some(_guard) = alone("sway_as_a_kde") else {
         return;
     };
     let tmp = DaemonGuard::new_temp();
     let sway = Sway::start(tmp.path(), ONE);
-    for is_there in [true, false] {
+    for (name, is_there, wanted) in [
+        ("KDE", true, "wayland"),
+        ("KDE", false, "none"),
+        ("Phosh:GNOME", false, "wayland"),
+    ] {
         let desktop = common::desktop::Desktop::without_service();
         desktop.knows("org.freedesktop.portal.Desktop");
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -2001,7 +2005,7 @@ fn sway_as_a_kde_whose_portal_has_no_such_part_gets_strips() {
             allow: &["control"],
             wayland_display: Some(sway.socket.clone()),
             env: vec![
-                ("XDG_CURRENT_DESKTOP", "KDE".to_owned()),
+                ("XDG_CURRENT_DESKTOP", name.to_owned()),
                 ("DBUS_SESSION_BUS_ADDRESS", desktop.address()),
             ],
             ..DaemonOptions::default()
@@ -2010,10 +2014,10 @@ fn sway_as_a_kde_whose_portal_has_no_such_part_gets_strips() {
         let peer = PairedPeer::connect_and_pair(&daemon, "3123456789abcdef0123456789abcdef");
         let placed = daemon.run_cli(&["kvm", "place", &peer.id, "right"]);
         assert!(placed.status.success(), "{placed:?}");
-        let wanted = if is_there { "wayland" } else { "none" };
-        wait_until("it has chosen", || {
+        wait_until(&format!("{name} has chosen {wanted}"), || {
             let status = get_kvm_status(&daemon);
-            status["capture"] == wanted && (is_there || status["captureWhy"] == "not_possible")
+            status["capture"] == wanted
+                && (wanted == "wayland" || status["captureWhy"] == "not_possible")
         });
         drop(daemon);
         let _ = stop.send(());
