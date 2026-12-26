@@ -14,7 +14,7 @@ const TOGETHER: Duration = Duration::from_secs(60);
 struct Computer {
     device: String,
     since: Instant,
-    /// `None` while its address is in none of our networks.
+    /// `None` while its address is in none of our networks, or everything is off.
     next: Option<Instant>,
 }
 
@@ -35,14 +35,14 @@ impl Missing {
         self.0.retain(|computer| computer.device != device);
     }
 
-    /// Until [`Missing::network_changed`].
+    /// Until [`Missing::go_on`].
     pub fn rest(&mut self, device: &str) {
         for computer in self.0.iter_mut().filter(|c| c.device == device) {
             computer.next = None;
         }
     }
 
-    pub fn network_changed(&mut self, now: Instant) {
+    pub fn go_on(&mut self, now: Instant) {
         for computer in &mut self.0 {
             computer.next.get_or_insert(now + SOON);
         }
@@ -113,12 +113,12 @@ mod tests {
     }
 
     #[test]
-    fn nobody_is_due_while_the_address_is_in_another_network() {
+    fn nobody_is_due_while_we_cannot_call() {
         let (mut missing, start) = (Missing::default(), Instant::now());
         missing.add("a".to_owned(), start);
         missing.rest("a");
         assert_eq!(missing.next(), None);
-        missing.network_changed(start);
+        missing.go_on(start);
         assert_eq!(missing.next(), Some(start + SOON));
     }
 }

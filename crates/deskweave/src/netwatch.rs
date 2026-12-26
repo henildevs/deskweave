@@ -208,7 +208,7 @@ fn is_ours(mut messages: &[u8]) -> bool {
                 name = Some(String::from_utf8_lossy(text));
             }
             // Wi-Fi tells of each look for networks this way.
-            is_scan |= kind == libc::IFLA_WIRELESS;
+            is_scan |= start == Some(32) && kind == libc::IFLA_WIRELESS;
             attributes = rest.get(size.next_multiple_of(4).max(4) - 4..);
         }
         let is_other = |name: &str| name == "lo" || crate::netif::is_virtual(name);
@@ -339,6 +339,42 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One message of the kernel, with these attributes after a head of `skip` bytes.
+    #[cfg(target_os = "linux")]
+    fn message(kind: u16, skip: usize, attributes: &[(u16, &str)]) -> Vec<u8> {
+        let mut all = vec![0; 16 + skip];
+        for (kind, text) in attributes {
+            let size = 4 + text.len() + 1;
+            all.extend((size as u16).to_ne_bytes());
+            all.extend(kind.to_ne_bytes());
+            all.extend(text.bytes());
+            all.resize(all.len().next_multiple_of(4).max(all.len() + 1), 0);
+            all.resize(all.len().next_multiple_of(4), 0);
+        }
+        let len = all.len() as u32;
+        all[..4].copy_from_slice(&len.to_ne_bytes());
+        all[4..6].copy_from_slice(&kind.to_ne_bytes());
+        all
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_adapters_that_lead_to_a_device_count() {
+        const NAME: u16 = 3;
+        let link = |attributes| message(libc::RTM_NEWLINK, 16, attributes);
+        let address = |attributes| message(libc::RTM_NEWADDR, 8, attributes);
+        let docker = link(&[(NAME, "docker0")]);
+        assert!(!is_ours(&docker));
+        assert!(!is_ours(&address(&[(NAME, "tailscale0")])));
+        assert!(!is_ours(&link(&[(NAME, "wlan0"), (11, "scan")])));
+        assert!(!is_ours(&message(libc::RTM_NEWROUTE, 12, &[])));
+        assert!(is_ours(&link(&[(NAME, "wlan0")])));
+        // In a message about an address 11 is who has set it.
+        assert!(is_ours(&address(&[(NAME, "wlan0"), (11, "x")])));
+        assert!(is_ours(&[docker, link(&[(NAME, "eth0")])].concat()));
+        assert!(is_ours(&link(&[(NAME, "docker0")])[..24]), "cut off");
+    }
 
     #[test]
     fn a_storm_of_events_is_one_and_the_next_one_waits() {

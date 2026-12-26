@@ -229,7 +229,7 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   no phone; and when a file is to go to a device, that one. At most every 5 s each. Otherwise nobody is called, and nothing runs on a clock, with one
   exception (`missing.rs`): a break in the middle of the network can be over without anybody noticing. So a computer whose link broke
   and that is still missing after these calls gets one announcement by UDP every 2 minutes, after half an hour every 10. Not a phone,
-  not one that said goodbye, not in another network, and not while everything is off. All missing computers share one timer. While
+  not one that said goodbye, not in another network, and not while everything is off; it goes on after that. All missing computers share one timer. While
   everybody is connected or nobody is missing there is none.
   Outside of our present networks nobody is called: a stranger can have the address there.
 - **What others can see of a call.** The announcement has our name and our ID, as the one to the whole network has. The connection has the

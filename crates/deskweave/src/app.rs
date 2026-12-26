@@ -65,7 +65,8 @@ pub struct AppState {
     /// The system or another program keeps that port, so we do not hear when others search.
     pub udp_blocked: bool,
     pub adapters: Rc<RefCell<Vec<Adapter>>>,
-    pub network_changed: Notify,
+    /// A computer that is missing can perhaps be called again: another network, or the end of a pause.
+    pub missing_again: Notify,
     pub extra_targets: Vec<SocketAddrV4>,
     pub discovery_targets_override: Option<Vec<SocketAddr>>,
     #[cfg(feature = "mdns")]
@@ -335,6 +336,9 @@ pub async fn set_paused(app: &Rc<AppState>, paused: bool) -> Result<Option<Reaso
         }
         saving.into_iter().collect()
     };
+    if !paused {
+        app.missing_again.notify_one();
+    }
     change_rights(app, &devices, &ids, !paused, Vec::new(), &change).await
 }
 
@@ -495,14 +499,11 @@ async fn call_long_missing(app: &Rc<AppState>, missing: &mut Missing) {
     for device in missing.take_due(Instant::now()) {
         let trusted = app.link_ctx.registry.borrow().trust.get(&device).cloned();
         let address = trusted.and_then(|trusted| trusted.last_address);
-        let Some(ip) = address
-            .map(IpAddr::V4)
-            .filter(|_| !app.features.is_paused())
-        else {
+        let Some(ip) = address.map(IpAddr::V4) else {
             missing.forget(&device);
             continue;
         };
-        if !is_near(app, ip) {
+        if app.features.is_paused() || !is_near(app, ip) {
             missing.rest(&device);
             continue;
         }
@@ -789,7 +790,7 @@ pub async fn follow_changes(app: Rc<AppState>) {
                 apply_settings(&app, &[], false).await;
             }
             Some(device) = still_missing.recv() => missing.add(device, Instant::now()),
-            () = app.network_changed.notified() => missing.network_changed(Instant::now()),
+            () = app.missing_again.notified() => missing.go_on(Instant::now()),
             () = tokio::time::sleep_until(next.unwrap_or_else(Instant::now).into()), if next.is_some() => {
                 call_long_missing(&app, &mut missing).await;
             }

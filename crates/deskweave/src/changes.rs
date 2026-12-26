@@ -29,7 +29,6 @@ pub const SETTINGS: usize = 5;
 /// So a transfer costs at most four lines a second.
 const PAUSE: Duration = Duration::from_millis(250);
 
-/// A counter for each topic. All clones are the same one.
 /// Devices without a link that should get something now, by [`crate::devices::Registry::want`].
 #[derive(Debug, Default)]
 pub struct Wanted {
@@ -37,6 +36,7 @@ pub struct Wanted {
     pub news: Notify,
 }
 
+/// A counter for each topic. All clones are the same one.
 #[derive(Debug, Clone, Default)]
 pub struct Changes {
     counts: watch::Sender<[u64; TOPICS.len()]>,
