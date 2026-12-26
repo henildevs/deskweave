@@ -20,10 +20,11 @@ const NO: u8 = 2;
 /// The last job of a device.
 pub(super) struct LastJob {
     pub(super) device: String,
-    number: i64,
+    pub(super) number: i64,
     /// The newest one of it. 0: there is none yet.
     pub(super) transfer: u64,
-    /// Its files before this place are saved, and before the other one it ends.
+    /// This very run of Weave has saved each file before this place, and only that makes "it is here" true. Before the
+    /// other one the job ends.
     saved: u64,
     end: u64,
     /// It was stopped here, or a file of it could not be saved.
@@ -51,14 +52,18 @@ impl State {
     pub(super) fn takes(&mut self, device: &str, place: Place, files: u64) -> bool {
         match self.last_job(device) {
             _ if place.is_question() => true,
-            Some(last) if last.number == place.job => !last.is_stopped,
+            Some(last) if last.number == place.job && last.is_stopped => false,
+            // Also of a job that is not known. But it is not remembered then: nobody knows what became of its files
+            // before this one, so a question gets a no.
+            _ if place.place > 0 => true,
+            // The first one always begins a job, also if a clock was set back and the number was there before.
             _ => {
                 let job = LastJob {
                     device: device.to_owned(),
                     number: place.job,
                     transfer: 0,
-                    saved: place.place,
-                    end: place.place.saturating_add(files),
+                    saved: 0,
+                    end: files,
                     is_stopped: false,
                 };
                 self.last_jobs.retain(|last| last.device != device);
@@ -93,7 +98,6 @@ impl State {
     fn go_on(&mut self, device: &str, entry: &Entry, place: Place) -> Option<u64> {
         let (files, bytes) = place.question?;
         let last = self.open_job(device, place.job)?;
-        last.end = place.place.saturating_add(files);
         let old = last.transfer;
         // The link was lost between two files.
         if self
@@ -204,5 +208,41 @@ impl Files {
         let id = self.state.borrow_mut().go_on(device, entry, place);
         entry.transfer = id.unwrap_or(0);
         id.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_stopped_during_the_answer_does_not_go_on() {
+        let mut state = State::default();
+        let place = |place, question| Place {
+            job: 7,
+            place,
+            question,
+        };
+        assert!(state.takes("a", place(0, None), 2));
+        let question = place(0, Some((2, None)));
+        let entry = Entry {
+            id: 9,
+            transfer: 0,
+            place: Some(question),
+            name: "x".to_owned(),
+            size: Some(1),
+            folder: None,
+            is_awaited: true,
+            port: Some(1),
+            peer_ip: IpAddr::from([127, 0, 0, 1]),
+            modified: None,
+            connection: None,
+            has_failed: std::rc::Rc::default(),
+        };
+        assert!(state.go_on("a", &entry, question).is_some());
+        state.last_job("a").expect("it").is_stopped = true;
+        let count = state.transfers.len();
+        assert!(state.go_on("a", &entry, question).is_none());
+        assert_eq!(state.transfers.len(), count);
     }
 }

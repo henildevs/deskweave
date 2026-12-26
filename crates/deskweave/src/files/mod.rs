@@ -1243,7 +1243,10 @@ impl Files {
         };
         if let Some(batch) = state.batch(transfer) {
             batch.waiting += 1;
-            if let Some(last) = state.last_job(device).filter(|_| place.is_some()) {
+            if let Some(last) = state
+                .last_job(device)
+                .filter(|last| place.is_some_and(|place| last.number == place.job))
+            {
                 last.transfer = transfer;
             }
         }

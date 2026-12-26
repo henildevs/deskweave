@@ -338,6 +338,8 @@ behind an older try that still runs, the receiver answers on that connection:
 
 After an answer without "go on" the sender closes the connection. The receiver waits for that, for 30 s at most: only then the next file of this device has its turn.
 
+- "Saved already" is said only of a file that this very run of Weave has saved as this place of this job, and only if it has saved all before it. A job whose
+  first file it has not seen is not known.
 - For each device only its last job is remembered, in memory, until its right to send files is taken away. `place` and `job` are compared with that
   one and with nothing else.
 - A file of a job that was stopped here is refused also without a question: the receiver connects and closes at once.
