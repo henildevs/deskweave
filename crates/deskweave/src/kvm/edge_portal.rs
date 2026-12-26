@@ -2130,11 +2130,12 @@ pub(super) mod tests {
             let one = vec![(1920, 1080, 0, 0)];
             let two = vec![(1920, 1080, 0, 0), (1280, 1080, 1920, 100)];
             let below = vec![(1920, 1080, 0, 0), (1920, 1080, 0, 1080)];
-            for (version, zones, lines, outer) in [
-                ("46.0", one.clone(), 4, vec![1920]),
-                ("46.0", two, 8, vec![3200]),
-                ("46.0", below, 6, vec![1920, 1920]),
-                (PLASMA, one, 4, vec![]),
+            for (version, edges, zones, lines, outer) in [
+                ("46.0", &edges[..], one.clone(), 4, vec![1920]),
+                ("46.0", &edges[..], two, 8, vec![3200]),
+                ("46.0", &edges[..], below, 6, vec![1920, 1920]),
+                ("46.0", &edges[..1], one.clone(), 1, vec![]),
+                (PLASMA, &edges[..], one, 4, vec![]),
             ] {
                 let (desk, portal) = desk(version, |world| world.zones = zones).await;
                 let mut portal = portal.expect("a session").expect("a desktop");
