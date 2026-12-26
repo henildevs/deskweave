@@ -45,6 +45,8 @@ use crate::mac_session::Session;
 
 /// While driving: how often to look for what no event tells, such as the locked screen.
 const LOOK_EVERY: Duration = Duration::from_secs(2);
+/// The same before input is passed on: after a pause at once, and no wake-up is needed for it.
+const LOOK_WITH_INPUT: Duration = Duration::from_millis(250);
 /// While driving and in motion: how often to look whether the pointer still stands where it was put.
 const PLACE_EVERY: Duration = Duration::from_millis(100);
 
@@ -370,7 +372,7 @@ pub struct MacCapture {
     source: CGEventSource,
     /// Where the pointer is held while driving.
     middle: (f64, f64),
-    look_at: Instant,
+    looked_at: Instant,
     place_at: Instant,
 }
 
@@ -395,7 +397,7 @@ impl MacCapture {
             tap: None,
             source,
             middle: (0.0, 0.0),
-            look_at: now,
+            looked_at: now,
             place_at: now,
         })
     }
@@ -453,7 +455,7 @@ impl MacCapture {
         );
         self.hold();
         let now = Instant::now();
-        (self.look_at, self.place_at) = (now + LOOK_EVERY, now + PLACE_EVERY);
+        (self.looked_at, self.place_at) = (now, now + PLACE_EVERY);
         Ok(())
     }
 
@@ -507,6 +509,12 @@ impl MacCapture {
                 )
             };
             if let Some(captured) = captured {
+                if is_driving && now >= self.looked_at + LOOK_WITH_INPUT {
+                    self.looked_at = now;
+                    if let Some(reason) = why_not() {
+                        return Captured::Lost(reason);
+                    }
+                }
                 if is_driving && now >= self.place_at && matches!(captured, Captured::Motion { .. })
                 {
                     self.place_at = now + PLACE_EVERY;
@@ -521,8 +529,8 @@ impl MacCapture {
             {
                 return Captured::Closed(e);
             }
-            if is_driving && now >= self.look_at {
-                self.look_at = now + LOOK_EVERY;
+            if is_driving && now >= self.looked_at + LOOK_EVERY {
+                self.looked_at = now;
                 if let Some(reason) = why_not() {
                     return Captured::Lost(reason);
                 }
@@ -531,7 +539,7 @@ impl MacCapture {
                 }
             }
             let deadline = if is_driving {
-                Some(self.look_at)
+                Some(self.looked_at + LOOK_EVERY)
             } else {
                 leaves_at
             };

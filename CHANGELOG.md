@@ -16,6 +16,7 @@
   the other screen.
 - On Linux with X11, the pointer comes home when the screen of your computer locks. With GNOME on X11 the screen does not lock while the pointer is at
   another computer: there, bring it home before you leave.
+- On a Mac, the pointer comes home sooner when the screen locks.
 
 ## 0.2.1
 
