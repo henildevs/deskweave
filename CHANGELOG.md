@@ -15,6 +15,19 @@
 - The page with the code shows how much time is left.
 - "Quit Weave" says that this computer cannot be reached then.
 
+**When your mouse is at a computer with GNOME or KDE**
+
+- When your mouse is at a computer with GNOME 51.0 or 51.1:
+  - The pointer comes back at the height where it left the other computer. Before, it always arrived in the middle.
+  - GNOME asks only once whether Weave may capture the mouse and the keyboard, if "Remember this selection" stays ticked. Before, it asked at each start. GNOME
+    51.2 and later did that already.
+  - GNOME no longer asks again when another computer comes in through a new edge, and you can go over the edge right after it. Before, that did not work until Weave
+    started again.
+- When the part of GNOME 51 or KDE that lets Weave in ends by itself, you can go over the edge again a few seconds later, if you had said yes for good. If it
+  ends again and again, Weave tries four times; then "Try again" in the app brings it back. Before, that did not work until another computer came in, or you
+  allowed it again.
+- With GNOME 45 and 47 you cannot go over the edge to another computer any more, and Weave says so. Another computer can still control them.
+
 ## 0.2.2
 
 **Your own computer is yours**

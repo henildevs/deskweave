@@ -14,13 +14,13 @@ use reis::ei::{self, button::ButtonState, keyboard::KeyState};
 use reis::event::{Device, DeviceCapability, EiEvent};
 use reis::tokio::EiConvertEventStream;
 use tokio::time::timeout;
+use zbus::MessageStream;
 use zbus::zvariant::OwnedObjectPath;
-use zbus::{Message, MessageStream};
 
 use super::crossing::landing_point;
 use super::edge_portal::{
-    CALL, Options, PATH, PORTAL_ENDED, RELEASE, Results, START, answer, ask, call, connect_input,
-    find_portal, is_from, portal_version, read, session_in, take, text,
+    CALL, GNOME, KDE, Options, PATH, PORTAL_ENDED, RELEASE, Results, START, answer, ask, call,
+    connect_input, find_portal, is_from, portal_version, read, session_in, take, text, watch_name,
 };
 use super::lane::ScrollAxis;
 use super::late::{Late, Reader};
@@ -30,9 +30,6 @@ use crate::features::Reason;
 use crate::fsutil;
 
 const REMOTE: &str = "org.freedesktop.portal.RemoteDesktop";
-pub(super) const SESSION_ENDED: &str = "the desktop ended the session";
-/// How much later than the input the bus may be.
-const SOON: Duration = Duration::from_millis(250);
 
 /// What the desktop gave the last time, so that it does not ask the user again. By its documents each is good for one start.
 pub struct Token {
@@ -54,7 +51,7 @@ impl Token {
         })
     }
 
-    /// The one for the capture, on GNOME from 51.2 on and on KDE with version 2 of the portal.
+    /// The one for the capture, on GNOME from 51 on and on KDE, both with version 2 of the portal.
     pub fn of_capture() -> Result<Self, String> {
         let ours = deskweave_core::paths::data_dir().map_err(text)?;
         let ours = ours.join("capture.token");
@@ -114,6 +111,8 @@ impl Token {
     }
 }
 
+const CLOSED: &str = "the desktop ended the session";
+
 pub struct RemoteDesktop {
     bus: MessageStream,
     portal: String,
@@ -152,14 +151,22 @@ fn screens(device: &Device) -> impl Iterator<Item = ScreenRect> {
 
 impl RemoteDesktop {
     /// Waits as long as the user takes to answer.
-    pub async fn open(bus: &Path, token: &Token, is_gnome: bool) -> Result<Self, Reason> {
+    /// `again`: not without a permission, which may go while this begins.
+    pub async fn open(
+        bus: &Path,
+        token: &Token,
+        is_gnome: bool,
+        again: bool,
+    ) -> Result<Self, Reason> {
         let mut bus = dbus::connect(bus).await?;
         let portal = find_portal(&mut bus).await?;
         if portal_version(&mut bus, &portal, REMOTE).await? < 2 {
             return Err("the portal of the desktop is too old".into());
         }
+        // When it ends, the session ends as if somebody had stopped it here. The bus says before that which it was.
+        watch_name(&mut bus, if is_gnome { GNOME } else { KDE }).await?;
         let session = Self::create(&mut bus, &portal).await?;
-        Self::ask_user(&mut bus, &portal, &session, token).await?;
+        Self::ask_user(&mut bus, &portal, &session, token, again).await?;
         let kind = ei::handshake::ContextType::Sender;
         let input = connect_input(&mut bus, &portal, REMOTE, &session, kind).await?;
         let (context, connection, input) = input;
@@ -219,8 +226,12 @@ impl RemoteDesktop {
         portal: &str,
         session: &OwnedObjectPath,
         token: &Token,
+        again: bool,
     ) -> Result<(), Reason> {
         let saved = token.read();
+        if again && saved.is_none() {
+            return Err("nobody may control this computer any more".into());
+        }
         let mut options = Options::from([
             ("handle_token", "select".into()),
             ("types", 3_u32.into()),        // keyboard and pointer
@@ -238,28 +249,6 @@ impl RemoteDesktop {
         let mut started = answer(bus, portal, "/start", None).await?;
         token.renew(saved, &mut started);
         Ok(())
-    }
-
-    fn message(&self, message: &Message) -> Result<(), String> {
-        let header = message.header();
-        let ours = header.path().is_some_and(|p| *p == *self.session);
-        let is_end = header.member().is_some_and(|m| m == "Closed");
-        match ours && is_end && is_from(message, &self.portal) {
-            true => Err(SESSION_ENDED.into()),
-            false => Ok(()),
-        }
-    }
-
-    /// The input was closed. KWin can be faster there than the bus, which says that the whole portal has ended.
-    pub async fn has_portal_ended(&mut self) -> bool {
-        let end = async {
-            loop {
-                let message = read(&mut self.bus).await?;
-                self.message(&message)?;
-            }
-        };
-        let end: Result<Result<(), String>, _> = timeout(SOON, end).await;
-        end.is_ok_and(|end| end.is_err_and(|e| e == PORTAL_ENDED))
     }
 
     fn can(&self, what: DeviceCapability) -> bool {
@@ -374,6 +363,22 @@ impl RemoteDesktop {
         })
     }
 
+    /// Whether it has ended because the portal went, or its part that is the desktop's own. The input can say first that it
+    /// ended, and does not say why. The bus tells of the portal before it tells that the session is closed.
+    pub async fn has_portal_ended(&mut self, e: &str) -> bool {
+        if e == PORTAL_ENDED || e == CLOSED {
+            return e == PORTAL_ENDED;
+        }
+        let why = async {
+            loop {
+                if let Err(e) = hear(&mut self.bus, &self.portal, &self.session).await {
+                    return e == PORTAL_ENDED;
+                }
+            }
+        };
+        timeout(RELEASE, why).await.unwrap_or(false)
+    }
+
     /// The desktop lets go of all that is held when the socket is closed, also if it reads that only later.
     pub async fn close(self) {
         let Self {
@@ -392,6 +397,18 @@ impl RemoteDesktop {
         if let Err(e) = ask(&mut bus, &close, RELEASE).await {
             log::debug!("kvm: Wayland: {e}");
         }
+    }
+}
+
+/// The next message on the bus. `Err` when it says that all has ended.
+async fn hear(bus: &mut MessageStream, portal: &str, session: &str) -> Result<(), String> {
+    let message = read(bus).await?;
+    let header = message.header();
+    let ours = header.path().is_some_and(|p| p.as_str() == session);
+    let is_end = header.member().is_some_and(|m| m == "Closed");
+    match ours && is_end && is_from(&message, portal) {
+        true => Err(CLOSED.into()),
+        false => Ok(()),
     }
 }
 
@@ -427,7 +444,7 @@ impl Reader for RemoteDesktop {
     async fn step(&mut self) -> Result<(), String> {
         let Self { bus, input, .. } = self;
         tokio::select! {
-            message = read(bus) => self.message(&message?),
+            said = hear(bus, &self.portal, &self.session) => said,
             event = std::future::poll_fn(|cx| Pin::new(&mut *input).poll_next(cx)) => match event {
                 Some(Ok(event)) => self.event(event),
                 Some(Err(e)) => Err(text(e)),
@@ -476,6 +493,8 @@ pub(super) mod tests {
     #[derive(Default)]
     pub struct World {
         pub asked: Vec<String>,
+        /// The rules for the signals that it is to get.
+        watched: Vec<String>,
         /// It does not answer this one.
         pub silent: &'static str,
         /// What it says when it is to start, and after how long. 0 is yes.
@@ -503,9 +522,7 @@ pub(super) mod tests {
         /// The clock of the last input.
         time: u64,
         /// The other end is closed: the input, and D-Bus.
-        pub no_input: bool,
-        /// The desktop closes the input.
-        pub closes: bool,
+        no_input: bool,
         no_bus: bool,
         /// Where the last session was made.
         bus: Option<zbus::Connection>,
@@ -532,6 +549,13 @@ pub(super) mod tests {
             let name = ("org.gnome.ScreenSaver", "ActiveChanged");
             let desk = Desk { bus, world };
             desk.signal("/org/gnome/ScreenSaver", name, &locked).await;
+        }
+
+        pub fn close_input(&self) {
+            let context = self.context.as_ref().expect("input");
+            let socket = context.as_fd().try_clone_to_owned().expect("socket");
+            let socket = std::os::unix::net::UnixStream::from(socket);
+            socket.shutdown(std::net::Shutdown::Both).expect("shutdown");
         }
 
         /// The session ends, or the whole portal.
@@ -628,6 +652,7 @@ pub(super) mod tests {
                 "Hello" => reply(&|m| m.build(&":1.1")),
                 "AddMatch" => {
                     let rule = body.deserialize::<&str>().expect("a rule");
+                    self.world.borrow_mut().watched.push(rule.to_owned());
                     if rule.contains("ActiveChanged") {
                         self.world.borrow_mut().waits_for_unlock = Some(self.bus.clone());
                     }
@@ -715,7 +740,6 @@ pub(super) mod tests {
         }
 
         async fn input(self, socket: std::os::unix::net::UnixStream) {
-            let end = socket.try_clone().expect("socket");
             let context = eis::Context::new(socket).expect("context");
             self.world.borrow_mut().context = Some(context.clone());
             let mut greet = Some(EisHandshaker::new(&context, 1));
@@ -723,9 +747,6 @@ pub(super) mod tests {
             loop {
                 while self.world.borrow().stands {
                     tokio::time::sleep(ms(1)).await;
-                }
-                if self.world.borrow().closes {
-                    let _ = end.shutdown(std::net::Shutdown::Both);
                 }
                 // Also what came right before the end.
                 let is_over = context.read().is_err();
@@ -880,7 +901,8 @@ pub(super) mod tests {
             change(&mut world);
             Desk::talk(stream, Rc::new(RefCell::new(world))).await
         };
-        let both = async { tokio::join!(accept, RemoteDesktop::open(&path, token, is_gnome)) };
+        let both =
+            async { tokio::join!(accept, RemoteDesktop::open(&path, token, is_gnome, false)) };
         soon(both).await
     }
 
@@ -1262,11 +1284,46 @@ pub(super) mod tests {
             desk.signal("/org/freedesktop/DBus", owner, &names).await;
             assert!(soon(remote.next()).await.is_err());
 
+            // The part that is the desktop's own begins and ends. Then the session and the input end, too.
+            // Several times, as the input may say so before the bus does.
+            for (is_gnome, name) in [(true, GNOME), (false, KDE)].repeat(5) {
+                let (desk, mut remote) = ready(is_gnome, |_| ()).await;
+                assert!(
+                    desk.world
+                        .borrow()
+                        .watched
+                        .iter()
+                        .any(|rule| rule.contains(name))
+                );
+                let bus = "/org/freedesktop/DBus";
+                desk.signal(bus, owner, &(name, "", ":1.7")).await;
+                assert!(timeout(ms(20), remote.next()).await.is_err());
+                desk.signal(bus, owner, &(name, ":1.7", "")).await;
+                desk.signal(SESSION, session, &(Options::new(),)).await;
+                desk.world.borrow().close_input();
+                let end = soon(remote.next()).await.expect_err("the end");
+                assert!(remote.has_portal_ended(&end).await, "{end}");
+            }
+            // Only the session, and nothing at all. That one takes the whole time.
+            for says in [true, false] {
+                let (desk, mut remote) = ready(true, |_| ()).await;
+                if says {
+                    desk.signal(SESSION, session, &(Options::new(),)).await;
+                }
+                desk.world.borrow().close_input();
+                let end = soon(remote.next()).await.expect_err("the end");
+                assert!(!remote.has_portal_ended(&end).await, "{end}");
+            }
+            // The reason comes after the end of the input.
             let (desk, mut remote) = ready(true, |_| ()).await;
-            let context = desk.world.borrow().context.clone().expect("input");
-            let socket = context.as_fd().try_clone_to_owned().expect("socket");
-            let socket = std::os::unix::net::UnixStream::from(socket);
-            socket.shutdown(std::net::Shutdown::Both).expect("shutdown");
+            desk.world.borrow().close_input();
+            let end = soon(remote.next()).await.expect_err("the end");
+            let bus = "/org/freedesktop/DBus";
+            desk.signal(bus, owner, &(GNOME, ":1.7", "")).await;
+            assert!(remote.has_portal_ended(&end).await, "{end}");
+
+            let (desk, mut remote) = ready(true, |_| ()).await;
+            desk.world.borrow().close_input();
             assert!(soon(remote.next()).await.is_err());
         });
     }
