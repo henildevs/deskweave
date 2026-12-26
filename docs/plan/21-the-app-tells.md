@@ -87,8 +87,9 @@ not said yes, "Try it", "That works". `connecting.rs` chooses the step, `pair()`
 - **One answer is enough for both:** the packet `deskweave.kvm.place` in `docs/protocol.md` says who follows whom, and what stands on each side afterwards.
 - **Both differ:** nothing moves. Both say so, in "Try it", on the map and on the page, and "Put it on the left" takes over what the other one said.
 - **An older version there** hears nothing, so the step says that the place has to be set there, too.
-- **Closed in the middle:** a press on the computer on the map goes on: nothing turned on yet, at "What should work"; its mouse on but no place, at
-  "Where does it stand?"; else its page.
+- **Left in the middle:** while the app runs, a press on that computer on the map goes on where connecting was left. After "Later" or "Let me
+  choose", or when the app was closed, a press opens its page. As long as nothing is on, or the mouse has no place, "Set it up" on that page
+  leads back. So what is off on purpose never leads into the guide by itself.
 - **The first crossing:** the page "That works" says the way back on every system, with the key of that system. If the other one comes over first,
   the page says how to get this computer back, and goes on afterwards.
 
