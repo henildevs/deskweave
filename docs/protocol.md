@@ -536,8 +536,9 @@ computers have it in their lists, `dx` and `dy` count scaled pixels, both ways: 
 screen. So the pointer goes as far over there as at home, counted in what a screen shows. If one of them does not have it, the
 steps count as they always did: in real pixels on Windows, X11 and GNOME 46, and scaled ones elsewhere. The sender takes the scale of
 the moment in which its pointer goes over, on Windows that of the main screen, where its pointer waits. The receiver on Windows takes
-that of the screen under the pointer. The push that leads the pointer home at the edge is counted without the scale of the
-sender, which it tells in `enter`: so it is as long for the hand as it always was. X11 has one scale for all screens, `Xft.dpi` divided by 96, or 1 if the desktop does not set it.
+that of the screen under the pointer. X11 has one scale for all screens, `Xft.dpi` divided by 96, or 1 if the desktop does not set
+it. The sender tells its scale in `enter`. The receiver counts the push that leads the pointer home at its edge in steps times that
+scale, so that it is never longer for the hand than with undivided steps.
 
 ### Place packet (`deskweave.kvm.place`)
 
