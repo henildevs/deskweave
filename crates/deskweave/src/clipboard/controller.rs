@@ -310,14 +310,16 @@ impl ClipboardController {
     /// Brings the clipboard to these settings. What is turned off has ended when this returns.
     pub async fn apply(&self, new_cfg: identity::ClipboardConfig, link_ctx: &Rc<LinkContext>) {
         let max_bytes = clipboard::max_image_bytes_from_mb(new_cfg.max_image_mb);
-        {
+        let hides_passwords = {
             let mut s = self.sync.borrow_mut();
+            let hides = s.send_concealed() && !new_cfg.send_concealed;
             s.set_sync(new_cfg.sync);
             s.set_send_concealed(new_cfg.send_concealed);
             s.set_images(new_cfg.images);
             s.set_max_image_bytes(max_bytes);
             s.notes.clear();
-        }
+            hides
+        };
         self.max_image_mb.set(new_cfg.max_image_mb);
         let largest = if new_cfg.images { max_bytes } else { 0 };
         self.image_cfg.store(largest, Relaxed);
@@ -327,7 +329,8 @@ impl ClipboardController {
             let _ = tokio::time::timeout(Duration::from_millis(50), self.closed()).await;
             return;
         }
-        if !new_cfg.images {
+        // Nobody knows any more whether a picture that is on its way is a concealed one.
+        if !new_cfg.images || hides_passwords {
             self.end_transfers().await;
         }
         self.start_backend(link_ctx);

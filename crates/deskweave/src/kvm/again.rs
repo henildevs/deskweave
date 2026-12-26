@@ -18,7 +18,7 @@ use zbus::message::Flags;
 use zbus::{Message, MessageStream};
 
 use super::edge_portal::{CALL, PORTAL_ENDED, RELEASE, ask, read};
-use super::remote_desktop::{RemoteDesktop, Token};
+use super::remote_desktop::{RemoteDesktop, SESSION_ENDED, Token};
 use super::wayland::{WaylandBackend, is_gnome};
 use super::{Backend, KvmCtl, KvmManager, body_u32, systems_here};
 use crate::dbus;
@@ -229,8 +229,13 @@ impl Again {
 
 impl KvmManager {
     pub(super) async fn portal_ended(&mut self, e: &str) {
+        let is_portal = match &mut self.backend {
+            Backend::Wayland(WaylandBackend::Portal(portal)) if e != SESSION_ENDED => {
+                e == PORTAL_ENDED || portal.has_portal_ended().await
+            }
+            _ => e == PORTAL_ENDED,
+        };
         self.backend_gone(because("desktop_ended")).await;
-        let is_portal = e == PORTAL_ENDED;
         self.find_out(if is_portal { End::Portal } else { End::Session });
     }
 
@@ -734,6 +739,30 @@ mod tests {
                 home.is_locked(true);
                 home.ends(false, AFTER_LOCK).await;
             }
+        });
+    }
+
+    /// The input closes a moment before the bus tells why. Nobody has stopped it here.
+    #[test]
+    fn a_portal_that_ends_after_its_input_is_no_stop_of_the_user() {
+        try_all(async {
+            let mut home = Home::new(|w| w.is_kde = true).await;
+            home.enter(1).await;
+            home.is_let_in(1).await;
+            home.world.borrow_mut().closes = true;
+            let world = home.world.clone();
+            tokio::task::spawn_local(async move {
+                while !world.borrow().no_input {
+                    sleep(Duration::from_millis(1)).await;
+                }
+                sleep(Duration::from_millis(20)).await;
+                world.borrow_mut().closes = false;
+                World::ends(&world, true).await;
+            });
+            home.why(PORTAL_GONE).await;
+            home.sent.clear();
+            home.enter(2).await;
+            home.is_let_in(2).await;
         });
     }
 

@@ -936,12 +936,9 @@ impl KvmManager {
                     debug!("kvm: ignoring enter from {device_id}: driving another computer");
                     return;
                 }
-                if self.sending.was_taken_back(now) {
+                if let Some(body) = self.sending.refuses(device_id, now) {
                     debug!("kvm: refusing enter from {device_id}: this computer is in use");
-                    self.send_tls(
-                        device_id,
-                        Packet::kvm(packet::TYPE_KVM_RETURN, route, json!({})),
-                    );
+                    self.send_tls(device_id, Packet::kvm(packet::TYPE_KVM_RETURN, route, body));
                     return;
                 }
                 if let Some(reason) = self.backend.hindrance() {
