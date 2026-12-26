@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::os::fd::{AsRawFd, RawFd};
+use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -197,6 +198,8 @@ pub struct X11Backend {
     asked: Instant,
     outgoing_incr: HashMap<(Window, Atom), OutgoingIncr>,
     pub closed: bool,
+    /// The next one, after the display stood still.
+    opening: Option<Pin<Box<dyn Future<Output = Result<Self, String>>>>>,
 }
 
 impl X11Backend {
@@ -308,6 +311,7 @@ impl X11Backend {
             asked: Instant::now(),
             outgoing_incr: HashMap::new(),
             closed: false,
+            opening: None,
         })
     }
 
@@ -371,12 +375,19 @@ impl X11Backend {
             if !self.conn.stream().gave_up() {
                 return std::future::pending().await;
             }
-            // The display stood still. This waits until it goes on. Who sends something meanwhile ends the wait, and it
-            // begins again.
-            let with = |connected| Self::with(connected, Arc::clone(&self.image_cfg));
-            match x_display::open(with).await {
+            // The display stood still. This waits until it goes on. Who sends something meanwhile ends the wait, and the
+            // next one goes on with the same connection: a display that stands still has room for about 128.
+            let image_cfg = &self.image_cfg;
+            let opening = self.opening.get_or_insert_with(|| {
+                let image_cfg = Arc::clone(image_cfg);
+                Box::pin(x_display::open(move |connected| {
+                    Self::with(connected, Arc::clone(&image_cfg))
+                }))
+            });
+            match opening.await {
                 Ok(opened) => *self = opened,
                 Err(e) => {
+                    self.opening = None;
                     warn!("clipboard: X11 display is gone: {e}");
                     return std::future::pending().await;
                 }

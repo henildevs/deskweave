@@ -1087,6 +1087,14 @@ fn a_display_that_stands_still_does_not_hold_up_the_rest() {
         return;
     }
     let desk = Desk::new();
+    // It controls the other one, too, so it has a second connection to its display.
+    let (driver, driven) = (&desk.driver, &desk.driven);
+    driven.choose("allow", &driver.device_id, &["control"]);
+    connect_again(driver, driven);
+    let place = json!({"place": {"device": driver.device_id, "edge": "left"}});
+    kvm(driven, place);
+    let captures = || status(driven)["capture"] == "x11";
+    wait_until("its own mouse is watched", captures);
     desk.drive();
     desk.a.key(KEY_A, true);
     wait_until("A is held", || desk.b.keys_held() == [KEY_A]);
@@ -1104,15 +1112,19 @@ fn a_display_that_stands_still_does_not_hold_up_the_rest() {
     // The display gets this one only when it goes on, if at all.
     desk.a.key(KEY_SHIFT, true);
     // More than there is room for on the way to the display.
-    for i in 0..1_500 {
-        desk.a.move_by(if i % 2 == 0 { 3 } else { -3 }, 0);
-        sleep(ms(1));
-    }
+    let fill = |moves| {
+        for i in 0..moves {
+            desk.a.move_by(if i % 2 == 0 { 3 } else { -3 }, 0);
+            sleep(ms(1));
+        }
+    };
+    fill(1_500);
     let limit = Instant::now() + ms(30_000);
     // One wait of 5 seconds, and not one for each connection.
     while ask(ms(7_500))["why"] != "hangs" {
         assert!(Instant::now() < limit, "it never gives up");
-        sleep(ms(100));
+        // A slow computer makes one move out of many.
+        fill(200);
     }
     desk.wait_home(ms(5_000));
     desk.a.key(KEY_A, false);
@@ -1125,7 +1137,8 @@ fn a_display_that_stands_still_does_not_hold_up_the_rest() {
     wait_until("it can be controlled again", || {
         status(&desk.driven)["backend"] == "x11"
     });
-    assert_eq!(desk.b.keys_held(), [0; 0], "a key stayed down");
+    wait_until("no key is down", || desk.b.keys_held().is_empty());
+    wait_until("its own mouse is watched again", captures);
     desk.drive();
     assert_eq!(desk.b.keys_held(), [0; 0], "a key went down again");
 }
@@ -1134,6 +1147,8 @@ fn a_display_that_stands_still_does_not_hold_up_the_rest() {
 struct Way {
     display: String,
     state: Arc<AtomicU32>,
+    /// So many connections were made.
+    made: Arc<AtomicU32>,
 }
 
 impl Way {
@@ -1145,17 +1160,21 @@ impl Way {
     fn to(screen: &Screen) -> Self {
         let socket = |display: &str| format!("/tmp/.X11-unix/X{}", &display[1..]);
         // No screen has this number, see there.
-        let display = format!(":{}", 1000 + std::process::id() % 200);
+        static NEXT: AtomicU32 = AtomicU32::new(1000);
+        let number = std::process::id() % 200 + NEXT.fetch_add(200, Ordering::Relaxed);
+        let display = format!(":{number}");
         let _ = std::fs::remove_file(socket(&display));
         let listener = UnixListener::bind(socket(&display)).expect("bind");
         let (to, state) = (
             socket(&screen.display),
             Arc::new(AtomicU32::new(Self::OPEN)),
         );
-        let now = Arc::clone(&state);
+        let made = Arc::new(AtomicU32::new(0));
+        let (now, count) = (Arc::clone(&state), Arc::clone(&made));
         std::thread::spawn(move || {
             for client in listener.incoming() {
                 let client = client.expect("a program");
+                count.fetch_add(1, Ordering::SeqCst);
                 let server = UnixStream::connect(&to).expect("the display");
                 let ends = (
                     client.try_clone().expect("clone"),
@@ -1165,7 +1184,11 @@ impl Way {
                 Self::carry(ends.1, ends.0, Arc::clone(&now));
             }
         });
-        Self { display, state }
+        Self {
+            display,
+            state,
+            made,
+        }
     }
 
     fn carry(mut from: UnixStream, mut to: UnixStream, state: Arc<AtomicU32>) {
@@ -1182,6 +1205,10 @@ impl Way {
             }
             let _ = to.shutdown(std::net::Shutdown::Both);
         });
+    }
+
+    fn made(&self) -> u32 {
+        self.made.load(Ordering::SeqCst)
     }
 
     fn is(&self, state: u32) {
@@ -1266,8 +1293,9 @@ fn the_clipboard_goes_on_after_the_display_stood_still() {
         return;
     }
     let screen = Screen::new();
+    let way = Way::to(&screen);
     let daemon = DaemonGuard::start(DaemonOptions {
-        x_display: Some(screen.display.clone()),
+        x_display: Some(way.display.clone()),
         allow: &["clipboard"],
         ..DaemonOptions::default()
     });
@@ -1282,14 +1310,21 @@ fn the_clipboard_goes_on_after_the_display_stood_still() {
     peer.send(&Packet::clipboard("before"));
     wait_until("it is copied", copied);
 
-    screen.signal("-STOP");
+    way.is(Way::CLOSED);
     // Each is told to the display, and there is no room for so many.
     for i in 0..1_500 {
         peer.send(&Packet::clipboard(&format!("text {i}")));
     }
     let log = || daemon.stderr_text().contains("X11 connection lost");
     common::wait_for("it gives up", ms(20_000), log);
-    screen.signal("-CONT");
+    wait_until("it connects again", || way.made() == 2);
+    // Each one ends the wait, but not the connection.
+    for i in 0..20 {
+        peer.send(&Packet::clipboard(&format!("late {i}")));
+        sleep(ms(10));
+    }
+    assert_eq!(way.made(), 2, "a new connection for each text");
+    way.is(Way::OPEN);
     // What came while there was no clipboard is not in it. The next one is.
     wait_until("the old connection is gone", || !copied());
     let mut n = 0;
