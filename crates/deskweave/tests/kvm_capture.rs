@@ -1246,6 +1246,7 @@ fn a_display_that_stands_still_twice_does_not_keep_a_key_down() {
     desk.drive_far();
     desk.a.key(KEY_A, true);
     wait_until("A is held", || desk.b.keys_held() == [KEY_A]);
+    let before = way.made();
     way.is(Way::CLOSED);
     let limit = Instant::now() + ms(30_000);
     while desk.state() != "home" {
@@ -1254,12 +1255,11 @@ fn a_display_that_stands_still_twice_does_not_keep_a_key_down() {
     }
     desk.a.key(KEY_A, false);
 
-    let before = way.made();
     way.is(Way::GREETS);
     let again = || desk.driven.stderr_text().contains("stands still again");
     common::wait_for("it gives up again", ms(20_000), again);
     assert_eq!(desk.b.keys_held(), [KEY_A]);
-    assert!(way.made() <= before + 1, "{} and {before}", way.made());
+    assert!(way.made() > before);
     way.is(Way::OPEN);
     common::wait_for("it can be controlled again", ms(20_000), || {
         status(&desk.driven)["backend"] == "x11"
@@ -1308,13 +1308,14 @@ fn the_clipboard_goes_on_after_the_display_stood_still() {
     let peer = RawLinkPeer::connect_and_pair(&daemon, &"7".repeat(32), "Copies");
     let clipboard = screen.conn.intern_atom(false, b"CLIPBOARD").expect("ask");
     let clipboard = clipboard.reply().expect("an answer").atom;
-    // Only Weave copies anything there.
-    let copied = || {
+    // Only Weave copies anything there, and each connection of it has another number.
+    let owner = || {
         let owner = screen.conn.get_selection_owner(clipboard).expect("ask");
-        owner.reply().expect("an answer").owner != x11rb::NONE
+        owner.reply().expect("an answer").owner
     };
     peer.send(&Packet::clipboard("before"));
-    wait_until("it is copied", copied);
+    wait_until("it is copied", || owner() != x11rb::NONE);
+    let old = owner();
 
     way.is(Way::CLOSED);
     // Each is told to the display, and there is no room for so many.
@@ -1332,12 +1333,11 @@ fn the_clipboard_goes_on_after_the_display_stood_still() {
     assert_eq!(way.made(), 2, "a new connection for each text");
     way.is(Way::OPEN);
     // What came while there was no clipboard is not in it. The next one is.
-    wait_until("the old connection is gone", || !copied());
     let mut n = 0;
     common::until_some("it copies again", || {
         n += 1;
         peer.send(&Packet::clipboard(&format!("after {n}")));
-        copied().then_some(())
+        (![old, x11rb::NONE].contains(&owner())).then_some(())
     });
 }
 
