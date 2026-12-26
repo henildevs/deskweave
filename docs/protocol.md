@@ -423,7 +423,8 @@ link began is gone there, and is removed here. Computers never list theirs again
 | Limit | Value |
 |---|---|
 | Max identity packet length | `8 192` bytes |
-| Max post-TLS packet length | `1 048 576` bytes (1 MiB) |
+| Max post-TLS packet length | `1 048 576` bytes (1 MiB), and `8 192` bytes before pairing |
+| Max values in a packet | `4 096`; a text is one value |
 | TCP connect timeout | `5 s` |
 | TLS handshake timeout | `5 s` |
 | Identity read timeout (plain-text and encrypted) | `1 s` |
