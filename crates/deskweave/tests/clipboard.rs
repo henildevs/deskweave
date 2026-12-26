@@ -2167,6 +2167,43 @@ fn a_program_that_ended_without_an_answer_is_forgotten() {
     common::wait_until("the window is gone", || !other.is_there(asker));
 }
 
+/// Every program could read it there, and the X server would keep the memory.
+#[test]
+#[cfg(target_os = "linux")]
+fn nothing_stays_where_a_copy_was_read() {
+    let name = "nothing_stays_where_a_copy_was_read";
+    let Some(_guard) = alone(name).filter(|(mode, _)| mode == "x11") else {
+        return;
+    };
+    let (rt, mut backend) = open_backend();
+    let mut run = || {
+        let soon = Duration::from_millis(5);
+        let next = async { tokio::time::timeout(soon, backend.next_change()).await };
+        rt.block_on(next).ok()
+    };
+    let owner = X11SlowOwner::start();
+    let text = owner.atom("UTF8_STRING");
+
+    let too_much = vec![b'a'; 11 << 20];
+    let question = owner.copy(|| _ = run());
+    owner.give(question, text, &too_much);
+    common::wait_until("too much is taken away", || {
+        run();
+        !owner.has_answer(question.requestor)
+    });
+
+    let question = owner.copy(|| _ = run());
+    owner.put(question, text, b"never answered");
+    let _next = X11Owner::start(&[("UTF8_STRING", b"next")]);
+    common::until_some("the next copy", || {
+        run().filter(|c| c.text.as_deref() == Some("next"))
+    });
+    common::wait_until("the old text is taken away", || {
+        run();
+        !owner.has_answer(question.requestor)
+    });
+}
+
 /// It begins to send pieces again and again.
 #[test]
 #[cfg(target_os = "linux")]

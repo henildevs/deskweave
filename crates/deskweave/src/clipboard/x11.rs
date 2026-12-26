@@ -496,10 +496,11 @@ impl X11Backend {
     }
 
     fn start_read(&mut self) {
+        // A program can write its text there and never say so.
+        self.forget(self.readers[self.reader]);
         self.reader = (self.reader + 1) % READERS;
         // Whoever has not answered by now has ended.
         self.unanswered[self.reader] = 0;
-        self.forget(self.readers[self.reader]);
 
         self.incoming = Some(IncomingRead::new());
         self.ask(self.atoms.targets, self.atoms.prop_targets);
@@ -518,6 +519,11 @@ impl X11Backend {
             .map_err(|e| format!("get_property failed: {e}"))?
             .reply()
             .map_err(|e| format!("get_property reply failed: {e}"))?;
+        if reply.bytes_after > 0 {
+            // The server only takes away what was read to its end.
+            let _ = self.conn.delete_property(window, property);
+            let _ = self.conn.flush();
+        }
         if reply.type_ == x11rb::NONE {
             return Ok(None);
         }
