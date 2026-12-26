@@ -786,7 +786,6 @@ pub fn size(bytes: u64) -> String {
 // This computer
 pub const THIS_COMPUTER: &str = "This computer";
 /// As long as the desktop may show a sign for sharing.
-pub const NOBODY_CONTROLS: &str = "Nobody controls it";
 pub fn why_ready(names: &[String]) -> String {
     let nobody = "Nobody controls this computer or sees your screen.";
     if names.is_empty() {

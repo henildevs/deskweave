@@ -314,13 +314,7 @@ fn page(known: &Known, open: &Open) -> View {
             .device(&known.pointer)
             .filter(|_| opened.is_none() && !known.paused)
             .and_then(|there| back(there.place))
-            .map_or_else(
-                || match known.ready {
-                    Some(_) => w::NOBODY_CONTROLS.into(),
-                    None => this_one(known).into(),
-                },
-                |edge| w::come_back(edge).into(),
-            ),
+            .map_or_else(|| this_one(known).into(), |edge| w::come_back(edge).into()),
         tone: known.tone,
         place: Place::Middle,
         here: true,
@@ -1565,8 +1559,7 @@ mod tests {
         known.pointer = "mac".into();
         assert_eq!(view(&known, &Open::Map).devices[0].line, w::THIS_COMPUTER);
         known.ready = Some(vec!["MacBook".into()]);
-        let ready = view(&known, &Open::Map);
-        assert_eq!(ready.devices[0].line, w::NOBODY_CONTROLS);
+        assert_eq!(view(&known, &Open::Map).devices[0].line, w::THIS_COMPUTER);
         assert!(
             view(&known, &Open::Settings)
                 .right
