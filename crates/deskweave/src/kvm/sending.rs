@@ -2524,7 +2524,7 @@ mod tests {
     #[tokio::test]
     async fn nothing_that_waits_is_typed_after_the_end() {
         let key = |code, pressed| InjectOp::Key { code, pressed };
-        for end in ["leaves", "locked", "gone", "off"] {
+        for end in ["leaves", "locked", "gone", "off", "stuck"] {
             let mut h = Home::driven_from("left").await;
             h.capture.is_away.set(true);
             h.peer_key(3, true).await;
@@ -2534,6 +2534,12 @@ mod tests {
                 "leaves" => h.rig.packet(packet::TYPE_KVM_LEAVE, route).await,
                 "locked" => h.captured(locked).await,
                 "gone" => h.rig.mgr.on_link_lost(PEER).await,
+                // Home never takes it back.
+                "stuck" => {
+                    let off = h.rig.mgr.stop_receiving();
+                    let off = tokio::time::timeout(Duration::from_secs(5), off).await;
+                    off.expect("a wait without an end");
+                }
                 _ => {
                     h.capture.take();
                     let home = async {
