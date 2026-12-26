@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // One device, this computer, or one half while connecting: always the same order.
 import { Now, Drag, Part, Ink, Look, Act, Do, Say, Tone } from "tokens.slint";
-import { Words, Button, Back, IconButton, Icons, Lines, FileView, ProblemView, SpotsView } from "parts.slint";
+import { Words, Button, Back, IconButton, Icons, Lines, FileView, ProblemView, SpotsView, DialogDrawing } from "parts.slint";
 
 export component PartView inherits VerticalLayout {
     in property <Part> part;
@@ -82,6 +82,7 @@ export component PartView inherits VerticalLayout {
         alignment: start;
         SpotsView { spots: root.part.spots; ink: root.ink; tone: root.ours; wide: !root.narrow ? 112px : root.part.title.character-count > 20 ? 72px : 84px; }
     }
+    if part.has-dialog && !narrow: DialogDrawing { button: root.part.button; ink: root.ink; }
     if part.lines.length > 0: Lines { lines: root.part.lines; ink: root.ink; }
     if part.messages.length > 0: VerticalLayout {
         spacing: 8px;

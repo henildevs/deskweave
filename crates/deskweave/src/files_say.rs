@@ -103,6 +103,7 @@ pub fn sent(to: &str, dropped: &Dropped) -> (String, String) {
         }
         Some("no_answer") => "They were not fetched. A firewall here may block it.",
         Some("folder_too_big") => "The folder is too big.",
+        Some("too_much_open") => "Too much is open on this computer. Try again in a moment.",
         Some("peer_refused") => "It does not take files from here.",
         Some("broken_off" | "not_taken" | "timeout") => BROKEN_OFF,
         Some("is_folder") => "It does not take folders.",

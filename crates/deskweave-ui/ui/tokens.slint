@@ -56,6 +56,8 @@ export struct Part {
     // `fixed`: the presses stay at the bottom while the rest scrolls. `takes`: files are held over the app, and what falls beside all
     // devices goes to this one, whatever its page says.
     fixed: bool, takes: bool,
+    // A small drawing of what the desktop asks: a switch, and a button with this word.
+    has-dialog: bool, button: string,
 }
 
 export struct Shades { darkest: color, dark: color, light: color, lightest: color }

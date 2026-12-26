@@ -23,6 +23,7 @@ use super::folder::is_too_big;
 use super::{BUFFER_BYTES, Files, Out, Progress, ReleaseMemory, Task, What, is_link, new_batch};
 use crate::devices::LinkMsg;
 use crate::features::{self, Reason, Refusal};
+use crate::limits::is_out_of_files;
 use crate::packet::{self, Packet};
 use crate::payload::{self, OfferTarget, PayloadError};
 
@@ -425,6 +426,10 @@ impl Files {
                      deskweaved. Or receiving files is off there."
                 );
                 Reason::new("no_answer", text)
+            }
+            (PayloadError::Io(e), _) if is_out_of_files(&e) => {
+                let text = "this computer has too many files open at once";
+                Reason::new("too_much_open", text)
             }
             (PayloadError::Io(e), _) if is_hung_up(&e) => {
                 let what = if size.is_some() { "file" } else { "folder" };
