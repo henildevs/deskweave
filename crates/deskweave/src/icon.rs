@@ -257,6 +257,8 @@ struct PopUp {
     shown: Option<(u32, String)>,
     /// That program is the notification service.
     is_sure: bool,
+    /// See [`News::job`]. 0: none that can go on.
+    job: u64,
     /// What its button shows, and what lets the file manager come to the front.
     files: Vec<PathBuf>,
     token: String,
@@ -351,6 +353,13 @@ impl Icon {
         if self.next_arrivals().is_some_and(is_due) {
             self.told_arrivals = self.view.arrivals.number;
             let news = self.view.arrivals.clone();
+            // Its sender was slow and has gone on: what was missing is told anew.
+            let is_same = |p: &PopUp| p.job != 0 && p.job == news.job;
+            for kind in MISSING..self.pop_ups.len() {
+                if self.pop_ups[kind].as_ref().is_some_and(is_same) {
+                    self.close_pop_up(kind);
+                }
+            }
             let (kind, files) = match news.files {
                 None => (ARRIVALS, Vec::new()),
                 Some(files) if news.stays => (self.free_or_oldest(), files),
@@ -361,6 +370,8 @@ impl Icon {
             self.notify(kind, news.title, news.body, button(&files), 1);
             if let Some(pop_up) = &mut self.pop_ups[kind] {
                 pop_up.files = files;
+                // One that counts several jobs stays: of the others something is still missing.
+                pop_up.job = if news.is_one { news.job } else { 0 };
             }
         }
     }
@@ -463,6 +474,7 @@ impl Icon {
             replaces,
             shown: None,
             is_sure,
+            job: 0,
             files: Vec::new(),
             token: String::new(),
         });

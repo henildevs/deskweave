@@ -294,7 +294,7 @@ mod tests {
         icon.show_pop_up();
         assert_eq!(title(&icon), "", "before the next one who asks");
         let mut only_gone = news(&[], 4, gone);
-        only_gone.arrivals.body = "";
+        only_gone.arrivals.body = String::new();
         icon.update(only_gone);
         icon.show_pop_up();
         assert_eq!(icon.look.pop_up.as_ref().expect("a pop-up").body, gone);
