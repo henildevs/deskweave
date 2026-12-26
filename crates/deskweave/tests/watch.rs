@@ -726,3 +726,32 @@ fn a_pause_wins_over_everything_and_forgets_nothing() {
     assert!(is_paused(&daemon));
     assert_eq!(state(&daemon), "paused");
 }
+
+/// Somebody sits there when the app opens. A device that is not here is called then, but not each time.
+#[test]
+fn who_is_missing_is_called_when_the_app_opens() {
+    let tmp = DaemonGuard::new_temp();
+    common::save_phone(&tmp, Ipv4Addr::LOCALHOST);
+    let phone = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("listen");
+    phone.set_nonblocking(true).expect("nonblocking");
+    let options = DaemonOptions {
+        discovery_targets: phone.local_addr().expect("address").to_string(),
+        ..DaemonOptions::default()
+    };
+    let daemon = DaemonGuard::start_in(tmp, options);
+    let calls = |within| {
+        let until = std::time::Instant::now() + within;
+        let mut calls = 0;
+        while std::time::Instant::now() < until {
+            calls += usize::from(phone.accept().is_ok());
+            thread::sleep(std::time::Duration::from_millis(20));
+        }
+        calls
+    };
+    let second = std::time::Duration::from_secs(1);
+    assert_eq!(calls(2 * second), 0, "nobody is there");
+    for _ in 0..10 {
+        drop(Watcher::start(&daemon, json!({})).expect("watch"));
+    }
+    assert_eq!(calls(3 * second), 1);
+}

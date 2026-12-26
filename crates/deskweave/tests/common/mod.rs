@@ -26,9 +26,9 @@ use std::sync::{LazyLock, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use deskweave::features;
 use deskweave::packet::Capabilities;
-use deskweave::trust::TrustedDevice;
+use deskweave::trust::{TrustStore, TrustedDevice};
+use deskweave::{features, identity};
 use deskweave_core::ipc::{self, Request, Response};
 use deskweave_core::paths;
 #[cfg(windows)]
@@ -702,4 +702,28 @@ pub fn capabilities() -> Capabilities {
         follows: false,
     };
     features::Features::default().capabilities(Some(&device))
+}
+
+/// Saves a paired phone that was last seen at this address, for a daemon that is still to start.
+pub fn save_phone(tmp: &TempDir, address: std::net::Ipv4Addr) {
+    let mut trust = TrustStore::load(&tmp.path().join("data")).expect("trust store");
+    let (device_id, _, cert_pem, _) = identity::generate_self_signed().expect("certificate");
+    let cert_der = identity::parse_cert_pem(&cert_pem).expect("parse");
+    let phone = TrustedDevice {
+        device_id,
+        device_name: "Phone".to_owned(),
+        device_type: "phone".to_owned(),
+        protocol_version: 8,
+        cert_der: cert_der.to_vec(),
+        cert_pem,
+        paired_at: 0,
+        last_address: Some(address),
+        allow: Some(Vec::new()),
+        label: None,
+        colour: None,
+        own_colour: None,
+        last_seen: None,
+        follows: false,
+    };
+    trust.keep(phone).wait().expect("save");
 }

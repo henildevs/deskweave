@@ -486,7 +486,13 @@ async fn call_device(app: Rc<AppState>, device: String, address: SocketAddr) -> 
         return false;
     }
     tokio::time::sleep(Duration::from_millis(300)).await;
-    let address = SocketAddr::new(address.ip().to_canonical(), packet::TCP_PORT_MIN);
+    // Its first port has the number of discovery. In a test that is not 1716, where a real Weave may run.
+    let port = app
+        .discovery_targets_override
+        .as_deref()
+        .and_then(<[_]>::first);
+    let port = port.map_or(packet::TCP_PORT_MIN, SocketAddr::port);
+    let address = SocketAddr::new(address.ip().to_canonical(), port);
     let trusted = {
         let mut registry = app.link_ctx.registry.borrow_mut();
         let claim = (device.clone(), address.ip());
