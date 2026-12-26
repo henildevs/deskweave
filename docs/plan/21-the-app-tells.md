@@ -74,13 +74,36 @@ these that is true:
 
 ## 21b: connecting, to its end
 
-- As soon as the desktop or macOS asks for its permission, the guide ends on the page of the device and never comes back to "Try it". So who has GNOME,
-  KDE or a Mac sees neither the first crossing nor the last page. It has to stay, show the sentence of the permission, and go on after the yes.
-- Nobody is asked where the other computer stands: it is guessed, on each side by itself. Ask once, left or right, before "Try it". Then tell
-  the other side, which takes the opposite place, unless somebody chose one there. This needs a word in `docs/protocol.md`.
-- "Turn on all three" makes GNOME and KDE ask up to twice. One line says so before, only there.
-- **Measured:** a test for each system goes from the code to "That works", with the answers of the service as they come there, and with a yes that comes
-  late. On both sides the places fit after one answer. How many presses it takes, from opening to the first crossing, is written down before and after.
+**The steps,** the same on every system: the code, "What should work between them?", **"Where does it stand?"**, "One moment" while the other side has
+not said yes, "Try it", "That works". `connecting.rs` chooses the step, `pair()` in `state.rs` draws it.
+
+- **The permission is asked for inside the steps.** Before "Turn on all three" one sentence says that the desktop asks then, that it asks for Weave, and
+  how often: once or twice on GNOME and KDE, for macOS that a switch has to be turned on. While it asks, after a no, or when macOS has not allowed
+  it yet, the left half says that instead of "Try it", with "Ask again" or "Try again", and "Later". After the yes it goes on by itself.
+  Nobody is told to push the pointer while it cannot go over.
+- **The place is asked for, never guessed.** A picture with this computer in the middle and four places round it; a taken one shows who stands there.
+  Who says yes first is asked. The other one waits a moment for what was told, and goes on with the opposite place.
+  If it is told of none, or there is an older version, it asks, too.
+- **One answer is enough for both:** the packet `deskweave.kvm.place` in `docs/protocol.md` says who follows whom, and what stands on each side afterwards.
+- **Both differ:** nothing moves. Both say so, in "Try it", on the map and on the page, and "Put it on the left" takes over what the other one said.
+- **An older version there** hears nothing, so the step says that the place has to be set there, too.
+- **Left in the middle:** while the app runs, a press on that computer on the map goes on where connecting was left. After "Later" or "Let me
+  choose", or when the app was closed, a press opens its page. As long as nothing is on, or the mouse has no place, "Set it up" on that page
+  leads back. So what is off on purpose never leads into the guide by itself.
+- **The first crossing:** the page "That works" says the way back on every system, with the key of that system. If the other one comes over first,
+  the page says how to get this computer back, and goes on afterwards.
+
+**Presses from opening the app to the first crossing,** the other computer already open and found; both sides counted, without the dialogs of the system:
+
+| | Before | Now |
+|---|---|---|
+| X11, sway, Windows | 5; the side was guessed, so on the wrong one 2 or 3 more on each computer | 6 |
+| GNOME, KDE, Mac | 5, then the steps ended on the page of the device, and nothing said to push the pointer | 6 |
+
+**Measured:** tests in `connecting.rs` go from the choices to "That works" with each word of the service (`portal_asks`, `portal_refused`, `no_permission`)
+and a late yes. `tests/place.rs` has the marks with two services, `real.rs` two whole apps: one answer, and both sides fit.
+
+**Left for later:** two computers with the same first moment both ask for the place; the second answer then either fits or both differ.
 
 ## 21c: back again, alone
 

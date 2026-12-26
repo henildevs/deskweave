@@ -3,7 +3,7 @@
 //! `.slint` files used here are structs and words without any drawing.
 use crate::words as w;
 pub use crate::{
-    Act, Course, Device as Screen, File, Kind, Line, LineKind, Page, Place, Press, Problem,
+    Act, Course, Device as Screen, File, Kind, Line, LineKind, Page, Place, Press, Problem, Spot,
 };
 pub use crate::{Part as Said, Switch, Theme, Tone};
 use std::mem::discriminant;
@@ -64,6 +64,9 @@ pub struct Known {
     pub away: bool,
     /// This computer can control others. If not, nothing speaks of its keys, and "Try it" begins there.
     pub controls: bool,
+    /// Scroll Lock keeps the pointer where it is.
+    pub locked: bool,
+    pub asks: Asks,
     pub devices: Vec<Device>,
     /// What the open device has copied last, if it is a picture and here.
     pub picture: slint::Image,
@@ -80,6 +83,15 @@ pub struct Known {
     pub undo: Option<Undo>,
     /// Something about all of it is wrong. It wins over everything else that wants to stand there.
     pub bar: Option<Problem>,
+}
+
+/// Who wants a yes when somebody turns the mouse on.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Asks {
+    #[default]
+    Nobody,
+    Desktop,
+    Macos,
 }
 
 #[derive(Clone, Default)]
@@ -102,6 +114,12 @@ pub struct Device {
     pub emergency: bool,
     /// What is wrong with this one.
     pub problem: Option<Problem>,
+    /// What of that keeps the mouse from going over, or is about it. While connecting nothing else is said.
+    pub stops: Option<Problem>,
+    /// Where somebody at the other one has put this one, seen from here.
+    pub told: Place,
+    /// It cannot be told where it stands.
+    pub older: bool,
     /// The last files that came from it.
     pub received: Vec<Line>,
     /// What has just come. It is not in `received` yet.
@@ -204,6 +222,8 @@ pub enum Step {
     /// The same time.
     Waiting(Other, f32),
     What(Other),
+    /// Where it stands is asked here, if nobody has said it yet.
+    Where(Other),
     There(Other),
     Try(Other),
     Worked(Other),
@@ -215,7 +235,8 @@ pub enum Step {
 pub fn still_asked(open: &Open, act: Act, of: &str) -> bool {
     match (open, act) {
         (Open::Pair(Step::Found(it)), Act::Connect)
-        | (Open::Pair(Step::What(it)), Act::All | Act::Choose) => it.id == of,
+        | (Open::Pair(Step::What(it)), Act::All | Act::Choose)
+        | (Open::Pair(Step::Where(it)), Act::Choose) => it.id == of,
         (Open::Pair(Step::Code(it, one, two, _)), Act::Same) => same(it, one, two) == of,
         _ => !matches!(act, Act::Connect | Act::Same | Act::All | Act::Choose),
     }
@@ -244,6 +265,8 @@ pub struct Part {
     /// The buttons that a message brought along.
     pub theirs: Vec<Press>,
     pub presses: Vec<Press>,
+    /// This computer and what is around it, to choose from.
+    pub spots: Vec<Spot>,
 }
 
 #[derive(Default)]
@@ -390,6 +413,8 @@ fn page(known: &Known, open: &Open) -> View {
         } else {
             Tone::None
         };
+        let is_meant = view.drag.as_ref() == Some(&device.id);
+        view.right.said.takes = is_meant && !known.paused && device.gets();
     } else {
         view.right.said.tone = known.tone;
     }
@@ -438,8 +463,11 @@ impl Known {
         // The first of those that are the same.
         ours.min_by_key(|(_, p)| !asks(p))
     }
-    /// With Scroll Lock on, the pointer does not come back past the edge.
+    /// With Scroll Lock on, the pointer does not come back past the edge. A device may have worse to say.
     fn is_locked(&self) -> bool {
+        if self.locked {
+            return true;
+        }
         let problems = self.devices.iter().filter(|d| self.is_here(d));
         let mut problems = problems.filter_map(|d| d.problem.as_ref());
         problems.any(|p| p.title == w::LOCKED)
@@ -723,9 +751,33 @@ fn one(known: &Known, device: &Device) -> Part {
             part.said.stop = press(w::SEND_REST, Act::Rest);
         }
     }
-    part.presses = vec![on(&device.id, press(w::FORGET_DEVICE, Act::Forget))];
+    let guide = step_left(known, device).map(|_| press(w::SET_UP, Act::Guide));
+    let presses = guide
+        .into_iter()
+        .chain([press(w::FORGET_DEVICE, Act::Forget)]);
+    part.presses = presses.map(|press| on(&device.id, press)).collect();
     part.lines = rows(known, device, place);
     part
+}
+
+/// The step of connecting that a computer could still go through. That may be so on purpose.
+pub fn step_left(known: &Known, device: &Device) -> Option<fn(Other) -> Step> {
+    if known.paused || !device.here || device.kind == Kind::Phone {
+        return None;
+    }
+    let is_off = |choice: &(&str, Switch)| choice.1 == Switch::Off;
+    if !device.choices.is_empty() && device.choices.iter().all(is_off) {
+        return Some(Step::What);
+    }
+    let mouse = device.choices.iter().find(|c| c.0 == "control");
+    let wants_place = mouse.is_some_and(|c| !is_off(c)) && has_room(known, device);
+    wants_place.then_some(Step::Where)
+}
+
+/// It has no place yet, and there is one.
+pub fn has_room(known: &Known, device: &Device) -> bool {
+    let is_free = |place: &Place| known.devices.iter().all(|d| d.place != *place);
+    known.controls && device.place == Place::Nowhere && PLACES[..4].iter().any(is_free)
 }
 
 /// What it may do, and where it stands.
@@ -1086,12 +1138,20 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
         }
         Step::What(it) => {
             other = it;
+            let words = together(known, &it.id);
             // Its link may start again just then. What is chosen counts all the same.
             let text = match known.device(&it.id) {
                 Some(device) if !device.here => w::comes_back(&it.name),
                 _ => w::ALL_OFF.into(),
             };
-            let (names, mouse, turn_on) = w::these(&together(known, &it.id));
+            let mice = ["control", "be-controlled"].map(|word| words.contains(&word));
+            let first = match known.asks {
+                Asks::Desktop if mice.contains(&true) => w::desktop_will_ask(mice == [true; 2]),
+                Asks::Macos if mice.contains(&true) => w::MACOS_WILL_ASK.into(),
+                _ => String::new(),
+            };
+            let (names, mouse, turn_on) = w::these(&words);
+            let mouse = [mouse, &first].join(" ").trim().to_owned();
             let presses = vec![
                 on(&it.id, main(turn_on, Act::All)),
                 on(&it.id, press(w::CHOOSE, Act::Choose)),
@@ -1105,26 +1165,67 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
                 },
             )
         }
+        Step::Where(it) => {
+            other = it;
+            let is_there = |place| known.devices.iter().find(|d| d.place == place);
+            let around = PLACES
+                .iter()
+                .zip(0..)
+                .filter(|(place, _)| **place != Place::Nowhere);
+            let spots = around.map(|(place, at)| Spot {
+                place: *place,
+                name: is_there(*place)
+                    .map_or_else(String::new, |d| w::shown(&d.name))
+                    .into(),
+                press: match is_there(*place) {
+                    Some(_) => Press::default(),
+                    None => on(&at.to_string(), press(w::SPOTS[at], Act::Place)),
+                },
+            });
+            (
+                said(w::WHERE, w::WHERE_WHY),
+                Part {
+                    spots: spots.collect(),
+                    presses: vec![on(&it.id, press(w::LATER, Act::Choose))],
+                    ..said(w::shown(&it.name), "")
+                },
+            )
+        }
         Step::There(it) => {
             other = it;
-            let presses = vec![press(w::LATER, Act::Done)];
+            let device = known.device(&it.id);
+            let waits = device.is_none_or(|d| d.choices.iter().any(|c| c.1 == Switch::Half));
+            // Both have said yes, and the link starts again for it.
+            let (left, right) = match waits {
+                true => (said(w::same_on(&it.name), w::ASKS_YOU_THERE), w::WAITING),
+                false => (said(w::A_MOMENT, w::comes_back(&it.name)), ""),
+            };
             (
-                said(w::same_on(&it.name), w::ASKS_YOU_THERE),
+                left,
                 Part {
-                    presses,
-                    ..said(w::WAITING, "")
+                    presses: vec![press(w::LATER, Act::Done)],
+                    ..said(right, "")
                 },
             )
         }
         Step::Try(it) => {
             other = it;
-            let place = known
-                .device(&it.id)
-                .map_or(Place::Nowhere, |d| known.place(d));
-            let how = match (edge(place), back(place)) {
+            let device = known.device(&it.id);
+            let place = device.map_or(Place::Nowhere, |d| known.place(d));
+            // Without a place here the other side may have one for this computer.
+            let from = match place {
+                Place::Nowhere if !known.controls => device.map_or(place, |d| d.told),
+                _ => place,
+            };
+            let how = match (edge(place), back(from)) {
                 (Some(edge), _) if known.controls => w::push_past(edge),
                 (_, Some(back)) => w::push_from_there(&it.name, back),
+                _ if !known.controls => w::place_there(&it.name),
                 _ => w::PLACE_FIRST.into(),
+            };
+            let text = match device {
+                Some(device) if device.older => w::OLDER,
+                _ => "",
             };
             (
                 Part {
@@ -1132,8 +1233,8 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
                     ..said(w::TRY, how)
                 },
                 Part {
-                    lines: vec![stands(place)],
-                    ..said(w::shown(&it.name), "")
+                    lines: Vec::from_iter(known.controls.then(|| stands(place))),
+                    ..said(w::shown(&it.name), text)
                 },
             )
         }
@@ -1158,6 +1259,22 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
             )
         }
     };
+    // What keeps the mouse here is said by this half, and the step goes on by itself when it is over.
+    let goes_on = matches!(step, Step::Where(_) | Step::There(_) | Step::Try(_));
+    let stops = known.device(&other.id).and_then(|d| d.stops.as_ref());
+    if let Some(stops) = stops.filter(|_| goes_on && !known.paused) {
+        let button = Some(stops.press.clone()).filter(|press| !press.text.is_empty());
+        left = Part {
+            presses: button
+                .into_iter()
+                .chain([press(w::LATER, Act::Done)])
+                .collect(),
+            ..said(&*stops.title, &*stops.text)
+        };
+        right = said(w::shown(&other.name), "");
+        // Its sentence begins with the name.
+        right.said.only_name = stops.press.act == Act::Place;
+    }
     right.said.tone = match step {
         Step::Looking | Step::Differs(..) | Step::Stopped(..) => Tone::None,
         Step::Add | Step::PhoneSteps => Tone::Sky,
@@ -1426,7 +1543,15 @@ mod tests {
         for (act, title) in [(Act::None, asks), (Act::Choice, w::DID_NOT_WORK)] {
             known.devices[2].problem = ours(title, act);
             assert_eq!(seen(&known).0, "Scroll Lock is on");
-            let lock = known.devices[0].problem.take();
+            let lock = known.devices[0]
+                .problem
+                .replace(wrong(w::NO_MOUSE, Act::None).unwrap());
+            known.locked = true;
+            assert_eq!(
+                super::view(&known, &Open::Map).devices[0].line,
+                "Scroll Lock is on"
+            );
+            (known.locked, known.devices[0].problem) = (false, None);
             let back = w::come_back("left");
             let (line, needs, problem) = seen(&known);
             assert_eq!((&*line, needs), (&*back, false), "{title}");

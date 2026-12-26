@@ -92,6 +92,8 @@ pub(super) struct Sending {
     /// It could not be opened, or stopped working. Only new settings try again: on GNOME and KDE
     /// each try asks the user.
     pub(super) failed: bool,
+    /// The new settings are only a place that follows the other computer. That is no new try.
+    pub(super) follows: bool,
     /// It ended here, and only allowing it again, or an unlocked screen, begins another one.
     pub(super) stopped: bool,
     /// On a Mac and on Windows nobody is asked, so it tries again by itself, but not before this.
@@ -129,6 +131,7 @@ impl Sending {
             opening: false,
             open_at: None,
             failed: false,
+            follows: false,
             stopped: false,
             #[cfg(any(target_os = "macos", windows, test))]
             try_at: None,
@@ -262,7 +265,7 @@ impl KvmManager {
         }
         self.sending.config = config;
         // A capture that failed is tried again.
-        self.sending.failed = false;
+        self.sending.failed &= self.sending.follows;
         self.sending.watch = Watch::default();
         self.update_capture().await;
     }

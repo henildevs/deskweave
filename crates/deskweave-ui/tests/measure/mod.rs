@@ -112,8 +112,8 @@ pub fn open_this(
         w: w as f32,
         h: h as f32,
         m: match w {
-            ..=640 => 18.0,
-            641..=860 => 22.0,
+            ..=740 => 18.0,
+            741..=860 => 22.0,
             _ => 28.0,
         },
         heard,
@@ -146,7 +146,7 @@ impl Case {
     /// The left edge of the side, if there is one.
     pub fn side(&self) -> f32 {
         match self.w {
-            ..=640.0 => 0.0,
+            ..=740.0 => 0.0,
             ..=860.0 => self.w - 340.0,
             _ => self.w - 380.0,
         }

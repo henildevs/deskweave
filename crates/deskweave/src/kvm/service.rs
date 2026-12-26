@@ -61,6 +61,7 @@ impl KvmService {
         let changes = registry.borrow().changes.clone();
         let mut mgr = KvmManager::new(ctl_tx.clone(), changes);
         mgr.driven = registry.borrow().driven.clone();
+        mgr.placed = Rc::clone(&registry.borrow().placed);
         #[cfg(feature = "drag")]
         (mgr.files = files);
         let emergency = Rc::clone(&mgr.emergency);
@@ -178,6 +179,9 @@ pub(super) async fn run(
             let driven = state == "driven";
             let set = |was: &mut bool| std::mem::replace(was, driven) != driven;
             mgr.driven.send_if_modified(set);
+            if state == "home" {
+                mgr.placed.notify_one();
+            }
             mgr.mark();
         }
     }
@@ -233,7 +237,7 @@ async fn recv_lane(sock: &Option<Rc<UdpSocket>>, buf: &mut [u8]) -> Option<(usiz
     }
 }
 
-pub(super) async fn wait_deadline(deadline: Option<Instant>) {
+pub(crate) async fn wait_deadline(deadline: Option<Instant>) {
     match deadline {
         Some(at) => tokio::time::sleep_until(at.into()).await,
         None => std::future::pending().await,

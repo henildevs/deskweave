@@ -328,7 +328,7 @@ fn everything_stands_on_the_margin() {
             "{}: the last button ends at {last}",
             c.what
         );
-        let half = if c.w <= 640.0 { 0.0 } else { c.w / 2.0 };
+        let half = if c.w <= 740.0 { 0.0 } else { c.w / 2.0 };
         // Where an area begins and ends.
         let areas = match c.app.get_page() {
             Page::Map => vec![],
@@ -416,7 +416,7 @@ fn both_halves_are_equal() {
 #[test]
 fn all_screens_have_one_size_and_stand_in_lines() {
     each(&[Theme::Light], |c| {
-        let shown = c.app.get_page() == Page::Map || c.app.get_page() == Page::Side && c.w > 640.0;
+        let shown = c.app.get_page() == Page::Map || c.app.get_page() == Page::Side && c.w > 740.0;
         let screens: Vec<Rect> = c.by_id("Standing::glass").iter().map(Rect::of).collect();
         assert_eq!(!screens.is_empty(), shown, "{}", c.what);
         let Some(one) = screens.first() else { return };
@@ -553,7 +553,7 @@ fn the_map_keeps_its_distances() {
                 c.what
             );
         }
-        if c.w <= 640.0 && c.h >= 600.0 && ["map-3", "map-5"].contains(&c.name) {
+        if c.w <= 740.0 && c.h >= 600.0 && ["map-3", "map-5"].contains(&c.name) {
             assert!(
                 near(left, c.m) && near(right, to - c.m),
                 "{}: {left} to {right}",
@@ -597,10 +597,11 @@ fn every_problem_has_room_on_the_map() {
         words::NO_MOUSE,
         words::CAME_BACK,
         words::EMERGENCY,
+        words::BOTH_DIFFER,
     ];
     // The smallest window, and the lowest ones on both sides of each width where the map changes.
-    let low = [380, 640, 641, 659, 660, 860, 861].map(|w| (w, 480));
-    let higher = [490, 510, 560].map(|h| (641, h));
+    let low = [380, 659, 660, 740, 741, 860, 861].map(|w| (w, 480));
+    let higher = [490, 510, 560].map(|h| (741, h));
     let sizes: Vec<_> = low.into_iter().chain(higher).collect();
     for title in titles.chain(ours) {
         let (mut known, on) = made_up::situation("notes").unwrap();
@@ -623,6 +624,10 @@ fn every_problem_has_room_on_the_map() {
         for size in &sizes {
             open(name, Theme::Light, *size).texts_are_whole(|_| false);
         }
+    }
+    // Beside an open page the map has the least room.
+    for size in [(741, 480), (741, 640), (860, 480), (861, 480)] {
+        open("driven-settings", Theme::Light, size).texts_are_whole(|_| false);
     }
 }
 
@@ -941,6 +946,46 @@ fn where_files_go_there_is_one_ring() {
     }
 }
 
+/// In a narrow window the page covers the map. So the frame of the page says it, whatever page it is.
+#[test]
+fn the_page_that_covers_the_map_says_who_gets_the_files() {
+    for theme in [Theme::Light, Theme::Dark] {
+        for size in [(380, 480), (380, 560), (1060, 640)] {
+            for (name, to) in [
+                ("device", "mac"),
+                ("edit", "mac"),
+                ("forget", "mac"),
+                ("message", "phone"),
+                ("phone", "phone"),
+            ] {
+                for gets in [true, false] {
+                    let (mut known, on) = made_up::situation(name).unwrap();
+                    known.drag = Some(to.into());
+                    let device = known.devices.iter_mut().find(|d| d.id == to);
+                    let files = device.unwrap().choices.iter_mut().find(|c| c.0 == "files");
+                    files.unwrap().1 = if gets { Switch::On } else { Switch::Off };
+                    let c = open_this(name, &known, &on, theme, size);
+                    c.drag(LogicalPosition::new(-1.0, -1.0));
+                    assert_eq!(
+                        c.by_id("Side::taker").len(),
+                        usize::from(gets),
+                        "{}",
+                        c.what
+                    );
+                    let shot = c.app.window().take_snapshot().unwrap();
+                    let at = |x: f32| {
+                        let row = shot.height() as usize / 2;
+                        let p = shot.as_slice()[row * shot.width() as usize + x as usize];
+                        [p.r, p.g, p.b]
+                    };
+                    let far = contrast(at(c.side() + 1.5), at(c.side() + 8.0));
+                    assert_eq!(far > 3.0, gets, "{}: {far}", c.what);
+                }
+            }
+        }
+    }
+}
+
 /// A row of the shelf that is scrolled away takes nothing that is meant for the map.
 #[test]
 fn what_is_scrolled_away_gets_nothing() {
@@ -1204,6 +1249,7 @@ fn with_names_that_hurt(sizes: &[(u32, u32)]) {
                 | Step::Differs(it, _)
                 | Step::Waiting(it, _)
                 | Step::What(it)
+                | Step::Where(it)
                 | Step::There(it)
                 | Step::Try(it)
                 | Step::Worked(it),
@@ -1407,7 +1453,7 @@ fn a_field_hands_over_its_text_before_the_press() {
         if size.1 > 600 {
             assert_eq!(typed("edit", |c| c.button("Done")), ["Open mac", "Map "]);
         }
-        if size.0 > 640 {
+        if size.0 > 740 {
             let device = |c: &Case| Rect::of(&c.by_id("Standing::glass")[1]);
             assert_eq!(typed("edit", device), ["Open mac", "Map "]);
         }

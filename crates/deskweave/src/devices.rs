@@ -23,6 +23,7 @@ use crate::netif::{self, is_local};
 use crate::notify::Notifications;
 use crate::packet::{self, Capabilities, Packet};
 use crate::pairing::{PairEffect, PairState, PairingMachine};
+use crate::place::Told;
 use crate::tls;
 use crate::trust::{TrustStore, TrustedDevice, der_to_cert_pem};
 
@@ -35,6 +36,15 @@ pub const MAX_UNPAIRED_LINKS: usize = 42;
 /// may change ours. A person who tries all six a few times stays below it.
 const MAX_COLOURS: u8 = 30;
 const COLOUR_TIME: Duration = Duration::from_secs(60);
+
+/// Whether one more counts, see [`MAX_COLOURS`].
+pub(crate) fn counts(counted: &mut Option<(Instant, u8)>) -> bool {
+    let now = Instant::now();
+    let before = counted.filter(|(since, _)| now.duration_since(*since) < COLOUR_TIME);
+    let (since, came) = before.unwrap_or((now, 0));
+    *counted = Some((since, MAX_COLOURS.min(came + 1)));
+    came < MAX_COLOURS
+}
 
 pub enum LinkMsg {
     /// The link sends it only if the device may get it.
@@ -167,6 +177,12 @@ pub struct DeviceEntry {
     clocks_differ: bool,
     /// Since when its new colours are counted, and how many came. A new link does not start it again.
     colours: Option<(Instant, u8)>,
+    /// The same for the places.
+    pub(crate) places: Option<(Instant, u8)>,
+    /// Where it stands beside this computer, as it told on this link.
+    pub told: Option<Told>,
+    /// Since when it is counted how often its place here followed that, and how often.
+    pub followed: Option<(Instant, u8)>,
     /// What the pop-ups about who goes and is back have told.
     #[cfg(all(feature = "icon", not(target_os = "macos")))]
     pub arrival: Option<crate::arrivals::Known>,
@@ -200,11 +216,13 @@ pub struct Registry {
     pub changes: Changes,
     /// Whether another computer drives this one: the clipboard of a Mac is looked at more often then.
     pub driven: watch::Sender<bool>,
-    features: Rc<Features>,
+    pub(crate) features: Rc<Features>,
     /// Told when a device is unpaired: maybe something needs to run no more.
     pub unpaired: Rc<Notify>,
     /// Told when a paired computer has another colour: maybe ours has to change.
     pub coloured: Rc<Notify>,
+    /// Told when the place of a device may have to follow what it told.
+    pub placed: Rc<Notify>,
     /// Told when the time for a yes begins or ends: `end_requests` must run.
     pub pair_timer: Rc<Notify>,
     /// Gets each paired device that has ended its link, and where it was.
@@ -268,6 +286,9 @@ impl Registry {
                     request_ends: None,
                     clocks_differ: false,
                     colours: None,
+                    places: None,
+                    told: None,
+                    followed: None,
                     #[cfg(all(feature = "icon", not(target_os = "macos")))]
                     arrival: None,
                 },
@@ -285,6 +306,7 @@ impl Registry {
             features,
             unpaired: Rc::default(),
             coloured: Rc::default(),
+            placed: Rc::default(),
             pair_timer: Rc::default(),
             ended_tx: None,
             udp_ip_limiter: RateLimiter::new(),
@@ -564,6 +586,9 @@ impl Registry {
                 request_ends: None,
                 clocks_differ: false,
                 colours: None,
+                places: None,
+                told: None,
+                followed: None,
                 #[cfg(all(feature = "icon", not(target_os = "macos")))]
                 arrival: None,
             });
@@ -599,6 +624,7 @@ impl Registry {
         // not. So it must end, also if the next change makes these lists right again.
         let current = self.features.capabilities(self.trust.get(&meta.id));
         // Dropping the old ActiveLink closes the old sender channel so the old task exits.
+        entry.told = None;
         entry.link = Some(ActiveLink {
             id: link_id,
             tx,
@@ -621,6 +647,7 @@ impl Registry {
 
         if is_paired {
             self.tell_colour(&meta.id);
+            self.tell_place(&meta.id);
             if let Some(ref tx) = self.clipboard_tx {
                 let _ = tx.send(ClipboardEvent::PeerReady(meta.id.clone()));
             }
@@ -807,8 +834,11 @@ impl Registry {
                 }
                 // The device may do nothing yet, so no module hears of it.
                 PairEffect::SaveTrust => {
+                    // It may have been paired before, and stand here since then.
+                    let follows = self.edge_of(device_id).is_none();
                     if let Some(entry) = self.devices.get_mut(device_id) {
                         entry.paired = true;
+                        entry.followed = None;
                         let dev = TrustedDevice {
                             device_id: entry.id.clone(),
                             device_name: entry.name.clone(),
@@ -823,6 +853,7 @@ impl Registry {
                             colour: None,
                             own_colour: None,
                             last_seen: None,
+                            follows,
                         };
                         if let Err(e) = self.trust.save(dev) {
                             warn!("failed to save trust file for {device_id}: {e}");
@@ -969,6 +1000,7 @@ impl Registry {
             other if !self.may_receive(device_id, other) => {
                 debug!("dropping packet {other} from {device_id}: not allowed");
             }
+            packet::TYPE_KVM_PLACE => self.on_place(device_id, &pkt),
             packet::TYPE_CLIPBOARD => {
                 if let Some(content) = pkt.body_str("content") {
                     debug!(
@@ -1078,16 +1110,10 @@ impl Registry {
         let Some(entry) = self.devices.get_mut(device_id) else {
             return;
         };
-        let now = Instant::now();
-        let counted = entry
-            .colours
-            .filter(|(since, _)| now.duration_since(*since) < COLOUR_TIME);
-        let (since, came) = counted.unwrap_or((now, 0));
-        if came == MAX_COLOURS {
+        if !counts(&mut entry.colours) {
             debug!("ignoring a colour from {device_id}: too many");
             return;
         }
-        entry.colours = Some((since, came + 1));
         self.set_own_colour(device_id, Some(own));
         // It may have dropped ours, before its user said yes. What is not new gets no answer, so this ends.
         self.tell_colour(device_id);
@@ -1300,7 +1326,12 @@ mod tests {
                 self.registry.notifications.forget(ID);
                 all + items.as_array().expect("items").len()
             };
-            all
+            let told = self
+                .registry
+                .devices
+                .get_mut(ID)
+                .and_then(|d| d.told.take());
+            all + usize::from(told.is_some())
         }
 
         /// Whether a link ended, and by itself.
@@ -1317,7 +1348,7 @@ mod tests {
         fn hears(&mut self, packet_type: &str) -> bool {
             self.heard();
             // Enough for each module to take it.
-            let body = json!({ "content": "x", "id": "1", "title": "t" });
+            let body = json!({ "content": "x", "id": "1", "title": "t", "edge": "left" });
             let body = body.as_object().expect("an object").clone();
             let link_id = self.registry.devices[ID].link.as_ref().expect("a link").id;
             let packet = Packet::new(packet_type, body);
@@ -1363,6 +1394,41 @@ mod tests {
     }
 
     #[test]
+    fn a_place_follows_only_so_often() {
+        for (asks, most, time) in [(false, 6, 60), (true, 3, 600)] {
+            let mut probe = Probe::new(&[features::KVM_SEND]);
+            let mut device = probe.registry.trust.get(ID).expect("paired").clone();
+            device.follows = true;
+            probe.registry.trust.keep(device).expect("save");
+            let now = Instant::now();
+            assert_eq!(
+                probe.registry.next_move(asks, now),
+                Err(None),
+                "nothing was told"
+            );
+            // A build without the mouse neither takes the word nor keeps it.
+            let is_built = cfg!(feature = "kvm");
+            assert_eq!(probe.hears(packet::TYPE_KVM_PLACE), is_built);
+            if !is_built {
+                return;
+            }
+            let told = Told {
+                edge: Some("left"),
+                chosen: true,
+            };
+            probe.registry.devices.get_mut(ID).expect("listed").told = Some(told);
+            for _ in 0..most {
+                assert!(probe.registry.next_move(asks, Instant::now()).is_ok());
+                probe.registry.has_followed(ID, asks);
+            }
+            let later = probe.registry.next_move(asks, Instant::now());
+            let at = later.expect_err("too often").expect("a time");
+            assert!(at >= now + Duration::from_secs(time));
+            assert!(probe.registry.next_move(asks, at).is_ok());
+        }
+    }
+
+    #[test]
     fn devices_are_listed_by_name_and_then_by_id() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let ours = identity::load_or_create(&tmp.path().join("a"), &tmp.path().join("b"));
@@ -1397,14 +1463,19 @@ mod tests {
             let only: Vec<&str> = feature.needs.iter().copied().chain([id]).collect();
             for (allow, passes) in [(&[][..], false), (&others, false), (&only, true)] {
                 let mut probe = Probe::new(allow);
+                // Either of the two sends and takes the place.
+                let kvm = [features::KVM_SEND, features::KVM_RECEIVE];
+                let is_kvm = kvm.contains(&id) && kvm.iter().any(|id| allow.contains(id));
+                let is_place = |t: &str| is_kvm && t == packet::TYPE_KVM_PLACE;
                 for packet_type in feature.incoming {
+                    let passes = passes || is_place(packet_type);
                     let hears = probe.hears(packet_type);
                     assert_eq!(hears, passes, "{packet_type} in, with {allow:?}");
                 }
                 for packet_type in feature.outgoing {
                     let is_shared =
                         id == features::FILES_DRAG && allow.contains(&features::FILES_SEND);
-                    let passes = passes || is_shared;
+                    let passes = passes || is_shared || is_place(packet_type);
                     let may = probe.registry.may_send(ID, packet_type);
                     assert_eq!(may, passes, "{packet_type} out, with {allow:?}");
                     // Nobody hears "sent" for what the link would drop.
@@ -1581,6 +1652,7 @@ mod tests {
             colour: None,
             own_colour: None,
             last_seen: None,
+            follows: false,
         };
         trust.save(phone).expect("save");
         let mut registry = Registry::new(trust, &ours.expect("identity"), Rc::default());
