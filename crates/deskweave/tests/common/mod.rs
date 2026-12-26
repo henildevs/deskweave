@@ -74,6 +74,8 @@ pub struct DaemonOptions {
     pub mdns_port: Option<u16>,
     /// The icon in the panel. Off, so that its pop-ups are not in the way of other tests.
     pub icon: bool,
+    /// It hears of changes of the network and of waking up. Off, as they can come at any time.
+    pub hears_network: bool,
     pub log_filter: Option<String>,
     pub test_mode: bool,
     pub pair_timeout_ms: Option<u64>,
@@ -105,6 +107,7 @@ impl Default for DaemonOptions {
             mdns: false,
             mdns_port: None,
             icon: false,
+            hears_network: false,
             log_filter: None,
             test_mode: true,
             pair_timeout_ms: None,
@@ -198,6 +201,9 @@ impl DaemonGuard {
             cmd.env("DESKWEAVE_TEST_NO_CLIPBOARD", "1");
         }
 
+        if opts.hears_network {
+            cmd.env("DESKWEAVE_TEST_NETWORK", "1");
+        }
         if opts.discovery_targets_unset {
             cmd.env_remove("DESKWEAVE_DISCOVERY_TARGETS");
         } else {
@@ -318,14 +324,6 @@ impl DaemonGuard {
         wait_until(&format!("a line with {text:?}"), || {
             self.stderr_text().contains(text)
         });
-    }
-
-    /// How often the network of this computer has changed, which no test can prevent: for the daemon each time is
-    /// a change like one in the settings.
-    pub fn network_changes(&self) -> usize {
-        let log = self.stderr_text();
-        let ends = ["network changed: ", "network event did not change"];
-        ends.iter().map(|end| log.matches(end).count()).sum()
     }
 
     pub fn run_cli(&self, args: &[&str]) -> Output {

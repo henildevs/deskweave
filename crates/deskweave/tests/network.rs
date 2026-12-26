@@ -172,6 +172,7 @@ fn network_change_linux_announces_on_new_dummy_interface() {
         mdns_port: Some(mdns_port),
         discovery_targets_unset: true,
         log_filter: Some("deskweave=debug".to_owned()),
+        hears_network: true,
         ..DaemonOptions::default()
     };
     let d = DaemonGuard::start_in(tmp, options);
@@ -287,6 +288,7 @@ fn network_change_macos_sees_loopback_alias_event() {
         mdns_port: Some(mdns_port),
         discovery_targets_unset: true,
         log_filter: Some("deskweave=debug".to_owned()),
+        hears_network: true,
         ..DaemonOptions::default()
     });
 

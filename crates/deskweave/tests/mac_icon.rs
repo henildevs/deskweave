@@ -82,22 +82,14 @@ fn breaks_each_time(works: &str) {
             .lines()
             .count()
     };
-    wait_until("the second start", || count() >= 2);
+    wait_until("the second start", || count() == 2);
     sleep(5 * wait);
-    // Read before the log, which tells of a change first.
-    let before = count();
-    let most = 2 + daemon.network_changes();
-    assert!(
-        before <= most,
-        "nothing else has changed: {before} of {most}"
-    );
-    wait_until("it says so", || is_broken(&daemon));
+    assert_eq!(count(), 2, "nothing has changed");
+    assert!(is_broken(&daemon));
     settings(&daemon, json!({ "name": "Attic" }));
-    wait_until("one more", || count() > before);
+    wait_until("the third one", || count() == 3);
     sleep(5 * wait);
-    let after = count();
-    let most = 3 + daemon.network_changes();
-    assert!(after <= most, "only one for each change: {after} of {most}");
+    assert_eq!(count(), 3, "only one for each change");
     let versions = fs::read_to_string(&starts).expect("read");
     assert_eq!(versions.lines().next(), Some(env!("CARGO_PKG_VERSION")));
 }

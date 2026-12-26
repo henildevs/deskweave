@@ -490,7 +490,11 @@ async fn serve(
         ));
     }
 
-    {
+    // The network of a computer that runs the tests changes at any time. Not in the released program.
+    let is_deaf = cfg!(debug_assertions)
+        && cfg.test_mode
+        && std::env::var_os("DESKWEAVE_TEST_NETWORK").is_none();
+    if !is_deaf {
         let app_watch = Rc::clone(&app);
         tokio::task::spawn_local(netwatch::watch(initial_key_set, move |adapters, slept| {
             let app_inner = Rc::clone(&app_watch);
