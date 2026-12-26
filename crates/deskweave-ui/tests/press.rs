@@ -241,6 +241,8 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("paused-device", &[ALL, ("Turn on again", "Resume ")]),
     ("settings", SETTINGS),
+    ("ready-about", SETTINGS),
+    ("ready-nobody", SETTINGS),
     ("no-panel", SETTINGS),
     (
         "asked",
@@ -346,10 +348,12 @@ fn every_switch_and_icon_says_what_it_does() {
         };
         let to = |state: &Switch| if *state == Switch::Off { "on" } else { "off" };
         let switches = match c.name {
-            "settings" | "no-panel" | "asked" => ["AtLogin ", "Icon ", "SwapControl "]
-                .into_iter()
-                .map(String::from)
-                .collect(),
+            "settings" | "ready-about" | "ready-nobody" | "no-panel" | "asked" => {
+                ["AtLogin ", "Icon ", "SwapControl "]
+                    .into_iter()
+                    .map(String::from)
+                    .collect()
+            }
             _ if states.is_empty() => vec![],
             _ => {
                 assert_eq!(states.len(), words.len(), "{}", c.what);
