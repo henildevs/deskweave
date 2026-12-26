@@ -921,6 +921,7 @@ fn icon_offers_cannot_use_up_the_sockets() {
 /// Everything that needs a desktop. It is one of the test's own.
 #[cfg(target_os = "linux")]
 mod pop_ups {
+    use super::common::Gate;
     use super::common::desktop::{A_MOMENT, Desktop, During, GNOME, PLAIN, PLASMA, Shown};
     use super::*;
 
@@ -928,7 +929,11 @@ mod pop_ups {
 
     /// With this port and the next one for icons.
     fn start_on(desktop: &Desktop, icon_port: u16) -> DaemonGuard {
-        DaemonGuard::start(DaemonOptions {
+        DaemonGuard::start(options_on(desktop, icon_port))
+    }
+
+    fn options_on(desktop: &Desktop, icon_port: u16) -> DaemonOptions {
+        DaemonOptions {
             allow: WORD,
             log_filter: Some("trace".to_owned()),
             env: vec![
@@ -939,7 +944,15 @@ mod pop_ups {
             payload_port_min: Some(icon_port),
             payload_port_max: Some(icon_port + 1),
             ..Default::default()
-        })
+        }
+    }
+
+    /// All that is saved waits at this gate while it is closed.
+    fn start_with_gate(desktop: &Desktop, icon_port: u16, gate: &Gate) -> DaemonGuard {
+        let gate = gate.path().to_string_lossy().into_owned();
+        let mut options = options_on(desktop, icon_port);
+        options.env.push(("DESKWEAVE_TEST_SYNC_GATE", gate));
+        DaemonGuard::start(options)
     }
 
     fn start(desktop: &Desktop) -> DaemonGuard {
@@ -1575,7 +1588,9 @@ mod pop_ups {
         // The last one.
         other.deny();
         wait_until("it is closed", || desktop.closed().contains(&3));
-        assert!(!daemon.runtime_dir.join("icons").exists());
+        wait_until("the icons are gone", || {
+            !daemon.runtime_dir.join("icons").exists()
+        });
         wait_until("D-Bus is closed", || !desktop.is_connected());
         wait_until("one thread", || threads(&daemon) == 1);
 
@@ -1597,7 +1612,7 @@ mod pop_ups {
         fs::create_dir_all(&icons).expect("the folder");
         fs::write(icons.join("7.png"), TINY_PNG).expect("an icon");
         let _receiving_is_off = DaemonGuard::start_in(tmp, DaemonOptions::default());
-        assert!(!icons.exists());
+        wait_until("they are gone", || !icons.exists());
     }
 
     #[test]
@@ -1628,6 +1643,56 @@ mod pop_ups {
         phone.offer(json!({ "id": 4, "title": "x" }), 100, port + 2);
         assert!(desktop.wait_for(5).icon.is_none());
         assert_eq!(icons(&daemon), 0);
+    }
+
+    #[test]
+    fn a_disk_that_hangs_costs_a_pop_up_only_its_icon() {
+        let desktop = Desktop::start(GNOME);
+        let (port, gate) = (free_ports(2), Gate::new());
+        let daemon = start_with_gate(&desktop, port, &gate);
+        let phone = Device::phone(&daemon, 1, "Phone");
+        gate.close();
+        let server = phone.serve(port, TINY_PNG);
+        phone.offer(json!({ "id": 1, "title": "x" }), TINY_PNG.len(), port);
+        gate.wait();
+        assert!(desktop.wait_for(1).icon.is_none());
+        server.join().expect("the icon");
+        gate.open();
+        wait_until("no file", || icons(&daemon) == 0);
+    }
+
+    /// Else a phone could fill the memory with what waits for the disk.
+    #[test]
+    fn while_the_disk_hangs_only_four_icons_are_fetched() {
+        let desktop = Desktop::start(GNOME);
+        let (port, gate) = (free_ports(2), Gate::new());
+        let daemon = start_with_gate(&desktop, port, &gate);
+        let phone = Device::phone(&daemon, 1, "Phone");
+        let listener = TcpListener::bind(("127.0.0.1", port)).expect("bind");
+        let (_, (cert, key)) = phone.credentials();
+        let (call, calls) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            while let Ok((stream, _)) = listener.accept() {
+                let (cert, key) = (cert.clone(), key.clone_key());
+                let _ = call.send(Instant::now());
+                thread::spawn(move || {
+                    let mut stream = answer_as(stream, cert, key);
+                    let _ = stream.write_all(TINY_PNG);
+                    stream.conn.send_close_notify();
+                    let _ = stream.flush();
+                });
+            }
+        });
+        gate.close();
+        for n in 0..5 {
+            phone.offer(json!({ "id": n, "title": "x" }), TINY_PNG.len(), port);
+        }
+        let next = || calls.recv_timeout(Duration::from_secs(10)).expect("a call");
+        let all: Vec<_> = (0..5).map(|_| next()).collect();
+        let pause = all[4] - all[0];
+        // Until the 3 s of the others are over.
+        assert!(pause > Duration::from_secs(2), "the fifth after {pause:?}");
+        gate.open();
     }
 
     #[test]

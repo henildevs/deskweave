@@ -61,6 +61,10 @@ fn pair(a: &DaemonGuard, b: &DaemonGuard) {
     wait_until("both paired", || {
         state(a, &b.device_id) == "paired" && state(b, &a.device_id) == "paired"
     });
+    // `accept` answers when it is saved, but here nobody waits for that.
+    wait_until("the pairing is saved", || {
+        a.trusted_path(&b.device_id).exists()
+    });
 }
 
 /// What a computer is offered. In a small build there is less, or nothing.
@@ -169,8 +173,8 @@ fn pair_accept_saves_private_trust_files_and_logs() {
 
     let trust_a = a.trusted_path(&b.device_id);
     let trust_b = b.trusted_path(&a.device_id);
-    assert!(trust_a.exists());
-    assert!(trust_b.exists());
+    assert!(trust_b.exists(), "before the answer");
+    wait_until("it is saved where nobody waits", || trust_a.exists());
     assert_eq!(read_mode(&trust_a), 0o600);
     assert_eq!(read_mode(&trust_b), 0o600);
     assert_eq!(b.saved_choice(&a.device_id), serde_json::json!([]));
@@ -311,11 +315,9 @@ fn restart_keeps_pairing_with_pinned_cert() {
         b.find_device(&a2.device_id).expect("A")["pair_state"],
         "paired"
     );
-    assert_eq!(
-        record()["lastAddress"],
-        "127.0.0.1",
-        "saved at the connection"
-    );
+    wait_until("the address is saved at the connection", || {
+        record()["lastAddress"] == "127.0.0.1"
+    });
 }
 
 #[test]
@@ -335,8 +337,10 @@ fn unpair_connected_removes_trust_on_both_sides() {
             && b.find_device(&a.device_id)
                 .is_some_and(|d| d["pair_state"] == "not_paired" && d["paired"] == false)
     });
-    assert!(!a.trusted_path(&b.device_id).exists());
-    assert!(!b.trusted_path(&a.device_id).exists());
+    assert!(!a.trusted_path(&b.device_id).exists(), "before the answer");
+    wait_until("the end of its file", || {
+        !b.trusted_path(&a.device_id).exists()
+    });
 }
 
 #[test]
@@ -512,7 +516,7 @@ fn not_paired(d: &DaemonGuard, id: &str) {
         let state = state(d, id);
         state == "not_paired" || state == "gone"
     });
-    assert!(!d.trusted_path(id).exists());
+    wait_until("the end of its file", || !d.trusted_path(id).exists());
 }
 
 /// A asks, and still has to say yes itself. Returns the code.
@@ -1105,6 +1109,10 @@ fn a_stronger_one_keeps_its_colour_also_if_nothing_can_be_saved() {
 
     // What cannot be saved is not picked.
     let ours = own_colour(&d);
+    let config = d.config_dir.join("config.json");
+    wait_until("it is saved", || {
+        fs::read_to_string(&config).is_ok_and(|text| text.contains(&ours))
+    });
     break_config(&d);
     let free = COLOURS.into_iter().find(|c| *c != ours && *c != "sky");
     let refused = call(&d, "settings", json!({ "colour": free }));
@@ -1113,7 +1121,7 @@ fn a_stronger_one_keeps_its_colour_also_if_nothing_can_be_saved() {
     // But who gives way does it until the next start, and the log says so.
     peer.send(&colour_packet(&ours));
     wait_until("another one again", || own_colour(&d) != ours);
-    let says = "the colour before comes back after a restart";
+    let says = "after a restart it is as before";
     wait_until("the log", || d.stderr_text().contains(says));
     assert!(!d.stderr_text().contains("on again"));
 }
@@ -1307,8 +1315,9 @@ fn the_colour_is_only_for_paired_devices_that_know_it() {
     // What it told once holds no more, and what is picked here counts again.
     assert_eq!(shown(&peer), (own["colour"].clone(), false));
     let path = d.trusted_path(&peer.id);
-    let record = fs::read_to_string(path).expect("read");
-    assert!(!record.contains("leaf"), "{record}");
+    wait_until("it is saved", || {
+        !fs::read_to_string(&path).expect("read").contains("leaf")
+    });
     let args = json!({ "id": peer.id, "colour": "sand" });
     assert_eq!(call(&d, "device", args).expect("saved")["colour"], "sand");
     pick_colour(&d, "slate");
@@ -1338,4 +1347,33 @@ fn a_device_with_an_rsa_key_can_be_paired() {
     phone.pair(&daemon);
     phone.connect_again(&daemon);
     daemon.wait_for_link(id);
+}
+
+/// Else the other computer believes in a pairing that this one does not know after a restart.
+#[test]
+fn a_pairing_that_cannot_be_saved_ends_on_both_sides() {
+    let d = DaemonGuard::start(DaemonOptions::default());
+    common::break_trust(&d);
+    let peer = stranger(&d);
+    let ended = || {
+        let device = d.find_device(&peer.id).expect("listed");
+        device["paired"] == false && device["why"] == "not_saved"
+    };
+    peer.send(&Packet::pair_request(packet::now_secs()));
+    wait_until("the question", || {
+        state(&d, &peer.id) == "requested_by_peer"
+    });
+    let args = json!({ "id": peer.id });
+    let args = args.as_object().expect("args").clone();
+    let error = d.ipc_call("accept", args).error.expect("refused");
+    assert_eq!(error.why.as_deref(), Some("not_saved"));
+    assert!(ended());
+    wait_until("our no", || heard(&peer) == [false]);
+
+    // Now we ask, and it says yes.
+    assert!(d.run_cli(&["pair", &peer.id]).status.success());
+    assert!(!ended(), "a new try");
+    peer.send(&Packet::pair_accept());
+    wait_until("the end", ended);
+    wait_until("our no again", || heard(&peer) == [false, true, false]);
 }

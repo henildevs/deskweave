@@ -111,7 +111,7 @@ From TwinDesk `SECURITY.md` and KDE Connect `core/backends/lan/lanlinkprovider.c
   The 6th request is ignored until the window passes (TwinDesk `shared/pairfail.js`).
 - At most one new connection per remote address, and one per device ID, every 500 ms
   (KDE Connect's rate limit). The limiter tracks at most 1024 keys. If a second address uses the
-  same device ID in this time, it waits for 500 ms, and gets a connection only if the first one has
+  same device ID in this time, it waits for 500 ms after its TLS handshake, and gets a connection only if the first one has
   not got a link: everybody can use the ID of another device. An announcement counts for the
   address that sent it, also if an mDNS answer names another one. A call of ours that fails is
   followed by one more within the same limits, after 1.1 s, or 2.2 s if our ID is the lower
@@ -135,10 +135,15 @@ From TwinDesk `SECURITY.md` and KDE Connect `core/backends/lan/lanlinkprovider.c
 - A packet that offers a picture or an icon can wait until that is fetched. Of it only the size and the port are kept.
 - These limits are for one device or one link, and there is none for all together. So what can be held grows with the number of paired
   devices. The most for each: about 7 MB for the 64 KiB of input below, 1 MiB of a line that has not ended, a copied picture up to the
-  size that is set (10 MB at first), 4 MiB that wait to be written, and four icons of 256 KB. A device that is not paired can hold 8 KiB of a
+  size that is set (10 MB at first), 4 MiB that wait to be written, and four icons of 256 KB, or five while the disk hangs. A device that is not paired can hold 8 KiB of a
   line, and its certificate: with certificates of 60 KB, the 42 that there can be (`MAX_UNPAIRED_LINKS`) took 13 MB when measured, more than
-  the certificates alone. Calls that come in and are not done with their TLS handshake
-  have no common limit either, only the time they may take.
+  the certificates alone.
+- At most 384 calls that came in may be without an encrypted identity (`MAX_UNFINISHED`), and 128 on macOS, because a program may have
+  only 256 files open there at first. One more ends another one, and refuses nobody. So a device gets in while all places are taken. The
+  oldest one ends if it has had 400 ms (`HAD_TIME`); if none has, any one ends. The newest four from the
+  address where a paired device was the last time, and the newest four with its ID, end last (`MAX_KNOWN`). That is a place and no
+  right: both prove nothing. A paired device that has shown its certificate counts no more. All 384 took 9 to 12 MB
+  when measured.
 - For each link at most 4 MiB wait to be written, four of the largest packets there can be. If more waits, or for
   60 s there was no room for more, the link is lost (`MAX_WAITING`, `WRITE_WAIT`).
 - For each link at most 64 KiB of packets for the mouse and the keyboard wait until they are done, counted as they came (`MAX_UNDONE`).
@@ -146,7 +151,7 @@ From TwinDesk `SECURITY.md` and KDE Connect `core/backends/lan/lanlinkprovider.c
   we send on this one goes out. A single packet that is longer than that is dropped: an honest one has at most about 44 KB.
   Steps of the mouse over UDP (4.5) have neither this limit nor an age: what the system kept of them is done, however late.
 - At most four copied pictures are offered at a time. A fifth device waits for a place, unless something newer is copied.
-- From a paired device, at most 30 new colours in 60 s count (`deskweave.colour`), also over several links. Each is a write to the disk.
+- From a paired device, at most 30 new colours in 60 s count (`deskweave.colour`), also over several links. Each may be a write to the disk.
 
 ### 4.5 Fast input lane (computer to computer)
 
@@ -181,6 +186,11 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   5. Windows, from plan 19 on: `windows` (a hidden window for the icon and the end of the session), `clipboard` (a window that only
      gets messages: it hears of changes, reads, writes and makes pictures, while a paired device may use the clipboard) and `input` (it hears the mouse
      here while this computer is driven or a neighbour is open; the keyboard, too, while it is driven; and it has the hooks while the pointer is away). All sleep, and the daemon never waits for one without a limit; why they are three stands in plan 19, part 4.
+  6. While something waits to be saved (settings, paired devices, what the desktop allowed, icons of notifications): one thread, `disk`, in
+     `saving.rs`. It writes one file after the other and ends with the last one. For each file the newest state replaces what still waits, a deletion
+     too; what the user did goes before what is only remembered. Only the request that needs a file on the disk waits for it: a right counts when it is
+     saved, and our yes to a pairing goes out then, or our no if it cannot be saved. Taking a right away counts at once, and the answer says if it could not be saved. At its end the
+     daemon waits up to 3 s for the rest. In a debug build a write of these on the daemon's own thread is an error.
   Nothing else may add a thread.
 - **Async:** `tokio` with the `current_thread` runtime only. Enable only the tokio features a
   plan lists. Do no blocking work on the runtime thread. The blocking
@@ -441,7 +451,8 @@ holds changed copies of other people's packages, each with its licence and the r
   The same if the right is taken away while the desktop stands still for longer than 2 s; what its socket has already still arrives if it goes on sooner. When the desktop ends, the app
   says so, and it stays off until `be-controlled` is allowed again or Weave starts.
 - **GNOME 46 can crash** when a keyboard layout is added or removed while another computer may control this one. That is an error of GNOME, also with other programs that
-  use its portal; 48, 50 and 51 do not have it (plan 04f). Changing between the layouts that are there is safe.
+  use its portal; 48, 50 and 51 do not have it (plan 04f). After a lock, and after Weave has ended, each new keyboard map can do it until
+  the user logs out: also other options of a layout, and the change to a fourth layout and back. Else changing between the layouts that are there is safe.
 - **Driving another computer (plan 04b):**
   - **How high the pointer goes over** is a number from 0 to 1 along the whole desktop, all screens together (`position` in `crossing.rs`), both ways.
     With our own capture on GNOME and KDE the portal tells it, and takes the place to come home to. With the library (sway and the like) nobody tells it:
@@ -515,6 +526,10 @@ holds changed copies of other people's packages, each with its licence and the r
     entered through, can bring the permission dialog again, as it needs a new portal session. Not
     on GNOME from 50 on and on KDE Plasma 6, where the edges can be set again (`docs/plan/04e-own-capture.md`).
     **On GNOME 45 and 47 watching the edges is not possible** (plan 04g, step 2): 47 stands still when a second session begins. A GNOME that is newer than all that were tried is taken for the newest one.
+    **Before GNOME 48** (tried on 46) a keyboard that comes anew is another layout, and the session goes on (a pointer that is away comes home, because the new keyboard says nothing before the next crossing); only a pointer that comes anew is another screen.
+    A session that is not needed any more is turned off (`Disable`) and not closed, and its connection stays as long as Weave runs, so that the layout can be changed
+    then. It cannot be used again. Each new one needs a yes of the user, so there are few: at most 28 KiB each here. While nobody is there the capture stays open: it shows no sign. Its edges stay set, too:
+    after a list without edges a session takes nothing any more, also when they are set again (tried on 46, 0 of 30).
     On GNOME 51 a file or a text that is dragged to the edge can hang until the next click, with every way that was tried (`docs/plan/04g-own-capture-everywhere.md`).
   - **KDE Plasma 6 has our own capture** (plan 04g, step 1), through the same portal as GNOME. Plasma 6.3 does not say which edge the pointer touched, so it is the nearest one.
     Only a KDE whose portal has no such part at all (5.27) is left to the library, which lays strips along the edges there and asks nobody. After a no, or when the portal is silent or gone, nothing else is tried.

@@ -853,18 +853,3 @@ fn old_switches_that_cannot_be_turned_off_change_nothing_more() {
     let d = old.start(None);
     assert_eq!(state(&d, "files-receive"), "off");
 }
-
-/// `allow` promises something, so it needs the disk. The pairing itself only warns.
-#[test]
-fn a_pairing_that_was_not_saved_may_do_nothing_and_says_so() {
-    let d = DaemonGuard::start(DaemonOptions::default());
-    common::break_trust(&d);
-    let _peer = RawLinkPeer::connect_and_pair(&d, ID, "One");
-    let (code, says) = fails(&d, "allow", json!({ "id": ID, "features": ["files"] }));
-    assert!(
-        code == ErrorCode::BadState && says.contains("could not be saved"),
-        "{says}"
-    );
-    assert!(call(&d, "features", json!({})).is_ok());
-    assert_eq!(state(&d, "files-receive"), "off");
-}

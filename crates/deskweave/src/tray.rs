@@ -116,6 +116,8 @@ fn view(app: &AppState) -> Option<icon::View> {
     if let Ok(kvm) = &app.kvm {
         let (state, device) = &*kvm.pointer.borrow();
         view.pointer = (state, device.as_deref().map(name).unwrap_or_default());
+        let ready = crate::control::kvm::ready(app);
+        view.ready = ready.map(|ids| ids.iter().map(|id| name(id)).collect());
     }
     #[cfg(feature = "files")]
     if let Ok(files) = &app.files {
