@@ -928,6 +928,62 @@ mod tests {
         }
     }
 
+    /// From the choices to the first crossing, with what the service says on each system meanwhile.
+    #[test]
+    fn every_system_leads_to_the_first_crossing() {
+        for (backend, asks_first, whys) in [
+            ("x11", None, &[][..]),
+            (
+                "portal",
+                Some("desktop"),
+                &["portal_asks", "portal_refused", "portal_asks"][..],
+            ),
+            ("macos", Some("macos"), &["no_permission"][..]),
+        ] {
+            let mut device = asks("");
+            (device["paired"], device["pair_state"]) = (json!(true), json!("paired"));
+            device["offers"] = json!(["control", "clipboard", "files"]);
+            let mut desk = desk(Step::What(other_one()), device);
+            desk.all["features"] = json!({ "features": [{ "id": "kvm-send", "state": "on" }] });
+            let mut kvm = json!({ "state": "home", "backend": backend, "neighbours": {}, "told": { "b": null } });
+            kvm["asks"] = json!(asks_first);
+            desk.all["kvm"] = kvm;
+            let page = |desk: &Desk| view(&desk.known(), &desk.shown());
+            let said = page(&desk).right.said.text.to_string();
+            let warns = said.contains("desktop then asks") || said.contains("macOS may then");
+            assert_eq!(warns, asks_first.is_some(), "{backend}: {said}");
+
+            desk.turned -= SEEN;
+            desk.act(Act::All, "b");
+            desk.first()["features"] =
+                json!({ "clipboard": "on", "files-send": "on", "kvm-send": "on" });
+            answer(&mut desk, Ok(json!({})));
+            assert_eq!(page(&desk).left.said.title, w::WHERE, "{backend}");
+            desk.act(Act::Place, "1");
+            answer(&mut desk, Ok(json!({})));
+            desk.all["kvm"]["neighbours"] = json!({ "right": "b" });
+            desk.first()["theyAllow"] = json!(["kvm-receive"]);
+            for why in whys {
+                desk.all["kvm"]["why"] = json!(why);
+                desk.follow();
+                assert_eq!(
+                    page(&desk).left.said.title,
+                    w::why(why).expect("known").0,
+                    "{backend}"
+                );
+            }
+            desk.all["kvm"]["why"] = json!(null);
+            desk.follow();
+            assert_eq!(page(&desk).left.said.title, w::TRY, "{backend}");
+            (desk.all["kvm"]["state"], desk.all["kvm"]["device"]) = (json!("driving"), json!("b"));
+            desk.follow();
+            assert!(
+                desk.open == Open::Pair(Step::Worked(other_one())),
+                "{backend}"
+            );
+        }
+    }
+
     #[test]
     fn two_answers_at_once_are_said_and_one_press_ends_it() {
         let mut desk = beside_with(json!({ "kvm-send": "on" }));

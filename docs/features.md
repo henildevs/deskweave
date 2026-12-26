@@ -107,11 +107,16 @@ ring that nothing is. If something is not as you expect, a few words stand below
 | "Go left to come back", below this computer | your pointer is on another computer |
 | "Scroll Lock is on", below this computer | the pointer stays here until you press Scroll Lock again |
 | "Pointer stayed here", "Pointer came back" | something was in the way, for example a program that covers the whole screen. It goes away after ten minutes, or with "OK" on its page |
+| "Both sides differ" | each of the two computers was put on a side by hand, and the sides do not fit. Its page has the button that takes over what was chosen there |
 | "Nothing is on", with a green ring | it is connected, but you allow it nothing yet |
 | "Waits for its yes", with a green ring | you allow it something, the other side does not yet |
 | words in red, such as "Your desktop asks" | something has to be done here |
 
 To move a computer to another side, drag it on the map, or choose under "Stands" on its page. "Forget this device" is at the end of the page.
+
+The first time, connecting asks for the side. You answer on one computer; the other one takes the opposite side by itself. It also follows
+when you move a computer later, on whichever of the two you do it. While the mouse is at another computer it waits until the mouse is home.
+A computer with Weave 0.2.2 or older does not hear of it: say there, too, where this one stands. The app reminds you.
 
 ## Everything off for now
 

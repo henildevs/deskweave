@@ -15,6 +15,18 @@
 - The page with the code shows how much time is left.
 - "Quit Weave" says that this computer cannot be reached then.
 
+**Connecting, to its end**
+
+- Connecting asks where the other computer stands, with a picture: left, right, above or below. Before, the side was guessed without a word.
+- You answer once. The other computer takes the opposite side by itself, and follows when you move one of them later. If somebody chose a side on
+  both and they do not fit, both say so, with a button. For this, both computers need this version.
+- With GNOME, KDE and on a Mac, connecting goes on to "Try it". Before, it ended as soon as the desktop or macOS asked for its permission. The app says before
+  that the desktop is going to ask, and how often. If you said no, "Ask again" is right there.
+- If you closed the app in the middle, a press on the computer on the map goes on where you left.
+- When you are over there for the first time, the app says how you come back, on every system.
+- A computer that calls itself "nobody" or "This computer" is shown as "Computer nobody", so that the map cannot say something wrong. Letters with
+  a pile of accents no longer draw over the line above.
+
 ## 0.2.2
 
 **Your own computer is yours**
