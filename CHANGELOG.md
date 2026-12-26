@@ -12,6 +12,8 @@
   - When KDE locks the screen, also by itself, the pointer comes home. It goes over the edge again after the unlock.
 - GNOME and KDE ask again after a part of the desktop has restarted, if you had said yes without keeping it. Then whoever controls this computer gets back over
   the edge, too.
+- When somebody comes in from another computer to one with GNOME and two screens, their pointer comes in at the right height. Before, it could be too low, or on
+  the other screen.
 
 ## 0.2.1
 

@@ -952,6 +952,7 @@ impl KvmManager {
                 let caps_lock = pkt.body_bool("capsLock");
                 ops.extend(caps_lock.map(|on| InjectOp::CapsLock { on }));
                 self.apply_ops(&ops).await;
+                self.sending.capture.comes_in(edge, position);
                 self.on_driven(device_id, edge, now).await;
                 // The backend may have failed.
                 self.check_driven().await;
