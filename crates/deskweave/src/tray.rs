@@ -154,19 +154,14 @@ fn look_who_is_here(app: &AppState, view: Option<&mut icon::View>, away: Duratio
     #[cfg(not(feature = "files"))]
     let have_failed = |_: &str, _| false;
     let mut computers = registry.devices.values_mut().filter_map(|device| {
-        // A phone comes and goes all day.
-        let is_computer = features::COMPUTERS.contains(&&*device.device_type);
-        let trusted = registry.trust.get(&device.id).filter(|_| is_computer);
-        let is_here = device.is_connected();
-        if trusted.is_none() {
+        let Some(trusted) = registry.trust.get(&device.id) else {
             device.arrival = None;
-        }
-        Some((
-            &*device.id,
-            trusted?.shown_name(),
-            is_here,
-            &mut device.arrival,
-        ))
+            return None;
+        };
+        // A phone comes and goes all day. But a computer that says it is one for a moment does not start anew.
+        let is_computer = features::COMPUTERS.contains(&&*device.device_type);
+        let (name, is_here) = (trusted.shown_name(), device.is_connected());
+        is_computer.then_some((&*device.id, name, is_here, &mut device.arrival))
     });
     let arrivals = arrivals.get_or_insert_with(|| Arrivals::new(away, lost.1));
     arrivals.look(arrivals.now(), &mut computers, &lost, &have_failed);

@@ -438,7 +438,12 @@ fn who_goes_and_is_back_has_one_pop_up_each_time() {
         ("“Studio” is not here any more", "")
     );
     assert!(gone.transient && gone.actions.is_empty() && gone.urgency == 1);
-    peer.connect_again(&daemon);
+    // Meanwhile it says that it is a phone. What was told of it still counts.
+    for name in ["Pixel", "Studio"] {
+        peer.name = name.to_owned();
+        peer.connect_again(&daemon);
+        thread::sleep(Duration::from_millis(300));
+    }
     let back = desktop.wait_for(2);
     assert_eq!((&*back.title, back.replaces), ("“Studio” is connected", 0));
 
