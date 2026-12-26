@@ -1253,7 +1253,7 @@ impl KvmManager {
         let Backend::X11(gone) = gone else { return };
         self.opening = true;
         let ctl_tx = self.ctl_tx.clone();
-        tokio::task::spawn_local(async move {
+        crate::task::spawn(async move {
             let opened = match gone.open_again().await {
                 Ok(b) => Backend::X11(Box::new(b)),
                 Err(e) => Backend::none(e),
