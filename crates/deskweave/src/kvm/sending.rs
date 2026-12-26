@@ -2792,11 +2792,17 @@ mod tests {
             h.now += Duration::from_secs(5);
         }
         // Also after a visit that was sent home twice.
-        for (after, wait) in [(400, 1), (400, 2), (2000, 1)] {
-            h.now += Duration::from_secs(10);
+        for (pause, after, wait) in [(10, 400, 1), (5, 400, 2), (5, 2000, 1)] {
+            h.now += Duration::from_secs(pause);
             let after = Duration::from_millis(after);
             assert_eq!(h.wins(after).await, wait);
         }
+        // How long the one before was here does not count.
+        h.now += Duration::from_secs(2);
+        let now = h.now;
+        h.rig.mgr.on_driven("another", Edge::Left, now).await;
+        h.now += Duration::from_secs(3);
+        assert_eq!(h.wins(Duration::from_millis(400)).await, 2);
     }
 
     #[tokio::test]
@@ -2876,6 +2882,15 @@ mod tests {
             }
             assert_eq!((h.state().as_str(), h.waits()), ("home", wait));
         }
+        // So does a click.
+        h.now += Duration::from_secs(4);
+        let now = h.now;
+        h.rig.mgr.on_driven(PEER, Edge::Left, now).await;
+        h.now += Duration::from_millis(400);
+        let (code, pressed) = (0x110, true);
+        h.captured(Captured::Event(EventKind::Button { code, pressed }))
+            .await;
+        assert_eq!((h.state().as_str(), h.waits()), ("home", 8));
     }
 
     #[tokio::test]
