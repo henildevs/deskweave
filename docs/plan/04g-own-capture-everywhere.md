@@ -192,6 +192,7 @@ and 51.2, before and after step 2. X11, Windows and a Mac see it. The way for th
 - GNOME 51 loses a drag at the edge now and then, with every way that was tried. Without a capture none hangs.
 - What is held in a program of Wayland is known only on GNOME 46 to 50 (the strip of 04e), and on sway and labwc.
 - GNOME, two screens: somebody who comes in from another computer can arrive at the wrong height if the pointer here lies right at the outer edge of the other screen.
+- No test of its own, for later: the way of sway must never say that the portal has ended (`has_portal_ended`). That needs a pretended compositor.
 
 ## Stop here
 
