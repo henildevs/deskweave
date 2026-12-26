@@ -51,7 +51,7 @@ impl Token {
         })
     }
 
-    /// The one for the capture, on GNOME from 51 on.
+    /// The one for the capture, on GNOME from 51.2 on and on KDE with version 2 of the portal.
     pub fn of_capture() -> Result<Self, String> {
         let ours = deskweave_core::paths::data_dir().map_err(text)?;
         let ours = ours.join("capture.token");

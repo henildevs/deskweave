@@ -23,7 +23,7 @@ use zbus::message::Type;
 use zbus::zvariant::{self, DynamicType, OwnedObjectPath, OwnedValue, Value};
 use zbus::{Message, MessageStream};
 
-use super::again::{End, LOCKED, LOCKS, is_locked, was_locked};
+use super::again::{End, LOCKED, LOCKS, SAVER, SAVER_PATH, ask_lock, is_locked, was_locked};
 use super::crossing::{desktop, entry_point, outer_edges, position};
 use super::receiver::{Edge, ScreenRect};
 use super::remote_desktop::Token;
@@ -45,8 +45,6 @@ const CAPTURE: &str = "org.freedesktop.portal.InputCapture";
 /// The part of the portal that is the desktop's own.
 const GNOME: &str = "org.freedesktop.impl.portal.desktop.gnome";
 const KDE: &str = "org.freedesktop.impl.portal.desktop.kde";
-const SAVER: &str = "org.freedesktop.ScreenSaver";
-const SAVER_PATH: &str = "/org/freedesktop/ScreenSaver";
 
 pub(super) const PORTAL_ENDED: &str = "the portal of the desktop ended";
 pub(super) const SILENT: &str = "the desktop does not answer";
@@ -80,7 +78,7 @@ pub struct Portal {
     own: &'static str,
     session: OwnedObjectPath,
     /// Who says when KDE locks and unlocks, and whether it is locked. At a lock the input goes home, and it goes over again
-    /// after the unlock. GNOME ends the session at a lock.
+    /// after the unlock. GNOME ends the session at a lock. `None` until somebody has that name.
     saver: Option<(String, bool)>,
     /// The edges can be set again on the same session. Before GNOME 50 no motion comes after that.
     again: bool,
@@ -228,28 +226,33 @@ async fn gnome_version(bus: &mut MessageStream) -> Result<Option<u32>, Reason> {
     })
 }
 
-/// See [`Portal::saver`]. `None`: this desktop has none.
+/// See [`Portal::saver`]. First come the rules and then the question, so nothing is missed between them. What comes before
+/// the answer is older than it. And nothing may be asked after it, as that would skip what comes meanwhile.
 async fn find_saver(bus: &mut MessageStream) -> Result<Option<(String, bool)>, String> {
     let rule =
         format!("type='signal',path='{SAVER_PATH}',interface='{SAVER}',member='ActiveChanged'");
     let watch = dbus::to_bus("AddMatch", &rule).map_err(text)?;
     ask(bus, &watch, CALL).await?;
-    let is_active = call(SAVER, SAVER_PATH, SAVER, "GetActive", &());
-    let answer = match ask(bus, &is_active, CALL).await {
-        Err(e) if e == SILENT || e == PORTAL_ENDED => return Err(e),
-        Err(_) => return Ok(None),
-        Ok(answer) => answer,
+    watch_name(bus, SAVER).await?;
+    let answer = match ask_lock(bus, false, CALL).await {
+        // Not yet, or never. If it comes, all is opened anew.
+        Err(e) if is_error(&e, &["ServiceUnknown", "NameHasNoOwner"]) => return Ok(None),
+        answer => answer?,
     };
     let who = answer.header().sender().map(ToString::to_string);
     let is_locked = answer.body().deserialize().map_err(text)?;
-    Ok(who.map(|who| (who, is_locked)))
+    Ok(Some((who.ok_or("nobody said it")?, is_locked)))
 }
 
 /// The portal runs, and says that it has no such part. So does the one of KDE 5.27.
 fn is_unknown(error: &str) -> bool {
-    ["UnknownMethod", "UnknownInterface"]
-        .iter()
-        .any(|name| error.ends_with(&format!(": org.freedesktop.DBus.Error.{name}")))
+    is_error(error, &["UnknownMethod", "UnknownInterface"])
+}
+
+/// One of these errors of D-Bus.
+fn is_error(error: &str, names: &[&str]) -> bool {
+    let ends = |name: &&str| error.ends_with(&format!(": org.freedesktop.DBus.Error.{name}"));
+    names.iter().any(ends)
 }
 
 /// How far it is from there to this line.
@@ -261,12 +264,16 @@ fn distance((x1, y1, x2, y2): Line, (x, y): (f64, f64)) -> f64 {
     dx.hypot(dy)
 }
 
+/// The bus says from now on who has this name.
+async fn watch_name(bus: &mut MessageStream, name: &str) -> Result<(), String> {
+    let rule = format!("type='signal',sender='{BUS_NAME}',member='NameOwnerChanged',arg0='{name}'");
+    let watch = dbus::to_bus("AddMatch", &rule).map_err(text)?;
+    ask(bus, &watch, CALL).await.map(drop)
+}
+
 /// Starts the portal if it does not run, and gives its name on the bus. [`read`] tells from then on that it ended.
 pub(super) async fn find_portal(bus: &mut MessageStream) -> Result<String, Reason> {
-    let rule =
-        format!("type='signal',sender='{BUS_NAME}',member='NameOwnerChanged',arg0='{PORTAL}'");
-    let watch = dbus::to_bus("AddMatch", &rule).map_err(text)?;
-    ask(bus, &watch, CALL).await?;
+    watch_name(bus, PORTAL).await?;
     let start = dbus::to_bus("StartServiceByName", &(PORTAL, 0_u32)).map_err(text)?;
     ask(bus, &start, CALL).await?;
     let owner = dbus::to_bus("GetNameOwner", &PORTAL).map_err(text)?;
@@ -354,11 +361,11 @@ impl Portal {
     async fn connect(path: &Path, token: &Token, is_kde: bool) -> Result<Option<Self>, Reason> {
         let mut bus = dbus::connect(path).await?;
         // KDE counts as the newest GNOME: all from 6.3 to 6.8 are alike.
-        let (own, major, saver) = if is_kde {
-            (KDE, 51, find_saver(&mut bus).await?)
+        let (own, major) = if is_kde {
+            (KDE, 51)
         } else {
             match gnome_version(&mut bus).await? {
-                Some(major) => (GNOME, major, None),
+                Some(major) => (GNOME, major),
                 None => return Ok(None),
             }
         };
@@ -409,6 +416,10 @@ impl Portal {
         };
         let Some((session, (context, connection, input))) = opened else {
             return Ok(None);
+        };
+        let saver = match is_kde {
+            true => find_saver(&mut bus).await?,
+            false => None,
         };
         Ok(Some(Self {
             bus,
@@ -656,6 +667,15 @@ impl Portal {
                 self.release(1.0);
                 self.ready.push_back(Told::Lost);
             }
+            return Ok(());
+        }
+        let names = message.body();
+        let names = names.deserialize::<(&str, &str, &str)>();
+        if is_from(message, BUS_NAME)
+            && names.is_ok_and(|(name, _, new)| name == SAVER && !new.is_empty())
+        {
+            // KWin has begun anew, or has the lock screen only now.
+            self.ready.push_back(Told::Anew);
             return Ok(());
         }
         if !is_from(message, &self.portal) {
@@ -982,6 +1002,8 @@ pub(super) mod tests {
         portal: u32,
         /// `None`: it does not say.
         locked: Option<bool>,
+        /// The lock changes to this when it gets this call, or this rule.
+        meanwhile: Option<(&'static str, bool)>,
         /// The answer about the lock from which on it is locked. 0: none.
         locks_at: usize,
         /// The token that it was given, and the one that it gives.
@@ -1130,6 +1152,14 @@ pub(super) mod tests {
                     || early && (!own.is_empty() && name == "Get" || name == "CreateSession");
                 (world.silent == name, refuses, world.error, world.code)
             };
+            let what = body.deserialize::<&str>().unwrap_or_default();
+            let meanwhile = self.world.borrow().meanwhile;
+            if let Some((_, is_locked)) =
+                meanwhile.filter(|(when, _)| name == *when || what.contains(when))
+            {
+                self.world.borrow_mut().locked = Some(is_locked);
+                self.locks(":1.3", is_locked).await;
+            }
             let dead = self.world.borrow().dead && to.as_deref() == Some(THEM);
             let locked = {
                 let world = self.world.borrow();
@@ -1428,6 +1458,7 @@ pub(super) mod tests {
             dead: false,
             portal: 2,
             locked: Some(false),
+            meanwhile: None,
             locks_at: 0,
             came: None,
             gives: Some("new"),
@@ -1669,13 +1700,66 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_lock_that_changes_while_it_opens_is_known() {
+        try_all(async {
+            for when in ["CreateSession2", "ConnectToEIS", "ActiveChanged", SAVER] {
+                for is_locked in [true, false] {
+                    let (_desk, portal) = desk(PLASMA, |w| {
+                        (w.locked, w.meanwhile) = (Some(!is_locked), Some((when, is_locked)));
+                    })
+                    .await;
+                    let mut portal = portal.expect("a session").expect("KDE");
+                    assert!(timeout(ms(20), portal.next()).await.is_err());
+                    assert_eq!(portal.is_locked(), is_locked, "{when}");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn a_kde_whose_lock_screen_comes_later_is_opened_anew() {
+        try_all(async {
+            for name in ["ServiceUnknown", "NameHasNoOwner"] {
+                let error: &str = Box::leak(format!("org.freedesktop.DBus.Error.{name}").into());
+                let none = |w: &mut World| (w.locked, w.error) = (None, error);
+                let (desk, portal) = desk(PLASMA, none).await;
+                let mut portal = portal.expect("a session").expect("KDE");
+                assert!(!portal.is_locked());
+                let owner = async |from: &'static str, name: &str, new: &str| {
+                    let signal =
+                        Message::signal("/org/freedesktop/DBus", BUS_NAME, "NameOwnerChanged");
+                    let signal = signal.expect("signal").sender(from).expect("sender");
+                    let signal = signal.build(&(name, "", new)).expect("signal");
+                    desk.bus.send(&signal).await.expect("send");
+                };
+                owner(":1.9", SAVER, ":1.4").await;
+                owner(BUS_NAME, SAVER, "").await;
+                owner(BUS_NAME, "org.example.Other", ":1.4").await;
+                assert!(timeout(ms(20), portal.next()).await.is_err());
+                owner(BUS_NAME, SAVER, ":1.4").await;
+                assert_eq!(soon(portal.next()).await, Ok(Told::Anew));
+            }
+        });
+    }
+
+    #[test]
+    fn a_kde_that_does_not_say_whether_it_is_locked_is_not_opened() {
+        try_all(async {
+            for name in ["NoReply", "UnknownMethod", "AccessDenied"] {
+                let error: &str = Box::leak(format!("org.freedesktop.DBus.Error.{name}").into());
+                let (_desk, portal) = desk(PLASMA, |w| (w.locked, w.error) = (None, error)).await;
+                assert!(portal.is_err(), "{name}");
+            }
+            let (_desk, portal) = desk(PLASMA, |w| w.silent = "GetActive").await;
+            assert_eq!(portal.err().expect("silence").text, SILENT);
+        });
+    }
+
+    #[test]
     fn a_lock_of_kde_brings_the_input_home() {
         try_all(async {
             let (_desk, portal) = desk(PLASMA, |w| w.locked = Some(true)).await;
             assert!(portal.expect("a session").expect("KDE").is_locked());
-            // Nobody says anything about a lock.
-            let (_desk, portal) = desk(PLASMA, |w| w.locked = None).await;
-            assert!(!portal.expect("a session").expect("KDE").is_locked());
 
             let (desk, mut portal) = ready(PLASMA).await;
             assert!(!portal.is_locked());

@@ -6,13 +6,11 @@
 # picture, or KWin finds nothing to draw with.
 set -euo pipefail
 if [[ $1 != inside ]]; then
-  # The newest KDE that a distribution has. Fedora has it in two places.
-  image="${IMAGE:-fedora:45}"
-  for from in "" "" registry.fedoraproject.org/; do
-    if timeout 120 docker pull -q "$from$image"; then
-      image="$from$image"
-      break
-    fi
+  # Fedora 45 has the newest KDE of all distributions, and the packages are always the newest ones. The image is always the same
+  # one, as it runs with all rights. The third is a second place for it.
+  one=fedora@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
+  for image in ${IMAGE:-"$one" "$one" quay.io/fedora/fedora@sha256:d6fed9d867dfa666f09fb8b1a2447b8e80bc63fefd59c6b2e1860232f19605e3}; do
+    if timeout 120 docker pull -q "$image"; then break; fi
   done
   exec docker run --rm --init --privileged --shm-size 1g -v "$(cd "$1" && pwd):/weave:ro" -v "$(cd "$(dirname "$0")" && pwd):/scripts:ro" \
     "$image" timeout --kill-after 10 "${LIMIT:-420}" bash /scripts/kde-desktop-test.sh inside "${2:-3}"

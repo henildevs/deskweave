@@ -158,6 +158,8 @@ def lock(locked):
     ask = lambda what: subprocess.run(["dbus-send", "--session", "--print-reply", f"--dest={saver[0]}", saver[1], saver[2] + what],
                                       capture_output=True, text=True).stdout
     if locked:
+        if os.path.exists("/tmp/unlock"):
+            os.remove("/tmp/unlock")
         ask("Lock")
     else:
         open("/tmp/unlock", "w").close()
@@ -179,17 +181,40 @@ def locked_screen(far):
     check("and comes home", hand.push(-4, lambda: not driving(), 5))
 
 
-def main():
+def start_kwin():
+    """Gives the process."""
     global hand
     path = os.environ["XDG_RUNTIME_DIR"] + "/wayland-try"
-    start("pipewire", ["pipewire"])
+    if os.path.exists(path):
+        os.remove(path)
     env = dict(QT_QUICK_BACKEND="software", KWIN_WAYLAND_NO_PERMISSION_CHECKS="1")
-    start("kwin", ["kwin_wayland", "--virtual", "--width", "1280", "--height", str(HEIGHT), "--socket", "wayland-try"], **env)
+    kwin = start("kwin", ["kwin_wayland", "--virtual", "--width", "1280", "--height", str(HEIGHT), "--socket", "wayland-try"], **env)
     wait("KWin", lambda: os.path.exists(path), 60)
+    hand = Hand(path)
+    return kwin
+
+
+def kwin_again(a, far, kwin):
+    """KWin starts anew, as after a crash, and KDE is locked after that."""
+    kwin.kill()
+    kwin.wait()
+    start_kwin()
+    check("KWin starts again: it captures", comes(lambda: capture(a).startswith("wayland") and cross(far, 300) is not None, 40), capture(a))
+    lock(True)
+    check("KDE is locked: it is home", comes(lambda: not driving(), 5))
+    check("and the pointer stays there", cross(far, 300) is None)
+    lock(False)
+    check("it is unlocked: the pointer crosses", cross(far, 300) is not None)
+    time.sleep(0.6)
+    check("and comes home", hand.push(-4, lambda: not driving(), 5))
+
+
+def main():
+    start("pipewire", ["pipewire"])
+    kwin = start_kwin()
     env = dict(WAYLAND_DISPLAY="wayland-try", QT_QUICK_BACKEND="software", KDE_FULL_SESSION="true", KDE_SESSION_VERSION="6")
     subprocess.run(["dbus-update-activation-environment", "XDG_CURRENT_DESKTOP=KDE", "XDG_SESSION_TYPE=wayland",
                     *(f"{k}={v}" for k, v in env.items())], check=True)
-    hand = Hand(path)
     a, b = Daemon("A", 1826, **env), Daemon("B", 1827, **far_screen())
     id_a, id_b, linked = pair(a, b)
     b.cli("allow", id_a, "be-controlled")
@@ -240,6 +265,7 @@ def main():
         check(f"{what}: it is home", comes(lambda: not driving(), 5))
         check("and crosses again", comes(lambda: cross(far, 300) is not None, 40))
         check("and comes home", hand.push(-4, lambda: not driving(), 5) or not driving())
+    kwin_again(a, far, kwin)
     check("the pointer crosses", cross(far, 300) is not None)
     subprocess.run(["pkill", "-9", "-f", PORTAL], check=True)
     check("the portal ends: it is home", comes(lambda: not driving(), 5))

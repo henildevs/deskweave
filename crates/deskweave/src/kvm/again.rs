@@ -2,7 +2,7 @@
 
 //! Being controlled comes back by itself after the desktop has ended it (GNOME, KDE): at the next crossing,
 //! after a lock of the screen or when the portal has gone. Not when somebody stopped it by hand. The capture, where its
-//! permission is saved (GNOME from 51.2 on), comes back by the same rule, but as soon as the screen is unlocked.
+//! permission is saved (GNOME from 51.2 on; on KDE a lock does not end it), comes back by the same rule, but as soon as the screen is unlocked.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -29,6 +29,10 @@ const KEEP: Duration = Duration::from_millis(500);
 /// the same. So a lock in this time after a stop is taken for the reason: no longer than it must be.
 pub(super) const LOCKS: Duration = Duration::from_millis(700);
 const LOOK: Duration = Duration::from_millis(100);
+
+/// The lock screen of KDE.
+pub(super) const SAVER: &str = "org.freedesktop.ScreenSaver";
+pub(super) const SAVER_PATH: &str = "/org/freedesktop/ScreenSaver";
 
 /// A capture cannot begin now.
 pub(super) const LOCKED: &str = "locked";
@@ -65,21 +69,29 @@ pub struct Desktop {
     pub locks: Duration,
 }
 
-/// `None` if nobody can tell.
-pub(super) async fn is_locked(bus: &mut MessageStream, is_gnome: bool) -> Option<bool> {
+/// Whether it is locked, in the words of the desktop.
+pub(super) async fn ask_lock(
+    bus: &mut MessageStream,
+    is_gnome: bool,
+    limit: Duration,
+) -> Result<Message, String> {
     // Not the name `org.gnome.ScreenSaver`: a program of 33 MB is started for that.
     let (to, path, interface) = if is_gnome {
         let path = "/org/gnome/ScreenSaver";
         ("org.gnome.Shell", path, "org.gnome.ScreenSaver")
     } else {
-        let name = "org.freedesktop.ScreenSaver";
-        (name, "/org/freedesktop/ScreenSaver", name)
+        (SAVER, SAVER_PATH, SAVER)
     };
     let question = Message::method_call(path, "GetActive").and_then(|m| {
         let question = m.destination(to)?.interface(interface)?;
         question.with_flags(Flags::NoAutoStart)?.build(&())
     });
-    let answer = ask(bus, &question.ok()?, RELEASE).await;
+    ask(bus, &question.map_err(|e| e.to_string())?, limit).await
+}
+
+/// `None` if nobody can tell.
+pub(super) async fn is_locked(bus: &mut MessageStream, is_gnome: bool) -> Option<bool> {
+    let answer = ask_lock(bus, is_gnome, RELEASE).await;
     answer.ok()?.body().deserialize().ok()
 }
 

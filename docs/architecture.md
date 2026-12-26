@@ -475,7 +475,7 @@ holds changed copies of other people's packages, each with its licence and the r
     the rest of the mouse part goes on. Only while this computer drives another one does it wait for the answer.
   - **KDE Plasma 6 has our own capture** (plan 04g, step 1), through the same portal as GNOME. Plasma 6.3 does not say which edge the pointer touched, so it is the nearest one.
     Only a KDE whose portal has no such part at all (5.27) is left to the library, which lays strips along the edges there and asks nobody. After a no, or when the portal is silent or gone, nothing else is tried.
-    Weave listens to `org.freedesktop.ScreenSaver`: when KDE locks, also by itself, the input goes home, and pushes count again after the unlock. Who controls the locked computer from another one gets back through the edge as always.
+    Weave listens to `org.freedesktop.ScreenSaver`: when KDE locks, also by itself, the input goes home, and pushes count again after the unlock. The state is asked for when all else is open, and when that name gets a new owner (KWin has started anew), all is opened again. Who controls the locked computer from another one gets back through the edge as always.
   - On GNOME up to 51.1 and on KDE with version 1 of the InputCapture portal the permission is asked again each time sending is turned on or Weave
     starts. From GNOME 51.2 on, and on KDE with version 2 of the portal, it is saved (plan 04e, part 3). On KDE (tried on 6.8.4) only if the user ticks the box in the question, which starts without a tick.
   - Touchpad gestures with three and four fingers stay on the computer with the touchpad: the
