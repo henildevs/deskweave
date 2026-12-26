@@ -625,6 +625,8 @@ impl KvmManager {
                 }
                 if again.capture {
                     self.sending.stopped = false;
+                    #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+                    self.again.counts_anew();
                 }
                 self.apply_config(config).await;
                 self.waiting.push(reply);

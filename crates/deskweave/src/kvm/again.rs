@@ -208,7 +208,7 @@ impl Again {
         self.knock.as_ref().map(|k| k.until)
     }
 
-    /// A person turned it on, so the ends of the portal before that do not count.
+    /// A person turned it on or allowed it, so the ends of the portal before that do not count.
     pub(super) fn counts_anew(&mut self) {
         self.portal_ends = None;
     }
@@ -776,20 +776,27 @@ mod tests {
             let lately = Instant::now();
             let long_ago = lately.checked_sub(Duration::from_secs(61));
             let long_ago = long_ago.expect("a computer that runs for a minute");
-            for (is_saved, why, ends, begins) in [
-                (true, PORTAL_ENDED, None, true),
-                (true, PORTAL_ENDED, Some((4, long_ago)), true),
-                (true, PORTAL_ENDED, Some((4, lately)), false),
-                (true, "something else", None, false),
-                (false, PORTAL_ENDED, None, false),
+            // The last is how often it has been tried after that, if it is tried.
+            for (is_saved, why, ends, tries) in [
+                (true, PORTAL_ENDED, None, Some(1)),
+                (true, PORTAL_ENDED, Some((1, lately)), Some(2)),
+                (true, PORTAL_ENDED, Some((4, long_ago)), Some(1)),
+                (true, PORTAL_ENDED, Some((4, lately)), None),
+                (true, "something else", None, None),
+                (false, PORTAL_ENDED, None, None),
             ] {
                 let (mut home, _) = with_capture(is_saved, |_| ()).await;
                 home.rig.mgr.again.portal_ends = ends;
+                let since = Instant::now();
                 home.rig.mgr.capture_failed(why.into()).await;
                 assert!(home.rig.mgr.sending.failed);
                 assert_eq!(home.capture(), why, "until then people see why");
-                if begins {
+                if let Some(tries) = tries {
                     home.capture_begins().await;
+                    // Each time it waits twice as long.
+                    assert!(since.elapsed() >= Duration::from_secs(1 << (tries - 1)));
+                    let counted = home.rig.mgr.again.portal_ends.map(|(tries, _)| tries);
+                    assert_eq!(counted, Some(tries));
                 } else {
                     home.nothing_waits().await;
                     assert_eq!(home.capture(), why);
@@ -815,7 +822,19 @@ mod tests {
             home.nothing_waits().await;
             assert_eq!(home.capture(), "send off");
             assert!(home.rig.mgr.again.portal_ends.is_some());
-            home.apply_all(config, Allowed::default()).await;
+            home.apply_all(config.clone(), Allowed::default()).await;
+            assert!(home.rig.mgr.again.portal_ends.is_none());
+
+            // So does who allows it once more, but not a change of something else.
+            home.rig.mgr.again.portal_ends = Some((4, lately));
+            home.apply_all(config.clone(), Allowed::default()).await;
+            assert!(home.rig.mgr.again.portal_ends.is_some());
+            let capture = true;
+            let again = Allowed {
+                capture,
+                ..Allowed::default()
+            };
+            home.apply_all(config, again).await;
             assert!(home.rig.mgr.again.portal_ends.is_none());
         });
     }
