@@ -241,11 +241,11 @@ fn interrupted(all: &Value, device: &Value, now: u64) -> Option<Problem> {
         _ if !is_here(device) => return None,
         "lost" => (w::CAME_BACK, w::CAME_BACK_WHY),
         // It did not even begin, or the files stayed here.
-        "password_field" | "too_many" | "is_folder" | "cannot_read" | "peer_refused"
-        | "drag_keys" | "drag_cross_key" | "drag_no_file" | "drag_no_end" | "drag_slow"
-        | "drag_needs_control" | "drag_off" | "raised" | "locked" | "remote" | "not_now"
-        | "raised_here" | "remote_here" | "raised_home" | "locked_home" | "remote_home"
-        | "asleep_home" | "places_home" => w::why(why)?,
+        "password_field" | "covered" | "too_many" | "is_folder" | "cannot_read"
+        | "peer_refused" | "drag_keys" | "drag_cross_key" | "drag_no_file" | "drag_no_end"
+        | "drag_slow" | "drag_needs_control" | "drag_off" | "raised" | "locked" | "remote"
+        | "not_now" | "raised_here" | "remote_here" | "raised_home" | "locked_home"
+        | "remote_home" | "asleep_home" | "places_home" => w::why(why)?,
         // Such as a locked screen, which everybody knows.
         _ => return None,
     };
@@ -1119,6 +1119,7 @@ mod tests {
         }
         for why in [
             "password_field",
+            "covered",
             "peer_refused",
             "drag_no_file",
             "drag_cross_key",
@@ -1235,7 +1236,7 @@ mod tests {
             "no_answer clock bad_address no_network portal_asks portal_refused no_permission \
             not_possible after_lock portal_gone stopped_here control_stopped desktop_ended bad_name bad_place login_blocked not_got policy_locked policy_unreadable paused disk_full folder_missing cannot_write is_folder folder_too_big \
             too_many drag_keys drag_cross_key drag_no_file drag_no_end drag_slow drag_needs_control drag_off \
-            cannot_read left_out peer_refused broken_off timeout image_failed not_saved window_open silent gone"
+            cannot_read left_out peer_refused not_taken broken_off timeout image_failed not_saved window_open silent gone"
                 .split_whitespace()
         {
             assert!(w::why(why).is_some(), "{why}");

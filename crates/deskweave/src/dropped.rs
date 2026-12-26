@@ -267,7 +267,7 @@ fn sent(number: u64, to: &str, dropped: &Dropped) -> Note {
         Some("no_answer") => "They were not fetched. A firewall here may block it.",
         Some("folder_too_big") => "The folder is too big.",
         Some("peer_refused") => "It does not take files from here.",
-        Some("broken_off" | "timeout") => BROKEN_OFF,
+        Some("broken_off" | "not_taken" | "timeout") => BROKEN_OFF,
         _ => WRONG,
     };
     let title = match dropped.files {
