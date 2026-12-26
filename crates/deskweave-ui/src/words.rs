@@ -19,6 +19,14 @@ pub const LOOKS: &[&str] = &["Like the system", "Light", "Dark"];
 pub const CONNECTED: &str = "Connected";
 pub const NOT_HERE: &str = "Not here";
 pub const NO_PLACE: &str = "No place yet";
+// On the map something has room for about 20 letters: the narrowest window, with five computers.
+pub const ALL_IS_OFF: &str = "Nothing is on";
+/// All that is on here is still off on the other side.
+pub const WAITS_THERE: &str = "Waits for its yes";
+/// Below this computer: who controls it. If the name is long, only its end is cut.
+pub fn used_by(it: &str) -> String {
+    format!("Used by {}", apart(it))
+}
 pub const DONE: &str = "Done";
 pub const BACK_ONE: &str = "Back";
 pub const NO_NAME: &str = "A device without a name";
@@ -51,6 +59,7 @@ pub const DIFFER_WHY: &str =
 pub const TRY_AGAIN: &str = "Try again";
 pub const ASKS_THERE: &str = "It asks the same question there.";
 pub const WAITING: &str = "Waiting for you";
+pub const A_MOMENT: &str = "One moment";
 pub const CANCEL: &str = "Cancel";
 pub const WHAT_WORKS: &str = "What should work between\u{a0}them?";
 pub const ALL_OFF: &str = "Everything is off until you say so.";
@@ -86,13 +95,45 @@ pub fn these(words: &[&str]) -> (String, &'static str, &'static str) {
     }
 }
 pub const CHOOSE: &str = "Let me choose";
+/// Before it is turned on. `both`: it is controlled and controls, and the desktop asks for each.
+pub fn desktop_will_ask(both: bool) -> String {
+    let times = if both { " up to twice" } else { "" };
+    format!("Your desktop then asks{times} whether {PROGRAM} may do this. Say yes.")
+}
+pub const MACOS_WILL_ASK: &str = concat!(
+    "macOS may then want you to allow ",
+    name!(),
+    " in the System Settings."
+);
+pub const WHERE: &str = "Where does it stand?";
+pub const WHERE_WHY: &str = "Press the side where you see it.";
+pub const THIS_ONE: &str = "This one";
+/// It cannot be told where it stands.
+pub const OLDER: &str = concat!(
+    "Say there, too, where this computer stands. ",
+    name!(),
+    " is older there and does not hear it from here."
+);
+pub const BOTH_DIFFER: &str = "They do not agree";
+pub fn differ_why(it: &str, there: &str, here: &str) -> String {
+    format!("{} says it is {there}. Here it is {here}.", apart(it))
+}
+pub fn put_it(place: &str) -> String {
+    format!("Put it {place}")
+}
 pub const ASKS_YOU_THERE: &str = "It asks you there.";
 pub const LATER: &str = "Later";
 pub const TRY: &str = "Try it";
 pub const SKIP: &str = "Skip";
 pub const THAT_WORKS: &str = "That works";
+/// After the first crossing. True also where no icon shows it.
+pub const GOES_ON: &str = concat!("You can close this. ", name!(), " goes on.");
 pub const IS_BACK: &str = "You are back on this computer.";
-pub const COME_BACK: &str = "Come back the same way, or press Right Alt twice.";
+pub const COME_BACK: &str = if cfg!(target_os = "macos") {
+    "Come back the same way, or press Right Option twice."
+} else {
+    "Come back the same way, or press Right Alt twice."
+};
 pub const ANOTHER_COMPUTER: &str = "Another computer";
 pub const WITH_COMPUTER: &str = "With Linux, macOS or Windows.";
 pub const COMPUTER: &str = "Computer";
@@ -108,7 +149,7 @@ const NOTHING_WHY: &str = if cfg!(target_os = "macos") {
 } else if cfg!(windows) {
     "Both have to be in the same network, and allowed to use it: Windows Security, Firewall."
 } else {
-    "Both have to be in the same network."
+    "Both have to be in the same network, and a firewall may block it."
 };
 /// Why a search has found nothing. `port_taken`: this computer cannot hear when others search.
 pub fn nothing_why(port_taken: bool) -> String {
@@ -120,6 +161,7 @@ pub fn nothing_why(port_taken: bool) -> String {
 }
 pub const ITS_ADDRESS: &str = "Address of the other computer";
 pub const TYPE_IT: &str = "Its settings show it under Help, or Keys and help.";
+pub const OUR_ADDRESS: &str = "Address of this computer";
 pub const EXAMPLE: &str = "192.168.1.20";
 pub const TOO_LONG: &str = "That took too long";
 pub const TOO_LONG_WHY: &str = "Nothing is connected. Say yes on both within the time.";
@@ -144,6 +186,13 @@ pub fn same_on(it: &str) -> String {
 }
 pub const SAME_WAY: &str = "Come back the same way.";
 pub const PLACE_FIRST: &str = "Say where it stands first.";
+/// This computer cannot control others, so only the other one can.
+pub fn place_there(it: &str) -> String {
+    format!(
+        "On {}, say where this computer stands. Then use its mouse here.",
+        the(it)
+    )
+}
 pub fn push_from_there(it: &str, edge: &str) -> String {
     format!(
         "On {}, push the pointer past the {edge} edge of its screen.",
@@ -199,7 +248,7 @@ pub fn clean(line: &str) -> String {
 }
 
 /// Spaces, letters that are only there to fill, and signs that only change others.
-fn draws_nothing(c: char) -> bool {
+pub fn draws_nothing(c: char) -> bool {
     c.is_whitespace()
         || matches!(c, '\u{AD}' | '\u{34F}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}'
             | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200D}' | '\u{2060}'..='\u{206F}' | '\u{2800}'
@@ -259,13 +308,20 @@ pub const GONE: &str = "It is not there any more.";
 pub const TURNING_ON: &str = "Turning on";
 pub const TURNING_OFF: &str = "Turning off";
 pub const TURN_ON: &str = "Turn on";
+/// Leads from the page of a computer back into the steps of connecting.
+pub const SET_UP: &str = "Set it up";
 pub const FORGET_DEVICE: &str = "Forget this device";
 
 pub fn go_past(edge: &str) -> String {
     format!("Move past the {edge} edge of this screen to get there.")
 }
 pub fn you_control(edge: &str) -> String {
-    format!("You control it now. Move past the {edge} edge to go back, or press Right Alt twice.")
+    let key = if cfg!(target_os = "macos") {
+        "Option"
+    } else {
+        "Alt"
+    };
+    format!("You control it now. Move past the {edge} edge to go back, or press Right {key} twice.")
 }
 pub fn come_back(edge: &str) -> String {
     format!("Go {edge} to come back")
@@ -427,7 +483,7 @@ pub const OFF_FOR_NOW: &str = "Turn off for now";
 pub const UNTIL_ON_AGAIN: &str = "Until you turn it on again";
 pub const TURN_OFF: &str = "Turn off";
 pub const QUIT_ALL: &str = concat!("Quit ", name!());
-pub const QUIT_STOPS: &str = "Also stops files on their way";
+pub const QUIT_STOPS: &str = "This computer cannot be reached then, and files on their way stop";
 pub const QUIT: &str = "Quit";
 
 pub const OK: &str = "OK";
@@ -764,6 +820,77 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
         _ => return None,
     })
 }
+/// The title of a problem as the map says it. It goes by the words of the daemon, so that the sentences above can change.
+/// The page of the device says more.
+pub fn short(title: &str) -> &str {
+    let is = |words: &[&str]| {
+        words
+            .iter()
+            .any(|word| why(word).is_some_and(|why| why.0 == title))
+    };
+    match title {
+        LOCKED => "Scroll Lock is on",
+        BOTH_DIFFER => "Place differs there",
+        EMERGENCY => "Mouse is off",
+        NO_MOUSE => "No mouse there",
+        CAME_BACK => POINTER_BACK,
+        _ => SHORT
+            .iter()
+            .find(|(words, _)| is(words))
+            .map_or(title, |s| s.1),
+    }
+}
+const POINTER_BACK: &str = "Pointer came back";
+const SHORT: &[(&[&str], &str)] = &[
+    (&["portal_asks"], "Your desktop asks"),
+    (&["portal_refused"], "Not allowed yet"),
+    (&["no_permission"], "Allow it in macOS"),
+    (&["desktop_ended"], "Desktop ended it"),
+    (&["mouse_hung"], "Mouse got stuck"),
+    (&["not_possible"], "Not possible here"),
+    (&["after_lock"], "Screen was locked"),
+    (&["portal_gone"], "Was interrupted"),
+    (&["stopped_here", "control_stopped"], "Was stopped here"),
+    (&["policy_locked"], "Not allowed here"),
+    (&["image_failed"], "An image is missing"),
+    (&["folder_missing"], "The folder is gone"),
+    (&["cannot_write"], "Cannot save files"),
+    (
+        &["password_field", "covered", "raised_home"],
+        "Pointer stayed here",
+    ),
+    (
+        &[
+            "raised",
+            "locked",
+            "remote",
+            "not_now",
+            "locked_home",
+            "remote_home",
+            "asleep_home",
+            "places_home",
+        ],
+        POINTER_BACK,
+    ),
+    (&["raised_here", "remote_here"], "Could not be used"),
+    (
+        &[
+            "too_many",
+            "is_folder",
+            "cannot_read",
+            "peer_refused",
+            "drag_keys",
+            "drag_cross_key",
+            "drag_no_file",
+            "drag_no_end",
+            "drag_slow",
+            "drag_needs_control",
+            "drag_off",
+        ],
+        "Files stayed here",
+    ),
+];
+
 /// How long ago. Without a day of the calendar: Rust alone does not know the time zone.
 pub fn ago(seconds: u64) -> String {
     let (many, what) = match seconds {
@@ -842,6 +969,8 @@ pub const NO_PANEL: &str = if cfg!(windows) {
 };
 /// Also if its program is not there.
 pub const ICON_BROKE: &str = "It broke. Turn it off and on again.";
+pub const ARRIVALS: &str = "Say who goes and comes back";
+pub const ARRIVALS_SHOWS: &str = "A short message about your computers";
 pub const SWAP_CONTROL: &str = if cfg!(target_os = "macos") {
     "Swap Control and Command"
 } else if cfg!(windows) {
@@ -923,4 +1052,20 @@ pub fn swapped(one: &str, other: &str) -> String {
 }
 pub fn stands_now(it: &str, place: &str) -> String {
     format!("{} stands {place} now.", apart(it))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_the_map_says_is_short() {
+        for (words, short) in SHORT {
+            assert!(short.chars().count() <= 20, "{short}");
+            for word in *words {
+                assert_eq!(super::short(why(word).expect(word).0), *short);
+            }
+        }
+        assert_eq!(short("The disk is full"), "The disk is full");
+    }
 }

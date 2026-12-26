@@ -19,7 +19,7 @@ use slint::{
 use std::{cell::RefCell, collections::HashSet, rc::Rc, time::Duration};
 
 /// High enough that no side has to scroll.
-const HIGH: (u32, u32) = (1060, 860);
+const HIGH: (u32, u32) = (1060, 1000);
 
 fn each(sizes: &[(u32, u32)], check: impl Fn(&Case)) {
     for name in made_up::NAMES {
@@ -55,7 +55,7 @@ impl Case {
     }
     /// What lies below such a window is not found.
     fn scrolls(&self) -> bool {
-        self.h < 860.0 && self.view.page == Page::Side
+        self.h < HIGH.1 as f32 && self.view.page == Page::Side
     }
 }
 
@@ -103,8 +103,43 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
             ("Let me choose", "Choose mac"),
         ],
     ),
+    (
+        "what-asks",
+        &[
+            BACK,
+            ("Turn on all three", "All mac"),
+            ("Let me choose", "Choose mac"),
+        ],
+    ),
+    (
+        "where",
+        &[
+            BACK,
+            ("Left", "Place 0"),
+            ("Right", "Place 1"),
+            ("Above", "Place 2"),
+            ("Below", "Place 3"),
+            ("Later", "Choose mac"),
+        ],
+    ),
+    // Only the sides where nobody stands.
+    (
+        "where-taken",
+        &[BACK, ("Right", "Place 1"), ("Later", "Choose mac")],
+    ),
+    ("where-asks", &[BACK, ("Later", "Done ")]),
     ("there", &[BACK, ("Later", "Done ")]),
     ("try", &[BACK, ("Skip", "Done ")]),
+    (
+        "try-refused",
+        &[BACK, ("Ask again", "Choice "), ("Later", "Done ")],
+    ),
+    ("try-driven", &[BACK, ("Later", "Done ")]),
+    ("try-older", &[BACK, ("Skip", "Done ")]),
+    (
+        "try-differ",
+        &[BACK, ("Put it on the left", "Place 0"), ("Later", "Done ")],
+    ),
     ("worked", &[BACK, ("Done", "Done ")]),
     ("back", &[BACK, ("Done", "Done ")]),
     ("not-found", &[BACK, ("Try again", "Look "), A_PHONE]),
@@ -147,14 +182,24 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ("moved", &[("Undo", "Undo ")]),
     ("forgotten", &[("Undo", "Undo ")]),
     ("pointer-there", &[]),
+    ("driven", &[]),
+    ("driven-settings", DRIVEN),
+    ("scroll-lock", &[]),
+    ("desktop-asks", &[]),
+    ("notes", &[]),
     ("nobody", &[]),
     ("paused", &[("Turn on again", "Resume ")]),
-    ("device", &[ALL, SEND, FOLDER]),
-    ("device-left", &[ALL, SEND, FOLDER]),
-    ("phone", &[ALL, SEND]),
+    ("device", &[ALL, SEND, FOLDER, FORGET]),
+    ("device-left", &[ALL, SEND, FOLDER, FORGET_IMAC]),
+    ("phone", &[ALL, SEND, FORGET_PHONE]),
     (
         "messages",
-        &[ALL, SEND, ("Open", "Message 9f3c2a7b1d5e6f80")],
+        &[
+            ALL,
+            SEND,
+            ("Open", "Message 9f3c2a7b1d5e6f80"),
+            FORGET_PHONE,
+        ],
     ),
     (
         "message",
@@ -178,24 +223,27 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
             ("Back", "Open phone"),
         ],
     ),
-    ("working", &[ALL, SEND, FOLDER]),
-    ("half", &[ALL, SEND, FOLDER]),
-    ("over-there", &[ALL, SEND, FOLDER]),
-    ("sending", &[ALL, ("Stop", "Stop ")]),
-    ("counting", &[ALL, ("Stop", "Stop ")]),
-    ("saving", &[ALL, ("Stop", "Stop ")]),
-    ("empty-files", &[ALL, ("Stop", "Stop ")]),
-    ("left-out", &[ALL, SEND, FOLDER]),
+    ("working", &[ALL, SEND, FOLDER, FORGET]),
+    ("half", &[ALL, SEND, FOLDER, FORGET]),
+    ("over-there", &[ALL, SEND, FOLDER, FORGET]),
+    ("sending", &[ALL, ("Stop", "Stop "), FORGET]),
+    ("counting", &[ALL, ("Stop", "Stop "), FORGET]),
+    ("saving", &[ALL, ("Stop", "Stop "), FORGET]),
+    ("empty-files", &[ALL, ("Stop", "Stop "), FORGET]),
+    ("left-out", &[ALL, SEND, FOLDER, FORGET]),
     (
         "folder-not-sent",
-        &[ALL, ("Send the rest", "Rest "), SEND, FOLDER],
+        &[ALL, ("Send the rest", "Rest "), SEND, FOLDER, FORGET],
     ),
     ("drag", &[]),
     ("drag-to-nobody", &[]),
-    ("drag-side", &[ALL, SEND, FOLDER]),
-    ("no-folders", &[ALL, SEND]),
-    ("coming", &[ALL, ("Stop", "Stop ")]),
-    ("not-sent", &[ALL, ("Send the rest", "Rest "), SEND, FOLDER]),
+    ("drag-side", &[ALL, SEND, FOLDER, FORGET]),
+    ("no-folders", &[ALL, SEND, FORGET_PHONE]),
+    ("coming", &[ALL, ("Stop", "Stop "), FORGET]),
+    (
+        "not-sent",
+        &[ALL, ("Send the rest", "Rest "), SEND, FOLDER, FORGET],
+    ),
     (
         "arrived",
         &[
@@ -205,6 +253,7 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
             FOLDER,
             ("Show", "Reveal site.old"),
             ("Show", "Reveal IMG_2041.jpg"),
+            FORGET,
         ],
     ),
     (
@@ -216,18 +265,23 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
             ("Show", "Reveal Invoice March.pdf"),
             ("Show", "Reveal site.old"),
             ("Show", "Reveal IMG_2041.jpg"),
+            FORGET,
         ],
     ),
-    ("copied", &[ALL, SEND, FOLDER, ("Hide", "Copied ")]),
-    ("picture", &[ALL, SEND, FOLDER]),
-    ("picture-tall", &[ALL, SEND, FOLDER]),
-    ("picture-tiny", &[ALL, SEND, FOLDER]),
-    ("picture-unseen", &[ALL, SEND, FOLDER]),
+    ("copied", &[ALL, SEND, FOLDER, ("Hide", "Copied "), FORGET]),
+    ("picture", &[ALL, SEND, FOLDER, FORGET]),
+    ("picture-tall", &[ALL, SEND, FOLDER, FORGET]),
+    ("picture-tiny", &[ALL, SEND, FOLDER, FORGET]),
+    ("picture-unseen", &[ALL, SEND, FOLDER, FORGET]),
     (
         "problem",
-        &[ALL, ("Turn on", "Choice control on"), SEND, FOLDER],
+        &[ALL, ("Turn on", "Choice control on"), SEND, FOLDER, FORGET],
     ),
-    ("nothing-on", &[ALL]),
+    (
+        "both-differ",
+        &[ALL, ("Put it on the left", "Place 0"), SEND, FOLDER, FORGET],
+    ),
+    ("nothing-on", &[ALL, ("Set it up", "Guide mac"), FORGET]),
     ("not-here", &[ALL, ("Forget this device", "Forget kitchen")]),
     (
         "gone",
@@ -270,11 +324,20 @@ const SETTINGS: &[(&str, &str)] = &[
     ("Done", "Map "),
     ("Keys and help", "Keys "),
 ];
-const EDIT: &[(&str, &str)] = &[
+/// Once beside the words that say who uses it, and once in its row.
+const DRIVEN: &[(&str, &str)] = &[
     ALL,
-    ("Done", "Open mac"),
-    ("Forget this device", "Forget mac"),
+    ("Turn off", "Pause "),
+    ("Change", "Folder "),
+    ("Turn off", "Pause "),
+    ("Quit", "Quit "),
+    ("Done", "Map "),
+    ("Keys and help", "Keys "),
 ];
+const EDIT: &[(&str, &str)] = &[ALL, ("Done", "Open mac")];
+const FORGET: (&str, &str) = ("Forget this device", "Forget mac");
+const FORGET_IMAC: (&str, &str) = ("Forget this device", "Forget imac");
+const FORGET_PHONE: (&str, &str) = ("Forget this device", "Forget phone");
 const A_PHONE: (&str, &str) = ("Connect a phone instead", "Phone ");
 const SEND: (&str, &str) = ("Send files", "Send ");
 const FOLDER: (&str, &str) = ("Send a folder", "SendFolder ");
@@ -311,12 +374,17 @@ fn every_button_says_what_it_does() {
                 "{}",
                 c.what
             );
+            // The foot of the page can cover half of the last one in sight.
+            let foot = c.h - 68.0;
             for ((text, r), (_, says)) in found.into_iter().zip(expected) {
+                if c.scrolls() && r.y < foot && r.bottom > foot {
+                    continue;
+                }
                 if r.bottom <= c.h {
                     assert_eq!(c.press(r.middle()), [*says], "{}: {text}", c.what);
                 } else {
                     assert!(
-                        size.1 < 860 && c.app.get_page() == Page::Side,
+                        size.1 < HIGH.1 && c.app.get_page() == Page::Side,
                         "{}: {text} is not in sight",
                         c.what
                     );
@@ -328,28 +396,32 @@ fn every_button_says_what_it_does() {
 
 #[test]
 fn every_switch_and_icon_says_what_it_does() {
-    each(&[HIGH, (600, 860)], |c| {
+    each(&[HIGH, (600, HIGH.1)], |c| {
         let press_all = |kind: &str| -> Vec<String> {
             let mut all: Vec<_> = c.any(kind).iter().map(Rect::of).collect();
             all.sort_by(|a, b| (a.y, a.x).partial_cmp(&(b.y, b.x)).unwrap());
             all.iter().flat_map(|r| c.press(r.middle())).collect()
         };
-        let lines = c.view.right.lines.iter();
+        let lines = c.view.left.lines.iter().chain(&c.view.right.lines);
         let states: Vec<_> = lines
             .filter(|l| l.kind == LineKind::Switch)
             .map(|l| l.state)
             .collect();
         let words = match c.name {
             "phone" | "messages" | "no-folders" => &["notifications", "clipboard", "files"][..],
-            "what" => &["drag"],
+            "what" | "what-asks" => &["drag"],
             _ => &["control", "clipboard", "files", "drag", "be-controlled"],
         };
         let to = |state: &Switch| if *state == Switch::Off { "on" } else { "off" };
         let switches = match c.name {
-            "settings" | "no-panel" | "asked" => ["AtLogin ", "Icon ", "SwapControl "]
-                .into_iter()
-                .map(String::from)
-                .collect(),
+            "settings" | "driven-settings" | "no-panel" | "asked" => {
+                ["AtLogin ", "Icon ", "Arrivals ", "SwapControl "]
+                    .into_iter()
+                    .map(String::from)
+                    .collect()
+            }
+            // Asked on the last page of connecting.
+            "worked" | "back" => vec!["AtLogin ".into()],
             _ if states.is_empty() => vec![],
             _ => {
                 assert_eq!(states.len(), words.len(), "{}", c.what);
@@ -363,7 +435,7 @@ fn every_switch_and_icon_says_what_it_does() {
         let icons: Vec<&str> = match c.view.page {
             Page::Pair => vec!["Close "],
             Page::Map => vec!["Add ", "Settings ", "Close "],
-            Page::Side if c.w > 640.0 => ["Add ", "Settings "]
+            Page::Side if c.w > 740.0 => ["Add ", "Settings "]
                 .into_iter()
                 .chain(edit)
                 .chain(["Close "])
@@ -481,10 +553,10 @@ fn a_list_is_chosen_from() {
         assert_eq!(c.heard.take(), [format!("{act} {next}")], "{}", c.what);
     };
     for (at, (place, word)) in words.into_iter().enumerate() {
-        let (mut known, open) = made_up::situation("edit").unwrap();
+        let (mut known, open) = made_up::situation("device").unwrap();
         known.devices[0].place = place;
         check(
-            &open_this("edit", &known, &open, Theme::Light, HIGH),
+            &open_this("device", &known, &open, Theme::Light, HIGH),
             "Place",
             at,
             5,
@@ -651,7 +723,7 @@ fn where_no_place_can_be_given_nothing_is_pulled_and_there_is_no_plus() {
 #[test]
 fn a_dot_says_who_is_here() {
     for theme in [Theme::Light, Theme::Dark] {
-        for name in ["map-5", "nobody", "problem"] {
+        for name in ["map-5", "nobody", "problem", "notes"] {
             let c = open(name, theme, (1060, 640));
             let picture = c.draw();
             let look = c.app.global::<Look>();
@@ -666,18 +738,94 @@ fn a_dot_says_who_is_here() {
                 let r = Rect::of(dot);
                 let middle = picture.at(r.middle().x, r.middle().y);
                 let plain = look.get_plain();
-                let should = match (device.needs_you, device.here) {
-                    (true, _) => plain.main,
-                    (_, true) => look.get_here(),
-                    _ => plain.surface, // a ring
+                let (should, ring) = match (device.needs_you, device.idle, device.here) {
+                    (true, ..) => (plain.main, plain.main),
+                    (_, true, _) => (plain.surface, look.get_here()),
+                    (.., true) => (look.get_here(), look.get_here()),
+                    _ => (plain.surface, plain.second),
                 };
                 assert_eq!(middle, rgb(should), "{}: {}", c.what, device.name);
                 let edge = picture.at(r.x + 0.5, r.middle().y);
+                assert!(
+                    contrast(edge, rgb(ring)) < 1.3,
+                    "{}: {}",
+                    c.what,
+                    device.name
+                );
                 assert!(
                     contrast(edge, rgb(plain.surface)) > 1.8,
                     "{}: {}",
                     c.what,
                     device.name
+                );
+            }
+        }
+    }
+}
+
+/// The frame of this computer has the colour of who controls it.
+#[test]
+fn a_frame_says_who_controls_it() {
+    for theme in [Theme::Light, Theme::Dark] {
+        for (name, is_used) in [("map-5", false), ("driven", true)] {
+            let c = open(name, theme, (1060, 640));
+            let look = c.app.global::<Look>();
+            let glass = Rect::of(&c.any("Glass")[0]);
+            let should = match is_used {
+                true => look.invoke_shades(c.view.devices[1].tone).dark,
+                false => look.get_bezel(),
+            };
+            let seen = c.draw().at(glass.x + 1.5, glass.middle().y);
+            assert!(contrast(seen, rgb(should)) < 1.05, "{}: {seen:?}", c.what);
+        }
+    }
+}
+
+/// The name of what is open stands on a ground, and the one below the pointer on a weaker one. Around a screen
+/// stands nothing, or it would look as if it had two frames.
+#[test]
+fn what_is_open_has_a_ground_and_no_ring() {
+    for theme in [Theme::Light, Theme::Dark] {
+        for (name, open_one, other) in [
+            ("map-5", None, 1),
+            ("map-5", None, 5),
+            ("device", Some(1), 2),
+            ("driven-settings", Some(0), 1),
+            ("phone", Some(5), 6),
+        ] {
+            let c = open(name, theme, (1060, 640));
+            let devices: Vec<_> = c.view.devices.iter().chain(&c.view.shelf).collect();
+            let is_open = devices.iter().position(|d| d.open);
+            assert_eq!(is_open, open_one, "{}", c.what);
+            let (glasses, grounds) = (c.any("Glass"), c.any("Ground"));
+            assert_eq!(
+                (glasses.len(), grounds.len()),
+                (devices.len(), devices.len())
+            );
+            let surface = rgb(c.app.global::<Look>().get_plain().surface);
+            let far = |i: usize| {
+                let (picture, ground) = (c.draw(), Rect::of(&grounds[i]));
+                contrast(picture.at(ground.x + 2.5, ground.middle().y), surface)
+            };
+            for i in 0..devices.len() {
+                let is_seen = far(i) > 1.25;
+                assert_eq!(is_seen, Some(i) == open_one, "{}: {i} {}", c.what, far(i));
+            }
+            c.point(Rect::of(&glasses[other]).middle());
+            let weak = far(other);
+            assert!(
+                weak > 1.05 && weak < 1.25,
+                "{}: {weak} below the pointer",
+                c.what
+            );
+            assert_eq!(c.by_id("Standing::ring").len(), 0, "{}", c.what);
+            let (picture, glass) = (c.draw(), Rect::of(&glasses[open_one.unwrap_or(other)]));
+            for off in [2.5, 4.5, 8.5] {
+                let beside = picture.at(glass.x - off, glass.middle().y);
+                assert!(
+                    contrast(beside, surface) < 1.02,
+                    "{}: {off} px beside it",
+                    c.what
                 );
             }
         }
@@ -1242,7 +1390,7 @@ fn every_part_is_found() {
         assert_eq!(count("FileView"), both(|p| p.files.len()), "{}", c.what);
         let problem = both(|p| usize::from(!p.said.problem.title.is_empty()));
         assert_eq!(count("ProblemView"), problem, "{}", c.what);
-        let map = v.page == Page::Map || v.page == Page::Side && c.w > 640.0;
+        let map = v.page == Page::Map || v.page == Page::Side && c.w > 740.0;
         let screens = if map { v.devices.len() } else { 0 };
         assert_eq!(c.by_id("Standing::glass").len(), screens, "{}", c.what);
         assert_eq!(c.by_id("Standing::name").len(), screens, "{}", c.what);
@@ -1273,13 +1421,13 @@ fn every_part_is_found() {
             })
             .collect();
         // What lies below the visible part of the side is not in the search.
-        if v.page == Page::Side && c.h < 860.0 {
+        if v.page == Page::Side && c.h < HIGH.1 as f32 {
             return;
         }
-        let alone = v.page == Page::Pair && c.w <= 640.0 && v.left.said.only_name;
         for part in [&v.left, &v.right] {
             let s = &part.said;
-            let title = if alone && std::ptr::eq(part, &v.left) {
+            // In a narrow window a half without words of its own is only a picture. Its name stands in the other one.
+            let title = if s.only_name && c.w <= 740.0 && v.page == Page::Pair {
                 ""
             } else {
                 s.title.as_str()
@@ -1315,7 +1463,7 @@ fn every_part_is_found() {
 fn buttons_stand_on_the_margin_too() {
     each(&SIZES, |c| {
         let (m, v) = (c.m, &c.view);
-        let half = if c.w <= 640.0 { 0.0 } else { c.w / 2.0 };
+        let half = if c.w <= 740.0 { 0.0 } else { c.w / 2.0 };
         let areas = match v.page {
             Page::Map => vec![],
             Page::Side => vec![(&v.right, c.side(), c.w)],
@@ -1372,14 +1520,17 @@ fn buttons_stand_on_the_margin_too() {
 /// In every step, not only where both halves have buttons.
 #[test]
 fn headings_and_buttons_of_both_halves_stand_in_line() {
-    for size in SIZES.into_iter().filter(|s| s.0 > 640) {
+    for size in SIZES.into_iter().filter(|s| s.0 > 740) {
         for name in made_up::NAMES {
             let c = open(name, Theme::Light, size);
             if c.view.page != Page::Pair {
                 continue;
             }
             let above = [BACK.0, &c.view.bar.press.text];
-            let not_at_the_top = |b: &(String, Rect)| !above.contains(&&*b.0);
+            let spots = &c.view.right.spots;
+            let not_at_the_top = |b: &(String, Rect)| {
+                !above.contains(&&*b.0) && spots.iter().all(|s| s.press.text != b.0)
+            };
             let titles = c.by_id("PartView::title");
             assert_eq!(titles.len(), 2, "{}", c.what);
             assert_eq!(
@@ -1450,9 +1601,12 @@ fn how_things_are_is_said() {
     ] {
         let (known, open) = made_up::situation(name).unwrap();
         let right = view(&known, &open).right;
+        // A Mac has the same key under another name.
+        let is_mac = cfg!(target_os = "macos");
+        let key = if is_mac { "Right Option" } else { "Right Alt" };
         assert_eq!(
             (right.said.text.as_str(), right.lines[0].text.as_str()),
-            (text, first_switch),
+            (text.replace("Right Alt", key).as_str(), first_switch),
             "{name}"
         );
     }

@@ -31,13 +31,18 @@ JOBS = {
     "mac-image": [""],
     "macos-tests": [""],
     "gnome": [""],
+    "gnome-newest": [""],
+    "sway-newest": [""],
+    "x11-lockers": [""],
     "interop": [""],
     "android": [""],
     "windows": [""],
     "windows-tests": [""],
     "windows-app": [""],
 }
-ALL = set(JOBS)
+# They use what another job builds. A pull request has them only when their own scripts have changed.
+NEWEST = {"gnome-newest": "gnome", "sway-newest": "linux-tests", "x11-lockers": "linux-tests"}
+ALL = set(JOBS) - set(NEWEST)
 WINDOWS = {"windows", "windows-tests", "windows-app"}
 DAEMON = ALL - {"app", "windows-app", "mac-image", "gnome"}  # they need only the program itself
 # The first match wins. A file that matches nothing concerns every job, so a new file is never missed.
@@ -52,14 +57,20 @@ RULES = [
     (r"scripts/(mac-app|try-mac-image)\.sh$", {"mac-image"}),
     (r"scripts/(progress|stored_builds)\.py$|\.github/workflows/(progress|stored-builds)\.yml$", set()),
     (r"scripts/(names|release)\.py$|\.github/workflows/release\.yml$", set()),  # `plan` always runs them
+    (r"\.github/workflows/ci\.yml$|scripts/ci_plan\.py$", set(JOBS)),
     (r"deny\.toml$", set()),  # `deny` always runs: new advisories appear without a change here
     (r"scripts/budget\.sh$", {"minimal", "linux", "macos-intel", "mac-image", "app"}),
     (r"scripts/clipboard-desktop-test\.sh$", {"linux"}),
-    (r"scripts/desktop-tests\.sh$", {"linux-tests"}),
+    (r"scripts/desktop-tests\.sh$", {"linux-tests", "sway-newest"}),
     (r"scripts/run-tests\.sh$", {"linux-tests", "macos-tests"}),
     (r"scripts/interop-kdeconnect\.sh$", {"interop"}),
     (r"scripts/interop-android\.sh$", {"android"}),
-    (r"scripts/((gnome|kde)-desktop-test\.(sh|py)|desktop_test\.py)$", {"gnome"}),  # this job tries KDE, too
+    (r"scripts/interop-common\.sh$", {"interop", "android"}),
+    (r"scripts/kde-desktop-test\.(sh|py)$", {"gnome"}),  # this job tries KDE, too
+    (r"scripts/(gnome-desktop-test\.(sh|py)|desktop_test\.py)$", {"gnome", "gnome-newest"}),
+    (r"scripts/fedora\.sh$", {"gnome", "gnome-newest", "sway-newest"}),
+    (r"scripts/newest-desktops\.sh$", {"gnome-newest", "sway-newest"}),
+    (r"scripts/x11-lockers\.sh$", {"x11-lockers"}),
     (r"scripts/budget\.ps1$", {"windows", "windows-app"}),
     (r"scripts/windows-tests\.ps1$", {"windows-tests"}),
     # `windows` looks at their format, too.
@@ -67,7 +78,7 @@ RULES = [
     (r"crates/deskweave/tests/((clipboard|kvm)/)?windows[^/]*\.rs$|crates/deskweave-core/tests/pipe\.rs$", WINDOWS - {"windows-app"}),
     (r"crates/deskweave-ui/src/windows[^/]*\.rs$", {"windows-app"}),
     (r"crates/deskweave/src/clipboard/dib\.rs$", WINDOWS | {"linux-tests"}),  # only Windows uses it
-    (r"crates/deskweave/tests/kvm_capture\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests"}),
+    (r"crates/deskweave/tests/kvm_capture\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests", "x11-lockers"}),
     (r"crates/deskweave/src/mac_(icon|session)\.rs$", {"lint", "features", "linux-tests", "macos-intel", "macos-tests"}),
     # Only the finished image shows whether macOS takes the icon for the app.
     (r"crates/deskweave/src/(mac_panel|bin/deskweave-icon)\.rs$", {"lint", "features", "macos-intel", "macos-tests", "mac-image"}),
@@ -95,12 +106,15 @@ def jobs_of(path):
 
 def plan(files, passed):
     """`files`: lines of `git ls-tree -r` (mode, kind, hash, tab, path). `passed`: entry names."""
-    todo = {}
+    todo, names = {}, {}
     for job, ends in JOBS.items():
         mine = [line for line in files if job in jobs_of(line.split("\t")[1])]
-        name = f"passed-{job}-{hashlib.sha256(chr(10).join(mine).encode()).hexdigest()}"
+        name = names[job] = f"passed-{job}-{hashlib.sha256(chr(10).join(mine).encode()).hexdigest()}"
         if not all(name + end in passed for end in ends):
             todo[job] = name
+    for job, builder in NEWEST.items():
+        if job in todo:
+            todo[builder] = names[builder]
     return todo
 
 
@@ -160,12 +174,16 @@ def self_test():
         "scripts/package-linux.sh": {"app"}, "scripts/try-package.sh": {"app"},
         "scripts/budget.sh": {"minimal", "linux", "macos-intel", "mac-image", "app"},
         "scripts/clipboard-desktop-test.sh": {"linux"},
-        "scripts/desktop-tests.sh": {"linux-tests"},
+        "scripts/desktop-tests.sh": {"linux-tests", "sway-newest"},
         "scripts/run-tests.sh": {"linux-tests", "macos-tests"},
         "scripts/interop-kdeconnect.sh": {"interop"},
         "scripts/interop-android.sh": {"android"},
-        "scripts/gnome-desktop-test.sh": {"gnome"}, "scripts/gnome-desktop-test.py": {"gnome"},
-        "scripts/kde-desktop-test.sh": {"gnome"}, "scripts/kde-desktop-test.py": {"gnome"}, "scripts/desktop_test.py": {"gnome"},
+        "scripts/interop-common.sh": {"interop", "android"},
+        "scripts/gnome-desktop-test.sh": {"gnome", "gnome-newest"}, "scripts/gnome-desktop-test.py": {"gnome", "gnome-newest"},
+        "scripts/kde-desktop-test.sh": {"gnome"}, "scripts/kde-desktop-test.py": {"gnome"}, "scripts/desktop_test.py": {"gnome", "gnome-newest"},
+        "scripts/fedora.sh": {"gnome", "gnome-newest", "linux-tests", "sway-newest"},
+        "scripts/newest-desktops.sh": {"gnome", "gnome-newest", "linux-tests", "sway-newest"},
+        "scripts/x11-lockers.sh": {"linux-tests", "x11-lockers"},
         "scripts/budget.ps1": {"windows", "windows-app"}, "scripts/windows-tests.ps1": {"windows-tests"},
         "crates/deskweave/src/windows_pipe.rs": WINDOWS, "crates/deskweave/tests/windows.rs": {"windows", "windows-tests"},
         "crates/deskweave-core/src/pipe.rs": WINDOWS, "crates/deskweave-core/tests/pipe.rs": {"windows", "windows-tests"},
@@ -177,6 +195,7 @@ def self_test():
         "crates/deskweave/src/clipboard/windows.rs": WINDOWS, "crates/deskweave/src/clipboard/dib.rs": WINDOWS | {"linux-tests"},
         "crates/deskweave/tests/clipboard.rs": tests | {"windows", "windows-tests"}, "crates/deskweave/tests/clipboard/windows.rs": {"windows", "windows-tests"},
         "crates/deskweave/tests/kvm.rs": tests | {"windows", "windows-tests"}, "crates/deskweave/tests/files.rs": tests | {"windows", "windows-tests"},
+        "crates/deskweave/tests/kvm_capture.rs": tests | {"x11-lockers"},
         "crates/deskweave/tests/common/put_program.rs": tests | {"app"} | WINDOWS,
         "crates/deskweave/tests/common/mod.rs": tests | {"windows", "windows-tests"}, "crates/deskweave/tests/pairing.rs": tests | {"windows", "windows-tests"},
         "crates/deskweave/src/kvm/macos.rs": {"lint", "features", "macos-intel", "macos-tests"},
@@ -195,14 +214,14 @@ def self_test():
         "vendor/icu_segmenter_data/Cargo.toml": {"app", "windows-app", "mac-image"},
         "crates/deskweave/src/README.md": ALL - {"mac-image", "gnome"}, "docs/x.rs": ALL, "something/new": ALL,
         "crates/deskweave/src/bin/x11.rs": ALL, "crates/deskweave-core/src/lib.rs": ALL,
-        "rust-toolchain.toml": ALL, "Cargo.lock": ALL, "crates/deskweave/Cargo.toml": ALL, "crates/deskweave/build.rs": ALL, ".github/workflows/ci.yml": ALL, "scripts/ci_plan.py": ALL,
+        "rust-toolchain.toml": ALL, "Cargo.lock": ALL, "crates/deskweave/Cargo.toml": ALL, "crates/deskweave/build.rs": ALL, ".github/workflows/ci.yml": set(JOBS), "scripts/ci_plan.py": set(JOBS),
     }
 
     def tree(path=None, line="100644 blob 2"):
         return [f"{line if p == path else '100644 blob 1'}\t{p}" for p in expected]
 
     first = plan(tree(), [])
-    assert set(first) == ALL and len(set(first.values())) == len(ALL)
+    assert set(first) == set(JOBS) and len(set(first.values())) == len(JOBS)
     passed = [name + end for job, name in first.items() for end in JOBS[job]]
     assert plan(tree(), passed) == {}
     for path, jobs in expected.items():
@@ -216,6 +235,8 @@ def self_test():
         for end in JOBS[job]:
             half = [name for name in passed if not name.endswith(end)]
             assert set(plan(tree(), half)) == {job}, "both systems must have passed"
+    for job, builder in NEWEST.items():
+        assert set(plan(tree(), [name for name in passed if f"-{job}-" not in name])) == {job, builder}, "it needs what that job builds"
 
     # Whose entries count, with a made-up GitHub.
     with tempfile.TemporaryDirectory() as folder:
@@ -259,7 +280,7 @@ def self_test():
     workflow = (root / ".github/workflows/ci.yml").read_text()
     jobs = dict(re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", workflow.split("\njobs:\n")[1]))
     always = {"plan", "deny", "macos-arm-tests", "macos-15-icon", "windows-arm-tests", "all-checks"}
-    assert set(jobs) - always == ALL, set(jobs) ^ always ^ ALL
+    assert set(jobs) - always == set(JOBS), set(jobs) ^ always ^ set(JOBS)
     for job, ends in JOBS.items():
         uses = re.findall(r"^    if: fromJSON\(needs\.plan\.outputs\.todo\)\['([\w-]+)'\]$", jobs[job], re.M)
         saves = re.findall(r"^          key: \$\{\{ fromJSON\(needs\.plan\.outputs\.todo\)\['([\w-]+)'\] \}\}", jobs[job], re.M)
@@ -270,7 +291,7 @@ def self_test():
         if len(ends) > 1:
             systems = re.search(r"^        (?:os|target): \[(.*)\]", jobs[job], re.M)[1].split(", ")
             assert ["-" + system for system in systems] == ends, job
-    assert set(re.search(r"needs: \[(.*)\]", jobs["all-checks"])[1].split(", ")) == ALL | {"plan", "deny"}
+    assert set(re.search(r"needs: \[(.*)\]", jobs["all-checks"])[1].split(", ")) == set(JOBS) | {"plan", "deny"}
     # A feature that comes to Windows must also start the Windows jobs.
     on_windows = re.search(r"^  WINDOWS_FEATURES: (.*)$", workflow, re.M)[1].split(",")
     assert {"mdns", "notifications", "icon"} <= set(on_windows)
@@ -286,15 +307,21 @@ def self_test():
     assert all("    if: github.event_name == 'workflow_dispatch'\n" in jobs[job] for job in ("macos-arm-tests", "macos-15-icon", "windows-arm-tests"))
     assert all(f'wait "${name}" || failed=1\n' in jobs["mac-image"] for name in ["daemon", "licences"])
     assert '          exit "$failed"\n' in jobs["mac-image"]
+    # A Mac that locks its screen: always, and last, as nothing unlocks it again.
+    lock = "      - run: DESKWEAVE_TEST_LOCK=macos cargo test --test kvm --locked when_a_mac_locks -- --nocapture\n      - uses: actions/cache/save@"
+    assert lock in jobs["macos-tests"]
+    assert "fn the_pointer_comes_home_when_a_mac_locks()" in (root / "crates/deskweave/tests/kvm.rs").read_text()
+    for job, builder in NEWEST.items():
+        assert f"    needs: [plan, {builder}]\n" in jobs[job]
     main = "      - if: github.ref == 'refs/heads/main'\n        "
     assert jobs["all-checks"].index("jq -e") < jobs["all-checks"].index("touch stored")
     assert f"{main}run: touch stored\n{main}uses: actions/cache/save@" in jobs["all-checks"]
     assert jobs["all-checks"].rstrip().endswith("path: stored\n          key: ${{ needs.plan.outputs.stored }}")
     question = re.search(r"jq -e '(.*?)' <<<", jobs["all-checks"], re.S)[1]
     for change, good in [({}, True), ({"lint": "skipped"}, True), ({"mac-image": "skipped"}, False), ({"lint": "failure"}, False),
-                         ({"mac-image": "cancelled"}, False), ({"plan": "skipped"}, False), ({"deny": "skipped"}, False)]:
-        needs = {job: {"result": change.get(job, "success"), "outputs": {}} for job in ALL | {"plan", "deny"}}
-        needs["plan"]["outputs"]["todo"] = '{"mac-image": "x"}'
+                         ({"mac-image": "cancelled"}, False), ({"gnome-newest": "skipped"}, False), ({"plan": "skipped"}, False), ({"deny": "skipped"}, False)]:
+        needs = {job: {"result": change.get(job, "success"), "outputs": {}} for job in set(JOBS) | {"plan", "deny"}}
+        needs["plan"]["outputs"]["todo"] = '{"mac-image": "x", "gnome-newest": "x"}'
         answer = subprocess.run(["jq", "-e", question], input=json.dumps(needs), capture_output=True, text=True)
         assert (answer.returncode == 0) == good, change
 

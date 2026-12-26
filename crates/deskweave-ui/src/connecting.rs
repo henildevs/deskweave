@@ -12,7 +12,7 @@ const LOOKS: Duration = Duration::from_secs(4);
 /// Somebody was asked whether both show the same code, and which.
 fn question<'a>(open: &'a Open, yes: &str) -> Option<(&'a Other, String)> {
     match open {
-        Open::Pair(Step::Code(it, one, two)) => Some((it, format!("{one}{two}"))),
+        Open::Pair(Step::Code(it, one, two, _)) => Some((it, format!("{one}{two}"))),
         Open::Pair(Step::Waiting(it, _)) => Some((it, yes.into())),
         _ => None,
     }
@@ -58,8 +58,10 @@ impl Desk {
         let is_free = match &self.open {
             Open::Map => true,
             Open::Pair(step) => {
-                !matches!(step, Code(..) | Waiting(..) | What(_) | There(_) | Try(_))
-                    && !matches!(step, Stopped(.., Some(_)))
+                !matches!(
+                    step,
+                    Code(..) | Waiting(..) | What(_) | Where(_) | There(_) | Try(_)
+                ) && !matches!(step, Stopped(.., Some(_)))
             }
             _ => false,
         };
@@ -82,7 +84,7 @@ impl Desk {
             Code(..) | Waiting(..) if is_waiting(&&device) => {
                 let asked = device["pair_state"] != "requested_by_peer";
                 let shown = match step {
-                    Code(_, one, two) => one + &two,
+                    Code(_, one, two, _) => one + &two,
                     _ => self.yes.clone(),
                 };
                 if device["verification"] != shown || asked != self.asked {
@@ -97,7 +99,9 @@ impl Desk {
                     self.accept(it.clone());
                 }
             }
-            Code(it, ..) | Waiting(it, _) | What(it) | There(it) | Try(it) if !is_paired => {
+            Code(it, ..) | Waiting(it, _) | What(it) | Where(it) | There(it) | Try(it)
+                if !is_paired =>
+            {
                 let soon = Instant::now() + Duration::from_secs(2);
                 let is_late = self.ends.is_some_and(|ends| ends <= soon);
                 let (what, why) = if was_asked && device["connected"] != true {
@@ -118,35 +122,59 @@ impl Desk {
                     self.stopped(it, "clock", "", Some(String::new()));
                 }
             }
+            // It was answered on the other side, or here a moment ago.
+            Where(it) if answers::place(all, &id) != Place::Nowhere => {
+                self.open = Open::Pair(There(it));
+            }
             There(it) => {
                 let theirs = |word| answers::they_allow(&device, word) == Some(true);
-                if self.trouble(&id) {
-                    self.open = Open::Device(id);
+                let mouse = theirs("control") || theirs("be-controlled");
+                if self.wants_place(&id) {
+                    // It may be about to tell what somebody chose there.
+                    if !mouse || answers::has_told(all, &device) {
+                        self.open = Open::Pair(Where(it));
+                    }
                 } else if theirs("control") && answers::is_on(&device, "control") {
                     self.open = Open::Pair(Try(it));
-                } else if ["control", "be-controlled", "clipboard", "files"]
-                    .into_iter()
-                    .any(theirs)
-                {
+                } else if mouse || theirs("clipboard") || theirs("files") {
                     self.open = Open::Device(id);
                 }
             }
-            // The device says what is wrong, and what to do.
-            Try(_) if self.trouble(&id) => self.open = Open::Device(id),
-            Try(it) if all["kvm"]["device"] == id => {
-                self.open = match all["kvm"]["state"].as_str() {
-                    Some("driving") => Open::Pair(Worked(it)),
-                    _ => Open::Device(id),
-                }
+            // While the other one is here, the page says how to take this computer back, and then goes on.
+            Try(it) if all["kvm"]["device"] == id && all["kvm"]["state"] == "driving" => {
+                self.open = Open::Pair(Worked(it));
             }
             _ => {}
         }
     }
 
-    /// Something is wrong with a device, for example a permission of macOS is missing.
-    fn trouble(&self, id: &str) -> bool {
+    /// A press on a computer on the map. Only if connecting was left in the middle, it goes on there.
+    pub(super) fn open_device(&mut self, id: String) {
+        if self.unfinished.as_ref() == Some(&id) && matches!(self.open, Open::Map | Open::Device(_))
+        {
+            return self.guide(id);
+        }
+        self.open = Open::Device(id);
+    }
+
+    /// The next step of connecting with it, or its page if there is none.
+    pub(super) fn guide(&mut self, id: String) {
         let known = self.known();
-        known.device(id).is_some_and(|d| d.problem.is_some())
+        let step = known.device(&id).and_then(|d| step_left(&known, d));
+        self.open = match step {
+            Some(step) => Open::Pair(step(answers::other(&self.all, &id))),
+            None => Open::Device(id),
+        };
+    }
+
+    /// This computer may control it, but nobody has said where it stands.
+    fn wants_place(&self, id: &str) -> bool {
+        answers::is_on(entry(&self.all, id), "control") && self.has_room_for(id)
+    }
+
+    fn has_room_for(&self, id: &str) -> bool {
+        let known = self.known();
+        known.device(id).is_some_and(|d| has_room(&known, d))
     }
 
     /// The first device that is not connected with us and that nobody said no to.
@@ -162,7 +190,7 @@ impl Desk {
         let code = answers::text(&device["verification"]);
         let (one, two) = code.split_at_checked(4).unwrap_or((&code, ""));
         let it = answers::other(&self.all, &answers::text(&device["id"]));
-        self.open = Open::Pair(Step::Code(it, one.into(), two.into()));
+        self.open = Open::Pair(Step::Code(it, one.into(), two.into(), 1.0));
     }
 
     fn until(&mut self, device: &Value) {
@@ -194,6 +222,13 @@ impl Desk {
         self.hide();
         self.turned = Instant::now();
         let turn = self.turned;
+        match &self.open {
+            Open::Pair(What(it) | Where(it) | There(it)) => self.unfinished = Some(it.id.clone()),
+            // "Let me choose" and "Later" lead to its page.
+            Open::Pair(Try(_) | Worked(_)) => self.unfinished = None,
+            Open::Device(id) if self.unfinished.as_ref() == Some(id) => self.unfinished = None,
+            _ => {}
+        }
         if let Some((it, code)) = question(was, &self.yes)
             && !matches!(
                 self.open,
@@ -243,7 +278,7 @@ impl Desk {
                 });
             }
             Open::Pair(PhoneSteps) => self.press(vec![("refresh", json!({}))], |_, _| {}),
-            Open::Pair(Waiting(..)) => tick(turn),
+            Open::Pair(Code(..) | Waiting(..)) => tick(turn),
             _ => {}
         }
     }
@@ -368,7 +403,7 @@ impl Desk {
 
     /// Yes, the codes are the same.
     pub(super) fn same(&mut self) {
-        let Open::Pair(Step::Code(it, one, two)) = self.open.clone() else {
+        let Open::Pair(Step::Code(it, one, two, _)) = self.open.clone() else {
             return;
         };
         let device = entry(&self.all, &it.id);
@@ -393,27 +428,23 @@ impl Desk {
         });
     }
 
-    /// Everything that the page names. The one who asked gets the other computer on the right, the
-    /// other one on the left, so that both agree.
+    /// Everything that the page names.
     pub(super) fn all_three(&mut self, id: String) {
-        let known = self.known();
-        let words = together(&known, &id);
-        let mut steps = vec![("allow", json!({ "id": id, "features": words }))];
-        let first = if self.asked {
-            Place::Right
-        } else {
-            Place::Left
-        };
-        let is_free = |place: &Place| known.devices.iter().all(|d| d.place != *place);
-        let place = [first].into_iter().chain(PLACES).find(is_free);
-        let has_none = known.device(&id).is_some_and(|d| d.place == Place::Nowhere);
-        if has_none
-            && words.contains(&"control")
-            && let Some(place) = place
-        {
-            steps.push(("kvm", moved(&self.all, &id, place)));
-        }
-        self.open = Open::Pair(Step::There(answers::other(&self.all, &id)));
+        let words = together(&self.known(), &id);
+        let it = answers::other(&self.all, &id);
+        // Who is the first to say yes says also where it stands. After that the other side knows it.
+        let mouse = ["control", "be-controlled"];
+        let device = entry(&self.all, &id);
+        let is_first = !mouse
+            .iter()
+            .any(|word| answers::they_allow(device, word) == Some(true));
+        self.open = Open::Pair(
+            match words.contains(&"control") && is_first && self.has_room_for(&id) {
+                true => Step::Where(it),
+                false => Step::There(it),
+            },
+        );
+        let steps = vec![("allow", json!({ "id": id, "features": words }))];
         self.press(steps, move |desk, said| {
             desk.complain(said);
             if desk.bar.is_some() {
@@ -422,18 +453,19 @@ impl Desk {
         });
     }
 
-    /// What is open. Only while it waits for a yes the time runs.
+    /// What is open. Only while somebody has to say yes the time runs.
     pub(super) fn shown(&self) -> Open {
-        match &self.open {
-            Open::Pair(Step::Waiting(it, _)) => {
-                let left = |ends: Instant| ends.saturating_duration_since(Instant::now());
-                let left = self
-                    .ends
-                    .map_or(ANSWER_TIME, |ends| left(ends).as_secs_f32());
-                Open::Pair(Step::Waiting(it.clone(), (left / ANSWER_TIME).min(1.0)))
-            }
-            open => open.clone(),
+        #[cfg(test)]
+        self.drawn.set(self.drawn.get() + 1);
+        let left = |ends: Instant| ends.saturating_duration_since(Instant::now());
+        let left = self
+            .ends
+            .map_or(ANSWER_TIME, |ends| left(ends).as_secs_f32());
+        let mut open = self.open.clone();
+        if let Open::Pair(Step::Code(.., time) | Step::Waiting(_, time)) = &mut open {
+            *time = (left / ANSWER_TIME).min(1.0);
         }
+        open
     }
 }
 
@@ -446,14 +478,14 @@ mod tests {
     fn who_asks_is_shown_with_the_code() {
         let mut desk = desk(Step::Looking, asks("9B4F21C7"));
         desk.follow();
-        let Open::Pair(Step::Code(it, one, two)) = &desk.open else {
+        let Open::Pair(Step::Code(it, one, two, _)) = &desk.open else {
             panic!("no code");
         };
         assert_eq!((&*it.name, &**one, &**two), ("laptop", "9B4F", "21C7"));
         // Another request came in its place: this one was not seen yet.
         *desk.first() = asks("00000000");
         desk.follow();
-        assert!(matches!(&desk.open, Open::Pair(Step::Code(_, one, _)) if one == "0000"));
+        assert!(matches!(&desk.open, Open::Pair(Step::Code(_, one, ..)) if one == "0000"));
         assert!(!desk.asked);
         desk.first()["verification"] = json!(null);
         desk.follow();
@@ -624,7 +656,7 @@ mod tests {
     fn a_yes_waits_for_the_other_side_and_goes_out_once_with_its_code() {
         let mut device = asks("9B4F21C7");
         device["pair_state"] = json!("requested");
-        let code = Step::Code(other_one(), "9B4F".into(), "21C7".into());
+        let code = Step::Code(other_one(), "9B4F".into(), "21C7".into(), 1.0);
         let mut desk = desk(code, device);
         (desk.asked, desk.turned) = (true, Instant::now() - READ);
         desk.act(Act::Same, "b 9B4F 21C7");
@@ -640,10 +672,47 @@ mod tests {
     }
 
     #[test]
+    fn the_time_is_seen_before_and_after_the_yes() {
+        let code = Step::Code(other_one(), "9B4F".into(), "21C7".into(), 1.0);
+        for step in [code, Step::Waiting(other_one(), 1.0)] {
+            let mut desk = desk(step, asks("9B4F21C7"));
+            for (left, from, to) in [(None, 1.0, 1.0), (Some(15), 0.4, 0.5), (Some(0), 0.0, 0.0)] {
+                desk.ends = left.map(|left| Instant::now() + Duration::from_secs(left));
+                let time = view(&desk.known(), &desk.shown()).right.said.time;
+                assert!((from..=to).contains(&time), "{left:?}: {time}");
+            }
+        }
+    }
+
+    /// The bar is drawn again each second, and nothing is once that page is gone.
+    #[test]
+    fn the_time_runs_only_while_it_is_seen() {
+        let code = Step::Code(other_one(), "9B4F".into(), "21C7".into(), 1.0);
+        on_the_clock(desk(Step::Looking, asks("9B4F21C7")));
+        let drawn = || ask(|desk| desk.drawn.replace(0));
+        for step in [code, Step::Waiting(other_one(), 1.0)] {
+            with(|desk| desk.open = Open::Pair(step));
+            drawn();
+            for _ in 0..3 {
+                after(1);
+                assert_eq!(drawn(), 1);
+            }
+            with(|desk| {
+                desk.open = Open::Map;
+                desk.turned = Instant::now();
+            });
+            after(1);
+            drawn();
+            after(5);
+            assert_eq!(drawn(), 0);
+        }
+    }
+
+    #[test]
     fn a_yes_of_the_other_side_alone_changes_nothing_here() {
         let mut device = asks("9B4F21C7");
         device["pair_state"] = json!("accepted_by_peer");
-        let code = Step::Code(other_one(), "9B4F".into(), "21C7".into());
+        let code = Step::Code(other_one(), "9B4F".into(), "21C7".into(), 1.0);
         let mut desk = desk(code.clone(), device);
         desk.asked = true;
         desk.follow();
@@ -659,7 +728,7 @@ mod tests {
 
     #[test]
     fn it_says_whose_yes_was_missing() {
-        let code = Step::Code(other_one(), "9B4F".into(), "21C7".into());
+        let code = Step::Code(other_one(), "9B4F".into(), "21C7".into(), 1.0);
         let waiting = Step::Waiting(other_one(), 0.0);
         let mut there = asks("");
         there["pair_state"] = json!("not_paired");
@@ -692,7 +761,7 @@ mod tests {
             let mut desk = desk(Step::Found(other_one()), device);
             desk.turned -= SEEN;
             desk.act(Act::Connect, "b");
-            assert!(matches!(&desk.open, Open::Pair(Step::Code(_, one, _)) if one == "9B4F"));
+            assert!(matches!(&desk.open, Open::Pair(Step::Code(_, one, ..)) if one == "9B4F"));
             assert!(desk.asked && desk.tried.is_empty());
         }
     }
@@ -745,18 +814,379 @@ mod tests {
     }
 
     #[test]
-    fn nobody_is_told_to_try_it_without_the_permission() {
+    fn a_missing_permission_is_said_in_the_step_and_then_it_goes_on() {
         let mut device = asks("");
         (device["paired"], device["offers"]) = (json!(true), json!(["be-controlled"]));
         device["features"] = json!({ "kvm-receive": "on" });
         for step in [Step::There(other_one()), Step::Try(other_one())] {
             let mut desk = desk(step.clone(), device.clone());
+            let seen = |desk: &Desk| {
+                let left = view(&desk.known(), &desk.shown()).left;
+                let presses: Vec<_> = left.presses.iter().map(|p| p.text.to_string()).collect();
+                (left.said.title.to_string(), presses)
+            };
+            let before = seen(&desk);
+            for (kvm, why, button) in [
+                (json!({ "why": "portal_asks" }), "portal_asks", None),
+                (
+                    json!({ "why": "portal_refused" }),
+                    "portal_refused",
+                    Some(w::ASK_AGAIN),
+                ),
+                (
+                    json!({ "why": "no_permission" }),
+                    "no_permission",
+                    Some(w::TRY_AGAIN),
+                ),
+            ] {
+                desk.all["kvm"] = kvm;
+                desk.follow();
+                assert!(desk.open == Open::Pair(step.clone()), "{why}");
+                let (title, presses) = seen(&desk);
+                assert_eq!(title, w::why(why).expect("known").0);
+                let should: Vec<_> = button.into_iter().chain([w::LATER]).collect();
+                assert_eq!(presses, should);
+            }
+            desk.act(Act::Choice, "be-controlled again");
+            assert_eq!(
+                desk.tried[0],
+                ("deny", json!({ "id": "b", "features": ["be-controlled"] }))
+            );
+            // Files that cannot be saved do not keep the mouse from being tried.
+            desk.all["kvm"] = json!({});
+            desk.all["files"] = json!({ "why": "folder_missing" });
             desk.follow();
-            assert!(desk.open == Open::Pair(step));
-            desk.all["kvm"] = json!({ "why": "no_permission", "reason": "" });
-            desk.follow();
-            assert!(desk.open == Open::Device("b".into()));
+            assert!(desk.open == Open::Pair(step) && seen(&desk) == before);
         }
+    }
+
+    /// Who is asked for the place: the first to say yes, once, and the other one only if it is not told.
+    #[test]
+    fn where_it_stands_is_asked_once() {
+        let words = json!(["control", "clipboard", "files", "be-controlled"]);
+        let features =
+            json!({ "clipboard": "on", "files-send": "on", "kvm-send": "on", "kvm-receive": "on" });
+        let start = |they: Value| {
+            let mut device = asks("");
+            (device["paired"], device["pair_state"]) = (json!(true), json!("paired"));
+            (device["offers"], device["theyAllow"]) = (words.clone(), they);
+            let mut desk = desk(Step::What(other_one()), device);
+            desk.all["features"] = json!({ "features": [{ "id": "kvm-send", "state": "off" }] });
+            desk.all["kvm"] = json!({ "state": "home", "neighbours": {}, "told": { "b": null } });
+            desk.turned -= SEEN;
+            desk.act(Act::All, "b");
+            assert_eq!(
+                desk.tried,
+                [("allow", json!({ "id": "b", "features": words }))],
+                "no place is guessed"
+            );
+            desk.first()["features"] = features.clone();
+            answer(&mut desk, Ok(json!({})));
+            desk
+        };
+        let is = |desk: &Desk, step: fn(Other) -> Step| {
+            let Open::Pair(now) = &desk.open else {
+                return false;
+            };
+            let is_it = std::mem::discriminant(now) == std::mem::discriminant(&step(other_one()));
+            is_it && opened(&desk.open) == "b"
+        };
+
+        // Nobody has said anything there.
+        let mut desk = start(json!([]));
+        assert!(is(&desk, Step::Where));
+        desk.follow();
+        assert!(is(&desk, Step::Where), "it waits for an answer");
+        desk.act(Act::Place, "2");
+        assert_eq!(desk.tried[1], ("kvm", json!({ "places": { "top": "b" } })));
+        answer(&mut desk, Ok(json!({})));
+        desk.follow();
+        assert!(is(&desk, Step::There));
+        desk.first()["theyAllow"] = json!(["kvm-send", "kvm-receive"]);
+        desk.follow();
+        assert!(is(&desk, Step::Try));
+
+        // It has said yes before us, so it also knows where we stand. The link starts again before we hear it.
+        let mut desk = start(json!(["kvm-send", "kvm-receive"]));
+        assert!(is(&desk, Step::There));
+        desk.first()["connected"] = json!(false);
+        desk.follow();
+        assert!(is(&desk, Step::There));
+        desk.first()["connected"] = json!(true);
+        desk.all["kvm"]["told"] = json!({ "b": null });
+        desk.follow();
+        assert!(is(&desk, Step::There), "it is about to tell");
+        desk.all["kvm"]["told"] = json!({ "b": "left" });
+        desk.all["kvm"]["neighbours"] = json!({ "left": "b" });
+        desk.follow();
+        assert!(is(&desk, Step::Try));
+
+        // Nobody has chosen there, or it cannot say it.
+        for told in [json!({ "b": "none" }), json!({})] {
+            let mut desk = start(json!(["kvm-send", "kvm-receive"]));
+            desk.all["kvm"]["told"] = told;
+            desk.follow();
+            assert!(is(&desk, Step::Where));
+            // Somebody there was faster than we here.
+            desk.all["kvm"]["neighbours"] = json!({ "left": "b" });
+            desk.follow();
+            assert!(is(&desk, Step::There));
+        }
+    }
+
+    /// From the choices to the first crossing, with what the service says on each system meanwhile.
+    #[test]
+    fn every_system_leads_to_the_first_crossing() {
+        for (backend, asks_first, whys) in [
+            ("x11", false, &[][..]),
+            (
+                "portal",
+                true,
+                &["portal_asks", "portal_refused", "portal_asks"][..],
+            ),
+            ("macos", false, &["no_permission"][..]),
+        ] {
+            let mut device = asks("");
+            (device["paired"], device["pair_state"]) = (json!(true), json!("paired"));
+            device["offers"] = json!(["control", "clipboard", "files"]);
+            let mut desk = desk(Step::What(other_one()), device);
+            desk.all["features"] = json!({ "features": [{ "id": "kvm-send", "state": "on" }] });
+            let mut kvm = json!({ "state": "home", "backend": backend, "neighbours": {}, "told": { "b": null } });
+            kvm["asks"] = json!(asks_first);
+            desk.all["kvm"] = kvm;
+            let page = |desk: &Desk| view(&desk.known(), &desk.shown());
+            let said = page(&desk).right.said.text.to_string();
+            let warns = said.contains("desktop then asks") || said.contains("macOS may then");
+            // What macOS says before is in the program for macOS only.
+            let should = asks_first || cfg!(target_os = "macos");
+            assert_eq!(warns, should, "{backend}: {said}");
+
+            desk.turned -= SEEN;
+            desk.act(Act::All, "b");
+            desk.first()["features"] =
+                json!({ "clipboard": "on", "files-send": "on", "kvm-send": "on" });
+            answer(&mut desk, Ok(json!({})));
+            assert_eq!(page(&desk).left.said.title, w::WHERE, "{backend}");
+            desk.act(Act::Place, "1");
+            answer(&mut desk, Ok(json!({})));
+            desk.all["kvm"]["neighbours"] = json!({ "right": "b" });
+            desk.first()["theyAllow"] = json!(["kvm-send"]);
+            for why in whys {
+                desk.all["kvm"]["captureWhy"] = json!(why);
+                desk.follow();
+                assert_eq!(
+                    page(&desk).left.said.title,
+                    w::why(why).expect("known").0,
+                    "{backend}"
+                );
+            }
+            desk.all["kvm"]["captureWhy"] = json!(null);
+            desk.follow();
+            assert_eq!(page(&desk).left.said.title, w::TRY, "{backend}");
+            (desk.all["kvm"]["state"], desk.all["kvm"]["device"]) = (json!("driving"), json!("b"));
+            desk.follow();
+            assert!(
+                matches!(&desk.open, Open::Pair(Step::Worked(it)) if it.id == "b"),
+                "{backend}"
+            );
+        }
+    }
+
+    #[test]
+    fn two_answers_at_once_are_said_and_one_press_ends_it() {
+        let mut desk = beside_with(json!({ "kvm-send": "on" }));
+        desk.first()["offers"] = json!(["control"]);
+        desk.first()["theyAllow"] = json!(["kvm-send"]);
+        desk.open = Open::Pair(Step::Try(other_one()));
+        desk.all["kvm"] = json!({ "neighbours": { "right": "b" }, "told": { "b": "left" } });
+        desk.follow();
+        let left = view(&desk.known(), &desk.shown()).left;
+        assert_eq!(left.said.title, w::BOTH_DIFFER);
+        let press = left.presses[0].clone();
+        assert_eq!(press.text, "Put it on the left");
+        desk.act(press.act, &press.of);
+        assert_eq!(desk.tried, [("kvm", json!({ "places": { "left": "b" } }))]);
+        assert_ne!(
+            view(&desk.known(), &desk.shown()).left.said.title,
+            w::BOTH_DIFFER
+        );
+        // The map says it, too. Not while a pointer is away: then the place there only waits.
+        desk.all["kvm"]["neighbours"] = json!({ "right": "b" });
+        let line = |desk: &Desk| view(&desk.known(), &Open::Map).devices[1].line.to_string();
+        assert_eq!(line(&desk), w::short(w::BOTH_DIFFER));
+        (desk.all["kvm"]["state"], desk.all["kvm"]["device"]) = (json!("driving"), json!("b"));
+        assert_eq!(line(&desk), "");
+    }
+
+    /// Whoever reads it knows at once who says what, and the button says what it does.
+    #[test]
+    fn who_says_what_is_clear_in_all_directions() {
+        let turned = ["right", "left", "bottom", "top"];
+        for (i, (there, here)) in ["left", "right", "top", "bottom"]
+            .into_iter()
+            .zip(turned)
+            .enumerate()
+        {
+            let mut desk = beside_with(json!({ "kvm-send": "on" }));
+            desk.first()["name"] = json!("MacBook");
+            desk.first()["offers"] = json!(["control"]);
+            desk.first()["theyAllow"] = json!(["kvm-send"]);
+            let mut kvm = json!({ "neighbours": {}, "told": { "b": there } });
+            kvm["neighbours"][here] = json!("b");
+            desk.all["kvm"] = kvm;
+            let known = desk.known();
+            let problem = known
+                .device("b")
+                .and_then(|d| d.problem.clone())
+                .expect("they differ");
+            let words = [
+                ("on the left", "on the right"),
+                ("on the right", "on the left"),
+                ("above", "below"),
+                ("below", "above"),
+            ][i];
+            let says = format!(
+                "\u{2068}MacBook\u{2069} says it is {}. Here it is {}.",
+                words.0, words.1
+            );
+            assert_eq!(problem.text, says);
+            assert_eq!(problem.press.text, format!("Put it {}", words.0));
+        }
+    }
+
+    /// The other one may come over first. Then this page says how to get this computer back, and goes on after it.
+    #[test]
+    fn a_guest_does_not_end_the_guide() {
+        let mut desk = beside_with(json!({ "kvm-send": "on", "kvm-receive": "on" }));
+        desk.first()["offers"] = json!(["control", "be-controlled"]);
+        desk.all["features"] = json!({ "features": [{ "id": "kvm-send", "state": "on" }] });
+        desk.open = Open::Pair(Step::Try(other_one()));
+        let title = |desk: &Desk| {
+            view(&desk.known(), &desk.shown())
+                .left
+                .said
+                .title
+                .to_string()
+        };
+        let kvm = |state: &str| json!({ "state": state, "device": "b", "neighbours": { "right": "b" }, "backend": "x11" });
+        for (state, says) in [("driven", w::DRIVEN), ("home", w::TRY)] {
+            desk.all["kvm"] = kvm(state);
+            desk.follow();
+            assert_eq!(title(&desk), says);
+        }
+        desk.all["kvm"] = kvm("driving");
+        desk.follow();
+        assert!(desk.open == Open::Pair(Step::Worked(other_one())));
+        let right = view(&desk.known(), &desk.shown()).right.said;
+        assert_eq!(right.text, w::COME_BACK, "the way back");
+    }
+
+    /// A computer that may do this, and where it stands. The app knows of no connecting that was left.
+    fn paired(features: Value, places: Value) -> Desk {
+        let mut desk = beside_with(features);
+        desk.first()["offers"] = json!(["control", "clipboard"]);
+        desk.all["features"] = json!({ "features": [{ "id": "kvm-send", "state": "on" }] });
+        desk.all["kvm"] = json!({ "neighbours": places });
+        desk.open = Open::Map;
+        desk
+    }
+
+    /// Presses, and what is open then.
+    fn opens(desk: &mut Desk, act: Act) -> &'static str {
+        let was = desk.open.clone();
+        desk.act(act, "b");
+        if desk.open != was {
+            desk.entered(&was);
+        }
+        match &desk.open {
+            Open::Map => "map",
+            Open::Pair(Step::What(it)) if it.id == "b" => "what",
+            Open::Pair(Step::Where(it)) if it.id == "b" => "where",
+            Open::Device(id) if id == "b" => "device",
+            _ => "another",
+        }
+    }
+
+    fn has_a_way_back(desk: &Desk) -> bool {
+        let right = view(&desk.known(), &desk.shown()).right;
+        right.presses.iter().any(|p| p.act == Act::Guide)
+    }
+
+    #[test]
+    fn who_left_in_the_middle_goes_on_from_the_map_until_it_is_answered() {
+        for (features, step, later) in [
+            (json!({}), "what", Act::Choose),
+            (json!({ "kvm-send": "on" }), "where", Act::Choose),
+            (json!({ "kvm-send": "on" }), "where", Act::Done),
+        ] {
+            let mut desk = paired(features, json!({}));
+            assert_eq!(opens(&mut desk, Act::Guide), step);
+            for _ in 0..2 {
+                assert_eq!(opens(&mut desk, Act::Map), "map");
+                assert_eq!(opens(&mut desk, Act::Open), step, "it goes on");
+            }
+            // "Later", or "Let me choose".
+            opens(&mut desk, later);
+            for _ in 0..2 {
+                opens(&mut desk, Act::Map);
+                assert_eq!(opens(&mut desk, Act::Open), "device", "{step}: answered");
+            }
+            assert!(has_a_way_back(&desk));
+            assert_eq!(opens(&mut desk, Act::Guide), step);
+        }
+    }
+
+    /// Everything is off, or it has no place, on purpose: no press on the map leads into the guide.
+    #[test]
+    fn what_is_so_on_purpose_opens_its_page() {
+        let (on, off) = (json!({ "kvm-send": "on" }), json!({}));
+        for (features, places, step) in [
+            (off, json!({}), Some("what")),
+            (on.clone(), json!({}), Some("where")),
+            (on, json!({ "left": "b" }), None),
+            (json!({ "clipboard": "on" }), json!({}), None),
+        ] {
+            let mut desk = paired(features, places);
+            for _ in 0..3 {
+                assert_eq!(opens(&mut desk, Act::Open), "device");
+                assert_eq!(has_a_way_back(&desk), step.is_some());
+                opens(&mut desk, Act::Map);
+            }
+            assert_eq!(opens(&mut desk, Act::Guide), step.unwrap_or("device"));
+        }
+    }
+
+    /// A phone has no such steps, and with one that is away nothing can go on.
+    #[test]
+    fn a_phone_and_who_is_away_get_no_guide() {
+        for (key, value) in [("type", json!("phone")), ("connected", json!(false))] {
+            for features in [json!({}), json!({ "kvm-send": "on" })] {
+                let mut desk = paired(features, json!({}));
+                desk.first()[key] = value.clone();
+                desk.unfinished = Some("b".into());
+                assert_eq!(opens(&mut desk, Act::Open), "device", "{key}");
+                assert!(!has_a_way_back(&desk), "{key}");
+            }
+        }
+    }
+
+    #[test]
+    fn where_it_stands_is_not_taken_away_by_another_request_but_by_a_no() {
+        let mut desk = paired(json!({ "kvm-send": "on" }), json!({}));
+        let where_it_is = Open::Pair(Step::Where(other_one()));
+        desk.open = where_it_is.clone();
+        let mut another = asks("9B4F21C7");
+        another["id"] = json!("c");
+        desk.add(another);
+        desk.follow();
+        assert!(desk.open == where_it_is, "somebody is answering");
+
+        desk.first()["paired"] = json!(false);
+        desk.follow();
+        let Open::Pair(Step::Stopped(it, title, ..)) = &desk.open else {
+            panic!("it is not connected any more");
+        };
+        assert_eq!((&*it.id, &**title), ("b", &*w::no_yes(&it.name)));
     }
 
     #[test]

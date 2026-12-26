@@ -502,6 +502,14 @@ fn incoming_and_no_echo() {
     let sample = "héllo";
     peer.send(&Packet::clipboard(sample));
     wait_for_clipboard(&mode, sample, Duration::from_secs(2));
+    #[cfg(target_os = "linux")]
+    if mode == "wayland" {
+        let out = output(Command::new("wl-paste").arg("-l"));
+        let offered = String::from_utf8(out.stdout).expect("text");
+        for mime in deskweave::clipboard::wayland::TEXT_MIME_PRIORITY {
+            assert!(offered.lines().any(|line| line == *mime), "{offered}");
+        }
+    }
 
     // No echo back within 1 s.
     if let Some(pkt) = peer.recv_clipboard(Duration::from_secs(1)) {
@@ -1893,6 +1901,32 @@ impl X11SlowOwner {
         self.conn.sync().expect("sync");
     }
 
+    fn put(&self, e: x11rb::protocol::xproto::SelectionRequestEvent, kind: u32, bytes: &[u8]) {
+        use x11rb::protocol::xproto::PropMode;
+        use x11rb::wrapper::ConnectionExt as _;
+
+        self.conn
+            .change_property8(PropMode::REPLACE, e.requestor, e.property, kind, bytes)
+            .expect("write");
+        self.conn.sync().expect("sync");
+    }
+
+    fn give(&self, e: x11rb::protocol::xproto::SelectionRequestEvent, kind: u32, bytes: &[u8]) {
+        self.put(e, kind, bytes);
+        self.answer(e, e.property);
+    }
+
+    fn give_types(&self, e: x11rb::protocol::xproto::SelectionRequestEvent, types: &[u32]) {
+        use x11rb::protocol::xproto::{AtomEnum, PropMode};
+        use x11rb::wrapper::ConnectionExt as _;
+
+        let (mode, kind) = (PropMode::REPLACE, AtomEnum::ATOM);
+        self.conn
+            .change_property32(mode, e.requestor, e.property, kind, types)
+            .expect("types");
+        self.answer(e, e.property);
+    }
+
     fn answer(&self, e: x11rb::protocol::xproto::SelectionRequestEvent, property: u32) {
         use x11rb::protocol::xproto::{
             ConnectionExt as _, EventMask, SELECTION_NOTIFY_EVENT, SelectionNotifyEvent,
@@ -1921,6 +1955,17 @@ impl X11SlowOwner {
         attributes.reply().is_ok()
     }
 
+    /// Whether an answer waits there.
+    fn has_answer(&self, window: u32) -> bool {
+        use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
+
+        let property = self
+            .conn
+            .get_property(false, window, self.data, AtomEnum::ANY, 0, 0)
+            .expect("property");
+        property.reply().expect("property").type_ != x11rb::NONE
+    }
+
     /// Whether any program could read what was copied.
     fn can_be_read(&self, window: u32) -> bool {
         use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
@@ -1943,6 +1988,270 @@ fn open_backend() -> (tokio::runtime::Runtime, deskweave::clipboard::Backend) {
     let images = Arc::new(std::sync::atomic::AtomicUsize::new(1000));
     let backend = rt.block_on(async { Backend::open(images, Tasks::default()) });
     (rt, backend)
+}
+
+/// A slow program answers when something else has been copied already. What it says must not count
+/// for the new copy, which is a secret here.
+#[test]
+#[cfg(target_os = "linux")]
+fn each_answer_belongs_to_its_own_copy() {
+    let name = "each_answer_belongs_to_its_own_copy";
+    let Some(_guard) = alone(name).filter(|(mode, _)| mode == "x11") else {
+        return;
+    };
+    // What the old program was asked for, and what it does then.
+    let cases = [
+        ("TARGETS", "refuses"),
+        ("TARGETS", "gives it"),
+        ("UTF8_STRING", "refuses"),
+        ("UTF8_STRING", "gives it"),
+        ("UTF8_STRING", "gives pieces"),
+        ("UTF8_STRING", "has begun with pieces"),
+        ("UTF8_STRING", "is silent"),
+        ("x-kde-passwordManagerHint", "refuses"),
+        ("x-kde-passwordManagerHint", "gives it"),
+    ];
+    // Without any program the X server would start anew after each case.
+    let (first, second) = (X11SlowOwner::start(), X11SlowOwner::start());
+    for (asked, case) in cases {
+        for waits_for in ["the types", "the text"] {
+            reads_the_second_copy(&first, &second, asked, case, waits_for);
+        }
+    }
+}
+
+/// `waits_for`: what the new program still has to say when the old one answers.
+#[cfg(target_os = "linux")]
+fn reads_the_second_copy(
+    first: &X11SlowOwner,
+    second: &X11SlowOwner,
+    asked: &str,
+    case: &str,
+    waits_for: &str,
+) {
+    let about = format!("{asked}, {case}, {waits_for}");
+    let (rt, mut backend) = open_backend();
+    let mut run = || {
+        let soon = Duration::from_millis(5);
+        let next = async { tokio::time::timeout(soon, backend.next_change()).await };
+        rt.block_on(next).ok()
+    };
+    let [targets, text, mark, incr] = [
+        "TARGETS",
+        "UTF8_STRING",
+        "x-kde-passwordManagerHint",
+        "INCR",
+    ]
+    .map(|name| first.atom(name));
+    let mut question = |owner: &X11SlowOwner, target| {
+        common::until_some(&format!("{about}: question {target}"), || {
+            assert!(run().is_none(), "{about}: too early");
+            owner.question().filter(|e| e.target == target)
+        })
+    };
+
+    while first.question().or_else(|| second.question()).is_some() {}
+    first.own();
+    let mut old = question(first, targets);
+    if asked != "TARGETS" {
+        first.give_types(old, &[text, mark]);
+        old = question(first, first.atom(asked));
+    }
+    let mut pieces = vec![];
+    if case == "has begun with pieces" {
+        first.give(old, incr, &[9, 0, 0, 0]);
+        pieces = vec![&b""[..], b"old", b"old"];
+    }
+    second.own();
+    let types = question(second, targets);
+    let mut old_answers = || match (case, asked) {
+        ("refuses", _) => first.answer(old, x11rb::NONE),
+        ("gives it", "TARGETS") => first.give_types(old, &[text]),
+        ("gives it", _) => first.give(old, text, b"old"),
+        ("gives pieces", _) => {
+            first.give(old, incr, &[9, 0, 0, 0]);
+            pieces = vec![&b""[..], b"old", b"old"];
+        }
+        _ => {}
+    };
+    if waits_for == "the types" {
+        old_answers();
+    }
+    second.give_types(types, &[text, mark]);
+    // This question comes first.
+    let is_secret = question(second, mark);
+    let new = common::until_some("the question for the text", || second.question());
+    if waits_for == "the text" {
+        old_answers();
+    }
+    // The next piece, when the one before has been taken.
+    while let Some(piece) = pieces.pop() {
+        common::until_some(&format!("{about}: the piece is taken"), || {
+            assert!(run().is_none(), "{about}: too early");
+            (!first.has_answer(old.requestor)).then_some(())
+        });
+        first.put(old, text, piece);
+    }
+    second.give(new, text, b"new");
+    second.give(is_secret, text, b"secret");
+    let change = common::until_some(&about, &mut run);
+    let got = (change.text.as_deref(), change.concealed);
+    assert_eq!(got, (Some("new"), true), "{about}");
+    rt.block_on(backend.close());
+}
+
+/// It has the mark of a secret, but does not say what is in it.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_mark_that_nobody_explains_is_a_secret() {
+    let name = "a_mark_that_nobody_explains_is_a_secret";
+    let Some(_guard) = alone(name).filter(|(mode, _)| mode == "x11") else {
+        return;
+    };
+    let (rt, mut backend) = open_backend();
+    let owner = X11SlowOwner::start();
+    let [targets, text, mark] =
+        ["TARGETS", "UTF8_STRING", "x-kde-passwordManagerHint"].map(|name| owner.atom(name));
+    owner.own();
+    let change = common::until_some("the copy", || {
+        while let Some(e) = owner.question() {
+            if e.target == targets {
+                owner.give_types(e, &[text, mark]);
+            } else if e.target == text {
+                owner.give(e, text, b"new");
+            } else {
+                owner.answer(e, x11rb::NONE);
+            }
+        }
+        let soon = Duration::from_millis(5);
+        let next = async { tokio::time::timeout(soon, backend.next_change()).await };
+        rt.block_on(next).ok()
+    });
+    assert_eq!(
+        (change.text.as_deref(), change.concealed),
+        (Some("new"), true)
+    );
+}
+
+/// The X server keeps the windows of a killed run only while a program may still answer.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_program_that_ended_without_an_answer_is_forgotten() {
+    let name = "a_program_that_ended_without_an_answer_is_forgotten";
+    let Some(_guard) = alone(name).filter(|(mode, _)| mode == "x11") else {
+        return;
+    };
+    let (rt, mut backend) = open_backend();
+    let mut run = || {
+        let soon = Duration::from_millis(5);
+        let next = async { tokio::time::timeout(soon, backend.next_change()).await };
+        rt.block_on(next).ok()
+    };
+    let silent = X11SlowOwner::start();
+    silent.own();
+    let asker = common::until_some("a question", || {
+        run();
+        silent.question()
+    })
+    .requestor;
+    drop(silent);
+    // More than there are windows to ask with.
+    for text in ["1", "2", "3", "4", "5", "6", "7", "8", "9"] {
+        let _owner = X11Owner::start(&[("UTF8_STRING", text.as_bytes())]);
+        common::until_some("the copy", || {
+            run().filter(|c| c.text.as_deref() == Some(text))
+        });
+    }
+    drop(backend);
+    let other = X11SlowOwner::start();
+    common::wait_until("the window is gone", || !other.is_there(asker));
+}
+
+/// Every program could read it there, and the X server would keep the memory.
+#[test]
+#[cfg(target_os = "linux")]
+fn nothing_stays_where_a_copy_was_read() {
+    let name = "nothing_stays_where_a_copy_was_read";
+    let Some(_guard) = alone(name).filter(|(mode, _)| mode == "x11") else {
+        return;
+    };
+    let (rt, mut backend) = open_backend();
+    let mut run = || {
+        let soon = Duration::from_millis(5);
+        let next = async { tokio::time::timeout(soon, backend.next_change()).await };
+        rt.block_on(next).ok()
+    };
+    let owner = X11SlowOwner::start();
+    let text = owner.atom("UTF8_STRING");
+
+    let too_much = vec![b'a'; 11 << 20];
+    let question = owner.copy(|| _ = run());
+    owner.give(question, text, &too_much);
+    common::wait_until("too much is taken away", || {
+        run();
+        !owner.has_answer(question.requestor)
+    });
+
+    let question = owner.copy(|| _ = run());
+    owner.put(question, text, b"never answered");
+    let _next = X11Owner::start(&[("UTF8_STRING", b"next")]);
+    common::until_some("the next copy", || {
+        run().filter(|c| c.text.as_deref() == Some("next"))
+    });
+    common::wait_until("the old text is taken away", || {
+        run();
+        !owner.has_answer(question.requestor)
+    });
+}
+
+/// It begins to send pieces again and again.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_program_that_never_ends_its_answer_does_not_stop_the_clipboard() {
+    use std::sync::atomic::Ordering;
+    use x11rb::protocol::xproto::PropMode;
+    use x11rb::wrapper::ConnectionExt as _;
+
+    let name = "a_program_that_never_ends_its_answer_does_not_stop_the_clipboard";
+    let Some(_guard) = alone(name).filter(|(mode, _)| mode == "x11") else {
+        return;
+    };
+    let (rt, mut backend) = open_backend();
+    let mut run = || {
+        let next =
+            async { tokio::time::timeout(Duration::from_millis(5), backend.next_change()).await };
+        let _ = rt.block_on(next);
+    };
+    let (first, second) = (X11SlowOwner::start(), X11SlowOwner::start());
+    first.own();
+    let question = common::until_some("a question", || {
+        run();
+        first.question()
+    });
+    let is_over = std::sync::atomic::AtomicBool::new(false);
+    let took = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let (start, incr) = (Instant::now(), first.atom("INCR"));
+            while !is_over.load(Ordering::Relaxed) && start.elapsed() < Duration::from_secs(8) {
+                let (window, property) = (question.requestor, question.property);
+                let mode = PropMode::REPLACE;
+                let written =
+                    first
+                        .conn
+                        .change_property8(mode, window, property, incr, &[9, 0, 0, 0]);
+                written.expect("write");
+                first.conn.sync().expect("sync");
+            }
+        });
+        second.own();
+        let start = Instant::now();
+        while second.question().is_none() && start.elapsed() < Duration::from_secs(8) {
+            run();
+        }
+        is_over.store(true, Ordering::Relaxed);
+        start.elapsed()
+    });
+    assert!(took < Duration::from_secs(4), "asked after {took:?}");
 }
 
 /// GNOME Shell crashes if it refuses a question of a window that is gone.

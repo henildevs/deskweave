@@ -136,6 +136,9 @@ struct Desk {
     ends: Option<Instant>,
     /// Found, but not the one that was looked for.
     skip: Vec<String>,
+    /// Connecting with this one was left before the last answer. Only the last one, and only while the app runs: on the
+    /// page of any other a button leads there.
+    unfinished: Option<String>,
     /// It was found, but the user looks for another one.
     other_than: Option<String>,
     /// It asks soon whether macOS allows it by now.
@@ -162,6 +165,8 @@ struct Desk {
     /// How often it asked by itself.
     #[cfg(test)]
     looked: std::cell::Cell<u32>,
+    #[cfg(test)]
+    drawn: std::cell::Cell<u32>,
     /// What waits for the answers to them, and for the dialog.
     #[cfg(test)]
     waits: Vec<Then<Vec<Result<Value, No>>>>,
@@ -416,6 +421,7 @@ fn opened(open: &Open) -> String {
             | Stopped(it, ..)
             | Waiting(it, _)
             | What(it)
+            | Where(it)
             | There(it)
             | Try(it)
             | Worked(it),
@@ -478,6 +484,7 @@ impl Desk {
             turned: Instant::now(),
             ends: None,
             skip: Vec::new(),
+            unfinished: None,
             other_than: None,
             asks_again: false,
             speed: None,
@@ -494,6 +501,8 @@ impl Desk {
             gave: Vec::new(),
             #[cfg(test)]
             looked: std::cell::Cell::default(),
+            #[cfg(test)]
+            drawn: std::cell::Cell::default(),
             #[cfg(test)]
             waits: Vec::new(),
             #[cfg(test)]
@@ -866,8 +875,13 @@ impl Desk {
             Act::None if of == "lost" => self.lost = self.all["kvm"]["lastEnd"].clone(),
             Act::None => {}
             Act::Close => quit(),
-            Act::Map | Act::Cancel | Act::Done => self.open = Open::Map,
-            Act::Open => self.open = Open::Device(of.into()),
+            Act::Map | Act::Cancel => self.open = Open::Map,
+            Act::Done => {
+                self.unfinished = None;
+                self.open = Open::Map;
+            }
+            Act::Open => self.open_device(of.into()),
+            Act::Guide => self.guide(of.into()),
             Act::Settings => self.open = Open::Settings,
             Act::Keys => self.open = Open::Keys,
             Act::Edit => self.open = Open::Edit(id),
@@ -882,6 +896,14 @@ impl Desk {
                 self.open = Open::Pair(Differs(answers::other(&self.all, &id), false));
             }
             Act::All => self.all_three(id),
+            // What lies with this computer is said on its own page, too, and belongs to a device all the same.
+            Act::Choice if self.open == Open::Settings => {
+                let ours = self
+                    .known()
+                    .our_problem()
+                    .map(|(device, _)| device.id.clone());
+                self.switch(ours.unwrap_or_default(), of);
+            }
             Act::Choice => self.switch(id, of),
             Act::Send => self.choose(w::SEND, false, |desk, files| desk.send(id, files, false)),
             Act::SendFolder => {
@@ -1042,6 +1064,10 @@ impl Desk {
             Act::Icon => {
                 let on = self.known().icon != Some(true);
                 self.set("settings", json!({ "icon": on }));
+            }
+            Act::Arrivals => {
+                let on = self.known().arrivals != Some(true);
+                self.set("settings", json!({ "arrivals": on }));
             }
             Act::SwapControl => {
                 let on = self.known().swap_control != Some(true);
@@ -1334,6 +1360,13 @@ mod tests {
             ),
             (
                 &Open::Settings,
+                Act::Arrivals,
+                "",
+                "settings",
+                json!({ "arrivals": false }),
+            ),
+            (
+                &Open::Settings,
                 Act::SwapControl,
                 "",
                 "kvm",
@@ -1351,7 +1384,7 @@ mod tests {
             let mut desk = beside();
             (desk.start, desk.open) = (start, page.clone());
             desk.turned -= READ;
-            desk.all["settings"] = json!({ "startAtLogin": false, "icon": true });
+            desk.all["settings"] = json!({ "startAtLogin": false, "icon": true, "arrivals": true });
             desk.all["files"] = json!({ "transfers": [
                 { "id": 7, "direction": "out", "state": "running", "kind": "file" }
             ] });
@@ -1498,6 +1531,28 @@ mod tests {
         }
     }
 
+    /// The page of this computer says what one device has, and that need not be the first.
+    #[test]
+    fn try_again_goes_to_the_device_that_has_the_problem() {
+        let mut desk = beside_with(json!({ "clipboard": "on" }));
+        let mut other = desk.first().clone();
+        (other["id"], other["name"]) = (json!("c"), json!("studio"));
+        (other["connected"], other["offers"]) = (json!(true), json!(["be-controlled"]));
+        other["features"] = json!({ "kvm-receive": "on" });
+        desk.all["devices"]["devices"] = json!([desk.first().clone(), other]);
+        desk.all["kvm"] = json!({ "why": "not_possible", "reason": "" });
+        desk.open = Open::Settings;
+        let press = view(&desk.known(), &desk.shown()).right.said.problem.press;
+        assert_eq!(press.of, "be-controlled again");
+        desk.act(press.act, &press.of);
+        let ids: Vec<_> = desk
+            .tried
+            .iter()
+            .map(|(what, args)| (*what, &args["id"]))
+            .collect();
+        assert_eq!(ids, [("deny", &json!("c")), ("allow", &json!("c"))]);
+    }
+
     #[test]
     fn it_asks_macos_again_until_the_permission_is_there() {
         on_the_clock(beside());
@@ -1563,7 +1618,7 @@ mod tests {
         let unknown = |desk: &mut Desk| {
             // They differ, and the daemon ends before it has said that it refused.
             desk.open = Open::Pair(Step::Differs(other_one(), false));
-            let was = Open::Pair(Step::Code(other_one(), "9B4F".into(), "21C7".into()));
+            let was = Open::Pair(Step::Code(other_one(), "9B4F".into(), "21C7".into(), 1.0));
             desk.entered(&was);
             answer(desk, no("gone"));
         };

@@ -31,6 +31,7 @@ pub fn known() -> Known {
         controls: true,
         at_login: Some(true),
         icon: Some(true),
+        arrivals: Some(true),
         swap_control: Some(false),
         devices: vec![
             device("mac", "MacBook", Tone::Coral, Kind::Laptop, Place::Right),
@@ -128,8 +129,16 @@ pub const NAMES: &[&str] = &[
     "code",
     "waiting",
     "what",
+    "what-asks",
+    "where",
+    "where-taken",
+    "where-asks",
     "there",
     "try",
+    "try-refused",
+    "try-driven",
+    "try-older",
+    "try-differ",
     "worked",
     "back",
     "differs",
@@ -141,6 +150,11 @@ pub const NAMES: &[&str] = &[
     "map-5",
     "moved",
     "pointer-there",
+    "driven",
+    "driven-settings",
+    "scroll-lock",
+    "desktop-asks",
+    "notes",
     "nobody",
     "device",
     "device-left",
@@ -176,6 +190,7 @@ pub const NAMES: &[&str] = &[
     "picture-tiny",
     "picture-unseen",
     "problem",
+    "both-differ",
     "nothing-on",
     "paused",
     "paused-device",
@@ -217,9 +232,41 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             typed,
         ))
     };
+    let wrong = |title: &str, button: &str| {
+        let act = if button.is_empty() {
+            Act::None
+        } else {
+            Act::Choice
+        };
+        let press = Press {
+            text: button.into(),
+            act,
+            main: true,
+            ..Press::default()
+        };
+        Some(Problem {
+            title: title.into(),
+            press,
+            ..Problem::default()
+        })
+    };
+    let ours = |problem: Problem| {
+        Some(Problem {
+            ours: true,
+            ..problem
+        })
+    };
     let why = w::nothing_why(name == "port-taken");
     let nothing = (w::NOTHING, why.as_str());
     let mac = || Open::Device("mac".into());
+    let known_word = |word: &str, button: &str| {
+        let (title, text) = w::why(word).expect("a word of the service");
+        Problem {
+            text: text.into(),
+            ours: true,
+            ..wrong(title, button).expect("a problem")
+        }
+    };
     let keep =
         |known: &mut Known, ids: &[&str]| known.devices.retain(|d| ids.contains(&d.id.as_str()));
     let open = match name {
@@ -253,12 +300,62 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             known.bar = line_on_top(w::OTHER_VERSION.into(), w::START_AGAIN, Act::Resume);
             Open::Map
         }
-        "code" => Open::Pair(Step::Code(other(), "9B4F".into(), "21C7".into())),
+        "code" => Open::Pair(Step::Code(other(), "9B4F".into(), "21C7".into(), 1.0)),
         "waiting" => Open::Pair(Step::Waiting(other(), 0.7)),
         "what" => Open::Pair(Step::What(other())),
-        "there" => Open::Pair(Step::There(other())),
+        // The desktop of this computer wants a yes for it.
+        "what-asks" => {
+            known.asks = Asks::Desktop;
+            Open::Pair(Step::What(other()))
+        }
+        "where" | "where-taken" | "where-asks" => {
+            // The first computer, or one more.
+            if name != "where-taken" {
+                known.devices.retain(|d| d.id == "mac");
+            }
+            known.devices[0].place = Place::Nowhere;
+            if name == "where-asks" {
+                known.devices[0].stops = Some(known_word("portal_asks", ""));
+            }
+            Open::Pair(Step::Where(other()))
+        }
+        "there" => {
+            // All is on here, and still off there.
+            for choice in &mut known.devices[0].choices {
+                choice.1 = Switch::Half;
+            }
+            Open::Pair(Step::There(other()))
+        }
         "try" => Open::Pair(Step::Try(other())),
+        "try-refused" => {
+            known.devices[0].stops = Some(known_word("portal_refused", w::ASK_AGAIN));
+            Open::Pair(Step::Try(other()))
+        }
+        "try-driven" => {
+            known.driven = "mac".into();
+            let mut problem = wrong(w::DRIVEN, "")?;
+            problem.text = w::DRIVEN_WHY.into();
+            known.devices[0].stops = Some(problem);
+            Open::Pair(Step::Try(other()))
+        }
+        "try-older" => {
+            known.devices[0].older = true;
+            Open::Pair(Step::Try(other()))
+        }
+        "try-differ" | "both-differ" => {
+            let place = w::PLACES[0];
+            let mut problem = wrong(w::BOTH_DIFFER, &w::put_it(place))?;
+            problem.text = w::differ_why(it, place, w::PLACES[1]).into();
+            (problem.press.act, problem.press.of) = (Act::Place, "0".into());
+            known.devices[0].problem = Some(problem.clone());
+            known.devices[0].stops = Some(problem);
+            match name {
+                "both-differ" => mac(),
+                _ => Open::Pair(Step::Try(other())),
+            }
+        }
         "worked" | "back" => {
+            known.at_login = Some(false);
             if name == "worked" {
                 known.pointer = other().id;
             }
@@ -296,6 +393,44 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
                 Open::Map
             }
         }
+        "driven" => {
+            known.driven = "mac".into();
+            known.devices[0].problem = wrong(w::DRIVEN, "");
+            Open::Map
+        }
+        // This computer was pressed on that map.
+        "driven-settings" => {
+            known.driven = "mac".into();
+            let mut problem = wrong(w::DRIVEN, w::TURN_OFF)?;
+            problem.text = w::DRIVEN_WAYLAND.into();
+            problem.press.act = Act::Pause;
+            known.devices[0].problem = Some(problem);
+            Open::Settings
+        }
+        // Each is about this computer, so all that it may control say it.
+        "scroll-lock" => {
+            for device in known.devices.iter_mut().filter(|d| d.kind != Kind::Phone) {
+                device.problem = ours(wrong(w::LOCKED, "")?);
+            }
+            Open::Map
+        }
+        "desktop-asks" => {
+            keep(&mut known, &["mac", "phone"]);
+            known.devices[0].problem = ours(wrong(w::why("portal_asks")?.0, "")?);
+            Open::Map
+        }
+        // Something is wrong with every one of them.
+        "notes" => {
+            known.devices[0].problem = ours(wrong(w::why("portal_asks")?.0, "")?);
+            known.devices[1].problem = wrong(w::why("raised")?.0, "");
+            known.devices[2].problem = wrong(w::NO_MOUSE, "");
+            known.devices[3].here = true;
+            for (at, state) in [(3, Switch::Off), (4, Switch::Half)] {
+                let choices = &mut known.devices[at].choices;
+                choices.iter_mut().for_each(|c| c.1 = state);
+            }
+            Open::Map
+        }
         "nobody" => {
             known.devices.iter_mut().for_each(|d| d.here = false);
             Open::Map
@@ -330,6 +465,7 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
                     main: true,
                     ..Press::default()
                 },
+                ..Problem::default()
             });
             mac()
         }

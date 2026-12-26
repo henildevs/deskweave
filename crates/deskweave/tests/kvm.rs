@@ -255,7 +255,8 @@ impl PairedPeer {
             assert!(n > 0, "unexpected EOF from daemon");
         });
         let packet = packet::decode(&line).expect("decode packet");
-        if packet.packet_type == packet::TYPE_COLOUR {
+        // Both are told at the start of a link, and are no answer to anything here.
+        if [packet::TYPE_COLOUR, packet::TYPE_KVM_PLACE].contains(&&*packet.packet_type) {
             return self.read_packet_within(limit);
         }
         packet
@@ -2016,5 +2017,68 @@ fn macos_text_copied_while_driven_is_sent_sooner() {
     });
     let at_rest = copy(&mut peer, "at rest", 4);
     assert!(at_rest > Duration::from_millis(1200), "{at_rest:?}");
+    let _ = daemon.stop();
+}
+
+/// Nothing here can unlock the Mac again. So it has a switch of its own, and is the last step of the full run.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_pointer_comes_home_when_a_mac_locks() {
+    if std::env::var_os("DESKWEAVE_TEST_LOCK").is_none_or(|on| on != "macos") {
+        println!("the_pointer_comes_home_when_a_mac_locks: skipped (it locks the screen)");
+        return;
+    }
+    let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut daemon = DaemonGuard::start(DaemonOptions {
+        allow: &["be-controlled", "control"],
+        ..DaemonOptions::default()
+    });
+    let id = "6123456789abcdef0123456789abcdef";
+    let mut peer = PairedPeer::connect_and_pair(&daemon, id);
+    let place = json!({ "place": { "device": id, "edge": "right" } });
+    let resp = daemon.ipc_call("kvm", place.as_object().expect("object").clone());
+    assert!(resp.ok, "{:?}", resp.error);
+    wait_until("the edge is watched", || {
+        let status = get_kvm_status(&daemon);
+        status["capture"] == "macos" && status["state"] == "home"
+    });
+    let bounds = core_graphics::display::CGDisplay::main().bounds();
+    let hands = Hands::new();
+    hands.cross(&mut peer, (bounds.size.width, bounds.size.height));
+    assert_eq!(get_kvm_status(&daemon)["state"], "driving");
+
+    let is_locked = || {
+        let said = std::process::Command::new("ioreg")
+            .args(["-n", "Root", "-d1"])
+            .output();
+        let said = String::from_utf8_lossy(&said.expect("ioreg").stdout).into_owned();
+        said.contains("\"CGSSessionScreenIsLocked\"=Yes")
+    };
+    assert!(!is_locked());
+    let login = "/System/Library/PrivateFrameworks/login.framework/Versions/Current/login";
+    let lock = format!("import ctypes; ctypes.CDLL('{login}').SACLockScreenImmediate()");
+    let asked = std::process::Command::new("python3")
+        .args(["-c", &lock])
+        .status();
+    assert!(asked.expect("python3").success());
+    let (start, mut locked) = (Instant::now(), None);
+    // Somebody types on.
+    while get_kvm_status(&daemon)["state"] != "home" {
+        hands.key(0, true);
+        hands.key(0, false);
+        if locked.is_none() && is_locked() {
+            locked = Some(Instant::now());
+        }
+        // Without input it can take two seconds.
+        let late = locked.is_some_and(|at: Instant| at.elapsed() > Duration::from_millis(1500));
+        assert!(!late, "the screen is locked, and the pointer is away");
+        assert!(start.elapsed() < Duration::from_secs(15), "no lock");
+    }
+    println!(
+        "home {:?} after the lock was seen",
+        locked.map(|at| at.elapsed())
+    );
+    wait_until("the lock", is_locked);
+    while peer.next_kvm().packet_type != packet::TYPE_KVM_LEAVE {}
     let _ = daemon.stop();
 }

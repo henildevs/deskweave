@@ -18,8 +18,8 @@ export enum Act {
     none, close, map, open, settings, keys, edit, add,
     look, phone, connect, same, differ, cancel, all, choose, done,
     choice, send, stop, name, colour, place, forget, forget-now, undo,
-    resume, pause, folder, theme, at-login, icon, swap-control, rest, reveal, copied, message, answer,
-    send-folder, quit,
+    resume, pause, folder, theme, at-login, icon, arrivals, swap-control, rest, reveal, copied, message, answer,
+    send-folder, quit, guide,
 }
 
 export struct Press { text: string, act: Act, of: string, main: bool }
@@ -29,6 +29,10 @@ export struct Device {
     // It is not connected. With everything turned off none is here, and none is gone.
     gone: bool,
     needs-you: bool, open: bool, pointer: bool, moving: bool,
+    // It is connected, and nothing of it is turned on, here or there.
+    idle: bool,
+    // This computer, while the one with the colour `by` controls it.
+    used: bool, by: Tone,
     // Files can be sent to it now.
     gets: bool,
 }
@@ -36,17 +40,22 @@ export struct Line { name: string, text: string, kind: LineKind, icon: string, v
     // Of the colours: bit 0 is for the first one. A paired computer has it.
     taken: int }
 export struct File { name: string, size: string, part: float }
-export struct Problem { title: string, text: string, press: Press }
+export struct Problem { title: string, text: string, press: Press,
+    // It lies with this computer, so the map says it once, below this one.
+    ours: bool }
+// A side of this computer, while somebody is asked where the other one stands. `name`: who is there already.
+export struct Spot { place: Place, name: string, press: Press }
 export struct Part {
-    // `only-name`: this half has nothing to say, it is there for the picture.
+    // `only-name`: this half has nothing to say, it is there for the picture. In a narrow window its name is left out.
     from: string, title: string, only-name: bool, text: string, tone: Tone, code: string, pointer: bool, time: float,
     // What was copied last there, if it can be seen.
     picture: image,
     // `running`: nothing moves any more, and this is what it came to.
     send: Press, send-folder: Press, stop: Press, running: string, problem: Problem,
-    lines: [Line], messages: [Line], copied: [Line], received: [Line], arrived: [Line], files: [File], theirs: [Press], presses: [Press],
-    // `fixed`: the presses stay at the bottom while the rest scrolls.
-    fixed: bool,
+    lines: [Line], messages: [Line], copied: [Line], received: [Line], arrived: [Line], files: [File], theirs: [Press], presses: [Press], spots: [Spot],
+    // `fixed`: the presses stay at the bottom while the rest scrolls. `takes`: files are held over the app, and what falls beside all
+    // devices goes to this one, whatever its page says.
+    fixed: bool, takes: bool,
 }
 
 export struct Shades { darkest: color, dark: color, light: color, lightest: color }
@@ -75,6 +84,7 @@ export global Say {
     in property <[string]> places;
     in property <[string]> looks;
     in property <[string]> spots;
+    in property <string> this-one;
 }
 
 // What changes many times a second while files are sent. By itself, because a change in a struct
@@ -135,6 +145,8 @@ export global Look {
     out property <color> metal: dark ? #74787d : #c3c6c9;
     out property <color> metal-dark: dark ? #585c61 : #a5a9ad;
     out property <color> glass-off: dark ? #2e3033 : #dcdcd9;
+    // Behind the name of what is open. Every text of `plain` can be read on it.
+    out property <color> open: plain.text.with-alpha(14%);
     out property <color> here: dark ? #7dbb86 : #4b8a57;
     out property <Ink> plain: dark
         ? { surface: #232527, text: #f0f0ee, second: #afb2b7, line: #37393d, card: #27292c, button: #ffffff1a, hover: #ffffff0f, main: #ea8064, on-main: #2a0f07, note: #ea806426 }

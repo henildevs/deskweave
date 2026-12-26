@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::collections::BTreeSet;
 #[cfg(unix)]
 use std::io;
 use std::net::Ipv4Addr;
@@ -72,8 +71,13 @@ impl Debounce {
     }
 }
 
-pub fn adapter_key_set(adapters: &[Adapter]) -> BTreeSet<(Ipv4Addr, Ipv4Addr)> {
-    adapters.iter().map(|a| (a.ip, a.broadcast)).collect()
+/// In order. By hand, because a `BTreeSet` or `sort` of these few is 7 KB of program.
+pub fn adapter_key_set(adapters: &[Adapter]) -> Vec<(Ipv4Addr, Ipv4Addr)> {
+    let mut set = Vec::new();
+    for key in adapters.iter().map(|a| (a.ip, a.broadcast)) {
+        set.insert(set.partition_point(|other| *other < key), key);
+    }
+    set
 }
 
 #[cfg(target_os = "linux")]
@@ -220,7 +224,7 @@ async fn wait_and_drain(async_fd: &AsyncFd<OwnedFd>) -> io::Result<()> {
 /// adapter list if the set of `(ip, broadcast)` pairs has changed or, with `true`, the computer has
 /// slept. With `None` the list is the same: an address was away for a moment, or it is one that the
 /// list leaves out.
-pub async fn watch<F, Fut>(mut last_set: BTreeSet<(Ipv4Addr, Ipv4Addr)>, mut on_change: F)
+pub async fn watch<F, Fut>(mut last_set: Vec<(Ipv4Addr, Ipv4Addr)>, mut on_change: F)
 where
     F: FnMut(Option<Vec<Adapter>>, bool) -> Fut,
     Fut: std::future::Future<Output = ()>,

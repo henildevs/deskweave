@@ -2,7 +2,7 @@
 
 //! Text from another device, made harmless before anybody sees it.
 
-use crate::packet::is_harmful;
+use crate::packet::{few_marks, is_harmful};
 
 /// For a title, a name or a button: one line.
 pub fn line(raw: &str, limit: usize) -> String {
@@ -17,13 +17,13 @@ pub fn text(raw: &str, limit: usize) -> String {
 fn clean(raw: &str, limit: usize, line_breaks: bool) -> String {
     let mut out = String::new();
     let (mut count, mut breaks, mut too_long) = (0, 0, false);
-    let mut chars = raw.chars().peekable();
+    let (mut chars, mut fits) = (raw.chars().peekable(), few_marks());
     while let Some(c) = chars.next() {
         let c = match c {
             '\r' if chars.peek() == Some(&'\n') => continue,
             '\n' | '\r' | '\u{2028}' | '\u{2029}' if line_breaks => '\n',
             '\n' | '\r' | '\u{2028}' | '\u{2029}' | '\t' => ' ',
-            c if is_harmful(c) => continue,
+            c if is_harmful(c) || !fits(&c) => continue,
             c => c,
         };
         breaks = if c == '\n' { breaks + 1 } else { 0 };

@@ -12,9 +12,9 @@ import gi
 from gi.repository import Gio, GLib
 
 from desktop_test import (BIN, DIR, Daemon, FarMouse, check, comes, driving, far_screen, lines, log, pair, run, start,
-                          takes_back, wait)
+                          takes_back, used_at_the_edge, wait)
 
-LEFT, RIGHT_ALT, KEY_A = 0x110, 100, 30
+LEFT, RIGHT_ALT, LEFT_SHIFT, KEY_A = 0x110, 100, 42, 30
 WIDTH, HEIGHT = 1280, 720
 SHELL, REMOTE = "org.gnome.Shell", "org.gnome.Mutter.RemoteDesktop"
 
@@ -105,6 +105,12 @@ class Mouse:
         self.button(True)
         self.button(False)
 
+    def wheel(self):
+        self.do("NotifyPointerAxisDiscrete", "(ui)", 0, 1)
+
+    def key(self, code, down):
+        self.do("NotifyKeyboardKeycode", "(ub)", code, down)
+
     def where(self):
         return js("global.get_pointer()")[:2]
 
@@ -155,8 +161,9 @@ def say_yes(act):
     wait("question of GNOME", asks)
     time.sleep(1)  # it is drawn, and takes clicks
     title, x, y, w, _h = asks()
-    # The switch "Allow", then the button "Share" at the top.
-    for place in (x + w - 80, y + (157 if "Remote" in title else 123)), (x + w - 40, y + 24):
+    # The switch "Allow", then the button "Share" at the top. From GNOME 51 on "Remember this selection" is above the switch.
+    switch = 157 if "Remote" in title else 152 if VERSION >= 51 else 123
+    for place in (x + w - 80, y + switch), (x + w - 40, y + 24):
         mouse.to(*place)
         mouse.click()
         time.sleep(0.4)  # the switch moves, and the button is grey until then
@@ -168,7 +175,7 @@ def go_home():
     mouse.rest()
     if driving():
         for down in (True, False, True, False):
-            mouse.do("NotifyKeyboardKeycode", "(ub)", RIGHT_ALT, down)
+            mouse.key(RIGHT_ALT, down)
             time.sleep(0.03)
         wait("way back", lambda: not driving())
 
@@ -274,7 +281,11 @@ def both_mice(far):
     typed = lines("window", "typed")
     far.key(KEY_A)
     check("its keyboard types here", comes(lambda: lines("window", "typed") > typed, 3))
+    far.key(LEFT_SHIFT, 1)
+    check("and a key that it holds is held", comes(lambda: js("global.get_pointer()")[2] & 1, 3))
     far.push(20, lambda: not driving("B"))
+    check("until it leaves", comes(lambda: not js("global.get_pointer()")[2] & 1, 3))
+    far.key(LEFT_SHIFT, 0)
     check("its own mouse leads it back", lines("A", "went back through the edge") > backs and not driving())
     check("and that is no push of a hand here", lines("A", "pushed against the edge") == hands)
 
@@ -291,6 +302,12 @@ def both_mice(far):
 
     entered = lines("A", "kvm: entered route")
     visit()
+    takes_back(far, mouse.by)
+
+    if VERSION >= 51:
+        return  # see `main`
+    entered = lines("A", "kvm: entered route")
+    visit()
     hold_window()
     mouse.push()
     wait("edge", lambda: mouse.where()[0] >= WIDTH - 3)
@@ -301,10 +318,6 @@ def both_mice(far):
     check("a window stays here meanwhile", not crossed and driving("B"))
     check("and is let go", not still_held())
     far.push(20, lambda: not driving("B"))
-
-    entered = lines("A", "kvm: entered route")
-    visit()
-    takes_back(far, mouse.by)
 
 
 def height(far, y, down):
@@ -331,6 +344,52 @@ def height(far, y, down):
     check("and comes home where it left B", not driving() and comes(lambda: abs(here() - left) < 0.01, 2), f"{left:.3f} {here():.3f}")
 
 
+def lock(is_on):
+    # As at a real screen: with only pretended ones GNOME would go on with everything that controls it.
+    js("global.backend.is_headless = () => false; 1")
+    js("Main.screenShield.lock(false); 1" if is_on else "Main.screenShield.deactivate(false); 1")
+    wait("lock" if is_on else "unlock", lambda: js("Main.screenShield.locked") == is_on)
+
+
+def locked_screen(far):
+    """GNOME ends both directions when it locks, and the mouse of this test. Afterwards both work again, and nobody is asked."""
+    global mouse
+    known = {w[0] for w in windows()}
+    entered = lambda: lines("A", "kvm: entered route")
+
+    def comes_in(limit=15):  # who had to go for a hand here waits longer
+        before = entered()
+        for _ in range(40):  # away from the edge first
+            far.by(20, 0)
+        time.sleep(0.6)
+        end = time.monotonic() + limit
+        while entered() == before and time.monotonic() < end:
+            far.by(-20, 0)
+        return entered() > before
+
+    for who in "A", "B":
+        if who == "A":
+            mouse.to(1200, 650)
+            time.sleep(0.6)
+            mouse.push()
+            check("the pointer crosses before the lock", comes(driving, 3))
+        else:
+            check("the other computer is in before the lock", comes_in())
+        lock(True)
+        check("GNOME is locked: the pointer is home", comes(lambda: not driving(who), 2))
+        refused = lines("A", "cannot come in: locked")
+        check("nobody comes in", not comes_in(2))
+        # GNOME alone would refuse it, too, but without the reason.
+        check("and Weave says why", lines("A", "cannot come in: locked") > refused)
+        check("and is sent back", comes(lambda: not driving("B"), 5))
+        lock(False)
+        mouse = Mouse()
+        check("it is unlocked: the pointer crosses", comes(lambda: bare()[0], 10))
+        check("and the other computer comes in", comes_in())
+        far.push(20, lambda: not driving("B"))
+    check("nobody was asked", {w[0] for w in windows()} <= known)
+
+
 def screens(number):
     """With the second one a piece of the right edge of the first is left, above it."""
     to = "org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig", "org.gnome.Mutter.DisplayConfig"
@@ -343,7 +402,11 @@ def screens(number):
 
 def two_screens(far):
     """GNOME stops the pointer that comes in at that piece of edge, if it lies on its way."""
-    say_yes(lambda: screens(2))  # GNOME 46 needs a new session for new edges
+    if VERSION < 51:
+        say_yes(lambda: screens(2))  # GNOME 46 needs a new session for new edges
+    else:
+        screens(2)
+        time.sleep(1)
     for down in 0, -300:
         mouse.to(1200, 20)
         time.sleep(1.1)  # as in `visit`; GNOME has said by then that there are two screens
@@ -358,7 +421,7 @@ def two_screens(far):
 
 
 def main():
-    global mouse
+    global mouse, VERSION
     start("shell", ["gnome-shell", "--headless", "--wayland", "--unsafe-mode", *["--virtual-monitor", f"{WIDTH}x{HEIGHT}"] * 2,
                     "--wayland-display", "wayland-try"])
     owned = lambda name: call("org.freedesktop.DBus", "/", "org.freedesktop.DBus", "NameHasOwner", "(s)", name)[0]
@@ -372,6 +435,7 @@ def main():
     wait("end of its start", is_up, 60)
     version = call(SHELL, "/org/gnome/Shell", "org.freedesktop.DBus.Properties", "Get", "(ss)", SHELL, "ShellVersion")
     log("GNOME Shell", version[0])
+    VERSION = int(version[0].split(".")[0])
     for key in "enable-hot-corners", "enable-animations":
         subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", key, "false"], check=True)
     # A window that is let go at the edge would fill half of the screen.
@@ -412,8 +476,12 @@ def main():
         check("the bare pointer crosses", crossed, f"after {took:.2f} s")
     for _ in range(ROUNDS):
         files_cross(files)
-    for name, hold in ("a window", hold_window), ("marked text", hold_text), ("a scroll bar", hold_scroll_bar), \
-            ("dragged text", hold_dragged_text):
+    held = ("a window", hold_window), ("marked text", hold_text), ("a scroll bar", hold_scroll_bar), ("dragged text", hold_dragged_text)
+    # GNOME 51 lets a pointer over that holds something else than a file: there is no strip (plan 04e, part 3).
+    if VERSION >= 51:
+        log("left out: " + ", ".join(name for name, _ in held) + ", and a held button while the other computer comes in")
+        held = ()
+    for name, hold in held:
         for _ in range(ROUNDS):
             hold()
             mouse.push()
@@ -432,8 +500,12 @@ def main():
         height(far, y, down)
     for _ in range(ROUNDS):
         both_mice(far)
+    if VERSION >= 51:  # only its container has a login manager, without which GNOME does not lock
+        for _ in range(ROUNDS):
+            locked_screen(far)
     crossed, took = bare()
     check("the bare pointer still crosses", crossed, f"after {took:.2f} s")
+    used_at_the_edge(mouse, WIDTH, 44, **env, GDK_BACKEND="wayland")
     two_screens(far)
     a.process.terminate()
     a.process.wait(10)

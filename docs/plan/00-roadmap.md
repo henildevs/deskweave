@@ -15,6 +15,7 @@ contract.
    all for computers, and it was getting too phone-centric.
 7. **Only when users ask for them:** 14, 16, 17. They are large, and mouse, clipboard, files and screens do not need them.
 
+The app tells how things are (21) goes along: its first part comes before screen sharing.
 Automatic updates (20) stay later, without a plan yet.
 
 TwinDesk paths are at commit `1004343` (see `../twindesk-reference.md`). "Tests" are files in
@@ -112,6 +113,12 @@ of a Mac comes with 18b.
 - Tests: `traymenu.js`, `linux-autostart.js`, `modules.js`, `lazy-features.js`, `welcome.js`,
   `intro.js`, `sidebar-model.js`, `atomicfile.js`
 
+### 21 The app tells how things are
+Parts: 21a, 21b, 21c, 21d, 21e, 21f
+
+What Weave knows stands where people look: on the map (21a). Connecting leads to the first crossing (21b), computers come back alone (21c), files say
+when they are there (21d), nobody goes over by accident (21e), and small things (21f). Plan: `21-the-app-tells.md`. It has no reference in TwinDesk.
+
 ### 07 Files
 Parts: 07a, 07b, 07c, 07d
 
@@ -190,6 +197,9 @@ there will be no paid Apple account, so macOS warns at the first start, and the 
 ### 18b More packaging
 Everything else about packaging, and what the first release shows to be missing. First the icon in the menu bar
 of a Mac, see `18b-mac-icon.md`.
+
+### 18c Which computer went, and which is back
+A pop-up on Linux and Windows. Plan: [`18c-comes-and-goes.md`](18c-comes-and-goes.md).
 
 ### 19 Windows
 Parts: 19a, 19b, 19c, 19d, 19e, 19f1, 19f2, 19f3, 19g1, 19g2, 19g3, 19h0, 19h1, 19h2, 19h3, 19i, 19j

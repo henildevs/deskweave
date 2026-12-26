@@ -96,8 +96,8 @@ Therefore:
 
 - Device ID: 32 lowercase hex characters from a random UUID, also the certificate's Common
   Name, as the spec requires.
-- Own key: **ECDSA P-384** through `rcgen`, the same as KDE Connect's own desktop app
-  (`core/sslhelper.cpp`: `NID_secp384r1`). Certificate subject `CN=<deviceId>, O=KDE,
+- Own key: **ECDSA P-384** through `ring`, the same as KDE Connect's own desktop app
+  (`core/sslhelper.cpp`: `NID_secp384r1`). `identity.rs` builds the certificate: subject `CN=<deviceId>, O=KDE,
   OU=KDE Connect`, valid from one year before creation to ten years after, random 160-bit
   serial. Peers may present RSA or ECDSA certificates; accept both.
 - Trust store: one file per paired device holding its full certificate DER. Pinning compares
@@ -208,8 +208,8 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   When we did not end the link of a paired device ourselves, we call this one device after about 2, 14, 62 and 74 s, until it
   is back (`LOST_CALLS`). The other side can believe in the dead link for a minute, and does not listen before.
   Outside of our present networks nobody is called: a stranger can have the address there.
-- **Lazy features.** Every feature except mDNS and the icon is off on a new install (without mDNS,
-  computers do not find each other on networks that filter broadcasts; without the icon, a closed
+- **Lazy features.** Every feature except mDNS, the icon and its pop-ups about who goes and is back (`arrivals`, plan 18c) is off on a new
+  install (without mDNS, computers do not find each other on networks that filter broadcasts; without the icon, a closed
   window would leave nothing to see). A feature runs only if at least one
   paired device may use it (plan 05c). One that is off starts no task, opens no socket and loads nothing heavy. This follows TwinDesk's
   `shared/test/lazy-features.js` rule.
@@ -218,7 +218,7 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   - left out of the build with its Cargo feature (saves size and code memory; official builds
     include all);
   - allowed by the user for each paired device, nothing at first (what no device may use costs no
-    CPU and no allocated memory). Only `mdns` and `icon` belong to no device (`global` in their
+    CPU and no allocated memory). Only `mdns`, `icon` and `arrivals` belong to no device (`global` in their
     row) and have a switch;
   - locked off by an administrator in a root-owned policy file. A policy can only turn
     features off.
@@ -335,7 +335,7 @@ The milestone that first needs a library pins its exact version. These are the d
 
 | Area | Choice | Notes |
 |---|---|---|
-| TLS | `rustls` 0.23 + `ring`, `tokio-rustls`, `rcgen` | Section 4.2 |
+| TLS | `rustls` 0.23 + `ring`, `tokio-rustls`, `x509-cert` | Section 4.2 |
 | mDNS | decided in plan 02b | `mdns-sd` runs its own thread, which breaks the one-thread daemon. UDP broadcast covers discovery until then. |
 | X.509 parsing | `rustls`, `x509-cert` | Public key from what rustls checks the signature with, subject CN with `x509-cert`; for pinning and the verification code |
 | Input capture and emulation | `input-capture` from Lan Mouse (GPL-3.0-or-later) on sway, Hyprland, KDE 5.27 and the like; our own on GNOME and KDE Plasma 6; our own emulation everywhere: on Wayland `zbus` and `reis` for GNOME and KDE, `wayland-client` with a virtual pointer and keyboard for sway and the like (plans 04e, 04f, 04g); `x11rb` on X11; `core-graphics` on macOS; `SendInput`, raw input and hooks on Windows, through `windows-sys` (plan 19) | X11 capture is missing upstream, so it is our own, with XFixes barriers and XInput 2 (plan 04b). |
@@ -447,7 +447,9 @@ holds changed copies of other people's packages, each with its licence and the r
     With our own capture on GNOME and KDE the portal tells it, and takes the place to come home to. With the library (sway and the like) nobody tells it:
     the pointer goes over in the middle of the edge, and comes home where it left. Plan 04g ends that.
     GNOME has a line of its own at the right edge beside its top bar (33 px), which stops the pointer, and where several lines lie at one place it takes any
-    one of them, for as long as they are there. So we lay ours there 64 times. Only once where another screen goes further to the right: who comes in there from another computer passes that edge, and would stay at the second line. In about 1 of 70 sessions GNOME's still comes first: push a bit lower, or
+    one of them, for as long as they are there. So we lay ours there 64 times. Only once where another screen goes further to the right: who comes in there from another computer passes that edge, and would stay at the second line. So if the
+    screen with the top bar has another one further to the right, and its own right edge beside the bar is open all the same, nothing goes over there in about
+    every second session. In about 1 of 70 sessions GNOME's still comes first: push a bit lower, or
     start Weave again. At the left edge the "Hot Corner" of GNOME has such a line, too, and on about every second start the pointer does not go over beside the
     top bar there; often the overview opens. Many lines do not help there: the pointer would not come home. Below the top bar it always goes over, or turn off
     "Hot Corner" in GNOME's settings (Multitasking).
@@ -463,6 +465,11 @@ holds changed copies of other people's packages, each with its licence and the r
     edge begins a look: what it sends waits, and what still moves after 250 ms is a hand here, which ends the control. A look
     without a hand is over after 40 ms, and the next one comes 300 ms after it began at the earliest. Tried on GNOME 46 and 51,
     on sway and on KDE 6.8.
+  - On GNOME and KDE the edge takes the whole input when the pointer touches it, and only so Weave learns of a push. It gives it back
+    when the hand stops: at the first touch at once, and during a push after twice the time between two motions (10 to 60 ms,
+    `hold` in `wayland_capture.rs`). What was pushed counts on for 0.6 s. With more than 60 ms between all motions nothing goes over; a slow mouse has
+    8 ms. The first key or step of the wheel in the middle of a push is lost. A button that is pressed there does nothing until it is let go,
+    for 3 s at most.
   - Who has to stay out after a hand here ended the control, and how long, is decided in one place for all systems (`Sending::refuses`, for each
     computer on its own). It goes only by how soon the hand has to do it again, and by how short the
     visit was, as Wayland does not tell whether the hand still moves. A wait is a

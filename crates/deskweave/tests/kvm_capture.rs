@@ -15,9 +15,11 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use common::peer::RawLinkPeer;
 use common::{DaemonGuard, DaemonOptions, wait_until};
 use deskweave::kvm::receiver::Edge;
 use deskweave::kvm::wayland_held::{self, Home};
+use deskweave::packet::Packet;
 use serde_json::{Map, Value, json};
 use x11rb::connection::{Connection, RequestConnection as _};
 use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
@@ -405,6 +407,84 @@ fn capture_1_cross_and_drive() {
     let (clicks, keys) = b.presses();
     assert_eq!((clicks, keys), (1, 1), "each once");
     assert_eq!(a.presses(), (0, 0), "nothing of it on A");
+}
+
+/// Each side follows the other one, but not under somebody's hand: the pointer stays where it is, and what is held, too.
+#[test]
+fn a_place_that_follows_waits_until_the_pointer_is_home() {
+    if !mode_is(
+        "a_place_that_follows_waits_until_the_pointer_is_home",
+        "x11",
+    ) {
+        return;
+    }
+    let desk = Desk::new();
+    let (ida, idb) = (&desk.driver.device_id, &desk.driven.device_id);
+    let places = |d: &DaemonGuard| status(d)["neighbours"].clone();
+    wait_until("the opposite", || {
+        places(&desk.driven) == json!({ "left": ida })
+    });
+    desk.drive();
+    desk.a.key(KEY_A, true);
+    wait_until("the key arrives", || desk.b.keys_held() == [KEY_A]);
+    // Somebody at B chooses another place, at B's own mouse.
+    kvm(
+        &desk.driven,
+        json!({ "place": { "device": ida, "edge": "top" } }),
+    );
+    wait_until("it was told", || {
+        status(&desk.driver)["told"][idb] == "bottom"
+    });
+    sleep(ms(300));
+    assert_eq!(places(&desk.driver), json!({ "right": idb }));
+    assert_eq!(
+        (desk.state().as_str(), desk.b.keys_held()),
+        ("driving", vec![KEY_A])
+    );
+    desk.a.key(KEY_A, false);
+    wait_until("and its release", || desk.b.keys_held().is_empty());
+    desk.push_back();
+    wait_until("it follows", || {
+        places(&desk.driver) == json!({ "bottom": idb })
+    });
+}
+
+/// The same for the side that is controlled.
+#[test]
+fn a_guest_is_not_sent_home_by_a_place_that_follows() {
+    if !mode_is("a_guest_is_not_sent_home_by_a_place_that_follows", "x11") {
+        return;
+    }
+    let screen = Screen::new();
+    let d = DaemonGuard::start(DaemonOptions {
+        x_display: Some(screen.display.clone()),
+        allow: &["control", "be-controlled"],
+        ..DaemonOptions::default()
+    });
+    let peer = RawLinkPeer::connect_and_pair(&d, &"5".repeat(32), "Laptop");
+    let send = |what: &str, body: Value| {
+        let body = body.as_object().expect("an object").clone();
+        peer.send(&Packet::new(format!("deskweave.kvm.{what}"), body));
+    };
+    let places = || status(&d)["neighbours"].clone();
+    send("place", json!({ "edge": "left", "chosen": true }));
+    wait_until("it follows", || places() == json!({ "left": peer.id }));
+    send(
+        "enter",
+        json!({ "route": 1, "edge": "left", "position": 0.5, "lanePort": 0 }),
+    );
+    wait_until("it is driven", || status(&d)["state"] == "driven");
+    send("place", json!({ "edge": "right", "chosen": true }));
+    wait_until("it was told", || status(&d)["told"][&peer.id] == "right");
+    sleep(ms(300));
+    assert_eq!(
+        (&status(&d)["state"], places()),
+        (&json!("driven"), json!({ "left": peer.id }))
+    );
+    send("leave", json!({ "route": 1 }));
+    wait_until("it follows then", || {
+        places() == json!({ "right": peer.id })
+    });
 }
 
 #[test]
@@ -951,6 +1031,45 @@ fn nobody_goes_over_from_a_lock_screen() {
         sleep(ms(550));
     }
     assert_eq!(events(), at_home, "nothing is looked at");
+}
+
+/// The tests above only pretend. `scripts/x11-lockers.sh` starts this one with each of the real ones.
+#[test]
+fn a_real_lock_screen_gets_the_input() {
+    let Ok(locker) = std::env::var("DESKWEAVE_TEST_LOCKER") else {
+        println!("a_real_lock_screen_gets_the_input: skipped (requires DESKWEAVE_TEST_LOCKER)");
+        return;
+    };
+    let bus = std::env::var("DBUS_SESSION_BUS_ADDRESS").expect("a bus of its own");
+    let desk = Desk::with(vec![("DBUS_SESSION_BUS_ADDRESS", bus)]);
+    let a = &desk.a;
+    desk.drive();
+    let mut locker_program = Command::new("sh")
+        .args(["-c", &locker])
+        .env("DISPLAY", &a.display)
+        .spawn()
+        .expect("sh");
+    // Somebody moves the mouse all the time. Some need seconds to start, and try again only after a while.
+    let start = Instant::now();
+    while desk.state() != "home" {
+        assert!(start.elapsed() < ms(30_000), "the pointer is still away");
+        a.move_by(1, 0);
+        sleep(ms(20));
+    }
+    println!("home {:?} after the start of {locker}", start.elapsed());
+    wait_until("it has the mouse and the keyboard", || {
+        a.grabbed() == (true, true)
+    });
+    a.put_pointer(WIDTH - 20, HEIGHT / 4);
+    for _ in 0..200 {
+        a.move_by(30, 0);
+        sleep(ms(10));
+        assert_eq!(desk.state(), "home");
+    }
+    assert_eq!(a.grabbed(), (true, true));
+    // What it has started ends with its display.
+    let _ = locker_program.kill();
+    let _ = locker_program.wait();
 }
 
 #[test]

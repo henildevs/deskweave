@@ -37,6 +37,8 @@ pub struct KvmService {
     task: RefCell<Option<(oneshot::Sender<()>, JoinHandle<()>)>>,
     emergency: Rc<Notify>,
     pub pointer: Pointer,
+    /// See [`KvmManager::lost`].
+    pub lost: Rc<RefCell<(String, u64)>>,
     #[cfg(feature = "drag")]
     pub news: Rc<RefCell<super::news::News>>,
 }
@@ -57,6 +59,7 @@ impl KvmService {
         let changes = registry.borrow().changes.clone();
         let mut mgr = KvmManager::new(ctl_tx.clone(), changes);
         mgr.driven = registry.borrow().driven.clone();
+        mgr.placed = Rc::clone(&registry.borrow().placed);
         #[cfg(feature = "drag")]
         (mgr.files = files);
         let emergency = Rc::clone(&mgr.emergency);
@@ -71,6 +74,7 @@ impl KvmService {
         }
         #[cfg(feature = "drag")]
         let news = Rc::clone(&mgr.news);
+        let lost = Rc::clone(&mgr.lost);
         let pointer = Rc::new(RefCell::new(("home", None)));
         let show = Rc::clone(&pointer);
         let task = tokio::task::spawn_local(async move {
@@ -82,6 +86,7 @@ impl KvmService {
             task: RefCell::new(Some((stop_tx, task))),
             emergency,
             pointer,
+            lost,
             #[cfg(feature = "drag")]
             news,
         }
@@ -168,6 +173,9 @@ pub(super) async fn run(
             let driven = state == "driven";
             let set = |was: &mut bool| std::mem::replace(was, driven) != driven;
             mgr.driven.send_if_modified(set);
+            if state == "home" {
+                mgr.placed.notify_one();
+            }
             mgr.mark();
         }
     }
@@ -192,7 +200,7 @@ pub(super) async fn on_event(mgr: &mut KvmManager, ev: KvmEvent) {
             may_control,
         } => {
             if may_control && mgr.is_driving_device(&device_id) {
-                mgr.remember_end("lost");
+                mgr.remember_lost();
             }
             mgr.on_link_lost(&device_id).await;
         }
@@ -223,7 +231,7 @@ async fn recv_lane(sock: &Option<Rc<UdpSocket>>, buf: &mut [u8]) -> Option<(usiz
     }
 }
 
-pub(super) async fn wait_deadline(deadline: Option<Instant>) {
+pub(crate) async fn wait_deadline(deadline: Option<Instant>) {
     match deadline {
         Some(at) => tokio::time::sleep_until(at.into()).await,
         None => std::future::pending().await,

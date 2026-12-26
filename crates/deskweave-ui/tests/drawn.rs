@@ -5,7 +5,7 @@ mod made_up;
 mod measure;
 
 use deskweave_ui::state::{COLOURS, Known, Open, Other, Step, Theme, Undo, view};
-use deskweave_ui::{Act, App, Do, Drag, Page, Place, Switch, show, words};
+use deskweave_ui::{Act, App, Do, Drag, Look, Page, Place, Switch, show, words};
 use i_slint_backend_testing::{ElementHandle, mock_elapsed_time};
 use measure::{Case, Rect, SIZES, contrast, near, open, open_this, words_in};
 use slint::platform::{Key, WindowEvent};
@@ -60,7 +60,8 @@ impl Case {
         let bar = bar.first().map_or(self.h, |bar| Rect::of(bar).y);
         let cut = |(text, e)| {
             let mut r = Rect::of(&e);
-            let end = if r.y < bar { bar } else { self.h };
+            // The buttons of the row begin lower, so what begins on its edge lies behind it.
+            let end = if r.y <= bar { bar } else { self.h };
             r.bottom = r.bottom.min(end.max(r.y));
             (text, e, r, end)
         };
@@ -327,7 +328,7 @@ fn everything_stands_on_the_margin() {
             "{}: the last button ends at {last}",
             c.what
         );
-        let half = if c.w <= 640.0 { 0.0 } else { c.w / 2.0 };
+        let half = if c.w <= 740.0 { 0.0 } else { c.w / 2.0 };
         // Where an area begins and ends.
         let areas = match c.app.get_page() {
             Page::Map => vec![],
@@ -415,7 +416,7 @@ fn both_halves_are_equal() {
 #[test]
 fn all_screens_have_one_size_and_stand_in_lines() {
     each(&[Theme::Light], |c| {
-        let shown = c.app.get_page() == Page::Map || c.app.get_page() == Page::Side && c.w > 640.0;
+        let shown = c.app.get_page() == Page::Map || c.app.get_page() == Page::Side && c.w > 740.0;
         let screens: Vec<Rect> = c.by_id("Standing::glass").iter().map(Rect::of).collect();
         assert_eq!(!screens.is_empty(), shown, "{}", c.what);
         let Some(one) = screens.first() else { return };
@@ -552,7 +553,7 @@ fn the_map_keeps_its_distances() {
                 c.what
             );
         }
-        if c.w <= 640.0 && c.h >= 600.0 && ["map-3", "map-5"].contains(&c.name) {
+        if c.w <= 740.0 && c.h >= 600.0 && ["map-3", "map-5"].contains(&c.name) {
             assert!(
                 near(left, c.m) && near(right, to - c.m),
                 "{}: {left} to {right}",
@@ -577,6 +578,57 @@ fn the_map_keeps_its_distances() {
             );
         }
     });
+}
+
+/// Whatever is wrong with a device: the map says it in the narrowest window, with five computers and in thick letters.
+#[test]
+fn every_problem_has_room_on_the_map() {
+    let words = "portal_asks portal_refused no_permission not_possible after_lock portal_gone stopped_here control_stopped \
+        desktop_ended mouse_hung policy_locked policy_unreadable image_failed disk_full folder_missing cannot_write password_field \
+        covered too_many is_folder cannot_read peer_refused drag_keys drag_cross_key drag_no_file drag_no_end drag_slow \
+        drag_needs_control drag_off raised locked remote not_now raised_here remote_here raised_home locked_home remote_home \
+        asleep_home places_home";
+    let titles = words
+        .split_whitespace()
+        .map(|word| words::why(word).expect(word).0);
+    let ours = [
+        words::DID_NOT_WORK,
+        words::LOCKED,
+        words::NO_MOUSE,
+        words::CAME_BACK,
+        words::EMERGENCY,
+        words::BOTH_DIFFER,
+    ];
+    // The smallest window, and the lowest ones on both sides of each width where the map changes.
+    let low = [380, 659, 660, 740, 741, 860, 861].map(|w| (w, 480));
+    let higher = [490, 510, 560].map(|h| (741, h));
+    let sizes: Vec<_> = low.into_iter().chain(higher).collect();
+    for title in titles.chain(ours) {
+        let (mut known, on) = made_up::situation("notes").unwrap();
+        for (at, device) in known.devices.iter_mut().enumerate() {
+            let problem = device.problem.get_or_insert_default();
+            problem.title = title.into();
+            problem.press.act = Act::Choice;
+            // One stands below this computer, the others below their own.
+            problem.ours = at == 0;
+        }
+        for size in &sizes {
+            let c = open_this("notes", &known, &on, Theme::Light, *size);
+            c.texts_are_whole(|_| false);
+            let says = |t: &(String, _)| t.0 == words::short(title);
+            assert!(c.texts().iter().filter(|t| says(t)).count() >= 4, "{title}");
+        }
+    }
+    // Who is here, and the way back.
+    for name in ["driven", "pointer-there"] {
+        for size in &sizes {
+            open(name, Theme::Light, *size).texts_are_whole(|_| false);
+        }
+    }
+    // Beside an open page the map has the least room.
+    for size in [(741, 480), (741, 640), (860, 480), (861, 480)] {
+        open("driven-settings", Theme::Light, size).texts_are_whole(|_| false);
+    }
 }
 
 #[test]
@@ -616,8 +668,10 @@ fn every_text_can_be_read(theme: Theme) {
                     }
                 }
             }
-            // Of its letters only the tips are above the end of the window.
-            if end - r.y < 4.0 {
+            // What scrolls can end inside a line. With less than half of it nobody reads it, and what is drawn there
+            // are only the tips of letters, if anything. How high that is depends on the fonts of the system.
+            let line = (Rect::of(&e).bottom - r.y).min(18.0);
+            if end - r.y < line / 2.0 {
                 continue;
             }
             // What lies below the visible part of the side.
@@ -794,7 +848,8 @@ fn nothing_moves_when_files_come() {
     }
 }
 
-/// One ring and one invitation, at the device that gets them. None where nothing can go.
+/// One ring on the map and one invitation there, at the device that gets the files. Its open side says it, too. None where
+/// nothing can go.
 #[test]
 fn only_who_gets_the_files_invites() {
     // The situation, if Deskweave is paused, over which screen of the map; then the rings on the map, the
@@ -804,12 +859,12 @@ fn only_who_gets_the_files_invites() {
         ("drag", false, Some(2), (1, 0, 1)),
         ("drag", true, None, (0, 0, 0)),
         ("drag", true, Some(2), (0, 0, 0)),
-        ("drag-side", false, None, (1, 1, 1)),
+        ("drag-side", false, None, (1, 1, 2)),
         ("drag-side", false, Some(1), (1, 0, 1)),
         ("drag-side", false, Some(2), (1, 0, 1)),
         ("drag-side", false, Some(4), (0, 0, 0)),
-        ("drag-side", true, None, (1, 0, 0)), // it is the open one
-        ("nothing-on", false, None, (1, 0, 0)),
+        ("drag-side", true, None, (0, 0, 0)),
+        ("nothing-on", false, None, (0, 0, 0)),
         ("nothing-on", false, Some(2), (1, 0, 1)),
     ] {
         let (mut known, on) = made_up::situation(name).unwrap();
@@ -825,6 +880,109 @@ fn only_who_gets_the_files_invites() {
             expected,
             "{name}, paused: {paused}, over {over:?}"
         );
+    }
+}
+
+/// Whatever page of a device is open: what falls beside all devices goes to it, and exactly one ring says so, for a
+/// phone in the row below. The keyboard has none meanwhile.
+#[test]
+fn where_files_go_there_is_one_ring() {
+    for theme in [Theme::Light, Theme::Dark] {
+        for (name, to) in [
+            ("drag", "mac"),
+            ("drag", "phone"),
+            ("device", "mac"),
+            ("edit", "mac"),
+            ("forget", "mac"),
+            ("message", "phone"),
+            ("phone", "phone"),
+        ] {
+            let (mut known, on) = made_up::situation(name).unwrap();
+            known.drag = Some(to.into());
+            let c = open_this(name, &known, &on, theme, (1060, 640));
+            let drag = c.app.global::<Drag>();
+            c.drag(LogicalPosition::new(-1.0, -1.0));
+            let main = c.app.global::<Look>().get_plain().main;
+            let main = [main.red(), main.green(), main.blue()];
+            // The ring of a screen, and which one of the row has one, with its colour.
+            let rings = || {
+                let shot = c.app.window().take_snapshot().unwrap();
+                let at = |r: &Rect| {
+                    let (x, y) = (r.x + 1.0, r.middle().y);
+                    let p = shot.as_slice()[y as usize * shot.width() as usize + x as usize];
+                    [p.r, p.g, p.b]
+                };
+                let map = c.by_id("Standing::ring");
+                let row = c.by_id("Map::lying");
+                let map: Vec<_> = map.iter().map(|e| at(&Rect::of(e))).collect();
+                let surface = c.app.global::<Look>().get_plain().surface;
+                let surface = [surface.red(), surface.green(), surface.blue()];
+                let row = row.iter().map(|e| at(&Rect::of(e)));
+                (
+                    map,
+                    row.map(|p| Some(p).filter(|p| *p != surface))
+                        .collect::<Vec<_>>(),
+                )
+            };
+            let expected = match to {
+                "mac" => (vec![main], vec![None, None]),
+                _ => (vec![], vec![Some(main), None]),
+            };
+            assert_eq!(rings(), expected, "{} to {to}", c.what);
+            // The keyboard is at another device: in the row if the files go to the map, and the other way round.
+            drag.set_over(false);
+            let is_at_another = (0..20).any(|_| {
+                c.key(Key::Tab);
+                let (map, row) = rings();
+                match to {
+                    "mac" => row.iter().any(Option::is_some),
+                    _ => !map.is_empty(),
+                }
+            });
+            assert!(is_at_another, "{}", c.what);
+            drag.set_over(true);
+            assert_eq!(rings(), expected, "{} to {to}, with the keyboard", c.what);
+        }
+    }
+}
+
+/// In a narrow window the page covers the map. So the frame of the page says it, whatever page it is.
+#[test]
+fn the_page_that_covers_the_map_says_who_gets_the_files() {
+    for theme in [Theme::Light, Theme::Dark] {
+        for size in [(380, 480), (380, 560), (1060, 640)] {
+            for (name, to) in [
+                ("device", "mac"),
+                ("edit", "mac"),
+                ("forget", "mac"),
+                ("message", "phone"),
+                ("phone", "phone"),
+            ] {
+                for gets in [true, false] {
+                    let (mut known, on) = made_up::situation(name).unwrap();
+                    known.drag = Some(to.into());
+                    let device = known.devices.iter_mut().find(|d| d.id == to);
+                    let files = device.unwrap().choices.iter_mut().find(|c| c.0 == "files");
+                    files.unwrap().1 = if gets { Switch::On } else { Switch::Off };
+                    let c = open_this(name, &known, &on, theme, size);
+                    c.drag(LogicalPosition::new(-1.0, -1.0));
+                    assert_eq!(
+                        c.by_id("Side::taker").len(),
+                        usize::from(gets),
+                        "{}",
+                        c.what
+                    );
+                    let shot = c.app.window().take_snapshot().unwrap();
+                    let at = |x: f32| {
+                        let row = shot.height() as usize / 2;
+                        let p = shot.as_slice()[row * shot.width() as usize + x as usize];
+                        [p.r, p.g, p.b]
+                    };
+                    let far = contrast(at(c.side() + 1.5), at(c.side() + 8.0));
+                    assert_eq!(far > 3.0, gets, "{}: {far}", c.what);
+                }
+            }
+        }
     }
 }
 
@@ -937,7 +1095,7 @@ fn a_press_answers_only_what_was_asked() {
             ("add", "looking", "Computer", "Look "),
             ("phone-steps", "add", "Back", "Add "),
             ("add", "phone-steps", "Phone", "Phone "),
-            ("edit", "forget", "Forget this device", "Forget mac"),
+            ("not-here", "forget", "Forget this device", "Forget kitchen"),
             ("forget", "map-5", "Forget", "ForgetNow mac"),
             ("settings", "keys", "Keys and help", "Keys "),
         ] {
@@ -1000,8 +1158,8 @@ fn a_press_answers_only_what_was_asked() {
             up();
             assert_eq!(heard.take(), [first], "{what}: pressed in time");
 
-            // In these two the keys would open a list on the way.
-            if ["edit", "settings"].contains(&from) {
+            // Here the keys would open a list on the way.
+            if from == "settings" {
                 continue;
             }
             for held in [Key::Return, Key::Space] {
@@ -1026,7 +1184,7 @@ fn a_press_answers_only_what_was_asked() {
                 key(held);
                 let next = heard.take();
                 let first_one = if to == "map-5" { "Add " } else { "Cancel " };
-                if to != "device" {
+                if !["device", "forget"].contains(&to) {
                     assert_eq!(next, [first_one], "{what}: Tab begins again");
                 }
                 turn(&c.app, from);
@@ -1034,7 +1192,7 @@ fn a_press_answers_only_what_was_asked() {
                 key(Key::Escape);
                 let away = match to {
                     "map-5" => vec![],
-                    "device" => vec!["Map "],
+                    "device" | "forget" => vec!["Map "],
                     _ => vec!["Cancel "],
                 };
                 assert_eq!(heard.take(), away, "{what}: Escape leads away");
@@ -1091,6 +1249,7 @@ fn with_names_that_hurt(sizes: &[(u32, u32)]) {
                 | Step::Differs(it, _)
                 | Step::Waiting(it, _)
                 | Step::What(it)
+                | Step::Where(it)
                 | Step::There(it)
                 | Step::Try(it)
                 | Step::Worked(it),
@@ -1124,11 +1283,13 @@ fn with_names_that_hurt(sizes: &[(u32, u32)]) {
                     made_up::picture(&c.app, file.to_str().unwrap()).unwrap();
                 }
                 c.nothing_leaves();
-                // Only where a name stands alone in one line, on the map or a button, it may end in dots.
+                // Only where a name stands at the end of one line, on the map or a button, it may end in dots.
                 let page = c.app.get_page();
                 c.texts_are_whole(|text| {
+                    let used_by = words::used_by(name);
                     page != Page::Pair
-                        && [words::shown(name), words::stranger(name)].contains(&text.to_owned())
+                        && [words::shown(name), words::stranger(name), used_by]
+                            .contains(&text.to_owned())
                 });
                 if *situation == "code" {
                     for (half, id) in [("9B4F", "Pair::left-art"), ("21C7", "Pair::right-art")] {
@@ -1292,7 +1453,7 @@ fn a_field_hands_over_its_text_before_the_press() {
         if size.1 > 600 {
             assert_eq!(typed("edit", |c| c.button("Done")), ["Open mac", "Map "]);
         }
-        if size.0 > 640 {
+        if size.0 > 740 {
             let device = |c: &Case| Rect::of(&c.by_id("Standing::glass")[1]);
             assert_eq!(typed("edit", device), ["Open mac", "Map "]);
         }
@@ -1323,7 +1484,7 @@ fn who_goes_away_is_let_go() {
 
 #[test]
 fn arrows_choose_nothing_before_enter() {
-    let c = open("edit", Theme::Light, (1060, 640));
+    let c = open("device", Theme::Light, (1060, 1000));
     let heard = c.heard();
     let choice = Rect::of(&c.some("Choice")[0]);
     let at = choice.middle();

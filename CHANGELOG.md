@@ -2,6 +2,43 @@
 
 ## Next
 
+- On Linux with X11, a picture or text that you copy right after something else gets to your other devices. Before, it could get lost when the computer was busy.
+
+**What the app tells you**
+
+- The map says in a few words why something does not work although the devices are connected. What lies with this computer stands once, below it:
+  "Scroll Lock is on", "Your desktop asks". Before, that stood only on the page of the device.
+- While another computer controls this one, its name stands below this computer, "Used by MacBook", and the frame of its screen has the colour of the
+  MacBook. A press on it shows how to take it back.
+- The name of the device whose page is open stands on a filled ground. Before, a red ring stood around its screen.
+- A device that is connected while nothing of it is turned on has a green ring instead of a green dot, and "Nothing is on" below its name.
+- The last page of connecting says that you can close the app and Weave goes on, and offers to start it when you log in.
+- Where a computer stands, and "Forget this device", are now on the page of the device. Before, both were behind the pen "Name and colour".
+- When nothing is found, the app also shows the address of this computer, to type on the other one. On Linux it names the firewall as a possible reason.
+- The page with the code shows how much time is left.
+- "Quit Weave" says that this computer cannot be reached then.
+
+**Connecting, to its end**
+
+- Connecting asks where the other computer stands, with a picture: left, right, above or below. Before, the side was guessed without a word.
+- You answer once. The other computer takes the opposite side by itself, and follows when you move one of them later. If somebody chose a side on
+  both and they do not fit, both say so, with a button. For this, both computers need this version.
+- With GNOME, KDE and on a Mac, connecting goes on to "Try it". Before, it ended as soon as the desktop or macOS asked for its permission. The app says before
+  that the desktop is going to ask, and how often. If you said no, "Ask again" is right there.
+- If you leave connecting in the middle, a press on that computer on the map goes on there. Later its page has "Set it up" for that.
+- When you are over there for the first time, the app says how you come back, on every system.
+- In a small app, the page of a device now has a frame while you hold files over it, also with "Name and colour" or a message open: that is where they go.
+- A computer that calls itself "nobody" or "This computer" is shown as "Computer nobody", so that the map cannot say something wrong. Letters with
+  a pile of accents no longer draw over the line above.
+
+**Which computer went, and which is back**
+
+- On Linux and Windows a short message now says when one of your computers has gone ("MacBook is not here any more"), and when it is back. A gap of less
+  than 15 seconds says nothing, and phones never do. If your pointer was over there, you hear at once that it is back here. To turn it off: "Say who goes and
+  comes back" in the settings, or `deskweave feature off arrivals`.
+
+**When your mouse is at a computer with GNOME or KDE**
+
 - When your mouse is at a computer with GNOME 51.0 or 51.1:
   - The pointer comes back at the height where it left the other computer. Before, it always arrived in the middle.
   - GNOME asks only once whether Weave may capture the mouse and the keyboard, if "Remember this selection" stays ticked. Before, it asked at each start. GNOME
@@ -16,6 +53,9 @@
   pointer comes back, and what you dragged is let go at the edge of your computer. For that, one of your devices must be allowed to control it. Else press Escape.
 - With GNOME, the pointer now nearly always goes over the right edge beside the top bar, too. Before, in about every second session it did not, until Weave
   started again.
+- With GNOME and KDE Plasma 6, clicks at the edge reach the program there, also right after the pointer touched the edge: a scroll bar, or the button that closes a
+  maximised program. The same goes for the wheel and for what you type. Before, the first click, step of the wheel or key within about half a second was lost at an
+  edge that leads to another computer.
 
 ## 0.2.2
 
