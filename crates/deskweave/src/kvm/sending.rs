@@ -324,6 +324,8 @@ impl KvmManager {
     }
 
     pub(super) async fn close_capture(&mut self, reason: Reason) {
+        // Nobody is left to say that the window has gone.
+        self.forget_cover();
         let closed = Capture::none(reason);
         let capture = std::mem::replace(&mut self.sending.capture, closed);
         // Also called for each device that comes and goes while no neighbour is placed.
@@ -413,6 +415,8 @@ impl KvmManager {
             Captured::GiveRelease(_) => self.give_release().await,
             Captured::Swallowed(op) => self.send_again(op).await,
             Captured::Home => {}
+            #[cfg(target_os = "linux")]
+            Captured::Uncovered => self.forget_cover(),
             Captured::TakeAgain(edge, px) => {
                 let (dx, dy) = match edge {
                     Edge::Left => (-px, 0.0),
@@ -888,6 +892,13 @@ impl KvmManager {
         if let Some(d) = &self.sending.driving {
             let at = packet::now_secs();
             self.sending.last_end = json!({ "why": why, "device": d.device, "at": at });
+        }
+    }
+
+    fn forget_cover(&mut self) {
+        if self.sending.last_end["why"] == "covered" {
+            self.sending.last_end = Value::Null;
+            self.mark();
         }
     }
 
@@ -2416,6 +2427,22 @@ mod tests {
             (h.state().as_str(), h.capture.take()),
             ("home", vec!["let go".to_owned()])
         );
+    }
+
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn a_window_that_covered_the_screen_is_forgotten_and_nothing_else() {
+        for (why, kept) in [("covered", Value::Null), ("lost", json!("lost"))] {
+            for closes in [false, true] {
+                let mut h = Home::new().await;
+                h.rig.mgr.sending.last_end = json!({ "why": why, "device": PEER, "at": 1 });
+                match closes {
+                    true => h.rig.mgr.close_capture("test".into()).await,
+                    false => h.rig.mgr.on_captured(Captured::Uncovered, h.now).await,
+                }
+                assert_eq!(h.last_end(), kept, "{why}, closed: {closes}");
+            }
+        }
     }
 
     #[tokio::test]

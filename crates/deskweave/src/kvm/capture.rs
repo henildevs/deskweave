@@ -48,6 +48,9 @@ pub enum Captured {
     Swallowed(InjectOp),
     /// Home has the input again, so what is injected gets there: see [`Capture::is_away`].
     Home,
+    /// The window is gone that covered the whole screen and kept the pointer here (X11).
+    #[cfg(target_os = "linux")]
+    Uncovered,
     /// The input is no longer ours, for this reason.
     Lost(Reason),
     /// The capture ended, and cannot be used any more.
@@ -243,7 +246,7 @@ impl Capture {
     pub async fn start(&mut self) -> Result<(), Reason> {
         match self {
             #[cfg(target_os = "linux")]
-            Self::X11(c) => c.start().await.map_err(Reason::from),
+            Self::X11(c) => c.start().await,
             #[cfg(target_os = "linux")]
             Self::Wayland(c) => c.start().map_err(Reason::from),
             #[cfg(target_os = "macos")]
