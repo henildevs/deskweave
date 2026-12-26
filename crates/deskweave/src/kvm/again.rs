@@ -1250,6 +1250,29 @@ mod tests {
         });
     }
 
+    #[test]
+    fn a_right_that_comes_back_before_the_disk_knows_that_it_went_is_asked_for() {
+        try_all(async {
+            for (is_here, again) in [
+                (true, Allowed::default()),
+                (false, Allowed::of(&[KVM_RECEIVE])),
+            ] {
+                let (mut home, config) = with_capture(true, |_| ()).await;
+                if !is_here {
+                    home.goes().await;
+                }
+                let desktop = home.rig.mgr.desktop().expect("a desktop");
+                let slow = crate::saving::slow(&desktop.token.ours.with_extension("slow"));
+                home.apply(false, false).await;
+                assert!(desktop.token.read().is_some(), "the disk still has it");
+                home.apply_all(config, again).await;
+                assert_eq!(home.why_now(), "portal_asks", "{is_here}");
+                drop(slow);
+                assert_eq!(desktop.token.for_a_start().await, None);
+            }
+        });
+    }
+
     /// Nothing else happens then that could close it.
     #[test]
     fn the_service_wakes_up_when_a_time_is_over() {
