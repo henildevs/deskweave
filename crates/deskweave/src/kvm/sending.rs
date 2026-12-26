@@ -4,7 +4,6 @@
 //! The part of the [`KvmManager`] that watches the edges: at home it leads the pointer to a
 //! neighbour and drives it, and while driven it leads the pointer back.
 
-use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
@@ -107,7 +106,7 @@ pub(super) struct Sending {
     /// When the user of this computer last took it back from another one.
     taken_back: Option<Instant>,
     /// The computers that a hand here has sent home: until when each has to wait, and how long that is.
-    waits: BTreeMap<String, (Instant, Duration)>,
+    waits: Vec<(String, Instant, Duration)>,
     #[cfg(feature = "drag")]
     carry: Carry,
 }
@@ -135,7 +134,7 @@ impl Sending {
             back: None,
             last_end: Value::Null,
             taken_back: None,
-            waits: BTreeMap::new(),
+            waits: Vec::new(),
             #[cfg(feature = "drag")]
             carry: Carry::default(),
         }
@@ -193,7 +192,7 @@ impl Sending {
         if self.was_taken_back(now) {
             return Some(json!({}));
         }
-        let (until, _) = self.waits.get(device)?;
+        let (_, until, _) = self.waits.iter().find(|(who, ..)| who == device)?;
         (now < *until).then(|| json!({ "why": "not_now" }))
     }
 
@@ -202,10 +201,12 @@ impl Sending {
         let Some(driven) = &self.driven else {
             return;
         };
-        self.waits.retain(|_, (until, _)| now < *until + SOON);
-        let last = self.waits.get(&driven.device);
-        let wait = last.map_or(TAKEN_BACK, |(_, wait)| (2 * *wait).min(LONGEST_WAIT));
-        self.waits.insert(driven.device.clone(), (now + wait, wait));
+        self.waits.retain(|(_, until, _)| now < *until + SOON);
+        let guest = &driven.device;
+        let last = self.waits.iter().position(|(who, ..)| who == guest);
+        let wait = last.map_or(TAKEN_BACK, |at| 2 * self.waits.swap_remove(at).2);
+        let wait = wait.min(LONGEST_WAIT);
+        self.waits.push((guest.clone(), now + wait, wait));
     }
 
     fn placed(&self) -> impl Iterator<Item = Edge> {
@@ -902,7 +903,7 @@ impl KvmManager {
         self.send_tls(&device, Packet::kvm(packet::TYPE_KVM_ENTER, route, body));
         info!("kvm: driving {device}");
         // Whoever goes there wants both.
-        self.sending.waits.remove(&device);
+        self.sending.waits.retain(|(who, ..)| *who != device);
         self.sending.driving = Some(Driving {
             device,
             edge,
