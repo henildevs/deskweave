@@ -863,6 +863,7 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             "It did not take the files",
             "They may have been cancelled there.",
         ),
+        "too_much_open" => ("Too much is open here", "Try again in a moment."),
         "broken_off" => (
             "Files were on their way",
             "The rest of them may not have arrived.",
