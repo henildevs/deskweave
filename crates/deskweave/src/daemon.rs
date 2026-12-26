@@ -583,12 +583,14 @@ async fn serve(
                             debug!("rate-limiting incoming TCP connection from {ip}");
                             continue;
                         }
-                        unfinished.start(known, Instant::now(), |place| {
+                        let one_ended = unfinished.start(known, Instant::now(), |place| {
                             let call = link::handle_incoming(ctx, stream, addr, place);
                             tokio::task::spawn_local(call).abort_handle()
                         });
-                        // One that ended for it gives its file back before the next one is let in.
-                        tokio::task::yield_now().await;
+                        if one_ended {
+                            // It gives its file back before the next one is let in.
+                            tokio::task::yield_now().await;
+                        }
                     }
                     Err(e) => {
                         error!("TCP accept failed: {e}");

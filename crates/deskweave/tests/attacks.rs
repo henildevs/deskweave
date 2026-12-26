@@ -364,6 +364,8 @@ fn a_paired_device_with_a_new_address_gets_in() {
     let id = "33333333333333333333333333333333";
     let peer = RawLinkPeer::connect_and_pair(&daemon, id, "Peer");
     rt().block_on(async {
+        // So long that its first link does not count as one that another call has just brought.
+        tokio::time::sleep(Duration::from_millis(600)).await;
         // A busy computer can take longer for the calls than the device has.
         for round in 1..=5 {
             let mut calls = vec![half_a_call_as(&daemon, [127, 5, round, 0], id).await];
@@ -383,6 +385,10 @@ fn a_paired_device_with_a_new_address_gets_in() {
                 }
                 let [high, low] = u16::try_from(n).expect("small").to_be_bytes();
                 calls.push(half_a_call_as(&daemon, [127, 5 + round, high, low], id).await);
+                if n % 64 == 63 {
+                    // The daemon has answered this one: the system does not keep more calls than it can.
+                    let _ = calls.last().expect("just added").readable().await;
+                }
             }
             let mut moved = BufReader::new(moved);
             let identity = Packet::encrypted_identity(id, "Peer", "phone", &common::capabilities());

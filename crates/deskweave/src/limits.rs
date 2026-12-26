@@ -159,14 +159,16 @@ pub struct UnfinishedCalls(VecDeque<UnfinishedCall>);
 impl UnfinishedCalls {
     /// `call` keeps its place until it knows who calls. If there are too many, one ends. One that may be a paired device ends
     /// last: a slow phone gets in, too. An address and an ID prove nothing, so they give nothing else.
+    /// Returns whether one ended.
     pub fn start(
         &mut self,
         known: Option<String>,
         now: Instant,
         call: impl FnOnce(Place) -> AbortHandle,
-    ) {
+    ) -> bool {
         self.0.retain(|(place, ..)| place.strong_count() > 0);
-        if self.0.len() >= MAX_UNFINISHED {
+        let is_full = self.0.len() >= MAX_UNFINISHED;
+        if is_full {
             let calls = self.0.iter().map(|(place, ..)| place.upgrade());
             let known: Vec<_> = calls.map(|place| place?.borrow().clone()).collect();
             let ends_first = |&n: &usize| {
@@ -187,6 +189,7 @@ impl UnfinishedCalls {
         }
         let place = Rc::new(RefCell::new(known));
         self.0.push_back((Rc::downgrade(&place), now, call(place)));
+        is_full
     }
 }
 
@@ -328,11 +331,11 @@ mod tests {
                 let call = tokio::spawn(std::future::pending::<()>());
                 places.push((place, call));
                 places.last().expect("just added").1.abort_handle()
-            });
+            })
         };
         start(Some(ours));
-        (0..MAX_KNOWN + 2).for_each(|_| start(Some(theirs)));
-        (0..MAX_UNFINISHED).for_each(|_| start(None));
+        (0..MAX_KNOWN + 2).for_each(|_| assert!(!start(Some(theirs))));
+        (0..MAX_UNFINISHED).for_each(|_| _ = start(None));
         tokio::task::yield_now().await;
         let ended = places.iter().map(|(_, call)| call.is_finished());
         let ended: Vec<_> = ended.take(MAX_KNOWN + 3).collect();
@@ -347,9 +350,9 @@ mod tests {
             calls.start(None, now, |place| {
                 places.push((place, tokio::spawn(std::future::pending::<()>())));
                 places.last().expect("just added").1.abort_handle()
-            });
+            })
         };
-        (0..MAX_UNFINISHED + 40).for_each(|_| start(now));
+        (0..MAX_UNFINISHED + 40).for_each(|n| assert_eq!(start(now), n >= MAX_UNFINISHED));
         start(now + HAD_TIME);
         tokio::time::sleep(Duration::from_millis(20)).await; // for all that end
         let ended: Vec<_> = places.iter().map(|(_, call)| call.is_finished()).collect();
