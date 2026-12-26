@@ -980,6 +980,33 @@ pub(super) mod tests {
         });
     }
 
+    /// The "no" is still on its way to the disk. It is said outside of a runtime, where a test does not wait for it.
+    #[test]
+    fn a_start_waits_for_what_was_forgotten_a_moment_ago() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let token = tokens(&dir);
+        std::fs::create_dir(dir.path().join("ours")).expect("mkdir");
+        std::fs::write(&token.ours, "ours").expect("write");
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        drop(saving::save(
+            &dir.path().join("slow"),
+            Turn::First,
+            move || {
+                let _ = wait.recv();
+                Ok(())
+            },
+        ));
+        token.forget(false);
+        assert!(token.is_saved(), "it is not forgotten yet");
+        std::thread::spawn(move || {
+            std::thread::sleep(ms(50));
+            drop(go);
+        });
+        try_all(async {
+            assert_eq!(token.for_a_start().await, None);
+        });
+    }
+
     #[test]
     fn who_did_not_allow_control_before_is_asked() {
         try_all(async {

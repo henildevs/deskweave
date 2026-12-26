@@ -99,7 +99,7 @@ impl Desk {
                     self.accept(it.clone());
                 }
             }
-            Code(it, ..) | Waiting(it, _) | What(it) | Where(it)
+            Code(it, ..) | Waiting(it, _) | What(it) | Where(it) | There(it) | Try(it)
                 if device["why"] == "not_saved" =>
             {
                 self.stopped(it, "not_saved", "", None);
@@ -561,7 +561,16 @@ mod tests {
             id: "b".into(),
             ..Other::default()
         };
-        for step in [Step::Waiting(it(), 1.0), Step::What(it())] {
+        // The answer to "All" may still be on its way, so also the steps after it.
+        let steps = [
+            Step::Code(it(), "9B4F".into(), "21C7".into(), 1.0),
+            Step::Waiting(it(), 1.0),
+            Step::What(it()),
+            Step::Where(it()),
+            Step::There(it()),
+            Step::Try(it()),
+        ];
+        for step in steps {
             let mut desk = desk(step, device.clone());
             desk.follow();
             let title = w::why("not_saved").expect("a known word").0;

@@ -654,6 +654,16 @@ pub(crate) mod tests {
         saving::all_until(Turn::Later).wait().expect("all");
         assert!(store.get(&id).is_none() && reload().get(&id).is_none());
 
+        // Nor does what was asked for the old pairing come with a new one.
+        drop(store.keep(dev.clone()));
+        let asked = store.ask(&id, &["a"]).expect("paired");
+        drop(store.remove(&id));
+        store.keep(dev.clone()).wait().expect("saved");
+        asked.wait().expect("the newest one counts");
+        store.answer(&id, &["a"], true);
+        let none = Some(vec![]);
+        assert_eq!((choice(&store), choice(&reload())), (none.clone(), none));
+
         // A new pairing right before the end.
         drop(store.keep(dev));
         store.seen(&id);

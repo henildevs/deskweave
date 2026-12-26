@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use deskweave_core::ipc::{self, ErrorCode};
 use serde_json::{Value, json};
+use tokio::sync::Mutex;
 
 use super::{missing, with_warning};
 use crate::app::{AppState, set_allowed};
@@ -179,6 +180,9 @@ pub async fn device_command(req: &ipc::Request, app: &AppState) -> Result<Value,
     let id = req.args.get("id").and_then(Value::as_str);
     let id = id.ok_or_else(|| bad_args(missing("id")))?;
     let not_paired = || Refusal(ErrorCode::NotFound, "device is not paired".to_owned(), None);
+    // What cannot be saved goes back to what was before it, and that may not be another one that still waits.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::const_new(());
+    let _one_at_a_time = ONE_AT_A_TIME.lock().await;
     let registry = &app.link_ctx.registry;
     let before = registry.borrow().trust.get(id).cloned();
     let mut device = before.clone().ok_or_else(not_paired)?;
