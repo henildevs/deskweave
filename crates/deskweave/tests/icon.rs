@@ -430,7 +430,7 @@ fn who_goes_and_is_back_has_one_pop_up_each_time() {
     let mut options = options(&desktop);
     options.env.push(("DESKWEAVE_AWAY_MS", "500".to_owned()));
     let daemon = DaemonGuard::start(options);
-    let mut peer = pair_calmly(&daemon, "a", "Studio");
+    let mut peer = pair_calmly(&desktop, &daemon, "a", "Studio");
     peer.hang_up();
     let gone = desktop.wait_for(1);
     assert_eq!(
@@ -448,7 +448,7 @@ fn who_goes_and_is_back_has_one_pop_up_each_time() {
     assert_eq!((&*back.title, back.replaces), ("“Studio” is connected", 0));
 
     // A phone comes and goes all day.
-    let mut phone = RawLinkPeer::connect_and_pair(&daemon, &"b".repeat(32), "Pixel");
+    let mut phone = pair_calmly(&desktop, &daemon, "b", "Pixel");
     phone.hang_up();
     thread::sleep(Duration::from_secs(2));
 
@@ -652,14 +652,20 @@ fn files_come(peer: &RawLinkPeer, names: &[&str]) {
     }
 }
 
-/// A computer that is here from the start. It gets its rights only after it is paired, and that begins its link anew. The
-/// daemon takes one call in half a second, and here a computer that is away for so long has gone. So nobody tells of it.
-fn pair_calmly(daemon: &DaemonGuard, id: &str, name: &str) -> RawLinkPeer {
-    call(daemon, "settings", json!({ "arrivals": false }));
+/// A device that is here from the start, without a pop-up. On a busy computer the question whether it may connect has one
+/// before the test says yes. And it gets its rights only after that, which begins its link anew: the daemon takes one call in
+/// half a second, and here a computer that is away for so long has gone. Without the icon nobody tells of any of it.
+fn pair_calmly(desktop: &Desktop, daemon: &DaemonGuard, id: &str, name: &str) -> RawLinkPeer {
+    let icon = |on: bool| call(daemon, "settings", json!({ "icon": on }));
+    // It has looked who is here before it says whether there is a panel.
+    let has_looked = || call(daemon, "settings", json!({}))["iconShown"].is_boolean();
+    wait_until("the icon", has_looked);
+    let with_it = desktop.connections();
+    icon(false);
+    wait_until("the icon has left", || desktop.connections() < with_it);
     let peer = RawLinkPeer::connect_and_pair(daemon, &id.repeat(32), name);
-    call(daemon, "settings", json!({ "arrivals": true }));
-    // The icon has seen it.
-    thread::sleep(A_MOMENT);
+    icon(true);
+    wait_until("the icon again", has_looked);
     peer
 }
 
@@ -676,7 +682,7 @@ fn with_files_and(desktop: &Desktop, env: &[(&'static str, &str)]) -> (DaemonGua
     options.env.extend(env);
     options.env.push(("DESKWEAVE_AWAY_MS", "500".to_owned()));
     let daemon = DaemonGuard::start(options);
-    let peer = pair_calmly(&daemon, "a", "Desk");
+    let peer = pair_calmly(desktop, &daemon, "a", "Desk");
     (daemon, peer)
 }
 
@@ -736,7 +742,7 @@ fn fifty_files_after_each_other_have_one_pop_up() {
     // One second of quiet, and five between two pop-ups.
     options.env.push(("DESKWEAVE_AWAY_MS", "7500".to_owned()));
     let daemon = DaemonGuard::start(options);
-    let peer = pair_calmly(&daemon, "a", "Desk");
+    let peer = pair_calmly(&desktop, &daemon, "a", "Desk");
     for n in 0..50 {
         files_come(&peer, &[&n.to_string()]);
         thread::sleep(Duration::from_millis(150));
@@ -757,7 +763,7 @@ fn a_sender_that_stops_is_told_with_what_is_here() {
         .env
         .push(("DESKWEAVE_FILES_BATCH_GAP_MS", "300".to_owned()));
     let daemon = DaemonGuard::start(options);
-    let peer = pair_calmly(&daemon, "a", "Desk");
+    let peer = pair_calmly(&desktop, &daemon, "a", "Desk");
     for name in ["1", "2"] {
         let body = json!({ "filename": name, "numberOfFiles": 5 });
         let body = body.as_object().cloned().expect("a map");
@@ -802,7 +808,7 @@ fn each_device_has_its_own_pop_up_and_one_about_missing_files_stays() {
     }
     let daemon = DaemonGuard::start(options);
     let [desk, studio] =
-        [("a", "Desk"), ("b", "Studio")].map(|(id, name)| pair_calmly(&daemon, id, name));
+        [("a", "Desk"), ("b", "Studio")].map(|(id, name)| pair_calmly(&desktop, &daemon, id, name));
     let body = json!({ "filename": "1", "numberOfFiles": 3 });
     let body = body.as_object().cloned().expect("a map");
     desk.send(&Packet::new(packet::TYPE_SHARE, body));
@@ -848,7 +854,7 @@ fn what_was_missing_and_comes_after_all_is_told_anew() {
         options.env.push((name.leak(), value.to_owned()));
     }
     let daemon = DaemonGuard::start(options);
-    let desk = pair_calmly(&daemon, "a", "Desk");
+    let desk = pair_calmly(&desktop, &daemon, "a", "Desk");
     let send = |name: &str| {
         let body = json!({ "filename": name, "numberOfFiles": 3, "totalPayloadSize": 9 });
         let body = body.as_object().cloned().expect("a map");
@@ -875,7 +881,7 @@ fn what_is_missing_of_two_jobs_stays_when_one_goes_on() {
         options.env.push((name.leak(), value.to_owned()));
     }
     let daemon = DaemonGuard::start(options);
-    let desk = pair_calmly(&daemon, "a", "Desk");
+    let desk = pair_calmly(&desktop, &daemon, "a", "Desk");
     let send = |name: &str, bytes: u64| {
         let body = json!({ "filename": name, "numberOfFiles": 3, "totalPayloadSize": bytes });
         let body = body.as_object().cloned().expect("a map");
