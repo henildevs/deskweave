@@ -37,6 +37,8 @@
   another computer: there, bring it home before you leave. If another program covers the whole screen, the pointer stays here, as that may be a lock
   screen, and the app says so.
 - On a Mac, the pointer comes home sooner when the screen locks.
+- After you turn off sending of passwords, the last copied one is forgotten, too, and pictures on their way stop at once. A password that its password
+  manager clears from the clipboard is also forgotten.
 
 ## 0.2.1
 
