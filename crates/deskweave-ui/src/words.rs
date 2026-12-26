@@ -739,6 +739,10 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
         ),
         "left_out" => ("Some files were left out", ""),
         "peer_refused" => ("It was refused there", "Allow it there too."),
+        "not_taken" => (
+            "It did not take the files",
+            "They may have been cancelled there.",
+        ),
         "broken_off" => (
             "Files were on their way",
             "The rest of them may not have arrived.",

@@ -1563,9 +1563,11 @@ mod tests {
         c.mode = Mode::Looking(now + Duration::from_secs(3600), now - LOOK_END);
         let ended = tokio::time::timeout(Duration::from_secs(5), c.next()).await;
         assert_eq!(ended, Ok(Captured::Home));
-        // Where the pointer goes nowhere there is none.
+        // Where the pointer goes nowhere there is none, and none while nobody else is here.
         c.look_from = None;
         assert_eq!((c.begin(Edge::Left).await, c.mode), (None, Mode::Free));
+        c.watch.driven = false;
+        assert_eq!((c.begin(Edge::Top).await, c.mode), (None, Mode::Free));
     }
 
     /// It must not begin again by itself: it may have been somebody who stopped it.
@@ -1662,8 +1664,10 @@ mod tests {
             c.watch.hand.push(Edge::Right);
             desk.says("Activated", 2, (1920.0, 300.0)).await;
             desk.sends(Some(2), &[]);
+            c.injected = Some(Instant::now());
             let back = soon(c.next()).await;
             assert!(matches!(back, Captured::AtBackEdge(Some(_))), "{back:?}");
+            assert_eq!(c.mode, Mode::Free, "no look for a hand either");
 
             (c.watch.driven, c.watch.back) = (false, None);
             desk.locks(":1.3", false).await;
@@ -1781,6 +1785,28 @@ mod tests {
                 }
                 assert_eq!(soon(c.next()).await, Captured::Home);
             }
+        });
+    }
+
+    #[cfg(feature = "kvm-portal")]
+    #[test]
+    fn a_click_during_a_look_gives_the_input_back() {
+        use crate::kvm::edge_portal::tests::{ready, soon, takes, try_all};
+        try_all(async {
+            let (desk, mut portal) = ready("46.0").await;
+            takes(&desk, &mut portal, 1).await;
+            let mut c = WaylandCapture::with(Inner::Portal(Box::new(portal)), None);
+            let now = Instant::now();
+            c.mode = Mode::Looking(now + LOOK, now);
+            let (time, button, state) = (0, 0x110, 1);
+            let click = Event::Pointer(PointerEvent::Button {
+                time,
+                button,
+                state,
+            });
+            assert_eq!(c.look(now, &click).await, Some(Captured::Home));
+            assert_eq!(soon(c.next()).await, Captured::Home);
+            assert!(!c.is_away());
         });
     }
 

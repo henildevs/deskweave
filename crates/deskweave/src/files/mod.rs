@@ -70,6 +70,9 @@ const LINK_WAIT: Duration = Duration::from_secs(8);
 const FOLDER_WAIT: Duration = Duration::from_secs(5 * 60);
 /// While a device works on a folder, it says so this many times in that time: every 10 s.
 const BUSY_PER_WAIT: u32 = 30;
+/// Its next file can also be in a cloud drive, and then it needs minutes. So many times the limit for a silent
+/// connection a job is remembered that has not ended for its sender: 10 min.
+const SLOW_FILE: u32 = 20;
 /// So long after files were let go here, they can still begin to come. What comes later is something else.
 #[cfg(all(target_os = "linux", feature = "icon", feature = "drag"))]
 pub const DROP_WAIT: Duration = Duration::from_secs(10);
@@ -222,22 +225,48 @@ use Direction::{In, Out};
 /// up with the same files sent once more: they begin with the first one again.
 struct Job {
     files: u64,
-    bytes: u64,
+    bytes: Option<u64>,
     first: String,
+}
+
+impl Job {
+    /// Whether what a device announces is a later file of this job. Without the bytes nobody can say.
+    fn goes_on(&self, files: u64, bytes: Option<u64>, name: &str) -> bool {
+        let is_same = (self.files, self.bytes) == (files, bytes) && bytes.is_some();
+        is_same && self.first != name
+    }
 }
 
 /// A job that was cancelled here before all of its files were announced. During a break of the link the sender
 /// does not hear of that, and goes on with the next file.
 struct Stopped {
     job: Job,
-    at: Instant,
+    /// Until then it can go on.
+    until: Instant,
+}
+
+/// The last file that a device announced.
+struct Offer {
+    device: String,
+    /// The number of its packet, and the port, as an empty one can have the same number.
+    id: (i64, Option<u16>),
+    /// It was cancelled here. The sender may not have heard of that.
+    is_cancelled: bool,
     /// Tells the sender. One at a time.
     _refusal: Option<Task<()>>,
 }
 
+impl Offer {
+    fn refuse(&mut self, ip: IpAddr) {
+        self.is_cancelled = true;
+        let port = self.id.1;
+        self._refusal = port.map(|port| Task::spawn(payload::refuse(ip, port)));
+    }
+}
+
 /// Files that are sent together.
 struct Batch {
-    /// Only if a device sends more than one file, and says how many bytes they are.
+    /// Only if a device sends it.
     job: Option<Job>,
     files: u64,
     files_done: u64,
@@ -246,6 +275,8 @@ struct Batch {
     bytes_done: u64,
     /// The file that moves now.
     name: Option<String>,
+    /// How much of it is not here yet. More than that of a folder, whose sender waits until it is saved.
+    rest: u64,
     received: VecDeque<Received>,
     /// Files that found no room in the queue.
     left_out: u64,
@@ -310,9 +341,8 @@ struct State {
     transfers: VecDeque<Transfer>,
     /// Those that send to us now.
     devices: HashMap<String, Device>,
-    /// The last file that each device announced, unless we could not fetch it: the number of its packet, and the
-    /// port, as an empty one can have the same number. It may be announced again.
-    last_offers: Vec<(String, i64, Option<u16>)>,
+    /// The one of each device, unless we could not fetch it. It may be announced again.
+    last_offers: Vec<Offer>,
     /// The last one of each device, until its next job.
     stopped: HashMap<String, Stopped>,
     changes: Changes,
@@ -365,6 +395,29 @@ impl State {
                 What::Files(b) if is_active && b.expects_more() => Some((id, b)),
                 _ => None,
             }
+        })
+    }
+
+    /// The last job of this device goes on, although its batch has ended: the sender needed long for this file.
+    fn late_batch(
+        &mut self,
+        device: &str,
+        slow: Duration,
+        goes_on: impl Fn(&Job) -> bool,
+    ) -> Option<u64> {
+        let of_files = |t: &&mut Transfer| {
+            t.device == device && t.direction == In && matches!(t.what, What::Files(_))
+        };
+        let last = self.transfers.iter_mut().rev().find(of_files)?;
+        let is_it = match &last.what {
+            What::Files(batch) if last.progress == Progress::Done && batch.expects_more() => {
+                batch.last_end.elapsed() < slow && batch.job.as_ref().is_some_and(&goes_on)
+            }
+            _ => false,
+        };
+        is_it.then(|| {
+            last.progress = Progress::Waiting;
+            last.id
         })
     }
 
@@ -421,6 +474,15 @@ impl State {
         {
             batch.last_end = over;
             self.end_overdue(gap);
+        }
+        // What comes now is no late file of a job that has ended, whenever that was.
+        for t in &mut self.transfers {
+            if let What::Files(batch) = &mut t.what
+                && t.device == device
+                && !t.progress.is_active()
+            {
+                batch.job = None;
+            }
         }
     }
 
@@ -491,7 +553,7 @@ impl State {
         let Some(batch) = self.batch(id) else {
             return;
         };
-        batch.name = None;
+        (batch.name, batch.rest) = (None, 0);
         batch.last_end = Instant::now();
         match result {
             Ok(received) => {
@@ -540,6 +602,7 @@ fn new_batch(files: u64, bytes: Option<u64>) -> Batch {
         bytes,
         bytes_done: 0,
         name: None,
+        rest: 0,
         received: VecDeque::new(),
         left_out: 0,
         skipped: 0,
@@ -780,7 +843,7 @@ impl Files {
                 state.end_device(&device_id, direction, Progress::Failed, why);
                 if direction == In {
                     // Allowed again, it may come again. Not so after a cancel.
-                    state.last_offers.retain(|(from, ..)| *from != device_id);
+                    state.last_offers.retain(|last| last.device != device_id);
                 }
                 self.update_menus();
             }
@@ -833,8 +896,12 @@ impl Files {
 
     fn update_batch(&self, device: &str, packet: &Packet) {
         let mut state = self.state.borrow_mut();
+        let (files, bytes) = (number_of_files(packet), total_bytes(packet));
         let active = |t: &&mut Transfer| t.is_active(device, In);
         let Some(t) = state.transfers.iter_mut().rev().find(active) else {
+            if let Some(stopped) = state.stopped.get_mut(device) {
+                (stopped.job.files, stopped.job.bytes) = (files, bytes);
+            }
             return;
         };
         let id = t.id;
@@ -842,11 +909,35 @@ impl Files {
             return;
         };
         let known = batch.files_done + batch.waiting + u64::from(batch.name.is_some());
-        batch.files = number_of_files(packet).max(known);
-        batch.bytes = total_bytes(packet);
+        (batch.files, batch.bytes) = (files.max(known), bytes);
+        if let Some(job) = &mut batch.job {
+            (job.files, job.bytes) = (files, bytes);
+        }
         if batch.is_idle() && !batch.expects_more() {
             state.end(id, Progress::Done, None);
         }
+    }
+
+    /// The link was replaced, and the sender cannot know that we have this one, or that it was cancelled.
+    fn is_known(&self, state: &mut State, offer: &Offer, peer_ip: IpAddr) -> bool {
+        let device = &offer.device;
+        let is_it = |last: &&mut Offer| last.device == *device && last.id == offer.id;
+        let Some(last) = state.last_offers.iter_mut().find(is_it) else {
+            return false;
+        };
+        debug!("files: {device} announced a file again");
+        if last.is_cancelled {
+            last.refuse(peer_ip);
+        }
+        // It still waits its turn, and the first call was in vain.
+        if let Some(device_state) = state.devices.get_mut(device)
+            && let Some(entry) = device_state.waiting.back_mut()
+            && entry.has_failed.take()
+        {
+            (entry.peer_ip, entry.connection) = (peer_ip, None);
+            self.connect_first(device, device_state);
+        }
+        true
     }
 
     fn add_file(self: &Rc<Self>, device: &str, peer_ip: IpAddr, packet: &Packet, at: Instant) {
@@ -856,19 +947,13 @@ impl Files {
         let port = payload::port_in_range(packet, &self.limits).ok();
         let mut state = self.state.borrow_mut();
         let state = &mut *state;
-        // The link was replaced, and the sender cannot know that we have it.
-        let offer = (device.to_owned(), packet.id, port);
-        let is_known = state.last_offers.contains(&offer);
-        if is_known && packet.body_bool("again") == Some(true) {
-            debug!("files: {device} announced a file again");
-            // It still waits its turn, and the first call was in vain.
-            if let Some(device_state) = state.devices.get_mut(device)
-                && let Some(entry) = device_state.waiting.back_mut()
-                && entry.has_failed.take()
-            {
-                (entry.peer_ip, entry.connection) = (peer_ip, None);
-                self.connect_first(device, device_state);
-            }
+        let mut offer = Offer {
+            device: device.to_owned(),
+            id: (packet.id, port),
+            is_cancelled: false,
+            _refusal: None,
+        };
+        if packet.body_bool("again") == Some(true) && self.is_known(state, &offer, peer_ip) {
             return;
         }
         let is_folder = packet.packet_type == packet::TYPE_FOLDER;
@@ -877,15 +962,18 @@ impl Files {
         let name = name.map(|name| name::clean_name(name, false));
         let name = name.unwrap_or_else(|| packet::now_millis().to_string());
         let (files, bytes) = (number_of_files(packet), total_bytes(packet));
+        // An empty file has no connection. So its sender would never hear that it was refused, and call it sent.
+        let is_empty = size == Some(0);
         let goes_on = |s: &&mut Stopped| {
-            let is_later =
-                (s.job.files, Some(s.job.bytes)) == (files, bytes) && s.job.first != name;
-            is_later && s.at.elapsed() < self.limits.timeout
+            !is_empty && s.job.goes_on(files, bytes, &name) && Instant::now() < s.until
         };
         if let Some(stopped) = state.stopped.get_mut(device).filter(goes_on) {
             debug!("files: {device} goes on with what was cancelled here");
-            let port = port.filter(|_| size != Some(0));
-            stopped._refusal = port.map(|port| Task::spawn(payload::refuse(peer_ip, port)));
+            // So the sender hears of it. After this moment nothing of that job is on the way any more.
+            stopped.until = stopped.until.min(Instant::now() + self.batch_gap / 5);
+            offer.refuse(peer_ip);
+            state.last_offers.retain(|last| last.device != device);
+            state.last_offers.push(offer);
             return;
         }
         let waiting = state.devices.get(device).map_or(0, |d| d.waiting.len());
@@ -898,17 +986,18 @@ impl Files {
         }
         let number = |key| u64::try_from(packet.body_i64(key).unwrap_or(0)).unwrap_or(0);
         let folder = is_folder.then(|| (number("entries"), number("bytes")));
-        let transfer = match state.open_batch(device) {
-            Some((id, _)) => id,
+        let slow = self.limits.timeout * SLOW_FILE;
+        let is_late = |job: &Job| job.goes_on(files, bytes, &name);
+        let open = state.open_batch(device).map(|(id, _)| id);
+        let transfer = match open.or_else(|| state.late_batch(device, slow, is_late)) {
+            Some(id) => id,
             None => {
                 let mut batch = new_batch(files, bytes.or(size.filter(|_| files == 1)));
-                let bytes = bytes.filter(|_| files > 1);
-                batch.job = bytes.map(|bytes| Job {
+                batch.job = Some(Job {
                     files,
                     bytes,
                     first: name.clone(),
                 });
-                state.stopped.remove(device);
                 let id = state.add(device, In, Progress::Waiting, What::Files(batch));
                 if let Some(t) = state.transfers.back_mut() {
                     t.begin = at;
@@ -919,7 +1008,12 @@ impl Files {
         if let Some(batch) = state.batch(transfer) {
             batch.waiting += 1;
         }
-        state.last_offers.retain(|(from, ..)| from != device);
+        // An empty one can be of either job, except the first of it: then the same files are sent once more.
+        let is_first = |s: &Stopped| s.job.first == name;
+        if !is_empty || state.stopped.get(device).is_some_and(is_first) {
+            state.stopped.remove(device);
+        }
+        state.last_offers.retain(|last| last.device != device);
         state.last_offers.push(offer);
         let entry = Entry {
             id: packet.id,
@@ -1013,6 +1107,7 @@ impl Files {
         if let Some(batch) = state.batch(entry.transfer) {
             batch.waiting = batch.waiting.saturating_sub(1);
             batch.name = Some(entry.name.clone());
+            batch.rest = entry.size.unwrap_or(u64::MAX);
         }
         Some(entry)
     }
@@ -1074,9 +1169,8 @@ impl Files {
         let connected = self.connect(device, &mut entry).await;
         if connected.is_err() {
             // If it is announced again, that is a new try.
-            let offer = (device.to_owned(), entry.id, entry.port);
             let offers = &mut self.state.borrow_mut().last_offers;
-            offers.retain(|last| *last != offer);
+            offers.retain(|last| last.device != device || last.id != (entry.id, entry.port));
         }
         let stream = connected?;
         let (name, modified) = (entry.name, entry.modified);
@@ -1157,6 +1251,7 @@ impl Files {
             bytes += n;
             if let Some(batch) = self.state.borrow_mut().batch(transfer) {
                 batch.bytes_done += n;
+                batch.rest = batch.rest.saturating_sub(n);
             }
         };
         loop {
@@ -1233,13 +1328,21 @@ impl Files {
         match direction {
             In => {
                 let open = state.open_batch(&device);
-                if let Some(job) = open.and_then(|(_, batch)| batch.job.take()) {
-                    let stopped = Stopped {
-                        job,
-                        at: Instant::now(),
-                        _refusal: None,
-                    };
-                    state.stopped.insert(device.clone(), stopped);
+                if let Some((_, batch)) = open
+                    && let Some(job) = batch.job.take()
+                {
+                    // A connection that closes ends the job there, but not surely: all of a small file can be
+                    // on its way already, and the network gone for a moment.
+                    let times = if batch.rest > 0 { 1 } else { SLOW_FILE };
+                    let until = Instant::now() + self.limits.timeout * times;
+                    state.stopped.insert(device.clone(), Stopped { job, until });
+                }
+                // While something waits or moves, the last file is not here yet.
+                if state.devices.contains_key(&device) {
+                    let mut last = state.last_offers.iter_mut();
+                    if let Some(last) = last.find(|last| last.device == device) {
+                        last.is_cancelled = true;
+                    }
                 }
                 state.end_device(&device, In, Progress::Cancelled, None);
             }
@@ -1563,8 +1666,14 @@ mod tests {
         // Idle for so many seconds, and how many files wait. Three of five are here.
         for (idle, waiting, goes_on) in [(0, 0, true), (5, 1, true), (5, 0, false)] {
             let mut state = State::default();
-            let batch = What::Files(new_batch(5, None));
-            let id = state.add("a", In, Progress::Running, batch);
+            let mut batch = new_batch(5, None);
+            let first = String::new();
+            batch.job = Some(Job {
+                files: 5,
+                bytes: None,
+                first,
+            });
+            let id = state.add("a", In, Progress::Running, What::Files(batch));
             for _ in 0..3 {
                 state.file_ended(id, Ok(received()));
             }
@@ -1584,10 +1693,61 @@ mod tests {
                 assert!(state.open_batch("a").is_none());
                 assert!(state.is_done(id));
             }
+            // And it does not take it in later.
+            assert!(state.late_batch("a", BATCH_GAP, |_| true).is_none());
             let batch = What::Files(new_batch(1, None));
             state.add("a", In, Progress::Waiting, batch);
             let dropped = state.dropped("a", In, let_go, 0).ok();
             assert_eq!(dropped.map(|dropped| dropped.files), Some(1));
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "drag")]
+    fn a_drop_does_not_join_a_job_that_ended_before() {
+        let job = || {
+            Some(Job {
+                files: 3,
+                bytes: None,
+                first: String::new(),
+            })
+        };
+        let mut state = State::default();
+        for device in ["a", "b"] {
+            let mut batch = new_batch(3, None);
+            batch.job = job();
+            let id = state.add(device, In, Progress::Running, What::Files(batch));
+            state.end(id, Progress::Done, None);
+        }
+        state.end_stopped("a", BATCH_GAP);
+        let late = ["a", "b"].map(|device| state.late_batch(device, BATCH_GAP, |_| true));
+        assert_eq!(late, [None, Some(2)], "only that of the device");
+        // One that still moves keeps its job.
+        let mut batch = new_batch(3, None);
+        batch.job = job();
+        state.add("a", In, Progress::Running, What::Files(batch));
+        state.end_stopped("a", BATCH_GAP);
+        let open = state.open_batch("a").expect("it goes on");
+        assert!(open.1.job.is_some());
+    }
+
+    #[test]
+    fn only_a_job_without_a_failure_goes_on_later() {
+        for progress in [Progress::Done, Progress::Failed] {
+            let mut state = State::default();
+            let mut batch = new_batch(2, None);
+            batch.job = Some(Job {
+                files: 2,
+                bytes: None,
+                first: String::new(),
+            });
+            let id = state.add("a", In, Progress::Running, What::Files(batch));
+            state.end(id, progress, None);
+            assert!(state.late_batch("b", BATCH_GAP, |_| true).is_none());
+            let too_late = state.late_batch("a", Duration::ZERO, |_| true);
+            assert!(too_late.is_none());
+            let late = state.late_batch("a", BATCH_GAP, |_| true);
+            assert_eq!(late, (progress == Progress::Done).then_some(id));
         }
     }
 
