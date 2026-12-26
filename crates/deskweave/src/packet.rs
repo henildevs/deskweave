@@ -41,6 +41,7 @@ pub const TYPE_KVM_RETURN: &str = "deskweave.kvm.return";
 pub const TYPE_KVM_LOCK: &str = "deskweave.kvm.lock";
 pub const TYPE_KVM_PING: &str = "deskweave.kvm.ping";
 pub const TYPE_KVM_PONG: &str = "deskweave.kvm.pong";
+pub const TYPE_KVM_PLACE: &str = "deskweave.kvm.place";
 
 /// The packet types that we list in our identity packet.
 #[derive(Clone, PartialEq, Eq)]

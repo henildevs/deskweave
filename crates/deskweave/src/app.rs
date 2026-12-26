@@ -22,6 +22,8 @@ use crate::features::{self, Feature, Features, Reason, Refusal};
 use crate::files::Files;
 use crate::identity::{self, Config};
 #[cfg(feature = "kvm")]
+use crate::kvm::FOLLOWS;
+#[cfg(feature = "kvm")]
 use crate::kvm::service::KvmService;
 use crate::link::{CALL_AGAIN_AFTER, LinkContext};
 use crate::login::Login;
@@ -34,6 +36,8 @@ use crate::notify;
 use crate::packet;
 #[cfg(feature = "notifications")]
 use crate::payload::PayloadLimits;
+#[cfg(feature = "kvm")]
+use crate::place::Move;
 use crate::trust::TrustStore;
 
 pub struct AppState {
@@ -95,15 +99,30 @@ pub async fn change_section(
     turns_on: bool,
     edit: &dyn Fn(&mut Config) -> Result<(), Refusal>,
 ) -> Result<Option<Reason>, Refusal> {
+    change_section_as(app, section, section, turns_on, edit).await
+}
+
+/// `also`: for [`apply_settings`].
+async fn change_section_as(
+    app: &AppState,
+    section: &str,
+    also: &str,
+    turns_on: bool,
+    edit: &dyn Fn(&mut Config) -> Result<(), Refusal>,
+) -> Result<Option<Reason>, Refusal> {
     let _one_at_a_time = app.changing.lock().await;
     let mut config = app.features.stored();
+    let places = config.kvm.neighbours.clone();
     edit(&mut config)?;
     let mut warning = None;
     if let Err(e) = identity::save_section(&app.config_dir, &config, section) {
         warning = Some(not_saved(turns_on, &e.0)?);
     }
     app.features.store(config);
-    let slow = apply_settings(app, &[section], turns_on).await;
+    if also == "kvm" {
+        app.link_ctx.registry.borrow_mut().places_chosen(&places);
+    }
+    let slow = apply_settings(app, &[also], turns_on).await;
     Ok(warning.or(slow))
 }
 
@@ -491,11 +510,66 @@ async fn after_emergency(app: &Rc<AppState>) {
     }
 }
 
+/// The place of a computer follows what somebody chose there. Not while a pointer is away or a guest is here. Returns
+/// when to look again.
+#[cfg(feature = "kvm")]
+async fn follow_places(app: &AppState) -> Option<Instant> {
+    let registry = &app.link_ctx.registry;
+    let next = || {
+        let is_home = app
+            .kvm
+            .as_ref()
+            .is_ok_and(|kvm| kvm.pointer.borrow().0 == "home");
+        if !is_home {
+            return Err(None);
+        }
+        registry
+            .borrow()
+            .next_move(crate::kvm::desktop_asks(), Instant::now())
+    };
+    loop {
+        let to = match next() {
+            Ok(to) => to,
+            Err(later) => return later,
+        };
+        let Move { device, edge } = &to;
+        let place = |config: &mut Config| {
+            // Somebody here may have been faster.
+            if next().as_ref() != Ok(&to) {
+                return Err(Refusal(
+                    ErrorCode::BadState,
+                    "it has changed".to_owned(),
+                    None,
+                ));
+            }
+            let places = &mut config.kvm.neighbours;
+            places.retain(|_, placed| placed != device);
+            if let Some(edge) = edge {
+                places.insert((*edge).to_owned(), device.clone());
+            }
+            Ok(())
+        };
+        let moved = change_section_as(app, "kvm", FOLLOWS, edge.is_some(), &place).await;
+        if let Err(e) = moved {
+            warn!("kvm: the place of {device} does not follow: {}", e.1);
+        }
+        registry.borrow_mut().has_followed(device);
+    }
+}
+
+#[cfg(not(feature = "kvm"))]
+async fn follow_places(_app: &AppState) -> Option<Instant> {
+    None
+}
+
 /// What a device may do can also change by itself: the emergency keys, or a device is unpaired. Or it
 /// changes on the other side, and that ends the link. A link can also be lost.
 pub async fn follow_changes(app: Rc<AppState>) {
     let unpaired = Rc::clone(&app.link_ctx.registry.borrow().unpaired);
     let coloured = Rc::clone(&app.link_ctx.registry.borrow().coloured);
+    #[cfg(feature = "kvm")]
+    let placed = Rc::clone(&app.link_ctx.registry.borrow().placed);
+    let mut follow_at = None;
     let (ended_tx, mut ended) = tokio::sync::mpsc::unbounded_channel();
     app.link_ctx.registry.borrow_mut().set_ended_tx(ended_tx);
     let emergency = async || {
@@ -505,11 +579,22 @@ pub async fn follow_changes(app: Rc<AppState>) {
         }
         std::future::pending().await
     };
+    // Somebody chose a place there, everybody is home again, or it is time for the next one.
+    let places = async |_at: Option<Instant>| {
+        #[cfg(feature = "kvm")]
+        return tokio::select! {
+            () = placed.notified() => {}
+            () = crate::kvm::service::wait_deadline(_at) => {}
+        };
+        #[cfg(not(feature = "kvm"))]
+        std::future::pending().await
+    };
     // It may have ended before it gave way.
     give_way(&app).await;
     loop {
         tokio::select! {
             () = coloured.notified() => give_way(&app).await,
+            () = places(follow_at) => follow_at = follow_places(&app).await,
             () = unpaired.notified() => {
                 // Turning images off ends them, but another device may keep it on. Before anything waits: the next
                 // device in the queue for a picture may be this one.

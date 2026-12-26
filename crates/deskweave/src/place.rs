@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Where two computers stand to each other, the same on both: "Place packet" in `docs/protocol.md`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
+
+use log::{debug, info, warn};
+use serde_json::{Map, Value};
+
+use crate::devices::{Registry, counts};
+use crate::features;
+use crate::packet::{Packet, TYPE_KVM_PLACE};
+
+const NONE: &str = "none";
+/// So long the place of a device does not follow again. Each time costs a write to the disk and a new watch at the edges.
+const AGAIN: Duration = Duration::from_secs(10);
+/// The same where the desktop may ask somebody each time.
+const AGAIN_ASKS: Duration = Duration::from_secs(600);
+
+/// What a computer told last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Told {
+    /// It stands at this edge of ours. `None`: at none.
+    pub edge: Option<&'static str>,
+    /// Somebody chose it there, after both had agreed. Only such a place is followed, so nobody follows a follower.
+    pub chosen: bool,
+}
+
+/// Where a device has to go now.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Move {
+    pub device: String,
+    pub edge: Option<&'static str>,
+}
+
+/// The name of an edge, and of the one across.
+fn edge(name: &str) -> Option<(&'static str, &'static str)> {
+    let all = [
+        ("left", "right"),
+        ("right", "left"),
+        ("top", "bottom"),
+        ("bottom", "top"),
+    ];
+    all.into_iter().find(|edge| edge.0 == name)
+}
+
+impl Told {
+    fn read(from: &Map<String, Value>) -> Option<Self> {
+        let edge = match from.get("edge")?.as_str()? {
+            NONE => None,
+            name => Some(edge(name)?.0),
+        };
+        Some(Self {
+            edge,
+            chosen: from.get("chosen") == Some(&Value::Bool(true)),
+        })
+    }
+
+    fn packet(self) -> Packet {
+        let mut body = Map::new();
+        body.insert("edge".to_owned(), self.edge.unwrap_or(NONE).into());
+        body.insert("chosen".to_owned(), self.chosen.into());
+        Packet::new(TYPE_KVM_PLACE, body)
+    }
+}
+
+impl Registry {
+    /// The edge of this computer where a device stands.
+    pub fn edge_of(&self, device: &str) -> Option<&'static str> {
+        let places = self.features.stored().kvm.neighbours;
+        let (name, _) = places.iter().find(|(_, placed)| *placed == device)?;
+        Some(edge(name)?.0)
+    }
+
+    /// Tells a device where this computer stands beside it, if it knows the packet.
+    pub fn tell_place(&self, device: &str) {
+        let Some(chosen) = self.trust.get(device).map(|d| !d.follows) else {
+            return;
+        };
+        let across = self.edge_of(device).and_then(edge).map(|edge| edge.1);
+        let told = Told {
+            edge: across,
+            chosen,
+        };
+        self.send_to_peer_if_capable(device, &told.packet());
+    }
+
+    pub(crate) fn on_place(&mut self, device: &str, pkt: &Packet) {
+        let Some(told) = Told::read(&pkt.body) else {
+            debug!("ignoring a place from {device} that we do not know");
+            return;
+        };
+        let Some(entry) = self.devices.get_mut(device) else {
+            return;
+        };
+        if entry.told == Some(told) {
+            return;
+        }
+        if !counts(&mut entry.places) {
+            debug!("ignoring a place from {device}: too many");
+            return;
+        }
+        entry.told = Some(told);
+        self.agree(device);
+        self.changes.mark(crate::changes::KVM);
+        self.placed.notify_one();
+    }
+
+    /// Both say the same: from now on the next choice counts, whoever makes it.
+    fn agree(&mut self, device: &str) {
+        let told = self.devices.get(device).and_then(|d| d.told);
+        if told.is_some_and(|told| told.edge == self.edge_of(device)) {
+            self.set_follows(device, true);
+        }
+    }
+
+    /// Somebody here has moved, added or taken away devices. These were the places before.
+    pub fn places_chosen(&mut self, before: &BTreeMap<String, String>) {
+        let after = self.features.stored().kvm.neighbours;
+        let moved = |(edge, _): &(&String, &String)| before.get(*edge) != after.get(*edge);
+        let all = before.iter().chain(&after).filter(moved);
+        let chosen: BTreeSet<String> = all.map(|(_, id)| id.clone()).collect();
+        for device in chosen {
+            self.set_follows(&device, false);
+            self.agree(&device);
+            self.tell_place(&device);
+        }
+        // An edge may be free now.
+        self.placed.notify_one();
+    }
+
+    fn set_follows(&mut self, device: &str, follows: bool) {
+        let trusted = self.trust.get(device);
+        let Some(mut trusted) = trusted.filter(|d| d.follows != follows).cloned() else {
+            return;
+        };
+        trusted.follows = follows;
+        if let Err(e) = self.trust.keep(trusted) {
+            warn!("failed to save who chose the place of {device}: {e}");
+        }
+    }
+
+    /// The next device whose place has to follow what it told, or when to look again.
+    pub fn next_move(&self, asks: bool, now: Instant) -> Result<Move, Option<Instant>> {
+        let places = self.features.stored().kvm.neighbours;
+        let may_place = self.features.check(features::KVM_SEND).is_ok();
+        let mut later: Option<Instant> = None;
+        for device in self.trust.iter().filter(|d| d.follows) {
+            let id = &device.device_id;
+            let Some(entry) = self.devices.get(id).filter(|d| d.is_connected()) else {
+                continue;
+            };
+            let Some(told) = entry.told.filter(|told| told.chosen) else {
+                continue;
+            };
+            let is_free = told.edge.is_none_or(|edge| {
+                let there = places.get(edge).filter(|there| *there != id);
+                may_place && there.is_none_or(|there| self.trust.get(there).is_none())
+            });
+            // The gate may have closed since it came.
+            let may = [features::KVM_SEND, features::KVM_RECEIVE];
+            let may = may
+                .iter()
+                .any(|feature| self.features.allows(device, feature));
+            if told.edge == self.edge_of(id) || !is_free || !may {
+                continue;
+            }
+            let wait = if asks { AGAIN_ASKS } else { AGAIN };
+            match entry.followed.map(|at| at + wait).filter(|at| *at > now) {
+                Some(at) => later = Some(later.map_or(at, |first| first.min(at))),
+                None => {
+                    return Ok(Move {
+                        device: id.clone(),
+                        edge: told.edge,
+                    });
+                }
+            }
+        }
+        Err(later)
+    }
+
+    /// For the app: what was chosen on each connected computer, or null. One that does not know the packet is not
+    /// there.
+    pub fn told(&self) -> Value {
+        let knows = |id: &str| self.peer_accepts_packet(id, TYPE_KVM_PLACE);
+        let here = self.devices.iter().filter(|(id, _)| knows(id));
+        let told = here.map(|(id, entry)| {
+            let edge = entry.told.filter(|told| told.chosen);
+            let edge = edge.map(|told| told.edge.unwrap_or(NONE));
+            (id.clone(), edge.into())
+        });
+        Value::Object(told.collect())
+    }
+
+    /// Its place has followed, or that did not work: either way not again soon.
+    pub fn has_followed(&mut self, device: &str) {
+        if let Some(entry) = self.devices.get_mut(device) {
+            entry.followed = Some(Instant::now());
+        }
+        info!("kvm: the place of {device} follows what it told");
+        self.tell_place(device);
+    }
+}

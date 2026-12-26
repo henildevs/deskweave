@@ -50,12 +50,15 @@ const KVM_DRIVE_TYPES: &[&str] = &[
     packet::TYPE_KVM_MOVE,
     packet::TYPE_KVM_LOCK,
     packet::TYPE_KVM_PING,
+    packet::TYPE_KVM_PLACE,
 ];
 /// What the driven computer answers.
 const KVM_DRIVEN_TYPES: &[&str] = &[
     packet::TYPE_KVM_LANE,
     packet::TYPE_KVM_RETURN,
     packet::TYPE_KVM_PONG,
+    // Both send it, and both take it.
+    packet::TYPE_KVM_PLACE,
 ];
 
 pub(crate) static FEATURES: &[Feature] = &[
@@ -942,11 +945,13 @@ mod tests {
             "deskweave.kvm.move",
             "deskweave.kvm.lock",
             "deskweave.kvm.ping",
+            "deskweave.kvm.place",
         ];
         let driven = [
             "deskweave.kvm.lane",
             "deskweave.kvm.return",
             "deskweave.kvm.pong",
+            "deskweave.kvm.place",
         ];
         if find(KVM_RECEIVE).expect("feature").built {
             incoming.extend(drive);
@@ -955,6 +960,16 @@ mod tests {
         if find(KVM_SEND).expect("feature").built {
             incoming.extend(driven);
             outgoing.extend(drive);
+        }
+        // Both features send the place. It is there once.
+        for list in [&mut incoming, &mut outgoing] {
+            let mut seen = Vec::new();
+            list.retain(|t| {
+                !seen.contains(t) && {
+                    seen.push(*t);
+                    true
+                }
+            });
         }
         if cfg!(feature = "notifications") {
             incoming.push("kdeconnect.notification");
