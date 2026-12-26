@@ -46,7 +46,8 @@ const AGAIN: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 2000 }
 pub(super) const START: Duration = Duration::from_secs(2);
 /// GNOME has a line of its own at the right edge, as high as its top bar, which stops the pointer. It lies where ours does, and
 /// GNOME takes any one of the lines at a place: with one of ours the pointer went over there in half of the sessions, with so
-/// many in nearly all.
+/// many in nearly all. Never so at the left edge, where GNOME's hot corner has a line: there the next one of ours takes the pointer
+/// again at once, and it does not come home.
 const COPIES: usize = 64;
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 pub(super) const PATH: &str = "/org/freedesktop/portal/desktop";
@@ -2121,7 +2122,7 @@ pub(super) mod tests {
     fn at_the_right_edge_of_gnome_many_lines_lie_at_one_place() {
         try_all(async {
             let edges = [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom];
-            for (version, copies) in [("46.0", COPIES - 1), (PLASMA, 0)] {
+            for (version, copies) in [("46.0", 63), (PLASMA, 0)] {
                 let (desk, portal) = desk(version, |_| ()).await;
                 let mut portal = portal.expect("a session").expect("a desktop");
                 portal.watch(edges.to_vec());

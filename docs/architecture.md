@@ -447,7 +447,9 @@ holds changed copies of other people's packages, each with its licence and the r
     the pointer goes over in the middle of the edge, and comes home where it left. Plan 04g ends that.
     GNOME has a line of its own at the right edge beside its top bar (33 px), which stops the pointer, and where several lines lie at one place it takes any
     one of them, for as long as they are there. So we lay ours there 64 times. In about 1 of 70 sessions GNOME's still comes first: push a bit lower, or
-    start Weave again.
+    start Weave again. At the left edge the "Hot Corner" of GNOME has such a line, too, and on about every second start the pointer does not go over beside the
+    top bar there; often the overview opens. Many lines do not help there: the pointer would not come home. Below the top bar it always goes over, or turn off
+    "Hot Corner" in GNOME's settings (Multitasking).
   - On Wayland, keys that are held when control returns go to the program in front, because input
     cannot be held back after the capture ends.
   - Caps Lock becomes the same at a crossing only where the system tells and takes it: a computer with X11 or a Mac
