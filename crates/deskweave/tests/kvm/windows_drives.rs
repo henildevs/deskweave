@@ -1009,7 +1009,8 @@ fn a_fast_mouse_costs_little() {
         println!("{what}: {sent} steps, {share:.1} % of a processor core");
         share
     };
-    let still = share("the mouse stands still", 0);
+    // Twice: right after the start the service still has something to do.
+    let still = share("the mouse stands still", 0).min(share("still", 0));
     // Twice, because the machines of GitHub are now and then twice as slow. The limit only finds a mistake that
     // costs much: to wake the service at each step costs 1 to 3 % more, because Windows hands over many steps at once.
     let fast = share("a fast mouse", 8000).min(share("once more", 8000));
