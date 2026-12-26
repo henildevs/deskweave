@@ -446,7 +446,8 @@ holds changed copies of other people's packages, each with its licence and the r
   The same if the right is taken away while the desktop stands still for longer than 2 s; what its socket has already still arrives if it goes on sooner. When the desktop ends, the app
   says so, and it stays off until `be-controlled` is allowed again or Weave starts.
 - **GNOME 46 can crash** when a keyboard layout is added or removed while another computer may control this one. That is an error of GNOME, also with other programs that
-  use its portal; 48, 50 and 51 do not have it (plan 04f). Changing between the layouts that are there is safe.
+  use its portal; 48, 50 and 51 do not have it (plan 04f). After a lock, and after Weave has ended, each new keyboard map can do it until
+  the user logs out: also other options of a layout, and the change to a fourth layout and back. Else changing between the layouts that are there is safe.
 - **Driving another computer (plan 04b):**
   - **How high the pointer goes over** is a number from 0 to 1 along the whole desktop, all screens together (`position` in `crossing.rs`), both ways.
     With our own capture on GNOME and KDE the portal tells it, and takes the place to come home to. With the library (sway and the like) nobody tells it:
