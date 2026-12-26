@@ -792,14 +792,18 @@ fn each_device_has_its_own_pop_up_and_one_about_missing_files_stays() {
         desktop.closed().len() == 1
     });
     assert!(!desktop.closed().contains(&missing.id));
-    // They do not become more and more.
+    // They do not become more and more. Who sends many loses its own, not what is said of another one.
+    let mut of_studio = Vec::new();
     for n in 0..4 {
         let body = json!({ "filename": format!("x{n}"), "numberOfFiles": 3 });
         let body = body.as_object().cloned().expect("a map");
         studio.send(&Packet::new(packet::TYPE_SHARE, body));
-        desktop.wait_for(4 + n);
+        of_studio.push(desktop.wait_for(4 + n).id);
     }
-    wait_until("the oldest goes", || desktop.closed().contains(&missing.id));
+    wait_until("its oldest goes", || {
+        desktop.closed().contains(&of_studio[0])
+    });
+    assert!(!desktop.closed().contains(&missing.id));
 }
 
 /// A slow sender goes on: that some are missing is not true any more then.
@@ -826,6 +830,36 @@ fn what_was_missing_and_comes_after_all_is_told_anew() {
     send("3");
     assert_eq!(desktop.wait_for(2).title, "3 files are in Downloads");
     wait_until("the old one goes", || desktop.closed() == [missing.id]);
+}
+
+/// Of the others it counts, some are still missing.
+#[test]
+#[cfg(feature = "files")]
+fn what_is_missing_of_two_jobs_stays_when_one_goes_on() {
+    let desktop = Desktop::start(PLASMA);
+    let mut options = options(&desktop);
+    // It is told a little more than a second after the last one, so both jobs are in it.
+    for (name, value) in [("AWAY", "9000"), ("FILES_BATCH_GAP", "300")] {
+        let name = format!("DESKWEAVE_{name}_MS");
+        options.env.push((name.leak(), value.to_owned()));
+    }
+    let daemon = DaemonGuard::start(options);
+    let desk = RawLinkPeer::connect_and_pair(&daemon, &"a".repeat(32), "Desk");
+    let send = |name: &str, bytes: u64| {
+        let body = json!({ "filename": name, "numberOfFiles": 3, "totalPayloadSize": bytes });
+        let body = body.as_object().cloned().expect("a map");
+        desk.send(&Packet::new(packet::TYPE_SHARE, body));
+    };
+    send("1", 9);
+    thread::sleep(Duration::from_millis(500));
+    send("a", 8);
+    let missing = desktop.wait_for(1);
+    assert_eq!(missing.title, "2 of 6 files arrived");
+    send("b", 8);
+    send("c", 8);
+    assert_eq!(desktop.wait_for(2).title, "3 files are in Downloads");
+    thread::sleep(Duration::from_secs(1));
+    assert_eq!(desktop.closed(), [0; 0]);
 }
 
 /// The app says it itself then.

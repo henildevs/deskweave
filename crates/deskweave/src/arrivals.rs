@@ -28,11 +28,13 @@ pub struct News {
     /// Something is missing: the next one does not take its place, unless it is about the same job.
     #[cfg(target_os = "linux")]
     pub stays: bool,
-    /// The first job that it tells of, and whether that is the only one. 0: it is about a computer.
+    /// The first job that it tells of. 0: it is about a computer. Only the last job of a device can go on, so if it tells of
+    /// several, it is never the one that does.
     #[cfg(target_os = "linux")]
     pub job: u64,
+    /// Whose files.
     #[cfg(target_os = "linux")]
-    pub is_one: bool,
+    pub device: String,
 }
 
 impl News {
@@ -207,7 +209,7 @@ impl Arrivals {
                 #[cfg(target_os = "linux")]
                 job: 0,
                 #[cfg(target_os = "linux")]
-                is_one: false,
+                device: String::new(),
             };
         }
         self.next = if next == Time::MAX { 0 } else { next };
