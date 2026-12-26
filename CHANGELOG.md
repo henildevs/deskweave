@@ -1,5 +1,9 @@
 # What is new in Weave
 
+## Next
+
+- On Linux with X11, a picture or text that you copy right after something else gets to your other devices. Before, it could get lost when the computer was busy.
+
 ## 0.2.2
 
 **Your own computer is yours**
