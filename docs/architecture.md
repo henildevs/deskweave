@@ -184,7 +184,7 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   6. While something waits to be saved (settings, paired devices, what the desktop allowed, icons of notifications): one thread, `disk`, in
      `saving.rs`. It writes one file after the other and ends with the last one. For each file the newest state replaces what still waits, a deletion
      too; what the user did goes before what is only remembered. Only the request that needs a file on the disk waits for it: a right counts when it is
-     saved, and our yes to a pairing goes out then. Taking a right away counts at once, and the answer says if it could not be saved. At its end the
+     saved, and our yes to a pairing goes out then, or our no if it cannot be saved. Taking a right away counts at once, and the answer says if it could not be saved. At its end the
      daemon waits up to 3 s for the rest. In a debug build a write of these on the daemon's own thread is an error.
   Nothing else may add a thread.
 - **Async:** `tokio` with the `current_thread` runtime only. Enable only the tokio features a

@@ -35,6 +35,7 @@
 
 - A slow or busy disk no longer holds up the mouse, the keyboard and the app while Weave saves something.
 - When you end a pairing and that cannot be saved, Weave says that it may be back after a restart. Before, only its log said so.
+- When a new pairing cannot be saved, it ends on both devices, and Weave says why. Before, both showed it, and after a restart only the other one did.
 
 ## 0.2.2
 
