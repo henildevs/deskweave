@@ -13,7 +13,7 @@ use tokio_rustls::server::TlsStream;
 
 use super::disk::Item;
 use super::rest::GO_ON;
-use super::send::{Content, Link, gone, offer, open};
+use super::send::{Content, Link, gone};
 use super::{Files, Progress, Reason};
 use crate::devices::LinkMsg;
 use crate::packet::{self, Packet};
@@ -21,6 +21,7 @@ use crate::packet::{self, Packet};
 const PAUSE: Duration = Duration::from_secs(2);
 /// In a row, without one more file that arrived.
 const MAX_BREAKS: u32 = 10;
+pub(super) const IS_HERE: &str = "is_here";
 
 /// What we know of a job that can go on.
 #[derive(Default)]
@@ -30,15 +31,8 @@ pub(super) struct Going {
     pub(super) breaks: u32,
     /// So many files had arrived at the last one.
     done: usize,
-}
-
-impl Going {
-    /// Says in the packet which file of the job it is.
-    pub(super) fn mark(&mut self, packet: &mut Packet, place: usize) {
-        let job = *self.number.get_or_insert(packet.id);
-        packet.body.insert("job".to_owned(), json!(job));
-        packet.body.insert("place".to_owned(), json!(place));
-    }
+    /// When it broke off. Until the device has said that it may go on, the next packet is a question.
+    pub(super) since: Option<Instant>,
 }
 
 /// Anything else would be the same a moment later.
@@ -54,75 +48,89 @@ fn is_break(e: &Reason) -> bool {
 }
 
 impl Files {
-    /// The connection of a file broke off. Waits for the device, and asks. Returns the connection for the next file,
-    /// or `None` if that one is there already.
-    pub(super) async fn ask(
+    /// Says in the packet which file of the job it is, and whether that is a question. Not to a device that knows
+    /// nothing of this.
+    pub(super) fn mark(
+        &self,
+        device: &str,
+        packet: &mut Packet,
+        place: usize,
+        job: &mut Going,
+        has_answer: bool,
+    ) -> Result<(), Reason> {
+        let asks = job.since.is_some();
+        match self.target(device, packet::TYPE_REST) {
+            Err(refusal) if asks => return Err(gone(refusal)),
+            Ok(_) if has_answer => {}
+            _ => return Ok(()),
+        }
+        let number = *job.number.get_or_insert(packet.id);
+        let mut say = |key: &str, value| packet.body.insert(key.to_owned(), value);
+        say("job", json!(number));
+        say("place", json!(place));
+        if asks {
+            say("rest", json!(true));
+        }
+        Ok(())
+    }
+
+    /// It broke off, or nobody answered the question. Waits until it can be asked, or an error: it is over.
+    pub(super) async fn wait_to_ask(
         &self,
         id: u64,
         device: &str,
-        items: &[Item],
         job: &mut Going,
         e: Reason,
-        guard: &mpsc::Sender<()>,
-    ) -> Result<Option<(TlsStream<TcpStream>, Link)>, Reason> {
+    ) -> Result<(), Reason> {
         let done = self.arrived(id);
-        let has_begun = done > 0 || e.why != Some("no_answer");
+        let has_begun = done > 0 || job.breaks > 0 || e.why != Some("no_answer");
         if job.number.is_none() || !is_break(&e) || !has_begun {
             return Err(e);
         }
-        if done > job.done {
-            (job.done, job.breaks) = (done, 0);
-        }
-        job.breaks += 1;
-        if job.breaks > MAX_BREAKS {
-            let text = "the connection breaks off again and again";
-            return Err(Reason::new("breaks_off", text));
-        }
-        info!("files: transfer {id} to {device} broke off: {}", e.text);
-        self.set_away(id, true);
-        let begin = Instant::now();
-        // At once after the first break, as somebody may have stopped it there.
-        let mut pause = PAUSE * (job.breaks - 1).min(1);
-        loop {
-            tokio::time::sleep(pause).await;
-            pause = PAUSE;
-            let left = self.rest_wait.saturating_sub(begin.elapsed());
-            self.wait_for_link(device, left).await;
-            if begin.elapsed() >= self.rest_wait {
-                let text = "the device did not come back";
-                return Err(Reason::new("stayed_away", text));
+        let mut pause = PAUSE;
+        // A question that nobody has answered costs nothing, and is no break.
+        if job.since.is_none() {
+            if done > job.done {
+                (job.done, job.breaks) = (done, 0);
             }
-            let answer = self.question(id, device, &items[done..], job, guard).await;
-            if !answer.as_ref().is_err_and(is_break) {
-                self.set_away(id, false);
-                return answer;
+            job.breaks += 1;
+            if job.breaks > MAX_BREAKS {
+                let text = "the connection breaks off again and again";
+                return Err(Reason::new("breaks_off", text));
             }
+            info!("files: transfer {id} to {device} broke off: {}", e.text);
+            self.set_away(id, true);
+            // At once after the first one, as somebody may have stopped it there.
+            pause *= (job.breaks - 1).min(1);
         }
+        let since = *job.since.get_or_insert_with(Instant::now);
+        tokio::time::sleep(pause).await;
+        let left = self.rest_wait.saturating_sub(since.elapsed());
+        self.wait_for_link(device, left).await;
+        if since.elapsed() < self.rest_wait {
+            return Ok(());
+        }
+        let text = "the device did not come back";
+        Err(Reason::new("stayed_away", text))
     }
 
-    async fn question(
+    /// The answer to a question. An error with `is_here`: it has this file already, and the next one can come.
+    pub(super) async fn may_go_on(
         &self,
         id: u64,
-        device: &str,
-        rest: &[Item],
+        stream: &mut TlsStream<TcpStream>,
+        link: &Link,
         job: &mut Going,
-        guard: &mpsc::Sender<()>,
-    ) -> Result<Option<(TlsStream<TcpStream>, Link)>, Reason> {
-        // Without the right the transfer is over by itself.
-        self.target(device, packet::TYPE_REST).map_err(gone)?;
-        let item = &rest[0];
-        let content = open(item, guard).await.map_err(super::send::cannot_read)?;
-        self.is_same(id, item, &content, guard).await?;
-        let mut packet = offer(item, &content, rest);
-        job.mark(&mut packet, job.done);
-        packet.body.insert("rest".to_owned(), json!(true));
-        let (mut stream, link) = self.fetched(device, packet, content.size(), true).await?;
-        match self.answer(&mut stream, &link).await? {
+    ) -> Result<(), Reason> {
+        let answer = self.answer(stream, link).await?;
+        job.since = None;
+        self.set_away(id, false);
+        match answer {
+            Some(GO_ON) => Ok(()),
             None => {
                 self.count_one(id);
-                Ok(None)
+                Err(Reason::new(IS_HERE, ""))
             }
-            Some(GO_ON) => Ok(Some((stream, link))),
             Some(_) => {
                 let text = "the rest was stopped there or could not be saved, or deskweaved was \
                             restarted there";

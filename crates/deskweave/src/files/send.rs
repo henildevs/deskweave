@@ -19,7 +19,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{Mutex, mpsc};
 use tokio_rustls::server::TlsStream;
 
-use super::ask::Going;
+use super::ask::{Going, IS_HERE};
 use super::disk::{self, Item, Source, Walk};
 use super::folder::is_too_big;
 use super::{BUFFER_BYTES, Files, Out, Progress, ReleaseMemory, Task, What, is_link, new_batch};
@@ -277,10 +277,10 @@ impl Files {
         if let Some(batch) = self.state.borrow_mut().batch(id) {
             batch.bytes = Some(disk::bytes_of(items));
         }
-        let (mut job, mut ready) = (Going::default(), None);
+        let mut job = Going::default();
         loop {
             let mut unsaved = None;
-            let done = (self.arrived(id), ready.take());
+            let done = self.arrived(id);
             let sending = self.send_files(id, device, items, done, &mut job, &mut unsaved, guard);
             let Err(e) = sending.await else {
                 return Ok(());
@@ -291,18 +291,20 @@ impl Files {
             if let (Some(name), Some(batch)) = (name, self.state.borrow_mut().batch(id)) {
                 batch.name = name;
             }
-            ready = self.ask(id, device, items, &mut job, e, guard).await?;
+            if e.why != Some(IS_HERE) {
+                self.wait_to_ask(id, device, &mut job, e).await?;
+            }
         }
     }
 
-    /// Those that have not arrived yet. For the first one there can be a connection already.
+    /// Those that have not arrived yet. After a break it asks first whether they may come.
     #[allow(clippy::too_many_arguments)] // it is one step of `send_all`
     async fn send_files(
         &self,
         id: u64,
         device: &str,
         items: &[Item],
-        (done, mut ready): (usize, Option<(TlsStream<TcpStream>, Link)>),
+        done: usize,
         job: &mut Going,
         unsaved: &mut Option<Unsaved>,
         guard: &mpsc::Sender<()>,
@@ -333,9 +335,8 @@ impl Files {
             let mut packet = offer(item, &content, rest);
             let is_folder = item.folder.is_some();
             let is_awaited = !is_folder && self.target(device, packet::TYPE_SAVED).is_ok();
-            if (is_folder || is_awaited) && self.target(device, packet::TYPE_REST).is_ok() {
-                job.mark(&mut packet, place);
-            }
+            let asks = job.since.is_some();
+            self.mark(device, &mut packet, place, job, is_folder || is_awaited)?;
             place += 1;
             let is_empty = !is_awaited && matches!(&content, Content::File(f) if f.size == 0);
             let wait = match is_folder {
@@ -359,12 +360,13 @@ impl Files {
             } else {
                 // Since the empty file nothing was awaited, so it is still the same link.
                 empty_link = None;
-                let ready = ready.take();
                 let content = async {
-                    let (stream, link) = match ready {
-                        Some(ready) => ready,
-                        None => (self.fetched(device, packet, content.size(), may_repeat)).await?,
-                    };
+                    let size = content.size();
+                    let fetched = self.fetched(device, packet, size, may_repeat).await;
+                    let (mut stream, link) = fetched?;
+                    if asks {
+                        self.may_go_on(id, &mut stream, &link, job).await?;
+                    }
                     let sent = self.send_content(id, stream, content, buffer, wait, guard);
                     Ok((sent.await?, link))
                 };
