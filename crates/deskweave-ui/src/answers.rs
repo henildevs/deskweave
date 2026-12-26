@@ -288,6 +288,7 @@ pub fn explain(why: &str, said: &str) -> Problem {
         .iter()
         .any(|no| said.contains(no));
     let text = match text {
+        _ if said.starts_with("GNOME ") => said, // It names the version.
         "" if is_plain => said,
         _ if text == said && !is_plain => "",
         _ => text,
@@ -965,6 +966,12 @@ mod tests {
             mac(&mut emulate)["features"]["kvm-receive"] = json!("on");
             assert_eq!(wrong(&emulate), (title.into(), button.into()));
         }
+        let old = "GNOME 47 cannot do this. 46, 48 and newer ones can.";
+        assert_eq!(explain("not_possible", old).text, old);
+        assert_ne!(
+            explain("not_possible", "no such device").text,
+            "no such device"
+        );
     }
 
     #[test]

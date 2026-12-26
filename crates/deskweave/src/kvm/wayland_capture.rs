@@ -132,8 +132,7 @@ const TAKES: [(f64, u64); 6] = [
 /// How long it waits for its own press. If that came later, when the input is given back already,
 /// a program at home would see a click, so a desktop that stands still for a moment gets the time.
 const OWN_PRESS: Duration = Duration::from_secs(1);
-/// The input counts as given back when the edge has not taken it again for this long. The library
-/// does not say when the desktop has done it, and the hand may still push.
+/// The input counts as given back when the edge has not taken it again for this long: the hand may still push.
 const QUIET: Duration = Duration::from_millis(30);
 /// And if the hand never stops pushing, the button is let go after this.
 const GIVE_BACK: Duration = Duration::from_secs(1);
@@ -335,6 +334,7 @@ fn is_on(desktop: &str, wanted: &str) -> bool {
 }
 
 /// See [`WaylandCapture::ask`].
+#[cfg_attr(not(feature = "kvm-portal"), allow(dead_code))]
 fn asks_home(desktop: &str) -> Option<Ask> {
     let ask: Ask = |edge| Box::pin(held_at_home(None, edge, LIMIT));
     is_on(desktop, "GNOME").then_some(ask)
@@ -343,15 +343,15 @@ fn asks_home(desktop: &str) -> Option<Ask> {
 impl WaylandCapture {
     pub async fn open() -> Result<Self, Reason> {
         info!("kvm: on GNOME and KDE the desktop may ask now whether it may capture the input");
-        let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-        let ask = asks_home(&desktop);
         #[cfg(feature = "kvm-portal")]
-        if (is_on(&desktop, "GNOME") || is_on(&desktop, "KDE"))
+        if let Ok(desktop) = std::env::var("XDG_CURRENT_DESKTOP")
+            && (is_on(&desktop, "GNOME") || is_on(&desktop, "KDE"))
             && let Ok(bus) = crate::dbus::bus_path()
             && let token = super::remote_desktop::Token::of_capture()?
             && let Some(portal) = Portal::open(&bus, &token, !is_on(&desktop, "GNOME")).await?
         {
-            return Ok(Self::with(Inner::Portal(Box::new(portal)), ask));
+            let portal = Inner::Portal(Box::new(portal));
+            return Ok(Self::with(portal, asks_home(&desktop)));
         }
         // Layer-shell, which asks nobody.
         let inner = InputCapture::new(None).await.map_err(|e| {
@@ -364,7 +364,7 @@ impl WaylandCapture {
         })?;
         Ok(Self::with(
             Inner::Library(Box::new(Library::new(inner))),
-            ask,
+            None,
         ))
     }
 
@@ -372,7 +372,7 @@ impl WaylandCapture {
         Self {
             #[cfg(feature = "drag")]
             drag: Drag {
-                is_possible: ask.is_some() && !matches!(inner, Inner::Library(_)),
+                is_possible: ask.is_some(),
                 ends: mpsc::unbounded_channel(),
                 asked: None,
                 ending: None,
@@ -472,9 +472,8 @@ impl WaylandCapture {
         }
     }
 
-    /// The computer that drives this one is about to send something, so a push here ends. With our own
-    /// portal it waits until home has the input. With the library its first motion or key can get lost,
-    /// and a key can hang.
+    /// The computer that drives this one is about to send something, so a push here ends. With the portal it waits until home
+    /// has the input. With the library, on sway and its like, its first motion or key can get lost, and a key can hang.
     pub async fn injected(&mut self) {
         self.injected = Some(Instant::now());
         if matches!(self.mode, Mode::Pushing(..)) {
@@ -1112,7 +1111,7 @@ mod tests {
     const LEFT: u16 = 0x110;
     const RIGHT: u16 = 0x111;
 
-    /// On GNOME, with a library that captures nothing.
+    /// It asks as on GNOME, but captures nothing.
     async fn gnome(ask: Ask) -> WaylandCapture {
         let backend = input_capture::Backend::Dummy;
         let inner = InputCapture::new(Some(backend)).await.expect("dummy");

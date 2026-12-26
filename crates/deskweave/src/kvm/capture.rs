@@ -62,7 +62,7 @@ pub enum Captured {
     /// The screens or the edges have changed, and this desktop needs a new capture for that.
     Anew,
     /// The desktop ended it, because of a lock or because somebody stopped it. Another one would begin without a question
-    /// (GNOME from 51.2 on).
+    /// (GNOME from 51 on).
     #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
     Ended,
 }

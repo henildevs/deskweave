@@ -78,7 +78,7 @@ pub(super) struct Sending {
     pub(super) waiting: Vec<InjectOp>,
     pub(super) opening: bool,
     /// The next one is not opened before this.
-    open_at: Option<Instant>,
+    pub(super) open_at: Option<Instant>,
     /// It could not be opened, or stopped working. Only new settings try again: on GNOME and KDE
     /// each try asks the user.
     pub(super) failed: bool,
@@ -2630,7 +2630,7 @@ mod tests {
         let sending = &mut h.rig.mgr.sending;
         sending.open_at = None;
         let start = Instant::now();
-        for (after, at) in [(0, 0), (10, 1000), (1500, 2000), (3000, 3000), (3999, 4000)] {
+        for (after, at) in [(0, 0), (10, 1000), (1500, 2000), (3500, 3500), (3999, 4500)] {
             let ms = |ms| start + Duration::from_millis(ms);
             assert_eq!(sending.next_opening(ms(after)), ms(at), "{after} ms");
         }

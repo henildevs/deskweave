@@ -2,7 +2,7 @@
 
 //! Being controlled comes back by itself after the desktop has ended it (GNOME, KDE): at the next crossing,
 //! after a lock of the screen or when the portal has gone. Not when somebody stopped it by hand. The capture, where its
-//! permission is saved (GNOME from 51.2 on; on KDE a lock does not end it), comes back by the same rule, but as soon as the screen is unlocked.
+//! permission is saved (GNOME from 51 on; on KDE a lock does not end it), comes back by the same rule, but as soon as the screen is unlocked.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -33,6 +33,9 @@ const LOOK: Duration = Duration::from_millis(100);
 /// The lock screen of KDE.
 pub(super) const SAVER: &str = "org.freedesktop.ScreenSaver";
 pub(super) const SAVER_PATH: &str = "/org/freedesktop/ScreenSaver";
+/// The one of GNOME.
+pub(super) const SHIELD: &str = "org.gnome.ScreenSaver";
+pub(super) const SHIELD_PATH: &str = "/org/gnome/ScreenSaver";
 
 /// A capture cannot begin now.
 pub(super) const LOCKED: &str = "locked";
@@ -77,8 +80,7 @@ pub(super) async fn ask_lock(
 ) -> Result<Message, String> {
     // Not the name `org.gnome.ScreenSaver`: a program of 33 MB is started for that.
     let (to, path, interface) = if is_gnome {
-        let path = "/org/gnome/ScreenSaver";
-        ("org.gnome.Shell", path, "org.gnome.ScreenSaver")
+        ("org.gnome.Shell", SHIELD_PATH, SHIELD)
     } else {
         (SAVER, SAVER_PATH, SAVER)
     };
@@ -142,8 +144,9 @@ impl Desktop {
         }
     }
 
-    pub async fn open(&self) -> Result<RemoteDesktop, Reason> {
-        RemoteDesktop::open(&self.bus, &self.token, self.is_gnome).await
+    /// `again`: only with the permission that is saved. Nobody waits for a question.
+    pub async fn open(&self, again: bool) -> Result<RemoteDesktop, Reason> {
+        RemoteDesktop::open(&self.bus, &self.token, self.is_gnome, again).await
     }
 
     async fn was_locked(&self, end: End) -> Option<bool> {
@@ -153,7 +156,7 @@ impl Desktop {
     /// Waits until GNOME is unlocked. `Err`: nobody can tell any more.
     async fn unlocked(&self) -> Result<(), String> {
         let mut bus = connect(&self.bus).await.ok_or("no bus")?;
-        let rule = "type='signal',path='/org/gnome/ScreenSaver',member='ActiveChanged'";
+        let rule = format!("type='signal',path='{SHIELD_PATH}',member='ActiveChanged'");
         let watch = dbus::to_bus("AddMatch", &rule).map_err(|e| e.to_string())?;
         ask(&mut bus, &watch, CALL).await?;
         // Who sent it does not matter: GNOME itself is asked after each.
@@ -172,7 +175,7 @@ impl Desktop {
         };
         match locked {
             Some(false) => {
-                let portal = WaylandBackend::Portal(Box::new(self.open().await?));
+                let portal = WaylandBackend::Portal(Box::new(self.open(true).await?));
                 Ok(Backend::Wayland(portal))
             }
             Some(true) => Err(because(AFTER_LOCK)),
@@ -475,7 +478,7 @@ mod tests {
         /// As when the user allows it.
         async fn open(&mut self) {
             let desktop = self.rig.mgr.desktop().expect("a desktop");
-            let opened = desktop.open().await;
+            let opened = desktop.open(false).await;
             let opened = opened.map(|p| Backend::Wayland(WaylandBackend::Portal(Box::new(p))));
             self.rig.mgr.backend = Backend::none("nothing yet");
             self.rig.mgr.opening = true;
@@ -625,6 +628,35 @@ mod tests {
         });
     }
 
+    #[test]
+    fn it_comes_back_when_the_input_ended_before_the_portal() {
+        try_all(async {
+            let mut home = Home::new(|_| ()).await;
+            home.world.borrow().close_input();
+            let world = home.world.clone();
+            tokio::task::spawn_local(async move {
+                sleep(ms(50)).await;
+                World::ends(&world, true).await;
+            });
+            home.why(PORTAL_GONE).await;
+            home.enter(1).await;
+            home.is_let_in(1).await;
+        });
+    }
+
+    #[test]
+    fn nobody_is_asked_when_the_permission_went_meanwhile() {
+        try_all(async {
+            let mut home = Home::new(|_| ()).await;
+            home.ends(true, PORTAL_GONE).await;
+            let desktop = home.rig.mgr.desktop().expect("a desktop");
+            std::fs::remove_file(&desktop.token.ours).expect("a token");
+            let before = home.asked("Start");
+            assert!(desktop.open_again().await.is_err());
+            assert_eq!(home.asked("Start"), before);
+        });
+    }
+
     /// A neighbour at the right, and a capture for it, with a saved permission or without.
     async fn with_capture(is_saved: bool, change: impl FnOnce(&mut World)) -> (Home, KvmConfig) {
         let mut home = Home::new(change).await;
@@ -732,6 +764,8 @@ mod tests {
             for is_locked in [true, false] {
                 let (mut home, _) = with_capture(false, |_| ()).await;
                 home.is_locked(is_locked);
+                let at = Instant::now() + ms(100);
+                home.rig.mgr.sending.open_at = Some(at);
                 let locked = Capture::none(Reason::new(LOCKED, "the screen is locked"));
                 home.rig.mgr.handle_ctl(KvmCtl::CaptureOpened(locked)).await;
                 if is_locked {
@@ -740,6 +774,7 @@ mod tests {
                     World::lock_changes(&home.world, false).await;
                 }
                 home.capture_begins().await;
+                assert!(Instant::now() >= at, "not yet");
             }
         });
     }
