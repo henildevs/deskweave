@@ -4324,7 +4324,8 @@ const ENDS: [End; 5] = [
 ];
 
 /// Sends the content and ends like this. Returns what is still open.
-fn end_like(mut stream: Tls, content: &[u8], end: End) -> Option<Tls> {
+fn end_like(sender: &Device, content: &[u8], end: End) -> Option<Tls> {
+    let mut stream = sender.accept();
     // So slowly that who waits for the answer hears that the other side is busy.
     let (first, rest) = content.split_at(content.len() / 2);
     stream.write_all(first).expect("send content");
@@ -4340,7 +4341,11 @@ fn end_like(mut stream: Tls, content: &[u8], end: End) -> Option<Tls> {
         return None;
     }
     // What nobody has read yet goes with a reset, whoever sends it.
-    thread::sleep(Duration::from_millis(200));
+    wait_until("all is read", || {
+        let newest = &sender.computer.transfers()[0];
+        let is_folder = newest["bytes"].is_null();
+        is_folder || newest["bytesDone"] == content.len() || newest["state"] != "running"
+    });
     if end == End::Half {
         let half = stream.sock.shutdown(std::net::Shutdown::Write);
         half.expect("half closed");
@@ -4381,7 +4386,7 @@ fn a_file_arrives_however_its_sender_ends() {
         for end in ENDS {
             let name = format!("{end:?}");
             sender.announce(&name, 5);
-            let _open = end_like(sender.accept(), b"hello", end);
+            let _open = end_like(&sender, b"hello", end);
             arrives(name, b"hello");
         }
         // Without a port it needs no connection at all.
@@ -4391,7 +4396,7 @@ fn a_file_arrives_however_its_sender_ends() {
             let name = format!("empty {end:?}");
             let body = json!({ "filename": &name, "numberOfFiles": 1 });
             sender.send(packet::TYPE_SHARE, body, Some(0));
-            let _open = end_like(sender.accept(), b"", end);
+            let _open = end_like(&sender, b"", end);
             arrives(name, b"");
         }
         expected.sort();
@@ -4408,7 +4413,7 @@ fn a_part_of_a_file_does_not_arrive_however_its_sender_ends() {
         for end in ENDS {
             let name = format!("{who} {end:?}");
             sender.announce(&name, 5);
-            let _open = end_like(sender.accept(), b"hell", end);
+            let _open = end_like(sender, b"hell", end);
             wait_until(&name, || computer.transfers()[0]["state"] == "failed");
             assert!(computer.names().is_empty(), "{name}");
         }
@@ -4425,7 +4430,7 @@ fn a_folder_needs_the_goodbye_of_its_sender() {
         for end in [End::Goodbye, End::Close, End::Half, End::Reset] {
             let name = format!("{who} {end:?}");
             sender.announce_folder(&name, json!({ "entries": 1, "bytes": 1 }), -1);
-            let _open = end_like(sender.accept(), &all, end);
+            let _open = end_like(sender, &all, end);
             let is_kept = end == End::Goodbye;
             let state = if is_kept { "done" } else { "failed" };
             wait_until(&name, || computer.transfers()[0]["state"] == state);
