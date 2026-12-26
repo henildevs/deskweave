@@ -723,7 +723,7 @@ async fn run_after_tls(
     }
 
     let ends = (&mut reader, &mut write_half);
-    let is_lost = carry(
+    let end = carry(
         &ctx,
         (&device_id, link_id),
         ends,
@@ -734,8 +734,8 @@ async fn run_after_tls(
     .await;
 
     let mut registry = ctx.registry.borrow_mut();
-    if is_lost {
-        registry.link_lost(&device_id, link_id);
+    if end != End::Ours {
+        registry.link_lost(&device_id, link_id, end == End::Broken);
     }
     registry.remove_link(&device_id, link_id);
     // Up to 4 MiB in small pieces waited for it, and maybe more in the channel. The system gets them back at once.
@@ -913,8 +913,17 @@ async fn next_line(
     }
 }
 
+/// How a link ended.
+#[derive(Debug, PartialEq, Eq)]
+enum End {
+    Ours,
+    /// The device has closed it, maybe for new lists. So it calls first.
+    Theirs,
+    Broken,
+}
+
 /// Reads and writes until the link ends. It always hears the device and [`LinkMsg::Close`], also while the device takes
-/// nothing. Returns whether the link was lost: else we have ended it.
+/// nothing.
 async fn carry(
     ctx: &LinkContext,
     (device_id, link_id): (&str, u64),
@@ -925,7 +934,7 @@ async fn carry(
     rx: &mut mpsc::UnboundedReceiver<LinkMsg>,
     wire: impl Fn() -> Option<(bool, u64)>,
     ours: SocketAddr,
-) -> bool {
+) -> End {
     // Lives outside the loop: `select!` may drop the read future halfway through a line.
     let (mut line_buf, mut is_rest) = (Vec::new(), false);
     let mut waiting = Waiting::new();
@@ -962,12 +971,16 @@ async fn carry(
                     }
                     Ok(ReadLine::TooLarge) => {
                         debug!("packet from {device_id} exceeded max length, closing link");
-                        return false;
+                        return End::Ours;
                     }
-                    Ok(ReadLine::Eof) => return true,
+                    Ok(ReadLine::Eof) => return End::Theirs,
                     Err(e) => {
                         debug!("read error on link {device_id}: {e}");
-                        return true;
+                        // Not each program says goodbye before it hangs up.
+                        return match e.kind() {
+                            io::ErrorKind::UnexpectedEof => End::Theirs,
+                            _ => End::Broken,
+                        };
                     }
                 }
             }
@@ -976,7 +989,7 @@ async fn carry(
                     waiting.push(pkt);
                     if waiting.bytes > MAX_WAITING {
                         debug!("too much waits for {device_id}, it takes nothing");
-                        return true;
+                        return End::Broken;
                     }
                 }
                 Some(LinkMsg::Check) => {
@@ -990,7 +1003,7 @@ async fn carry(
                     if tokio::time::timeout(LAST_WORDS, last_words).await.is_err() {
                         debug!("{device_id} did not take all before the end of its link");
                     }
-                    return false;
+                    return End::Ours;
                 }
             },
             // Without anything that waits there is no timer.
@@ -1000,11 +1013,11 @@ async fn carry(
                     Ok(Ok(())) => {}
                     Ok(Err(e)) => {
                         debug!("write error on link {device_id}: {e}");
-                        return true;
+                        return End::Broken;
                     }
                     Err(_elapsed) => {
                         debug!("{device_id} takes nothing any more");
-                        return true;
+                        return End::Broken;
                     }
                 }
             }
@@ -1019,7 +1032,7 @@ async fn carry(
                 // sends nothing then; a Mac may count it as no answer.
                 if wire() == Some((true, came_before)) && !netif::is_lost(ours) {
                     debug!("{device_id} does not answer any more");
-                    return true;
+                    return End::Broken;
                 }
             }
         }
@@ -1261,7 +1274,7 @@ mod tests {
     struct Link {
         tx: mpsc::UnboundedSender<LinkMsg>,
         task: tokio::task::JoinHandle<()>,
-        ended: mpsc::UnboundedReceiver<(String, SocketAddr)>,
+        ended: mpsc::UnboundedReceiver<(String, SocketAddr, bool)>,
     }
 
     /// Long, because it only matters when a test fails, or on a slow computer.
@@ -1323,10 +1336,7 @@ mod tests {
         done.expect("somebody waits for ever");
     }
 
-    type Carried = (
-        mpsc::UnboundedSender<LinkMsg>,
-        tokio::task::JoinHandle<bool>,
-    );
+    type Carried = (mpsc::UnboundedSender<LinkMsg>, tokio::task::JoinHandle<End>);
 
     fn say(tx: &mpsc::UnboundedSender<LinkMsg>, packet: Packet) {
         assert!(tx.send(LinkMsg::Send(packet)).is_ok());
@@ -1359,7 +1369,7 @@ mod tests {
             tokio::time::sleep(9 * WRITE_WAIT).await;
             let start = tokio::time::Instant::now();
             say(&tx, Packet::ping(Some("one more")));
-            assert!(task.await.expect("no panic"), "lost, so it is called again");
+            assert_eq!(task.await.expect("no panic"), End::Broken);
             let after = start.elapsed();
             assert!(
                 after >= WRITE_WAIT && after < WRITE_WAIT * 7 / 6,
@@ -1388,7 +1398,7 @@ mod tests {
                     let last = last.expect("a packet");
                     assert_eq!(last.packet_type, packet::TYPE_PAIR);
                 }
-                assert!(!task.await.expect("no panic"), "we have ended it");
+                assert_eq!(task.await.expect("no panic"), End::Ours);
                 let after = start.elapsed();
                 let expected = if reads { LAST_WORDS / 2 } else { LAST_WORDS };
                 assert!(after >= expected && after < expected * 5 / 4, "{after:?}");
@@ -1484,7 +1494,7 @@ mod tests {
                 }
                 let after = [0, 1, 2, 3, 5].map(|n| i64::from(LAST + n));
                 assert_eq!(got, [&[1], &after[..]].concat());
-                assert!(!task.await.expect("no panic"));
+                assert_eq!(task.await.expect("no panic"), End::Ours);
                 tokio::time::resume();
             }
         };
@@ -1840,7 +1850,7 @@ mod tests {
             assert!(carried.is_err(), "it goes on");
             assert_eq!(ctx.registry.borrow().devices[&id].pings_received, 2);
             assert!(tx.send(LinkMsg::Close).is_ok());
-            assert!(!task.await.expect("no panic"), "we have ended it");
+            assert_eq!(task.await.expect("no panic"), End::Ours);
             tokio::time::resume();
         };
         in_time(async {
@@ -1865,7 +1875,7 @@ mod tests {
             let ends = tokio::time::timeout(LONG, link.task).await;
             ends.expect("the link ends").expect("no panic");
             assert!(!ctx.registry.borrow().has_link(&id));
-            assert_eq!(link.ended.try_recv(), Ok((id, addr)), "called again");
+            assert_eq!(link.ended.try_recv(), Ok((id, addr, true)), "called again");
         };
         tokio::task::LocalSet::new().run_until(test).await;
     }
@@ -1984,7 +1994,7 @@ mod tests {
         tokio::select! {
             _ = link => {
                 assert!(!ctx.registry.borrow().has_link(&id));
-                assert_eq!(ended.recv().await, Some((id, it.addr)), "called again");
+                assert_eq!(ended.recv().await, Some((id, it.addr, true)), "called again");
                 return Some(start.elapsed());
             }
             () = later => {}

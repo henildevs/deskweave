@@ -486,12 +486,12 @@ async fn call_device(app: Rc<AppState>, device: String, address: SocketAddr) -> 
         return false;
     }
     tokio::time::sleep(Duration::from_millis(300)).await;
-    // Its first port has the number of discovery. In a test that is not 1716, where a real Weave may run.
-    let port = app
-        .discovery_targets_override
-        .as_deref()
-        .and_then(<[_]>::first);
-    let port = port.map_or(packet::TCP_PORT_MIN, SocketAddr::port);
+    // Its first port has the number of discovery. A test has targets of its own, or none: at 1716 a real Weave may run.
+    let port = match &app.discovery_targets_override {
+        Some(targets) => targets.first().map(SocketAddr::port),
+        None => Some(packet::TCP_PORT_MIN),
+    };
+    let Some(port) = port else { return true };
     let address = SocketAddr::new(address.ip().to_canonical(), port);
     let trusted = {
         let mut registry = app.link_ctx.registry.borrow_mut();
@@ -509,12 +509,12 @@ async fn call_device(app: Rc<AppState>, device: String, address: SocketAddr) -> 
 }
 
 /// After sleep or a break in the network one side can believe in the dead link for a minute, and does
-/// not listen to the other. So there is one more call soon, and two after that minute: it began when the
-/// last packet came there, up to 12 s before we gave up the link. A device that is away for longer calls
-/// us when it is back. If a firewall or a taken UDP port here stops that, the two stay apart until
-/// somebody looks for devices in the app or one of them starts anew.
-const LOST_CALLS: [Duration; 5] = [
-    Duration::ZERO,
+/// not listen to the other, only to a call that gets through. So a broken link is called at once, there is
+/// one more call soon, and two after that minute: it began when the last packet came there, up to 12 s
+/// before we gave up the link. A device that is away for longer calls us when it is back. If a firewall or
+/// a taken UDP port here stops that, the two stay apart until the network changes, somebody opens the app,
+/// copies or sends something, or one of them starts anew.
+const LOST_CALLS: [Duration; 4] = [
     // The other side announces itself, but maybe a firewall here stops that. Then only we can make
     // the link, so we do the same a moment later.
     CALL_AGAIN_AFTER.saturating_mul(2),
@@ -523,7 +523,7 @@ const LOST_CALLS: [Duration; 5] = [
     Duration::from_secs(12),
 ];
 
-async fn call_lost_device(app: Rc<AppState>, device: String, address: SocketAddr) {
+async fn call_lost_device(app: Rc<AppState>, device: String, address: SocketAddr, is_broken: bool) {
     let last = |reg: &Registry| {
         reg.paired(&device)
             .map(|d| (d.last_connected, d.link.is_some()))
@@ -531,7 +531,8 @@ async fn call_lost_device(app: Rc<AppState>, device: String, address: SocketAddr
     let Some((lost, _)) = last(&app.link_ctx.registry.borrow()) else {
         return;
     };
-    for wait in LOST_CALLS {
+    let at_once = is_broken.then_some(Duration::ZERO);
+    for wait in at_once.into_iter().chain(LOST_CALLS) {
         tokio::time::sleep(wait).await;
         match last(&app.link_ctx.registry.borrow()) {
             Some((_, true)) => {}
@@ -728,8 +729,8 @@ pub async fn follow_changes(app: Rc<AppState>) {
                     call_missing(&app);
                 }
             }
-            Some((device, address)) = ended.recv() => {
-                tokio::task::spawn_local(call_lost_device(Rc::clone(&app), device, address));
+            Some((device, address, is_broken)) = ended.recv() => {
+                tokio::task::spawn_local(call_lost_device(Rc::clone(&app), device, address, is_broken));
             }
         }
     }

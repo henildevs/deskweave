@@ -353,7 +353,7 @@ fn a_lost_device_is_called_more_than_once() {
     // It is back and lost again: this loss has its own calls, and those for the first one end.
     peer.connect_again(&d);
     lose(&peer);
-    assert_eq!(calls_within(20, &ear), 2);
+    assert_eq!(calls_within(20, &ear), 3);
 }
 
 #[test]

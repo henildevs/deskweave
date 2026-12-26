@@ -258,7 +258,7 @@ pub struct Registry {
     /// The number of each of them that still counts: a device can be unpaired and paired again meanwhile.
     new_pairings: HashMap<String, u64>,
     /// Gets each paired device that has ended its link, and where it was.
-    ended_tx: Option<UnboundedSender<(String, SocketAddr)>>,
+    ended_tx: Option<UnboundedSender<(String, SocketAddr, bool)>>,
     pub udp_ip_limiter: RateLimiter<IpAddr>,
     tcp_ip_limiter: RateLimiter<IpAddr>,
     /// Of its own, so that others never fill it.
@@ -476,7 +476,7 @@ impl Registry {
         }
     }
 
-    pub fn set_ended_tx(&mut self, tx: UnboundedSender<(String, SocketAddr)>) {
+    pub fn set_ended_tx(&mut self, tx: UnboundedSender<(String, SocketAddr, bool)>) {
         self.ended_tx = Some(tx);
     }
 
@@ -739,12 +739,12 @@ impl Registry {
     }
 
     /// Before [`Self::remove_link`], if it was not we who ended this link.
-    pub fn link_lost(&self, device_id: &str, link_id: u64) {
+    pub fn link_lost(&self, device_id: &str, link_id: u64, is_broken: bool) {
         if let Some(link) = self.paired(device_id).and_then(|d| d.link.as_ref())
             && link.id == link_id
             && let Some(ref tx) = self.ended_tx
         {
-            let _ = tx.send((device_id.to_owned(), link.addr));
+            let _ = tx.send((device_id.to_owned(), link.addr, is_broken));
         }
     }
 
@@ -778,7 +778,7 @@ impl Registry {
             if let Some(link) = &self.devices[&device_id].link {
                 let _ = link.tx.send(LinkMsg::Close);
             }
-            self.link_lost(&device_id, link_id);
+            self.link_lost(&device_id, link_id, true);
             self.remove_link(&device_id, link_id);
         }
     }
@@ -1850,7 +1850,7 @@ mod tests {
         let mut messages = std::iter::from_fn(|| probe.link.try_recv().ok());
         assert!(messages.any(|message| matches!(message, LinkMsg::Close)));
         assert!(probe.registry.trust.get(ID).is_some(), "still paired");
-        assert_eq!(ended.try_recv().map(|(id, _)| id), Ok(ID.to_owned()));
+        assert_eq!(ended.try_recv().map(|(id, ..)| id), Ok(ID.to_owned()));
         assert_eq!(ended.try_recv(), Err(TryRecvError::Empty), "called once");
     }
 

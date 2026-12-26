@@ -9,6 +9,8 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
+use common::peer::{RawLinkPeer, make_cert_with_cn};
+#[cfg(target_os = "linux")]
 use common::watcher::Watcher;
 use common::{DaemonGuard, DaemonOptions, free_udp_port};
 use deskweave::{mdns, netif};
@@ -259,6 +261,7 @@ fn a_change_of_the_network_ends_a_link_that_the_other_side_has_given_up() {
             .status();
         status.expect("run sudo").success()
     };
+    const PHONE: &str = "00000000000000000000000000000077";
     struct Cleanup<F: Fn()>(F);
     impl<F: Fn()> Drop for Cleanup<F> {
         fn drop(&mut self) {
@@ -270,23 +273,25 @@ fn a_change_of_the_network_ends_a_link_that_the_other_side_has_given_up() {
         hears_network: true,
         ..DaemonOptions::default()
     });
-    let other = DaemonGuard::start(DaemonOptions::default());
-    let out = d.run_cli(&["connect", &format!("127.0.0.1:{}", other.tcp_port)]);
-    assert!(out.status.success(), "{out:?}");
-    d.wait_for_link(&other.device_id);
-    other.wait_for_link(&d.device_id);
+    let cert = make_cert_with_cn(PHONE);
+    let mut phone = RawLinkPeer::connect(&d, PHONE, "Phone", common::capabilities(), cert);
+    d.wait_for_link(PHONE);
 
-    let rule = format!("INPUT -i lo -p tcp --sport {} -j DROP", other.tcp_port);
+    let port = phone.below.local_addr().expect("address");
+    let port = port.as_socket().expect("an address").port();
+    let rule = format!("INPUT -i lo -p tcp --sport {port} -j DROP");
     let _cleanup = Cleanup(|| {
         sudo("ip link del dw1");
         sudo(&format!("iptables -D {rule}"));
     });
     assert!(sudo(&format!("iptables -I {rule}")));
-    assert!(sudo(&format!(
-        "ss -K state established sport = :{}",
-        other.tcp_port
-    )));
-    other.wait_for_the_end_of_the_link(&d.device_id);
+    // It says its end only once.
+    phone
+        .below
+        .set_linger(Some(Duration::ZERO))
+        .expect("linger");
+    phone.hang_up();
+    drop(phone);
     assert!(sudo(&format!("iptables -D {rule}")));
     let is_connected = || d.stderr_text().matches("disconnected").count() == 0;
     std::thread::sleep(Duration::from_secs(2));
