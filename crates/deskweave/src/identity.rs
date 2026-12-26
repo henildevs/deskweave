@@ -285,6 +285,10 @@ fn pem(what: &str, der: &[u8]) -> String {
 /// Generates a fresh device ID, P-384 keypair (PKCS#8 PEM), self-signed certificate PEM,
 /// and returns `(device_id, key_pem, cert_pem, spki_der)`.
 pub fn generate_self_signed() -> Result<(String, String, String, Vec<u8>), IdentityError> {
+    generate_at(SystemTime::now())
+}
+
+fn generate_at(now: SystemTime) -> Result<(String, String, String, Vec<u8>), IdentityError> {
     let failed = |what: &str| IdentityError(format!("failed to generate {what}"));
     let rng = SystemRandom::new();
     let mut id_bytes = [0u8; 16];
@@ -305,8 +309,9 @@ pub fn generate_self_signed() -> Result<(String, String, String, Vec<u8>), Ident
 
     let time = |time: SystemTime| Time::try_from(time)?.to_der();
     let year = Duration::from_secs(365 * DAY_SECS);
-    let now = SystemTime::now();
-    let (from, to) = time(now - year)
+    // A computer without a battery for its clock starts in 1970, and there is no date before that.
+    let from = now.checked_sub(year).unwrap_or(SystemTime::UNIX_EPOCH);
+    let (from, to) = time(from.max(SystemTime::UNIX_EPOCH))
         .and_then(|from| Ok((from, time(now + 10 * year)?)))
         .map_err(|e| failed(&format!("the dates of the certificate: {e}")))?;
 
@@ -599,7 +604,7 @@ pub fn load_or_create_with_config(
     }
     // The connections would find out too, but without the file and a way out.
     if tls::build_server_config(cert_der.clone(), key_der.clone_key()).is_err() {
-        return Err(damaged(&key_path, "it is not the key of cert.pem"));
+        return Err(damaged(&key_path, "it is not the ECDSA key of cert.pem"));
     }
     let config = load_or_create_config(config_dir, &device_id)?;
 
@@ -685,8 +690,11 @@ mod tests {
     fn the_certificate_is_what_others_expect() {
         use x509_cert::der::Decode;
 
-        for _ in 0..20 {
-            let (id, _, cert_pem, spki) = generate_self_signed().expect("generate");
+        let day = |n| SystemTime::UNIX_EPOCH + Duration::from_secs(n * DAY_SECS);
+        // A clock that stands at its beginning, today, and a year with another form of the date.
+        let clocks = [day(0), day(1), day(365), SystemTime::now(), day(90 * 365)];
+        for now in clocks.repeat(5) {
+            let (id, _, cert_pem, spki) = generate_at(now).expect("generate");
             let cert = parse_cert_pem(&cert_pem).expect("PEM");
             let read = x509_cert::Certificate::from_der(&cert).expect("a certificate");
             // Each length and number is written the only way that is allowed.
@@ -698,12 +706,10 @@ mod tests {
             assert_eq!(content.issuer(), content.subject());
             assert_eq!(tls::cert_spki_der(&cert), spki);
             let validity = content.validity();
-            let days = |time: Time| {
-                let since = time.to_unix_duration().as_secs();
-                (since / DAY_SECS) as i64 - (crate::packet::now_secs() / DAY_SECS as i64)
-            };
-            let (from, to) = (days(validity.not_before), days(validity.not_after));
-            assert!((-366..=-364).contains(&from) && (3649..=3650).contains(&to));
+            let days = |time: Time| time.to_unix_duration().as_secs() / DAY_SECS;
+            let today = now.duration_since(day(0)).expect("a date").as_secs() / DAY_SECS;
+            assert_eq!(days(validity.not_before), today.saturating_sub(365));
+            assert_eq!(days(validity.not_after), today + 3650);
             let signed = content.to_der().expect("DER");
             let signature = read.signature().as_bytes().expect("whole bytes");
             let point = &spki[spki.len() - 97..];
@@ -764,7 +770,7 @@ mod tests {
             .map(|_| ())
             .expect_err("damaged")
             .0;
-        assert!(error.contains("not the key of cert.pem"), "{error}");
+        assert!(error.contains("not the ECDSA key of cert.pem"), "{error}");
         fs::write(&path, good).expect("write");
         load_or_create(&data, &cfg).expect("whole again");
     }
