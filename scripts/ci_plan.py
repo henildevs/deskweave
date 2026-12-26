@@ -65,6 +65,7 @@ RULES = [
     (r"scripts/run-tests\.sh$", {"linux-tests", "macos-tests"}),
     (r"scripts/interop-kdeconnect\.sh$", {"interop"}),
     (r"scripts/interop-android\.sh$", {"android"}),
+    (r"scripts/interop-common\.sh$", {"interop", "android"}),
     (r"scripts/kde-desktop-test\.(sh|py)$", {"gnome"}),  # this job tries KDE, too
     (r"scripts/(gnome-desktop-test\.(sh|py)|desktop_test\.py)$", {"gnome", "gnome-newest"}),
     (r"scripts/fedora\.sh$", {"gnome", "gnome-newest", "sway-newest"}),
@@ -177,6 +178,7 @@ def self_test():
         "scripts/run-tests.sh": {"linux-tests", "macos-tests"},
         "scripts/interop-kdeconnect.sh": {"interop"},
         "scripts/interop-android.sh": {"android"},
+        "scripts/interop-common.sh": {"interop", "android"},
         "scripts/gnome-desktop-test.sh": {"gnome", "gnome-newest"}, "scripts/gnome-desktop-test.py": {"gnome", "gnome-newest"},
         "scripts/kde-desktop-test.sh": {"gnome"}, "scripts/kde-desktop-test.py": {"gnome"}, "scripts/desktop_test.py": {"gnome", "gnome-newest"},
         "scripts/fedora.sh": {"gnome", "gnome-newest", "linux-tests", "sway-newest"},
