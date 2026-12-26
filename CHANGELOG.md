@@ -35,6 +35,8 @@
     51.2 and later did that already.
   - GNOME no longer asks again when another computer comes in through a new edge, and you can go over the edge right after it. Before, that did not work until Weave
     started again.
+- When the part of GNOME 51 or KDE that lets Weave in ends by itself, you can go over the edge again a few seconds later, if you had said yes for good. Before, that
+  did not work until another computer came in, or you allowed it again.
 - With GNOME 45 and 47 you cannot go over the edge to another computer any more, and Weave says so. Another computer can still control them.
 - GNOME and KDE ask again after a part of the desktop has restarted, if you had said yes without keeping it. Then whoever controls this computer gets back over
   the edge, too.

@@ -426,7 +426,8 @@ holds changed copies of other people's packages, each with its licence and the r
 - **After a lock of GNOME** a computer can be controlled again from the next crossing on (`kvm/again.rs`, plan 04f, step 2). The desktop does not say why it ended the control, so Weave asks it for
   0.7 s whether the screen is locked. If it is not, somebody stopped it, and it stays off until `be-controlled` is allowed again or Weave starts again; the same where nobody can tell, and if the
   part of the desktop behind the portal crashes.
-  From 51 on the capture, which finds the edge and drives other computers, follows the same rule, but it begins again as soon as the screen is unlocked (plan 04e, part 3). Its permission
+  From 51 on the capture, which finds the edge and drives other computers, follows the same rule, but it begins again as soon as the screen is unlocked (plan 04e, part 3). If the whole portal
+  ended, which nobody stops by hand, it begins again after 1, 2, 4 and 8 s, on KDE too, but only with a saved permission; then it stays off. After a minute without an end it counts anew. Its permission
   lies in `capture.token` in the data folder, only for the user, and is forgotten when neither `control` nor `be-controlled` is allowed any more; the one to be controlled (`kvm-restore-token`) goes with `be-controlled`. A pause keeps both. On older versions GNOME asks for it again after each lock.
   Two limits: who stops the control and locks the screen within 0.7 s after that gets it back after the unlock, because both ends look the same. And who comes over the edge in the first moment after
   a lock (0.3 s at most), before Weave knows of it, gets the pointer back only after 1 s.

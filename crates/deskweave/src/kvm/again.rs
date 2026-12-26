@@ -199,11 +199,18 @@ pub struct Again {
     may: bool,
     knock: Option<Knock>,
     pub(super) desktop: Option<Rc<Desktop>>,
+    /// How often the portal has ended the capture in a short time, and when last.
+    portal_ends: Option<(u32, Instant)>,
 }
 
 impl Again {
     pub fn deadline(&self) -> Option<Instant> {
         self.knock.as_ref().map(|k| k.until)
+    }
+
+    /// A person turned it on, so the ends of the portal before that do not count.
+    pub(super) fn counts_anew(&mut self) {
+        self.portal_ends = None;
     }
 }
 
@@ -287,6 +294,29 @@ impl KvmManager {
                     && desktop.was_locked(End::Session).await == Some(true);
             if was_locked && desktop.unlocked().await.is_ok() {
                 let _ = ctl_tx.send(KvmCtl::CaptureMayBegin);
+            }
+        });
+    }
+
+    /// The capture ended for this reason. If that was the portal, which nobody stopped, and the desktop does not ask, then it
+    /// begins again after 1, 2, 4 and 8 s. After that it stays off.
+    pub(super) fn capture_again(&mut self, reason: &Reason, now: Instant) {
+        const TRIES: u32 = 4;
+        const CALM: Duration = Duration::from_secs(60);
+        let Some(desktop) = self.desktop().filter(|_| reason.text == PORTAL_ENDED) else {
+            return;
+        };
+        let lately = self.again.portal_ends.filter(|(_, at)| now < *at + CALM);
+        let tries = lately.map_or(0, |(tries, _)| tries);
+        if tries == TRIES {
+            return;
+        }
+        self.again.portal_ends = Some((tries + 1, now));
+        let ctl_tx = self.ctl_tx.clone();
+        tokio::task::spawn_local(async move {
+            sleep(Duration::from_secs(1 << tries)).await;
+            if desktop.capture.is_saved() {
+                let _ = ctl_tx.send(KvmCtl::CaptureAgain);
             }
         });
     }
@@ -693,6 +723,16 @@ mod tests {
                 .await;
         }
 
+        /// Nor is anything left for the manager to hear.
+        async fn nothing_waits(&mut self) {
+            let desktop = self.rig.mgr.desktop().expect("a desktop");
+            self.go_on("nothing waits", |_| Rc::strong_count(&desktop) == 2)
+                .await;
+            while let Ok(ctl) = self.ctl.try_recv() {
+                self.rig.mgr.handle_ctl(ctl).await;
+            }
+        }
+
         async fn capture_ends(&mut self) {
             let mgr = &mut self.rig.mgr;
             mgr.on_captured(Captured::Ended, Instant::now()).await;
@@ -727,6 +767,56 @@ mod tests {
             assert!(home.is_stopped());
             World::lock_changes(&home.world, false).await;
             home.capture_begins().await;
+        });
+    }
+
+    #[test]
+    fn a_capture_that_the_portal_ended_begins_again_if_nobody_is_asked() {
+        try_all(async {
+            let lately = Instant::now();
+            let long_ago = lately.checked_sub(Duration::from_secs(61));
+            let long_ago = long_ago.expect("a computer that runs for a minute");
+            for (is_saved, why, ends, begins) in [
+                (true, PORTAL_ENDED, None, true),
+                (true, PORTAL_ENDED, Some((4, long_ago)), true),
+                (true, PORTAL_ENDED, Some((4, lately)), false),
+                (true, "something else", None, false),
+                (false, PORTAL_ENDED, None, false),
+            ] {
+                let (mut home, _) = with_capture(is_saved, |_| ()).await;
+                home.rig.mgr.again.portal_ends = ends;
+                home.rig.mgr.capture_failed(why.into()).await;
+                assert!(home.rig.mgr.sending.failed);
+                assert_eq!(home.capture(), why, "until then people see why");
+                if begins {
+                    home.capture_begins().await;
+                } else {
+                    home.nothing_waits().await;
+                    assert_eq!(home.capture(), why);
+                }
+            }
+
+            // It ends while the next one opens.
+            let (mut home, _) = with_capture(true, |_| ()).await;
+            let none = Capture::none(PORTAL_ENDED);
+            home.rig.mgr.on_capture_opened(none).await;
+            assert_eq!(home.capture(), PORTAL_ENDED);
+            home.capture_begins().await;
+
+            // Who turns it off in the meantime has the last word.
+            let (mut home, config) = with_capture(true, |_| ()).await;
+            home.rig.mgr.capture_failed(PORTAL_ENDED.into()).await;
+            let send = false;
+            let off = KvmConfig {
+                send,
+                ..config.clone()
+            };
+            home.apply_all(off, Allowed::default()).await;
+            home.nothing_waits().await;
+            assert_eq!(home.capture(), "send off");
+            assert!(home.rig.mgr.again.portal_ends.is_some());
+            home.apply_all(config, Allowed::default()).await;
+            assert!(home.rig.mgr.again.portal_ends.is_none());
         });
     }
 

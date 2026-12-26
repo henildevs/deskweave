@@ -216,8 +216,12 @@ impl KvmManager {
             CrossModifier::None
         });
         // Turned on again: that the keys once ended it is over.
-        if config.send && !self.sending.config.send && self.sending.last_end["why"] == "emergency" {
-            self.sending.last_end = Value::Null;
+        if config.send && !self.sending.config.send {
+            if self.sending.last_end["why"] == "emergency" {
+                self.sending.last_end = Value::Null;
+            }
+            #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+            self.again.counts_anew();
         }
         if config != self.sending.config {
             self.sending.crossing = Crossing::new(modifier);
@@ -308,6 +312,10 @@ impl KvmManager {
         {
             self.wait_for_capture(false);
         }
+        #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+        if let Some(reason) = capture.reason().cloned() {
+            self.capture_again(&reason, Instant::now());
+        }
         self.sending.capture = capture;
         self.mark();
         self.sending.watch = Watch::default();
@@ -340,6 +348,8 @@ impl KvmManager {
         self.sending.failed = true;
         self.remember_end("lost");
         self.go_home("the input capture ended", None).await;
+        #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+        self.capture_again(&reason, Instant::now());
         self.close_capture(reason).await;
     }
 
