@@ -198,7 +198,7 @@ impl Arrivals {
 }
 
 /// The files have their pop-ups in the same row: one for both, and time to read each.
-#[cfg(all(target_os = "linux", feature = "files"))]
+#[cfg(feature = "files")]
 impl Arrivals {
     /// When the next one may come.
     pub fn free_at(&self) -> Time {

@@ -241,6 +241,53 @@ fn the_menu_says_how_things_are_and_turns_all_off_and_on() {
     });
 }
 
+/// The first two of three come, and then no more. While the app is in front, it says that itself.
+#[test]
+#[cfg(feature = "files")]
+fn files_have_a_pop_up_unless_the_app_is_in_front() {
+    let _desk = desk();
+    let mut options = options();
+    options.env.push(("DESKWEAVE_AWAY_MS", "500".to_owned()));
+    let gap = ("DESKWEAVE_FILES_BATCH_GAP_MS", "300".to_owned());
+    options.env.push(gap);
+    let daemon = DaemonGuard::start(options);
+    wait_until("the icon", || is_shown(&daemon) == Some(true));
+    let peer = RawLinkPeer::connect_and_pair(&daemon, &"a".repeat(32), "Desk");
+    let pop_ups = || daemon.stderr_text().matches("a pop-up: who came").count();
+    let ended = || {
+        let files = daemon.ipc_call("files", Map::new()).result;
+        let files = files.expect("the files");
+        let all = files["transfers"].as_array().expect("a list").clone();
+        all.iter().filter(|t| t["state"] == "failed").count()
+    };
+    let come = || {
+        for name in ["1", "2"] {
+            let body = json!({ "filename": name, "numberOfFiles": 3 });
+            let body = body.as_object().cloned().expect("a map");
+            peer.send(&Packet::new(packet::TYPE_SHARE, body));
+        }
+    };
+    let _window = Watcher::start(&daemon, json!({ "window": true }));
+    assert!(
+        daemon
+            .ipc_call("front", json!({ "on": true }))
+            .result
+            .is_some()
+    );
+    come();
+    wait_until("the end of the first", || ended() == 1);
+    thread::sleep(Duration::from_secs(1));
+    assert_eq!(pop_ups(), 0, "the app says it");
+    assert!(
+        daemon
+            .ipc_call("front", json!({ "on": false }))
+            .result
+            .is_some()
+    );
+    come();
+    wait_until("the pop-up", || pop_ups() == 1);
+}
+
 /// Comes back when the request has its pop-up.
 fn asks_to_connect(daemon: &DaemonGuard) -> RawLinkPeer {
     let id = "a".repeat(32);

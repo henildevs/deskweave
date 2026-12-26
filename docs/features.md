@@ -346,6 +346,9 @@ your hand is shown even when a program fills the screen, when "Do Not Disturb" i
 longer than about ten seconds, how it ended may come later in those cases. Wayland lets no program draw at the pointer, so the words are where all pop-ups are. GNOME has no
 switch for these pop-ups alone: if you do not want them, turn the icon off.
 
+Files that come or go in another way have such a message, too, on Linux and Windows, once all is quiet. Not while the app is in front: then it says so itself.
+On Windows a press on the message opens the app.
+
 On a Mac, the folder for received files jumps once in the Dock when files are there, if it stands in the Dock, as Downloads does on
 a new Mac. More than that would need another permission. What was sent from a Mac, and why something did not cross, only the app
 shows there.

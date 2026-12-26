@@ -164,7 +164,7 @@ fn look_who_is_here(app: &AppState, view: Option<&mut icon::View>, away: Duratio
     let arrivals = arrivals.get_or_insert_with(|| Arrivals::new(away, lost.1));
     let now = arrivals.now();
     // Before a computer that goes: that is why its files did not come, and then nobody has to say it twice.
-    #[cfg(all(target_os = "linux", feature = "files"))]
+    #[cfg(feature = "files")]
     {
         // The pop-up about the pointer waits for nobody.
         if !arrivals.is_lost(&lost) {

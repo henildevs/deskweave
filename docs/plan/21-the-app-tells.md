@@ -148,7 +148,8 @@ pop-up. Jobs that end within these seconds are added up, for each device on its 
 If the device needs somebody to do something, that stays there instead, and the files are on its page. In the narrow app a page covers the map, and then only
 the page of the device itself shows them.
 
-Next: Windows. A Mac gets nothing new outside the app.
+**Third step: Windows**, with the words and the row of the first step. A press on the message opens the app, where "Show" is; "Show in folder" is only on
+Linux. A Mac gets nothing new outside the app: a message needs one more permission there. Its Dock jumps when a file has come, as before.
 
 ## 21e: no crossing by accident
 

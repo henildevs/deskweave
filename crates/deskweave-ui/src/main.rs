@@ -293,7 +293,7 @@ fn open() -> Result<App, slint::PlatformError> {
         match event {
             WindowEvent::Focused(false) => in_window(|desk| {
                 desk.hide();
-                #[cfg(target_os = "linux")]
+                #[cfg(not(target_os = "macos"))]
                 daemon::front(false);
                 #[cfg(target_os = "linux")]
                 if let Some(listener) = &desk.listener {
@@ -302,7 +302,7 @@ fn open() -> Result<App, slint::PlatformError> {
             }),
             // Draws again: "2 minutes ago" may be an hour ago by now.
             WindowEvent::Focused(true) => in_window(|desk| {
-                #[cfg(target_os = "linux")]
+                #[cfg(not(target_os = "macos"))]
                 daemon::front(true);
                 desk.updated = daemon::was_replaced();
                 // The disk with the folder may be there again.

@@ -48,6 +48,7 @@ pub fn news(
         number: 0,
         title,
         body,
+        #[cfg(target_os = "linux")]
         files: Some(files.paths),
     }))
 }

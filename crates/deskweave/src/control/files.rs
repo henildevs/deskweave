@@ -65,7 +65,7 @@ pub async fn send_command(req: &ipc::Request, app: &AppState) -> Result<Value, R
                 files.told(Some(id));
             }
         }
-        #[cfg(all(target_os = "linux", feature = "icon"))]
+        #[cfg(all(not(target_os = "macos"), feature = "icon"))]
         (Err(why), Some(false)) => {
             let device = req.args.get("id").and_then(Value::as_str);
             let count = req.args.get("paths").and_then(Value::as_array);
