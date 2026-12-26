@@ -14,13 +14,13 @@ use reis::ei::{self, button::ButtonState, keyboard::KeyState};
 use reis::event::{Device, DeviceCapability, EiEvent};
 use reis::tokio::EiConvertEventStream;
 use tokio::time::timeout;
-use zbus::MessageStream;
 use zbus::zvariant::OwnedObjectPath;
+use zbus::{Message, MessageStream};
 
 use super::crossing::landing_point;
 use super::edge_portal::{
-    CALL, Options, PATH, RELEASE, Results, START, answer, ask, call, connect_input, find_portal,
-    is_from, portal_version, read, session_in, take, text,
+    CALL, Options, PATH, PORTAL_ENDED, RELEASE, Results, START, answer, ask, call, connect_input,
+    find_portal, is_from, portal_version, read, session_in, take, text,
 };
 use super::lane::ScrollAxis;
 use super::late::{Late, Reader};
@@ -30,6 +30,9 @@ use crate::features::Reason;
 use crate::fsutil;
 
 const REMOTE: &str = "org.freedesktop.portal.RemoteDesktop";
+pub(super) const SESSION_ENDED: &str = "the desktop ended the session";
+/// How much later than the input the bus may be.
+const SOON: Duration = Duration::from_millis(250);
 
 /// What the desktop gave the last time, so that it does not ask the user again. By its documents each is good for one start.
 pub struct Token {
@@ -237,6 +240,28 @@ impl RemoteDesktop {
         Ok(())
     }
 
+    fn message(&self, message: &Message) -> Result<(), String> {
+        let header = message.header();
+        let ours = header.path().is_some_and(|p| *p == *self.session);
+        let is_end = header.member().is_some_and(|m| m == "Closed");
+        match ours && is_end && is_from(message, &self.portal) {
+            true => Err(SESSION_ENDED.into()),
+            false => Ok(()),
+        }
+    }
+
+    /// The input was closed. KWin can be faster there than the bus, which says that the whole portal has ended.
+    pub async fn has_portal_ended(&mut self) -> bool {
+        let end = async {
+            loop {
+                let message = read(&mut self.bus).await?;
+                self.message(&message)?;
+            }
+        };
+        let end: Result<Result<(), String>, _> = timeout(SOON, end).await;
+        end.is_ok_and(|end| end.is_err_and(|e| e == PORTAL_ENDED))
+    }
+
     fn can(&self, what: DeviceCapability) -> bool {
         self.devices.iter().any(|d| d.has_capability(what))
     }
@@ -402,16 +427,7 @@ impl Reader for RemoteDesktop {
     async fn step(&mut self) -> Result<(), String> {
         let Self { bus, input, .. } = self;
         tokio::select! {
-            message = read(bus) => {
-                let message = message?;
-                let header = message.header();
-                let ours = header.path().is_some_and(|p| *p == *self.session);
-                let is_end = header.member().is_some_and(|m| m == "Closed");
-                match ours && is_end && is_from(&message, &self.portal) {
-                    true => Err("the desktop ended the session".into()),
-                    false => Ok(()),
-                }
-            }
+            message = read(bus) => self.message(&message?),
             event = std::future::poll_fn(|cx| Pin::new(&mut *input).poll_next(cx)) => match event {
                 Some(Ok(event)) => self.event(event),
                 Some(Err(e)) => Err(text(e)),
@@ -487,7 +503,9 @@ pub(super) mod tests {
         /// The clock of the last input.
         time: u64,
         /// The other end is closed: the input, and D-Bus.
-        no_input: bool,
+        pub no_input: bool,
+        /// The desktop closes the input.
+        pub closes: bool,
         no_bus: bool,
         /// Where the last session was made.
         bus: Option<zbus::Connection>,
@@ -697,6 +715,7 @@ pub(super) mod tests {
         }
 
         async fn input(self, socket: std::os::unix::net::UnixStream) {
+            let end = socket.try_clone().expect("socket");
             let context = eis::Context::new(socket).expect("context");
             self.world.borrow_mut().context = Some(context.clone());
             let mut greet = Some(EisHandshaker::new(&context, 1));
@@ -704,6 +723,9 @@ pub(super) mod tests {
             loop {
                 while self.world.borrow().stands {
                     tokio::time::sleep(ms(1)).await;
+                }
+                if self.world.borrow().closes {
+                    let _ = end.shutdown(std::net::Shutdown::Both);
                 }
                 // Also what came right before the end.
                 let is_over = context.read().is_err();
