@@ -501,8 +501,9 @@ impl KvmManager {
     pub(super) fn say_who_is_ready(&self) {
         let gives = self.again.desktop.as_ref().is_some_and(|d| d.gives);
         let capture = &self.sending.capture;
-        let (is_open, is_active) = (capture.is_open(), self.is_active());
-        let holds = gives && (is_open && !capture.stays() || is_active);
+        let is_open = capture.is_open() && capture.shows_sign();
+        let is_active = self.is_active();
+        let holds = gives && (is_open || is_active);
         let ready = (holds && self.pointer().0 == "home").then(|| {
             let is_placed = |id| {
                 let mut edges = self.sending.placed();
@@ -1156,6 +1157,13 @@ mod tests {
             let only = |id: &str| Some(vec![id.to_owned()]);
             let both = Some(vec![OTHER.to_owned(), PEER.to_owned()]);
             assert_eq!(home.ready(), both);
+            let Capture::Recording(capture) = &home.rig.mgr.sending.capture else {
+                unreachable!()
+            };
+            let stays = Rc::clone(&capture.stays);
+            stays.set(true);
+            assert_eq!(home.ready(), only(PEER), "the edges show no sign");
+            stays.set(false);
             let mgr = &mut home.rig.mgr;
             let open = std::mem::replace(
                 &mut mgr.sending.capture,

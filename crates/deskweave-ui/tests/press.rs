@@ -187,6 +187,7 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ("map-2", &[]),
     ("map-3", &[]),
     ("map-5", &[]),
+    ("map-arrived", &[]),
     ("moved", &[("Undo", "Undo ")]),
     ("forgotten", &[("Undo", "Undo ")]),
     ("pointer-there", &[]),

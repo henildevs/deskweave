@@ -60,7 +60,7 @@ the icon off for the whole computer, `deskweave feature on icon` on again.
 What `arrivals` says: `“<name>” is not here any more`, when a computer was away for 15 seconds, and `“<name>” is connected`, when that one is back. If files
 did not arrive, it says that too. If your pointer was there, you hear at once that it is back here. About the same computer there is one message a minute
 at most. Phones are never named. What shows the icon also shows this, so without `icon` there
-is none of it. The icon need not be seen for that: it works on GNOME without the extension for icons, too.
+is none of it. Without `arrivals` the messages about files still come: they go with `files`. The icon need not be seen for that: it works on GNOME without the extension for icons, too.
 
 A feature that no paired device may use opens no connection, uses no processor time, does not touch
 your clipboard, mouse or keyboard, and gives its memory back. One exception: if you take away only
@@ -223,8 +223,8 @@ deskweave send "My phone" photo.jpg notes.pdf https://example.org/
   connected, and allowed to use `files`.
 - What starts with `http://` or `https://` is a link. After `--`, nothing is a link.
 - If one file is missing, nothing at all is sent.
-- **"Sent" means that all bytes left this computer.** The other device does not confirm that it has
-  saved them. Only a folder is confirmed: "sent" means that it is saved there.
+- **"Arrived" means that the other computer has saved them.** **"Sent" means only that all bytes left this
+  computer**: a phone, and Weave up to 0.2.2, do not say whether they saved a file.
 - Ctrl-C ends only the display. `deskweave files` shows what is going on, and
   `deskweave files cancel <number>` stops it. With `--no-wait`, the command returns at once.
 - One selection after the other goes to a device; up to 16 more wait. If a file fails, those behind
@@ -346,11 +346,14 @@ your hand is shown even when a program fills the screen, when "Do Not Disturb" i
 longer than about ten seconds, how it ended may come later in those cases. Wayland lets no program draw at the pointer, so the words are where all pop-ups are. GNOME has no
 switch for these pop-ups alone: if you do not want them, turn the icon off.
 
+Files that come or go in another way have such a message, too, on Linux and Windows, once all is quiet. Not while the app is in front: then it says so itself.
+On Windows a press on the message opens the app.
+
 On a Mac, the folder for received files jumps once in the Dock when files are there, if it stands in the Dock, as Downloads does on
 a new Mac. More than that would need another permission. What was sent from a Mac, and why something did not cross, only the app
 shows there.
 
-With the app open, what has just come stands for ten seconds where its progress was, on the page of the device, with "Show". Then it
+With the app open, what has just come stands for ten seconds where its progress was: on the map as "3 files arrived", and on the page of the device with "Show". Then it
 is the first one in the list below. The list of all is in the app and in `deskweave files`.
 
 - Let go before the pointer is over there: that is an ordinary drop at home, or nothing happens.
@@ -374,8 +377,8 @@ is the first one in the list below. The list of all is in the app and in `deskwe
 
 An edge opens only when both computers allow it, so the pointer never gets stuck there.
 
-Push the pointer against that edge for a moment, and it goes over, at the height where you push. From a computer with sway or a similar desktop, or with
-KDE Plasma 5, it always arrives in the middle for now. From one with GNOME 45 or 47 it does not go over, as these desktops cannot do that. Push it back the same way, or:
+Push the pointer against that edge for a moment, and it goes over, at the height where you push. From a computer
+with GNOME 45 or 47 it does not go over, as these desktops cannot do that. Push it back the same way, or:
 
 | Keys | What they do |
 |---|---|
@@ -385,7 +388,18 @@ KDE Plasma 5, it always arrives in the middle for now. From one with GNOME 45 or
 
 The first time after each start, a pop-up on Linux says where the pointer is and how it comes back.
 
+While the pointer is at the other computer, all you type goes there, also if a dialog opens here.
+
 On Wayland, Scroll Lock works only while the pointer is on the other computer.
+
+Keys go by their place on the keyboard, and the layout of the computer that is controlled says what they write. So choose the same layout on both.
+A Mac has some characters at other places than a PC: in the German layout, for instance, @ lies on L there, so press AltGr+L for it on the keyboard of the PC.
+On sway (tried on 1.9), what another computer types follows the first layout if you have set up several. And when you change the layout there with a
+command, the old one counts until a key is pressed on the keyboard of that computer.
+
+Right Alt works over there, too, as AltGr or for instance as Compose key. Pressed alone, it arrives with the next key or after 0.4 seconds, as Weave first
+waits whether you press it twice. AltGr that you hold while the pointer goes over counts there for the next key; for more, press it
+again. On GNOME, sway, labwc and KDE Plasma 5.27 Weave does not learn that it is held already: press it again there.
 
 How you take back a computer that another one controls:
 
@@ -400,8 +414,7 @@ there as always. That ends the control, and the pointer goes over. If `control` 
 computer there, only the control ends, and also while the other computer is in use at that moment, holds a key or a button, or has Scroll Lock on:
 then push for about half a second, and once more to go over. Both mice move the same pointer, so if the other one keeps pulling it away from the
 edge or makes wide jumps, turn Weave off for now instead: with a shortcut for `deskweave pause on`, or in the menu if you can reach it. Files that you drag stay here. This was tried on GNOME, KDE and sway.
-On sway, the first key that the other computer sends during such a push can get lost, and one that it
-lets go can stay pressed here until it is pressed again. On GNOME and KDE neither happens. But if somebody over there types very fast (20 keys a second) while their pointer trembles at such an
+What the other computer types during such a push arrives. But if somebody over there types very fast (20 keys a second) while their pointer trembles at such an
 edge of a computer with GNOME, about 1 key in 100 gets lost, and 3 clicks in 100.
 
 After you have used your own mouse or the emergency keys, the other computer cannot come in for a second. If it comes in again soon after, against
@@ -458,13 +471,19 @@ when the first device gets it, and when Weave starts.
 On GNOME, a text or a window that you drag against the edge stays on this computer, and a file does
 unless you [allowed that](#dragging-files-over-the-edge). The pointer may cross for a moment, and comes back when you let go. For that, a computer
 that is allowed `be-controlled` must be connected: without it, what you let go at the edge can hang on the pointer until the
-next click.
+next click. On sway, labwc, KDE Plasma 5 and the like the pointer does not cross while a mouse button is held.
+
+On sway, labwc and the like you can click, scroll and drag at an edge that leads to another computer, as at any other. On KDE Plasma
+5.27 the first click there only opens the edge for half a second, and the next one arrives. The pointer
+also goes over while a program covers the whole screen, unless it is a lock screen that uses the desktop's own lock. If a screen
+is plugged in on sway while the pointer is away, it comes home, but sway gives the keys to the new, empty workspace until you click.
 
 On KDE Plasma 6 the pointer goes over the edge with a file, a text or a window. When you let go, it comes back, and what you dragged is let go at the edge of this
 computer. That needs such a computer as well. Without it a file or a text stays on the pointer: Escape frees it.
 
 To cross only while a key is held, set `"crossModifier"` in the `kvm` part of `config.json` to
-`control`, `alt`, `shift` or `super`, and restart Weave.
+`control`, `alt`, `shift` or `super`, and restart Weave. On sway, labwc, KDE Plasma 5 and the like, what you type while the pointer lies at the edge
+then goes nowhere: the desktop says only to who has the keyboard whether that key is held.
 
 If Control and Command (on Linux Ctrl and Super) lie where you do not expect them when another
 computer types here, let them change places: in the settings of the window, or with

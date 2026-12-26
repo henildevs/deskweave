@@ -25,6 +25,8 @@ mod dropped;
 pub mod features;
 #[cfg(feature = "files")]
 pub mod files;
+#[cfg(all(not(target_os = "macos"), feature = "icon", feature = "files"))]
+mod files_say;
 pub mod fsutil;
 #[cfg(all(target_os = "linux", feature = "icon"))]
 mod icon;

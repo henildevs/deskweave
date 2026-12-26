@@ -129,6 +129,35 @@ What a person sees: open the lid, and the other computer is there before the han
   what did not arrive, and why, also for files sent from the menu of the file manager.
 - **Measured:** for each way to send and each `why` there is exactly one word at the one who has to know, with the app open and closed.
 
+**First step: Linux, outside the app** (`files_say.rs`).
+
+- One message for each device and direction, for all that ended since the last one. A job of which one file failed is one: its rest is waited for.
+  It waits until nothing moves any more and two seconds were quiet, so many small jobs after each other are one message.
+- Who said five and sent two has not sent all: after 10 seconds, or when it is gone, the transfer has failed with `incomplete`, and says how many are here.
+  If the others still come, they join it. A phone or an older Weave that never says how many there are can only be told about what came.
+- "Sent" means today that the bytes have left. The other side confirms only a folder, so a receiver that is killed in the middle of a small file still
+  counts as one that got it. That needs a change of the protocol, later, and until then no message outside the app claims that ordinary files were sent.
+- It shares one row with the messages about who comes and goes (18c): 10 seconds between two, and the files first, as they say why something is missing. What
+  is told there is not told again as "Some files did not arrive.", and that line stays for the systems without this step.
+- The next message about files takes the place of the one before, but not of one that says what is missing: of those the last four stay, until the same
+  job goes on. They are in the list of the desktop, as they are still true later.
+- Of the messages in this row, one about files never follows another one while a computer waits for its turn: else a device that sends all the time would
+  keep "is not here any more" away.
+- Files that came: that they are here, or what is missing and why. Files that were sent: only if they did not get there.
+- The app says with `front` whether it is in front. Then nothing comes up, and what ended meanwhile is not told later.
+- A program that says itself how sending ends says so with `wait`: true. The menu of the file manager says false, and then a message also tells that
+  something could not even begin.
+- Files that are dragged over the edge keep their own message.
+- "Show in folder" looks first whether the folder is there.
+
+**Second step: the map**, on every system. Below the device that they came from, where the progress was: "3 files arrived", for ten seconds and without a
+pop-up. Jobs that end within these seconds are added up, for each device on its own. Only what is all here counts; what failed is said by the line on top.
+If the device needs somebody to do something, that stays there instead, and the files are on its page. In the narrow app a page covers the map, and then only
+the page of the device itself shows them.
+
+**Third step: Windows**, with the words and the row of the first step. A press on the message opens the app, where "Show" is; "Show in folder" is only on
+Linux. A Mac gets nothing new outside the app: a message needs one more permission there. Its Dock jumps when a file has come, as before.
+
 ## 21e: no crossing by accident
 
 - While a program fills the screen, as a game does, the pointer stays. In the corners, where people aim at buttons, it stays, too.
