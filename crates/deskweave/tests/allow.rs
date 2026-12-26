@@ -10,7 +10,7 @@ mod common;
 
 use std::fs;
 use std::io::{ErrorKind, Write as _};
-use std::net::UdpSocket;
+use std::net::{TcpListener, UdpSocket};
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -350,6 +350,9 @@ fn the_device_is_called_once_after_a_change() {
 #[test]
 fn a_lost_device_is_called_more_than_once() {
     let (d, mut peer, ear) = lost_device();
+    // Each connection to it needs seconds until it fails, and the calls come at their times all the same.
+    let address = ear.local_addr().expect("address");
+    let _silent = TcpListener::bind(address).expect("listen");
     // It is back and lost again: this loss has its own calls, and those for the first one end.
     peer.connect_again(&d);
     lose(&peer);

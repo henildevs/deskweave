@@ -532,8 +532,11 @@ async fn call_lost_device(app: Rc<AppState>, device: String, address: SocketAddr
         return;
     };
     let at_once = is_broken.then_some(Duration::ZERO);
+    // A call to nobody takes some seconds itself. The next one comes at its time all the same.
+    let mut at = tokio::time::Instant::now();
     for wait in at_once.into_iter().chain(LOST_CALLS) {
-        tokio::time::sleep(wait).await;
+        at += wait;
+        tokio::time::sleep_until(at).await;
         match last(&app.link_ctx.registry.borrow()) {
             Some((_, true)) => {}
             Some((at, false)) if at == lost => {
