@@ -1641,6 +1641,17 @@ mod tests {
         assert_eq!(c.button(&button(LEFT, 0)).await, None);
         assert!(c.pressed.is_empty());
 
+        // The other computer moves the pointer: that is not for us.
+        let mut c = pushes(&[button(LEFT, 1)]).await;
+        c.injected().await;
+        assert_eq!(c.mode, Mode::Free);
+
+        // Files are dragged, so it is no click.
+        let mut c = pushes(&[]).await;
+        c.held.button = true;
+        assert_eq!(c.push(Edge::Right, button(RIGHT, 1)).await, None);
+        assert_eq!(c.mode, Mode::Free);
+
         // Its release never comes.
         let mut c = pushes(&[button(LEFT, 1)]).await;
         c.mode = Mode::Pressed(Instant::now());
@@ -1818,7 +1829,9 @@ mod tests {
         use crate::kvm::edge_portal::tests::{ready, soon, try_all};
         try_all(async {
             let (desk, portal) = ready("50.1").await;
-            let mut c = WaylandCapture::with(Inner::Portal(Box::new(portal)), Some(free));
+            // While home does not answer, the edge holds, however busy the computer is.
+            let never: Ask = |_| Box::pin(std::future::pending());
+            let mut c = WaylandCapture::with(Inner::Portal(Box::new(portal)), Some(never));
             c.watch.open.push(Edge::Right);
             c.is_pushed();
             desk.says("Activated", 1, (1920.0, 300.0)).await;
@@ -1930,10 +1943,12 @@ mod tests {
             for (outward, want) in [(4.0, position), (-4.0, None)] {
                 let (time, dx, dy) = (0, outward, 0.0);
                 let moved = Event::Pointer(PointerEvent::Motion { time, dx, dy });
+                let slow = Instant::now() + PUSH_GAP;
                 let Some(Captured::Push { position, .. }) = c.push(Edge::Right, moved).await else {
                     panic!("no push");
                 };
                 assert_eq!(position, want);
+                assert!(matches!(c.mode, Mode::Pushing(_, until) if until >= slow));
             }
             c.held.button = false;
             assert_eq!(c.start(), Ok(()));
