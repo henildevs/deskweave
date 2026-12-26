@@ -70,7 +70,7 @@ Sent by both sides immediately after the TLS handshake completes.
 | `deviceName` | string | Must be non-empty after sanitizing |
 | `deviceType` | string | Always `"desktop"` from Weave in this milestone |
 | `protocolVersion` | integer | Must match any pre-TLS `protocolVersion` |
-| `incomingCapabilities` | array of string | `["kdeconnect.ping", "deskweave.colour", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "kdeconnect.share.request", "kdeconnect.share.request.update", "deskweave.files.folder", "deskweave.files.saved", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "deskweave.kvm.place", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "kdeconnect.notification"]` |
+| `incomingCapabilities` | array of string | `["kdeconnect.ping", "deskweave.colour", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "kdeconnect.share.request", "kdeconnect.share.request.update", "deskweave.files.folder", "deskweave.files.saved", "deskweave.files.rest", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "deskweave.kvm.place", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "kdeconnect.notification"]` |
 | `outgoingCapabilities` | array of string | `["kdeconnect.ping", "deskweave.colour", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "kdeconnect.share.request", "deskweave.files.folder", "deskweave.files.saved", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "deskweave.kvm.place", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "kdeconnect.notification.request", "kdeconnect.notification.reply", "kdeconnect.notification.action"]` |
 
 #### Capability lists
@@ -320,6 +320,26 @@ KDE Connect and Weave up to 0.2.2, all stays as above, and nobody says whether a
 - An empty file has `payloadSize` 0 and a port. The receiver connects, and answers as for any other.
 - A file whose sender did not end properly is deleted, also when all of its bytes are there: the sender has stopped it.
 - "Saved" means: under its final name. It does not say that the disk has written it out.
+
+**The rest after a break (`deskweave.files.rest`).** Of our own, and like the one above only a name in the lists. Incoming: "I remember your last job, and
+whether it was stopped here." Outgoing: "I may ask for its rest." Weave only answers so far, so the name is only in its incoming list. A sender that lists both
+names gives each file and folder of a job `job`, the `id` of the first packet of that job, and `place`, which of its files this is, from 0.
+
+After a break nobody knows whether the receiver has stopped the job meanwhile. So the sender asks, with the packet of the first file that is not confirmed. It has
+`job` and `place` as before, `rest`: true, a port, and as totals what is left. The receiver connects, and the sender sends nothing yet. When the question has its turn,
+behind an older try that still runs, the receiver answers on that connection:
+
+| Answer | Meaning |
+|---|---|
+| Byte 1 | Go on: the content comes now, on this connection. The other files follow as ever, with their `job` and `place` |
+| A proper end without a byte | This file is saved already. The next one can come, without a question |
+| Byte 2, and a proper end | No: the job was stopped here, a file of it could not be saved, or it is not known, as after a restart. The job is over |
+| Anything else | One more break. The sender may ask again |
+
+- For each device only its last job is remembered, in memory, until its right to send files is taken away. `place` and `job` are compared with that
+  one and with nothing else.
+- A file of a job that was stopped here is refused also without a question: the receiver connects and closes at once.
+- A question without `job`, `place` or a port, or from a device that does not list the name, is ignored.
 
 **A short break.** After sleep all links are closed, and new ones are there about 2 s later. A payload connection is one of
 its own and goes on. For what comes behind it:

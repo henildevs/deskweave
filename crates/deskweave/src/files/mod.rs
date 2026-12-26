@@ -2,7 +2,7 @@
 
 //! Files, links and texts from and to paired devices (`kdeconnect.share.request`), and whole folders
 //! (`deskweave.files.folder`). Nothing that arrives is ever opened. This is the list of transfers, and
-//! receiving; `send.rs` is sending.
+//! receiving; `send.rs` is sending, and `rest.rs` goes on after a break.
 
 #[cfg_attr(windows, path = "windows_dir.rs")]
 mod dir;
@@ -13,6 +13,7 @@ mod macos;
 #[cfg(target_os = "linux")]
 mod menus;
 pub mod name;
+mod rest;
 mod send;
 #[cfg(windows)]
 mod windows;
@@ -49,6 +50,7 @@ use crate::payload::{self, PayloadError, PayloadLimits};
 use crate::trust::TrustedDevice;
 use disk::{Partial, Tree};
 use folder::is_too_big;
+use rest::{LastJob, Place};
 
 const BUFFER_BYTES: usize = 256 * 1024;
 /// TwinDesk's `FILE_MAX_BYTES`.
@@ -112,7 +114,10 @@ type Connection = Task<Result<TlsStream<TcpStream>, PayloadError>>;
 struct Entry {
     /// That of its packet.
     id: i64,
+    /// 0 for a question: it has none before its answer.
     transfer: u64,
+    /// Only if the sender says it.
+    place: Option<Place>,
     name: String,
     /// `None`: unknown, always so for a folder.
     size: Option<u64>,
@@ -385,6 +390,8 @@ struct State {
     last_offers: Vec<Offer>,
     /// The last one of each device, until its next job.
     stopped: HashMap<String, Stopped>,
+    /// Of each device that can go on after a break.
+    last_jobs: HashMap<String, LastJob>,
     /// What left the list before anybody was told, for each device and direction, and when its last job began.
     #[cfg(all(target_os = "linux", feature = "icon"))]
     forgotten: Vec<(String, Direction, Instant, Dropped)>,
@@ -508,6 +515,36 @@ impl State {
         let job = batch.job.as_ref().filter(|job| is_it && goes_on(job))?;
         let rest = batch.files.saturating_sub(batch.files_done + 1);
         (rest > 0).then(|| (rest, None, last.begin, job.first.clone()))
+    }
+
+    /// The batch for one more file. `files` and `bytes` are what the sender says of its job, `all` are the bytes if
+    /// it begins with this file.
+    fn batch_for(
+        &mut self,
+        device: &str,
+        name: &str,
+        (files, bytes, all): (u64, Option<u64>, Option<u64>),
+        at: Instant,
+        slow: Duration,
+    ) -> u64 {
+        let is_late = |job: &Job| job.goes_on(files, bytes, name);
+        let open = self.open_batch(device).map(|(id, _)| id);
+        if let Some(id) = open.or_else(|| self.late_batch(device, slow, is_late)) {
+            return id;
+        }
+        let rest = self.rest_after_failure(device, slow, is_late);
+        let (count, all, at, first) = rest.unwrap_or_else(|| (files, all, at, name.to_owned()));
+        let mut batch = new_batch(count, all);
+        batch.job = Some(Job {
+            files,
+            bytes,
+            first,
+        });
+        let id = self.add(device, In, Progress::Waiting, What::Files(batch));
+        if let Some(t) = self.transfers.back_mut() {
+            t.begin = at;
+        }
+        id
     }
 
     #[cfg(all(feature = "icon", not(target_os = "macos")))]
@@ -763,6 +800,10 @@ impl State {
                     if let Some(t) = self.transfers.back_mut() {
                         (t.begin, t.is_told) = (begin, is_told);
                     }
+                    let mut last = self.last_jobs.values_mut();
+                    if let Some(last) = last.find(|last| last.transfer == id) {
+                        last.transfer = rest;
+                    }
                     let entries = self.devices.get_mut(&device);
                     for entry in entries.into_iter().flat_map(|d| &mut d.waiting) {
                         if entry.transfer == id {
@@ -983,6 +1024,7 @@ impl Files {
                 state.devices = HashMap::new();
                 state.last_offers = Vec::new();
                 state.stopped = HashMap::new();
+                state.last_jobs = HashMap::new();
             }
         }
         drop(running.guard);
@@ -1029,6 +1071,7 @@ impl Files {
                 if direction == In {
                     // Allowed again, it may come again. Not so after a cancel.
                     state.last_offers.retain(|last| last.device != device_id);
+                    state.last_jobs.remove(&device_id);
                 }
                 self.update_menus();
             }
@@ -1125,10 +1168,11 @@ impl Files {
         true
     }
 
-    fn waits_for_answers(&self, device: &str) -> bool {
+    /// As one that sends.
+    fn lists(&self, device: &str, name: &str) -> bool {
         let registry = self.ctx.registry.borrow();
         let device = registry.devices.get(device);
-        device.is_some_and(|d| d.outgoing_capabilities.contains(packet::TYPE_SAVED))
+        device.is_some_and(|d| d.outgoing_capabilities.contains(name))
     }
 
     fn add_file(self: &Rc<Self>, device: &str, peer_ip: IpAddr, packet: &Packet, at: Instant) {
@@ -1138,7 +1182,7 @@ impl Files {
         let port = payload::port_in_range(packet, &self.limits).ok();
         let mut state = self.state.borrow_mut();
         let state = &mut *state;
-        let mut offer = Offer {
+        let offer = Offer {
             device: device.to_owned(),
             id: (packet.id, port),
             is_cancelled: false,
@@ -1153,19 +1197,27 @@ impl Files {
         let name = name.map(|name| name::clean_name(name, false));
         let name = name.unwrap_or_else(|| packet::now_millis().to_string());
         let (files, bytes) = (number_of_files(packet), total_bytes(packet));
-        let is_awaited = is_folder || self.waits_for_answers(device);
+        let is_awaited = is_folder || self.lists(device, packet::TYPE_SAVED);
         // Without a connection its sender would never hear that it was refused, and call it sent.
         let is_empty = has_no_connection(size, is_awaited, port);
+        let has_answer = is_awaited && port.is_some();
+        let Ok(place) = self.place(device, packet, has_answer) else {
+            debug!("files: {device} asks for the rest of nothing");
+            return;
+        };
+        if place.is_some_and(|place| !state.takes(device, place, files)) {
+            Self::refuse(state, offer, peer_ip);
+            return;
+        }
         let goes_on = |s: &&mut Stopped| {
-            !is_empty && s.job.goes_on(files, bytes, &name) && Instant::now() < s.until
+            let is_it = !is_empty && place.is_none() && s.job.goes_on(files, bytes, &name);
+            is_it && Instant::now() < s.until
         };
         if let Some(stopped) = state.stopped.get_mut(device).filter(goes_on) {
             debug!("files: {device} goes on with what was cancelled here");
             // So the sender hears of it. After this moment nothing of that job is on the way any more.
             stopped.until = stopped.until.min(Instant::now() + self.batch_gap / 5);
-            offer.refuse(peer_ip);
-            state.last_offers.retain(|last| last.device != device);
-            state.last_offers.push(offer);
+            Self::refuse(state, offer, peer_ip);
             return;
         }
         let waiting = state.devices.get(device).map_or(0, |d| d.waiting.len());
@@ -1178,31 +1230,19 @@ impl Files {
         }
         let number = |key| u64::try_from(packet.body_i64(key).unwrap_or(0)).unwrap_or(0);
         let folder = is_folder.then(|| (number("entries"), number("bytes")));
-        let slow = self.limits.timeout * SLOW_FILE;
-        let is_late = |job: &Job| job.goes_on(files, bytes, &name);
-        let open = state.open_batch(device).map(|(id, _)| id);
-        let transfer = match open.or_else(|| state.late_batch(device, slow, is_late)) {
-            Some(id) => id,
-            None => {
+        let transfer = match place {
+            Some(place) if place.is_question() => 0,
+            _ => {
+                let slow = self.limits.timeout * SLOW_FILE;
                 let all = bytes.or(size.filter(|_| files == 1));
-                let rest = state.rest_after_failure(device, slow, is_late);
-                let new = (files, all, at, name.clone());
-                let (count, all, at, first) = rest.unwrap_or(new);
-                let mut batch = new_batch(count, all);
-                batch.job = Some(Job {
-                    files,
-                    bytes,
-                    first,
-                });
-                let id = state.add(device, In, Progress::Waiting, What::Files(batch));
-                if let Some(t) = state.transfers.back_mut() {
-                    t.begin = at;
-                }
-                id
+                state.batch_for(device, &name, (files, bytes, all), at, slow)
             }
         };
         if let Some(batch) = state.batch(transfer) {
             batch.waiting += 1;
+            if let Some(last) = state.last_jobs.get_mut(device).filter(|_| place.is_some()) {
+                last.transfer = transfer;
+            }
         }
         // An empty one can be of either job, except the first of it: then the same files are sent once more.
         let is_first = |s: &Stopped| s.job.first == name;
@@ -1214,6 +1254,7 @@ impl Files {
         let entry = Entry {
             id: packet.id,
             transfer,
+            place,
             name,
             size,
             folder,
@@ -1263,7 +1304,13 @@ impl Files {
     /// Receives the files of one device until none waits.
     async fn work(self: Rc<Self>, device: String, guard: mpsc::Sender<()>) {
         let _release = ReleaseMemory;
-        while let Some(entry) = self.next_file(&device) {
+        while let Some(mut entry) = self.next_file(&device) {
+            let place = entry.place;
+            if let Some(place) = place.filter(Place::is_question)
+                && !self.goes_on(&device, &mut entry, place).await
+            {
+                continue;
+            }
             let id = entry.transfer;
             let result = self.receive(&device, entry, &guard).await;
             match &result {
@@ -1273,6 +1320,9 @@ impl Files {
             #[cfg(target_os = "macos")]
             let path = result.as_ref().ok().map(|file| file.path.clone());
             let mut state = self.state.borrow_mut();
+            if let Some(place) = place {
+                state.place_ended(&device, place, result.as_ref().err());
+            }
             state.file_ended(id, result);
             #[cfg(target_os = "macos")]
             if let (Some(path), true) = (path, state.is_done(id)) {
@@ -1518,6 +1568,9 @@ impl Files {
     /// sends us now is stopped too.
     pub fn cancel(&self, id: u64) -> Result<(), Refusal> {
         let mut state = self.state.borrow_mut();
+        if state.stop_rest(id) {
+            return Ok(());
+        }
         let active = |t: &&Transfer| t.id == id && t.progress.is_active();
         let device = state
             .transfers
@@ -1529,6 +1582,9 @@ impl Files {
             .map_err(|msg| Refusal(ErrorCode::NotFound, msg, None))?;
         match direction {
             In => {
+                if let Some(last) = state.last_jobs.get_mut(&device) {
+                    last.is_stopped = true;
+                }
                 let open = state.open_batch(&device);
                 if let Some((_, batch)) = open
                     && let Some(job) = batch.job.take()
@@ -1659,6 +1715,11 @@ impl Files {
         let is_missing = !wanted.as_os_str().is_empty() && folder.as_ref() != Some(&wanted);
         let mut state = self.state.borrow_mut();
         state.end_overdue(self.batch_gap);
+        let to_json = |t: &Transfer| {
+            let mut entry = to_json(t);
+            entry["restMayCome"] = json!(state.waits(t));
+            entry
+        };
         let transfers: Vec<Value> = state.transfers.iter().rev().map(to_json).collect();
         json!({
             "receive": self.guard(In).is_some(),

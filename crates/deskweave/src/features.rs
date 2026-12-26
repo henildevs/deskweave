@@ -125,6 +125,7 @@ pub(crate) static FEATURES: &[Feature] = &[
             packet::TYPE_SHARE_UPDATE,
             packet::TYPE_FOLDER,
             packet::TYPE_SAVED,
+            packet::TYPE_REST,
         ],
         outgoing: &[],
         switch: |c| &mut c.files.receive,
@@ -758,7 +759,13 @@ mod tests {
         assert!(!f.may_receive(b, "kdeconnect.runcommand") && !f.may_send(b, "kdeconnect.sms"));
         let always = [packet::TYPE_PING, packet::TYPE_COLOUR];
         let (folder, saved) = (packet::TYPE_FOLDER, packet::TYPE_SAVED);
-        let own = [share, packet::TYPE_SHARE_UPDATE, folder, saved];
+        let own = [
+            share,
+            packet::TYPE_SHARE_UPDATE,
+            folder,
+            saved,
+            packet::TYPE_REST,
+        ];
         let files = [&always[..], &own].concat();
         assert_eq!(f.capabilities(Some(a)).incoming, files);
         assert_eq!(f.capabilities(Some(a)).outgoing, always);
