@@ -2154,6 +2154,27 @@ fn a_sender_hears_after_a_break_that_its_file_was_cancelled() {
     assert!(computer.names().is_empty());
 }
 
+#[test]
+fn a_slow_file_joins_those_before_it() {
+    let computer = Computer::start(&[("DESKWEAVE_FILES_BATCH_GAP_MS", "300")]);
+    let phone = computer.device(0);
+    for (id, name) in [(1, "a"), (2, "cloud"), (3, "b")] {
+        phone.offer_as(id, 1, one_of(3, name));
+        finish(phone.accept(), b"1");
+        wait_until("the file", || computer.has(name));
+        computer.wait_for("done"); // nothing came for a while
+    }
+    let transfers = computer.transfers();
+    assert_eq!(transfers.len(), 1);
+    assert_eq!(transfers[0]["filesDone"], 3);
+
+    // Once more is another transfer.
+    phone.offer_as(4, 1, one_of(3, "a"));
+    finish(phone.accept(), b"1");
+    wait_until("the file", || computer.has("a 2"));
+    assert_eq!(computer.transfers().len(), 2);
+}
+
 /// A computer that does not want a file calls and hangs up.
 #[test]
 fn a_file_that_is_refused_ends_the_transfer_at_once() {
@@ -3411,6 +3432,44 @@ fn a_file_ends_before_a_slow_one_is_there() {
     let id = computer.send(&phone.peer.id, &[&paths[1]]);
     wait_until("the first one is named", || shows(id, 0, "cloud"));
     assert_eq!(phone.shares().len(), 2);
+}
+
+#[test]
+fn a_slow_file_between_two_computers_joins_the_others_and_can_be_cancelled() {
+    let gap = [("DESKWEAVE_FILES_BATCH_GAP_MS", "3000")];
+    let [a, b] = two_computers(&[&FROM_A_CLOUD[..], &gap].concat());
+    let paths = ["one", "cloud", "two"].map(|name| {
+        let path = a.tmp.path().join(name);
+        fs::write(&path, b"1").expect("write");
+        path.display().to_string()
+    });
+    let send = || {
+        let [one, cloud, two] = &paths;
+        a.run_cli(&["send", &b.device_id, one, cloud, two])
+    };
+    assert!(send().status.success());
+    let all = json!(3);
+    wait_until("all of them", || newest(&b)["filesDone"] == all);
+    let id = newest(&b)["id"].clone();
+    thread::scope(|scope| {
+        let second = scope.spawn(send);
+        // The sender keeps the connection open for a moment after the content.
+        wait_until("the content of the first one", || {
+            newest(&b)["id"] != id && newest(&b)["bytesDone"] == 1
+        });
+        let before = newest(&b)["id"].as_u64().expect("a number");
+        assert_eq!(
+            Some(before),
+            id.as_u64().map(|id| id + 1),
+            "one entry for each"
+        );
+        let cancel = b.run_cli(&["files", "cancel", &before.to_string()]);
+        assert!(cancel.status.success());
+        assert!(!second.join().expect("send").status.success());
+    });
+    assert_eq!(newest(&b)["state"], "cancelled");
+    let names = names_in(&b.tmp.path().join("Downloads"));
+    assert!(!names.contains(&"cloud 2".into()), "{names:?}");
 }
 
 #[test]
