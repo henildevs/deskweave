@@ -1893,6 +1893,32 @@ impl X11SlowOwner {
         self.conn.sync().expect("sync");
     }
 
+    fn put(&self, e: x11rb::protocol::xproto::SelectionRequestEvent, kind: u32, bytes: &[u8]) {
+        use x11rb::protocol::xproto::PropMode;
+        use x11rb::wrapper::ConnectionExt as _;
+
+        self.conn
+            .change_property8(PropMode::REPLACE, e.requestor, e.property, kind, bytes)
+            .expect("write");
+        self.conn.sync().expect("sync");
+    }
+
+    fn give(&self, e: x11rb::protocol::xproto::SelectionRequestEvent, kind: u32, bytes: &[u8]) {
+        self.put(e, kind, bytes);
+        self.answer(e, e.property);
+    }
+
+    fn give_types(&self, e: x11rb::protocol::xproto::SelectionRequestEvent, types: &[u32]) {
+        use x11rb::protocol::xproto::{AtomEnum, PropMode};
+        use x11rb::wrapper::ConnectionExt as _;
+
+        let (mode, kind) = (PropMode::REPLACE, AtomEnum::ATOM);
+        self.conn
+            .change_property32(mode, e.requestor, e.property, kind, types)
+            .expect("types");
+        self.answer(e, e.property);
+    }
+
     fn answer(&self, e: x11rb::protocol::xproto::SelectionRequestEvent, property: u32) {
         use x11rb::protocol::xproto::{
             ConnectionExt as _, EventMask, SELECTION_NOTIFY_EVENT, SelectionNotifyEvent,
@@ -1956,124 +1982,173 @@ fn open_backend() -> (tokio::runtime::Runtime, deskweave::clipboard::Backend) {
     (rt, backend)
 }
 
-/// Two copies right after each other: what the first program still answers says nothing about the second.
+/// A slow program answers when something else has been copied already. What it says must not count
+/// for the new copy, which is a secret here.
 #[test]
 #[cfg(target_os = "linux")]
-fn what_is_copied_right_after_something_else_is_read() {
-    let name = "what_is_copied_right_after_something_else_is_read";
+fn each_answer_belongs_to_its_own_copy() {
+    let name = "each_answer_belongs_to_its_own_copy";
     let Some(_guard) = alone(name).filter(|(mode, _)| mode == "x11") else {
         return;
     };
+    // What the old program was asked for, and what it does then.
     let cases = [
-        "refuses",
-        "gives it",
-        "gives pieces",
-        "has begun with pieces",
-        "tells the types",
-        "is silent",
+        ("TARGETS", "refuses"),
+        ("TARGETS", "gives it"),
+        ("UTF8_STRING", "refuses"),
+        ("UTF8_STRING", "gives it"),
+        ("UTF8_STRING", "gives pieces"),
+        ("UTF8_STRING", "has begun with pieces"),
+        ("UTF8_STRING", "is silent"),
+        ("x-kde-passwordManagerHint", "refuses"),
+        ("x-kde-passwordManagerHint", "gives it"),
     ];
-    for (case, is_secret) in cases
-        .iter()
-        .flat_map(|case| [(*case, false), (*case, true)])
-    {
-        reads_the_second_copy(case, is_secret);
+    for (asked, case) in cases {
+        for waits_for in ["the types", "the text"] {
+            reads_the_second_copy(asked, case, waits_for);
+        }
     }
 }
 
+/// `waits_for`: what the new program still has to say when the old one answers.
 #[cfg(target_os = "linux")]
-fn reads_the_second_copy(case: &str, is_secret: bool) {
-    use x11rb::protocol::xproto::{AtomEnum, PropMode};
-    use x11rb::wrapper::ConnectionExt as _;
-
+fn reads_the_second_copy(asked: &str, case: &str, waits_for: &str) {
+    let about = format!("{asked}, {case}, {waits_for}");
     let (rt, mut backend) = open_backend();
-    let mut run = |ms| {
-        let next =
-            async { tokio::time::timeout(Duration::from_millis(ms), backend.next_change()).await };
+    let mut run = || {
+        let soon = Duration::from_millis(5);
+        let next = async { tokio::time::timeout(soon, backend.next_change()).await };
         rt.block_on(next).ok()
     };
-    let first = X11SlowOwner::start();
-    let (conn, mode) = (&first.conn, PropMode::REPLACE);
-    let (targets, utf8) = (first.atom("TARGETS"), first.atom("UTF8_STRING"));
-    first.own();
-    let question = common::until_some("the last question", || {
-        assert!(run(5).is_none());
-        let e = first.question()?;
-        if e.target != targets || case == "tells the types" {
-            return Some(e);
-        }
-        first.answer(e, x11rb::NONE);
-        None
-    });
-    let write = |kind: u32, bytes: &[u8]| {
-        conn.change_property8(mode, question.requestor, question.property, kind, bytes)
-            .expect("write");
+    let (first, second) = (X11SlowOwner::start(), X11SlowOwner::start());
+    let [targets, text, mark, incr] = [
+        "TARGETS",
+        "UTF8_STRING",
+        "x-kde-passwordManagerHint",
+        "INCR",
+    ]
+    .map(|name| first.atom(name));
+    let mut question = |owner: &X11SlowOwner, target| {
+        common::until_some(&about, || {
+            assert!(run().is_none(), "{about}: too early");
+            owner.question().filter(|e| e.target == target)
+        })
     };
-    if case == "tells the types" {
-        conn.change_property32(
-            mode,
-            question.requestor,
-            question.property,
-            AtomEnum::ATOM,
-            &[utf8],
-        )
-        .expect("types");
-        first.answer(question, question.property);
+
+    first.own();
+    let mut old = question(&first, targets);
+    if asked != "TARGETS" {
+        first.give_types(old, &[text, mark]);
+        old = question(&first, first.atom(asked));
     }
     let mut pieces = vec![];
-    let begin_pieces = || {
-        write(first.atom("INCR"), &[9, 0, 0, 0]);
-        first.answer(question, question.property);
-        vec![&b""[..], b"old", b"old"]
-    };
     if case == "has begun with pieces" {
-        pieces = begin_pieces();
-        common::until_some("it waits for the first piece", || {
-            assert!(run(5).is_none());
-            (!first.has_answer(question.requestor)).then_some(())
+        first.give(old, incr, &[9, 0, 0, 0]);
+        pieces = vec![&b""[..], b"old", b"old"];
+    }
+    second.own();
+    let types = question(&second, targets);
+    let mut old_answers = || match (case, asked) {
+        ("refuses", _) => first.answer(old, x11rb::NONE),
+        ("gives it", "TARGETS") => first.give_types(old, &[text]),
+        ("gives it", _) => first.give(old, text, b"old"),
+        ("gives pieces", _) => {
+            first.give(old, incr, &[9, 0, 0, 0]);
+            pieces = vec![&b""[..], b"old", b"old"];
+        }
+        _ => {}
+    };
+    if waits_for == "the types" {
+        old_answers();
+    }
+    second.give_types(types, &[text, mark]);
+    // This question comes first.
+    let is_secret = question(&second, mark);
+    let new = common::until_some(&about, || second.question());
+    if waits_for == "the text" {
+        old_answers();
+    }
+    // The next piece, when the one before has been taken.
+    while let Some(piece) = pieces.pop() {
+        common::until_some(&about, || {
+            assert!(run().is_none(), "{about}: too early");
+            (!first.has_answer(old.requestor)).then_some(())
+        });
+        first.put(old, text, piece);
+    }
+    second.give(new, text, b"new");
+    second.give(is_secret, text, b"secret");
+    let change = common::until_some(&about, &mut run);
+    let got = (change.text.as_deref(), change.concealed);
+    assert_eq!(got, (Some("new"), true), "{about}");
+    rt.block_on(backend.close());
+}
+
+/// It has the mark of a secret, but does not say what is in it.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_mark_that_nobody_explains_is_a_secret() {
+    let name = "a_mark_that_nobody_explains_is_a_secret";
+    let Some(_guard) = alone(name).filter(|(mode, _)| mode == "x11") else {
+        return;
+    };
+    let (rt, mut backend) = open_backend();
+    let owner = X11SlowOwner::start();
+    let [targets, text, mark] =
+        ["TARGETS", "UTF8_STRING", "x-kde-passwordManagerHint"].map(|name| owner.atom(name));
+    owner.own();
+    let change = common::until_some("the copy", || {
+        while let Some(e) = owner.question() {
+            if e.target == targets {
+                owner.give_types(e, &[text, mark]);
+            } else if e.target == text {
+                owner.give(e, text, b"new");
+            } else {
+                owner.answer(e, x11rb::NONE);
+            }
+        }
+        let soon = Duration::from_millis(5);
+        let next = async { tokio::time::timeout(soon, backend.next_change()).await };
+        rt.block_on(next).ok()
+    });
+    assert_eq!(
+        (change.text.as_deref(), change.concealed),
+        (Some("new"), true)
+    );
+}
+
+/// The X server keeps the windows of a killed run only while a program may still answer.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_program_that_ended_without_an_answer_is_forgotten() {
+    let name = "a_program_that_ended_without_an_answer_is_forgotten";
+    let Some(_guard) = alone(name).filter(|(mode, _)| mode == "x11") else {
+        return;
+    };
+    let (rt, mut backend) = open_backend();
+    let mut run = || {
+        let soon = Duration::from_millis(5);
+        let next = async { tokio::time::timeout(soon, backend.next_change()).await };
+        rt.block_on(next).ok()
+    };
+    let silent = X11SlowOwner::start();
+    silent.own();
+    let asker = common::until_some("a question", || {
+        run();
+        silent.question()
+    })
+    .requestor;
+    drop(silent);
+    // More than there are windows to ask with.
+    for text in ["1", "2", "3", "4", "5", "6", "7", "8", "9"] {
+        let _owner = X11Owner::start(&[("UTF8_STRING", text.as_bytes())]);
+        common::until_some("the copy", || {
+            run().filter(|c| c.text.as_deref() == Some(text))
         });
     }
-    let _second = match is_secret {
-        true => X11Owner::secret("new"),
-        false => X11Owner::start(&[("image/png", TINY_PNG)]),
-    };
-    match case {
-        "refuses" => first.answer(question, x11rb::NONE),
-        "gives it" => {
-            write(utf8, b"old");
-            first.answer(question, question.property);
-        }
-        "gives pieces" => pieces = begin_pieces(),
-        _ => {}
-    }
-    let start = Instant::now();
-    let change = loop {
-        if let Some(change) = run(5) {
-            break change;
-        }
-        // The next piece, when the one before has been taken.
-        if !first.has_answer(question.requestor)
-            && let Some(piece) = pieces.pop()
-        {
-            write(utf8, piece);
-            conn.sync().expect("sync");
-        }
-        assert!(
-            start.elapsed() < Duration::from_secs(5),
-            "{case}: nothing is read"
-        );
-    };
-    let got = (
-        change.text.as_deref(),
-        change.image_png.as_deref(),
-        change.concealed,
-    );
-    let want = match is_secret {
-        true => (Some("new"), None, true),
-        false => (None, Some(TINY_PNG), false),
-    };
-    assert_eq!(got, want, "{case}, {is_secret}");
-    assert!(pieces.is_empty(), "the first program can end");
-    rt.block_on(backend.close());
+    drop(backend);
+    let other = X11SlowOwner::start();
+    common::wait_until("the window is gone", || !other.is_there(asker));
 }
 
 /// It begins to send pieces again and again.

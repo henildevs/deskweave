@@ -25,8 +25,10 @@ use super::{Change, MAX_TEXT_BYTES, SharedImageConfig, is_kde_password_hint_valu
 const INCR_CHUNK_MAX: usize = 64 * 1024;
 const HINT_MAX_BYTES: u32 = 64;
 const REQUEST_HEADER_MARGIN: usize = 64;
-/// An answer that nobody wants any more is waited for until this long after the last question, or after its first piece.
+/// At the end, an answer is waited for until this long after the last question.
 const LAST_ANSWER: Duration = Duration::from_secs(1);
+/// See [`X11Backend::readers`].
+const READERS: usize = 8;
 /// And this long until the X server has done what it was told last.
 const LAST_REQUEST: Duration = Duration::from_millis(500);
 
@@ -182,13 +184,15 @@ pub struct X11Backend {
     image_cfg: SharedImageConfig,
     owned: Option<OwnedSelection>,
     incoming: Option<IncomingRead>,
-    /// Something was copied while the owner before it still had to answer. It is read after that, as nothing in an answer says
-    /// to which question it belongs. The value is that of `IncomingRead::again`.
-    next_read: Option<bool>,
-    /// An owner sends pieces of something that nobody wants any more.
-    old_pieces: bool,
-    /// Questions to the owner of the clipboard, and when the last one was asked.
-    unanswered: u32,
+    /// Each copy is asked for with the next of these windows. An answer names its window, so it says
+    /// to which copy it belongs, also if it is a no.
+    // ponytail: a program that answers when all others have had their turn, and just while the same
+    // window reads again, is taken for the new one. More windows make it rarer.
+    readers: [Window; READERS],
+    /// The one of the newest copy.
+    reader: usize,
+    /// Questions to the owners of the clipboard, for each reader, and when the last one was asked.
+    unanswered: [u32; READERS],
     asked: Instant,
     outgoing_incr: HashMap<(Window, Atom), OutgoingIncr>,
     pub closed: bool,
@@ -234,24 +238,21 @@ impl X11Backend {
             prop_hint: intern(b"DESKWEAVE_CLIP_HINT")?,
         };
 
-        let window = conn
-            .generate_id()
-            .map_err(|e| format!("generate_id failed: {e}"))?;
-        let win_aux = CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE);
-        conn.create_window(
-            0,
-            window,
-            root,
-            0,
-            0,
-            1,
-            1,
-            0,
-            WindowClass::INPUT_ONLY,
-            0,
-            &win_aux,
-        )
-        .map_err(|e| format!("create_window failed: {e}"))?;
+        let new_window = || {
+            let window = conn
+                .generate_id()
+                .map_err(|e| format!("generate_id failed: {e}"))?;
+            let win_aux = CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE);
+            let kind = WindowClass::INPUT_ONLY;
+            conn.create_window(0, window, root, 0, 0, 1, 1, 0, kind, 0, &win_aux)
+                .map_err(|e| format!("create_window failed: {e}"))?;
+            Ok::<_, String>(window)
+        };
+        let window = new_window()?;
+        let mut readers = [window; READERS];
+        for reader in &mut readers {
+            *reader = new_window()?;
+        }
 
         xfixes::select_selection_input(
             &conn,
@@ -292,9 +293,9 @@ impl X11Backend {
             image_cfg,
             owned: None,
             incoming: None,
-            next_read: None,
-            old_pieces: false,
-            unanswered: 0,
+            readers,
+            reader: 0,
+            unanswered: [0; READERS],
             asked: Instant::now(),
             outgoing_incr: HashMap::new(),
             closed: false,
@@ -304,11 +305,10 @@ impl X11Backend {
     /// What was asked is answered first, or an answer could stay in the X server, for every program
     /// to read: see [`Self::ask`].
     pub async fn close(mut self) {
-        self.stop_reading();
+        self.incoming = None;
         let _ = timeout_at(self.asked + LAST_ANSWER, self.answers()).await;
-        let atoms = [self.atoms.prop_data, self.atoms.prop_targets];
-        for property in atoms {
-            let _ = self.conn.delete_property(self.window, property);
+        for window in self.readers {
+            self.forget(window);
         }
         // The server skips what it has not read when the connection ends. An event tells how far it
         // has come, and the last request causes one.
@@ -324,7 +324,7 @@ impl X11Backend {
 
     /// Waits until nothing is open any more.
     async fn answers(&mut self) {
-        while self.unanswered > 0 {
+        while self.is_open() {
             match self.conn.poll_for_event() {
                 Ok(Some(Event::SelectionNotify(ev))) => {
                     self.handle_selection_notify(ev);
@@ -368,17 +368,7 @@ impl X11Backend {
             if self.closed {
                 return Change::empty();
             }
-            let ready = self.async_fd.readable();
-            let wait_res = match self.next_read {
-                None => ready.await,
-                Some(_) => match timeout_at(self.asked + LAST_ANSWER, ready).await {
-                    Ok(ready) => ready,
-                    Err(_) => {
-                        self.go_on();
-                        continue;
-                    }
-                },
-            };
+            let wait_res = self.async_fd.readable().await;
             match wait_res {
                 Ok(mut guard) => {
                     guard.clear_ready();
@@ -403,8 +393,9 @@ impl X11Backend {
     /// A clipboard manager has taken over what we put there, so we ask it. What is being read just now is what comes
     /// next anyway.
     pub fn read_again(&mut self) -> bool {
-        if !self.closed && self.incoming.is_none() && self.next_read.is_none() {
-            self.start_read(true);
+        if !self.closed && self.incoming.is_none() {
+            self.start_read();
+            self.incoming.iter_mut().for_each(|read| read.again = true);
         }
         !self.closed
     }
@@ -412,7 +403,7 @@ impl X11Backend {
     fn own(&mut self, content: OwnedSelection) {
         self.owned = Some(content);
         self.outgoing_incr.clear();
-        self.stop_reading(); // what was copied before this is old now
+        self.incoming = None; // what was copied before this is old now
         if let Err(e) =
             self.conn
                 .set_selection_owner(self.window, self.atoms.clipboard, x11rb::CURRENT_TIME)
@@ -446,14 +437,14 @@ impl X11Backend {
                 if ev.selection != self.atoms.clipboard {
                     return None;
                 }
-                self.stop_reading();
+                self.incoming = None;
                 if ev.owner == self.window {
                     return None;
                 }
                 if ev.owner == x11rb::NONE {
                     return Some(Change::empty());
                 }
-                self.start_read(false);
+                self.start_read();
                 None
             }
             Event::SelectionNotify(ev) => self.handle_selection_notify(ev),
@@ -482,9 +473,9 @@ impl X11Backend {
     /// killed. Then the answer can still be written into it: what was copied, for every X11 program
     /// to read, until Deskweave starts again or XWayland ends.
     fn ask(&mut self, target: Atom, property: Atom) {
-        self.unanswered += 1;
+        self.unanswered[self.reader] += 1;
         self.asked = Instant::now();
-        let (window, clipboard) = (self.window, self.atoms.clipboard);
+        let (window, clipboard) = (self.readers[self.reader], self.atoms.clipboard);
         let now = x11rb::CURRENT_TIME;
         let _ = self.conn.set_close_down_mode(CloseDown::RETAIN_TEMPORARY);
         let _ = self
@@ -492,66 +483,24 @@ impl X11Backend {
             .convert_selection(window, clipboard, target, property, now);
     }
 
-    fn stop_reading(&mut self) {
-        self.next_read = None;
-        if self.incoming.take().is_some_and(|read| read.in_incr) {
-            (self.old_pieces, self.asked) = (true, Instant::now());
+    fn is_open(&self) -> bool {
+        self.unanswered.iter().any(|open| *open > 0)
+    }
+
+    fn forget(&self, window: Window) {
+        let atoms = &self.atoms;
+        for property in [atoms.prop_data, atoms.prop_targets, atoms.prop_hint] {
+            let _ = self.conn.delete_property(window, property);
         }
     }
 
-    fn start_read(&mut self, again: bool) {
-        self.next_read = Some(again);
-        if self.unanswered == 0 && !self.old_pieces {
-            self.begin_read();
-        }
-    }
+    fn start_read(&mut self) {
+        self.reader = (self.reader + 1) % READERS;
+        // Whoever has not answered by now has ended.
+        self.unanswered[self.reader] = 0;
+        self.forget(self.readers[self.reader]);
 
-    /// Reads what is waiting to be read, if the owner before it has said all, or had its time. So one that sends pieces for ever
-    /// is no hindrance.
-    fn go_on(&mut self) {
-        let Some(again) = self.next_read else {
-            return;
-        };
-        if self.asked.elapsed() < LAST_ANSWER {
-            self.start_read(again);
-        } else {
-            // ponytail: what comes even later is taken for an answer of the new owner. A name for each read would tell.
-            self.old_pieces = false;
-            self.begin_read();
-        }
-    }
-
-    /// An answer, or a piece of one, that nobody wants any more. Without it its owner could wait for ever.
-    fn throw_away(&mut self, property: Atom) {
-        let kind = AtomEnum::ANY;
-        let about = self
-            .conn
-            .get_property(false, self.window, property, kind, 0, 0);
-        if let Some(about) = about.ok().and_then(|about| about.reply().ok()) {
-            if about.type_ == self.atoms.incr {
-                self.old_pieces = true; // The time goes on, or one could begin anew for ever.
-            } else if about.type_ != x11rb::NONE && about.bytes_after == 0 {
-                self.old_pieces = false; // the last one is empty
-            }
-        }
-        let _ = self.conn.delete_property(self.window, property);
-        let _ = self.conn.flush();
-    }
-
-    fn begin_read(&mut self) {
-        let Some(again) = self.next_read.take() else {
-            return;
-        };
-        let _ = self.conn.delete_property(self.window, self.atoms.prop_data);
-        let _ = self
-            .conn
-            .delete_property(self.window, self.atoms.prop_targets);
-        let _ = self.conn.delete_property(self.window, self.atoms.prop_hint);
-
-        self.incoming = Some(IncomingRead {
-            again,
-            ..IncomingRead::new()
-        });
+        self.incoming = Some(IncomingRead::new());
         self.ask(self.atoms.targets, self.atoms.prop_targets);
         let _ = self.conn.flush();
     }
@@ -579,23 +528,25 @@ impl X11Backend {
         reason = "one block for each kind of answer; can be split there"
     )]
     fn handle_selection_notify(&mut self, ev: SelectionNotifyEvent) -> Option<Change> {
-        if ev.requestor != self.window || ev.selection != self.atoms.clipboard {
+        let reader = self.readers.iter().position(|w| *w == ev.requestor)?;
+        if ev.selection != self.atoms.clipboard {
             return None;
         }
-        self.unanswered = self.unanswered.saturating_sub(1);
-        if self.unanswered == 0 {
+        self.unanswered[reader] = self.unanswered[reader].saturating_sub(1);
+        if !self.is_open() {
             let _ = self.conn.set_close_down_mode(CloseDown::DESTROY_ALL);
             let _ = self.conn.flush();
         }
-        if self.incoming.is_none() {
+        if reader != self.reader || self.incoming.is_none() {
             // Too late: something else was copied, or we are about to end.
             if ev.property != x11rb::NONE {
-                self.throw_away(ev.property);
+                let _ = self.conn.delete_property(ev.requestor, ev.property);
+                let _ = self.conn.flush();
             }
-            self.go_on();
             return None;
         }
 
+        let window = ev.requestor;
         if ev.target == self.atoms.targets {
             let mut has_utf8 = false;
             let mut has_string = false;
@@ -606,7 +557,7 @@ impl X11Backend {
 
             if ev.property != x11rb::NONE
                 && let Ok(Some(reply)) =
-                    self.read_property_full(self.window, self.atoms.prop_targets, 1024)
+                    self.read_property_full(window, self.atoms.prop_targets, 1024)
                 && reply.format == 32
             {
                 got_targets = true;
@@ -680,14 +631,10 @@ impl X11Backend {
         }
 
         if ev.target == self.atoms.kde_password_hint {
-            let concealed = if ev.property != x11rb::NONE {
-                self.read_property_full(self.window, self.atoms.prop_hint, HINT_MAX_BYTES)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|reply| is_kde_password_hint_value(&reply.value))
-            } else {
-                false
-            };
+            // Who has the mark, and does not say what is in it, may have a secret.
+            let mark = self.read_property_full(window, self.atoms.prop_hint, HINT_MAX_BYTES);
+            let mark = mark.ok().flatten().filter(|_| ev.property != x11rb::NONE);
+            let concealed = mark.is_none_or(|mark| is_kde_password_hint_value(&mark.value));
             if let Some(ref mut read) = self.incoming {
                 read.hint_concealed = concealed;
                 read.hint_pending = false;
@@ -722,7 +669,7 @@ impl X11Backend {
             }
 
             let max_longs = self.incoming.as_ref().map_or(1, IncomingRead::max_longs);
-            let prop_res = self.read_property_full(self.window, self.atoms.prop_data, max_longs);
+            let prop_res = self.read_property_full(window, self.atoms.prop_data, max_longs);
             if let Some(ref mut read) = self.incoming {
                 if let Ok(Some(reply)) = prop_res {
                     if reply.type_ == self.atoms.incr {
@@ -749,22 +696,24 @@ impl X11Backend {
     }
 
     fn handle_property_notify(&mut self, ev: xproto::PropertyNotifyEvent) -> Option<Change> {
-        if self.incoming.is_none()
-            && ev.window == self.window
+        let window = self.readers[self.reader];
+        if (self.incoming.is_none() || ev.window != window)
+            && self.readers.contains(&ev.window)
             && ev.atom == self.atoms.prop_data
             && ev.state == Property::NEW_VALUE
         {
-            self.throw_away(ev.atom);
-            self.go_on();
+            // The next piece of something that nobody wants any more.
+            let _ = self.conn.delete_property(ev.window, ev.atom);
+            let _ = self.conn.flush();
             return None;
         }
-        if ev.window == self.window
+        if ev.window == window
             && ev.atom == self.atoms.prop_data
             && ev.state == Property::NEW_VALUE
             && self.incoming.as_ref().is_some_and(|r| r.in_incr)
         {
             let max_longs = self.incoming.as_ref().map_or(1, IncomingRead::max_longs);
-            let done = match self.read_property_full(self.window, self.atoms.prop_data, max_longs) {
+            let done = match self.read_property_full(window, self.atoms.prop_data, max_longs) {
                 Ok(Some(reply)) => {
                     if let Some(ref mut read) = self.incoming {
                         if reply.value.is_empty() && reply.bytes_after == 0 {
