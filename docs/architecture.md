@@ -449,7 +449,7 @@ holds changed copies of other people's packages, each with its licence and the r
     GNOME has a line of its own at the right edge beside its top bar (33 px), which stops the pointer, and where several lines lie at one place it takes any
     one of them, for as long as they are there. So we lay ours there 64 times. Only once where another screen goes further to the right: who comes in there from another computer passes that edge, and would stay at the second line. So if the
     screen with the top bar has another one further to the right, and its own right edge beside the bar is open all the same, nothing goes over there in about
-    every second session. In about 1 of 70 sessions GNOME's still comes first: push a bit lower, or
+    every second session. In about 1 of 25 sessions GNOME's still comes first: push a bit lower, or
     start Weave again. At the left edge the "Hot Corner" of GNOME has such a line, too, and on about every second start the pointer does not go over beside the
     top bar there; often the overview opens. Many lines do not help there: the pointer would not come home. Below the top bar it always goes over, or turn off
     "Hot Corner" in GNOME's settings (Multitasking).
