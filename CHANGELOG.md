@@ -8,6 +8,7 @@
   "Scroll Lock is on", "Your desktop asks". Before, that stood only on the page of the device.
 - While another computer controls this one, its name stands below this computer, "Used by MacBook", and the frame of its screen has the colour of the
   MacBook. A press on it shows how to take it back.
+- The name of the device whose page is open stands on a filled ground. Before, a red ring stood around its screen.
 - A device that is connected while nothing of it is turned on has a green ring instead of a green dot, and "Nothing is on" below its name.
 - The last page of connecting says that you can close the app and Weave goes on, and offers to start it when you log in.
 - Where a computer stands, and "Forget this device", are now on the page of the device. Before, both were behind the pen "Name and colour".

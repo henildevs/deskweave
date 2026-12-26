@@ -38,7 +38,8 @@ these that is true:
   before it, as it is the reason why one cannot come back. What ends by itself, such as a locked screen, is never in accent.
 - **While another computer controls this one,** its name stands below this computer before all else: "Used by MacBook". That is where the pointer is,
   and where a person looks who wonders who moves it. It is the most important line of the app, so it has the ink and the weight of a name, and the
-  frame of this screen has the colour of the MacBook. The name comes last, so only a long name is cut.
+  frame of this screen has the colour of the MacBook. The name comes last, so only a long name is cut. A frame says nothing else: what is open
+  has a filled ground behind its name instead of a ring, or a screen would seem to have two frames.
 - **A press on this computer** opens its page, and there the same thing stands first, with its sentence and its button: how to take it back, or "Try again".
 - **The dot** is full only where something works. Connected, but nothing on, here or there: a ring in the same green.
 - **The short words** are in `words::short`. It goes by the words of the service, not by their sentences, so a title can be changed without it.

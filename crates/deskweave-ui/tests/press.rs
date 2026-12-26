@@ -737,6 +737,57 @@ fn a_frame_says_who_controls_it() {
     }
 }
 
+/// The name of what is open stands on a ground, and the one below the pointer on a weaker one. Around a screen
+/// stands nothing, or it would look as if it had two frames.
+#[test]
+fn what_is_open_has_a_ground_and_no_ring() {
+    for theme in [Theme::Light, Theme::Dark] {
+        for (name, open_one, other) in [
+            ("map-5", None, 1),
+            ("map-5", None, 5),
+            ("device", Some(1), 2),
+            ("driven-settings", Some(0), 1),
+            ("phone", Some(5), 6),
+        ] {
+            let c = open(name, theme, (1060, 640));
+            let devices: Vec<_> = c.view.devices.iter().chain(&c.view.shelf).collect();
+            let is_open = devices.iter().position(|d| d.open);
+            assert_eq!(is_open, open_one, "{}", c.what);
+            let (glasses, grounds) = (c.any("Glass"), c.any("Ground"));
+            assert_eq!(
+                (glasses.len(), grounds.len()),
+                (devices.len(), devices.len())
+            );
+            let surface = rgb(c.app.global::<Look>().get_plain().surface);
+            let far = |i: usize| {
+                let (picture, ground) = (c.draw(), Rect::of(&grounds[i]));
+                contrast(picture.at(ground.x + 2.5, ground.middle().y), surface)
+            };
+            for i in 0..devices.len() {
+                let is_seen = far(i) > 1.25;
+                assert_eq!(is_seen, Some(i) == open_one, "{}: {i} {}", c.what, far(i));
+            }
+            c.point(Rect::of(&glasses[other]).middle());
+            let weak = far(other);
+            assert!(
+                weak > 1.05 && weak < 1.25,
+                "{}: {weak} below the pointer",
+                c.what
+            );
+            assert_eq!(c.by_id("Standing::ring").len(), 0, "{}", c.what);
+            let (picture, glass) = (c.draw(), Rect::of(&glasses[open_one.unwrap_or(other)]));
+            for off in [2.5, 4.5, 8.5] {
+                let beside = picture.at(glass.x - off, glass.middle().y);
+                assert!(
+                    contrast(beside, surface) < 1.02,
+                    "{}: {off} px beside it",
+                    c.what
+                );
+            }
+        }
+    }
+}
+
 /// The line of the sign goes through the middle of the screen.
 #[test]
 fn a_sign_says_who_is_gone() {
