@@ -159,7 +159,11 @@ goes through all.
 ```
 crates/deskweave-ui/
   Cargo.toml, build.rs
-  src/main.rs        start, one window, the event loop
+  src/main.rs        start, one window, the event loop, what a press does
+  src/connecting.rs, src/sending.rs, src/dropping.rs, src/answering.rs, src/picture.rs
+                     what a press does there, one file for each
+  src/known.rs       what the daemon said, and over it what only the app knows
+  src/answers.rs     answers of the daemon -> what is known
   src/daemon.rs      one connection that listens, a short one for each command
   src/state.rs       answers of the daemon -> what a view shows (no Slint, plain data)
   src/words.rs       every sentence
@@ -435,7 +439,7 @@ other jobs never build Slint, so they stay as fast as they are.
 
 ## Tests
 
-- **`state.rs`, `answers.rs`, `main.rs`:** one test for each situation in the table, from the JSON that the daemon
+- **`state.rs`, `answers.rs`, `main.rs` and the files beside it (`connecting.rs`, `sending.rs` and so on):** one test for each situation in the table, from the JSON that the daemon
   sends, and what each press sends. The test with a real daemon below keeps the two from drifting apart.
 - **Drawn** (`tests/drawn.rs`, the testing backend and the software renderer, no display): each situation in light and
   dark at 1400, 1060, 760, 600 and 380 wide. Checked: nothing leaves the window or its area; no text is cut that
