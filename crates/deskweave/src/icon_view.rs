@@ -43,6 +43,9 @@ pub struct View {
     /// About dragged files, the oldest first.
     #[cfg(target_os = "linux")]
     pub notes: Vec<Note>,
+    /// Files for a computer that has to come back first.
+    #[cfg(target_os = "linux")]
+    pub waiting: Vec<u64>,
     /// When there will be something else to see, if nothing changes before.
     #[cfg(not(target_os = "macos"))]
     pub again: Option<Instant>,
