@@ -457,7 +457,7 @@ fn look_after(number: u16, up: Event) -> bool {
 fn keep_looking(look: impl FnMut() + 'static) {
     LOOKS.with_borrow_mut(|task| {
         if task.as_ref().is_none_or(JoinHandle::is_finished) {
-            *task = Some(tokio::task::spawn_local(let_go(look)));
+            *task = Some(crate::task::spawn(let_go(look)));
         }
     });
 }

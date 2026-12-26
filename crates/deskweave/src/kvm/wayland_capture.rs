@@ -442,7 +442,7 @@ impl WaylandCapture {
             look_from: None,
             came_in: None,
             #[cfg(all(feature = "kvm-portal", feature = "notifications"))]
-            say_stuck: || drop(tokio::task::spawn_local(crate::notify::linux::say_stuck())),
+            say_stuck: || drop(crate::task::spawn(crate::notify::linux::say_stuck())),
         }
     }
 
