@@ -28,7 +28,10 @@ fn rules(words: &str) -> Vec<(String, LevelFilter)> {
         };
         match level {
             Some(level) => rules.push((module.to_owned(), level)),
-            None => eprintln!("DESKWEAVE_LOG: '{word}' is not known"),
+            // `eprintln` would end the program if nobody can hear it.
+            None => {
+                let _ = writeln!(io::stderr(), "DESKWEAVE_LOG: '{word}' is not known");
+            }
         }
     }
     if rules.is_empty() {
