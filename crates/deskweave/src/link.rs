@@ -1232,7 +1232,7 @@ mod tests {
         let theirs = SockRef::from(it.theirs.get_ref().0).set_recv_buffer_size(10_000);
         ours.and(theirs).expect("small buffers");
         let link = run_after_tls(Rc::clone(&ctx), it.ours, it.addr, it.their_cert, None, None);
-        let task = tokio::task::spawn_local(link);
+        let task = crate::task::spawn(link);
         let mut theirs = it.theirs;
         theirs.write_all(&hello(&id)).await.expect("write");
         theirs.flush().await.expect("flush");
@@ -1290,7 +1290,7 @@ mod tests {
         let (ours, theirs) = tokio::io::duplex(room);
         let (tx, mut rx) = mpsc::unbounded_channel();
         let (ctx, id) = (Rc::clone(&it.ctx), it.id.clone());
-        let task = tokio::task::spawn_local(async move {
+        let task = crate::task::spawn(async move {
             let (reader, writer) = tokio::io::split(ours);
             let mut writer = tokio::io::BufWriter::with_capacity(held, writer);
             let mut reader = BufReader::new(reader);
@@ -1505,7 +1505,7 @@ mod tests {
     fn another(ctx: &Rc<LinkContext>, id: &str, room: usize) -> tokio::io::DuplexStream {
         let (ours, theirs) = tokio::io::duplex(room);
         let (ctx, id) = (Rc::clone(ctx), id.to_owned());
-        tokio::task::spawn_local(async move {
+        crate::task::spawn(async move {
             let (_tx, mut rx) = mpsc::unbounded_channel();
             let (reader, mut writer) = tokio::io::split(ours);
             let ends = (&mut BufReader::new(reader), &mut writer);
@@ -1695,7 +1695,7 @@ mod tests {
             }
             for link in 0..LINKS {
                 let mut theirs = another(&ctx, &id, 100_000);
-                tokio::task::spawn_local(async move {
+                crate::task::spawn(async move {
                     for n in 0..TEXTS {
                         let text = format!("{link} {n} {}", "x".repeat(long));
                         let text = packet::encode(&packet(text));
@@ -1773,7 +1773,7 @@ mod tests {
             all.extend(packet::encode(&Packet::ping(None)));
             let (read, mut write) = tokio::io::split(theirs);
             let writes = async move { write.write_all(&all).await.map(|()| write) };
-            let writes = tokio::task::spawn_local(writes);
+            let writes = crate::task::spawn(writes);
 
             let idle = || tokio::time::sleep(2 * WRITE_WAIT);
             idle().await;
@@ -1808,7 +1808,7 @@ mod tests {
                 .clone()
                 .flat_map(|n| packet::encode(&events(n)))
                 .collect();
-            let writes = tokio::task::spawn_local(async move { write.write_all(&more).await });
+            let writes = crate::task::spawn(async move { write.write_all(&more).await });
             idle().await;
             assert!(!writes.is_finished());
             // Another link does not wait for this one.
@@ -1913,7 +1913,7 @@ mod tests {
         let ours = it.ours.get_ref().0.as_raw_fd();
         let theirs = (SockRef::from(it.theirs.get_ref().0).try_clone()).expect("their socket");
         let link = run_after_tls(Rc::clone(&ctx), it.ours, it.addr, it.their_cert, None, None);
-        let link = tokio::task::spawn_local(link);
+        let link = crate::task::spawn(link);
         let (read, mut write) = tokio::io::split(it.theirs);
         write.write_all(&hello(&id)).await.expect("write");
         write.flush().await.expect("flush");

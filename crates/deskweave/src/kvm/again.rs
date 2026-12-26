@@ -812,7 +812,7 @@ mod tests {
             let mut home = Home::new(|_| ()).await;
             home.world.borrow().close_input();
             let world = home.world.clone();
-            tokio::task::spawn_local(async move {
+            crate::task::spawn(async move {
                 sleep(ms(50)).await;
                 World::ends(&world, true).await;
             });

@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #![cfg(feature = "clipboard")]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "only the program has to be small"
+)]
 
 mod common;
 

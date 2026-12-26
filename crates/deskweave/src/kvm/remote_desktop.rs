@@ -516,13 +516,13 @@ pub(super) mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::rc::Rc;
 
+    use crate::task::spawn;
     use reis::PendingRequestResult::Request;
     use reis::eis;
     use reis::handshake::EisHandshaker;
     use reis::request::{self, EisRequest, EisRequestConverter};
     use serde_json::json;
     use tokio::net::{UnixListener, UnixStream};
-    use tokio::task::spawn_local;
     use zbus::Message;
     use zbus::connection::Builder;
     use zbus::export::serde::Serialize;
@@ -634,9 +634,9 @@ pub(super) mod tests {
         let socket = UnixListener::bind(path).expect("socket");
         let world = Rc::new(RefCell::new(world));
         let shared = world.clone();
-        spawn_local(async move {
+        spawn(async move {
             while let Ok((stream, _)) = socket.accept().await {
-                spawn_local(Desk::talk(stream, shared.clone()));
+                spawn(Desk::talk(stream, shared.clone()));
             }
         });
         world
@@ -659,7 +659,7 @@ pub(super) mod tests {
                 world,
             };
             let us = desk.clone();
-            spawn_local(async move {
+            spawn(async move {
                 while let Ok(call) = dbus::next(&mut calls).await {
                     us.answer(&call).await;
                 }
@@ -776,7 +776,7 @@ pub(super) mod tests {
                 }
                 "ConnectToEIS" => {
                     let (here, there) = std::os::unix::net::UnixStream::pair().expect("pair");
-                    spawn_local(self.clone().input(here));
+                    spawn(self.clone().input(here));
                     let there = zvariant::Fd::from(OwnedFd::from(there));
                     reply(&|m| m.build(&there))
                 }
