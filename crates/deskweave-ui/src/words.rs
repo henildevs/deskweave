@@ -531,6 +531,8 @@ pub fn not_all_from(it: &str, known: Option<(u64, u64)>) -> String {
     }
 }
 pub const STOPPED: &str = "Stopped. Not everything has arrived.";
+/// All of it had left already.
+pub const STOPPED_LATE: &str = "Stopped. The last file may have arrived.";
 
 /// Name and line of a choice. `None`: this version does not know the word.
 pub fn choice(

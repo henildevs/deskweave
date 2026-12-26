@@ -328,6 +328,7 @@ impl Files {
                 let before = self.is_answered(id, unsaved);
                 let (mut stream, link);
                 ((), (stream, buffer, link)) = tokio::try_join!(before, content)?;
+                self.set_unanswered(id, !is_folder);
                 // But a file from a cloud drive can need minutes. Then this one ends first.
                 let soon = self.limits.timeout / ENDS_FIRST;
                 opened = tokio::time::timeout(soon, opening.as_mut()).await;
@@ -357,6 +358,7 @@ impl Files {
             if let (false, Some(batch)) = (is_awaited, self.state.borrow_mut().batch(id)) {
                 batch.files_done += 1;
                 batch.is_confirmed &= is_folder;
+                batch.is_unanswered = false;
             }
             next = match opened {
                 Ok(next) => next,
@@ -380,6 +382,7 @@ impl Files {
             return Ok(());
         };
         let answer = self.is_saved(&mut file.stream, &file.link).await;
+        self.set_unanswered(id, false);
         if let (Err(_), Some(file)) = (&answer, unsaved.take()) {
             self.now_at(id, file.name);
         }
@@ -394,6 +397,12 @@ impl Files {
     fn now_at(&self, id: u64, name: String) {
         if let Some(batch) = self.state.borrow_mut().batch(id) {
             batch.name = Some(name);
+        }
+    }
+
+    fn set_unanswered(&self, id: u64, is_unanswered: bool) {
+        if let Some(batch) = self.state.borrow_mut().batch(id) {
+            batch.is_unanswered = is_unanswered;
         }
     }
 

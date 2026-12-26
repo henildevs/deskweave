@@ -4121,7 +4121,15 @@ fn a_file_that_is_stopped_while_it_is_saved_is_whole() {
     });
     let id = newest(&a)["id"].to_string();
     assert!(a.run_cli(&["files", "cancel", &id]).status.success());
-    assert_eq!(newest(&a)["state"], "cancelled");
+    let stopped = newest(&a);
+    assert_eq!(
+        (&stopped["state"], &stopped["why"], &stopped["error"]),
+        (
+            &json!("cancelled"),
+            &json!("unanswered"),
+            &json!("it was stopped, but the last file may have arrived")
+        )
+    );
     wait_until("it is saved", || newest(&b)["state"] == "done");
     let downloads = b.tmp.path().join("Downloads");
     assert_eq!(fs::read(downloads.join("1")).expect("the file"), b"1");
