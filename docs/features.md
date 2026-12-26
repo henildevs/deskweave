@@ -371,6 +371,12 @@ On sway, the first key that the other computer sends during such a push can get 
 lets go can stay pressed here until it is pressed again. On GNOME and KDE neither happens. But if somebody over there types very fast (20 keys a second) while their pointer trembles at such an
 edge of a computer with GNOME, about 1 key in 100 gets lost, and 3 clicks in 100.
 
+After you have used your own mouse or the emergency keys, the other computer cannot come in for a second. If it comes in again soon after, against
+your hand, so that you take yours back again at once, it has to wait for 2 seconds, then 4, 8, 16, and at most 30. Its pointer stays there meanwhile,
+and Weave there says that your computer cannot be controlled right now. It begins with one second again after 10 seconds without this, after a visit
+of more than 2 seconds, and when you go over to that computer yourself. So who works at two computers with the mouse of each does not wait. On Wayland your
+mouse takes yours back by a push at the edge. If that takes you more than 2 seconds, the wait does not grow.
+
 If the desktop of the computer that is controlled hangs, on GNOME, KDE, sway and the like, what you type arrives when it goes on, if that takes less than 5 seconds.
 After that your pointer comes back, so that nothing lands in another program later, and what you typed meanwhile may be lost. Go over the edge again
 when it works. It may also be lost if another computer that controlled this one before goes away during the hang.

@@ -1136,8 +1136,6 @@ fn a_hand_here_takes_over() {
     // SAFETY: only numbers go in.
     let mouse = |how, dx| unsafe { mouse_event(how, dx, 0, 0, 0) };
     let hands: [(&str, &dyn Fn()); 3] = [
-        ("a move", &|| mouse(MOUSEEVENTF_MOVE, 20)),
-        ("the wheel", &|| mouse(MOUSEEVENTF_WHEEL, 0)),
         ("the emergency keys", &|| {
             chord.iter().for_each(|key| by_place(*key, 0));
             chord
@@ -1145,6 +1143,8 @@ fn a_hand_here_takes_over() {
                 .rev()
                 .for_each(|key| by_place(*key, KEYEVENTF_KEYUP));
         }),
+        ("a move", &|| mouse(MOUSEEVENTF_MOVE, 20)),
+        ("the wheel", &|| mouse(MOUSEEVENTF_WHEEL, 0)),
     ];
     for (hand, uses) in hands {
         driver.enter_window();
@@ -1154,15 +1154,18 @@ fn a_hand_here_takes_over() {
         mouse(MOUSEEVENTF_MOVE, 1);
         by_place(0x64, 0);
         by_place(0x64, KEYEVENTF_KEYUP);
-        driver.step(1.0, 0.0);
+        // Also while the mouse of the other computer never rests.
+        for step in [3.0, -3.0].repeat(50) {
+            driver.step(step, 0.0);
+        }
         driver.done();
         println!("{hand}");
         uses();
         driver.is_given_back(None);
         wait_until("all is let go", || HELD.iter().all(|key| !is_down(*key)));
-        // It cannot come back at once.
+        // It cannot come back at once, and after the second time not for 2 s.
         driver.is_refused(None);
-        std::thread::sleep(Duration::from_secs(1));
+        std::thread::sleep(Duration::from_secs(2));
     }
     assert_eq!(get_kvm_status(&daemon)["lastEnd"], Value::Null);
     assert_eq!(daemon.stop().code(), Some(0));

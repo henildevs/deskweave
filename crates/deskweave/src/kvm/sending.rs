@@ -27,6 +27,13 @@ use crate::packet::{self, Packet};
 /// How long another computer cannot come back after somebody used this one, and how long this one
 /// remembers its own mouse and keys if it comes back by itself.
 const TAKEN_BACK: Duration = Duration::from_secs(1);
+/// Who comes in again so soon after it had to wait, and is sent home by the hand here again, waits twice as long.
+const SOON: Duration = Duration::from_secs(10);
+/// But only if it came in against the hand: then the hand wins after 0.3 to 0.6 s. After a longer visit somebody works at both
+/// computers and changes from one mouse to the other.
+const SHORT_VISIT: Duration = Duration::from_secs(2);
+/// Long enough to work here in peace, short enough that nobody has to look for a switch.
+const LONGEST_WAIT: Duration = Duration::from_secs(30);
 /// How long home may take to have the input again before the backend closes.
 const GOES_HOME: Duration = Duration::from_millis(250);
 /// The words for why a computer cannot be driven now: `why` in `return`.
@@ -58,6 +65,7 @@ pub(super) struct Driving {
 /// Another computer drives this one.
 struct Driven {
     device: String,
+    since: Instant,
     crossing: Crossing,
     /// How far the pointer is from the edge back, once it has touched it and while it is near
     /// (Wayland, where only the first touch is reported).
@@ -103,6 +111,8 @@ pub(super) struct Sending {
     last_end: Value,
     /// When the user of this computer last took it back from another one.
     taken_back: Option<Instant>,
+    /// The computers that a hand here has sent home: until when each has to wait, and how long that is.
+    waits: Vec<(String, Instant, Duration)>,
     #[cfg(feature = "drag")]
     carry: Carry,
 }
@@ -130,6 +140,7 @@ impl Sending {
             back: None,
             last_end: Value::Null,
             taken_back: None,
+            waits: Vec::new(),
             #[cfg(feature = "drag")]
             carry: Carry::default(),
         }
@@ -180,6 +191,29 @@ impl Sending {
     pub fn was_taken_back(&self, now: Instant) -> bool {
         let at = self.taken_back;
         at.is_some_and(|at| now.saturating_duration_since(at) < TAKEN_BACK)
+    }
+
+    /// `device` cannot come in now, because this computer is in use: what the `return` says.
+    pub fn refuses(&self, device: &str, now: Instant) -> Option<Value> {
+        if self.was_taken_back(now) {
+            return Some(json!({}));
+        }
+        let (_, until, _) = self.waits.iter().find(|(who, ..)| who == device)?;
+        (now < *until).then(|| json!({ "why": "not_now" }))
+    }
+
+    /// A hand here ends the visit. Nothing has to know whether it still moves: on Wayland nobody tells.
+    fn hand_won(&mut self, now: Instant) {
+        let Some(driven) = &self.driven else {
+            return;
+        };
+        self.waits.retain(|(_, until, _)| now < *until + SOON);
+        let guest = &driven.device;
+        let last = self.waits.iter().position(|(who, ..)| who == guest);
+        let last = last.map(|at| self.waits.swap_remove(at).2);
+        let last = last.filter(|_| now.saturating_duration_since(driven.since) < SHORT_VISIT);
+        let wait = last.map_or(TAKEN_BACK, |wait| LONGEST_WAIT.min(2 * wait));
+        self.waits.push((guest.clone(), now + wait, wait));
     }
 
     fn placed(&self) -> impl Iterator<Item = Edge> {
@@ -894,6 +928,8 @@ impl KvmManager {
         }
         self.send_tls(&device, Packet::kvm(packet::TYPE_KVM_ENTER, route, body));
         info!("kvm: driving {device}");
+        // Whoever goes there wants both.
+        self.sending.waits.retain(|(who, ..)| *who != device);
         self.sending.driving = Some(Driving {
             device,
             edge,
@@ -1067,8 +1103,8 @@ impl KvmManager {
     pub(super) async fn on_driven(&mut self, device: &str, edge: Edge, now: Instant) {
         let mut crossing = Crossing::new(CrossModifier::None);
         crossing.arrived(Some(edge), now);
-        // Leaving and entering again and again must not make this computer forget its own mouse
-        // and keys.
+        // Leaving and entering again and again must not make this computer forget its own mouse and keys, whoever
+        // comes: two that take turns could keep it else.
         let ended = self.sending.ended.take();
         let ended = ended.filter(|(_, at)| now.saturating_duration_since(*at) < TAKEN_BACK);
         let before = self
@@ -1076,13 +1112,13 @@ impl KvmManager {
             .driven
             .take()
             .or(ended.map(|(driven, _)| driven));
-        let same = before.filter(|d| d.device == device);
-        let (mouse, keys) = same.map_or_else(
+        let (mouse, keys) = before.map_or_else(
             || (LocalMouse::new(now), Keys::default()),
             |d| (d.mouse, d.keys),
         );
         self.sending.driven = Some(Driven {
             device: device.to_owned(),
+            since: now,
             crossing,
             from_edge: None,
             place: None,
@@ -1192,6 +1228,7 @@ impl KvmManager {
     async fn take_back(&mut self, why: &str, now: Instant) {
         self.sending.taken_back = Some(now);
         self.sending.forget_waiting();
+        self.sending.hand_won(now);
         self.give_back(why, json!({})).await;
     }
 
@@ -2761,7 +2798,142 @@ mod tests {
             "refused at once"
         );
         let later = h.now + TAKEN_BACK;
-        assert!(!h.rig.mgr.sending.was_taken_back(later));
+        assert_eq!(h.rig.mgr.sending.refuses(PEER, later), None);
+    }
+
+    impl Home {
+        /// `PEER` comes in, the mouse here is used `after` that, and `PEER` has to wait for so many seconds.
+        async fn wins(&mut self, after: Duration) -> u64 {
+            let now = self.now;
+            self.rig.mgr.on_driven(PEER, Edge::Left, now).await;
+            self.now += after;
+            self.captured(Captured::Motion { dx: 9.0, dy: 0.0 }).await;
+            assert_eq!(self.state(), "home");
+            self.waits()
+        }
+
+        fn waits(&self) -> u64 {
+            let refuses = |device, s| {
+                let at = self.now + Duration::from_secs(s);
+                self.rig.mgr.sending.refuses(device, at)
+            };
+            assert_eq!(refuses("another", 1), None);
+            let wait = (0..99).find(|s| refuses(PEER, *s).is_none());
+            for s in 1..wait.expect("an end") {
+                assert_eq!(refuses(PEER, s), Some(json!({"why": "not_now"})));
+            }
+            wait.expect("an end")
+        }
+    }
+
+    // In with one mouse, 5 s of work, a touch of the other mouse, and back 5 s later.
+    #[tokio::test]
+    async fn who_works_at_both_computers_does_not_wait() {
+        let mut h = Home::new().await;
+        for _ in 0..6 {
+            assert_eq!(h.wins(Duration::from_secs(5)).await, 1);
+            h.now += Duration::from_secs(5);
+        }
+        // Also after a visit that was sent home twice.
+        for (pause, after, wait) in [(10, 400, 1), (5, 400, 2), (5, 2000, 1)] {
+            h.now += Duration::from_secs(pause);
+            let after = Duration::from_millis(after);
+            assert_eq!(h.wins(after).await, wait);
+        }
+        // How long the one before was here does not count.
+        h.now += Duration::from_secs(2);
+        let now = h.now;
+        h.rig.mgr.on_driven("another", Edge::Left, now).await;
+        h.now += Duration::from_secs(3);
+        assert_eq!(h.wins(Duration::from_millis(400)).await, 2);
+    }
+
+    #[tokio::test]
+    async fn who_has_to_wait_is_told_so_also_over_a_new_link() {
+        let mut h = Home::new().await;
+        let wait = Duration::from_secs(4);
+        let until = Instant::now() + wait;
+        h.rig.mgr.sending.waits = vec![(PEER.to_owned(), until, wait)];
+        h.rig.packet(packet::TYPE_KVM_ENTER, enter(1)).await;
+        let refused = json!({"route": 1, "why": "not_now"});
+        assert_eq!(h.rig.sent(), [("return".to_owned(), refused)]);
+        assert_eq!(h.state(), "home");
+        h.rig.mgr.on_link_lost(PEER).await;
+        assert!(h.rig.mgr.sending.refuses(PEER, Instant::now()).is_some());
+    }
+
+    // It was no hand.
+    #[tokio::test]
+    async fn what_the_desktop_ends_does_not_count() {
+        let mut h = Home::driven().await;
+        h.captured(Captured::Hindered("no thread".into())).await;
+        assert_eq!(
+            (h.state().as_str(), h.rig.mgr.sending.waits.len()),
+            ("home", 0)
+        );
+    }
+
+    #[tokio::test]
+    async fn guests_who_take_turns_do_not_keep_it_from_the_hand() {
+        let mut h = Home::new().await;
+        let mut lost = 0;
+        // One minute. The next one comes in after 200 ms, while the hand here moves.
+        for turn in 0..300 {
+            let (guest, now) = ([PEER, "another"][turn % 2], h.now);
+            if h.rig.mgr.sending.refuses(guest, now).is_none() {
+                h.rig.mgr.on_driven(guest, Edge::Left, now).await;
+            }
+            lost += u32::from(h.state() == "driven");
+            h.now += Duration::from_millis(200);
+            h.captured(Captured::Motion { dx: 9.0, dy: 0.0 }).await;
+        }
+        assert!((5..30).contains(&lost), "{lost} of 300");
+    }
+
+    // Else it would have the pointer for a third of a second each time, without an end.
+    #[tokio::test]
+    async fn who_comes_in_again_and_again_waits_longer_each_time() {
+        let soon = Duration::from_millis(400);
+        let mut h = Home::new().await;
+        for wait in [1, 2, 4, 8, 16, 30, 30] {
+            assert_eq!(h.wins(soon).await, wait);
+            h.now += Duration::from_secs(wait);
+        }
+        // A visit in peace, and it begins anew.
+        assert_eq!(h.wins(SOON).await, 1);
+        h.now += Duration::from_secs(1);
+        assert_eq!(h.wins(soon).await, 2);
+
+        // Going over there oneself: only this one is forgotten.
+        let until = h.now + LONGEST_WAIT;
+        let another = ("another".to_owned(), until, LONGEST_WAIT);
+        h.rig.mgr.sending.waits.push(another.clone());
+        h.push(Edge::Right).await;
+        assert_eq!(h.state(), "driving");
+        assert_eq!(h.rig.mgr.sending.waits, [another]);
+        h.rig.mgr.sending.waits.clear();
+        h.rig.mgr.go_home("test", None).await;
+        assert_eq!(h.wins(soon).await, 1);
+
+        // The emergency keys count, too.
+        for wait in [2, 4] {
+            h.now += Duration::from_secs(wait / 2);
+            let now = h.now;
+            h.rig.mgr.on_driven(PEER, Edge::Left, now).await;
+            for (code, pressed) in [CTRL, ALT, SUPER, ESC].map(|code| (code, true)) {
+                h.key(code, pressed).await;
+            }
+            assert_eq!((h.state().as_str(), h.waits()), ("home", wait));
+        }
+        // So does a click.
+        h.now += Duration::from_secs(4);
+        let now = h.now;
+        h.rig.mgr.on_driven(PEER, Edge::Left, now).await;
+        h.now += Duration::from_millis(400);
+        let (code, pressed) = (0x110, true);
+        h.captured(Captured::Event(EventKind::Button { code, pressed }))
+            .await;
+        assert_eq!((h.state().as_str(), h.waits()), ("home", 8));
     }
 
     #[tokio::test]

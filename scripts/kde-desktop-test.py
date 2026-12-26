@@ -143,9 +143,8 @@ def heights(far, y, down):
 def enter(far):
     """The other computer controls this one now."""
     entered = lines("A", "kvm: entered route")
-    time.sleep(1.1)  # nobody comes in for a second after a hand here ended it
-    far.push(-20, lambda: driving("B"))
-    wait("answer", lambda: lines("A", "kvm: entered route") > entered)
+    # After a hand here ended it, it has to wait.
+    far.push(-20, lambda: lines("A", "kvm: entered route") > entered)
     for _ in range(5):
         far.by(-20, 0)
 

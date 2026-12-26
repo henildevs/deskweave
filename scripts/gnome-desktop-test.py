@@ -258,10 +258,9 @@ def both_mice(far):
     """The pointer of B is here, and stays while its mouse rests. Then the hand here pushes towards B."""
     def visit():
         mouse.to(700, 500)
-        time.sleep(1.1)  # nobody comes in for a second after a hand here ended it
         left = far.where() * HEIGHT
-        far.push(-20, lambda: driving("B"))
-        wait("answer", lambda: lines("A", "kvm: entered route") > entered)
+        # After a hand here ended it, it has to wait.
+        far.push(-20, lambda: lines("A", "kvm: entered route") > entered)
         # It may have moved on along x.
         check("it comes in where it left", comes(lambda: abs(mouse.where()[1] - left) < 9, 2), mouse.where())
         at = mouse.where()
