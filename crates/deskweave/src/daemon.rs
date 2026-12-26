@@ -1029,6 +1029,11 @@ mod drag_tests {
             }
             // It is seen in its folder, and only opening it shows that it cannot be read.
             fs::set_permissions(at("closed"), Permissions::from_mode(0o000)).expect("chmod");
+            let is_closed = fs::File::open(at("closed")).is_err();
+            assert!(
+                is_closed,
+                "the administrator can read everything: run this as an ordinary user"
+            );
             let both = [features::FILES_SEND, features::FILES_DRAG];
             for allow in [&both[..], &both[..1]] {
                 let (files, ..) = files(allow, tmp.path());
