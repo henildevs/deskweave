@@ -4,6 +4,7 @@ a screen. Both scripts are started with the folder of the programs, and with TRY
 import ctypes
 import json
 import os
+import random
 import subprocess
 import sys
 import time
@@ -150,6 +151,16 @@ def far_screen():
 
 def driving(name="A"):
     return lines(name, "kvm: driving") > lines(name, "the pointer is back")
+
+
+def takes_back(far, hand):
+    """The mouse here has this computer back while the other one never rests. `hand` moves it."""
+    began = time.monotonic()
+    while driving("B") and time.monotonic() < began + 5:
+        far.by(random.choice((-3, 3)), random.choice((-3, 3)))
+        hand(9, 0)
+    took = time.monotonic() - began
+    check("a hand here has it back while the other mouse trembles", not driving("B") and took < 2, f"after {took:.2f} s")
 
 
 def run(main):

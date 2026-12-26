@@ -190,7 +190,13 @@ fn problem(all: &Value, device: &Value, now: u64) -> Option<Problem> {
             .map(|why| explain(&text(why), ""));
     }
     if kvm["state"] == "driven" && kvm["device"] == *id {
-        return Some(say(w::DRIVEN, w::DRIVEN_WHY));
+        return Some(match kvm["backend"].as_str() {
+            Some("libei" | "wlroots") => Problem {
+                press: press(w::TURN_OFF, Act::Pause, ""),
+                ..say(w::DRIVEN, w::DRIVEN_WAYLAND)
+            },
+            _ => say(w::DRIVEN, w::DRIVEN_WHY),
+        });
     }
     if kvm["noMouse"] == true && kvm["device"] == *id {
         return Some(say(w::NO_MOUSE, w::NO_MOUSE_WHY));
@@ -871,6 +877,16 @@ mod tests {
         assert_eq!(known(&all, NOW).pointer, "");
         assert_eq!(wrong(&all).0, w::DRIVEN);
         assert!(known(&all, NOW).devices[1].problem.is_none());
+        for (backend, text, button) in [
+            ("x11", w::DRIVEN_WHY, ""),
+            ("windows", w::DRIVEN_WHY, ""),
+            ("libei", w::DRIVEN_WAYLAND, w::TURN_OFF),
+            ("wlroots", w::DRIVEN_WAYLAND, w::TURN_OFF),
+        ] {
+            all["kvm"]["backend"] = json!(backend);
+            let problem = side(&all, "mac").said.problem;
+            assert_eq!((&*problem.text, &*problem.press.text), (text, button));
+        }
     }
 
     #[test]

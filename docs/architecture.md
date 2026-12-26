@@ -456,8 +456,10 @@ holds changed copies of other people's packages, each with its licence and the r
   - On Wayland, a driven computer sees its own mouse only at an edge, and its keyboard not at all. Using
     them does not take control back, as it does on X11; a push against an edge that leads to a computer does
     (`docs/plan/04b-kvm-capture-linux.md`, "A hand at a driven computer"). The desktop does not say whose
-    motion it is, so a push counts only when nothing was injected for 250 ms. Tried on GNOME 46, 48 and
-    50, on sway 1.9 and 1.11, and on KDE 6.8.
+    motion it is, so a push counts only when nothing was injected for 250 ms. If the other computer never stops, a touch of the
+    edge begins a look: what it sends waits, and what still moves after 250 ms is a hand here, which ends the control. A look
+    without a hand is over after 40 ms, and the next one comes 300 ms after it began at the earliest. Tried on GNOME 46 and 51,
+    on sway and on KDE 6.8.
   - On Wayland without our own capture (all but KDE Plasma 6 and GNOME 46, 48 to 50, and 51 from 51.2 on), losing the capture to the
     compositor (a lock screen, for example) is not reported by `input-capture`. The mouse and keyboard work here again, but Weave notices only at the
     next touch of the edge. Until then a key that was held can go on repeating on the other one.

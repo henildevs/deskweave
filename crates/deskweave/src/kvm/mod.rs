@@ -746,6 +746,7 @@ impl KvmManager {
         let ops = self.end_sessions();
         self.apply_ops(&ops).await;
         self.give_release().await;
+        self.lets_go_at_home().await;
         self.close_backend("receive off".to_owned()).await;
         self.check_driven().await;
     }
@@ -845,6 +846,7 @@ impl KvmManager {
             // nothing may arrive from a computer that was just refused.
             if peer.receiver.has_come_in() {
                 self.backend.forget_waiting();
+                self.sending.forget_waiting();
             }
             self.backend.clear_scroll();
             self.apply_ops(&ops).await;

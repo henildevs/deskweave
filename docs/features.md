@@ -347,22 +347,29 @@ GNOME 47, 51.0 or 51.1 or KDE Plasma 5, it always arrives in the middle for now.
 | Keys | What they do |
 |---|---|
 | Right Alt twice, quickly | the pointer comes back |
-| Ctrl+Alt+Super+Esc (Super is the Windows key) | the pointer comes back, and `control` is taken away from every device, until you allow it again. On the computer that is driven it only ends that; `be-controlled` stays allowed |
+| Ctrl+Alt+Super+Esc (Super is the Windows key) | the pointer comes back, and `control` is taken away from every device, until you allow it again. On a computer that another one controls it only ends that, and `be-controlled` stays allowed; with Wayland the keys do nothing there, see below |
 | Scroll Lock | the pointer stays on the computer where it is; again: it is free |
 
 The first time after each start, a pop-up on Linux says where the pointer is and how it comes back.
 
 On Wayland, Scroll Lock works only while the pointer is on the other computer.
 
+How you take back a computer that another one controls:
+
+- X11, Windows and a Mac: move its own mouse, or press Ctrl+Alt+Super+Esc there.
+- Wayland (GNOME, KDE, sway and the like): push its own mouse to an edge that leads to a computer. Or choose "Turn off for now" in the menu of
+  Weave's icon or in the app, or type `deskweave pause on`. On GNOME you can also stop it in the bar at the top. Weave does not get the keys that
+  are typed there, but you can let your desktop start `deskweave pause on` for a shortcut of your own.
+
 While another computer controls this one, its own mouse still works. On X11, Windows and a Mac, using it ends
 the control at once. On Wayland, Weave sees that mouse only at an edge that leads to a computer: push it
 there as always. That ends the control, and the pointer goes over. If `control` is not allowed for the
-computer there, only the control ends. Such a push does not count while the other computer holds a
-key or a button or has Scroll Lock on, or within a quarter of a second after its mouse or keyboard was used.
-So a mouse over there that trembles on its table keeps the pointer here, too. Files that you drag
-stay here then. This was tried on GNOME, KDE and sway.
+computer there, only the control ends, and also while the other computer is in use at that moment, holds a key or a button, or has Scroll Lock on:
+then push for about half a second, and once more to go over. Both mice move the same pointer, so if the other one keeps pulling it away from the
+edge or makes wide jumps, turn Weave off for now instead: with a shortcut for `deskweave pause on`, or in the menu if you can reach it. Files that you drag stay here. This was tried on GNOME, KDE and sway.
 On sway, the first key that the other computer sends during such a push can get lost, and one that it
-lets go can stay pressed here until it is pressed again. On GNOME and KDE neither happens.
+lets go can stay pressed here until it is pressed again. On GNOME and KDE neither happens. But if somebody over there types very fast (20 keys a second) while their pointer trembles at such an
+edge of a computer with GNOME, about 1 key in 100 gets lost, and 3 clicks in 100.
 
 If the desktop of the computer that is controlled hangs, on GNOME, KDE, sway and the like, what you type arrives when it goes on, if that takes less than 5 seconds.
 After that your pointer comes back, so that nothing lands in another program later, and what you typed meanwhile may be lost. Go over the edge again
