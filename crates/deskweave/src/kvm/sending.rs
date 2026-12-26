@@ -27,6 +27,8 @@ use crate::packet::{self, Packet};
 /// How long another computer cannot come back after somebody used this one, and how long this one
 /// remembers its own mouse and keys if it comes back by itself.
 const TAKEN_BACK: Duration = Duration::from_secs(1);
+/// How long home may take to have the input again before the backend closes.
+const GOES_HOME: Duration = Duration::from_millis(250);
 /// The words for why a computer cannot be driven now: `why` in `return`.
 const WHY_NOT: [&str; 3] = ["raised", "locked", "remote"];
 /// Behind such a word in `lastEnd`, if it is about this computer and not about the other one.
@@ -486,6 +488,25 @@ impl KvmManager {
             self.apply_now(&[first]).await;
             self.sending.waiting.push(op);
         }
+    }
+
+    /// The backend is about to close. What the other computer held must be let go before that, so home gets the
+    /// input back first, if it takes it soon.
+    pub(super) async fn lets_go_at_home(&mut self) {
+        self.sending.forget_waiting();
+        if self.sending.waiting.is_empty() && self.sending.driven.is_none() {
+            return;
+        }
+        let end = tokio::time::Instant::now() + GOES_HOME;
+        if self.sending.capture.is_away() {
+            self.sending.capture.let_go().await;
+        }
+        while self.sending.capture.is_away() {
+            let next = tokio::time::timeout_at(end, self.sending.capture.next());
+            let Ok(captured) = next.await else { break };
+            self.on_captured(captured, Instant::now()).await;
+        }
+        self.apply_waiting().await;
     }
 
     pub(super) async fn apply_waiting(&mut self) {
@@ -2352,6 +2373,8 @@ mod tests {
                 let lock = json!({"route": 1, "on": true});
                 h.rig.packet(packet::TYPE_KVM_LOCK, lock).await;
             }
+            h.push_by(Edge::Left, 1.0).await;
+            assert_eq!(h.state(), "driven", "one pixel is no hand");
             h.capture.take();
             h.rig.sent();
             h.hand_pushes(Edge::Left, free).await;
@@ -2421,6 +2444,8 @@ mod tests {
     async fn a_hand_that_was_seen_at_the_edge_has_its_pointer_at_once() {
         let mut h = Home::driven_from("left").await;
         h.now += Duration::from_secs(1);
+        h.captured(Captured::Motion { dx: 1.0, dy: 0.0 }).await;
+        assert_eq!(h.state(), "driven", "one pixel is no hand");
         h.capture.take();
         h.captured(Captured::Motion { dx: 9.0, dy: 0.0 }).await;
         assert_eq!(
@@ -2509,12 +2534,24 @@ mod tests {
                 "leaves" => h.rig.packet(packet::TYPE_KVM_LEAVE, route).await,
                 "locked" => h.captured(locked).await,
                 "gone" => h.rig.mgr.on_link_lost(PEER).await,
-                _ => h.rig.mgr.stop_receiving().await,
+                _ => {
+                    h.capture.take();
+                    let home = async {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                        let early = h.rig.rec.take();
+                        let is_key = |op: &InjectOp| matches!(op, InjectOp::Key { .. });
+                        assert!(!early.iter().any(is_key), "it is not home yet: {early:?}");
+                        h.capture.is_away.set(false);
+                    };
+                    tokio::join!(h.rig.mgr.stop_receiving(), home);
+                    assert!(h.capture.take().contains(&"let go".to_owned()));
+                }
             }
             h.capture.is_away.set(false);
             h.captured(Captured::Home).await;
-            let typed = h.rig.rec.take().contains(&key(30, true));
-            assert_eq!(typed, end == "leaves", "{end}");
+            let typed = h.rig.rec.take();
+            assert_eq!(typed.contains(&key(30, true)), end == "leaves", "{end}");
+            assert_eq!(typed.last(), Some(&key(30, false)), "{end}: it is let go");
         }
     }
 
