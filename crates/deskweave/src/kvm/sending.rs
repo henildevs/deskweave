@@ -388,14 +388,23 @@ impl KvmManager {
     }
 
     pub(super) async fn capture_failed(&mut self, reason: Reason) {
-        let text = &reason.text;
-        log::warn!("kvm: input capture stopped working: {text}; to retry, allow control again");
+        let (text, gave_up) = (&reason.text, self.sending.capture.gave_up());
+        let hint = match gave_up {
+            true => "",
+            false => "; to retry, allow control again",
+        };
+        log::warn!("kvm: input capture stopped working: {text}{hint}");
         self.sending.failed = true;
         self.remember_end("lost");
         self.go_home("the input capture ended", None).await;
         #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
         self.capture_again(&reason, Instant::now());
         self.close_capture(reason).await;
+        if gave_up {
+            // Opening waits until the display goes on.
+            self.sending.failed = false;
+            self.update_capture().await;
+        }
     }
 
     pub async fn next_captured(&mut self) -> Captured {

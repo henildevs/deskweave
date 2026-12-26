@@ -125,7 +125,7 @@ impl Capture {
                 }
             }
             if try_x11 {
-                match super::x11_capture::X11Capture::open() {
+                match super::x11_capture::X11Capture::open().await {
                     Ok(c) => return Self::X11(Box::new(c)),
                     Err(e) => {
                         let text = format!("X11 input capture unavailable: {e}");
@@ -175,6 +175,14 @@ impl Capture {
 
     pub fn is_open(&self) -> bool {
         self.reason().is_none()
+    }
+
+    /// The display stood still for too long. It can be opened again, and that waits until the display goes on.
+    pub fn gave_up(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return matches!(self, Self::X11(c) if c.gave_up());
+        #[cfg(not(target_os = "linux"))]
+        false
     }
 
     /// Whether the edge back must stay watched after the pointer went home: on Wayland each new

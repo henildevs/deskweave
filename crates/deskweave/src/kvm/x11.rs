@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Derived from TwinDesk (GPL-3.0-only) @ 1004343: linux-helper/src/inject.c
 
-use std::cell::Cell;
-
 use log::debug;
 use x11rb::connection::Connection;
 use x11rb::errors::ReplyError;
@@ -12,13 +10,13 @@ use x11rb::protocol::xproto::{
     KEY_RELEASE_EVENT, KeyButMask, MOTION_NOTIFY_EVENT, Screen, Window,
 };
 use x11rb::protocol::xtest;
-use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
 use super::crossing::landing_point;
 use super::receiver::{
     Edge, InjectOp, ScreenRect, ScrollAccum, evdev_button_to_x11, evdev_key_to_x11,
 };
+use crate::x_display::{self, Display};
 
 /// The keysym `Caps_Lock`.
 const CAPS_LOCK: u32 = 0xFFE5;
@@ -36,7 +34,7 @@ pub(super) fn whole_screen(screen: &Screen) -> ScreenRect {
 }
 
 /// All monitors, or the whole `screen` as one where the server does not tell them.
-pub(super) fn monitors(conn: &RustConnection, root: Window, screen: ScreenRect) -> Vec<ScreenRect> {
+pub(super) fn monitors(conn: &Display, root: Window, screen: ScreenRect) -> Vec<ScreenRect> {
     let reply = randr::get_monitors(conn, root, true).ok();
     let mut monitors: Vec<ScreenRect> = reply
         .and_then(|cookie| cookie.reply().ok())
@@ -58,9 +56,11 @@ pub(super) fn monitors(conn: &RustConnection, root: Window, screen: ScreenRect) 
 
 #[derive(Debug)]
 pub struct X11Backend {
-    conn: RustConnection,
+    conn: Display,
     /// So many events since the server was asked.
-    unasked: Cell<u32>,
+    unasked: u32,
+    /// What lets go of each key and button that was ever pressed.
+    lets_go: Vec<(u8, u8)>,
     root: Window,
     screen: ScreenRect,
     rem_x: f64,
@@ -71,9 +71,12 @@ pub struct X11Backend {
 }
 
 impl X11Backend {
-    pub fn open() -> Result<Self, String> {
-        let (conn, screen_num) =
-            RustConnection::connect(None).map_err(|e| format!("X11 connect failed: {e}"))?;
+    pub async fn open() -> Result<Self, String> {
+        x_display::open(|connected| Self::with(connected, &[])).await
+    }
+
+    /// `lets_go`: what may still be down from before.
+    fn with((conn, screen_num): (Display, usize), lets_go: &[(u8, u8)]) -> Result<Self, String> {
         let screen = conn
             .setup()
             .roots
@@ -90,22 +93,53 @@ impl X11Backend {
             "kvm: X11 XTest {}.{} ready",
             xt.major_version, xt.minor_version
         );
+        // Some window managers hold the whole display while a window is dragged, and nobody else is heard. But the
+        // button that ends this comes from us.
+        xtest::grab_control(&conn, true).map_err(|e| format!("XTest failed: {e}"))?;
 
-        Ok(Self {
+        let mut opened = Self {
             conn,
-            unasked: Cell::new(0),
+            unasked: 0,
+            lets_go: lets_go.to_vec(),
             root,
             screen: screen_rect,
             rem_x: 0.0,
             rem_y: 0.0,
             scroll: ScrollAccum::new(),
             caps_failed: None,
-        })
+        };
+        for &(event, detail) in lets_go {
+            opened.fake(event, detail, x11rb::NONE, 0, 0)?;
+        }
+        opened.flush()?;
+        Ok(opened)
+    }
+
+    /// The display stood still for too long. Nothing works here any more, see [`Self::open_again`].
+    pub fn gave_up(&self) -> bool {
+        self.conn.stream().gave_up()
+    }
+
+    /// Waits until the display goes on, without blocking. It keeps down what we have pressed, and may never have read
+    /// that it was let go. For what is not down this does nothing. A key that a hand here holds is let go, too, if we
+    /// ever pressed it; a mouse button is not.
+    pub async fn open_again(self) -> Result<Self, String> {
+        let lets_go = self.lets_go;
+        drop(self.conn);
+        x_display::open(|connected| Self::with(connected, &lets_go)).await
     }
 
     /// Queues one XTest event; [`Self::flush`] sends it.
-    fn fake(&self, event: u8, detail: u8, root: Window, x: i16, y: i16) -> Result<(), String> {
-        self.unasked.set(self.unasked.get() + 1);
+    fn fake(&mut self, event: u8, detail: u8, root: Window, x: i16, y: i16) -> Result<(), String> {
+        self.unasked += 1;
+        let lets_go = match event {
+            KEY_PRESS_EVENT => Some((KEY_RELEASE_EVENT, detail)),
+            BUTTON_PRESS_EVENT => Some((BUTTON_RELEASE_EVENT, detail)),
+            _ => None,
+        };
+        if let Some(it) = lets_go.filter(|it| !self.lets_go.contains(it)) {
+            self.lets_go.push(it);
+        }
         xtest::fake_input(
             &self.conn,
             event,
@@ -120,10 +154,10 @@ impl X11Backend {
         .map_err(|e| e.to_string())
     }
 
-    fn flush(&self) -> Result<(), String> {
+    fn flush(&mut self) -> Result<(), String> {
         // The library remembers each event until it reads the answer to something later, and events have no answer.
-        if self.unasked.get() >= ASK_AFTER {
-            self.unasked.set(0);
+        if self.unasked >= ASK_AFTER {
+            self.unasked = 0;
             self.read()?;
             // Nobody waits for this one: it is read the next time.
             self.conn.get_input_focus().map_err(|e| e.to_string())?;
@@ -169,7 +203,7 @@ impl X11Backend {
         self.fake(MOTION_NOTIFY_EVENT, 1, x11rb::NONE, x, y)
     }
 
-    fn wheel_clicks(&self, clicks: &[u8]) -> Result<(), String> {
+    fn wheel_clicks(&mut self, clicks: &[u8]) -> Result<(), String> {
         for &btn in clicks {
             self.fake(BUTTON_PRESS_EVENT, btn, x11rb::NONE, 0, 0)?;
             self.fake(BUTTON_RELEASE_EVENT, btn, x11rb::NONE, 0, 0)?;

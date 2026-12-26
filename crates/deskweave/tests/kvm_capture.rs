@@ -7,11 +7,12 @@
 
 mod common;
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read as _, Write as _};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -124,6 +125,13 @@ impl Screen {
         let (x, y) = (x as i16, y as i16);
         xtest::fake_input(&self.conn, event, detail, 0, self.root, x, y, 0).expect("fake input");
         self.conn.sync().expect("sync");
+    }
+
+    /// Lets the X server stand still, or go on.
+    fn signal(&self, signal: &str) {
+        let server = self.server.id().to_string();
+        let sent = Command::new("kill").args([signal, &server]).status();
+        assert!(sent.expect("kill runs").success());
     }
 
     fn put_pointer(&self, x: i32, y: i32) {
@@ -339,6 +347,21 @@ impl Desk {
         wait_until("B is driven", || status(&self.driven)["state"] == "driven");
         // The arrival guard.
         sleep(ms(550));
+    }
+
+    /// Crosses, and goes on to where small moves reach no edge.
+    fn drive_far(&self) {
+        self.drive();
+        self.a.move_by(WIDTH / 2, 0);
+        wait_until("B's pointer is far", || self.b.at().0 > WIDTH / 4);
+    }
+
+    /// So many that there is no room for them on the way to a display that stands still.
+    fn move_a_lot(&self, moves: u32) {
+        for i in 0..moves {
+            self.a.move_by(if i % 2 == 0 { 3 } else { -3 }, 0);
+            sleep(ms(1));
+        }
     }
 
     /// Moves left, to B's left edge and against it, until the pointer is back on A.
@@ -1071,6 +1094,252 @@ fn a_real_lock_screen_gets_the_input() {
     // What it has started ends with its display.
     let _ = locker_program.kill();
     let _ = locker_program.wait();
+}
+
+/// The display of the computer that is controlled stands still, with a key down.
+#[test]
+fn a_display_that_stands_still_does_not_hold_up_the_rest() {
+    if !mode_is("stands still", "x11") {
+        return;
+    }
+    let desk = Desk::new();
+    // It controls the other one, too, so it has a second connection to its display.
+    let (driver, driven) = (&desk.driver, &desk.driven);
+    driven.choose("allow", &driver.device_id, &["control"]);
+    connect_again(driver, driven);
+    let place = json!({"place": {"device": driver.device_id, "edge": "left"}});
+    kvm(driven, place);
+    let captures = || status(driven)["capture"] == "x11";
+    wait_until("its own mouse is watched", captures);
+    desk.drive_far();
+    desk.a.key(KEY_A, true);
+    wait_until("A is held", || desk.b.keys_held() == [KEY_A]);
+    let ask = |limit: Duration| {
+        let mut line = String::new();
+        let stream = desk.driven.ipc_ask("kvm", json!({}));
+        stream.set_read_timeout(Some(limit)).expect("timeout");
+        let read = BufReader::new(stream).read_line(&mut line);
+        assert!(read.is_ok(), "no answer within {limit:?}");
+        let answer: Value = serde_json::from_str(&line).expect("json");
+        answer["result"].clone()
+    };
+
+    desk.b.signal("-STOP");
+    // The display gets this one only when it goes on, if at all.
+    desk.a.key(KEY_SHIFT, true);
+    desk.move_a_lot(1_500);
+    let limit = Instant::now() + ms(30_000);
+    // One wait of 5 seconds, and not one for each connection.
+    while ask(ms(7_500))["why"] != "hangs" {
+        assert!(Instant::now() < limit, "it never gives up");
+        // A slow computer makes one move out of many.
+        desk.move_a_lot(200);
+    }
+    desk.wait_home(ms(5_000));
+    desk.a.key(KEY_A, false);
+    desk.a.key(KEY_SHIFT, false);
+    for _ in 0..5 {
+        assert_eq!(ask(ms(1_000))["backend"], "none");
+    }
+
+    desk.b.signal("-CONT");
+    wait_until("it can be controlled again", || {
+        status(&desk.driven)["backend"] == "x11"
+    });
+    wait_until("no key is down", || desk.b.keys_held().is_empty());
+    wait_until("its own mouse is watched again", captures);
+    desk.drive();
+    assert_eq!(desk.b.keys_held(), [0; 0], "a key went down again");
+}
+
+/// A way to a display that can stand still for new programs, too.
+struct Way {
+    display: String,
+    state: Arc<AtomicU32>,
+    /// So many connections were made.
+    made: Arc<AtomicU32>,
+}
+
+impl Way {
+    const OPEN: u32 = 0;
+    /// Only the first words on a new connection get through.
+    const GREETS: u32 = 1;
+    const CLOSED: u32 = 2;
+
+    fn to(screen: &Screen) -> Self {
+        let socket = |display: &str| format!("/tmp/.X11-unix/X{}", &display[1..]);
+        // No screen has this number, see there.
+        static NEXT: AtomicU32 = AtomicU32::new(1000);
+        let number = std::process::id() % 200 + NEXT.fetch_add(200, Ordering::Relaxed);
+        let display = format!(":{number}");
+        let _ = std::fs::remove_file(socket(&display));
+        let listener = UnixListener::bind(socket(&display)).expect("bind");
+        let (to, state) = (
+            socket(&screen.display),
+            Arc::new(AtomicU32::new(Self::OPEN)),
+        );
+        let made = Arc::new(AtomicU32::new(0));
+        let (now, count) = (Arc::clone(&state), Arc::clone(&made));
+        std::thread::spawn(move || {
+            for client in listener.incoming() {
+                let client = client.expect("a program");
+                count.fetch_add(1, Ordering::SeqCst);
+                let server = UnixStream::connect(&to).expect("the display");
+                let ends = (
+                    client.try_clone().expect("clone"),
+                    server.try_clone().expect("clone"),
+                );
+                Self::carry(client, server, Arc::clone(&now));
+                Self::carry(ends.1, ends.0, Arc::clone(&now));
+            }
+        });
+        Self {
+            display,
+            state,
+            made,
+        }
+    }
+
+    fn carry(mut from: UnixStream, mut to: UnixStream, state: Arc<AtomicU32>) {
+        std::thread::spawn(move || {
+            let (mut part, mut passes) = ([0; 65_536], Self::GREETS);
+            while let Ok(n @ 1..) = from.read(&mut part) {
+                while state.load(Ordering::SeqCst) > passes {
+                    sleep(ms(1));
+                }
+                passes = Self::OPEN;
+                if to.write_all(&part[..n]).is_err() {
+                    break;
+                }
+            }
+            let _ = to.shutdown(std::net::Shutdown::Both);
+        });
+    }
+
+    fn made(&self) -> u32 {
+        self.made.load(Ordering::SeqCst)
+    }
+
+    fn is(&self, state: u32) {
+        self.state.store(state, Ordering::SeqCst);
+    }
+}
+
+/// The display goes on, and stands still again before Weave could let go of the key.
+#[test]
+fn a_display_that_stands_still_twice_does_not_keep_a_key_down() {
+    if !mode_is("stands still twice", "x11") {
+        return;
+    }
+    let (a, b) = (Screen::new(), Screen::new());
+    let way = Way::to(&b);
+    let on = |display: &str| DaemonOptions {
+        x_display: Some(display.to_owned()),
+        ..DaemonOptions::default()
+    };
+    let (driver, driven) = pair(on(&a.display), on(&way.display));
+    let desk = Desk {
+        a,
+        b,
+        driver,
+        driven,
+    };
+    desk.drive_far();
+    desk.a.key(KEY_A, true);
+    wait_until("A is held", || desk.b.keys_held() == [KEY_A]);
+    let before = way.made();
+    way.is(Way::CLOSED);
+    let limit = Instant::now() + ms(30_000);
+    while desk.state() != "home" {
+        assert!(Instant::now() < limit, "it never gives up");
+        desk.move_a_lot(200);
+    }
+    desk.a.key(KEY_A, false);
+
+    way.is(Way::GREETS);
+    let again = || desk.driven.stderr_text().contains("stands still again");
+    common::wait_for("it gives up again", ms(20_000), again);
+    assert_eq!(desk.b.keys_held(), [KEY_A]);
+    assert!(way.made() > before);
+    way.is(Way::OPEN);
+    common::wait_for("it can be controlled again", ms(20_000), || {
+        status(&desk.driven)["backend"] == "x11"
+    });
+    wait_until("A is let go", || desk.b.keys_held().is_empty());
+    desk.drive();
+}
+
+/// As some window managers do while a window is dragged.
+#[test]
+fn a_program_that_holds_the_driven_display_does_not_keep_the_button_down() {
+    if !mode_is("holds the driven display", "x11") {
+        return;
+    }
+    let desk = Desk::new();
+    desk.drive_far();
+    desk.a.button(true);
+    wait_until("the button is held", || desk.b.button_held());
+    desk.b.conn.grab_server().expect("hold");
+    desk.b.conn.sync().expect("sync");
+    desk.a.button(false);
+    wait_until("the button is let go", || !desk.b.button_held());
+    let start = desk.b.at();
+    desk.move_a_lot(1_500);
+    desk.a.move_by(50, 0);
+    wait_until("the pointer moves", || desk.b.at().0 > start.0 + 20);
+    assert_eq!(status(&desk.driven)["state"], "driven");
+    desk.b.conn.ungrab_server().expect("let go");
+    desk.b.conn.sync().expect("sync");
+}
+
+/// The same as at the first one for the clipboard.
+#[cfg(feature = "clipboard")]
+#[test]
+fn the_clipboard_goes_on_after_the_display_stood_still() {
+    if !mode_is("clipboard stands still", "x11") {
+        return;
+    }
+    let screen = Screen::new();
+    let way = Way::to(&screen);
+    let daemon = DaemonGuard::start(DaemonOptions {
+        x_display: Some(way.display.clone()),
+        allow: &["clipboard"],
+        ..DaemonOptions::default()
+    });
+    let peer = RawLinkPeer::connect_and_pair(&daemon, &"7".repeat(32), "Copies");
+    let clipboard = screen.conn.intern_atom(false, b"CLIPBOARD").expect("ask");
+    let clipboard = clipboard.reply().expect("an answer").atom;
+    // Only Weave copies anything there, and each connection of it has another number.
+    let owner = || {
+        let owner = screen.conn.get_selection_owner(clipboard).expect("ask");
+        owner.reply().expect("an answer").owner
+    };
+    peer.send(&Packet::clipboard("before"));
+    wait_until("it is copied", || owner() != x11rb::NONE);
+    let old = owner();
+
+    way.is(Way::CLOSED);
+    // Each is told to the display, and there is no room for so many.
+    for i in 0..1_500 {
+        peer.send(&Packet::clipboard(&format!("text {i}")));
+    }
+    let log = || daemon.stderr_text().contains("X11 connection lost");
+    common::wait_for("it gives up", ms(20_000), log);
+    wait_until("it connects again", || way.made() == 2);
+    // Each one ends the wait, but not the connection.
+    for i in 0..20 {
+        peer.send(&Packet::clipboard(&format!("late {i}")));
+        sleep(ms(10));
+    }
+    assert_eq!(way.made(), 2, "a new connection for each text");
+    way.is(Way::OPEN);
+    // What came while there was no clipboard is not in it. The next one is.
+    let mut n = 0;
+    common::until_some("it copies again", || {
+        n += 1;
+        peer.send(&Packet::clipboard(&format!("after {n}")));
+        (![old, x11rb::NONE].contains(&owner())).then_some(())
+    });
 }
 
 #[test]

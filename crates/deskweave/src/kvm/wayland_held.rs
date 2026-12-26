@@ -19,7 +19,7 @@ use std::os::unix::net::UnixStream as StdStream;
 use std::pin::Pin;
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt, Interest};
+use tokio::io::Interest;
 use tokio::net::UnixStream;
 use tokio::sync::Semaphore;
 use x11rb::connection::{Connection, RequestConnection};
@@ -30,11 +30,12 @@ use x11rb::protocol::xproto::{
     AtomEnum, CloseDown, ColormapAlloc, ConnectionExt, CreateWindowAux, EventMask, KeyButMask,
     PropMode, Property, QueryPointerReply, Screen, VisualClass, Window, WindowClass,
 };
-use x11rb::reexports::x11rb_protocol::{connect::Connect, parse_display::parse_display, xauth};
-use x11rb::rust_connection::{DefaultStream, RustConnection};
+use x11rb::reexports::x11rb_protocol::parse_display::parse_display;
+use x11rb::rust_connection::DefaultStream;
 
 use super::crossing::outer_edges;
 use super::receiver::{Edge, ScreenRect};
+use crate::x_display::{Display, Impatient, greet};
 
 /// For all of it: to connect, to ask, and to get the answers. That takes 1 to 2 ms.
 pub const LIMIT: Duration = Duration::from_millis(50);
@@ -158,8 +159,8 @@ fn runs(sockets: &str, number: u16) -> bool {
     sockets.lines().any(connected)
 }
 
-/// Like `RustConnection::connect`, but nothing in it blocks.
-async fn connect(number: u16) -> Result<(RustConnection, UnixStream), String> {
+/// Connects to XWayland. Nothing in it blocks.
+async fn connect(number: u16) -> Result<(Display, UnixStream), String> {
     let path = format!("/tmp/.X11-unix/X{number}");
     let mut socket = UnixStream::connect(path).await.map_err(text)?;
     // Anybody can make a socket of that name, if there is none.
@@ -168,20 +169,9 @@ async fn connect(number: u16) -> Result<(RustConnection, UnixStream), String> {
         return Err("the X server is of another user".to_owned());
     }
     let same = StdStream::from(socket.as_fd().try_clone_to_owned().map_err(text)?);
-    let (stream, (family, address)) = DefaultStream::from_unix_stream(same).map_err(text)?;
-    let auth = xauth::get_auth(family, &address, number).ok().flatten();
-    let (name, data) = auth.unwrap_or_default();
-    let (mut connect, request) = Connect::with_authorization(name, data);
-    socket.write_all(&request).await.map_err(text)?;
-    loop {
-        match socket.read(connect.buffer()).await.map_err(text)? {
-            0 => return Err("the X server ended the connection".to_owned()),
-            n if connect.advance(n) => break,
-            _ => {}
-        }
-    }
-    let setup = connect.into_setup().map_err(text)?;
-    let conn = RustConnection::for_connected_stream(stream, setup).map_err(text)?;
+    let (stream, peer) = DefaultStream::from_unix_stream(same).map_err(text)?;
+    let setup = greet(&mut socket, peer, number).await?;
+    let conn = Display::for_connected_stream(Impatient::new(stream), setup).map_err(text)?;
     Ok((conn, socket))
 }
 
@@ -197,11 +187,7 @@ async fn more(socket: &UnixStream) -> Result<(), String> {
 /// After this, each `reply()` to a question that was asked before returns at once. An event tells
 /// how far the server has come, so a last request is made that causes one. Returns whether somebody has
 /// written to another property of the window meanwhile.
-async fn answered(
-    conn: &RustConnection,
-    socket: &UnixStream,
-    window: Window,
-) -> Result<bool, String> {
+async fn answered(conn: &Display, socket: &UnixStream, window: Window) -> Result<bool, String> {
     let (name, kind) = (AtomEnum::WM_NAME, AtomEnum::STRING);
     let last = conn.change_property(PropMode::REPLACE, window, name, kind, 8, 0, &[]);
     let last = last.map_err(text)?.sequence_number();
@@ -226,7 +212,7 @@ fn is_written(event: &Event) -> bool {
 /// What the owner has written for us. A long answer comes in parts: each time one is deleted, the owner
 /// writes the next, and an empty one is the end.
 async fn read(
-    conn: &RustConnection,
+    conn: &Display,
     socket: &UnixStream,
     window: Window,
     (property, in_parts): (u32, u32),
@@ -367,7 +353,7 @@ async fn ask(
 
 /// Shows the strip, if this desktop was tried and an edge is given.
 async fn strip(
-    conn: RustConnection,
+    conn: Display,
     socket: UnixStream,
     screen: &Screen,
     window: Window,
@@ -440,7 +426,7 @@ async fn strip(
     })))
 }
 
-async fn entered(conn: &RustConnection, socket: &UnixStream) -> Result<(), String> {
+async fn entered(conn: &Display, socket: &UnixStream) -> Result<(), String> {
     loop {
         while let Some(event) = conn.poll_for_event().map_err(text)? {
             // Any program can send one, and that has this bit.
@@ -495,7 +481,7 @@ fn aside(old: (i32, i32), strips: &[ScreenRect], monitors: &[ScreenRect]) -> Opt
 }
 
 /// How many milliseconds ago XWayland got input.
-async fn idle(conn: &RustConnection, socket: &UnixStream, window: Window) -> Result<u128, String> {
+async fn idle(conn: &Display, socket: &UnixStream, window: Window) -> Result<u128, String> {
     let version = sync::initialize(conn, 3, 1).map_err(text)?;
     let counters = conn.sync_list_system_counters().map_err(text)?;
     answered(conn, socket, window).await?;

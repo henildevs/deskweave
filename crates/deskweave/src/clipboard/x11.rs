@@ -3,7 +3,9 @@
 
 use std::collections::HashMap;
 use std::os::fd::{AsRawFd, RawFd};
+use std::pin::Pin;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
@@ -18,9 +20,9 @@ use x11rb::protocol::xproto::{
     CreateWindowAux, EventMask, PropMode, Property, SELECTION_NOTIFY_EVENT, SelectionNotifyEvent,
     Window, WindowClass,
 };
-use x11rb::rust_connection::RustConnection;
 
 use super::{Change, MAX_TEXT_BYTES, SharedImageConfig, is_kde_password_hint_value};
+use crate::x_display::{self, Display};
 
 const INCR_CHUNK_MAX: usize = 64 * 1024;
 const HINT_MAX_BYTES: u32 = 64;
@@ -174,10 +176,12 @@ struct OutgoingIncr {
     target_type: Atom,
 }
 
+type Opening = Pin<Box<dyn Future<Output = Result<X11Backend, String>>>>;
+
 pub struct X11Backend {
     // Declared before `conn` so epoll deregisters before `conn` closes the socket.
     async_fd: AsyncFd<RawFd>,
-    conn: RustConnection,
+    conn: Display,
     window: Window,
     atoms: Atoms,
     max_prop_bytes: usize,
@@ -196,12 +200,21 @@ pub struct X11Backend {
     asked: Instant,
     outgoing_incr: HashMap<(Window, Atom), OutgoingIncr>,
     pub closed: bool,
+    /// The next one, after the display stood still.
+    opening: Option<Opening>,
 }
 
 impl X11Backend {
     pub fn open(image_cfg: SharedImageConfig) -> Result<Self, String> {
-        let (conn, screen_num) =
-            RustConnection::connect(None).map_err(|e| format!("X11 connect failed: {e}"))?;
+        let connected = x_display::connect_now();
+        let connected = connected.map_err(|e| format!("X11 connect failed: {e}"))?;
+        Self::with(connected, image_cfg)
+    }
+
+    fn with(
+        (conn, screen_num): (Display, usize),
+        image_cfg: SharedImageConfig,
+    ) -> Result<Self, String> {
         let screen = conn
             .setup()
             .roots
@@ -300,6 +313,7 @@ impl X11Backend {
             asked: Instant::now(),
             outgoing_incr: HashMap::new(),
             closed: false,
+            opening: None,
         })
     }
 
@@ -360,7 +374,26 @@ impl X11Backend {
     /// If the connection ends, the last change is an empty clipboard.
     pub async fn next_change(&mut self) -> Change {
         if self.closed {
-            return std::future::pending().await;
+            if !self.conn.stream().gave_up() {
+                return std::future::pending().await;
+            }
+            // The display stood still. This waits until it goes on. Who sends something meanwhile ends the wait, and the
+            // next one goes on with the same connection: a display that stands still has room for about 128.
+            let image_cfg = &self.image_cfg;
+            let opening = self.opening.get_or_insert_with(|| {
+                let image_cfg = Arc::clone(image_cfg);
+                Box::pin(x_display::open(move |connected| {
+                    Self::with(connected, Arc::clone(&image_cfg))
+                }))
+            });
+            match opening.await {
+                Ok(opened) => *self = opened,
+                Err(e) => {
+                    self.opening = None;
+                    warn!("clipboard: X11 display is gone: {e}");
+                    return std::future::pending().await;
+                }
+            }
         }
         loop {
             if let Some(change) = self.drain_events() {
