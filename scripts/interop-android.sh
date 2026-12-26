@@ -1,30 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -ne 1 ]]; then
-  echo "Usage: $0 <target-dir>" >&2
-  exit 2
-fi
-
-TARGET_DIR="$(cd "${1%/}" && pwd)"
-DAEMON_BIN="${TARGET_DIR}/deskweaved"
-CLI_BIN="${TARGET_DIR}/deskweave"
-
-if [[ ! -x "$DAEMON_BIN" ]]; then
-  echo "error: missing executable ${DAEMON_BIN}" >&2
-  exit 1
-fi
-if [[ ! -x "$CLI_BIN" ]]; then
-  echo "error: missing executable ${CLI_BIN}" >&2
-  exit 1
-fi
-
 for tool in adb curl sha256sum python3; do
   if ! command -v "$tool" >/dev/null 2>&1; then
     echo "error: required tool not found: ${tool}" >&2
     exit 1
   fi
 done
+
+source "$(dirname "$0")/interop-common.sh"
 
 APK_URL="https://f-droid.org/repo/org.kde.kdeconnect_tp_13706.apk"
 APK_SHA256="a92205901130f86ca66aaad1d01efe410f2b866282125a560ae2ea224c05df54"
@@ -34,18 +18,7 @@ ARTIFACT_DIR="/tmp/dw-android-artifacts"
 mkdir -p "$ARTIFACT_DIR"
 rm -f "${ARTIFACT_DIR}"/ui-*.xml "${ARTIFACT_DIR}/deskweaved.log" "${ARTIFACT_DIR}/logcat.txt"
 
-TMP_ROOT="$(mktemp -d /tmp/dw-android-interop.XXXXXX)"
-mkdir -p "${TMP_ROOT}/home" "${TMP_ROOT}/xdg" "${TMP_ROOT}/dw-cfg" "${TMP_ROOT}/dw-data" "${TMP_ROOT}/dw-rt"
-chmod 700 "${TMP_ROOT}/xdg" "${TMP_ROOT}/dw-rt" "${TMP_ROOT}/dw-cfg" "${TMP_ROOT}/dw-data"
-
-export HOME="${TMP_ROOT}/home"
-export XDG_RUNTIME_DIR="${TMP_ROOT}/xdg"
-export DESKWEAVE_CONFIG_DIR="${TMP_ROOT}/dw-cfg"
-export DESKWEAVE_DATA_DIR="${TMP_ROOT}/dw-data"
-export DESKWEAVE_RUNTIME_DIR="${TMP_ROOT}/dw-rt"
 export DESKWEAVE_TCP_PORT=1716
-export DESKWEAVE_UDP_PORT=0
-export DESKWEAVE_DISCOVERY_TARGETS=""
 export DESKWEAVE_LOG="deskweave=debug"
 
 DW_LOG="${TMP_ROOT}/deskweaved.log"
@@ -96,67 +69,6 @@ cleanup() {
   exit "$rc"
 }
 trap cleanup EXIT
-
-wait_for() {
-  local desc="$1" timeout_s="$2"
-  shift 2
-  local deadline=$(( $(date +%s) + timeout_s ))
-  while true; do
-    if "$@"; then
-      return 0
-    fi
-    if (( $(date +%s) >= deadline )); then
-      echo "TIMEOUT waiting for: $desc" >&2
-      return 1
-    fi
-    sleep 0.5
-  done
-}
-
-start_deskweaved() {
-  local start_line=1
-  if [[ -f "$DW_LOG" ]]; then
-    start_line=$(( $(wc -l < "$DW_LOG") + 1 ))
-  fi
-  "$DAEMON_BIN" >>"$DW_LOG" 2>&1 &
-  DW_PID=$!
-  local ready_line=""
-  local deadline=$(( $(date +%s) + 10 ))
-  while true; do
-    if ! kill -0 "$DW_PID" 2>/dev/null; then
-      echo "deskweaved exited early" >&2
-      return 1
-    fi
-    ready_line="$(tail -n +"$start_line" "$DW_LOG" | grep -m1 "ready socket=" || true)"
-    if [[ -n "$ready_line" ]]; then
-      break
-    fi
-    if (( $(date +%s) >= deadline )); then
-      echo "TIMEOUT waiting for deskweaved ready line" >&2
-      return 1
-    fi
-    sleep 0.1
-  done
-  DW_ID="$(printf "%s\n" "$ready_line" | sed -n "s/.*device=\([^ ]*\).*/\1/p")"
-  if [[ -z "$DW_ID" ]]; then
-    echo "Could not parse device ID from ready line: $ready_line" >&2
-    return 1
-  fi
-}
-
-dw_device_field() {
-  local id="$1" field="$2"
-  "$CLI_BIN" devices --json | python3 -c '
-import json, sys
-arr = json.load(sys.stdin)
-for d in arr:
-    if d.get("id") == sys.argv[1]:
-        v = d.get(sys.argv[2])
-        print("" if v is None else (str(v).lower() if isinstance(v, bool) else v))
-        sys.exit(0)
-sys.exit(1)
-' "$id" "$field" 2>/dev/null || true
-}
 
 dw_find_connected_phone() {
   "$CLI_BIN" devices --json | python3 -c '
