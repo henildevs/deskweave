@@ -202,6 +202,8 @@ pub struct Dropped {
     /// Those that are here, or the last ones of many, and how many of them are folders.
     pub paths: Vec<PathBuf>,
     pub folders: u64,
+    /// The other side has said that those of ours are saved there.
+    pub is_confirmed: bool,
 }
 
 #[cfg(all(target_os = "linux", feature = "icon"))]
@@ -223,6 +225,7 @@ impl Dropped {
                 In => batch.received.iter().map(|r| u64::from(r.is_folder)).sum(),
                 Out => batch.sent_folders,
             },
+            is_confirmed: batch.is_confirmed,
         })
     }
 
@@ -232,6 +235,7 @@ impl Dropped {
         self.done += next.done;
         self.bytes_done += next.bytes_done;
         self.folders += next.folders;
+        self.is_confirmed &= next.is_confirmed;
         self.error = next.error.or(self.error.take());
         self.paths.extend(next.paths);
         let old = self.paths.len().saturating_sub(MAX_LISTED_FILES);

@@ -28,7 +28,8 @@
   arrived", how many have not come, and why.
 - A program that sends fifty files one after the other gives one message at the end, not fifty.
 - A sent file counts only when the other computer has saved it. Before, it counted as soon as it was on its way, also when the disk over there was full.
-  Both computers need this version for that. Phones do not say whether they saved a file.
+  Both computers need this version for that. Weave says "Arrived" only then, and "Sent" to a phone or an older version, which do not say whether they
+  saved a file.
 - If that folder is not there any more, "Show in folder" says so.
 
 **Connecting, to its end**

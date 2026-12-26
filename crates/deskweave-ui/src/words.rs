@@ -405,14 +405,15 @@ pub fn left(seconds: u64) -> String {
 pub fn cannot_read(name: &str) -> String {
     format!("{} cannot be read", file(name))
 }
-/// `skipped`: what is in a folder, but cannot be sent.
-pub fn sent_to(it: &str, skipped: u64) -> String {
+/// `arrived`: the other device has said so. `skipped`: what is in a folder, but cannot be sent.
+pub fn sent_to(it: &str, arrived: bool, skipped: u64) -> String {
     let but = match skipped {
         0 => String::new(),
         1 => " 1 item in it was not sent, such as a link.".into(),
         _ => format!(" {skipped} items in it were not sent, such as links."),
     };
-    format!("Sent to {}.{but}", the(it))
+    let went = if arrived { "Arrived on" } else { "Sent to" };
+    format!("{went} {}.{but}", the(it))
 }
 // Files were dropped, and nothing can be sent.
 pub const DROP_ON: &str = "Drop it on one of your devices on the map.";

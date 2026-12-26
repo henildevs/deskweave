@@ -531,7 +531,7 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             mac()
         }
         "left-out" => {
-            known.bar = line_on_top(w::sent_to(it, 3), "", Act::None);
+            known.bar = line_on_top(w::sent_to(it, true, 3), "", Act::None);
             mac()
         }
         "folder-not-sent" => {

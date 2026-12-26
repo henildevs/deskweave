@@ -3685,7 +3685,7 @@ fn files_and_folders_between_two_computers() {
         text.lines().last().map(str::to_owned).unwrap_or_default()
     };
     let last = send(&[&one, &photos, &nothing, &two, &more]);
-    assert_eq!(last, "sent 5 items, 2 items were not sent");
+    assert_eq!(last, "arrived 5 items, 2 items were not sent");
     wait_until("all of it", || newest(&b)["state"] == "done");
     let done = newest(&b);
     assert_eq!((&done["files"], &done["filesDone"]), (&json!(5), &json!(5)));
@@ -3699,7 +3699,7 @@ fn files_and_folders_between_two_computers() {
         let file = format!("Photos/{}/{n}", n / 100);
         assert!(fs::read(downloads.join(file)).expect("read") == some_bytes(4096));
     }
-    assert_eq!(send(&[&photos]), "sent Photos, 1 item was not sent");
+    assert_eq!(send(&[&photos]), "arrived Photos, 1 item was not sent");
     wait_until("the second one", || {
         names_in(&downloads).contains(&"Photos 2".into())
     });
@@ -4012,6 +4012,11 @@ fn an_empty_file_has_an_answer_too() {
     assert_eq!(phone.share_number(0).payload_port(), None);
     computer.wait_for_the_end(id);
     assert_eq!(computer.transfer(id)["confirmed"], false);
+    let list = computer.cli(&["files"]);
+    assert!(
+        list.contains("out sent ") && list.contains("out arrived "),
+        "{list}"
+    );
 }
 
 /// `true`: the computer has closed properly.
