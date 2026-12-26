@@ -223,8 +223,9 @@ impl WaylandBackend {
         let raw_fd = conn.as_fd().as_raw_fd();
         // SAFETY: it borrows the display socket owned by `conn`, and `async_fd` is declared
         // before `conn` in `WaylandBackend` so epoll deregisters before `conn` closes it.
-        let async_fd = unsafe { AsyncFd::register(raw_fd) }
-            .map_err(|e| format!("AsyncFd registration failed: {e}"))?;
+        let async_fd =
+            unsafe { AsyncFd::register_with_interest(raw_fd, tokio::io::Interest::READABLE) }
+                .map_err(|e| format!("AsyncFd registration failed: {e}"))?;
 
         let mut backend = Self {
             async_fd,
