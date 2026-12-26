@@ -4745,7 +4745,8 @@ fn what_waits_for_a_device_can_be_stopped_here() {
     other.peer.connect_again(&computer.daemon);
     thread::sleep(Duration::from_millis(2500));
     assert_eq!(other.shares().len(), 0, "of the new link");
-    // Without the right it ends, too.
+    // Without the right it ends, too. Another device may still get files, or sending would be off.
+    let _another = computer.device(1);
     let id = other.breaks_off_after_one(&files);
     drop(other.fetch(&other.question(0)));
     wait_until("it waits", || computer.transfer(id)["why"] == "away");
