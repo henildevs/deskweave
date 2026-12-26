@@ -362,18 +362,24 @@ fn possible(e: Reason) -> Reason {
 impl Portal {
     /// Waits as long as the user takes to answer. `None`: a KDE without this, and nobody was asked.
     pub async fn open(bus: &Path, token: &Token, is_kde: bool) -> Result<Option<Self>, Reason> {
+        let mut opened = Self::connect(bus, token, is_kde).await;
         // KWin or the portal may just be starting again. With a permission nobody is asked, and a no has no permission left.
         for _ in 0..TRIES {
-            match Self::connect(bus, token, is_kde).await {
+            match &opened {
                 // One that is silent has had its time.
                 Err(e) if is_kde && e.why.is_none() && e.text != SILENT && token.is_saved() => {
                     log::debug!("kvm: it is tried again: {}", e.text);
                 }
-                opened => return opened.map_err(possible),
+                _ => break,
             }
             tokio::time::sleep(AGAIN).await;
+            // The rights may have gone meanwhile, and the permission with them.
+            if !token.is_saved() {
+                break;
+            }
+            opened = Self::connect(bus, token, is_kde).await;
         }
-        Self::connect(bus, token, is_kde).await.map_err(possible)
+        opened.map_err(possible)
     }
 
     async fn connect(path: &Path, token: &Token, is_kde: bool) -> Result<Option<Self>, Reason> {
@@ -418,7 +424,10 @@ impl Portal {
                     Err(e) if is_kde && is_unknown(&e) => return Ok(None),
                     asked => asked?,
                 };
-                session_in(&mut answer(&mut bus, &portal, "/weave", None).await?)?
+                let mut created = answer(&mut bus, &portal, "/weave", None).await?;
+                // An earlier no does not count any more.
+                token.renew(None, &mut created);
+                session_in(&mut created)?
             };
             let kind = ei::handshake::ContextType::Receiver;
             let input = connect_input(&mut bus, &portal, CAPTURE, &session, kind).await?;
@@ -431,7 +440,7 @@ impl Portal {
             opened => opened,
         };
         let opened = match opened {
-            Err(e) if is_kept => return Err(Self::why_not(path, token, e, is_kde).await),
+            Err(e) if is_kept || is_kde => return Err(Self::why_not(path, token, e, is_kde).await),
             opened => opened?,
         };
         let Some((session, (context, connection, input))) = opened else {
@@ -1004,6 +1013,8 @@ pub(super) mod tests {
         error: &'static str,
         /// What it says to each request. 0 is yes.
         code: u32,
+        /// The rights go a moment after the first question, in the pause before the next try.
+        forgets: bool,
         /// After so many of them it says yes.
         soon: usize,
         zones: Vec<(u32, u32, i32, i32)>,
@@ -1280,6 +1291,13 @@ pub(super) mod tests {
                     assert_eq!(take(&mut options, "capabilities"), Some(3_u32));
                     assert_eq!(take(&mut options, "persist_mode"), Some(2_u32));
                     let mut world = self.world.borrow_mut();
+                    if world.forgets {
+                        let token = world.token();
+                        spawn_local(async move {
+                            tokio::time::sleep(ms(5)).await;
+                            token.forget();
+                        });
+                    }
                     world.came = take(&mut options, "restore_token");
                     let token = world.gives.filter(|_| code == 0);
                     results.extend(token.map(|t| ("restore_token", t.into())));
@@ -1518,6 +1536,7 @@ pub(super) mod tests {
             locked: Some(false),
             meanwhile: None,
             rules: Vec::new(),
+            forgets: false,
             soon: usize::MAX,
             comes: false,
             ends: false,
@@ -1763,6 +1782,38 @@ pub(super) mod tests {
                 assert_eq!(starts, asked, "{case}");
                 let now = std::fs::read_to_string(world.token().ours).expect("a file");
                 assert_eq!(now, left, "{case}");
+            }
+        });
+    }
+
+    #[test]
+    fn nothing_is_tried_again_when_the_rights_have_gone() {
+        try_all(async {
+            let (desk, portal) = desk(PLASMA, |w| {
+                (w.code, w.forgets) = (2, true);
+                std::fs::write(w.token().ours, "one").expect("write");
+            })
+            .await;
+            assert!(portal.is_err());
+            let world = desk.world.borrow();
+            let starts = world.asked.iter().filter(|a| *a == "Start").count();
+            assert_eq!(starts, 1);
+        });
+    }
+
+    #[test]
+    fn a_no_to_an_older_portal_of_kde_is_marked_until_a_yes() {
+        try_all(async {
+            for (code, saved, marked) in [(1, None, true), (0, Some(""), false), (2, None, false)] {
+                let (desk, portal) = desk(PLASMA, |w| {
+                    (w.portal, w.code) = (1, code);
+                    if let Some(saved) = saved {
+                        std::fs::write(w.token().ours, saved).expect("write");
+                    }
+                })
+                .await;
+                assert_eq!(portal.is_err(), code != 0);
+                assert_eq!(desk.world.borrow().token().is_empty(), marked, "{code}");
             }
         });
     }
