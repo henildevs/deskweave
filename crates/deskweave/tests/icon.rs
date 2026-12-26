@@ -1312,6 +1312,16 @@ mod dragged {
 
     #[test]
     fn dragged_files_that_do_not_arrive_say_why() {
+        one_of_three_fails(false);
+    }
+
+    #[test]
+    fn dragged_files_that_go_on_after_one_has_failed() {
+        one_of_three_fails(true);
+    }
+
+    /// `is_late`: the third one is announced when the second one has failed, and that is said already.
+    fn one_of_three_fails(is_late: bool) {
         if is_skipped() {
             return;
         }
@@ -1323,15 +1333,21 @@ mod dragged {
         enter(&peer, 1, 3);
         let hover = wait_for(&desktop, "3 files from Stbudio", HOVER);
         let_go(&peer, 1, 3);
-        file(&peer, "a", 3);
+        // With the size of all: without it nobody knows of a late one whether it belongs to them.
+        let of_three =
+            |name: &str| json!({ "filename": name, "numberOfFiles": 3, "totalPayloadSize": 5 });
+        say(&peer, packet::TYPE_SHARE, of_three("a"));
         // The second one cannot be fetched: it has no port. The third one comes all the same.
         let mut packet = Packet::ping(None);
         packet.packet_type = packet::TYPE_SHARE.to_owned();
-        let body = json!({ "filename": "b", "numberOfFiles": 3 });
-        packet.body = body.as_object().cloned().expect("a map");
+        packet.body = of_three("b").as_object().cloned().expect("a map");
         packet.payload_size = Some(5);
         peer.send(&packet);
-        file(&peer, "c", 3);
+        if is_late {
+            let why = "From Stbudio. 2 did not. Something went wrong on the way.";
+            wait_for(&desktop, "1 of 3 files arrived", why);
+        }
+        say(&peer, packet::TYPE_SHARE, of_three("c"));
         let why = "From Stbudio. 1 did not. Something went wrong on the way.";
         let end = wait_for(&desktop, "2 of 3 files arrived", why);
         assert_eq!(end.id, hover.id);

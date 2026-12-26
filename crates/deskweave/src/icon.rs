@@ -61,8 +61,8 @@ pub struct Note {
     /// Another drag has a higher one.
     pub number: u64,
     pub stage: Stage,
-    /// It goes on within a stage.
-    pub step: u8,
+    /// It goes on within a stage. At the end: how many are here, as more can come after all.
+    pub step: u64,
     /// There is nothing new to say, and what is there stays.
     pub waits: bool,
     /// The hand of the user is here, and has just done something that this answers.
@@ -218,7 +218,7 @@ struct Icon {
     /// Our calls for pop-ups that are over, but have no answer yet. When it comes, they are closed.
     late: Vec<NonZeroU32>,
     /// What was said last of each drag that there still is something to say about.
-    said: Vec<(u64, Stage, u8)>,
+    said: Vec<(u64, Stage, u64)>,
     /// The drag that the pop-up about files is about, and how far it is there.
     about: (u64, Stage),
     /// What it said last was urgent.
@@ -319,7 +319,8 @@ impl Icon {
             // How far it is, is said only in the pop-up that is there: two drags do not take turns, and what
             // the user closes stays closed until the end.
             let is_there = note.number == self.about.0 && self.pop_ups[FILES].is_some();
-            let step = if is_there { note.step } else { 0 };
+            let is_step = is_there || note.stage == Stage::End;
+            let step = if is_step { note.step } else { 0 };
             !note.waits && said.map(|said| (said.1, said.2)) < Some((note.stage, step))
         };
         // Nothing hides what the user holds.
