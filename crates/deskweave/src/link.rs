@@ -51,6 +51,13 @@ const MAX_WAITING: usize = 4 * packet::MAX_PACKET_LEN;
 /// In memory it is up to 100 times as much: numbers and names take far more room there than as text. Then this link is
 /// not read, and TCP lets the other side wait, so nothing gets lost. The fastest mouse sends so much in 60 ms.
 const MAX_UNDONE: usize = 64 * 1024;
+/// So many bytes for the clipboard, files and such may come from one device before their tasks get a turn. Else several
+/// devices together are faster than one task. After each packet it would be simpler, but what comes behind many of them,
+/// a click for example, would wait a turn for each.
+const AT_ONCE: usize = 4096;
+/// A short one counts as so much: a task is done with 128 of them in a turn, whatever their size. That is enough for 16
+/// devices that all send without a pause. With more, short ones pile up again, but slowly.
+const LEAST: usize = AT_ONCE / 8;
 /// The time for what was said before the end of a link: a key that is let go, or that we are not paired any more. Shorter
 /// than [`CALL_AGAIN_AFTER`], so that the old link is gone when the next one comes.
 const LAST_WORDS: Duration = Duration::from_secs(1);
@@ -65,7 +72,8 @@ pub enum ReadLine {
 ///
 /// Cancel-safe: the bytes of a partial line live in the caller's `buf`, so if this future is
 /// dropped (for example by `tokio::select!`), nothing is lost and the next call continues the
-/// same line. `buf` is empty again after every `Line` or `TooLarge` result.
+/// same line. `buf` is empty again after every `Line` or `TooLarge` result. After `TooLarge` the rest of the line, with
+/// its end, is still to come.
 pub async fn read_line_limited<R: AsyncBufReadExt + Unpin>(
     reader: &mut R,
     buf: &mut Vec<u8>,
@@ -81,7 +89,6 @@ pub async fn read_line_limited<R: AsyncBufReadExt + Unpin>(
         }
         if let Some(pos) = available.iter().position(|&b| b == b'\n') {
             if buf.len() + pos > max_len {
-                reader.consume(pos + 1);
                 buf.clear();
                 return Ok(ReadLine::TooLarge);
             }
@@ -800,38 +807,76 @@ impl Waiting {
     }
 }
 
-/// Gives a packet to the registry, with its part of `undone`.
+/// Gives a packet to the registry, with its part of `undone`. Returns whether it holds that part until it is done.
 fn take(
     ctx: &LinkContext,
     (device_id, link_id): (&str, u64),
     line: &[u8],
     undone: &Arc<Semaphore>,
-) {
-    let mut registry = ctx.registry.borrow_mut();
-    let is_paired = registry.devices.get(device_id).is_some_and(|d| d.paired);
-    // Before we are paired nothing that counts is longer. It gets the same answer as others: the device may believe that
-    // we are paired.
-    let decoded = if is_paired || line.len() <= packet::MAX_IDENTITY_LEN {
-        packet::decode(line)
-    } else {
-        Ok(Packet::new("too long", serde_json::Map::new()))
-    };
-    match decoded {
+) -> bool {
+    match packet::decode(line) {
         // An honest one is far shorter. The room is counted for many, and one alone would go past it.
         Ok(pkt) if line.len() > MAX_UNDONE && pkt.packet_type.starts_with(packet::KVM_PREFIX) => {
             debug!(
                 "ignoring {} bytes for the mouse from {device_id}",
                 line.len()
             );
+            false
         }
         Ok(pkt) => {
+            // A ping also goes to the files, and there it holds nothing.
+            let has_room = pkt.packet_type.starts_with(packet::KVM_PREFIX)
+                && pkt.packet_type != packet::TYPE_KVM_PING;
             let size = u32::try_from(line.len().min(undone.available_permits()));
             let room = size
                 .ok()
                 .and_then(|n| Arc::clone(undone).try_acquire_many_owned(n).ok());
+            let mut registry = ctx.registry.borrow_mut();
             registry.handle_packet(device_id, link_id, pkt, room);
+            has_room
         }
-        Err(e) => debug!("ignoring malformed packet from {device_id}: {e}"),
+        Err(e) => {
+            debug!("ignoring malformed packet from {device_id}: {e}");
+            false
+        }
+    }
+}
+
+/// The next line of a device, as long as it may be. Cancel-safe, like [`read_line_limited`]: also whether the rest of a
+/// line that was too long comes next lives in the caller.
+async fn next_line(
+    ctx: &LinkContext,
+    (device_id, link_id): (&str, u64),
+    reader: &mut (impl AsyncBufRead + Unpin),
+    (buf, is_rest): (&mut Vec<u8>, &mut bool),
+) -> io::Result<ReadLine> {
+    loop {
+        let came = reader.fill_buf().await?;
+        if *is_rest && !came.is_empty() {
+            let end = came.iter().position(|&b| b == b'\n');
+            let len = end.map_or(came.len(), |end| end + 1);
+            reader.consume(len);
+            *is_rest = end.is_none();
+            // Many devices that are not paired must not keep the others waiting.
+            tokio::task::yield_now().await;
+            continue;
+        }
+        // Asked only when something comes: we can be paired meanwhile, and not every phone is sent something then.
+        let is_paired = (ctx.registry.borrow().devices.get(device_id)).is_some_and(|d| d.paired);
+        if is_paired {
+            return read_line_limited(reader, buf, packet::MAX_PACKET_LEN).await;
+        }
+        // Before we are paired nothing that counts is longer. The rest is not kept, but answered as anything else: the
+        // device may believe that we are paired.
+        match read_line_limited(reader, buf, packet::MAX_IDENTITY_LEN).await? {
+            ReadLine::TooLarge => {
+                *is_rest = true;
+                let packet = Packet::new("too long", serde_json::Map::new());
+                let mut registry = ctx.registry.borrow_mut();
+                registry.handle_packet(device_id, link_id, packet, None);
+            }
+            line => return Ok(line),
+        }
     }
 }
 
@@ -849,7 +894,7 @@ async fn carry(
     ours: SocketAddr,
 ) -> bool {
     // Lives outside the loop: `select!` may drop the read future halfway through a line.
-    let mut line_buf = Vec::new();
+    let (mut line_buf, mut is_rest) = (Vec::new(), false);
     let mut waiting = Waiting::new();
     let undone = Arc::new(Semaphore::new(MAX_UNDONE));
     // Only after `LinkMsg::Check`: when to look, and how many packets had come before.
@@ -862,15 +907,26 @@ async fn carry(
         may
     };
 
+    let mut brought = 0;
+
     loop {
         tokio::select! {
             res = async {
                 // Room for one byte is enough: a long packet takes what is there.
                 drop(undone.acquire().await);
-                read_line_limited(reader, &mut line_buf, packet::MAX_PACKET_LEN).await
+                next_line(ctx, (device_id, link_id), reader, (&mut line_buf, &mut is_rest)).await
             } => {
                 match res {
-                    Ok(ReadLine::Line(line)) => take(ctx, (device_id, link_id), &line, &undone),
+                    Ok(ReadLine::Line(line)) => {
+                        if !take(ctx, (device_id, link_id), &line, &undone) {
+                            brought += line.len().max(LEAST);
+                            if brought >= AT_ONCE {
+                                brought = 0;
+                                // The tasks never wait for anything else, so this link goes on at once.
+                                tokio::task::yield_now().await;
+                            }
+                        }
+                    }
                     Ok(ReadLine::TooLarge) => {
                         debug!("packet from {device_id} exceeded max length, closing link");
                         return false;
@@ -1368,6 +1424,272 @@ mod tests {
         in_time(test).await;
     }
 
+    /// For [`carry`] alone: the registry knows the link, number 1, of a device that may do this.
+    fn add_link(
+        registry: &mut Registry,
+        id: &str,
+        feature: &str,
+        tx: mpsc::UnboundedSender<LinkMsg>,
+    ) {
+        let allowed = registry.trust.set_allowed(id, &[feature], true);
+        allowed.expect("save");
+        let addr = SocketAddr::from(([127, 0, 0, 1], 1716));
+        let meta = LinkMeta {
+            id: id.to_owned(),
+            name: "Peer".to_owned(),
+            device_type: "laptop".to_owned(),
+            protocol_version: packet::PROTOCOL_VERSION,
+            cert_der: registry.trust.get(id).expect("paired").cert_der.clone(),
+            addr,
+            ours: addr,
+            incoming_capabilities: Default::default(),
+            outgoing_capabilities: Default::default(),
+            listed: registry.capabilities_for(&[]),
+            lane_keys: None,
+        };
+        assert_eq!(registry.add_link(meta, tx), Some((1, true)));
+    }
+
+    /// [`carry`] once more for the same device, and the other end of its line.
+    fn another(ctx: &Rc<LinkContext>, id: &str, room: usize) -> tokio::io::DuplexStream {
+        let (ours, theirs) = tokio::io::duplex(room);
+        let (ctx, id) = (Rc::clone(ctx), id.to_owned());
+        tokio::task::spawn_local(async move {
+            let (_tx, mut rx) = mpsc::unbounded_channel();
+            let (reader, mut writer) = tokio::io::split(ours);
+            let ends = (&mut BufReader::new(reader), &mut writer);
+            let addr = SocketAddr::from(([127, 0, 0, 1], 1716));
+            carry(&ctx, (&id, 1), ends, &mut rx, || None, addr).await
+        });
+        theirs
+    }
+
+    #[tokio::test]
+    async fn how_long_a_line_may_be_depends_on_the_pairing() {
+        use crate::pairing::PairState;
+        const MAX: usize = packet::MAX_IDENTITY_LEN;
+
+        in_time(async {
+            let (ctx, id, _theirs, (_tx, _task)) = line(1000, 900).await;
+            let (tx, mut link) = mpsc::unbounded_channel();
+            add_link(&mut ctx.registry.borrow_mut(), &id, "files-send", tx);
+            while link.try_recv().is_ok() {}
+            let mut theirs = another(&ctx, &id, 1000);
+            let idle = || tokio::time::sleep(Duration::from_millis(1));
+            let with = |change: &dyn Fn(&mut crate::devices::DeviceEntry)| {
+                change(ctx.registry.borrow_mut().devices.get_mut(&id).expect("it"));
+            };
+            for (len, pieces) in [(MAX, 1), (MAX, 3), (MAX + 1, 1), (MAX + 1, 3)] {
+                with(&|d| {
+                    d.paired = false;
+                    d.pairing = crate::pairing::PairingMachine::new(false);
+                });
+                let mut request = Packet::pair_request(packet::now_secs());
+                (request.body).insert("more".to_owned(), "".into());
+                let rest = len + 1 - packet::encode(&request).len();
+                (request.body).insert("more".to_owned(), "x".repeat(rest).into());
+                let request = packet::encode(&request);
+                assert_eq!(request.len(), len + 1, "with the end of the line");
+                for piece in request.chunks(request.len().div_ceil(pieces)) {
+                    theirs.write_all(piece).await.expect("write");
+                    idle().await;
+                }
+                let state = ctx.registry.borrow().devices[&id].pairing.state();
+                let counts = len == MAX;
+                assert_eq!(
+                    state == PairState::RequestedByPeer,
+                    counts,
+                    "{len} {pieces}"
+                );
+            }
+
+            // The rest of a line is no packet, however it is cut.
+            let request = packet::encode(&Packet::pair_request(packet::now_secs()));
+            for before in [MAX + 1, 2 * MAX, 50_000] {
+                with(&|d| d.pairing = crate::pairing::PairingMachine::new(false));
+                theirs.write_all(&vec![b' '; before]).await.expect("write");
+                idle().await;
+                theirs.write_all(&request).await.expect("write");
+                idle().await;
+                let state = ctx.registry.borrow().devices[&id].pairing.state();
+                assert_eq!(state, PairState::NotPaired, "{before}");
+            }
+            // The next line counts again, also when it comes together with the end of the long one.
+            theirs.write_all(&[b' '; MAX + 1]).await.expect("write");
+            idle().await;
+            let both = [&b"\n"[..], &request].concat();
+            theirs.write_all(&both).await.expect("write");
+            idle().await;
+            let state = ctx.registry.borrow().devices[&id].pairing.state();
+            assert_eq!(state, PairState::RequestedByPeer);
+
+            // Nothing tells the link that we are paired now.
+            let long = packet::encode(&Packet::ping(Some(&"x".repeat(100_000))));
+            with(&|d| d.paired = true);
+            theirs.write_all(&long).await.expect("write");
+            idle().await;
+            assert_eq!(ctx.registry.borrow().devices[&id].pings_received, 1);
+
+            // Once more, in the middle of a line that is too long. It does not end the link, and one with too many values
+            // does not either.
+            for len in [MAX, MAX + 1] {
+                with(&|d| d.paired = false);
+                theirs.write_all(&vec![b' '; len]).await.expect("write");
+                idle().await;
+                with(&|d| d.paired = true);
+                theirs.write_all(b"xxx\n").await.expect("write");
+            }
+            // The rest of a line is no packet then either.
+            with(&|d| d.paired = false);
+            theirs.write_all(&[b' '; MAX + 1]).await.expect("write");
+            idle().await;
+            with(&|d| d.paired = true);
+            theirs.write_all(&long).await.expect("write");
+            let list = serde_json::json!({ "x": vec![0; 10_000] });
+            let list = list.as_object().expect("an object").clone();
+            let list = packet::encode(&Packet::new(packet::TYPE_PING, list));
+            for packet in [&list, &long] {
+                theirs.write_all(packet).await.expect("write");
+            }
+            idle().await;
+            assert_eq!(ctx.registry.borrow().devices[&id].pings_received, 2);
+        })
+        .await;
+    }
+
+    /// Others go on while a device that is not paired sends lines that are too long.
+    #[tokio::test]
+    async fn long_lines_before_pairing_give_the_others_turns() {
+        in_time(async {
+            let (ctx, id, _theirs, (_tx, _task)) = line(1000, 900).await;
+            let (tx, _link) = mpsc::unbounded_channel();
+            add_link(&mut ctx.registry.borrow_mut(), &id, "files-send", tx);
+            let mut theirs = another(&ctx, &id, 1_000_000);
+            // One line, and many: about 100 pieces each.
+            for lines in [1, 90] {
+                {
+                    let mut registry = ctx.registry.borrow_mut();
+                    let device = registry.devices.get_mut(&id).expect("it");
+                    device.paired = false;
+                    device.pairing = crate::pairing::PairingMachine::new(false);
+                }
+                let mut long = vec![b'x'; 900_000 / lines];
+                long.push(b'\n');
+                let mut all = long.repeat(lines);
+                let request = Packet::pair_request(packet::now_secs());
+                all.extend(packet::encode(&request));
+                theirs.write_all(&all).await.expect("write");
+                let mut turns = 0;
+                let state = || ctx.registry.borrow().devices[&id].pairing.state();
+                while state() != crate::pairing::PairState::RequestedByPeer {
+                    tokio::task::yield_now().await;
+                    turns += 1;
+                }
+                assert!(turns > 90, "{turns} turns");
+            }
+        })
+        .await;
+    }
+
+    /// A ping that says that files were let go here reaches the files, too, and holds no room there.
+    #[cfg(feature = "drag")]
+    #[tokio::test]
+    async fn pings_of_several_links_do_not_pile_up() {
+        use crate::devices::FilesEvent;
+        const LINKS: usize = 4;
+        const PINGS: usize = 2000;
+
+        in_time(async {
+            let (ctx, id, _theirs, (tx, _task)) = line(1000, 900).await;
+            let (files_tx, mut files) = mpsc::unbounded_channel();
+            {
+                let mut registry = ctx.registry.borrow_mut();
+                registry.set_files_tx(Some(files_tx));
+                add_link(&mut registry, &id, "kvm-receive", tx);
+            }
+            let body = serde_json::json!({ "files": 1 });
+            let ping = packet::encode(&Packet::kvm(packet::TYPE_KVM_PING, 1, body));
+            let mut links = [(); LINKS].map(|()| another(&ctx, &id, 1_000_000));
+            for theirs in &mut links {
+                (theirs.write_all(&ping.repeat(PINGS)).await).expect("write");
+            }
+            let (mut came, mut most) = (0, 0);
+            while came < LINKS * PINGS {
+                let event = files.recv().await.expect("an event");
+                came += usize::from(matches!(event, FilesEvent::Dropped(_)));
+                most = most.max(files.len());
+            }
+            assert!(most <= 2 * LINKS * AT_ONCE / LEAST, "{most} waited");
+        })
+        .await;
+    }
+
+    /// One task is done with what all links bring. Together they are faster, if they do not let it go first.
+    #[cfg(all(feature = "clipboard", feature = "files"))]
+    #[tokio::test]
+    async fn what_several_links_bring_does_not_pile_up() {
+        use crate::devices::{ClipboardEvent, FilesEvent};
+        const LINKS: usize = 4;
+        const TEXTS: usize = 500;
+
+        let test = async |feature: &str, packet: fn(String) -> Packet, long: usize| {
+            let (ctx, id, _theirs, (tx, _task)) = line(1000, 900).await;
+            let (clipboard_tx, mut clipboard) = mpsc::unbounded_channel();
+            let (files_tx, mut files) = mpsc::unbounded_channel();
+            {
+                let mut registry = ctx.registry.borrow_mut();
+                registry.set_clipboard_tx(clipboard_tx);
+                registry.set_files_tx(Some(files_tx));
+                add_link(&mut registry, &id, feature, tx.clone());
+            }
+            for link in 0..LINKS {
+                let mut theirs = another(&ctx, &id, 100_000);
+                tokio::task::spawn_local(async move {
+                    for n in 0..TEXTS {
+                        let text = format!("{link} {n} {}", "x".repeat(long));
+                        let text = packet::encode(&packet(text));
+                        theirs.write_all(&text).await.expect("write");
+                    }
+                    std::future::pending::<()>().await;
+                });
+            }
+            let (mut next, mut most) = ([0; LINKS], 0);
+            while next != [TEXTS; LINKS] {
+                let text = tokio::select! {
+                    Some(event) = clipboard.recv() => match event {
+                        ClipboardEvent::Incoming { content, .. } => content,
+                        _ => continue,
+                    },
+                    Some(event) = files.recv() => match event {
+                        FilesEvent::Packet { packet, .. } => packet.body_str("text").expect("a text").to_owned(),
+                        _ => continue,
+                    },
+                };
+                most = most.max(clipboard.len() + files.len());
+                let mut parts = text.split(' ');
+                let mut number = || parts.next().and_then(|n| n.parse::<usize>().ok());
+                let (link, n) = number().zip(number()).expect("two numbers");
+                assert_eq!(n, next[link], "all of them, in order");
+                next[link] += 1;
+            }
+            // What one link brings in a turn, and the same again if it goes first.
+            let turn = AT_ONCE.div_ceil(long.max(LEAST));
+            assert!(most <= 2 * turn * LINKS, "{feature}: {most} waited");
+            tokio::time::resume();
+        };
+        let share = |text: String| {
+            let body = serde_json::json!({ "text": text });
+            Packet::new(packet::TYPE_SHARE, body.as_object().expect("it").clone())
+        };
+        in_time(async {
+            for long in [0, AT_ONCE] {
+                test("clipboard", |text| Packet::clipboard(&text), long).await;
+                test("files-receive", share, long).await;
+            }
+        })
+        .await;
+    }
+
     /// Our side does nothing with the input for minutes, and then all of it. The time jumps only when nobody can go on.
     #[cfg(feature = "kvm")]
     #[tokio::test]
@@ -1381,23 +1703,8 @@ mod tests {
             let addr = SocketAddr::from(([127, 0, 0, 1], 1716));
             {
                 let mut registry = ctx.registry.borrow_mut();
-                let allowed = registry.trust.set_allowed(&id, &["kvm-receive"], true);
-                allowed.expect("save");
                 registry.set_kvm_tx(kvm_tx);
-                let meta = LinkMeta {
-                    id: id.clone(),
-                    name: "Peer".to_owned(),
-                    device_type: "laptop".to_owned(),
-                    protocol_version: packet::PROTOCOL_VERSION,
-                    cert_der: registry.trust.get(&id).expect("paired").cert_der.clone(),
-                    addr,
-                    ours: addr,
-                    incoming_capabilities: Default::default(),
-                    outgoing_capabilities: Default::default(),
-                    listed: registry.capabilities_for(&[]),
-                    lane_keys: None,
-                };
-                assert_eq!(registry.add_link(meta, tx.clone()), Some((1, true)));
+                add_link(&mut registry, &id, "kvm-receive", tx.clone());
             }
             let ready = kvm.recv().await;
             assert!(matches!(ready, Some(KvmEvent::PeerReady { .. })));
@@ -1691,20 +1998,15 @@ mod tests {
         let (mut tx, rx) = tokio::io::duplex(64);
         let mut reader = BufReader::new(rx);
         let mut buf = Vec::new();
-        tx.write_all(b"0123456789\nok\n").await.expect("write");
-        assert!(matches!(
-            read_line_limited(&mut reader, &mut buf, 5)
-                .await
-                .expect("read"),
-            ReadLine::TooLarge
-        ));
-        assert!(buf.is_empty());
-        match read_line_limited(&mut reader, &mut buf, 5)
-            .await
-            .expect("read")
-        {
-            ReadLine::Line(line) => assert_eq!(line, b"ok"),
-            _ => panic!("expected the next line"),
+        // With its end and without.
+        for text in ["0123456789\n", "0123456789"] {
+            tx.write_all(text.as_bytes()).await.expect("write");
+            let read = read_line_limited(&mut reader, &mut buf, 5).await;
+            assert!(matches!(read.expect("read"), ReadLine::TooLarge));
+            assert!(buf.is_empty());
+            // All of it is still to come.
+            assert_eq!(reader.buffer(), text.as_bytes());
+            reader.consume(text.len());
         }
     }
 }
