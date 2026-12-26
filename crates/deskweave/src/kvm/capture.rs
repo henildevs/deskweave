@@ -201,6 +201,17 @@ impl Capture {
         false
     }
 
+    /// Whether it stays open while nobody is there for it.
+    #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+    pub fn stays(&self) -> bool {
+        match self {
+            Self::Wayland(capture) => capture.stays(),
+            #[cfg(test)]
+            Self::Recording(r) => r.stays.get(),
+            _ => false,
+        }
+    }
+
     /// Whether the thread of a capture that was given up still hangs, so that a new one would only wait for it.
     #[cfg(any(windows, test))]
     pub fn is_hung() -> bool {
@@ -438,6 +449,7 @@ pub mod tests {
         /// Where it came in last.
         pub came_in: Rc<std::cell::Cell<Option<(super::Edge, f64)>>>,
         pub is_wayland: Rc<std::cell::Cell<bool>>,
+        pub stays: Rc<std::cell::Cell<bool>>,
         pub is_away: Rc<std::cell::Cell<bool>>,
         pub is_scroll_lock_on: Rc<std::cell::Cell<bool>>,
         #[cfg(feature = "drag")]

@@ -76,7 +76,7 @@ use tokio::sync::mpsc::{UnboundedSender, WeakUnboundedSender};
 use tokio::sync::{Notify, oneshot, watch};
 
 use crate::changes::{self, Changes};
-use crate::devices::LinkMsg;
+use crate::devices::{LinkMsg, Ways};
 use crate::features::Reason;
 use crate::identity::KvmConfig;
 use crate::packet::{self, Packet};
@@ -525,9 +525,7 @@ struct PeerState {
     tx: WeakUnboundedSender<LinkMsg>,
     /// Gone: it may not drive any more, and the news of that waits behind these packets.
     may: Weak<()>,
-    /// Its edge opens only then: else each push there would hold the pointer until it is clear that
-    /// nobody answers.
-    takes_enter: bool,
+    ways: Ways,
     /// The route of the last `enter` that we sent on this link.
     last_sent_route: u32,
 }
@@ -554,6 +552,9 @@ pub struct KvmManager {
     changes: Changes,
     /// Told whether another computer drives this one.
     pub driven: watch::Sender<bool>,
+    /// While a permission of the desktop is in use, which the desktop may show (GNOME, KDE), and nobody uses it: the
+    /// computers that may, and are here.
+    pub ready: Rc<RefCell<Option<Vec<String>>>>,
     /// Told when the emergency keys have turned sending off, so that this can be saved.
     pub emergency: Rc<Notify>,
     /// Told when no pointer is away and no guest is here: a place may wait for that.
@@ -566,6 +567,14 @@ pub struct KvmManager {
     pub news: Rc<RefCell<news::News>>,
     /// The device from which the pointer came home last because the connection broke, and how often that was.
     pub lost: Rc<RefCell<(String, u64)>>,
+}
+
+impl PeerState {
+    /// It may control this computer, now.
+    #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+    fn may_control(&self) -> bool {
+        self.ways.may_control && self.may.strong_count() > 0
+    }
 }
 
 impl KvmManager {
@@ -585,6 +594,7 @@ impl KvmManager {
             sending: Sending::new(),
             changes,
             driven: watch::Sender::default(),
+            ready: Rc::default(),
             emergency: Rc::new(Notify::new()),
             placed: Rc::default(),
             on_first_crossing: None,
@@ -651,9 +661,6 @@ impl KvmManager {
                 again,
                 reply,
             } => {
-                if again.receive && self.receive && config.receive {
-                    self.start_receiving();
-                }
                 if again.capture {
                     self.sending.stopped = false;
                     #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
@@ -662,6 +669,14 @@ impl KvmManager {
                 self.sending.follows = again.follows;
                 self.apply_config(config).await;
                 self.sending.follows = false;
+                #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+                let again = Allowed {
+                    receive: again.receive && self.may_ask_now(),
+                    ..again
+                };
+                if again.receive && self.receive {
+                    self.start_receiving();
+                }
                 self.waiting.push(reply);
             }
             KvmCtl::GoHome => self.go_home("the user asked for it", None).await,
@@ -717,11 +732,21 @@ impl KvmManager {
         if !config.receive {
             self.stop_receiving().await;
         } else if !self.receive {
-            self.start_receiving();
+            self.receive = true;
+            #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+            let waits = self.waits_for_somebody();
+            #[cfg(not(all(target_os = "linux", feature = "kvm-portal")))]
+            let waits = false;
+            if !waits {
+                self.start_receiving();
+            }
         }
         self.configure_sending(config).await;
         #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
-        self.forget_permissions();
+        {
+            self.forget_permissions();
+            self.hold_control();
+        }
     }
 
     /// Turns receiving on. The backend opens in its own task: on GNOME and KDE that waits for the
@@ -853,7 +878,7 @@ impl KvmManager {
         lane_keys: Option<RawLaneKeys>,
         tx: WeakUnboundedSender<LinkMsg>,
         may: Weak<()>,
-        takes_enter: bool,
+        ways: Ways,
     ) {
         if self.is_driving_device(&device_id) {
             self.remember_lost();
@@ -867,11 +892,13 @@ impl KvmManager {
             receiver: Receiver::new(),
             tx,
             may,
-            takes_enter,
+            ways,
             last_sent_route: 0,
         };
         self.peers.insert(device_id, peer);
         self.update_capture().await;
+        #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+        self.hold_control();
         // Without a window nobody asks.
         #[cfg(target_os = "macos")]
         self.look_for_permission().await;
@@ -897,6 +924,8 @@ impl KvmManager {
         }
         self.check_driven().await;
         self.update_capture().await;
+        #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+        self.hold_control();
     }
 
     /// `at`: when it came.
@@ -1127,7 +1156,10 @@ impl KvmManager {
             .collect::<Vec<_>>();
         self.apply_ops(&ops).await;
         #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
-        self.knock_tick(now);
+        {
+            self.knock_tick(now);
+            self.hold_tick(now).await;
+        }
         self.drive_tick(now).await;
         #[cfg(any(windows, test))]
         self.try_hung_capture(now).await;
@@ -1250,7 +1282,7 @@ impl KvmManager {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use std::cell::{Cell, RefCell};
+    use std::cell::Cell;
 
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -1357,10 +1389,18 @@ pub(crate) mod tests {
             keys: Option<RawLaneKeys>,
             takes_enter: bool,
         ) {
+            let ways = Ways {
+                takes_enter,
+                may_control: true,
+            };
+            self.link_as(device, keys, ways).await;
+        }
+
+        pub async fn link_as(&mut self, device: &str, keys: Option<RawLaneKeys>, ways: Ways) {
             let tx = self.link_tx.downgrade();
             let may = Rc::downgrade(&self.may);
             self.mgr
-                .on_peer_ready(device.to_owned(), LOCALHOST, keys, tx, may, takes_enter)
+                .on_peer_ready(device.to_owned(), LOCALHOST, keys, tx, may, ways)
                 .await;
         }
 

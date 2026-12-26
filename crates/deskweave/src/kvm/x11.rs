@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Derived from TwinDesk (GPL-3.0-only) @ 1004343: linux-helper/src/inject.c
 
+use std::cell::Cell;
+
 use log::debug;
 use x11rb::connection::Connection;
 use x11rb::errors::ReplyError;
@@ -20,6 +22,9 @@ use super::receiver::{
 
 /// The keysym `Caps_Lock`.
 const CAPS_LOCK: u32 = 0xFFE5;
+
+/// After so many events the server is asked something, and what it said before is read.
+const ASK_AFTER: u32 = 1_000;
 
 pub(super) fn whole_screen(screen: &Screen) -> ScreenRect {
     ScreenRect {
@@ -51,8 +56,11 @@ pub(super) fn monitors(conn: &RustConnection, root: Window, screen: ScreenRect) 
     monitors
 }
 
+#[derive(Debug)]
 pub struct X11Backend {
     conn: RustConnection,
+    /// So many events since the server was asked.
+    unasked: Cell<u32>,
     root: Window,
     screen: ScreenRect,
     rem_x: f64,
@@ -85,6 +93,7 @@ impl X11Backend {
 
         Ok(Self {
             conn,
+            unasked: Cell::new(0),
             root,
             screen: screen_rect,
             rem_x: 0.0,
@@ -96,6 +105,7 @@ impl X11Backend {
 
     /// Queues one XTest event; [`Self::flush`] sends it.
     fn fake(&self, event: u8, detail: u8, root: Window, x: i16, y: i16) -> Result<(), String> {
+        self.unasked.set(self.unasked.get() + 1);
         xtest::fake_input(
             &self.conn,
             event,
@@ -111,17 +121,30 @@ impl X11Backend {
     }
 
     fn flush(&self) -> Result<(), String> {
+        // The library remembers each event until it reads the answer to something later, and events have no answer.
+        if self.unasked.get() >= ASK_AFTER {
+            self.unasked.set(0);
+            self.read()?;
+            // Nobody waits for this one: it is read the next time.
+            self.conn.get_input_focus().map_err(|e| e.to_string())?;
+        }
         self.conn.flush().map_err(|e| e.to_string())
     }
 
-    fn warp(&mut self, edge: Edge, position: f64) -> Result<(), String> {
-        // Nothing else reads this connection; keyboard changes and errors would pile up in it.
+    /// Reads what has come, without waiting. Nothing else reads this connection; keyboard changes and errors would pile
+    /// up in it.
+    fn read(&self) -> Result<(), String> {
         while self
             .conn
             .poll_for_event()
             .map_err(|e| e.to_string())?
             .is_some()
         {}
+        Ok(())
+    }
+
+    fn warp(&mut self, edge: Edge, position: f64) -> Result<(), String> {
+        self.read()?;
         let monitors = monitors(&self.conn, self.root, self.screen);
         let Some((x, y)) = landing_point(&monitors, edge, position) else {
             return Ok(());

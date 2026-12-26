@@ -326,7 +326,7 @@ sent to its folder for received files. It is always a copy, and the originals st
 about a second at the edge, because the drag has to end there first.
 
 On GNOME, Weave ends the drag by pressing Esc, with what lets another computer control this one. So
-`be-controlled` must be allowed there, too, for at least one device; else the window says so. The pointer may
+a device that is allowed `be-controlled` there must be connected, too; else the app says so. The pointer may
 flicker at the edge, that belongs to it. It does not work with files out of a program that runs under XWayland. XWayland itself has to run:
 GNOME starts it for the first program that needs it, and Weave does not. On other Linux desktops and other versions of GNOME, dragged files stay
 where they are.
@@ -416,18 +416,27 @@ After that your pointer comes back, so that nothing lands in another program lat
 when it works. It may also be lost if another computer that controlled this one before goes away during the hang.
 
 When a computer with GNOME is locked, nobody can control it from another one. After you have unlocked it, go over the edge again: it works by itself.
-If you stop the control in the bar at the top of GNOME, it stays off until you turn it on again in Weave on that computer, or Weave starts there again. `pause on` and then `pause off` turns it on again, too. Only if you lock the screen in the same second, it can come back after the unlock: GNOME does not tell the two apart. After each lock GNOME
-up to 50 asks again whether Weave may capture the input, as it does at each start. From 51 on it asks once, if you leave "Remember this selection" ticked: after that Weave
+If you stop the control in the bar at the top of GNOME, it stays off until you turn it on again in Weave on that computer, or Weave starts there again. `pause on` and then `pause off` turns it on again, too. Only if you lock the screen in the same second, it can come back after the unlock: GNOME does not tell the two apart.
+GNOME up to 50 asks again whether Weave may capture the input after each lock and each start, but only when a computer is connected that you placed at an edge.
+From 51 on it asks once, if you leave "Remember this selection" ticked: after that Weave
 starts, and comes back after a lock, without a question. When nobody may control this computer any more, Weave forgets that permission, on KDE as well: GNOME or KDE asks again when you allow it the next time. KDE and sway let a computer be controlled while it is locked, too.
-KDE Plasma asks at each start, too. A new one (tried on 6.8.4) does not ask again if you tick "Allow the application to do this without asking next time" in the question.
+KDE Plasma asks after each start, too. A new one (tried on 6.8.4) does not ask again if you tick "Allow the application to do this without asking next time" in the question.
 When GNOME or KDE Plasma 6 locks the screen, also by itself, the pointer comes home. It goes over the edge again after the unlock.
+
+In its bar at the top, GNOME shows an orange sign for sharing as long as Weave may use the mouse and the keyboard of this computer: while another computer is connected that may control it,
+or that stands at one of its edges. It does not mean that somebody uses this computer, or sees the screen: Weave never shows the screen to anybody. The stop button of the sign ends it until you allow it again in Weave.
+The sign goes away a minute after the last such computer has gone. Where the desktop would ask again, it is ten minutes. The menu of Weave's icon and the app say who is ready.
+Before GNOME 48 the permission to go over the edge stays open while Weave runs, without a sign. The settings say so. Weave reads nothing there before the pointer touches an edge with a computer.
 
 GNOME and KDE ask you once whether Weave may control the computer. sway, labwc, Hyprland and the like never ask: there `be-controlled` in Weave is the only lock on that door. It is off
 for each new device. Give it only to a computer that you trust: with it, whoever sits there can type here whatever you could.
 
 On GNOME 46 (Ubuntu 24.04), do not add or remove a keyboard layout while `be-controlled` is allowed for a device: GNOME can crash then, and with it all programs that are
-open. It does that with other programs for remote control, too. Changing between your layouts is safe, and newer versions of GNOME do not have this error.
+open. It does that with other programs for remote control, too. Newer versions of GNOME do not have this error.
 The same can happen there when a screen is unplugged, or gets another scale, while your pointer is on another computer. Bring the pointer home first.
+After your screen was locked, or after Weave has ended, GNOME 46 can also crash until you log out, even when Weave runs again: when you add or remove a layout or
+change its options, and with four layouts or more also when you change to the fourth one or back. Save your work before. As long as neither has happened since you
+logged in, changing between your layouts is safe.
 And on GNOME 46: if a lower screen stands beside a higher one, nothing goes over the upper edge.
 
 On Windows the pointer also comes home by itself, or stays there, and the app says why: a program that was opened as
@@ -448,8 +457,8 @@ desktop does not pass them on. GNOME and KDE ask for permission each time `contr
 when the first device gets it, and when Weave starts.
 
 On GNOME, a text or a window that you drag against the edge stays on this computer, and a file does
-unless you [allowed that](#dragging-files-over-the-edge). The pointer may cross for a moment, and comes back when you let go. For that, allow `be-controlled` too,
-for at least one device: without it, what you let go at the edge can hang on the pointer until the
+unless you [allowed that](#dragging-files-over-the-edge). The pointer may cross for a moment, and comes back when you let go. For that, a computer
+that is allowed `be-controlled` must be connected: without it, what you let go at the edge can hang on the pointer until the
 next click. On sway, labwc, KDE Plasma 5 and the like the pointer does not cross while a mouse button is held.
 
 On sway, labwc and the like you can click, scroll and drag at an edge that leads to another computer, as at any other. On KDE Plasma
@@ -458,7 +467,7 @@ also goes over while a program covers the whole screen, unless it is a lock scre
 is plugged in on sway while the pointer is away, it comes home, but sway gives the keys to the new, empty workspace until you click.
 
 On KDE Plasma 6 the pointer goes over the edge with a file, a text or a window. When you let go, it comes back, and what you dragged is let go at the edge of this
-computer. That needs `be-controlled` as well, for at least one device. Without it a file or a text stays on the pointer: Escape frees it.
+computer. That needs such a computer as well. Without it a file or a text stays on the pointer: Escape frees it.
 
 To cross only while a key is held, set `"crossModifier"` in the `kvm` part of `config.json` to
 `control`, `alt`, `shift` or `super`, and restart Weave. On sway, labwc, KDE Plasma 5 and the like, what you type while the pointer lies at the edge

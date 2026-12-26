@@ -299,6 +299,36 @@ impl DaemonGuard {
         self.child.as_ref().map(Child::id)
     }
 
+    /// It may have so many files open from now on. Returns how many it was allowed.
+    #[cfg(target_os = "linux")]
+    pub fn allow_open_files(&self, most: u64) -> u64 {
+        let pid = self.pid().expect("pid").try_into().expect("pid");
+        let mut was = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        for (new, old) in [(false, true), (true, false)] {
+            let limit = libc::rlimit {
+                rlim_cur: most,
+                ..was
+            };
+            let new = if new {
+                &raw const limit
+            } else {
+                std::ptr::null()
+            };
+            let old = if old {
+                &raw mut was
+            } else {
+                std::ptr::null_mut()
+            };
+            // SAFETY: both live until the call returns, and it only changes what the process may open.
+            let done = unsafe { libc::prlimit(pid, libc::RLIMIT_NOFILE, new, old) };
+            assert_eq!(done, 0, "{}", std::io::Error::last_os_error());
+        }
+        was.rlim_cur
+    }
+
     pub fn trusted_path(&self, peer_id: &str) -> PathBuf {
         self.data_dir
             .join("trusted")
@@ -340,6 +370,14 @@ impl DaemonGuard {
 
     /// `args`: an object, as `json!` or as a map.
     pub fn ipc_call(&self, cmd: &str, args: impl Into<Value>) -> Response {
+        let mut reader = BufReader::new(self.ipc_ask(cmd, args));
+        let mut line = Vec::new();
+        reader.read_until(b'\n', &mut line).expect("read ipc resp");
+        ipc::decode_response(&line).expect("decode ipc resp")
+    }
+
+    /// The answer comes on what this gives back.
+    pub fn ipc_ask(&self, cmd: &str, args: impl Into<Value>) -> UnixStream {
         let Value::Object(args) = args.into() else {
             panic!("{cmd}: the arguments are no object");
         };
@@ -356,11 +394,7 @@ impl DaemonGuard {
             .write_all(&ipc::encode_request(&req))
             .expect("write ipc req");
         stream.flush().expect("flush ipc req");
-
-        let mut reader = BufReader::new(stream);
-        let mut line = Vec::new();
-        reader.read_until(b'\n', &mut line).expect("read ipc resp");
-        ipc::decode_response(&line).expect("decode ipc resp")
+        stream
     }
 
     /// What was copied last, and the picture that the window can show of it.
@@ -468,6 +502,34 @@ pub fn break_trust(daemon: &DaemonGuard) {
     let path = daemon.data_dir.join("trusted");
     fs::rename(&path, daemon.data_dir.join("away")).expect("move the folder away");
     fs::write(&path, "").expect("a file in its place");
+}
+
+/// The disk of a daemon that has this path as `DESKWEAVE_DISK_GATE` or `DESKWEAVE_TEST_SYNC_GATE` stands still from `close` to `open`, however long that takes.
+pub struct Gate(tempfile::TempDir);
+
+impl Gate {
+    pub fn new() -> Self {
+        Self(DaemonGuard::new_temp())
+    }
+
+    pub fn path(&self) -> PathBuf {
+        self.0.path().join("gate")
+    }
+
+    pub fn close(&self) {
+        fs::create_dir(self.path()).expect("mkdir");
+    }
+
+    pub fn wait(&self) {
+        wait_until("the disk", || self.path().join("waits").exists());
+    }
+
+    pub fn open(&self) {
+        wait_until("an open gate", || {
+            let _ = fs::remove_dir_all(self.path());
+            !self.path().exists()
+        });
+    }
 }
 
 /// Replaces `config.json` by a folder, so that no setting can be saved.

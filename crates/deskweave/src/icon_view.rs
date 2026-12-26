@@ -46,6 +46,8 @@ pub struct View {
     /// When there will be something else to see, if nothing changes before.
     #[cfg(not(target_os = "macos"))]
     pub again: Option<Instant>,
+    /// The desktop may show that something is shared, but nobody uses it now. Those who may, and are here.
+    pub ready: Option<Vec<String>>,
     /// Which computer went or is back.
     #[cfg(not(target_os = "macos"))]
     pub arrivals: crate::arrivals::News,
@@ -163,6 +165,16 @@ impl View {
             _ => format!("Connected: {}", self.connected.join(", ")),
         };
         let mut items = vec![Item::text(HOW, how)];
+        if let Some(ready) = &self.ready {
+            let ready = match &ready[..] {
+                [] => String::new(),
+                names => format!("Ready for {}. ", names.join(", ")),
+            };
+            items.push(Item::text(
+                READY,
+                ready + concat!("Nobody is in control through ", name!()),
+            ));
+        }
         if self.state() == State::Away {
             items.push(Item::button(GO_HOME, "Bring the pointer back"));
         }
@@ -202,6 +214,7 @@ const PAUSE_ALL: i32 = 3;
 const GO_ON: i32 = 8;
 pub const OPEN: i32 = 4;
 const QUIT: i32 = 5;
+const READY: i32 = 9;
 const LINE: i32 = 6;
 const FIRST_STOP: u64 = 100;
 
@@ -721,6 +734,18 @@ mod tests {
             "Stop sending to Desk",
         ];
         assert_eq!(labels(&view), [&[how], &stops[..], &end[..]].concat());
+
+        view.ready = Some(vec!["Desk".to_owned()]);
+        assert_eq!(
+            labels(&view)[1],
+            concat!("Ready for Desk. Nobody is in control through ", name!())
+        );
+        view.ready = Some(Vec::new());
+        assert_eq!(
+            labels(&view)[1],
+            concat!("Nobody is in control through ", name!())
+        );
+        view.ready = None;
 
         view.pointer = ("driven", "Desk".to_owned());
         assert_eq!(view.state(), State::Used);

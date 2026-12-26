@@ -196,15 +196,16 @@ pub fn parse_payload_fields(
 fn bind_payload_listener(
     limits: &PayloadLimits,
     first: u16,
+    listen: impl Fn(u16) -> std::io::Result<std::net::TcpListener>,
 ) -> Result<(TcpListener, u16), PayloadError> {
     for port in (first..=limits.port_max).chain(limits.port_min..first) {
-        match netif::listen(port) {
+        match listen(port) {
             Ok(std_listener) => {
                 std_listener.set_nonblocking(true)?;
                 let listener = TcpListener::from_std(std_listener)?;
                 return Ok((listener, port));
             }
-            Err(e) if e.kind() == ErrorKind::AddrInUse => continue,
+            Err(e) if crate::limits::is_out_of_files(&e) => return Err(e.into()),
             Err(_) => continue,
         }
     }
@@ -250,11 +251,11 @@ pub(crate) async fn accept_peer(
     first_port: &Cell<u16>,
     device: Option<(&RefCell<Registry>, &str)>,
 ) -> Result<server::TlsStream<TcpStream>, PayloadError> {
-    let (listener, port) = match bind_payload_listener(limits, first_port.get()) {
+    let (listener, port) = match bind_payload_listener(limits, first_port.get(), netif::listen) {
         Ok(v) => v,
         Err(e) => {
             warn!(
-                "payload: no free port in {}-{}, not sending packet",
+                "payload: no free port in {}-{}, not sending packet: {e}",
                 limits.port_min, limits.port_max
             );
             return Err(e);
@@ -268,11 +269,18 @@ pub(crate) async fn accept_peer(
     }
 
     let first_ip = target.peer_ip.to_canonical();
+    // Why the last one could not be let in.
+    let failed = Cell::new(None);
+    let accept = async || {
+        let accepted = listener.accept().await;
+        failed.set(accepted.as_ref().err().and_then(|e| e.raw_os_error()));
+        accepted
+    };
     let stream = match tokio::time::timeout(limits.timeout, async {
         loop {
             let (stream, addr) = tokio::select! {
                 biased; // whoever has connected needs no second packet
-                accepted = listener.accept() => accepted?,
+                accepted = crate::limits::next_caller(&accept) => accepted?,
                 new = new_link(device, &packet.packet_type, &target.tx) => {
                     debug!("payload: a new link, offering port {port} again");
                     (target.peer_ip, target.tx) = new;
@@ -299,7 +307,9 @@ pub(crate) async fn accept_peer(
         }
         Err(_elapsed) => {
             debug!("payload: offer timed out waiting for peer on port {port}");
-            return Err(PayloadError::Timeout);
+            return Err(failed.get().map_or(PayloadError::Timeout, |e| {
+                std::io::Error::from_raw_os_error(e).into()
+            }));
         }
     };
 
@@ -511,6 +521,21 @@ mod tests {
         p
     }
 
+    /// Without files no other port is better, and "no free port" would be wrong.
+    #[test]
+    fn a_port_that_cannot_be_opened_says_why() {
+        let limits = PayloadLimits::default();
+        let failed = |e: fn() -> std::io::Error| {
+            let bound = bind_payload_listener(&limits, limits.port_min, |_| Err(e()));
+            bound.expect_err("no listener")
+        };
+        let taken = failed(|| ErrorKind::AddrInUse.into());
+        assert!(matches!(taken, PayloadError::NoPortAvailable), "{taken}");
+        let out = failed(|| std::io::Error::from_raw_os_error(crate::limits::OUT[0]));
+        let is_true = matches!(&out, PayloadError::Io(e) if crate::limits::is_out_of_files(e));
+        assert!(is_true, "{out}");
+    }
+
     /// The device comes back from another address, or had connected from the first one already.
     #[cfg(feature = "files")]
     #[tokio::test(flavor = "current_thread")]
@@ -531,7 +556,7 @@ mod tests {
         let mut record = device(&id, &["files-send"]);
         record.cert_der = cert.to_vec();
         let mut trust = TrustStore::load(tmp.path()).expect("load");
-        trust.keep(record).expect("save");
+        trust.keep(record).wait().expect("save");
         let registry = RefCell::new(Registry::new(trust, &ours, Rc::default()));
         let connect = |ip: IpAddr| {
             let (tx, sent) = tokio::sync::mpsc::unbounded_channel();
@@ -601,9 +626,11 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn behind_the_last_port_comes_the_first() {
         let limits = PayloadLimits::default();
-        let behind = bind_payload_listener(&limits, PAYLOAD_PORT_MAX + 1).expect("a port");
+        let behind =
+            bind_payload_listener(&limits, PAYLOAD_PORT_MAX + 1, netif::listen).expect("a port");
         assert!(behind.1 <= PAYLOAD_PORT_MAX);
-        let later = bind_payload_listener(&limits, PAYLOAD_PORT_MIN + 9).expect("a port");
+        let later =
+            bind_payload_listener(&limits, PAYLOAD_PORT_MIN + 9, netif::listen).expect("a port");
         assert!(later.1 >= PAYLOAD_PORT_MIN + 9);
     }
 

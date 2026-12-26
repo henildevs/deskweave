@@ -8,7 +8,8 @@ import subprocess
 import sys
 import time
 
-from desktop_test import FAR_HEIGHT, Daemon, FarMouse, check, comes, driving, far_screen, lines, pair, run, start, takes_back, wait
+from desktop_test import (FAR_HEIGHT, Daemon, FarMouse, check, comes, driving, far_screen, lines, pair, run, start, takes_back,
+                          used_at_the_edge, wait)
 
 HEIGHT = 720
 ENTER, ESCAPE, TAB, SPACE, SHIFT, META, A = 28, 1, 15, 57, 42, 125, 30
@@ -76,6 +77,14 @@ class Hand:
         self.send(self.fake, 2, struct.pack("=II", 272, down))
         self.settle()
 
+    def wheel(self):
+        self.send(self.fake, 3, struct.pack("=Ii", 0, 15 * 256))
+        self.settle()
+
+    def key(self, code, down):
+        self.send(self.fake, 10, struct.pack("=II", code, down))
+        self.settle()
+
     def keys(self, *codes):
         """Presses them, and lets them go again."""
         for down, order in (1, codes), (0, reversed(codes)):
@@ -83,10 +92,6 @@ class Hand:
                 self.send(self.fake, 10, struct.pack("=II", code, down))
             self.settle()
             time.sleep(0.03)
-
-    def key(self, code, down):
-        self.send(self.fake, 10, struct.pack("=II", code, down))
-        self.settle()
 
     def button(self, down):
         self.send(self.fake, 2, struct.pack("=II", 0x110, down))
@@ -275,7 +280,7 @@ def start_kwin():
     return kwin
 
 
-def kwin_again(a, far, kwin):
+def kwin_again(a, far, kwin, linked):
     """KWin starts anew, as after a crash, and KDE is locked after that."""
     kwin.kill()
     kwin.wait()
@@ -294,6 +299,7 @@ def kwin_again(a, far, kwin):
     kwin.kill()
     kwin.wait()
     a.start()
+    wait("link after another start", linked)
     time.sleep(3)
     start_kwin()
     check("Weave starts before KWin: it captures", comes(lambda: capture(a).startswith("wayland"), 20), capture(a))
@@ -304,9 +310,9 @@ def not_saved(a, id_b, far, linked):
     """A yes that KDE does not keep is no no: after the end of the portal it asks again, and there is a way back."""
     a.cli("deny", id_b, "control")
     a.cli("allow", id_b, "control")
+    wait("link: KDE asks only while somebody is there", linked)
     answers([ENTER], lambda: capture(a).startswith("wayland"))
     check("a yes without the tick is not saved", not saved(a))
-    wait("link after another yes", linked)
     subprocess.run(["pkill", "-9", "-f", PORTAL], check=True)
     check("the portal ends: no capture", comes(lambda: not capture(a).startswith("wayland"), 5), capture(a))
     enter(far)
@@ -391,24 +397,25 @@ def main():
         return strips(a, id_b, linked, far)
 
     a.cli("allow", id_b, "control")
-    answers([ESCAPE], lambda: "(" in capture(a))
     wait("link after pairing", linked)
+    answers([ESCAPE], lambda: "said no" in capture(a))
     check("a no is a no", "said no" in capture(a), capture(a))
     check("and nothing else is tried", cross(far, 300) is None)
     # The keys tick "without asking next time", if the question is there from the first one on.
     for _ in range(5):
         a.cli("deny", id_b, "control")
         a.cli("allow", id_b, "control")
+        wait("link after the rights", linked)
+        time.sleep(2)
         answers([TAB, SPACE, ENTER], lambda: capture(a).startswith("wayland"))
         if saved(a):
             break
     check("the permission is saved", saved(a))
-    # Each change of what is allowed makes a new link, a moment later.
-    wait("link after the rights", linked)
 
     for _ in range(int(sys.argv[2])):
         for y, down in (90, 200), (650, -200):
             heights(far, y, down)
+    used_at_the_edge(hand, 1280, 12, **env, GDK_BACKEND="wayland")
 
     a.cli("allow", id_b, "be-controlled")
     answers([ENTER], lambda: "backend libei" in a.cli("kvm"))
@@ -422,12 +429,18 @@ def main():
     held_button()
     locked_screen(far)
 
-    # Again without a question: from here on nobody presses Enter.
+    # Again without a question: from here on nobody presses Enter. KDE is locked when the other computer comes: it gets in.
     a.process.terminate()
     a.process.wait()
+    lock(True)
     a.start()
-    check("Weave starts again: it captures", comes(lambda: capture(a).startswith("wayland"), 20), capture(a))
+    check("nobody is there: nothing is in use", "it opens when a computer is here" in a.cli("kvm"))
     wait("link after the start", linked)
+    enter(far)
+    far.push(20, lambda: not driving("B"))
+    check("KDE is locked: who comes gets in", not driving("B"))
+    lock(False)
+    check("Weave starts again: it captures", comes(lambda: capture(a).startswith("wayland"), 20), capture(a))
     for what, end in (
         ("KDE's part of the portal ends", lambda: subprocess.run(["pkill", "-9", "-f", BACKEND], check=True)),
         ("Meta+Shift+Escape", lambda: hand.keys(META, SHIFT, ESCAPE)),
@@ -440,7 +453,7 @@ def main():
     enter(far)
     far.push(20, lambda: not driving("B"))
     check("the other computer controls this one again, too", not driving("B"))
-    kwin_again(a, far, kwin)
+    kwin_again(a, far, kwin, linked)
     wait("link after another start", linked)
     check("the pointer crosses", cross(far, 300) is not None)
     subprocess.run(["pkill", "-9", "-f", PORTAL], check=True)
