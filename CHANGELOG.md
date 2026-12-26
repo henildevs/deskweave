@@ -11,6 +11,22 @@
 - When you have cancelled files and then send the same ones again in another order, at most the first try is refused. Before, all were for half a minute.
 - Files that are sent together stay one entry in the list, also when one of them has to be fetched from a cloud drive first. Before, that one began a
   second entry.
+- When the other computer does not take a file, for instance after a cancel there, Weave says so in plain words.
+
+**Mouse and keyboard**
+
+- When your mouse is at a computer with KDE Plasma 6:
+  - The pointer goes over the edge at the height where you push it, and comes back at the height where it left the other computer. Before, it always arrived
+    in the middle.
+  - KDE no longer asks again when another computer comes in through a new edge. And when a part of KDE restarts, or you take the pointer back with the keys
+    of KDE (Meta+Shift+Escape), you can go over the edge again right away. Before, that did not work until Weave started again.
+  - A new KDE (tried on 6.8.4) asks only once whether Weave may capture the mouse and the keyboard, if you tick "Allow the application to do this without
+    asking next time". Before, it asked at each start.
+  - When KDE locks the screen, also by itself, the pointer comes home. It goes over the edge again after the unlock.
+- GNOME and KDE ask again after a part of the desktop has restarted, if you had said yes without keeping it. Then whoever controls this computer gets back over
+  the edge, too.
+- When somebody comes in from another computer to one with GNOME and two screens, their pointer comes in at the right height. Before, it could be too low, or on
+  the other screen.
 
 ## 0.2.1
 

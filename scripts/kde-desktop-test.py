@@ -1,0 +1,309 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""Run by kde-desktop-test.sh, which says what this is."""
+import os
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+from desktop_test import Daemon, FarMouse, check, comes, driving, far_screen, lines, pair, run, start, wait
+
+HEIGHT = 720
+ENTER, ESCAPE, TAB, SPACE, SHIFT, META = 28, 1, 15, 57, 42, 125
+BACKEND, PORTAL = "xdg-desktop-portal-kde", "/xdg-desktop-portal( |$)"
+
+
+class Hand:
+    """The mouse and the keyboard of the user, through KWin's protocol for tests (`org_kde_kwin_fake_input`)."""
+
+    def __init__(self, path):
+        self.socket = socket.socket(socket.AF_UNIX)
+        self.socket.settimeout(10)
+        self.socket.connect(path)
+        self.next = 3
+        self.send(1, 1, struct.pack("=I", 2))  # get_registry
+        self.fake = None
+        self.settle()
+        if not self.fake:
+            raise RuntimeError("KWin has no fake input")
+        self.send(self.fake, 0, self.text("test") + self.text("test"))
+        self.settle()
+
+    @staticmethod
+    def text(text):
+        data = text.encode() + b"\0"
+        return struct.pack("=I", len(data)) + data + bytes(-len(data) % 4)
+
+    def send(self, to, what, data=b""):
+        self.socket.sendall(struct.pack("=II", to, (8 + len(data)) << 16 | what) + data)
+
+    def read(self, size):
+        data = b""
+        while len(data) < size:
+            more = self.socket.recv(size - len(data))
+            if not more:
+                raise RuntimeError("KWin has ended")
+            data += more
+        return data
+
+    def settle(self):
+        """Until KWin has done all that was sent."""
+        done, self.next = self.next, self.next + 1
+        self.send(1, 0, struct.pack("=I", done))
+        while True:
+            source, what = struct.unpack("=II", self.read(8))
+            data = self.read((what >> 16) - 8)
+            if source == done:
+                return
+            if source == 1 and not what & 0xffff:
+                raise RuntimeError(f"KWin: {data}")
+            if source == 2 and b"org_kde_kwin_fake_input\0" in data:
+                self.fake, self.next = self.next, self.next + 1
+                name, version = data[:4], min(4, struct.unpack("=I", data[-4:])[0])
+                self.send(2, 0, name + self.text("org_kde_kwin_fake_input") + struct.pack("=II", version, self.fake))
+
+    def by(self, dx, dy):
+        self.send(self.fake, 1, struct.pack("=ii", int(dx * 256), int(dy * 256)))
+        self.settle()
+
+    def to(self, x, y):
+        self.send(self.fake, 9, struct.pack("=ii", int(x * 256), int(y * 256)))
+        self.settle()
+
+    def keys(self, *codes):
+        """Presses them, and lets them go again."""
+        for down, order in (1, codes), (0, reversed(codes)):
+            for code in order:
+                self.send(self.fake, 10, struct.pack("=II", code, down))
+            self.settle()
+            time.sleep(0.03)
+
+    def push(self, dx, condition, limit):
+        def pushed():
+            self.by(dx, 0)
+            return condition()
+        return comes(pushed, limit)
+
+
+def capture(daemon):
+    return daemon.cli("kvm").partition("capture ")[2].splitlines()[0]
+
+
+def saved(daemon):
+    path = daemon.env["DESKWEAVE_DATA_DIR"] + "/capture.token"
+    if not os.path.exists(path):
+        return ""
+    with open(path) as f:
+        return f.read()
+
+
+def answers(keys, condition):
+    """Presses them until KDE's question is answered: it takes the keyboard when it is drawn."""
+    def answered():
+        for key in keys:
+            hand.keys(key)
+        time.sleep(0.5)
+        return condition()
+    wait("end of the question of KDE", answered, 40)
+
+
+def cross(far, y):
+    """The pointer goes over. Returns where it came in at the other computer."""
+    hand.to(1200, y)
+    time.sleep(0.6)  # the time after which a new push begins
+    if not hand.push(4, driving, 3):
+        return None
+    time.sleep(0.05)
+    return far.where()
+
+
+def heights(far, y, down):
+    came = cross(far, y)
+    left = y / (HEIGHT - 1)
+    check("it comes in where it left", came is not None and abs(came - left) < 0.01, f"{left:.3f} {came}")
+    time.sleep(0.6)  # the edge back is closed for a moment after the pointer came
+    for _ in range(10):
+        hand.by(1, down / 10)
+    wait("motion there", lambda: abs(far.where() - left) > 0.1)
+    left = far.where()
+    check("it comes home", hand.push(-4, lambda: not driving(), 5))
+    # Over again at once: where it comes in now is where it came home.
+    time.sleep(0.6)
+    again = hand.push(4, driving, 3)
+    time.sleep(0.05)
+    check("at the height where it left the other computer", again and abs(far.where() - left) < 0.01, f"{left:.3f} {far.where():.3f}")
+    time.sleep(0.6)
+    check("and home again", hand.push(-4, lambda: not driving(), 5))
+
+
+def enter(far):
+    """The other computer controls this one now."""
+    entered = lines("A", "kvm: entered route")
+    time.sleep(1.1)  # nobody comes in for a second after a hand here ended it
+    far.push(-20, lambda: driving("B"))
+    wait("answer", lambda: lines("A", "kvm: entered route") > entered)
+    for _ in range(5):
+        far.by(-20, 0)
+
+
+def visitor(far):
+    """A hand here pushes at the edge that leads to the computer that controls this one."""
+    enter(far)
+    check("a hand here leads the pointer away", cross(far, 300) is not None and comes(lambda: not driving("B"), 5))
+    time.sleep(0.6)
+    check("and it comes home", hand.push(-4, lambda: not driving(), 5))
+
+
+def lock(locked):
+    """The lock is KDE's own. Only the program that asks for the password is another one, see kde-desktop-test.sh."""
+    saver = ["org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver", "org.freedesktop.ScreenSaver."]
+    ask = lambda what: subprocess.run(["dbus-send", "--session", "--print-reply", f"--dest={saver[0]}", saver[1], saver[2] + what],
+                                      capture_output=True, text=True).stdout
+    if locked:
+        if os.path.exists("/tmp/unlock"):
+            os.remove("/tmp/unlock")
+        ask("Lock")
+    else:
+        open("/tmp/unlock", "w").close()
+    wait("lock" if locked else "unlock", lambda: f"boolean {str(locked).lower()}" in ask("GetActive"))
+
+
+def locked_screen(far):
+    check("the pointer crosses", cross(far, 300) is not None)
+    lock(True)
+    check("KDE is locked: it is home", comes(lambda: not driving(), 5))
+    check("and the pointer stays there", cross(far, 300) is None)
+    enter(far)
+    time.sleep(0.6)
+    far.push(20, lambda: not driving("B"))
+    check("who came from the other computer goes back", not driving())
+    lock(False)
+    check("it is unlocked: the pointer crosses", cross(far, 300) is not None)
+    time.sleep(0.6)
+    check("and comes home", hand.push(-4, lambda: not driving(), 5))
+
+
+def start_kwin():
+    """Gives the process."""
+    global hand
+    path = os.environ["XDG_RUNTIME_DIR"] + "/wayland-try"
+    if os.path.exists(path):
+        os.remove(path)
+    env = dict(QT_QUICK_BACKEND="software", KWIN_WAYLAND_NO_PERMISSION_CHECKS="1")
+    kwin = start("kwin", ["kwin_wayland", "--virtual", "--width", "1280", "--height", str(HEIGHT), "--socket", "wayland-try"], **env)
+    wait("KWin", lambda: os.path.exists(path), 60)
+    hand = Hand(path)
+    return kwin
+
+
+def kwin_again(a, far, kwin):
+    """KWin starts anew, as after a crash, and KDE is locked after that."""
+    kwin.kill()
+    kwin.wait()
+    kwin = start_kwin()
+    check("KWin starts again: it captures", comes(lambda: capture(a).startswith("wayland") and cross(far, 300) is not None, 40), capture(a))
+    lock(True)
+    check("KDE is locked: it is home", comes(lambda: not driving(), 5))
+    check("and the pointer stays there", cross(far, 300) is None)
+    lock(False)
+    check("it is unlocked: the pointer crosses", cross(far, 300) is not None)
+    time.sleep(0.6)
+    check("and comes home", hand.push(-4, lambda: not driving(), 5))
+    before = saved(a)
+    a.process.terminate()
+    a.process.wait()
+    kwin.kill()
+    kwin.wait()
+    a.start()
+    time.sleep(3)
+    start_kwin()
+    check("Weave starts before KWin: it captures", comes(lambda: capture(a).startswith("wayland"), 20), capture(a))
+    check("with the same permission", before and saved(a) == before)
+
+
+def not_saved(a, id_b, far, linked):
+    """A yes that KDE does not keep is no no: after the end of the portal it asks again, and there is a way back."""
+    a.cli("deny", id_b, "control")
+    a.cli("allow", id_b, "control")
+    answers([ENTER], lambda: capture(a).startswith("wayland"))
+    check("a yes without the tick is not saved", not saved(a))
+    wait("link after another yes", linked)
+    subprocess.run(["pkill", "-9", "-f", PORTAL], check=True)
+    check("the portal ends: no capture", comes(lambda: not capture(a).startswith("wayland"), 5), capture(a))
+    enter(far)
+    answers([ENTER], lambda: capture(a).startswith("wayland"))
+    check("the other computer gets back over the edge", far.push(20, lambda: not driving("B")) or not driving("B"))
+
+
+def main():
+    start("pipewire", ["pipewire"])
+    kwin = start_kwin()
+    env = dict(WAYLAND_DISPLAY="wayland-try", QT_QUICK_BACKEND="software", KDE_FULL_SESSION="true", KDE_SESSION_VERSION="6")
+    subprocess.run(["dbus-update-activation-environment", "XDG_CURRENT_DESKTOP=KDE", "XDG_SESSION_TYPE=wayland",
+                    *(f"{k}={v}" for k, v in env.items())], check=True)
+    a, b = Daemon("A", 1826, **env), Daemon("B", 1827, **far_screen())
+    id_a, id_b, linked = pair(a, b)
+    b.cli("allow", id_a, "be-controlled")
+    a.cli("kvm", "place", id_b, "right")
+    far = FarMouse(":77")
+
+    a.cli("allow", id_b, "control")
+    answers([ESCAPE], lambda: "(" in capture(a))
+    wait("link after pairing", linked)
+    check("a no is a no", "said no" in capture(a), capture(a))
+    check("and nothing else is tried", cross(far, 300) is None)
+    # The keys tick "without asking next time", if the question is there from the first one on.
+    for _ in range(5):
+        a.cli("deny", id_b, "control")
+        a.cli("allow", id_b, "control")
+        answers([TAB, SPACE, ENTER], lambda: capture(a).startswith("wayland"))
+        if saved(a):
+            break
+    check("the permission is saved", saved(a))
+    # Each change of what is allowed makes a new link, a moment later.
+    wait("link after the rights", linked)
+
+    for _ in range(int(sys.argv[2])):
+        for y, down in (90, 200), (650, -200):
+            heights(far, y, down)
+
+    a.cli("allow", id_b, "be-controlled")
+    answers([ENTER], lambda: "backend libei" in a.cli("kvm"))
+    b.cli("kvm", "place", id_a, "left")
+    b.cli("allow", id_a, "control")
+    wait("third link", linked)
+    for _ in range(int(sys.argv[2])):
+        visitor(far)
+    locked_screen(far)
+
+    # Again without a question: from here on nobody presses Enter.
+    a.process.terminate()
+    a.process.wait()
+    a.start()
+    check("Weave starts again: it captures", comes(lambda: capture(a).startswith("wayland"), 20), capture(a))
+    wait("link after the start", linked)
+    for what, end in (
+        ("KDE's part of the portal ends", lambda: subprocess.run(["pkill", "-9", "-f", BACKEND], check=True)),
+        ("Meta+Shift+Escape", lambda: hand.keys(META, SHIFT, ESCAPE)),
+    ):
+        check("the pointer crosses", cross(far, 300) is not None)
+        end()
+        check(f"{what}: it is home", comes(lambda: not driving(), 5))
+        check("and crosses again", comes(lambda: cross(far, 300) is not None, 40))
+        check("and comes home", hand.push(-4, lambda: not driving(), 5) or not driving())
+    kwin_again(a, far, kwin)
+    wait("link after another start", linked)
+    check("the pointer crosses", cross(far, 300) is not None)
+    subprocess.run(["pkill", "-9", "-f", PORTAL], check=True)
+    check("the portal ends: it is home", comes(lambda: not driving(), 5))
+    check("and Weave says why", comes(lambda: "portal of the desktop ended" in capture(a), 5), capture(a))
+    a.cli("deny", id_b, "control")
+    a.cli("deny", id_b, "be-controlled")
+    check("nobody controls anybody: the permission is gone", comes(lambda: not saved(a), 5))
+    a.cli("allow", id_b, "be-controlled")
+    answers([ENTER], lambda: "backend libei" in a.cli("kvm"))
+    not_saved(a, id_b, far, linked)
+
+
+run(main)

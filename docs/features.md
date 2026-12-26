@@ -341,8 +341,8 @@ is the first one in the list below. The list of all is in the app and in `deskwe
 
 An edge opens only when both computers allow it, so the pointer never gets stuck there.
 
-Push the pointer against that edge for a moment, and it goes over, at the height where you push. From a computer with KDE, sway or a similar desktop, or with
-GNOME 47, 51.0 or 51.1, it always arrives in the middle for now. Push it back the same way, or:
+Push the pointer against that edge for a moment, and it goes over, at the height where you push. From a computer with sway or a similar desktop, or with
+GNOME 47, 51.0 or 51.1 or KDE Plasma 5, it always arrives in the middle for now. Push it back the same way, or:
 
 | Keys | What they do |
 |---|---|
@@ -360,9 +360,9 @@ there as always. That ends the control, and the pointer goes over. If `control` 
 computer there, only the control ends. Such a push does not count while the other computer holds a
 key or a button or has Scroll Lock on, or within a quarter of a second after its mouse or keyboard was used.
 So a mouse over there that trembles on its table keeps the pointer here, too. Files that you drag
-stay here then. This was tried on GNOME and sway. KDE goes the same way, but it was not tried there.
-On KDE and sway, the first key that the other computer sends during such a push can get lost, and one that it
-lets go can stay pressed here until it is pressed again. On GNOME neither happens.
+stay here then. This was tried on GNOME, KDE and sway.
+On sway, the first key that the other computer sends during such a push can get lost, and one that it
+lets go can stay pressed here until it is pressed again. On GNOME and KDE neither happens.
 
 If the desktop of the computer that is controlled hangs, on GNOME, KDE, sway and the like, what you type arrives when it goes on, if that takes less than 5 seconds.
 After that your pointer comes back, so that nothing lands in another program later, and what you typed meanwhile may be lost. Go over the edge again
@@ -372,6 +372,8 @@ When a computer with GNOME is locked, nobody can control it from another one. Af
 If you stop the control in the bar at the top of GNOME, it stays off until you turn it on again in Weave on that computer, or Weave starts there again. `pause on` and then `pause off` turns it on again, too. Only if you lock the screen in the same second, it can come back after the unlock: GNOME does not tell the two apart. After each lock GNOME
 up to 51.1 asks again whether Weave may capture the input, as it does at each start. From 51.2 on it asks once, if you leave "Remember this selection" ticked: after that Weave
 starts, and comes back after a lock, without a question. When nobody may control this computer any more, Weave forgets that permission, on KDE as well: GNOME or KDE asks again when you allow it the next time. KDE and sway let a computer be controlled while it is locked, too.
+KDE Plasma asks at each start, too. A new one (tried on 6.8.4) does not ask again if you tick "Allow the application to do this without asking next time" in the question.
+When GNOME or KDE Plasma 6 locks the screen, also by itself, the pointer comes home. It goes over the edge again after the unlock.
 
 GNOME and KDE ask you once whether Weave may control the computer. sway, labwc, Hyprland and the like never ask: there `be-controlled` in Weave is the only lock on that door. It is off
 for each new device. Give it only to a computer that you trust: with it, whoever sits there can type here whatever you could.
