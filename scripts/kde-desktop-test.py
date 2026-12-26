@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Run by kde-desktop-test.sh, which says what this is."""
+import ctypes
 import os
 import socket
 import struct
@@ -7,7 +8,7 @@ import subprocess
 import sys
 import time
 
-from desktop_test import Daemon, FarMouse, check, comes, driving, far_screen, lines, pair, run, start, wait
+from desktop_test import FAR_HEIGHT, Daemon, FarMouse, check, comes, driving, far_screen, lines, pair, run, start, takes_back, wait
 
 HEIGHT = 720
 ENTER, ESCAPE, TAB, SPACE, SHIFT, META = 28, 1, 15, 57, 42, 125
@@ -71,6 +72,10 @@ class Hand:
         self.send(self.fake, 9, struct.pack("=ii", int(x * 256), int(y * 256)))
         self.settle()
 
+    def button(self, down):
+        self.send(self.fake, 2, struct.pack("=II", 272, down))
+        self.settle()
+
     def keys(self, *codes):
         """Presses them, and lets them go again."""
         for down, order in (1, codes), (0, reversed(codes)):
@@ -108,13 +113,17 @@ def answers(keys, condition):
     wait("end of the question of KDE", answered, 40)
 
 
+def is_at(far, height):
+    return abs(far.where() - height) < 0.01
+
+
 def cross(far, y):
     """The pointer goes over. Returns where it came in at the other computer."""
     hand.to(1200, y)
     time.sleep(0.6)  # the time after which a new push begins
     if not hand.push(4, driving, 3):
         return None
-    time.sleep(0.05)
+    comes(lambda: is_at(far, y / (HEIGHT - 1)), 2)
     return far.where()
 
 
@@ -125,14 +134,13 @@ def heights(far, y, down):
     time.sleep(0.6)  # the edge back is closed for a moment after the pointer came
     for _ in range(10):
         hand.by(1, down / 10)
-    wait("motion there", lambda: abs(far.where() - left) > 0.1)
-    left = far.where()
+    left += down / (FAR_HEIGHT - 1)
+    wait("the whole motion there", lambda: is_at(far, left))
     check("it comes home", hand.push(-4, lambda: not driving(), 5))
     # Over again at once: where it comes in now is where it came home.
     time.sleep(0.6)
     again = hand.push(4, driving, 3)
-    time.sleep(0.05)
-    check("at the height where it left the other computer", again and abs(far.where() - left) < 0.01, f"{left:.3f} {far.where():.3f}")
+    check("at the height where it left the other computer", again and comes(lambda: is_at(far, left), 2), f"{left:.3f} {far.where():.3f}")
     time.sleep(0.6)
     check("and home again", hand.push(-4, lambda: not driving(), 5))
 
@@ -140,9 +148,8 @@ def heights(far, y, down):
 def enter(far):
     """The other computer controls this one now."""
     entered = lines("A", "kvm: entered route")
-    time.sleep(1.1)  # nobody comes in for a second after a hand here ended it
-    far.push(-20, lambda: driving("B"))
-    wait("answer", lambda: lines("A", "kvm: entered route") > entered)
+    # After a hand here ended it, it has to wait.
+    far.push(-20, lambda: lines("A", "kvm: entered route") > entered)
     for _ in range(5):
         far.by(-20, 0)
 
@@ -153,6 +160,62 @@ def visitor(far):
     check("a hand here leads the pointer away", cross(far, 300) is not None and comes(lambda: not driving("B"), 5))
     time.sleep(0.6)
     check("and it comes home", hand.push(-4, lambda: not driving(), 5))
+
+
+class Window:
+    """A small one of a program under XWayland, wherever KDE puts it. It knows whether KDE has told it that a button was let go."""
+
+    def __init__(self):
+        wait("XWayland", self.displays)
+        self.x = ctypes.CDLL("libX11.so.6")
+        for name in "XOpenDisplay", "XDefaultRootWindow", "XCreateSimpleWindow":
+            getattr(self.x, name).restype = ctypes.c_void_p
+        self.display = ctypes.c_void_p(self.x.XOpenDisplay(self.displays()[0].encode()))
+        root = ctypes.c_void_p(self.x.XDefaultRootWindow(self.display))
+        self.id = ctypes.c_void_p(self.x.XCreateSimpleWindow(self.display, root, 0, 0, 200, 200, 0, 0, 0))
+        self.x.XSelectInput(self.display, self.id, 1 << 2 | 1 << 3)  # the button is pressed, and let go
+        self.x.XMapWindow(self.display, self.id)
+        self.root = root
+
+    def middle(self):
+        x, y, child = ctypes.c_int(), ctypes.c_int(), ctypes.c_ulong()
+        self.x.XTranslateCoordinates(self.display, self.id, self.root, 100, 100, *map(ctypes.byref, (x, y, child)))
+        return x.value, y.value
+
+    @staticmethod
+    def displays():
+        # KWin also makes a second one, where nobody answers.
+        return sorted(":" + name[1:] for name in os.listdir("/tmp/.X11-unix") if name != "X77" and name[1:].isdigit())
+
+    def holds(self):
+        root, child, at, state = ctypes.c_ulong(), ctypes.c_ulong(), ctypes.c_int(), ctypes.c_uint()
+        self.x.XQueryPointer(self.display, self.id, ctypes.byref(root), ctypes.byref(child), *[ctypes.byref(at)] * 4, ctypes.byref(state))
+        return bool(state.value & 1 << 8)
+
+
+def held_button():
+    """What is held goes over with the pointer, and is let go at home."""
+    window = Window()
+
+    def takes():
+        hand.to(*window.middle())
+        hand.button(True)
+        return comes(window.holds, 0.5) or hand.button(False)
+
+    def knows():
+        x, y = window.middle()
+        hand.to(x + 1, y)
+        hand.to(x, y)
+        return not window.holds()
+
+    for _ in range(3):
+        wait("the window holds the button", takes)
+        check("a held button crosses", hand.push(20, driving, 5))
+        hand.button(False)
+        check("let go there: it is home", comes(lambda: not driving(), 5))
+        # XWayland hears of it when the pointer comes in again, which KDE does not allow while it believes that a button is held.
+        check("and KDE knows", comes(knows, 3))
+    window.x.XCloseDisplay(window.display)
 
 
 def lock(locked):
@@ -191,7 +254,7 @@ def start_kwin():
     if os.path.exists(path):
         os.remove(path)
     env = dict(QT_QUICK_BACKEND="software", KWIN_WAYLAND_NO_PERMISSION_CHECKS="1")
-    kwin = start("kwin", ["kwin_wayland", "--virtual", "--width", "1280", "--height", str(HEIGHT), "--socket", "wayland-try"], **env)
+    kwin = start("kwin", ["kwin_wayland", "--virtual", "--width", "1280", "--height", str(HEIGHT), "--socket", "wayland-try", "--xwayland"], **env)
     wait("KWin", lambda: os.path.exists(path), 60)
     hand = Hand(path)
     return kwin
@@ -275,6 +338,9 @@ def main():
     wait("third link", linked)
     for _ in range(int(sys.argv[2])):
         visitor(far)
+    enter(far)
+    takes_back(far, hand.by)
+    held_button()
     locked_screen(far)
 
     # Again without a question: from here on nobody presses Enter.
@@ -292,12 +358,16 @@ def main():
         check(f"{what}: it is home", comes(lambda: not driving(), 5))
         check("and crosses again", comes(lambda: cross(far, 300) is not None, 40))
         check("and comes home", hand.push(-4, lambda: not driving(), 5) or not driving())
+    enter(far)
+    far.push(20, lambda: not driving("B"))
+    check("the other computer controls this one again, too", not driving("B"))
     kwin_again(a, far, kwin)
     wait("link after another start", linked)
     check("the pointer crosses", cross(far, 300) is not None)
     subprocess.run(["pkill", "-9", "-f", PORTAL], check=True)
     check("the portal ends: it is home", comes(lambda: not driving(), 5))
-    check("and Weave says why", comes(lambda: "portal of the desktop ended" in capture(a), 5), capture(a))
+    # If KWin ends the capture before the bus says that the portal is gone, Weave begins another one at once.
+    check("and Weave says why, or goes on", comes(lambda: "portal of the desktop ended" in capture(a) or cross(far, 300) is not None, 5), capture(a))
     a.cli("deny", id_b, "control")
     a.cli("deny", id_b, "be-controlled")
     check("nobody controls anybody: the permission is gone", comes(lambda: not saved(a), 5))

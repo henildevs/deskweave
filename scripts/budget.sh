@@ -35,11 +35,11 @@ fi
 OS="$(uname -s)"
 ARCH="$(uname -m)"
 
-MAX_CLI_BYTES=2621440
+MAX_CLI_BYTES=491520
 MAX_CPU_MS=20
 if [[ "$OS" == "Linux" ]]; then
   # Linux links the libraries for the desktop's portals and for Wayland input, macOS does not.
-  MAX_DAEMON_BYTES=5767168
+  MAX_DAEMON_BYTES=5242880
   # Total RSS is mostly the program file itself, which the system can drop at any time, and swings by
   # several 100 KiB from run to run (6688 to 7180 for one daemon in five runs): a backstop. What the
   # daemon allocates itself (RssAnon) is the strict, repeatable limit.
@@ -56,7 +56,7 @@ elif [[ "$OS" == "Darwin" ]]; then
   # The icon in the menu bar needs the part of macOS for menus: 4.5 to 5 MB of its own (footprint), the rest is shared.
   MAX_ICON_BYTES=360448
   MAX_ICON_OWN_KIB=5632
-  MAX_ICON_RSS_KIB=27008
+  MAX_ICON_RSS_KIB=24576
   MAX_ICON_CPU_MS=30
 else
   echo "error: unsupported OS: ${OS}" >&2
@@ -195,7 +195,9 @@ if [[ "$OS" == "Linux" && "$KIND" != "minimal" ]]; then
 fi
 
 if [[ "$KIND" == "window" ]]; then
-  check "Window: file size" "$(wc -c < "$WINDOW_BIN" | tr -d '[:space:]')" "<=" 9961472 bytes
+  # Measured: 5.95 MB on a Mac, 9.6 MB on Linux.
+  case "$OS" in Darwin) max=6553600 ;; *) max=9961472 ;; esac
+  check "Window: file size" "$(wc -c < "$WINDOW_BIN" | tr -d '[:space:]')" "<=" "$max" bytes
   start idle
   wait_for "daemon 'idle'" ready idle
   if [[ "$OS" == "Darwin" ]]; then  # CI cannot press a window on a Mac reliably, but it can open one
@@ -240,7 +242,7 @@ if [[ "$KIND" == "window" ]]; then
   }
   opens window "$WINDOW_BIN"
   sleep 3
-  check "Window: memory (PSS)" "$(awk '$1 == "Pss:" {print $2}' "/proc/${pid}/smaps_rollup")" "<=" 20480 KiB
+  check "Window: memory (PSS)" "$(awk '$1 == "Pss:" {print $2}' "/proc/${pid}/smaps_rollup")" "<=" 16384 KiB
   before="$(read_cpu_ms "$pid")"
   check "Window: CPU time to start" "$before" "<=" 200 ms
   woken="$(wakeups "$pid")"
@@ -351,7 +353,16 @@ if [[ "$OS" == "Darwin" && -z "$KIND" ]]; then
   check "\`deskweave-icon\` file size" "$(wc -c < "$ICON_BIN" | tr -d '[:space:]')" "<=" "$MAX_ICON_BYTES" bytes
   check "Icon: own memory (footprint)" "$((${own:-99999999} / 1024))" "<=" "$MAX_ICON_OWN_KIB" KiB
   check "Icon: total memory (RSS)" "$(ps -o rss= -p "$pid" | tr -d '[:space:]')" "<=" "$MAX_ICON_RSS_KIB" KiB
-  check "Icon: CPU time over 30 s" "$(($(read_cpu_ms "$pid") - icon_cpu))" "<=" "$MAX_ICON_CPU_MS" ms
+  used="$(($(read_cpu_ms "$pid") - icon_cpu))"
+  # A new runner tells all programs once, some minutes after its start, that the look of the desktop has changed. Then macOS draws
+  # our icon again: 50 and 130 ms. An icon that does not rest is over the limit the second time, too.
+  if ((used > MAX_ICON_CPU_MS)); then
+    rows+=("| Icon: CPU time over 30 s, the first time | ${used} ms | <= ${MAX_ICON_CPU_MS} ms | measured again |")
+    icon_cpu="$(read_cpu_ms "$pid")"
+    sleep 30
+    used="$(($(read_cpu_ms "$pid") - icon_cpu))"
+  fi
+  check "Icon: CPU time over 30 s" "$used" "<=" "$MAX_ICON_CPU_MS" ms
 fi
 # Every daemon stops when it is told to, with exit code 0.
 for name in $DAEMONS; do

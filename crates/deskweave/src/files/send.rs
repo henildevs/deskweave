@@ -426,6 +426,13 @@ impl Files {
                 );
                 Reason::new("no_answer", text)
             }
+            (PayloadError::Io(e), _) if is_hung_up(&e) => {
+                let what = if size.is_some() { "file" } else { "folder" };
+                let text = format!(
+                    "the device did not take the {what}. It may have been cancelled there."
+                );
+                Reason::new("not_taken", text)
+            }
             (e, _) => Reason::new("broken_off", e.to_string()),
         })?;
         if matches!(content, Content::Folder(_)) {
@@ -507,6 +514,15 @@ async fn in_time<T>(wait: Duration, io: impl Future<Output = io::Result<T>>) -> 
         }),
         Err(_) => Err(Reason::new("timeout", "the device does not answer")),
     }
+}
+
+/// As a cancel there does it. Silence or a wrong certificate is something else.
+fn is_hung_up(e: &io::Error) -> bool {
+    use io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, UnexpectedEof};
+    matches!(
+        e.kind(),
+        UnexpectedEof | ConnectionReset | ConnectionAborted | BrokenPipe
+    )
 }
 
 fn is_off() -> Refusal {

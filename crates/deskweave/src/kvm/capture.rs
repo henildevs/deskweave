@@ -9,7 +9,7 @@ use std::sync::{Arc, atomic::AtomicBool};
 use super::carry::{self, Taking};
 use super::crossing::Held;
 use super::lane::EventKind;
-use super::receiver::Edge;
+use super::receiver::{Edge, InjectOp};
 use crate::features::Reason;
 
 /// What a capture reports.
@@ -44,13 +44,13 @@ pub enum Captured {
     TakeAgain(Edge, f64),
     /// Home has the input again, and Escape has to be pressed there: it ends what is dragged.
     Escape,
-    /// While driven: this key came to us, and home does not know of it. Only our own portal says it.
-    Swallowed {
-        code: u16,
-        pressed: bool,
-    },
+    /// While driven: this key, or this button that was let go, came to us, and home does not know of it. Only our own portal says it.
+    Swallowed(InjectOp),
     /// Home has the input again, so what is injected gets there: see [`Capture::is_away`].
     Home,
+    /// The window is gone that covered the whole screen and kept the pointer here (X11).
+    #[cfg(target_os = "linux")]
+    Uncovered,
     /// The input is no longer ours, for this reason.
     Lost(Reason),
     /// The capture ended, and cannot be used any more.
@@ -62,7 +62,7 @@ pub enum Captured {
     /// The screens or the edges have changed, and this desktop needs a new capture for that.
     Anew,
     /// The desktop ended it, because of a lock or because somebody stopped it. Another one would begin without a question
-    /// (GNOME from 51.2 on).
+    /// (GNOME from 51 on).
     #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
     Ended,
 }
@@ -210,18 +210,6 @@ impl Capture {
         }
     }
 
-    /// Whether [`Self::watch`] may wait for an answer of the user.
-    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
-    pub fn may_ask(&self, watch: &Watch) -> bool {
-        match self {
-            #[cfg(target_os = "linux")]
-            Self::Wayland(c) => c.may_ask(watch),
-            #[cfg(test)]
-            Self::Recording(r) => r.asks.get() && *r.watched.borrow() != *watch,
-            _ => false,
-        }
-    }
-
     /// Watches these edges from now on. An error means that the capture no longer works.
     pub async fn watch(&mut self, watch: &Watch) -> Result<(), Reason> {
         match self {
@@ -246,7 +234,7 @@ impl Capture {
     pub async fn start(&mut self) -> Result<(), Reason> {
         match self {
             #[cfg(target_os = "linux")]
-            Self::X11(c) => c.start().await.map_err(Reason::from),
+            Self::X11(c) => c.start().await,
             #[cfg(target_os = "linux")]
             Self::Wayland(c) => c.start().map_err(Reason::from),
             #[cfg(target_os = "macos")]
@@ -437,8 +425,6 @@ pub mod tests {
         pub came_in: Rc<std::cell::Cell<Option<(super::Edge, f64)>>>,
         pub is_wayland: Rc<std::cell::Cell<bool>>,
         pub is_away: Rc<std::cell::Cell<bool>>,
-        /// It asks the user before it takes other edges.
-        pub asks: Rc<std::cell::Cell<bool>>,
         pub is_scroll_lock_on: Rc<std::cell::Cell<bool>>,
         #[cfg(feature = "drag")]
         pub system: Rc<RefCell<Option<std::sync::Arc<dyn super::super::carry::System>>>>,
@@ -457,7 +443,6 @@ pub mod tests {
 
         pub fn watch(&self, watch: &Watch) -> Result<(), String> {
             *self.watched.borrow_mut() = watch.clone();
-            self.asks.set(false);
             match self.refuses.borrow().clone() {
                 Some(reason) => Err(reason.text),
                 None => Ok(()),

@@ -141,6 +141,9 @@ pub enum KvmCtl {
     /// The screen is unlocked.
     #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
     CaptureMayBegin,
+    /// The portal had ended it. Nobody stopped it.
+    #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+    CaptureAgain,
     CaptureFailed(Reason),
     /// What became of the drag that pushed at an edge.
     #[cfg(feature = "drag")]
@@ -622,6 +625,8 @@ impl KvmManager {
                 }
                 if again.capture {
                     self.sending.stopped = false;
+                    #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+                    self.again.counts_anew();
                 }
                 self.apply_config(config).await;
                 self.waiting.push(reply);
@@ -645,6 +650,12 @@ impl KvmManager {
             #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
             KvmCtl::CaptureMayBegin => {
                 (self.sending.stopped, self.sending.failed) = (false, false);
+                self.update_capture().await;
+            }
+            #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+            KvmCtl::CaptureAgain => {
+                // `stopped` says that a person did not want it any more in the meantime.
+                self.sending.failed = false;
                 self.update_capture().await;
             }
             KvmCtl::CaptureFailed(reason) => self.capture_failed(reason).await,
@@ -746,6 +757,7 @@ impl KvmManager {
         let ops = self.end_sessions();
         self.apply_ops(&ops).await;
         self.give_release().await;
+        self.lets_go_at_home().await;
         self.close_backend("receive off".to_owned()).await;
         self.check_driven().await;
     }
@@ -845,6 +857,7 @@ impl KvmManager {
             // nothing may arrive from a computer that was just refused.
             if peer.receiver.has_come_in() {
                 self.backend.forget_waiting();
+                self.sending.forget_waiting();
             }
             self.backend.clear_scroll();
             self.apply_ops(&ops).await;
@@ -911,12 +924,9 @@ impl KvmManager {
                     debug!("kvm: ignoring enter from {device_id}: driving another computer");
                     return;
                 }
-                if self.sending.was_taken_back(now) {
+                if let Some(body) = self.sending.refuses(device_id, now) {
                     debug!("kvm: refusing enter from {device_id}: this computer is in use");
-                    self.send_tls(
-                        device_id,
-                        Packet::kvm(packet::TYPE_KVM_RETURN, route, json!({})),
-                    );
+                    self.send_tls(device_id, Packet::kvm(packet::TYPE_KVM_RETURN, route, body));
                     return;
                 }
                 if let Some(reason) = self.backend.hindrance() {

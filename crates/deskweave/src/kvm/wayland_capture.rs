@@ -2,8 +2,7 @@
 // Derived from TwinDesk (GPL-3.0-only) @ 1004343: linux-helper/src/capture.c
 
 //! Input capture on Wayland: with `edge_portal.rs` on GNOME and KDE, and else with Lan Mouse's
-//! `input-capture`, which has the InputCapture portal (Hyprland) or layer-shell (sway and other
-//! wlroots, KDE 5.27). The pointer is taken as soon as it touches an edge, so until a push has crossed,
+//! `input-capture` through layer-shell (Hyprland, sway and other wlroots, KDE 5.27). The pointer is taken as soon as it touches an edge, so until a push has crossed,
 //! everything here must be ready to give it back.
 
 use std::mem::ManuallyDrop;
@@ -16,9 +15,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 use futures_core::Stream;
-use input_capture::{
-    CaptureCreationError, CaptureError, CaptureEvent, CaptureHandle, InputCapture, Position,
-};
+use input_capture::{CaptureError, CaptureEvent, CaptureHandle, InputCapture, Position};
 use input_event::{Event, KeyboardEvent, PointerEvent};
 use log::{debug, info, warn};
 #[cfg(feature = "drag")]
@@ -34,7 +31,7 @@ use super::edge_portal::Portal;
 use super::keys::KEY_ESC;
 use super::keys::repeats;
 use super::lane::{EventKind, ScrollAxis};
-use super::receiver::Edge;
+use super::receiver::{Edge, InjectOp};
 use super::wayland_held::{Entered, Home, LIMIT, held_at_home};
 #[cfg(feature = "drag")]
 use super::wayland_held::{READ_WAIT, dragged_list};
@@ -48,6 +45,13 @@ const LEFT_BUTTON: u16 = 0x110;
 /// it is taken for that, and later for a hand. On GNOME ours came back within 1 ms, and within 44 ms on a
 /// computer with far too much to do.
 const OURS: Duration = Duration::from_millis(250);
+/// While the other computer never stops, only a look says whether there is a hand, too: what comes from there waits, so what still moves
+/// after [`OURS`] is a hand. A look ends when nothing moves for this long, which is soon if there is none.
+const LOOK: Duration = Duration::from_millis(40);
+/// Or this long after [`OURS`].
+const LOOK_END: Duration = Duration::from_millis(400);
+/// From the begin of a look to the next one. The other pointer stands still for a moment in each.
+const LOOK_AGAIN: Duration = Duration::from_millis(300);
 
 const TERMINATE_TRY: Duration = Duration::from_millis(100);
 const TERMINATE_TRIES: u32 = 15;
@@ -101,6 +105,8 @@ enum Mode {
     Free,
     /// It is at the edge, and is let go if nothing comes until then.
     Pushing(Edge, Instant),
+    /// It is at the edge, while the other computer moves it. Until then something must move, and from the second one on it is a hand.
+    Looking(Instant, Instant),
     Driving,
     /// A button was let go while we had the input, and home still believes that it is held.
     Repairing(Repair),
@@ -135,8 +141,7 @@ const TAKES: [(f64, u64); 6] = [
 /// How long it waits for its own press. If that came later, when the input is given back already,
 /// a program at home would see a click, so a desktop that stands still for a moment gets the time.
 const OWN_PRESS: Duration = Duration::from_secs(1);
-/// The input counts as given back when the edge has not taken it again for this long. The library
-/// does not say when the desktop has done it, and the hand may still push.
+/// The input counts as given back when the edge has not taken it again for this long: the hand may still push.
 const QUIET: Duration = Duration::from_millis(30);
 /// And if the hand never stops pushing, the button is let go after this.
 const GIVE_BACK: Duration = Duration::from_secs(1);
@@ -268,9 +273,10 @@ pub struct WaylandCapture {
     watch: Watch,
     mode: Mode,
     held: Held,
-    /// Asks whether home holds a button. Only on GNOME: elsewhere a held button is not noticed, and
-    /// nothing is repaired.
+    /// Asks whether home holds a button. Only on GNOME: elsewhere the pointer crosses with it.
     ask: Option<Ask>,
+    /// A button that was pressed at home and let go over there is let go at home, too.
+    repairs: bool,
     /// Asked for this push, and not answered yet.
     asking: Option<Answer>,
     /// The pointer did not get into the one at this edge. It goes at this time.
@@ -288,6 +294,8 @@ pub struct WaylandCapture {
     edge: Edge,
     /// When something of the computer that drives this one was injected last.
     injected: Option<Instant>,
+    /// Before this there is no other look.
+    look_from: Option<Instant>,
     /// Where it came in last, and when.
     came_in: Option<(Instant, Edge, f64)>,
     drag: Drag,
@@ -340,6 +348,7 @@ fn is_on(desktop: &str, wanted: &str) -> bool {
 }
 
 /// See [`WaylandCapture::ask`].
+#[cfg_attr(not(feature = "kvm-portal"), allow(dead_code))]
 fn asks_home(desktop: &str) -> Option<Ask> {
     let ask: Ask = |edge| Box::pin(held_at_home(None, edge, LIMIT));
     is_on(desktop, "GNOME").then_some(ask)
@@ -349,40 +358,44 @@ impl WaylandCapture {
     pub async fn open() -> Result<Self, Reason> {
         info!("kvm: on GNOME and KDE the desktop may ask now whether it may capture the input");
         let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-        let ask = asks_home(&desktop);
         #[cfg(feature = "kvm-portal")]
         if (is_on(&desktop, "GNOME") || is_on(&desktop, "KDE"))
             && let Ok(bus) = crate::dbus::bus_path()
             && let token = super::remote_desktop::Token::of_capture()?
             && let Some(portal) = Portal::open(&bus, &token, !is_on(&desktop, "GNOME")).await?
         {
-            return Ok(Self::with(Inner::Portal(Box::new(portal)), ask));
+            return Ok(Self::on(&desktop, Inner::Portal(Box::new(portal))));
         }
-        // It tries the portal, then layer-shell, but not if the user said no.
+        // Layer-shell, which asks nobody.
         let inner = InputCapture::new(None).await.map_err(|e| {
-            // Its only other error is that the user said no.
-            let why = match e {
-                CaptureCreationError::NoAvailableBackend => "not_possible",
-                _ => "portal_refused",
-            };
             let text = if cfg!(feature = "kvm-portal") {
                 e.to_string()
             } else {
                 format!("this program was built without portal support; {e}")
             };
-            Reason::new(why, text)
+            Reason::new("not_possible", text)
         })?;
-        Ok(Self::with(
-            Inner::Library(Box::new(Library::new(inner))),
-            ask,
-        ))
+        let inner = Inner::Library(Box::new(Library::new(inner)));
+        Ok(Self::on(&desktop, inner))
+    }
+
+    fn on(desktop: &str, inner: Inner) -> Self {
+        let ask = match inner {
+            Inner::Library(_) => None,
+            #[cfg(feature = "kvm-portal")]
+            Inner::Portal(_) => asks_home(desktop),
+        };
+        let mut capture = Self::with(inner, ask);
+        // Nothing there says that a button is held, so the pointer crosses with it.
+        capture.repairs |= is_on(desktop, "KDE");
+        capture
     }
 
     fn with(inner: Inner, ask: Option<Ask>) -> Self {
         Self {
             #[cfg(feature = "drag")]
             drag: Drag {
-                is_possible: ask.is_some() && !matches!(inner, Inner::Library(_)),
+                is_possible: ask.is_some(),
                 ends: mpsc::unbounded_channel(),
                 asked: None,
                 ending: None,
@@ -394,6 +407,7 @@ impl WaylandCapture {
             watch: Watch::default(),
             mode: Mode::Free,
             held: Held::default(),
+            repairs: ask.is_some(),
             ask,
             asking: None,
             strip: None,
@@ -404,23 +418,10 @@ impl WaylandCapture {
             missed: Vec::new(),
             edge: Edge::Left,
             injected: None,
+            look_from: None,
             came_in: None,
             #[cfg(all(feature = "kvm-portal", feature = "notifications"))]
             say_stuck: || drop(tokio::task::spawn_local(crate::notify::linux::say_stuck())),
-        }
-    }
-
-    /// Whether [`Self::watch`] may wait for an answer of the user: through a portal the library asks for each other set of
-    /// edges, and also when one goes.
-    pub fn may_ask(&self, watch: &Watch) -> bool {
-        match &self.inner {
-            #[cfg(feature = "kvm-portal")]
-            Inner::Portal(_) => false,
-            Inner::Library(library) => {
-                let edges = edges(watch);
-                let has = |edge: &Edge| library.handles.iter().any(|(_, e)| e == edge);
-                edges.len() != library.handles.len() || !edges.iter().all(has)
-            }
         }
     }
 
@@ -498,14 +499,16 @@ impl WaylandCapture {
         match &self.inner {
             #[cfg(feature = "kvm-portal")]
             Inner::Portal(portal) => portal.is_away(),
-            Inner::Library(_) => false,
+            Inner::Library(_) => matches!(self.mode, Mode::Looking(..)),
         }
     }
 
-    /// The computer that drives this one is about to send something, so a push here ends. With our own
-    /// portal it waits until home has the input. With the library its first motion or key can get lost,
-    /// and a key can hang.
+    /// The computer that drives this one is about to send something, so a push here ends. With the portal it waits until home
+    /// has the input. With the library, on sway and its like, its first motion or key can get lost, and a key can hang.
     pub async fn injected(&mut self) {
+        if matches!(self.mode, Mode::Looking(..)) {
+            return; // It waits.
+        }
         self.injected = Some(Instant::now());
         if matches!(self.mode, Mode::Pushing(..)) {
             self.release().await;
@@ -666,6 +669,7 @@ impl WaylandCapture {
         loop {
             let until = match self.mode {
                 Mode::Pushing(_, until) => Some(until),
+                Mode::Looking(until, hand) => Some(until.min(hand + LOOK_END)),
                 Mode::Repairing(repair) => Some(repair.until),
                 _ => None,
             };
@@ -734,6 +738,10 @@ impl WaylandCapture {
                     continue;
                 }
                 () = super::service::wait_deadline(until) => {
+                    if matches!(self.mode, Mode::Looking(..)) {
+                        self.release().await;
+                        return Captured::Home; // What waits may go on.
+                    }
                     match self.repair(Seen::Time).await {
                         Some(captured) => return captured,
                         None => self.release().await,
@@ -769,18 +777,17 @@ impl WaylandCapture {
                 // Soon after something was injected it can be from there, also when the other computer has just
                 // left with a key held. Later it is a hand, which gets the input back with its first key.
                 Ok(Told::Input(Event::Keyboard(KeyboardEvent::Key { key, state, .. })))
-                    if self.mode != Mode::Driving
-                        && self.injected.is_some_and(|at| at.elapsed() < OURS)
-                        && self.is_away() =>
+                    if self.mode != Mode::Driving && self.is_ours() && self.is_away() =>
                 {
                     let pressed = state != 0;
                     let code = u16::try_from(key).ok();
-                    code.map(|code| Captured::Swallowed { code, pressed })
+                    code.map(|code| Captured::Swallowed(InjectOp::Key { code, pressed }))
                 }
                 Ok(Told::Input(event)) => match (self.button(&event).await, self.mode) {
                     (Some(captured), _) => Some(captured),
                     (_, Mode::Free | Mode::Repairing(_)) => None,
                     (_, Mode::Pushing(edge, _)) => self.push(edge, event).await,
+                    (_, Mode::Looking(_, hand)) => self.look(hand, &event).await,
                     (_, Mode::Driving) => captured(event),
                 },
             };
@@ -788,6 +795,11 @@ impl WaylandCapture {
                 return captured;
             }
         }
+    }
+
+    /// What comes now can be from the other computer.
+    fn is_ours(&self) -> bool {
+        self.injected.is_some_and(|at| at.elapsed() < OURS)
     }
 
     /// Looks for a button that is let go here, but was pressed at home.
@@ -804,7 +816,9 @@ impl WaylandCapture {
             self.pressed.swap_remove(ours);
             return None;
         }
-        self.ask?;
+        if !self.repairs {
+            return None;
+        }
         #[cfg(feature = "drag")]
         if self.drag.ending.is_some() {
             if self.mode == Mode::Free {
@@ -818,6 +832,11 @@ impl WaylandCapture {
         if matches!(self.mode, Mode::Repairing(_)) {
             self.missed.push(button);
             return None;
+        }
+        if self.mode != Mode::Driving && self.is_ours() {
+            // Not the repair, which holds the pointer at the edge: who goes on clicking over there would begin it again and again.
+            let (code, pressed) = (button, false);
+            return Some(Captured::Swallowed(InjectOp::Button { code, pressed }));
         }
         let captured = self.mode != Mode::Free;
         self.mode = Mode::Repairing(Repair::new(button, captured, Instant::now()));
@@ -924,8 +943,30 @@ impl WaylandCapture {
             return None;
         }
         let place = self.place();
-        self.release().await;
+        let is_ours = self.watch.driven && self.watch.hand.contains(&edge) && !self.is_locked();
+        if is_ours && self.look_from <= Some(now) {
+            self.look_from = Some(now + LOOK_AGAIN);
+            self.mode = Mode::Looking(now + LOOK, now + OURS);
+        } else {
+            self.release().await;
+        }
         (self.watch.driven && self.watch.back == Some(edge)).then_some(Captured::AtBackEdge(place))
+    }
+
+    /// Input while it is not known whether there is a hand.
+    async fn look(&mut self, hand: Instant, event: &Event) -> Option<Captured> {
+        match *event {
+            Event::Pointer(PointerEvent::Motion { dx, dy, .. }) => {
+                let now = Instant::now();
+                self.mode = Mode::Looking(now + LOOK, hand);
+                (now >= hand).then_some(Captured::Motion { dx, dy })
+            }
+            Event::Keyboard(KeyboardEvent::Modifiers { .. }) => None,
+            _ => {
+                self.release().await;
+                Some(Captured::Home)
+            }
+        }
     }
 
     /// Input while the pointer is at the edge, but has not crossed.
@@ -1151,7 +1192,7 @@ mod tests {
     const LEFT: u16 = 0x110;
     const RIGHT: u16 = 0x111;
 
-    /// On GNOME, with a library that captures nothing.
+    /// It asks as on GNOME, but captures nothing.
     async fn gnome(ask: Ask) -> WaylandCapture {
         let backend = input_capture::Backend::Dummy;
         let inner = InputCapture::new(Some(backend)).await.expect("dummy");
@@ -1247,27 +1288,6 @@ mod tests {
             assert_eq!(self.button(&button(button_, 1)).await, None);
             assert_eq!(self.held, Held::default(), "the input is given back");
             assert_eq!(self.soon().await, Captured::GiveRelease(button_));
-        }
-    }
-
-    /// The library waits for the answer, so the rest must not wait for the library.
-    #[tokio::test]
-    async fn the_library_may_ask_for_each_other_set_of_edges() {
-        use Edge::{Left, Right};
-        let at = |edges: &[Edge]| Watch {
-            placed: edges.to_vec(),
-            ..Watch::default()
-        };
-        let mut c = gnome(free).await;
-        for (before, now, asks) in [
-            (&[][..], &[Right][..], true),
-            (&[Right], &[Right], false),
-            (&[Right], &[Left], true),
-            (&[Right, Left], &[Right], true),
-            (&[Right, Left], &[Left, Right], false),
-        ] {
-            c.watch(&at(before)).await.expect("watch");
-            assert_eq!(c.may_ask(&at(now)), asks, "{before:?} {now:?}");
         }
     }
 
@@ -1472,7 +1492,7 @@ mod tests {
     #[tokio::test]
     async fn elsewhere_nothing_is_asked_and_nothing_repaired() {
         let mut c = gnome(free).await;
-        c.ask = None;
+        (c.ask, c.repairs) = (None, false);
         assert_eq!(c.begin(Edge::Right).await, None);
         assert_eq!(c.start(), Ok(()));
         assert_eq!(c.button(&button(LEFT, 0)).await, None);
@@ -1489,8 +1509,11 @@ mod tests {
         // More than twice the 44 ms that were measured.
         c.injected = Some(Instant::now() - Duration::from_millis(100));
         assert_eq!(c.begin(Edge::Right).await, Some(Captured::AtBackEdge(None)));
+        assert!(matches!(c.mode, Mode::Looking(..)) && c.is_away());
+        assert_eq!(c.next().await, Captured::Home, "nothing moves");
+        assert!(!c.is_away());
         assert_eq!(c.begin(Edge::Top).await, None);
-        assert_eq!(c.mode, Mode::Free, "given back at once");
+        assert_eq!(c.mode, Mode::Free, "not so soon again");
 
         c.injected = Some(Instant::now() - OURS);
         assert_eq!(c.begin(Edge::Left).await, None);
@@ -1512,6 +1535,54 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_hand_is_seen_while_the_other_computer_never_stops() {
+        let motion = |dx| {
+            Event::Pointer(PointerEvent::Motion {
+                time: 0,
+                dx,
+                dy: 1.0,
+            })
+        };
+        let look = async || {
+            let mut c = gnome(asked_again).await;
+            (c.watch.driven, c.watch.hand) = (true, vec![Edge::Top]);
+            c.injected().await;
+            assert_eq!(c.begin(Edge::Top).await, None);
+            c
+        };
+        let mut c = look().await;
+        let Mode::Looking(until, hand) = c.mode else {
+            panic!("no look: {:?}", c.mode);
+        };
+        // What comes now can be from the other computer, but was sent before. The rest waits.
+        assert_eq!(c.look(hand, &motion(5.0)).await, None);
+        c.injected().await;
+        assert!(matches!(c.mode, Mode::Looking(later, h) if later >= until && h == hand));
+        let moved = Captured::Motion { dx: 5.0, dy: 1.0 };
+        assert_eq!(c.look(Instant::now(), &motion(5.0)).await, Some(moved));
+        // Something that is no motion says nothing about whose it is.
+        let click = PointerEvent::Button {
+            time: 0,
+            button: 0x110,
+            state: 1,
+        };
+        let clicked = c.look(hand, &Event::Pointer(click)).await;
+        assert_eq!((clicked, c.mode), (Some(Captured::Home), Mode::Free));
+
+        // It has an end, however long something moves.
+        let mut c = look().await;
+        let now = Instant::now();
+        c.mode = Mode::Looking(now + Duration::from_secs(3600), now - LOOK_END);
+        let ended = tokio::time::timeout(Duration::from_secs(5), c.next()).await;
+        assert_eq!(ended, Ok(Captured::Home));
+        // Where the pointer goes nowhere there is none, and none while nobody else is here.
+        c.look_from = None;
+        assert_eq!((c.begin(Edge::Left).await, c.mode), (None, Mode::Free));
+        c.watch.driven = false;
+        assert_eq!((c.begin(Edge::Top).await, c.mode), (None, Mode::Free));
+    }
+
     /// It must not begin again by itself: it may have been somebody who stopped it.
     #[cfg(feature = "kvm-portal")]
     #[test]
@@ -1522,11 +1593,6 @@ mod tests {
             for (version, end) in [("50.1", Captured::Anew), ("51.2", Captured::Ended)] {
                 let (desk, portal) = ready(version).await;
                 let mut c = WaylandCapture::with(Inner::Portal(Box::new(portal)), None);
-                let other = Watch {
-                    placed: vec![Edge::Left],
-                    ..Watch::default()
-                };
-                assert!(!c.may_ask(&other), "only the library waits");
                 desk.ends().await;
                 assert_eq!(c.soon().await, end);
             }
@@ -1569,22 +1635,20 @@ mod tests {
 
     #[cfg(feature = "kvm-portal")]
     #[test]
-    fn on_kde_nobody_is_asked_about_a_button_and_no_file_crosses() {
+    fn on_kde_what_is_held_crosses_and_is_let_go_at_home_and_no_file_crosses() {
         use crate::kvm::edge_portal::tests::{motion, ready, soon, try_all};
         assert!(asks_home("ubuntu:GNOME").is_some());
         try_all(async {
             let (desk, portal) = ready("KDE").await;
-            let mut c = WaylandCapture::with(Inner::Portal(Box::new(portal)), asks_home("KDE"));
+            let mut c = WaylandCapture::on("KDE", Inner::Portal(Box::new(portal)));
             c.watch.open.push(Edge::Right);
             desk.says("Activated", 1, (1920.0, 300.0)).await;
             desk.sends(Some(1), &[motion(4.0)]);
             let pushed = soon(c.next()).await;
             assert!(matches!(pushed, Captured::Push { outward: 4.0, .. }));
             assert_eq!(c.start(), Ok(()));
-            // It was pressed here. What the other computer never saw pressed does it no harm.
             desk.sends(None, &[button(LEFT, 0)]);
-            assert!(matches!(soon(c.next()).await, Captured::Event(_)));
-            assert_eq!(c.mode, Mode::Driving);
+            assert_eq!(soon(c.next()).await, Captured::MissedRelease(LEFT));
             #[cfg(feature = "drag")]
             {
                 c.watch.drags.push(Edge::Right);
@@ -1611,8 +1675,10 @@ mod tests {
             c.watch.hand.push(Edge::Right);
             desk.says("Activated", 2, (1920.0, 300.0)).await;
             desk.sends(Some(2), &[]);
+            c.injected = Some(Instant::now());
             let back = soon(c.next()).await;
             assert!(matches!(back, Captured::AtBackEdge(Some(_))), "{back:?}");
+            assert_eq!(c.mode, Mode::Free, "no look for a hand either");
 
             (c.watch.driven, c.watch.back) = (false, None);
             desk.locks(":1.3", false).await;
@@ -1726,9 +1792,51 @@ mod tests {
                 if ours {
                     let (code, pressed) = (30, false);
                     let told = soon(c.next()).await;
-                    assert_eq!(told, Captured::Swallowed { code, pressed });
+                    assert_eq!(told, Captured::Swallowed(InjectOp::Key { code, pressed }));
                 }
                 assert_eq!(soon(c.next()).await, Captured::Home);
+            }
+        });
+    }
+
+    #[cfg(feature = "kvm-portal")]
+    #[test]
+    fn a_click_during_a_look_gives_the_input_back() {
+        use crate::kvm::edge_portal::tests::{ready, soon, takes, try_all};
+        try_all(async {
+            let (desk, mut portal) = ready("46.0").await;
+            takes(&desk, &mut portal, 1).await;
+            let mut c = WaylandCapture::with(Inner::Portal(Box::new(portal)), None);
+            let now = Instant::now();
+            c.mode = Mode::Looking(now + LOOK, now);
+            let (time, button, state) = (0, 0x110, 1);
+            let click = Event::Pointer(PointerEvent::Button {
+                time,
+                button,
+                state,
+            });
+            assert_eq!(c.look(now, &click).await, Some(Captured::Home));
+            assert_eq!(soon(c.next()).await, Captured::Home);
+            assert!(!c.is_away());
+        });
+    }
+
+    #[cfg(feature = "kvm-portal")]
+    #[test]
+    fn a_click_from_the_other_computer_begins_no_repair() {
+        use crate::kvm::edge_portal::tests::{ready, soon, try_all};
+        try_all(async {
+            for is_ours in [true, false] {
+                let (_desk, portal) = ready("46.0").await;
+                let portal = Inner::Portal(Box::new(portal));
+                let mut c = WaylandCapture::with(portal, asks_home("ubuntu:GNOME"));
+                c.watch.driven = true;
+                c.injected = Some(Instant::now() - if is_ours { Duration::ZERO } else { OURS });
+                let (code, pressed) = (LEFT, false);
+                let told = soon(c.button(&button(LEFT, 0))).await;
+                let again = Captured::Swallowed(InjectOp::Button { code, pressed });
+                assert_eq!(told == Some(again), is_ours, "{told:?}");
+                assert_eq!(c.mode == Mode::Free, is_ours, "the pointer stays free");
             }
         });
     }

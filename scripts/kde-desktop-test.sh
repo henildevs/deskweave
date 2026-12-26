@@ -15,7 +15,7 @@ if [[ $1 != inside ]]; then
   exec docker run --rm --init --privileged --shm-size 1g -v "$(cd "$1" && pwd):/weave:ro" -v "$(cd "$(dirname "$0")" && pwd):/scripts:ro" \
     "$image" timeout --kill-after 10 "${LIMIT:-420}" bash /scripts/kde-desktop-test.sh inside "${2:-3}"
 fi
-packages=(dbus-daemon dbus-tools procps-ng python3 xorg-x11-server-Xvfb libX11 libXtst kwin libglvnd-gles libglvnd-egl mesa-libEGL mesa-libgbm mesa-dri-drivers
+packages=(dbus-daemon dbus-tools procps-ng python3 xorg-x11-server-Xvfb libX11 libXtst xorg-x11-server-Xwayland kwin libglvnd-gles libglvnd-egl mesa-libEGL mesa-libgbm mesa-dri-drivers
   qt6-qtwayland xdg-desktop-portal xdg-desktop-portal-kde pipewire dejavu-sans-fonts xkeyboard-config)
 install() {
   timeout 100 dnf -qy "$@" install --setopt=install_weak_deps=False --setopt=retries=10 "${packages[@]}" > /tmp/dnf.log 2>&1

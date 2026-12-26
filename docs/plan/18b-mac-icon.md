@@ -176,7 +176,7 @@ The limits of the service stay: 8192 KiB and 20 ms in 30 s, now also **measured 
 |---|---|---|
 | Size of `deskweave-icon` | 360,448 bytes | 348,960 |
 | Own memory of the icon (footprint) at rest | 5632 KiB | 4312 (macOS 15) to 5084 (macOS 26) |
-| All memory of the icon (RSS), as a backstop | 27,008 KiB | 17,084 to 22,284 |
+| All memory of the icon (RSS), as a backstop | 24,576 KiB (27,008 until 0.2.1) | 17,084 to 22,284 |
 | Processor in 30 s at rest | 30 ms | 0 ms with `ps`; 0.2 to 17 ms in the tries |
 | Icon turned off | no process `deskweave-icon` | none |
 
