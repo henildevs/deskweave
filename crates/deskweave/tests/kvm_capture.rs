@@ -20,6 +20,7 @@ use deskweave::kvm::receiver::Edge;
 use deskweave::kvm::wayland_held::{self, Home};
 use serde_json::{Map, Value, json};
 use x11rb::connection::{Connection, RequestConnection as _};
+use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
 use x11rb::protocol::xinput::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{
     self, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ConnectionExt as _, CreateWindowAux, EventMask,
@@ -913,6 +914,13 @@ fn nobody_goes_over_from_a_lock_screen() {
     // One that is not shown does not matter.
     let whole = [0, 0, WIDTH, HEIGHT];
     new_window(conn, WindowClass::INPUT_OUTPUT, whole);
+    // Nor does one that lets every click through, as those of programs that draw on the screen.
+    let open = new_window(conn, WindowClass::INPUT_OUTPUT, whole);
+    let order = xproto::ClipOrdering::UNSORTED;
+    conn.shape_rectangles(SO::SET, SK::INPUT, order, open, 0, 0, &[])
+        .expect("shape");
+    conn.map_window(open).expect("map");
+    conn.sync().expect("sync");
     // It takes the focus, and tries again for the input up to a second later.
     desk.drive();
     focus(x11rb::NONE);
@@ -924,10 +932,19 @@ fn nobody_goes_over_from_a_lock_screen() {
     sleep(MAKES_WAY);
     push(200, "home");
     assert_eq!(a.grabbed(), FREE);
+    assert_eq!(events(), at_home, "nothing is looked at");
+    let is_told = || {
+        let said = desk.driver.run_cli(&["status"]).stdout;
+        let said = String::from_utf8_lossy(&said).contains("covers the whole screen");
+        assert_eq!(status(&desk.driver)["lastEnd"]["why"] == "covered", said);
+        said
+    };
+    assert!(is_told());
 
     // It has ended, and left the focus with no window in particular.
     conn.destroy_window(window).expect("destroy");
     focus(a.root);
+    wait_until("the lock screen is forgotten", || !is_told());
     for _ in 0..2 {
         desk.drive();
         desk.push_back();

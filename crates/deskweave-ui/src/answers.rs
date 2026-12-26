@@ -241,11 +241,11 @@ fn interrupted(all: &Value, device: &Value, now: u64) -> Option<Problem> {
         _ if !is_here(device) => return None,
         "lost" => (w::CAME_BACK, w::CAME_BACK_WHY),
         // It did not even begin, or the files stayed here.
-        "password_field" | "too_many" | "is_folder" | "cannot_read" | "peer_refused"
-        | "drag_keys" | "drag_cross_key" | "drag_no_file" | "drag_no_end" | "drag_slow"
-        | "drag_needs_control" | "drag_off" | "raised" | "locked" | "remote" | "not_now"
-        | "raised_here" | "remote_here" | "raised_home" | "locked_home" | "remote_home"
-        | "asleep_home" | "places_home" => w::why(why)?,
+        "password_field" | "covered" | "too_many" | "is_folder" | "cannot_read"
+        | "peer_refused" | "drag_keys" | "drag_cross_key" | "drag_no_file" | "drag_no_end"
+        | "drag_slow" | "drag_needs_control" | "drag_off" | "raised" | "locked" | "remote"
+        | "not_now" | "raised_here" | "remote_here" | "raised_home" | "locked_home"
+        | "remote_home" | "asleep_home" | "places_home" => w::why(why)?,
         // Such as a locked screen, which everybody knows.
         _ => return None,
     };
@@ -1109,6 +1109,7 @@ mod tests {
         }
         for why in [
             "password_field",
+            "covered",
             "peer_refused",
             "drag_no_file",
             "drag_cross_key",

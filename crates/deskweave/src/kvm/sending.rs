@@ -407,6 +407,13 @@ impl KvmManager {
             Captured::GiveRelease(_) => self.give_release().await,
             Captured::Swallowed { code, pressed } => self.send_again(code, pressed).await,
             Captured::Home => {}
+            #[cfg(target_os = "linux")]
+            Captured::Uncovered => {
+                if self.sending.last_end["why"] == "covered" {
+                    self.sending.last_end = Value::Null;
+                    self.mark();
+                }
+            }
             Captured::TakeAgain(edge, px) => {
                 let (dx, dy) = match edge {
                     Edge::Left => (-px, 0.0),

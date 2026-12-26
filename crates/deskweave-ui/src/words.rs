@@ -532,6 +532,10 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             "A password is typed here",
             "Until that is done, macOS keeps the keyboard for it. Then go over the edge again.",
         ),
+        "covered" => (
+            "Another app covers the whole screen",
+            "It may be a lock screen, so the pointer stays here. Close that app, then go over the edge again.",
+        ),
         "not_possible" => (
             "Not possible on this desktop",
             concat!(
