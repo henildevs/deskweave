@@ -4,6 +4,8 @@
 
 - With GNOME, KDE, sway and similar desktops you can take your computer back from another one: push your own mouse to the edge, also while the other mouse
   never rests, a key is held there, or Scroll Lock is on there. Before, the push did not count then.
+  It does not help while the other mouse makes wide jumps or keeps pulling the pointer away from the edge. For that, let your desktop start `deskweave pause on` for a
+  shortcut, or choose "Turn off for now" in the menu of Weave's icon as soon as you can reach it.
 - The app now says how you take back a computer with such a desktop, and has a button for it. Before, it said that moving the mouse is enough, which is so only with X11,
   Windows and on a Mac.
 - When your mouse is at a computer with KDE Plasma 6:

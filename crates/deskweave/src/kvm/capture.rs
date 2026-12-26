@@ -9,7 +9,7 @@ use std::sync::{Arc, atomic::AtomicBool};
 use super::carry::{self, Taking};
 use super::crossing::Held;
 use super::lane::EventKind;
-use super::receiver::Edge;
+use super::receiver::{Edge, InjectOp};
 use crate::features::Reason;
 
 /// What a capture reports.
@@ -44,11 +44,8 @@ pub enum Captured {
     TakeAgain(Edge, f64),
     /// Home has the input again, and Escape has to be pressed there: it ends what is dragged.
     Escape,
-    /// While driven: this key came to us, and home does not know of it. Only our own portal says it.
-    Swallowed {
-        code: u16,
-        pressed: bool,
-    },
+    /// While driven: this key, or this button that was let go, came to us, and home does not know of it. Only our own portal says it.
+    Swallowed(InjectOp),
     /// Home has the input again, so what is injected gets there: see [`Capture::is_away`].
     Home,
     /// The input is no longer ours, for this reason.

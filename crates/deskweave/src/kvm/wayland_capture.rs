@@ -31,7 +31,7 @@ use super::edge_portal::Portal;
 use super::keys::KEY_ESC;
 use super::keys::repeats;
 use super::lane::{EventKind, ScrollAxis};
-use super::receiver::Edge;
+use super::receiver::{Edge, InjectOp};
 use super::wayland_held::{Entered, Home, LIMIT, held_at_home};
 #[cfg(feature = "drag")]
 use super::wayland_held::{READ_WAIT, dragged_list};
@@ -766,13 +766,11 @@ impl WaylandCapture {
                 // Soon after something was injected it can be from there, also when the other computer has just
                 // left with a key held. Later it is a hand, which gets the input back with its first key.
                 Ok(Told::Input(Event::Keyboard(KeyboardEvent::Key { key, state, .. })))
-                    if self.mode != Mode::Driving
-                        && self.injected.is_some_and(|at| at.elapsed() < OURS)
-                        && self.is_away() =>
+                    if self.mode != Mode::Driving && self.is_ours() && self.is_away() =>
                 {
                     let pressed = state != 0;
                     let code = u16::try_from(key).ok();
-                    code.map(|code| Captured::Swallowed { code, pressed })
+                    code.map(|code| Captured::Swallowed(InjectOp::Key { code, pressed }))
                 }
                 Ok(Told::Input(event)) => match (self.button(&event).await, self.mode) {
                     (Some(captured), _) => Some(captured),
@@ -786,6 +784,11 @@ impl WaylandCapture {
                 return captured;
             }
         }
+    }
+
+    /// What comes now can be from the other computer.
+    fn is_ours(&self) -> bool {
+        self.injected.is_some_and(|at| at.elapsed() < OURS)
     }
 
     /// Looks for a button that is let go here, but was pressed at home.
@@ -816,6 +819,11 @@ impl WaylandCapture {
         if matches!(self.mode, Mode::Repairing(_)) {
             self.missed.push(button);
             return None;
+        }
+        if self.mode != Mode::Driving && self.is_ours() {
+            // Not the repair, which holds the pointer at the edge: who goes on clicking over there would begin it again and again.
+            let (code, pressed) = (button, false);
+            return Some(Captured::Swallowed(InjectOp::Button { code, pressed }));
         }
         let captured = self.mode != Mode::Free;
         self.mode = Mode::Repairing(Repair::new(button, captured, Instant::now()));
@@ -1769,9 +1777,29 @@ mod tests {
                 if ours {
                     let (code, pressed) = (30, false);
                     let told = soon(c.next()).await;
-                    assert_eq!(told, Captured::Swallowed { code, pressed });
+                    assert_eq!(told, Captured::Swallowed(InjectOp::Key { code, pressed }));
                 }
                 assert_eq!(soon(c.next()).await, Captured::Home);
+            }
+        });
+    }
+
+    #[cfg(feature = "kvm-portal")]
+    #[test]
+    fn a_click_from_the_other_computer_begins_no_repair() {
+        use crate::kvm::edge_portal::tests::{ready, soon, try_all};
+        try_all(async {
+            for is_ours in [true, false] {
+                let (_desk, portal) = ready("46.0").await;
+                let portal = Inner::Portal(Box::new(portal));
+                let mut c = WaylandCapture::with(portal, asks_home("ubuntu:GNOME"));
+                c.watch.driven = true;
+                c.injected = Some(Instant::now() - if is_ours { Duration::ZERO } else { OURS });
+                let (code, pressed) = (LEFT, false);
+                let told = soon(c.button(&button(LEFT, 0))).await;
+                let again = Captured::Swallowed(InjectOp::Button { code, pressed });
+                assert_eq!(told == Some(again), is_ours, "{told:?}");
+                assert_eq!(c.mode == Mode::Free, is_ours, "the pointer stays free");
             }
         });
     }

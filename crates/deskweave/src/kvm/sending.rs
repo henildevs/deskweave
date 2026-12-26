@@ -180,6 +180,11 @@ impl Sending {
         self.config.neighbours.get(edge.name())
     }
 
+    /// Nothing is typed after the end, but no key stays pressed.
+    pub fn forget_waiting(&mut self) {
+        self.waiting.retain(|op| op.lets_go());
+    }
+
     pub fn was_taken_back(&self, now: Instant) -> bool {
         let at = self.taken_back;
         at.is_some_and(|at| now.saturating_duration_since(at) < TAKEN_BACK)
@@ -320,8 +325,8 @@ impl KvmManager {
         self.sending.carry.looks_anew();
         capture.close().await;
         self.give_release().await;
-        // That can take seconds. Nothing is typed so late, but no key stays pressed.
-        self.sending.waiting.retain(|op| op.lets_go());
+        // That can take seconds.
+        self.sending.forget_waiting();
         self.apply_waiting().await;
     }
 
@@ -396,7 +401,7 @@ impl KvmManager {
             Captured::Event(kind) => self.on_input(kind, now).await,
             Captured::MissedRelease(code) => self.missed_release(code).await,
             Captured::GiveRelease(_) => self.give_release().await,
-            Captured::Swallowed { code, pressed } => self.send_again(code, pressed).await,
+            Captured::Swallowed(op) => self.send_again(op).await,
             Captured::Home => {}
             Captured::TakeAgain(edge, px) => {
                 let (dx, dy) = match edge {
@@ -451,18 +456,20 @@ impl KvmManager {
         }
     }
 
-    /// The other computer sent this key when the input had just become ours, and we did not know it yet.
+    /// The other computer sent this key or button when the input had just become ours, and we did not know it yet.
     /// A second release alone does nothing on GNOME, so the opposite goes first. That comes here, too,
     /// and is no news. A key that a hand here lets go now gets home in the same way.
-    async fn send_again(&mut self, code: u16, pressed: bool) {
-        let op = InjectOp::Key { code, pressed };
+    async fn send_again(&mut self, op: InjectOp) {
+        let mut first = op;
+        if let InjectOp::Key { pressed, .. } | InjectOp::Button { pressed, .. } = &mut first {
+            *pressed = !*pressed;
+        }
         let sent = match self.swap_control {
             true => op.with_swapped_control(),
             false => op,
         };
-        if self.peers.values().any(|p| p.receiver.holds_key(sent)) == pressed {
-            let pressed = !pressed;
-            self.apply_now(&[InjectOp::Key { code, pressed }]).await;
+        if self.peers.values().any(|p| p.receiver.holds(sent)) != op.lets_go() {
+            self.apply_now(&[first]).await;
             self.sending.waiting.push(op);
         }
     }
@@ -1142,6 +1149,7 @@ impl KvmManager {
     /// The user of this computer wants it back.
     async fn take_back(&mut self, why: &str, now: Instant) {
         self.sending.taken_back = Some(now);
+        self.sending.forget_waiting();
         self.give_back(why, json!({})).await;
     }
 
@@ -1163,6 +1171,7 @@ impl KvmManager {
                 self.sending.taken_back = Some(Instant::now());
             }
             let body = self.say_why_not(&device, reason);
+            self.sending.forget_waiting();
             self.give_back(&reason.text, body).await;
         }
     }
@@ -2446,7 +2455,43 @@ mod tests {
         assert_eq!((h.state().as_str(), h.rig.rec.take()), ("home", vec![]));
         h.capture.is_away.set(false);
         h.captured(Captured::Home).await;
-        assert_eq!(h.rig.rec.take(), [press(true), press(false)]);
+        assert_eq!(h.rig.rec.take(), [press(false)], "nothing is typed then");
+    }
+
+    /// What waits is typed only if the other computer has left by itself.
+    #[tokio::test]
+    async fn nothing_that_waits_is_typed_after_the_end() {
+        let key = |code, pressed| InjectOp::Key { code, pressed };
+        for end in ["leaves", "locked", "gone", "off"] {
+            let mut h = Home::driven_from("left").await;
+            h.capture.is_away.set(true);
+            h.peer_key(3, true).await;
+            let route = json!({"route": 1});
+            let locked = Captured::Hindered("the screen is locked".into());
+            match end {
+                "leaves" => h.rig.packet(packet::TYPE_KVM_LEAVE, route).await,
+                "locked" => h.captured(locked).await,
+                "gone" => h.rig.mgr.on_link_lost(PEER).await,
+                _ => h.rig.mgr.stop_receiving().await,
+            }
+            h.capture.is_away.set(false);
+            h.captured(Captured::Home).await;
+            let typed = h.rig.rec.take().contains(&key(30, true));
+            assert_eq!(typed, end == "leaves", "{end}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_button_that_was_let_go_and_came_to_us_is_let_go_at_home() {
+        let button = |pressed| InjectOp::Button { code: 272, pressed };
+        let mut h = Home::driven_from("left").await;
+        h.capture.is_away.set(true);
+        h.captured(Captured::Swallowed(button(false))).await;
+        assert_eq!(h.rig.rec.take(), [button(true)], "to us, too");
+        h.capture.is_away.set(false);
+        h.captured(Captured::Home).await;
+        assert_eq!(h.rig.rec.take(), [button(false)]);
+        assert_eq!(h.state(), "driven");
     }
 
     #[tokio::test]
@@ -2462,7 +2507,7 @@ mod tests {
             h.capture.is_away.set(true);
             // First the other one, which is not how it is now.
             for pressed in [!pressed, pressed] {
-                h.captured(Captured::Swallowed { code, pressed }).await;
+                h.captured(Captured::Swallowed(key(code, pressed))).await;
             }
             assert_eq!(h.rig.rec.take(), [key(code, !pressed)], "to us, too");
             h.capture.is_away.set(false);

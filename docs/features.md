@@ -366,7 +366,7 @@ the control at once. On Wayland, Weave sees that mouse only at an edge that lead
 there as always. That ends the control, and the pointer goes over. If `control` is not allowed for the
 computer there, only the control ends, and also while the other computer is in use at that moment, holds a key or a button, or has Scroll Lock on:
 then push for about half a second, and once more to go over. Both mice move the same pointer, so if the other one keeps pulling it away from the
-edge, turn Weave off for now instead. Files that you drag stay here. This was tried on GNOME, KDE and sway.
+edge or makes wide jumps, turn Weave off for now instead: with a shortcut for `deskweave pause on`, or in the menu if you can reach it. Files that you drag stay here. This was tried on GNOME, KDE and sway.
 On sway, the first key that the other computer sends during such a push can get lost, and one that it
 lets go can stay pressed here until it is pressed again. On GNOME and KDE neither happens.
 

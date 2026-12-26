@@ -108,13 +108,17 @@ def answers(keys, condition):
     wait("end of the question of KDE", answered, 40)
 
 
+def is_at(far, height):
+    return abs(far.where() - height) < 0.01
+
+
 def cross(far, y):
     """The pointer goes over. Returns where it came in at the other computer."""
     hand.to(1200, y)
     time.sleep(0.6)  # the time after which a new push begins
     if not hand.push(4, driving, 3):
         return None
-    time.sleep(0.05)
+    comes(lambda: is_at(far, y / (HEIGHT - 1)), 2)
     return far.where()
 
 
@@ -131,8 +135,7 @@ def heights(far, y, down):
     # Over again at once: where it comes in now is where it came home.
     time.sleep(0.6)
     again = hand.push(4, driving, 3)
-    time.sleep(0.05)
-    check("at the height where it left the other computer", again and abs(far.where() - left) < 0.01, f"{left:.3f} {far.where():.3f}")
+    check("at the height where it left the other computer", again and comes(lambda: is_at(far, left), 2), f"{left:.3f} {far.where():.3f}")
     time.sleep(0.6)
     check("and home again", hand.push(-4, lambda: not driving(), 5))
 
