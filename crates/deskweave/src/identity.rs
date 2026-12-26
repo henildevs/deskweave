@@ -10,14 +10,14 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use log::warn;
-use rcgen::{
-    CertificateParams, DistinguishedName, DnType, IsCa, KeyPair, PublicKeyData, SerialNumber,
-};
 use ring::rand::{SecureRandom, SystemRandom};
+use ring::signature::{ECDSA_P384_SHA384_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use x509_cert::der::Encode;
+use x509_cert::time::Time;
 
 use crate::colour::Colour;
 use crate::{fsutil, packet, tls};
@@ -235,46 +235,131 @@ pub fn parse_key_pem(pem: &str) -> Result<PrivateKeyDer<'static>, IdentityError>
         .map_err(|e| IdentityError(format!("invalid private key PEM: {e}")))
 }
 
+// What a certificate is built of (RFC 5280), each with its DER tag.
+const NUMBER: u8 = 0x02;
+const BITS: u8 = 0x03;
+const TEXT: u8 = 0x0c;
+const SEQUENCE: u8 = 0x30;
+const SET: u8 = 0x31;
+const VERSION: u8 = 0xa0;
+const COMMON_NAME: &[u8] = b"\x06\x03\x55\x04\x03";
+const ORGANIZATION: &[u8] = b"\x06\x03\x55\x04\x0a";
+const ORGANIZATIONAL_UNIT: &[u8] = b"\x06\x03\x55\x04\x0b";
+const EC_PUBLIC_KEY: &[u8] = b"\x06\x07\x2a\x86\x48\xce\x3d\x02\x01";
+const SECP384R1: &[u8] = b"\x06\x05\x2b\x81\x04\x00\x22";
+const ECDSA_WITH_SHA384: &[u8] = b"\x06\x08\x2a\x86\x48\xce\x3d\x04\x03\x03";
+
+/// The parts one after the other, with their tag and length in front.
+fn der(tag: u8, parts: &[&[u8]]) -> Vec<u8> {
+    let content = parts.concat();
+    let length = content.len().to_be_bytes();
+    let length = &length[length.iter().take_while(|b| **b == 0).count()..];
+    let mut out = vec![tag];
+    if content.len() < 0x80 {
+        out.push(length.first().copied().unwrap_or(0));
+    } else {
+        out.push(0x80 | length.len() as u8);
+        out.extend(length);
+    }
+    out.extend(content);
+    out
+}
+
+fn pem(what: &str, der: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = format!("-----BEGIN {what}-----\n");
+    for line in der.chunks(48) {
+        for three in line.chunks(3) {
+            let bits = three.iter().fold(0, |bits, b| bits << 8 | usize::from(*b));
+            let bits = bits << (8 * (3 - three.len()));
+            for n in 0..4 {
+                let digit = DIGITS[bits >> (18 - 6 * n) & 63] as char;
+                out.push(if n > three.len() { '=' } else { digit });
+            }
+        }
+        out.push('\n');
+    }
+    out + &format!("-----END {what}-----\n")
+}
+
 /// Generates a fresh device ID, P-384 keypair (PKCS#8 PEM), self-signed certificate PEM,
 /// and returns `(device_id, key_pem, cert_pem, spki_der)`.
 pub fn generate_self_signed() -> Result<(String, String, String, Vec<u8>), IdentityError> {
+    generate_at(SystemTime::now())
+}
+
+fn generate_at(now: SystemTime) -> Result<(String, String, String, Vec<u8>), IdentityError> {
+    let failed = |what: &str| IdentityError(format!("failed to generate {what}"));
     let rng = SystemRandom::new();
     let mut id_bytes = [0u8; 16];
     rng.fill(&mut id_bytes)
-        .map_err(|_| IdentityError("failed to generate random device ID".to_owned()))?;
+        .map_err(|_| failed("a random device ID"))?;
     let device_id = hex_lower(&id_bytes);
 
-    let key_pair = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384)
-        .map_err(|e| IdentityError(format!("failed to generate P-384 key: {e}")))?;
-
-    let mut params = CertificateParams::new(Vec::<String>::new())
-        .map_err(|e| IdentityError(format!("failed to build cert params: {e}")))?;
-    let mut dn = DistinguishedName::new();
-    dn.push(DnType::CommonName, &device_id);
-    dn.push(DnType::OrganizationName, "KDE");
-    dn.push(DnType::OrganizationalUnitName, "KDE Connect");
-    params.distinguished_name = dn;
-    params.is_ca = IsCa::NoCa;
-    params.use_authority_key_identifier_extension = false;
-
-    let now = SystemTime::now();
-    params.not_before = (now - Duration::from_secs(365 * DAY_SECS)).into();
-    params.not_after = (now + Duration::from_secs(3650 * DAY_SECS)).into();
+    let algorithm = &ECDSA_P384_SHA384_ASN1_SIGNING;
+    let key = EcdsaKeyPair::generate_pkcs8(algorithm, &rng).map_err(|_| failed("a P-384 key"))?;
+    let pair = EcdsaKeyPair::from_pkcs8(algorithm, key.as_ref(), &rng)
+        .map_err(|e| failed(&format!("a P-384 key: {e}")))?;
 
     let mut serial = [0u8; 20];
     rng.fill(&mut serial)
-        .map_err(|_| IdentityError("failed to generate certificate serial".to_owned()))?;
-    serial[0] &= 0x7f;
-    params.serial_number = Some(SerialNumber::from_slice(&serial));
+        .map_err(|_| failed("a serial number"))?;
+    // Not negative, and no zeros in front.
+    serial[0] = serial[0] & 0x7f | 0x40;
 
-    let cert = params
-        .self_signed(&key_pair)
-        .map_err(|e| IdentityError(format!("failed to self-sign certificate: {e}")))?;
+    let time = |time: SystemTime| Time::try_from(time)?.to_der();
+    let year = Duration::from_secs(365 * DAY_SECS);
+    // A computer without a battery for its clock starts in 1970, and there is no date before that.
+    let from = now.checked_sub(year).unwrap_or(SystemTime::UNIX_EPOCH);
+    let (from, to) = time(from.max(SystemTime::UNIX_EPOCH))
+        .and_then(|from| Ok((from, time(now + 10 * year)?)))
+        .map_err(|e| failed(&format!("the dates of the certificate: {e}")))?;
 
-    let key_pem = key_pair.serialize_pem();
-    let cert_pem = cert.pem();
-    let spki_der = key_pair.subject_public_key_info();
-    Ok((device_id, key_pem, cert_pem, spki_der))
+    let part = |kind, text: &str| {
+        let part = der(SEQUENCE, &[kind, &der(TEXT, &[text.as_bytes()])]);
+        der(SET, &[&part])
+    };
+    let name = [
+        part(COMMON_NAME, &device_id),
+        part(ORGANIZATION, "KDE"),
+        part(ORGANIZATIONAL_UNIT, "KDE Connect"),
+    ];
+    let name = der(SEQUENCE, &[&name.concat()]);
+    let public = pair.public_key().as_ref();
+    let spki_der = der(
+        SEQUENCE,
+        &[
+            &der(SEQUENCE, &[EC_PUBLIC_KEY, SECP384R1]),
+            &der(BITS, &[&[0], public]),
+        ],
+    );
+    let signed_with = der(SEQUENCE, &[ECDSA_WITH_SHA384]);
+    let content = der(
+        SEQUENCE,
+        &[
+            &der(VERSION, &[&der(NUMBER, &[&[2]])]), // the third version
+            &der(NUMBER, &[&serial]),
+            &signed_with,
+            &name,
+            &der(SEQUENCE, &[&from, &to]),
+            &name,
+            &spki_der,
+        ],
+    );
+    let signature = pair
+        .sign(&rng, &content)
+        .map_err(|_| failed("the signature of the certificate"))?;
+    let cert = der(
+        SEQUENCE,
+        &[
+            &content,
+            &signed_with,
+            &der(BITS, &[&[0], signature.as_ref()]),
+        ],
+    );
+
+    let key_pem = pem("PRIVATE KEY", key.as_ref());
+    Ok((device_id, key_pem, pem("CERTIFICATE", &cert), spki_der))
 }
 
 fn default_device_name() -> String {
@@ -519,7 +604,7 @@ pub fn load_or_create_with_config(
     }
     // The connections would find out too, but without the file and a way out.
     if tls::build_server_config(cert_der.clone(), key_der.clone_key()).is_err() {
-        return Err(damaged(&key_path, "it is not the key of cert.pem"));
+        return Err(damaged(&key_path, "it is not the ECDSA key of cert.pem"));
     }
     let config = load_or_create_config(config_dir, &device_id)?;
 
@@ -602,6 +687,106 @@ mod tests {
     }
 
     #[test]
+    fn the_certificate_is_what_others_expect() {
+        use x509_cert::der::Decode;
+
+        let day = |n| SystemTime::UNIX_EPOCH + Duration::from_secs(n * DAY_SECS);
+        // A clock that stands at its beginning, today, and a year with another form of the date.
+        let clocks = [day(0), day(1), day(365), SystemTime::now(), day(90 * 365)];
+        let mut serials = std::collections::HashSet::new();
+        for now in clocks.repeat(5) {
+            let (id, _, cert_pem, spki) = generate_at(now).expect("generate");
+            let cert = parse_cert_pem(&cert_pem).expect("PEM");
+            let read = x509_cert::Certificate::from_der(&cert).expect("a certificate");
+            // Each length and number is written the only way that is allowed.
+            assert_eq!(read.to_der().expect("DER"), cert.to_vec());
+            let content = read.tbs_certificate();
+            // This text begins with the last part.
+            let name = format!("OU=KDE Connect,O=KDE,CN={id}");
+            assert_eq!(content.subject().to_string(), name);
+            assert_eq!(content.issuer(), content.subject());
+            assert_eq!(tls::cert_spki_der(&cert), spki);
+            let serial = content.serial_number().as_bytes();
+            assert!(serial.len() == 20 && serial[0] < 0x80, "{serial:?}");
+            assert!(serials.insert(serial.to_vec()), "the same number twice");
+            // ecdsa-with-SHA384, in both places.
+            for label in [read.signature_algorithm(), content.signature()] {
+                assert_eq!(label.oid.to_string(), "1.2.840.10045.4.3.3");
+                assert_eq!(label.parameters, None);
+            }
+            let validity = content.validity();
+            let days = |time: Time| time.to_unix_duration().as_secs() / DAY_SECS;
+            let today = now.duration_since(day(0)).expect("a date").as_secs() / DAY_SECS;
+            assert_eq!(days(validity.not_before), today.saturating_sub(365));
+            assert_eq!(days(validity.not_after), today + 3650);
+            let signed = content.to_der().expect("DER");
+            let signature = read.signature().as_bytes().expect("whole bytes");
+            let point = &spki[spki.len() - 97..];
+            let algorithm = &ring::signature::ECDSA_P384_SHA384_ASN1;
+            ring::signature::UnparsedPublicKey::new(algorithm, point)
+                .verify(&signed, signature)
+                .expect("signed by its own key");
+        }
+    }
+
+    #[test]
+    fn a_length_is_written_in_the_shortest_way() {
+        let starts: [(usize, &[u8]); 6] = [
+            (0, &[TEXT, 0]),
+            (127, &[TEXT, 127]),
+            (128, &[TEXT, 0x81, 128]),
+            (255, &[TEXT, 0x81, 255]),
+            (256, &[TEXT, 0x82, 1, 0]),
+            (512, &[TEXT, 0x82, 2, 0]),
+        ];
+        for (length, start) in starts {
+            let written = der(TEXT, &[&vec![7; length]]);
+            assert!(written.starts_with(start), "{length}");
+            assert_eq!(written.len(), start.len() + length);
+        }
+    }
+
+    /// Somebody who knows nothing of our libraries.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn openssl_takes_the_certificate_and_its_key() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let openssl = |args: &[&str]| {
+            let mut openssl = std::process::Command::new("openssl");
+            openssl.args(args).current_dir(dir.path()).output()
+        };
+        if std::env::var_os("CI").is_none() && openssl(&["version"]).is_err() {
+            return println!("skipped (there is no openssl, and this is not CI)");
+        }
+        let says = |args: &[&str]| {
+            let out = openssl(args).expect("openssl");
+            let error = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{args:?}: {error}");
+            String::from_utf8(out.stdout).expect("text")
+        };
+        let (id, key, cert, _) = generate_self_signed().expect("generate");
+        fs::write(dir.path().join("key"), key).expect("write");
+        fs::write(dir.path().join("cert"), cert).expect("write");
+        says(&["verify", "-check_ss_sig", "-CAfile", "cert", "cert"]);
+        let theirs = says(&["x509", "-in", "cert", "-noout", "-pubkey"]);
+        assert_eq!(says(&["pkey", "-in", "key", "-pubout"]), theirs);
+        let rfc = [
+            "x509", "-in", "cert", "-noout", "-subject", "-nameopt", "RFC2253",
+        ];
+        let name = format!("subject=OU=KDE Connect,O=KDE,CN={id}\n");
+        assert_eq!(says(&rfc), name);
+    }
+
+    #[test]
+    fn a_pem_text_can_be_read_again() {
+        for len in [1, 2, 3, 47, 48, 49, 200] {
+            let der: Vec<u8> = (0..len).map(|n| (n * 37) as u8).collect();
+            let read = CertificateDer::from_pem_slice(pem("CERTIFICATE", &der).as_bytes());
+            assert_eq!(read.expect("PEM").to_vec(), der);
+        }
+    }
+
+    #[test]
     fn damaged_keys_name_the_file_and_stay() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let (data, cfg) = (tmp.path().join("data"), tmp.path().join("config"));
@@ -642,7 +827,7 @@ mod tests {
             .map(|_| ())
             .expect_err("damaged")
             .0;
-        assert!(error.contains("not the key of cert.pem"), "{error}");
+        assert!(error.contains("not the ECDSA key of cert.pem"), "{error}");
         fs::write(&path, good).expect("write");
         load_or_create(&data, &cfg).expect("whole again");
     }

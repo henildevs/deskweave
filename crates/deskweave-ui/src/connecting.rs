@@ -12,7 +12,7 @@ const LOOKS: Duration = Duration::from_secs(4);
 /// Somebody was asked whether both show the same code, and which.
 fn question<'a>(open: &'a Open, yes: &str) -> Option<(&'a Other, String)> {
     match open {
-        Open::Pair(Step::Code(it, one, two)) => Some((it, format!("{one}{two}"))),
+        Open::Pair(Step::Code(it, one, two, _)) => Some((it, format!("{one}{two}"))),
         Open::Pair(Step::Waiting(it, _)) => Some((it, yes.into())),
         _ => None,
     }
@@ -82,7 +82,7 @@ impl Desk {
             Code(..) | Waiting(..) if is_waiting(&&device) => {
                 let asked = device["pair_state"] != "requested_by_peer";
                 let shown = match step {
-                    Code(_, one, two) => one + &two,
+                    Code(_, one, two, _) => one + &two,
                     _ => self.yes.clone(),
                 };
                 if device["verification"] != shown || asked != self.asked {
@@ -162,7 +162,7 @@ impl Desk {
         let code = answers::text(&device["verification"]);
         let (one, two) = code.split_at_checked(4).unwrap_or((&code, ""));
         let it = answers::other(&self.all, &answers::text(&device["id"]));
-        self.open = Open::Pair(Step::Code(it, one.into(), two.into()));
+        self.open = Open::Pair(Step::Code(it, one.into(), two.into(), 1.0));
     }
 
     fn until(&mut self, device: &Value) {
@@ -243,7 +243,7 @@ impl Desk {
                 });
             }
             Open::Pair(PhoneSteps) => self.press(vec![("refresh", json!({}))], |_, _| {}),
-            Open::Pair(Waiting(..)) => tick(turn),
+            Open::Pair(Code(..) | Waiting(..)) => tick(turn),
             _ => {}
         }
     }
@@ -368,7 +368,7 @@ impl Desk {
 
     /// Yes, the codes are the same.
     pub(super) fn same(&mut self) {
-        let Open::Pair(Step::Code(it, one, two)) = self.open.clone() else {
+        let Open::Pair(Step::Code(it, one, two, _)) = self.open.clone() else {
             return;
         };
         let device = entry(&self.all, &it.id);
@@ -422,18 +422,19 @@ impl Desk {
         });
     }
 
-    /// What is open. Only while it waits for a yes the time runs.
+    /// What is open. Only while somebody has to say yes the time runs.
     pub(super) fn shown(&self) -> Open {
-        match &self.open {
-            Open::Pair(Step::Waiting(it, _)) => {
-                let left = |ends: Instant| ends.saturating_duration_since(Instant::now());
-                let left = self
-                    .ends
-                    .map_or(ANSWER_TIME, |ends| left(ends).as_secs_f32());
-                Open::Pair(Step::Waiting(it.clone(), (left / ANSWER_TIME).min(1.0)))
-            }
-            open => open.clone(),
+        #[cfg(test)]
+        self.drawn.set(self.drawn.get() + 1);
+        let left = |ends: Instant| ends.saturating_duration_since(Instant::now());
+        let left = self
+            .ends
+            .map_or(ANSWER_TIME, |ends| left(ends).as_secs_f32());
+        let mut open = self.open.clone();
+        if let Open::Pair(Step::Code(.., time) | Step::Waiting(_, time)) = &mut open {
+            *time = (left / ANSWER_TIME).min(1.0);
         }
+        open
     }
 }
 
@@ -446,14 +447,14 @@ mod tests {
     fn who_asks_is_shown_with_the_code() {
         let mut desk = desk(Step::Looking, asks("9B4F21C7"));
         desk.follow();
-        let Open::Pair(Step::Code(it, one, two)) = &desk.open else {
+        let Open::Pair(Step::Code(it, one, two, _)) = &desk.open else {
             panic!("no code");
         };
         assert_eq!((&*it.name, &**one, &**two), ("laptop", "9B4F", "21C7"));
         // Another request came in its place: this one was not seen yet.
         *desk.first() = asks("00000000");
         desk.follow();
-        assert!(matches!(&desk.open, Open::Pair(Step::Code(_, one, _)) if one == "0000"));
+        assert!(matches!(&desk.open, Open::Pair(Step::Code(_, one, ..)) if one == "0000"));
         assert!(!desk.asked);
         desk.first()["verification"] = json!(null);
         desk.follow();
@@ -624,7 +625,7 @@ mod tests {
     fn a_yes_waits_for_the_other_side_and_goes_out_once_with_its_code() {
         let mut device = asks("9B4F21C7");
         device["pair_state"] = json!("requested");
-        let code = Step::Code(other_one(), "9B4F".into(), "21C7".into());
+        let code = Step::Code(other_one(), "9B4F".into(), "21C7".into(), 1.0);
         let mut desk = desk(code, device);
         (desk.asked, desk.turned) = (true, Instant::now() - READ);
         desk.act(Act::Same, "b 9B4F 21C7");
@@ -640,10 +641,47 @@ mod tests {
     }
 
     #[test]
+    fn the_time_is_seen_before_and_after_the_yes() {
+        let code = Step::Code(other_one(), "9B4F".into(), "21C7".into(), 1.0);
+        for step in [code, Step::Waiting(other_one(), 1.0)] {
+            let mut desk = desk(step, asks("9B4F21C7"));
+            for (left, from, to) in [(None, 1.0, 1.0), (Some(15), 0.4, 0.5), (Some(0), 0.0, 0.0)] {
+                desk.ends = left.map(|left| Instant::now() + Duration::from_secs(left));
+                let time = view(&desk.known(), &desk.shown()).right.said.time;
+                assert!((from..=to).contains(&time), "{left:?}: {time}");
+            }
+        }
+    }
+
+    /// The bar is drawn again each second, and nothing is once that page is gone.
+    #[test]
+    fn the_time_runs_only_while_it_is_seen() {
+        let code = Step::Code(other_one(), "9B4F".into(), "21C7".into(), 1.0);
+        on_the_clock(desk(Step::Looking, asks("9B4F21C7")));
+        let drawn = || ask(|desk| desk.drawn.replace(0));
+        for step in [code, Step::Waiting(other_one(), 1.0)] {
+            with(|desk| desk.open = Open::Pair(step));
+            drawn();
+            for _ in 0..3 {
+                after(1);
+                assert_eq!(drawn(), 1);
+            }
+            with(|desk| {
+                desk.open = Open::Map;
+                desk.turned = Instant::now();
+            });
+            after(1);
+            drawn();
+            after(5);
+            assert_eq!(drawn(), 0);
+        }
+    }
+
+    #[test]
     fn a_yes_of_the_other_side_alone_changes_nothing_here() {
         let mut device = asks("9B4F21C7");
         device["pair_state"] = json!("accepted_by_peer");
-        let code = Step::Code(other_one(), "9B4F".into(), "21C7".into());
+        let code = Step::Code(other_one(), "9B4F".into(), "21C7".into(), 1.0);
         let mut desk = desk(code.clone(), device);
         desk.asked = true;
         desk.follow();
@@ -659,7 +697,7 @@ mod tests {
 
     #[test]
     fn it_says_whose_yes_was_missing() {
-        let code = Step::Code(other_one(), "9B4F".into(), "21C7".into());
+        let code = Step::Code(other_one(), "9B4F".into(), "21C7".into(), 1.0);
         let waiting = Step::Waiting(other_one(), 0.0);
         let mut there = asks("");
         there["pair_state"] = json!("not_paired");
@@ -692,7 +730,7 @@ mod tests {
             let mut desk = desk(Step::Found(other_one()), device);
             desk.turned -= SEEN;
             desk.act(Act::Connect, "b");
-            assert!(matches!(&desk.open, Open::Pair(Step::Code(_, one, _)) if one == "9B4F"));
+            assert!(matches!(&desk.open, Open::Pair(Step::Code(_, one, ..)) if one == "9B4F"));
             assert!(desk.asked && desk.tried.is_empty());
         }
     }
