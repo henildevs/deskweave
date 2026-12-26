@@ -532,11 +532,12 @@ The feature `kvm-receive` takes `enter`, `leave`, `events`, `move`, `lock` and `
 `place`. See "Capability lists".
 
 **How far a step goes (`deskweave.kvm.scaled`).** The name stands only in the two lists; no such packet is ever sent. If both
-computers have it in one of their lists, `dx` and `dy` count scaled pixels, both ways: at 200 % one of them is two pixels of the
+computers have it in their lists, `dx` and `dy` count scaled pixels, both ways: at 200 % one of them is two pixels of the
 screen. So the pointer goes as far over there as at home, counted in what a screen shows. If one of them does not have it, the
 steps count as they always did: in real pixels on Windows, X11 and GNOME 46, and scaled ones elsewhere. The sender takes the scale of
 the moment in which its pointer goes over, on Windows that of the main screen, where its pointer waits. The receiver on Windows takes
-that of the screen under the pointer. X11 has one scale for all screens, `Xft.dpi` divided by 96, or 1 if the desktop does not set it.
+that of the screen under the pointer. The push that leads the pointer home at the edge is counted without the scale of the
+sender, which it tells in `enter`: so it is as long for the hand as it always was. X11 has one scale for all screens, `Xft.dpi` divided by 96, or 1 if the desktop does not set it.
 
 ### Place packet (`deskweave.kvm.place`)
 
@@ -577,7 +578,7 @@ that of the screen under the pointer. X11 has one scale for all screens, `Xft.dp
 
 | Packet | Body | Meaning |
 |---|---|---|
-| `deskweave.kvm.enter` | `{"route": u32, "edge": "left"\|"right"\|"top"\|"bottom", "position": 0.0..1.0, "lanePort": u16, "files": u32, "capsLock": bool}` | Sender's pointer enters this screen at the given edge and fraction. `route` is higher than in any earlier `enter` on this link. `lanePort` is the sender's UDP lane port. Replaces any previous active route from the same sender (releasing held input first). `files` only if files are dragged along, see below. `capsLock` only if the sender knows whether its Caps Lock is on: the receiver may then make its own the same, before anything is typed. It is told once; the key itself goes over like any other. Without the field, or with something else than `true` or `false` in it, nothing is changed. |
+| `deskweave.kvm.enter` | `{"route": u32, "edge": "left"\|"right"\|"top"\|"bottom", "position": 0.0..1.0, "lanePort": u16, "files": u32, "capsLock": bool, "scale": f64}` | Sender's pointer enters this screen at the given edge and fraction. `route` is higher than in any earlier `enter` on this link. `lanePort` is the sender's UDP lane port. Replaces any previous active route from the same sender (releasing held input first). `files` only if files are dragged along, see below. `capsLock` only if the sender knows whether its Caps Lock is on: the receiver may then make its own the same, before anything is typed. It is told once; the key itself goes over like any other. Without the field, or with something else than `true` or `false` in it, nothing is changed. `scale` only if the sender divides its steps, see "How far a step goes": by so much. |
 | `deskweave.kvm.leave` | `{"route": u32}` | Ends the active session for `route` and releases every pressed key and button for it. |
 | `deskweave.kvm.events` | `{"route": u32, "events": [Event...]}` | JSON-form events. Every event is sent here, also while the UDP lane works. |
 | `deskweave.kvm.move` | `{"route": u32, "moveSeq": u32, "dx": f64, "dy": f64}` | Move number and running motion totals since `enter`, used while the UDP lane is unavailable. |

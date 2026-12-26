@@ -13,7 +13,9 @@ use serde_json::{Value, json};
 use super::capture::{Capture, Captured, Watch};
 #[cfg(feature = "drag")]
 use super::carry::{self, Carry, Taken};
-use super::crossing::{ARRIVAL_INWARD_PX, CrossModifier, Crossing, Held, Step, outward};
+use super::crossing::{
+    ARRIVAL_INWARD_PX, CrossModifier, Crossing, Held, RESISTANCE_PX, Step, outward,
+};
 use super::drive::{Drive, Out};
 use super::keys::{Hotkey, KEY_ESC, KEY_SCROLL_LOCK, Keys, LocalMouse};
 use super::lane::{EventKind, LaneBody};
@@ -1199,8 +1201,14 @@ impl KvmManager {
 
     /// What the other computer said about its hand with `enter`.
     pub(super) fn set_hand(&mut self, scale: Option<f64>) {
+        let ours = self.backend.scale();
         if let Some(driven) = &mut self.sending.driven {
             driven.hand = scale.map_or(1.0, |scale| scale.clamp(1.0, 5.0));
+            // Between two scales X11 keeps up to a pixel for the next step, and the edge does not see it. The way home must
+            // not get longer by that.
+            if driven.hand > 1.0 || ours > 1.0 {
+                driven.crossing.resistance = RESISTANCE_PX - driven.hand / ours;
+            }
         }
     }
 
@@ -2362,7 +2370,7 @@ mod tests {
         }
     }
 
-    /// 60 pixels of the hand, as always, whatever the two scales are, and also with an older Weave.
+    /// 60 pixels of the hand and never more, whatever the two scales are, and also with an older Weave.
     #[tokio::test]
     async fn the_way_home_is_as_long_for_the_hand_at_each_scale() {
         let display = ScreenRect {
@@ -2406,9 +2414,8 @@ mod tests {
                         }
                         h.now += Duration::from_millis(20);
                     }
-                    // Dividing may lose the last bit.
                     let case = format!("{theirs} to {ours}, {is_scaled} {is_seen}: {hand}");
-                    assert!((60.0..=63.0).contains(&hand), "{case}");
+                    assert!((57.0..=60.0).contains(&hand), "{case}");
                 }
             }
         }

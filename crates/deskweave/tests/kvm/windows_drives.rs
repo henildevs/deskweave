@@ -109,6 +109,8 @@ struct Got {
     enters: Vec<(String, f64)>,
     /// Whether Caps Lock was on here at the last `enter`.
     caps_lock: Value,
+    /// By how much it divides its steps.
+    scale: Value,
     is_driven: bool,
     /// How far the pointer went since the last `enter`.
     way: (f64, f64),
@@ -282,6 +284,7 @@ impl Got {
                 self.way = (0.0, 0.0);
                 self.events.clear();
                 self.caps_lock = body["capsLock"].clone();
+                self.scale = body.get("scale").cloned().unwrap_or_default();
                 let edge = body["edge"].as_str().expect("an edge").to_owned();
                 self.enters.push((edge, number("position")));
                 let mouse = json!({"mouse": true});
@@ -1216,6 +1219,35 @@ fn on_a_screen_with_another_scale_a_step_counts_scaled_pixels() {
             "{count} times {by}: {went}, not {want}"
         );
     }
+
+    // The way home is 60 pixels of the hand over there and never more, whatever scale it has.
+    for (theirs, comes_in) in [(None, 3.0), (Some(1.5), 2.0), (Some(2.0), 1.5)] {
+        driver.route += 1;
+        (driver.seq, driver.moves, driver.way) = (0, 0, (0.0, 0.0));
+        let mut enter = json!({"edge": "left", "position": 0.5});
+        if let Some(theirs) = theirs {
+            enter["scale"] = json!(theirs);
+        }
+        driver.say(packet::TYPE_KVM_ENTER, enter);
+        assert_eq!(driver.peer.read_packet().packet_type, packet::TYPE_KVM_LANE);
+        // After the time in which an arrival cannot go back at once.
+        sleep(ms(700));
+        let mut hand = 0;
+        let back = loop {
+            driver.step(-comes_in, 0.0);
+            hand += 3;
+            sleep(ms(20));
+            driver.say(packet::TYPE_KVM_PING, json!({}));
+            let answer = driver.peer.read_packet().packet_type;
+            if answer != packet::TYPE_KVM_PONG {
+                break answer;
+            }
+            assert!(hand < 300, "{theirs:?}: it does not get home");
+        };
+        assert_eq!(back, packet::TYPE_KVM_RETURN);
+        assert!((57..=60).contains(&hand), "{theirs:?}: {hand}");
+        sleep(ms(700));
+    }
     drop(driver);
 
     // What goes out.
@@ -1225,6 +1257,8 @@ fn on_a_screen_with_another_scale_a_step_counts_scaled_pixels() {
     (0..20).for_each(|_| step(10, 0));
     let went = there.stands_at().0 - before;
     assert!((went - 200.0).abs() <= 1.0, "{went}");
+    let told = there.got().scale.as_f64().expect("a scale");
+    assert!((told - scale).abs() < 0.01, "{told}, not {scale}");
     drop(there);
     assert_eq!(daemon.stop().code(), Some(0));
 }

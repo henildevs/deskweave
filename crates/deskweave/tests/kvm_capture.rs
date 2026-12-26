@@ -1206,6 +1206,7 @@ fn the_pointer_goes_as_far_at_another_scale() {
         (96, 192, 200),
         (192, 192, 100),
         (144, 96, 67),
+        (192, 144, 75),
     ] {
         desk.a.letters(here);
         desk.b.letters(there);
@@ -1228,7 +1229,7 @@ fn the_pointer_goes_as_far_at_another_scale() {
             desk.b.at()
         );
 
-        // The way home is 60 pixels of the hand at each scale. First to the edge, and a pause, so that nothing counts yet.
+        // The way home is 60 pixels of the hand and never more, at each scale. First to the edge, and a pause, so that nothing counts yet.
         while desk.b.at().0 > 0 {
             desk.a.move_by(-4, 0);
             sleep(ms(8));
@@ -1243,7 +1244,7 @@ fn the_pointer_goes_as_far_at_another_scale() {
         push(17);
         sleep(ms(100));
         assert_eq!(desk.state(), "driving", "{here} to {there}: home too early");
-        push(6);
+        push(3);
         sleep(ms(100));
         assert_eq!(
             desk.state(),
