@@ -53,6 +53,22 @@ const LOOK_END: Duration = Duration::from_millis(400);
 /// From the begin of a look to the next one. The other pointer stands still for a moment in each.
 const LOOK_AGAIN: Duration = Duration::from_millis(300);
 
+/// At a push the edge holds the input from one motion to the next, and nothing longer: what the hand does then is for home.
+/// Twice the time since the motion before is enough for a sender with gaps, which are 8 ms for a slow mouse.
+const HOLD_LEAST: Duration = Duration::from_millis(10);
+const HOLD_MOST: Duration = Duration::from_millis(60);
+/// What was pressed during the push comes to an end here, too. But not for ever, if nobody says that it was let go.
+const HOLD_PRESSED: Duration = Duration::from_secs(3);
+
+/// How long the edge holds after a motion, or a touch, that came so long after the one before. The first touch does not hold at all: a
+/// finger that clicks moves the mouse by a pixel, too.
+fn hold(gap: Option<Duration>) -> Duration {
+    match gap {
+        Some(gap) if gap <= HOLD_MOST => (gap * 2).clamp(HOLD_LEAST, HOLD_MOST),
+        _ => Duration::ZERO,
+    }
+}
+
 const TERMINATE_TRY: Duration = Duration::from_millis(100);
 const TERMINATE_TRIES: u32 = 15;
 
@@ -286,8 +302,10 @@ pub struct WaylandCapture {
     free_until: Option<Instant>,
     /// Not asked before this.
     ask_from: Option<Instant>,
-    /// The buttons that were pressed since the input is ours.
+    /// The buttons that were pressed since the input is ours, and during a push the keys, too.
     pressed: Vec<u16>,
+    /// The last touch of an edge, or motion against it.
+    moved: Option<Instant>,
     /// The buttons that home still holds, too, while another one is repaired.
     missed: Vec<u16>,
     /// The edge that took the input last.
@@ -415,6 +433,7 @@ impl WaylandCapture {
             free_until: None,
             ask_from: None,
             pressed: Vec::new(),
+            moved: None,
             missed: Vec::new(),
             edge: Edge::Left,
             injected: None,
@@ -668,6 +687,10 @@ impl WaylandCapture {
         }
         loop {
             let until = match self.mode {
+                // Without the answer nobody knows what a push may do.
+                Mode::Pushing(_, until) if self.asking.is_some() => {
+                    Some(until.max(Instant::now() + LIMIT))
+                }
                 Mode::Pushing(_, until) => Some(until),
                 Mode::Looking(until, hand) => Some(until.min(hand + LOOK_END)),
                 Mode::Repairing(repair) => Some(repair.until),
@@ -701,6 +724,9 @@ impl WaylandCapture {
                         #[cfg(feature = "drag")]
                         Ok(Home::Files) if self.takes_files() => {
                             self.held.button = true;
+                            if let Mode::Pushing(edge, _) = self.mode {
+                                self.mode = Mode::Pushing(edge, Instant::now() + PUSH_GAP);
+                            }
                             false
                         }
                         Ok(Home::Held | Home::Files | Home::List(_)) => true,
@@ -921,7 +947,12 @@ impl WaylandCapture {
             false => self.watch.open.contains(&edge),
         };
         if may_push && !self.is_locked() {
-            self.mode = Mode::Pushing(edge, now + PUSH_GAP);
+            let until = self.holds_until(now, now);
+            if until == now {
+                self.release().await;
+                return None;
+            }
+            self.mode = Mode::Pushing(edge, until);
             match &mut self.strip {
                 Some((at, _, until)) if *at == edge => {
                     if self.trust.proven {
@@ -969,11 +1000,38 @@ impl WaylandCapture {
         }
     }
 
+    /// The hand moved just now, and the pointer is at the edge, which holds until `until` already.
+    fn holds_until(&mut self, now: Instant, until: Instant) -> Instant {
+        let last = self.moved.replace(now);
+        if !self.pressed.is_empty() {
+            return now + HOLD_PRESSED;
+        }
+        // Files are dragged, so nobody clicks.
+        if self.held.button {
+            return now + PUSH_GAP;
+        }
+        if matches!(self.inner, Inner::Library(_)) {
+            // Its strip would not take the pointer again that is in it.
+            return now + PUSH_GAP;
+        }
+        until.max(now + hold(last.map(|last| now.saturating_duration_since(last))))
+    }
+
     /// Input while the pointer is at the edge, but has not crossed.
     async fn push(&mut self, edge: Edge, event: Event) -> Option<Captured> {
+        let now = Instant::now();
         match event {
+            // What was pressed during the push is ours until it is let go, and goes nowhere.
+            Event::Pointer(PointerEvent::Motion { .. })
+                if self.pressed.iter().any(|it| repeats(*it)) =>
+            {
+                self.mode = Mode::Pushing(edge, now + HOLD_PRESSED);
+            }
             Event::Pointer(PointerEvent::Motion { dx, dy, .. }) => {
-                self.mode = Mode::Pushing(edge, Instant::now() + PUSH_GAP);
+                if let Mode::Pushing(_, until) = self.mode {
+                    let until = self.holds_until(now, until);
+                    self.mode = Mode::Pushing(edge, until);
+                }
                 let outward = outward(edge, dx, dy);
                 #[cfg(feature = "drag")]
                 let is_ending = self.drag.ending.is_some();
@@ -1000,18 +1058,28 @@ impl WaylandCapture {
             {
                 self.drag(DragSeen::Escape).await;
             }
-            // The user types, clicks or scrolls: the pointer only rests at the edge.
-            Event::Keyboard(KeyboardEvent::Key { key, state: 1, .. })
-                if u16::try_from(key).is_ok_and(repeats) =>
-            {
-                self.release().await;
+            // The user types, clicks or scrolls: the pointer only rests at the edge. If home got a release without its
+            // press, half a click would be there.
+            Event::Pointer(PointerEvent::Button { state: 1, .. }) => {
+                self.mode = Mode::Pushing(edge, now + HOLD_PRESSED);
             }
+            Event::Keyboard(KeyboardEvent::Key { key, state: 1, .. }) => {
+                self.pressed.extend(u16::try_from(key));
+                self.mode = Mode::Pushing(edge, now + HOLD_PRESSED);
+            }
+            Event::Keyboard(KeyboardEvent::Key { key, .. }) => {
+                let ours = self.pressed.iter().position(|it| u32::from(*it) == key);
+                if ours.map(|at| self.pressed.swap_remove(at)).is_some() && self.pressed.is_empty()
+                {
+                    self.release().await;
+                }
+            }
+            Event::Pointer(PointerEvent::Button { .. }) if !self.pressed.is_empty() => {}
             Event::Pointer(
                 PointerEvent::Button { .. }
                 | PointerEvent::Axis { .. }
                 | PointerEvent::AxisDiscrete120 { .. },
             ) => self.release().await,
-            _ => {}
         }
         None
     }
@@ -1535,6 +1603,65 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_edge_holds_from_one_motion_to_the_next() {
+        let ms = Duration::from_millis;
+        assert_eq!(hold(None), Duration::ZERO);
+        assert_eq!(hold(Some(ms(600))), Duration::ZERO);
+        // A mouse with 1000 and with 125 events a second, a touchpad with gaps, and a slow hand.
+        for (gap, holds) in [(1, 10), (8, 16), (25, 50), (40, 60)] {
+            assert_eq!(hold(Some(ms(gap))), ms(holds));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_press_during_a_push_and_its_release_stay_together() {
+        let key = |key, state| {
+            Event::Keyboard(KeyboardEvent::Key {
+                time: 0,
+                key,
+                state,
+            })
+        };
+        let (time, dx, dy) = (0, 90.0, 0.0);
+        let out = Event::Pointer(PointerEvent::Motion { time, dx, dy });
+        for [press, release] in [[button(LEFT, 1), button(LEFT, 0)], [key(30, 1), key(30, 0)]] {
+            let mut c = gnome(free).await;
+            assert_eq!(c.begin(Edge::Right).await, None);
+            for event in [press, out] {
+                assert_eq!(c.button(&event).await, None);
+                assert_eq!(c.push(Edge::Right, event).await, None, "nothing crosses");
+                assert!(matches!(c.mode, Mode::Pushing(..)));
+            }
+            assert_eq!(c.button(&release).await, None);
+            assert_eq!(c.push(Edge::Right, release).await, None);
+            assert_eq!(c.mode, Mode::Free);
+        }
+    }
+
+    #[cfg(feature = "kvm-portal")]
+    #[test]
+    fn who_only_touches_the_edge_has_the_input_back_at_once() {
+        use crate::kvm::edge_portal::tests::{motion, ready, soon, try_all};
+        try_all(async {
+            let (desk, portal) = ready("46.0").await;
+            let mut c = WaylandCapture::with(Inner::Portal(Box::new(portal)), Some(free));
+            c.watch.open.push(Edge::Right);
+            desk.says("Activated", 1, (1920.0, 300.0)).await;
+            desk.sends(Some(1), &[motion(4.0)]);
+            assert_eq!(soon(c.next()).await, Captured::Home, "one touch");
+            // A push holds, but only while the hand moves.
+            c.moved = Some(Instant::now());
+            desk.says("Activated", 2, (1920.0, 300.0)).await;
+            desk.sends(Some(2), &[motion(4.0)]);
+            let pushed = soon(c.next()).await;
+            assert!(matches!(pushed, Captured::Push { .. }), "{pushed:?}");
+            let start = Instant::now();
+            assert_eq!(soon(c.next()).await, Captured::Home);
+            assert!(start.elapsed() < PUSH_GAP / 2, "{:?}", start.elapsed());
+        });
+    }
+
     #[tokio::test]
     async fn a_hand_is_seen_while_the_other_computer_never_stops() {
         let motion = |dx| {
@@ -1607,6 +1734,7 @@ mod tests {
             let (desk, portal) = ready("50.1").await;
             let mut c = WaylandCapture::with(Inner::Portal(Box::new(portal)), Some(free));
             c.watch.open.push(Edge::Right);
+            c.moved = Some(Instant::now()); // no first touch, which would not hold
             desk.says("Activated", 1, (1920.0, 300.0)).await;
             desk.sends(Some(1), &[]);
             let taken = async {
@@ -1642,6 +1770,7 @@ mod tests {
             let (desk, portal) = ready("KDE").await;
             let mut c = WaylandCapture::on("KDE", Inner::Portal(Box::new(portal)));
             c.watch.open.push(Edge::Right);
+            c.moved = Some(Instant::now()); // no first touch, which would not hold
             desk.says("Activated", 1, (1920.0, 300.0)).await;
             desk.sends(Some(1), &[motion(4.0)]);
             let pushed = soon(c.next()).await;
@@ -1683,6 +1812,7 @@ mod tests {
             (c.watch.driven, c.watch.back) = (false, None);
             desk.locks(":1.3", false).await;
             assert_eq!(soon(c.next()).await, Captured::Home);
+            c.moved = Some(Instant::now()); // no first touch, which would not hold
             desk.says("Activated", 3, (1920.0, 300.0)).await;
             desk.sends(Some(3), &[motion(4.0)]);
             assert!(matches!(soon(c.next()).await, Captured::Push { .. }));
@@ -1702,6 +1832,7 @@ mod tests {
                 dx: 4.0,
                 dy: 0.0,
             });
+            c.moved = Some(Instant::now()); // no first touch, which would not hold
             desk.says("Activated", 1, (1920.0, 270.0)).await;
             desk.sends(Some(1), std::slice::from_ref(&out));
             let Captured::Push { position, .. } = soon(c.next()).await else {
@@ -2025,6 +2156,7 @@ mod tests {
                 assert!(c.drag.is_possible, "it can give back far enough inside");
                 c.watch.open.push(Edge::Right);
                 c.watch.drags.push(Edge::Right);
+                c.moved = Some(Instant::now()); // no first touch, so it asks what is held
                 desk.says("Activated", 1, (1920.0, 300.0)).await;
                 desk.sends(Some(1), &[]);
                 let asked = async {

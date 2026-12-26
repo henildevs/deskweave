@@ -12,7 +12,7 @@ import gi
 from gi.repository import Gio, GLib
 
 from desktop_test import (BIN, DIR, Daemon, FarMouse, check, comes, driving, far_screen, lines, log, pair, run, start,
-                          takes_back, wait)
+                          takes_back, used_at_the_edge, wait)
 
 LEFT, RIGHT_ALT, LEFT_SHIFT, KEY_A = 0x110, 100, 42, 30
 WIDTH, HEIGHT = 1280, 720
@@ -104,6 +104,14 @@ class Mouse:
     def click(self):
         self.button(True)
         self.button(False)
+
+    def wheel(self):
+        self.do("NotifyPointerAxisDiscrete", "(ui)", 0, 1)
+
+    def keys(self, *codes):
+        for down, order in (True, codes), (False, reversed(codes)):
+            for code in order:
+                self.do("NotifyKeyboardKeycode", "(ub)", code, down)
 
     def where(self):
         return js("global.get_pointer()")[:2]
@@ -499,6 +507,7 @@ def main():
             locked_screen(far)
     crossed, took = bare()
     check("the bare pointer still crosses", crossed, f"after {took:.2f} s")
+    used_at_the_edge(mouse, WIDTH, 44, **env, GDK_BACKEND="wayland")
     two_screens(far)
     a.process.terminate()
     a.process.wait(10)
