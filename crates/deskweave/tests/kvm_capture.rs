@@ -26,7 +26,7 @@ use x11rb::protocol::xproto::{
     GrabMode, GrabStatus, InputFocus, KEY_PRESS_EVENT, KEY_RELEASE_EVENT, MOTION_NOTIFY_EVENT,
     Window, WindowClass,
 };
-use x11rb::protocol::{Event, xtest};
+use x11rb::protocol::{Event, randr, xtest};
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
@@ -662,6 +662,318 @@ fn capture_a_lost_grab_goes_home() {
     desk.a.conn.sync().expect("sync");
     desk.wait_home(ms(500));
     assert_eq!(desk.a.grabbed(), FREE);
+}
+
+/// A new window without a window manager: place and size. It is not shown yet.
+fn new_window(conn: &RustConnection, class: WindowClass, place: [i32; 4]) -> Window {
+    let (root, window) = (conn.setup().roots[0].root, conn.generate_id().expect("id"));
+    let aux = CreateWindowAux::new().override_redirect(1);
+    let [x, y, width, height] = place.map(|n| n as i16);
+    let (width, height) = (width as u16, height as u16);
+    conn.create_window(0, window, root, x, y, width, height, 0, class, 0, &aux)
+        .expect("create window");
+    conn.sync().expect("sync");
+    window
+}
+
+/// Longer than Weave stays at home for a lock screen.
+const MAKES_WAY: Duration = Duration::from_millis(2100);
+
+/// Like the lock screens that show a window before they take the input.
+#[test]
+fn the_pointer_comes_home_when_the_screen_locks() {
+    if !mode_is("the_pointer_comes_home_when_the_screen_locks", "x11") {
+        return;
+    }
+    let desk = Desk::new();
+    let (a, class) = (&desk.a, WindowClass::INPUT_OUTPUT);
+    let conn = &a.conn;
+    let is_home = |what: &str| {
+        // It does not wait for a key that is held, as else for 3 s.
+        let start = Instant::now();
+        wait_until(what, || a.grabbed() == FREE);
+        assert!(start.elapsed() < Duration::from_secs(1), "{what}");
+        desk.wait_home(ms(500));
+        sleep(MAKES_WAY);
+    };
+    // One leaves a pixel at each side.
+    for edge in [0, 1] {
+        desk.drive();
+        a.key(KEY_A, true);
+        wait_until("held there", || desk.b.keys_held() == [KEY_A]);
+        let place = [edge, edge, WIDTH - 2 * edge, HEIGHT - 2 * edge];
+        let window = new_window(conn, class, place);
+        is_home("a new window");
+        wait_until("let go there", || desk.b.keys_held().is_empty());
+        a.key(KEY_A, false);
+        a.conn.destroy_window(window).expect("destroy");
+    }
+
+    // Made long before, and small: it gets its size when it is shown.
+    let window = new_window(conn, class, [0, 0, 10, 10]);
+    desk.drive();
+    let whole = xproto::ConfigureWindowAux::new();
+    let whole = whole.width(WIDTH as u32).height(HEIGHT as u32);
+    a.conn.configure_window(window, &whole).expect("resize");
+    a.conn.map_window(window).expect("map");
+    a.conn.sync().expect("sync");
+    is_home("shown now");
+    a.conn.destroy_window(window).expect("destroy");
+
+    // Others take the focus from every window, and try again after that.
+    desk.drive();
+    conn.set_input_focus(InputFocus::NONE, x11rb::NONE, x11rb::CURRENT_TIME)
+        .expect("focus");
+    conn.sync().expect("sync");
+    // A window that closes meanwhile does not give it back.
+    sleep(ms(50));
+    let other = new_window(conn, class, [0, 0, 10, 10]);
+    conn.destroy_window(other).expect("destroy");
+    conn.sync().expect("sync");
+    is_home("no focus");
+
+    // Some give it back at once.
+    desk.drive();
+    for on in [a.root, x11rb::NONE, a.root] {
+        conn.set_input_focus(InputFocus::NONE, on, x11rb::CURRENT_TIME)
+            .expect("focus");
+    }
+    conn.sync().expect("sync");
+    is_home("no focus for a moment");
+
+    // The pointer is at home already, but Weave has the input until the key is let go.
+    desk.drive();
+    a.key(KEY_A, true);
+    wait_until("held there", || desk.b.keys_held() == [KEY_A]);
+    desk.push_back();
+    assert!(a.grabbed().1, "until it is let go");
+    let window = new_window(conn, class, [0, 0, WIDTH, HEIGHT]);
+    is_home("a key is held");
+    a.key(KEY_A, false);
+    conn.destroy_window(window).expect("destroy");
+
+    // One of two screens is enough.
+    for (x, name) in [(0, &b"left"[..]), (WIDTH / 2, b"right")] {
+        let name = conn.intern_atom(false, name).expect("ask").reply();
+        let half = randr::MonitorInfo {
+            name: name.expect("atom").atom,
+            x: x as i16,
+            width: WIDTH as u16 / 2,
+            height: HEIGHT as u16,
+            ..Default::default()
+        };
+        randr::set_monitor(conn, a.root, half).expect("set monitor");
+    }
+    conn.sync().expect("sync");
+    // Xvfb tells nobody. So the capture opens anew.
+    let there = &desk.driven.device_id;
+    kvm(&desk.driver, json!({"unplace": there}));
+    let place = json!({"place": {"device": there, "edge": "right"}});
+    kvm(&desk.driver, place);
+    wait_until("open", || status(&desk.driver)["capture"] == "x11");
+    desk.drive();
+    new_window(conn, class, [WIDTH / 2, 0, WIDTH / 2, HEIGHT]);
+    is_home("one screen");
+}
+
+#[test]
+#[cfg(all(feature = "kvm-portal", feature = "notifications"))]
+fn the_pointer_comes_home_before_kde_locks() {
+    if !mode_is("the_pointer_comes_home_before_kde_locks", "x11") {
+        return;
+    }
+    let desktop = common::desktop::Desktop::without_service();
+    let desk = Desk::with(vec![("DBUS_SESSION_BUS_ADDRESS", desktop.address())]);
+    let at_home = desktop.connections();
+    for _ in 0..2 {
+        desk.drive();
+        wait_until("it listens", || desktop.connections() == at_home + 1);
+        // KDE tries for about 50 ms to get the input.
+        desktop.is_about_to_lock();
+        wait_until("free", || desk.a.grabbed() == FREE);
+        desk.wait_home(ms(500));
+        let listens = || desktop.connections() != at_home;
+        wait_until("nobody listens at home", || !listens());
+        sleep(MAKES_WAY);
+    }
+    // It works without the bus, too.
+    drop(desktop);
+    desk.drive();
+    desk.push_back();
+}
+
+#[test]
+fn other_windows_do_not_bring_the_pointer_home() {
+    if !mode_is("other_windows_do_not_bring_the_pointer_home", "x11") {
+        return;
+    }
+    let desk = Desk::new();
+    let (a, class) = (&desk.a, WindowClass::INPUT_OUTPUT);
+    // The window manager says which window is its own.
+    let (manager, _) = RustConnection::connect(Some(&a.display)).expect("connect");
+    let own = new_window(&manager, WindowClass::INPUT_ONLY, [0, 0, 1, 1]);
+    let name = manager.intern_atom(false, b"_NET_SUPPORTING_WM_CHECK");
+    let name = name.expect("ask").reply().expect("atom").atom;
+    let (kind, mode) = (xproto::AtomEnum::WINDOW, xproto::PropMode::REPLACE);
+    manager
+        .change_property32(mode, a.root, name, kind, &[own])
+        .expect("set property");
+    manager.sync().expect("sync");
+
+    desk.drive();
+    let show = |what: &str, window: Window| {
+        a.conn.map_window(window).expect("map");
+        a.conn.sync().expect("sync");
+        // What moves now comes to Weave after the window.
+        let before = desk.b.at();
+        a.move_by(5, 0);
+        wait_until("it still moves there", || desk.b.at() != before);
+        assert_eq!(desk.state(), "driving", "{what}");
+        a.conn.unmap_window(window).expect("unmap");
+    };
+    let (conn, whole) = (&a.conn, [0, 0, WIDTH, HEIGHT]);
+    let menu = [2, 2, WIDTH - 4, HEIGHT - 4];
+    show("a menu", new_window(conn, class, menu));
+    show("a bar", new_window(conn, class, [0, 0, WIDTH, 30]));
+    // Gone before Weave can ask for its size.
+    let window = new_window(conn, class, menu);
+    conn.map_window(window).expect("map");
+    conn.destroy_window(window).expect("destroy");
+    show("a frame", new_window(&manager, class, whole));
+
+    // What a window manager with effects draws on. The server makes it. In x11rb this question is part of a feature that nothing
+    // else needs, but its answer looks like that for an atom.
+    let effects = manager.extension_information("Composite").expect("ask");
+    let mut question = vec![effects.expect("Composite").major_opcode, 7, 2, 0];
+    question.extend(a.root.to_ne_bytes());
+    let question = [std::io::IoSlice::new(&question)];
+    let answer = manager.send_request_with_reply::<xproto::InternAtomReply>(&question, vec![]);
+    let overlay = answer.expect("ask").reply().expect("overlay").atom;
+    show("effects", overlay);
+
+    // A window that had the focus closes, and the window manager gives it to another one.
+    let [window, other] = [menu, menu].map(|place| new_window(conn, class, place));
+    let focus = |on: Window| {
+        conn.set_input_focus(InputFocus::NONE, on, x11rb::CURRENT_TIME)
+            .expect("focus");
+        conn.sync().expect("sync");
+    };
+    for goes_first in [true, false] {
+        conn.map_window(window).expect("map");
+        conn.map_window(other).expect("map");
+        focus(window);
+        if goes_first {
+            conn.unmap_window(window).expect("unmap");
+        } else {
+            focus(x11rb::NONE);
+            sleep(ms(30));
+            conn.unmap_window(window).expect("unmap");
+        }
+        focus(other);
+        sleep(ms(400));
+        assert_eq!(desk.state(), "driving", "{goes_first}");
+    }
+
+    // A window manager would do the rest for it.
+    let film = conn.generate_id().expect("id");
+    let (aux, width, height) = (CreateWindowAux::new(), WIDTH as u16, HEIGHT as u16);
+    conn.create_window(0, film, a.root, 0, 0, width, height, 0, class, 0, &aux)
+        .expect("create window");
+    show("a film", film);
+}
+
+/// As that of Xfce does: between two of its windows nobody has the input.
+#[test]
+fn nobody_goes_over_from_a_lock_screen() {
+    if !mode_is("nobody_goes_over_from_a_lock_screen", "x11") {
+        return;
+    }
+    let desk = Desk::new();
+    let (a, conn) = (&desk.a, &desk.a.conn);
+    let events = || {
+        let root = conn.get_window_attributes(a.root).expect("ask");
+        root.reply().expect("root").all_event_masks
+    };
+    let at_home = events();
+    let of_windows = EventMask::SUBSTRUCTURE_NOTIFY | EventMask::FOCUS_CHANGE;
+    assert!((at_home & of_windows) == EventMask::NO_EVENT, "{at_home:?}");
+    let push = |rounds: usize, state: &str| {
+        a.put_pointer(WIDTH - 20, HEIGHT / 4);
+        for _ in 0..rounds {
+            a.move_by(30, 0);
+            sleep(ms(10));
+            assert_eq!(desk.state(), state);
+        }
+    };
+    let focus = |on: Window| {
+        conn.set_input_focus(InputFocus::NONE, on, x11rb::CURRENT_TIME)
+            .expect("focus");
+        conn.sync().expect("sync");
+    };
+    // One that is not shown does not matter.
+    let whole = [0, 0, WIDTH, HEIGHT];
+    new_window(conn, WindowClass::INPUT_OUTPUT, whole);
+    // It takes the focus, and tries again for the input up to a second later.
+    desk.drive();
+    focus(x11rb::NONE);
+    desk.wait_home(ms(1000));
+    push(100, "home");
+    let window = new_window(conn, WindowClass::INPUT_OUTPUT, whole);
+    conn.map_window(window).expect("map");
+    conn.sync().expect("sync");
+    sleep(MAKES_WAY);
+    push(200, "home");
+    assert_eq!(a.grabbed(), FREE);
+
+    // It has ended, and left the focus with no window in particular.
+    conn.destroy_window(window).expect("destroy");
+    focus(a.root);
+    for _ in 0..2 {
+        desk.drive();
+        desk.push_back();
+        sleep(ms(550));
+    }
+    assert_eq!(events(), at_home, "nothing is looked at");
+}
+
+#[test]
+fn a_program_that_holds_the_x_server_stops_nothing() {
+    if !mode_is("a_program_that_holds_the_x_server_stops_nothing", "x11") {
+        return;
+    }
+    let desk = Desk::new();
+    let (conn, class) = (&desk.a.conn, WindowClass::INPUT_OUTPUT);
+    let answers = |state: &str, held: Duration| {
+        let start = Instant::now();
+        while start.elapsed() < held {
+            let asked = Instant::now();
+            assert_eq!(desk.state(), state);
+            assert!(asked.elapsed() < ms(500), "{:?}", asked.elapsed());
+            sleep(ms(50));
+        }
+    };
+    // Weave has to ask for the size of this one.
+    let menu = new_window(conn, class, [0, 0, 10, 10]);
+    desk.drive();
+    conn.grab_server().expect("hold");
+    conn.map_window(menu).expect("map");
+    conn.sync().expect("sync");
+    // It has to know the mouse already.
+    desk.a.move_by(5, 0);
+    // Longer than the other computer waits for a sign of life.
+    answers("driving", ms(5000));
+    assert_eq!(status(&desk.driven)["state"], "driven");
+    conn.ungrab_server().expect("let go");
+    conn.sync().expect("sync");
+    desk.a.move_by(5, 0);
+
+    conn.grab_server().expect("hold");
+    new_window(conn, class, [0, 0, WIDTH, HEIGHT]);
+    desk.wait_home(ms(500));
+    answers("home", ms(5000));
+    conn.ungrab_server().expect("let go");
+    conn.sync().expect("sync");
+    wait_until("free", || desk.a.grabbed() == FREE);
 }
 
 #[test]

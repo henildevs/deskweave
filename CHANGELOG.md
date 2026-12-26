@@ -19,6 +19,11 @@
 - With GNOME 45 and 47 you cannot go over the edge to another computer any more, and Weave says so. Another computer can still control them.
 - GNOME and KDE ask again after a part of the desktop has restarted, if you had said yes without keeping it. Then whoever controls this computer gets back over
   the edge, too.
+- When somebody comes in from another computer to one with GNOME and two screens, their pointer comes in at the right height. Before, it could be too low, or on
+  the other screen.
+- On Linux with X11, the pointer comes home when the screen of your computer locks. With GNOME on X11 the screen does not lock while the pointer is at
+  another computer: there, bring it home before you leave.
+- On a Mac, the pointer comes home sooner when the screen locks.
 
 ## 0.2.1
 

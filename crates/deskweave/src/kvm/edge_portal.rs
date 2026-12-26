@@ -903,12 +903,12 @@ impl Portal {
         Some(position(desktop(&self.screens), edge, x, y))
     }
 
-    /// The input will be given back at this place of the edge, and not where it was taken.
-    pub fn come_home_at(&mut self, position: f64) {
-        if let Some((_, edge, at)) = &mut self.active
-            && let Some((x, y)) = entry_point(&self.screens, *edge, position)
+    /// The input will be given back at this place of `edge`, and not where it was taken.
+    pub fn come_home_at(&mut self, edge: Edge, position: f64) {
+        if let Some((_, of, at)) = &mut self.active
+            && let Some((x, y)) = entry_point(&self.screens, edge, position)
         {
-            *at = (x.into(), y.into());
+            (*of, *at) = (edge, (x.into(), y.into()));
         }
     }
 
@@ -2478,7 +2478,7 @@ pub(super) mod tests {
             assert_eq!(soon(portal.next()).await, Ok(Told::Begin(Edge::Right)));
             desk.sends(Some(2), &[]);
             assert_eq!(portal.place(), Some(559.0 / 1079.0));
-            portal.come_home_at(0.5);
+            portal.come_home_at(Edge::Right, 0.5);
             portal.release(1.0);
             desk.settles(&mut portal).await;
             assert_eq!(desk.given_back(), Some((3198.0, 540.0)));
@@ -2623,7 +2623,7 @@ pub(super) mod tests {
             portal.watch(vec![Edge::Left, Edge::Right, Edge::Top, Edge::Bottom]);
             desk.settles(&mut portal).await;
             assert_eq!(portal.place(), None);
-            portal.come_home_at(0.5);
+            portal.come_home_at(Edge::Left, 0.5);
             // Each edge has two barriers, one on each screen.
             for (id, edge, at, place, home, back) in [
                 (1, Edge::Left, (-0.2, 124.9), 124. / 1249., 0.0, (1., 0.)),
@@ -2659,7 +2659,7 @@ pub(super) mod tests {
                 assert_eq!(soon(portal.next()).await, Ok(Told::Begin(edge)));
                 desk.sends(Some(id), &[]);
                 assert_eq!(portal.place(), Some(place), "{id}");
-                portal.come_home_at(home);
+                portal.come_home_at(edge, home);
                 portal.release(1.0);
                 assert_eq!(portal.place(), None);
                 desk.settles(&mut portal).await;

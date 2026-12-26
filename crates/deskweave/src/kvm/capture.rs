@@ -269,6 +269,17 @@ impl Capture {
         }
     }
 
+    /// The other computer comes in here just now.
+    pub fn comes_in(&mut self, edge: Edge, position: f64) {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Wayland(c) => c.comes_in(edge, position),
+            #[cfg(test)]
+            Self::Recording(r) => r.came_in.set(Some((edge, position))),
+            _ => _ = (edge, position),
+        }
+    }
+
     /// What is injected now would come to us, and not to home. [`Captured::Home`] or the end of the
     /// capture says when that is over. Only our own portal knows it.
     pub fn is_away(&self) -> bool {
@@ -410,6 +421,8 @@ pub mod tests {
         pub refuses: Rc<RefCell<Option<Reason>>>,
         /// So many times it was told that something was injected.
         pub injected: Rc<std::cell::Cell<u32>>,
+        /// Where it came in last.
+        pub came_in: Rc<std::cell::Cell<Option<(super::Edge, f64)>>>,
         pub is_wayland: Rc<std::cell::Cell<bool>>,
         pub is_away: Rc<std::cell::Cell<bool>>,
         pub is_scroll_lock_on: Rc<std::cell::Cell<bool>>,

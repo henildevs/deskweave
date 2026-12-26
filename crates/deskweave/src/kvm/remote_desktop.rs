@@ -60,7 +60,7 @@ impl Token {
 
     /// Nobody may use it any more: the next time the desktop asks. An empty file, as without one the old one would count.
     pub fn forget(&self) {
-        if self.is_saved()
+        if !self.is_empty()
             && let Err(e) = fsutil::write_private(&self.ours, b"")
         {
             log::warn!("kvm: the permission of the desktop stays: {e}");
@@ -70,15 +70,6 @@ impl Token {
     /// Somebody said no. Where an old one could count, also: it is not to be saved.
     pub(super) fn is_empty(&self) -> bool {
         std::fs::metadata(&self.ours).is_ok_and(|file| file.len() == 0)
-    }
-
-    /// From now on the old one is not ours: control was off when this version started for the first time.
-    pub fn leave_the_old_one(&self) {
-        if !self.ours.exists()
-            && let Err(e) = fsutil::write_private(&self.ours, b"")
-        {
-            log::debug!("kvm: no file for the permission: {e}");
-        }
     }
 
     /// And whether it is the old one.
@@ -961,7 +952,7 @@ pub(super) mod tests {
             let token = tokens(&dir);
             let old = token.old.as_ref().expect("old");
             std::fs::write(old, "theirs").expect("write");
-            token.leave_the_old_one();
+            token.forget();
             let (desk, remote) = open(&token, false, |w| w.code = 1).await;
             assert_eq!(remote.err().expect("no").why, Some("portal_refused"));
             assert_eq!(desk.world.borrow().came, None);
@@ -969,8 +960,6 @@ pub(super) mod tests {
             remote.expect("it opens");
             assert_eq!(desk.world.borrow().came, None);
             assert_eq!(std::fs::read(old).expect("read"), b"theirs");
-            // Not again, or the desktop would ask at each start.
-            token.leave_the_old_one();
             assert_eq!(std::fs::read(&token.ours).expect("read"), b"new");
         });
     }

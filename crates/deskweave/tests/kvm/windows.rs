@@ -894,6 +894,7 @@ fn everything_pressed_from_there_is_let_go() {
     let mut daemon = DaemonGuard::start(DaemonOptions {
         allow: &["be-controlled"],
         icon: true,
+        hears_network: true,
         ..DaemonOptions::default()
     });
     let mut driver = Driver::new(&daemon);

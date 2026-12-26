@@ -139,7 +139,8 @@ impl Desktop {
             return;
         }
         self.token.forget();
-        if !config.send {
+        // An empty file would be a "no" of the user.
+        if !config.send && self.capture.is_saved() {
             self.capture.forget();
         }
     }

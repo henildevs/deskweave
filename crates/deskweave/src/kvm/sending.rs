@@ -1942,6 +1942,7 @@ mod tests {
             let watched = h.capture.watched.borrow().clone();
             assert_eq!(watched.back, Some(Edge::Left));
             assert!(watched.driven && watched.open.is_empty());
+            assert_eq!(h.capture.came_in.get(), Some((Edge::Left, 0.5)));
             h.now += Duration::from_millis(600);
             h
         }
