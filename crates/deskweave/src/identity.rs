@@ -269,7 +269,8 @@ fn der(tag: u8, parts: &[&[u8]]) -> Vec<u8> {
     out
 }
 
-fn pem(what: &str, der: &[u8]) -> String {
+/// The bytes as text, in lines of 64 characters.
+pub(crate) fn pem(what: &str, der: &[u8]) -> String {
     const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = format!("-----BEGIN {what}-----\n");
     for line in der.chunks(48) {
