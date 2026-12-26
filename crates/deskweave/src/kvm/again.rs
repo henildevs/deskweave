@@ -156,10 +156,9 @@ impl Desktop {
         if config.receive || config.paused {
             return;
         }
-        self.token.forget();
-        // An empty file would be a "no" of the user.
-        if !config.send && self.capture.is_saved() {
-            self.capture.forget();
+        self.token.forget(false);
+        if !config.send {
+            self.capture.forget(true);
         }
     }
 
@@ -343,7 +342,7 @@ impl KvmManager {
         let ctl_tx = self.ctl_tx.clone();
         tokio::task::spawn_local(async move {
             sleep(Duration::from_secs(1 << tries)).await;
-            if desktop.capture.is_saved() {
+            if desktop.capture.for_a_start().await.is_some() {
                 let _ = ctl_tx.send(KvmCtl::CaptureAgain);
             }
         });
@@ -1050,7 +1049,11 @@ mod tests {
         try_all(async {
             let (mut home, all) = with_capture(true, |_| ()).await;
             let desktop = home.rig.mgr.desktop().expect("a desktop");
-            let saved = || (desktop.token.is_saved(), desktop.capture.is_saved());
+            let saved = || {
+                let all = crate::saving::all_until(crate::saving::Turn::First);
+                all.wait().expect("all");
+                (desktop.token.is_saved(), desktop.capture.is_saved())
+            };
             let save = || {
                 std::fs::write(&desktop.token.ours, "saved").expect("write");
                 std::fs::write(&desktop.capture.ours, "saved").expect("write");
@@ -1234,7 +1237,7 @@ mod tests {
                 home.rig.mgr.may_ask_now(),
                 "who allows it is here to answer"
             );
-            desktop.token.save("saved", false);
+            desktop.token.save("saved".into(), false).await;
             for again in [Allowed::default(), Allowed::of(&[KVM_RECEIVE])] {
                 home.apply_all(config.clone(), again).await;
                 assert!(!home.rig.mgr.opening && !home.rig.mgr.sending.opening);
@@ -1540,7 +1543,7 @@ mod tests {
                 let mut home = Home::new(|_| ()).await;
                 let desktop = home.rig.mgr.desktop().expect("a desktop");
                 if said_no {
-                    desktop.capture.save("", false);
+                    desktop.capture.save(String::new(), false).await;
                 }
                 home.rig.mgr.sending.failed = true;
                 home.ends(true, PORTAL_GONE).await;

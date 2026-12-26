@@ -7,6 +7,7 @@
 use std::io::ErrorKind;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use futures_core::Stream;
@@ -28,10 +29,19 @@ use super::receiver::{InjectOp, ScreenRect};
 use crate::dbus;
 use crate::features::Reason;
 use crate::fsutil;
+use crate::saving::{self, Turn};
 
 const REMOTE: &str = "org.freedesktop.portal.RemoteDesktop";
 
+/// The files of permissions that are forgotten, while the disk does not have that yet. For all [`Token`]s of a file.
+static FORGOTTEN: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+fn forgotten() -> MutexGuard<'static, Vec<PathBuf>> {
+    FORGOTTEN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// What the desktop gave the last time, so that it does not ask the user again. By its documents each is good for one start.
+#[derive(Clone)]
 pub struct Token {
     pub(super) ours: PathBuf,
     /// Up to 0.1 a library kept it, in a file that a real Lan Mouse uses, too.
@@ -59,17 +69,40 @@ impl Token {
     }
 
     /// Nobody may use it any more: the next time the desktop asks. An empty file, as without one the old one would count.
-    pub fn forget(&self) {
-        if !self.is_empty()
-            && let Err(e) = fsutil::write_private(&self.ours, b"")
-        {
-            log::warn!("kvm: the permission of the desktop stays: {e}");
+    /// `only_ours`: without a file of ours there is nothing to forget, and an empty one would be a "no" of the user.
+    pub fn forget(&self, only_ours: bool) {
+        let is_over = move |token: &Self| {
+            if only_ours {
+                token.read().is_none()
+            } else {
+                token.is_empty()
+            }
+        };
+        if saving::rests() && is_over(self) {
+            return;
         }
+        let token = self.clone();
+        forgotten().push(self.ours.clone());
+        // It looks again in its turn: a new one may still be on its way to the disk.
+        drop(saving::save(&self.ours, Turn::First, move || {
+            let done = match is_over(&token) {
+                true => Ok(()),
+                false => fsutil::write_private(&token.ours, b""),
+            };
+            token.counts_again();
+            done
+        }));
     }
 
     /// Somebody said no. Where an old one could count, also: it is not to be saved.
     pub(super) fn is_empty(&self) -> bool {
         std::fs::metadata(&self.ours).is_ok_and(|file| file.len() == 0)
+    }
+
+    /// For a start: also what was forgotten a moment ago counts.
+    pub(super) async fn for_a_start(&self) -> Option<(String, bool)> {
+        let _ = saving::all_until(Turn::First).await;
+        self.read()
     }
 
     /// And whether it is the old one.
@@ -84,29 +117,50 @@ impl Token {
         (!token.is_empty()).then_some((token, is_old))
     }
 
+    /// For what is decided now: one that was forgotten a moment ago is none, whatever the disk still has.
     pub fn is_saved(&self) -> bool {
-        self.read().is_some()
+        !forgotten().contains(&self.ours) && self.read().is_some()
     }
 
-    /// Saves what a start has brought, in place of the one that it was given.
-    pub(super) fn renew(&self, used: Option<(String, bool)>, started: &mut Results) {
-        match take::<String>(started, "restore_token") {
-            Some(new) => self.save(&new, used.is_some_and(|(_, is_old)| is_old)),
+    fn counts_again(&self) {
+        forgotten().retain(|file| *file != self.ours);
+    }
+
+    /// Saves what a start has brought, in place of the one that it was given. That one is used up. So if this is lost in a
+    /// crash, the desktop asks once more, and nothing worse.
+    pub(super) async fn renew(&self, used: Option<(String, bool)>, started: &mut Results) {
+        let new = take::<String>(started, "restore_token");
+        match new {
+            Some(new) => self.save(new, used.is_some_and(|(_, is_old)| is_old)).await,
             // With the one that it was given the next start might ask, by itself.
-            None if self.old.is_some() => self.save("", false),
+            None if self.old.is_some() => self.save(String::new(), false).await,
             // Nobody said no: see `is_empty`.
             None => {
-                let _ = std::fs::remove_file(&self.ours);
+                self.counts_again();
+                let ours = self.ours.clone();
+                let remove = move || {
+                    let _ = std::fs::remove_file(ours);
+                    Ok(())
+                };
+                let _ = saving::save(&self.ours, Turn::First, remove).await;
             }
         }
     }
 
-    pub(super) fn save(&self, token: &str, was_old: bool) {
-        if let Err(e) = fsutil::write_private(&self.ours, token.as_bytes()) {
+    pub(super) async fn save(&self, token: String, was_old: bool) {
+        // This takes the place of a forgetting that still waits for the disk.
+        self.counts_again();
+        let to = self.clone();
+        let write = move || {
+            fsutil::write_private(&to.ours, token.as_bytes())?;
+            if let Some(old) = to.old.filter(|_| was_old) {
+                // Only the file: the folder may belong to Lan Mouse.
+                let _ = std::fs::remove_file(old);
+            }
+            Ok(())
+        };
+        if let Err(e) = saving::save(&self.ours, Turn::First, write).await {
             log::warn!("kvm: the desktop will ask again at the next start: {e}");
-        } else if let Some(old) = self.old.as_ref().filter(|_| was_old) {
-            // Only the file: the folder may belong to Lan Mouse.
-            let _ = std::fs::remove_file(old);
         }
     }
 }
@@ -228,7 +282,7 @@ impl RemoteDesktop {
         token: &Token,
         again: bool,
     ) -> Result<(), Reason> {
-        let saved = token.read();
+        let saved = token.for_a_start().await;
         if again && saved.is_none() {
             return Err("nobody may control this computer any more".into());
         }
@@ -247,7 +301,7 @@ impl RemoteDesktop {
         let start = call(portal, PATH, REMOTE, "Start", &(session, "", options));
         ask(bus, &start, CALL).await?;
         let mut started = answer(bus, portal, "/start", None).await?;
-        token.renew(saved, &mut started);
+        token.renew(saved, &mut started).await;
         Ok(())
     }
 
@@ -949,6 +1003,39 @@ pub(super) mod tests {
         });
     }
 
+    /// The "no" is still on its way to the disk. It is said outside of a runtime, where a test does not wait for it.
+    #[test]
+    fn a_start_waits_for_what_was_forgotten_a_moment_ago() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let token = tokens(&dir);
+        std::fs::create_dir(dir.path().join("ours")).expect("mkdir");
+        std::fs::write(&token.ours, "ours").expect("write");
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        drop(saving::save(
+            &dir.path().join("slow"),
+            Turn::First,
+            move || {
+                let _ = wait.recv();
+                Ok(())
+            },
+        ));
+        assert!(token.is_saved());
+        token.forget(false);
+        assert!(
+            token.read().is_some() && !token.is_saved(),
+            "the disk still has it"
+        );
+        std::thread::spawn(move || {
+            std::thread::sleep(ms(50));
+            drop(go);
+        });
+        try_all(async {
+            assert_eq!(token.for_a_start().await, None);
+            token.save("new".into(), false).await;
+            assert!(token.is_saved());
+        });
+    }
+
     #[test]
     fn who_did_not_allow_control_before_is_asked() {
         try_all(async {
@@ -956,7 +1043,7 @@ pub(super) mod tests {
             let token = tokens(&dir);
             let old = token.old.as_ref().expect("old");
             std::fs::write(old, "theirs").expect("write");
-            token.forget();
+            token.forget(false);
             let (desk, remote) = open(&token, false, |w| w.code = 1).await;
             assert_eq!(remote.err().expect("no").why, Some("portal_refused"));
             assert_eq!(desk.world.borrow().came, None);
