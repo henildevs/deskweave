@@ -215,7 +215,7 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   and at most every 3 s (`Debounce`). Then every link is asked once whether the other side still knows it (`ask_after`: for a moment
   the keepalive starts after 1 s instead of 30). A "no" ends the link. Silence ends it as late as always, so a phone that sleeps or a slow
   network loses nothing. And every paired device without a link is called.
-  An adapter of a container or a VPN does not count, unless the user has entered addresses of his own (`extraTargets`), as they can lie
+  An adapter of a container or a VPN does not count, unless the user has entered addresses of his own (`announceTo` in `config.json`), as they can lie
   behind it. On Linux the kernel names the adapter of each event. Windows and macOS do not tell us, so there we wait for 3 more quiet
   seconds when our list of addresses is still the same, and then ask.
   A link always hears the device and its own end, also while the device takes nothing of what we write (`carry` in
