@@ -539,6 +539,7 @@ The feature `kvm-receive` takes `enter`, `leave`, `events`, `move`, `lock` and `
   | A side hears the edge where the other one stands already, or chooses it | follows | follows, as it hears the same |
   | Both choose at the same moment, and it does not fit | chosen: nothing moves | chosen: nothing moves |
   | Then somebody chooses here what was told | follows | follows, as it hears that it fits |
+  | Both choose what the other one had told, at the same moment | follows, and it does not fit: nothing moves | the same |
 
   So once both agree, the next choice counts, on whichever side it is made. An app can say that two choices differ: the
   service gives it what was told, in `told` of the command `kvm`.

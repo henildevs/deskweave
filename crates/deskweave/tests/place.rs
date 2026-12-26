@@ -230,6 +230,53 @@ fn two_that_choose_at_once_do_not_chase_each_other() {
     assert_eq!(places(&b), json!({ "left": ida }));
 }
 
+/// Each takes over what the other one had chosen, in the same moment. Then nobody follows, so both have to say it.
+#[test]
+fn two_that_give_in_at_once_say_that_they_differ() {
+    let told = |d: &DaemonGuard, id: &str| kvm(d, json!({}))["told"][id].clone();
+    let d = start();
+    let peer = RawLinkPeer::connect_and_pair(&d, ID, "Laptop");
+    place(&d, ID, "right");
+    peer.send(&says("right", false));
+    wait_until("agreed", || follows(&d, ID) == true);
+    peer.send(&says("top", false));
+    is_read(&d, &peer);
+    assert_eq!(
+        (told(&d, ID), places(&d)),
+        (json!("top"), json!({ "right": ID }))
+    );
+
+    let (a, b) = two();
+    let (ida, idb) = (a.device_id.clone(), b.device_id.clone());
+    let none = json!("none");
+    // Just paired: nobody has a place, and nobody says one.
+    wait_until("both have told", || {
+        told(&a, &idb) == none && told(&b, &ida) == none
+    });
+    place(&a, &idb, "right");
+    let agree = || places(&a) == json!({ "right": idb }) && places(&b) == json!({ "left": ida });
+    wait_until("agreed", || agree() && follows(&a, &idb) == true);
+    assert_eq!(told(&a, &idb), "right", "as it stands here");
+    for edge in ["top", "bottom"] {
+        thread::scope(|both| {
+            both.spawn(|| place(&a, &idb, edge));
+            both.spawn(|| place(&b, &ida, edge));
+        });
+        // Who was a moment later may have been followed. Else both know what the other one means.
+        let is_said = || {
+            let at = |d| places(d).as_object().and_then(|p| p.keys().next().cloned());
+            let (here, there) = (at(&a), at(&b));
+            let fits = [("top", "bottom"), ("bottom", "top")]
+                .iter()
+                .any(|pair| (here.as_deref(), there.as_deref()) == (Some(pair.0), Some(pair.1)));
+            fits || told(&a, &idb) != none && told(&b, &ida) != none
+        };
+        wait_until("they agree, or both say it", is_said);
+        thread::sleep(Duration::from_millis(300));
+        assert!(is_said(), "{edge}");
+    }
+}
+
 /// What was told belongs to the link: the next one starts without it, and nothing moves by an old word.
 #[test]
 fn a_new_link_forgets_what_was_told() {

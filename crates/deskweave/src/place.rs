@@ -187,7 +187,8 @@ impl Registry {
         Err(later)
     }
 
-    /// For the app: what was chosen on each connected computer, `none` also for nothing, and null until it has told.
+    /// For the app: where each connected computer says that it stands, and null until it has told. `none` also if nobody chose it.
+    /// Two that only follow and do not agree both say it, too.
     /// One that does not list the packet is not there: it is older, or does not allow it.
     pub fn told(&self) -> Value {
         let knows =
@@ -195,7 +196,12 @@ impl Registry {
         // One by one: `collect` would bring a sort of its own into the program, 7 KB.
         let mut all = Map::new();
         for (id, entry) in self.devices.iter().filter(|(_, entry)| knows(entry)) {
-            let chosen = |told: Told| told.edge.filter(|_| told.chosen).unwrap_or(NONE);
+            // Two that only follow agree. If they do not, both have taken over the place of the other one in the same moment.
+            let follows = self.trust.get(id).is_some_and(|d| d.follows);
+            let chosen = |told: Told| {
+                let edge = told.edge.filter(|_| told.chosen || follows);
+                edge.unwrap_or(NONE)
+            };
             all.insert(id.clone(), entry.told.map(chosen).into());
         }
         Value::Object(all)
