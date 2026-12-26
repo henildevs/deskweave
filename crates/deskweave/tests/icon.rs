@@ -795,6 +795,32 @@ fn each_device_has_its_own_pop_up_and_one_about_missing_files_stays() {
     wait_until("the oldest goes", || desktop.closed().contains(&missing.id));
 }
 
+/// A slow sender goes on: that some are missing is not true any more then.
+#[test]
+#[cfg(feature = "files")]
+fn what_was_missing_and_comes_after_all_is_told_anew() {
+    let desktop = Desktop::start(PLASMA);
+    let mut options = options(&desktop);
+    for (name, value) in [("AWAY", "500"), ("FILES_BATCH_GAP", "300")] {
+        let name = format!("DESKWEAVE_{name}_MS");
+        options.env.push((name.leak(), value.to_owned()));
+    }
+    let daemon = DaemonGuard::start(options);
+    let desk = RawLinkPeer::connect_and_pair(&daemon, &"a".repeat(32), "Desk");
+    let send = |name: &str| {
+        let body = json!({ "filename": name, "numberOfFiles": 3, "totalPayloadSize": 9 });
+        let body = body.as_object().cloned().expect("a map");
+        desk.send(&Packet::new(packet::TYPE_SHARE, body));
+    };
+    send("1");
+    let missing = desktop.wait_for(1);
+    assert_eq!(missing.title, "1 of 3 files arrived");
+    send("2");
+    send("3");
+    assert_eq!(desktop.wait_for(2).title, "3 files are in Downloads");
+    wait_until("the old one goes", || desktop.closed() == [missing.id]);
+}
+
 /// The app says it itself then.
 #[test]
 #[cfg(feature = "files")]

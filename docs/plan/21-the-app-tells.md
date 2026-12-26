@@ -139,8 +139,8 @@ What a person sees: open the lid, and the other computer is there before the han
   counts as one that got it. That needs a change of the protocol, later, and until then no message outside the app claims that ordinary files were sent.
 - It shares one row with the messages about who comes and goes (18c): 10 seconds between two, and the files first, as they say why something is missing. What
   is told there is not told again as "Some files did not arrive.", and that line stays for the systems without this step.
-- The next message about files takes the place of the one before, but not of one that says what is missing: of those the last four stay. They are in the
-  list of the desktop, as they are still true later.
+- The next message about files takes the place of the one before, but not of one that says what is missing: of those the last four stay, until the same
+  job goes on. They are in the list of the desktop, as they are still true later.
 - Of the messages in this row, one about files never follows another one while a computer waits for its turn: else a device that sends all the time would
   keep "is not here any more" away.
 - Files that came: that they are here, or what is missing and why. Files that were sent: only if they did not get there.

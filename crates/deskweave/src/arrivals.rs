@@ -25,9 +25,14 @@ pub struct News {
     /// It is about files, and these are here. `None`: it is about a computer.
     #[cfg(target_os = "linux")]
     pub files: Option<Vec<PathBuf>>,
-    /// Something is missing: the next one does not take its place.
+    /// Something is missing: the next one does not take its place, unless it is about the same job.
     #[cfg(target_os = "linux")]
     pub stays: bool,
+    /// The first job that it tells of, and whether that is the only one. 0: it is about a computer.
+    #[cfg(target_os = "linux")]
+    pub job: u64,
+    #[cfg(target_os = "linux")]
+    pub is_one: bool,
 }
 
 impl News {
@@ -199,6 +204,10 @@ impl Arrivals {
                 files: None,
                 #[cfg(target_os = "linux")]
                 stays: false,
+                #[cfg(target_os = "linux")]
+                job: 0,
+                #[cfg(target_os = "linux")]
+                is_one: false,
             };
         }
         self.next = if next == Time::MAX { 0 } else { next };
