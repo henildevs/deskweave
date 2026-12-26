@@ -310,19 +310,23 @@ fn page(known: &Known, open: &Open) -> View {
     };
     let driver = known.driver();
     let ours = known.our_problem().map(|(_, problem)| problem);
+    // Where the pointer is, the page of that device says it.
     let way_back = known
         .device(&known.pointer)
-        .filter(|_| opened.is_none() && !known.paused)
+        .filter(|there| opened.is_none_or(|open| open.id != there.id) && !known.paused)
         .and_then(|there| back(there.place));
+    let is_locked = known.is_locked();
     view.devices.push(Screen {
         name: w::shown(&known.name).into(),
         line: match (driver, ours, way_back) {
             (Some(it), ..) => w::used_by(&it.name).into(),
-            (_, Some(problem), _) => w::short(&problem.title).into(),
+            // Nothing stands before the way back but the reason why there is none.
+            (.., Some(_)) if is_locked => w::short(w::LOCKED).into(),
             (.., Some(edge)) => w::come_back(edge).into(),
+            (_, Some(problem), _) => w::short(&problem.title).into(),
             _ => this_one(known).into(),
         },
-        needs_you: driver.is_none() && ours.is_some_and(asks),
+        needs_you: driver.is_none() && way_back.is_none() && ours.is_some_and(asks),
         used: driver.is_some(),
         by: driver.map(|it| it.tone).unwrap_or_default(),
         tone: known.tone,
@@ -428,6 +432,12 @@ impl Known {
         // The first of those that are the same.
         ours.min_by_key(|(_, p)| !asks(p))
     }
+    /// With Scroll Lock on, the pointer does not come back past the edge.
+    fn is_locked(&self) -> bool {
+        let problems = self.devices.iter().filter(|d| self.is_here(d));
+        let mut problems = problems.filter_map(|d| d.problem.as_ref());
+        problems.any(|p| p.title == w::LOCKED)
+    }
     /// The device that controls this computer.
     fn driver(&self) -> Option<&Device> {
         self.device(&self.driven).filter(|_| !self.paused)
@@ -513,8 +523,10 @@ fn line(name: &str, text: impl Into<slint::SharedString>, kind: LineKind) -> Lin
 
 /// Whether somebody has to do something about it here.
 fn asks(problem: &Problem) -> bool {
-    problem.press.act != Act::None
-        || w::why("portal_asks").is_some_and(|why| problem.title == why.0)
+    let is = |word| w::why(word).is_some_and(|why| problem.title == why.0);
+    // These two have a button for who does not want to wait, but they end by themselves.
+    let ends = is("after_lock") || is("portal_gone");
+    !ends && (problem.press.act != Act::None || is("portal_asks"))
 }
 
 /// What is not as the green dot promises, in a few words. The most important wins, and all is well without any.
@@ -1391,6 +1403,26 @@ mod tests {
         // It says so also while the pointer is over there: with Scroll Lock it does not come back past the edge.
         known.pointer = "mac".into();
         assert_eq!(seen(&known).0, "Scroll Lock is on");
+        // Nothing else stands before the way back, whatever this computer needs, and whoever is open.
+        for (act, title) in [(Act::None, asks), (Act::Choice, w::DID_NOT_WORK)] {
+            known.devices[2].problem = ours(title, act);
+            assert_eq!(seen(&known).0, "Scroll Lock is on");
+            let lock = known.devices[0].problem.take();
+            let back = w::come_back("left");
+            let (line, needs, problem) = seen(&known);
+            assert_eq!((&*line, needs), (&*back, false), "{title}");
+            assert_eq!(problem.title, title, "its page still says it");
+            let line = |open| super::view(&known, &open).devices[0].line.to_string();
+            assert_eq!(line(Open::Settings), back);
+            assert_eq!(line(Open::Device("phone".into())), back);
+            assert_ne!(
+                line(Open::Device("mac".into())),
+                back,
+                "it is said beside it"
+            );
+            known.devices[0].problem = lock;
+        }
+        known.pointer.clear();
         // What asks for somebody comes first, whichever device has it.
         for (act, title) in [(Act::None, asks), (Act::Choice, w::DID_NOT_WORK)] {
             known.devices[2].problem = ours(title, act);
@@ -1398,7 +1430,14 @@ mod tests {
             assert_eq!((&*line, needs), (w::short(title), true));
             assert_eq!((&*problem.title, problem.press.act), (title, act));
         }
-        known.pointer.clear();
+        // This ends by itself. The button is only for who does not want to wait.
+        for word in ["after_lock", "portal_gone"] {
+            let title = w::why(word).expect("known").0;
+            known.devices[0].problem = ours(title, Act::Choice);
+            known.devices[2].problem = None;
+            let (line, needs, _) = seen(&known);
+            assert_eq!((&*line, needs), (w::short(title), false));
+        }
         for device in &mut known.devices {
             device.here = false;
         }

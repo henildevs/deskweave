@@ -65,6 +65,8 @@ these that is true:
 ### Left out
 
 - A button "Take it back": while another computer controls this one, "Turn off" does it (#168), one press away, and the menu of the icon has "Turn off for now".
+- On Wayland the page of who controls this computer names "the edge that leads there". A computer without a place has none, and
+  then the sentence should name only "Turn off".
 - Lines for what is still turning on, and for a single choice that waits for the other side: they stand in its row, and the rest works.
 
 ## 21b: connecting, to its end

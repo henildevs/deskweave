@@ -424,6 +424,8 @@ impl Desk {
 
     /// What is open. Only while somebody has to say yes the time runs.
     pub(super) fn shown(&self) -> Open {
+        #[cfg(test)]
+        self.drawn.set(self.drawn.get() + 1);
         let left = |ends: Instant| ends.saturating_duration_since(Instant::now());
         let left = self
             .ends
@@ -648,6 +650,30 @@ mod tests {
                 let time = view(&desk.known(), &desk.shown()).right.said.time;
                 assert!((from..=to).contains(&time), "{left:?}: {time}");
             }
+        }
+    }
+
+    /// The bar is drawn again each second, and nothing is once that page is gone.
+    #[test]
+    fn the_time_runs_only_while_it_is_seen() {
+        let code = Step::Code(other_one(), "9B4F".into(), "21C7".into(), 1.0);
+        on_the_clock(desk(Step::Looking, asks("9B4F21C7")));
+        let drawn = || ask(|desk| desk.drawn.replace(0));
+        for step in [code, Step::Waiting(other_one(), 1.0)] {
+            with(|desk| desk.open = Open::Pair(step));
+            drawn();
+            for _ in 0..3 {
+                after(1);
+                assert_eq!(drawn(), 1);
+            }
+            with(|desk| {
+                desk.open = Open::Map;
+                desk.turned = Instant::now();
+            });
+            after(1);
+            drawn();
+            after(5);
+            assert_eq!(drawn(), 0);
         }
     }
 
