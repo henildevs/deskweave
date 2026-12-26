@@ -1157,8 +1157,12 @@ mod tests {
         }
         for (why, ours) in ENDS {
             assert!(w::why(why).is_some(), "{why}");
-            let is_here = why.ends_with("_here") || why.ends_with("_home");
-            assert!(ours || !is_here, "{why}");
+            let is_here = ["_here", "_home"].iter().any(|end| why.ends_with(end));
+            assert_eq!(
+                ours,
+                is_here || ["password_field", "covered"].contains(&why),
+                "{why}"
+            );
             kinds.push(("kvm", end(why), ours));
         }
         for (part, says, ours) in kinds {
