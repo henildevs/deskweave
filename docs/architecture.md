@@ -226,7 +226,11 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   that believes in a dead link does not listen to announcements, but a new link with the right key takes the place of the old one.
   When the link of a paired device broke, we call at once and after about 2, 14, 38, 62 and 74 s, until it is back (`LOST_CALLS`). When the
   device ended it itself, or the link had lived for less than 2 s, our first call comes after 2 s. We also call who is missing when the app opens; when something is copied, the computers that may get it, but
-  no phone; and when a file is to go to a device, that one. At most every 5 s each. Otherwise nobody is called, and nothing runs on a clock.
+  no phone; and when a file is to go to a device, that one. At most every 5 s each. Otherwise nobody is called, and nothing runs on a clock, with one
+  exception (`missing.rs`): a break in the middle of the network can be over without anybody noticing. So a computer whose link broke
+  and that is still missing after these calls gets one announcement by UDP every 2 minutes, after half an hour every 10. Not a phone,
+  not one that said goodbye, not in another network, and not while everything is off. All missing computers share one timer. While
+  everybody is connected or nobody is missing there is none.
   Outside of our present networks nobody is called: a stranger can have the address there.
 - **What others can see of a call.** The announcement has our name and our ID, as the one to the whole network has. The connection has the
   same, and does not say whom it is for: another network can have the same numbers, and there the address belongs to a stranger. We

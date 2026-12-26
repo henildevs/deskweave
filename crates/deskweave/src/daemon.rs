@@ -480,6 +480,7 @@ async fn serve(
         tcp_port,
         udp_port: cfg.udp_port,
         udp_blocked: cfg.udp_port != 0 && !udp_listen,
+        network_changed: Notify::new(),
         adapters: Rc::clone(&adapters),
         extra_targets,
         discovery_targets_override: cfg.discovery_targets_override,
@@ -549,6 +550,7 @@ async fn serve(
                         return;
                     };
                     *app_inner.adapters.borrow_mut() = adapters;
+                    app_inner.network_changed.notify_one();
                     let targets = current_targets(&app_inner);
                     if !targets.is_empty() {
                         let _ = discovery::announce(

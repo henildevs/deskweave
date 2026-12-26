@@ -18,7 +18,7 @@ use crate::clipboard::controller::ClipboardController;
 use crate::colour::Colour;
 use crate::devices::Registry;
 use crate::discovery;
-use crate::features::{self, Feature, Features, Reason, Refusal};
+use crate::features::{self, COMPUTERS, Feature, Features, Reason, Refusal};
 #[cfg(feature = "files")]
 use crate::files::Files;
 use crate::identity::{self, Config};
@@ -31,6 +31,7 @@ use crate::login::Login;
 #[cfg(feature = "mdns")]
 use crate::mdns::Mdns;
 use crate::memory::release_memory;
+use crate::missing::Missing;
 use crate::netif::Adapter;
 #[cfg(feature = "notifications")]
 use crate::notify;
@@ -64,6 +65,7 @@ pub struct AppState {
     /// The system or another program keeps that port, so we do not hear when others search.
     pub udp_blocked: bool,
     pub adapters: Rc<RefCell<Vec<Adapter>>>,
+    pub network_changed: Notify,
     pub extra_targets: Vec<SocketAddrV4>,
     pub discovery_targets_override: Option<Vec<SocketAddr>>,
     #[cfg(feature = "mdns")]
@@ -488,6 +490,29 @@ pub fn is_near(app: &AppState, ip: IpAddr) -> bool {
             if discovery::is_near(&app.adapters.borrow(), &app.extra_targets, ip))
 }
 
+/// Those of the computers that are due hear where we are. It is enough: by now both sides have ended the dead link.
+async fn call_long_missing(app: &Rc<AppState>, missing: &mut Missing) {
+    for device in missing.take_due(Instant::now()) {
+        let trusted = app.link_ctx.registry.borrow().trust.get(&device).cloned();
+        let address = trusted.and_then(|trusted| trusted.last_address);
+        let Some(ip) = address
+            .map(IpAddr::V4)
+            .filter(|_| !app.features.is_paused())
+        else {
+            missing.forget(&device);
+            continue;
+        };
+        if !is_near(app, ip) {
+            missing.rest(&device);
+            continue;
+        }
+        let to = Some(SocketAddr::new(ip, packet::UDP_PORT));
+        if !link_again(Rc::clone(app), device.clone(), to, Duration::ZERO).await {
+            missing.forget(&device);
+        }
+    }
+}
+
 /// Tells the device where we are, so that it calls. If it still believes in a dead link it does not listen to that, but
 /// a call of ours ends that link, once we have shown who we are. Returns `false` if it has a link already.
 async fn call_device(app: Rc<AppState>, device: String, address: SocketAddr) -> bool {
@@ -543,13 +568,19 @@ const LOST_CALLS: [Duration; 5] = [
     Duration::from_secs(12),
 ];
 
-async fn call_lost_device(app: Rc<AppState>, device: String, address: SocketAddr, is_broken: bool) {
+/// Returns whether it is a computer that may still be missing after all these calls.
+async fn call_lost_device(
+    app: Rc<AppState>,
+    device: String,
+    address: SocketAddr,
+    is_broken: bool,
+) -> bool {
     let last = |reg: &Registry| {
         reg.paired(&device)
             .map(|d| (d.last_connected, d.link.is_some()))
     };
     let Some((lost, _)) = last(&app.link_ctx.registry.borrow()) else {
-        return;
+        return false;
     };
     // Not a device that takes each link and drops it: the calls would follow each other without a pause.
     let has_lived = lost.is_some_and(|since| since.elapsed() > LOST_CALLS[0]);
@@ -571,12 +602,15 @@ async fn call_lost_device(app: Rc<AppState>, device: String, address: SocketAddr
                 }
             }
             // Unpaired, or it was back and is lost again: that loss has its own calls.
-            _ => return,
+            _ => return false,
         }
         if !call_device(Rc::clone(&app), device.clone(), address).await {
-            return;
+            return false;
         }
     }
+    let registry = app.link_ctx.registry.borrow();
+    let kind = registry.trust.get(&device).map(|d| d.device_type.as_str());
+    is_broken && kind.is_some_and(|kind| COMPUTERS.contains(&kind))
 }
 
 /// Until plan 05c one switch counted for all devices. Once, each device that has no choice of its
@@ -738,9 +772,12 @@ pub async fn follow_changes(app: Rc<AppState>) {
     }
     let wanted = Rc::clone(&app.link_ctx.registry.borrow().changes.wanted);
     let mut last_calls = HashMap::new();
+    let mut missing = Missing::default();
+    let (missing_tx, mut still_missing) = tokio::sync::mpsc::unbounded_channel();
     // It may have ended before it gave way.
     give_way(&app).await;
     loop {
+        let next = missing.next();
         tokio::select! {
             () = coloured.notified() => give_way(&app).await,
             () = unpaired.notified() => {
@@ -751,9 +788,19 @@ pub async fn follow_changes(app: Rc<AppState>) {
                 let _one_at_a_time = app.changing.lock().await;
                 apply_settings(&app, &[], false).await;
             }
+            Some(device) = still_missing.recv() => missing.add(device, Instant::now()),
+            () = app.network_changed.notified() => missing.network_changed(Instant::now()),
+            () = tokio::time::sleep_until(next.unwrap_or_else(Instant::now).into()), if next.is_some() => {
+                call_long_missing(&app, &mut missing).await;
+            }
             () = wanted.news.notified() => call_wanted(&app, &mut last_calls),
             Some((device, address, is_broken)) = ended.recv() => {
-                tokio::task::spawn_local(call_lost_device(Rc::clone(&app), device, address, is_broken));
+                let (app, missing_tx) = (Rc::clone(&app), missing_tx.clone());
+                tokio::task::spawn_local(async move {
+                    if call_lost_device(app, device.clone(), address, is_broken).await {
+                        let _ = missing_tx.send(device);
+                    }
+                });
             }
         }
     }
