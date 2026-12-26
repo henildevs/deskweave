@@ -321,6 +321,8 @@ struct Batch {
     sent_folders: u64,
     /// All of a folder or of the last file is on the way, and the other side still saves it.
     is_saving: bool,
+    /// All of a file has left, and nobody knows yet whether it is there. Not of a folder: that one can still be stopped.
+    is_unanswered: bool,
     /// The other side has said of each sent one that it is saved there.
     is_confirmed: bool,
     /// When the last file ended, or the batch itself, or when it began.
@@ -840,6 +842,7 @@ fn new_batch(files: u64, bytes: Option<u64>) -> Batch {
         folders: Vec::new(),
         sent_folders: 0,
         is_saving: false,
+        is_unanswered: false,
         is_confirmed: true,
         last_end: Instant::now(),
     }
@@ -1643,7 +1646,12 @@ impl Files {
                 }
                 state.end_device(&device, In, Progress::Cancelled, None);
             }
-            Out => state.end(id, Progress::Cancelled, None),
+            Out => {
+                let is_unsure = state.batch(id).is_some_and(|batch| batch.is_unanswered);
+                let text = "it was stopped, but one file may have arrived";
+                let unsure = is_unsure.then(|| Reason::new("unanswered", text));
+                state.end(id, Progress::Cancelled, unsure);
+            }
         }
         Ok(())
     }
