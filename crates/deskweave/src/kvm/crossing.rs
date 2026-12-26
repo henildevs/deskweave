@@ -98,7 +98,6 @@ impl Crossing {
         }
     }
 
-    #[cfg(feature = "drag")]
     pub fn needs_key(&self) -> bool {
         self.modifier != CrossModifier::None
     }
