@@ -54,6 +54,7 @@
 - With GNOME and KDE, Weave uses the permission for the mouse and the keyboard only while a computer is connected that may need it. So the orange sign for sharing
   in GNOME goes away a minute after the last one has gone, or ten minutes where the desktop would ask again. As long as the permission is in use, the menu
   of the icon and the app say for whom Weave is ready, and that nobody controls this computer through it.
+  Before GNOME 48 the permission for the edges stays in use, without a sign. The settings say so.
 - GNOME and KDE ask whether Weave may capture the input only when a computer is connected that stands at an edge. After a lock with GNOME up to 50 the
   question comes when the screen is unlocked again.
 - With GNOME 46, changing the keyboard layout while Weave runs brings no new question of GNOME, also with four layouts or more.
