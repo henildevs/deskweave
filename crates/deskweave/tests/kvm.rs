@@ -1218,6 +1218,30 @@ fn only_allowing_it_again_tries_the_desktop_again() {
     allow();
 }
 
+/// Our own way to the edge says other words than the one of sway when nothing is there. Both are "not possible", and not a no.
+#[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+#[test]
+fn gnome_goes_our_own_way_to_the_edge_and_each_way_says_why_not() {
+    let [gnome, kde, sway] = ["ubuntu:GNOME", "KDE", "sway"].map(|desktop| {
+        let daemon = DaemonGuard::start(DaemonOptions {
+            wayland_display: Some("/nonexistent/wayland-0".to_owned()),
+            env: vec![("XDG_CURRENT_DESKTOP", desktop.to_owned())],
+            ..DaemonOptions::default()
+        });
+        let id = "5123456789abcdef0123456789abcdef";
+        let _peer = PairedPeer::connect_and_pair(&daemon, id);
+        let place = json!({"place": {"device": id, "edge": "left"}});
+        let place = daemon.ipc_call("kvm", place.as_object().expect("an object").clone());
+        assert!(place.ok, "{:?}", place.error);
+        wait_until("it says why", || {
+            get_kvm_status(&daemon)["captureWhy"] == "not_possible"
+        });
+        get_kvm_status(&daemon)["captureReason"].clone()
+    });
+    assert_eq!(gnome, kde);
+    assert_ne!(gnome, sway);
+}
+
 /// GNOME and KDE need the portal. Without it the answer is a clear reason, not Xwayland.
 #[cfg(all(target_os = "linux", not(feature = "kvm-portal")))]
 #[test]
