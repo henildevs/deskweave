@@ -287,7 +287,8 @@ ignored.
   a TLS `close_notify`. Everything else is deleted.
 - A refused file: we connect and close at once, so that the sender stops waiting.
 - At most 1 024 files wait per device, a file has at most 16 TiB, 30 s of silence end a transfer, and
-  a batch ends when its next file does not come within 10 s.
+  a batch ends when its next file does not come within 10 s. If it comes
+  within 10 min after all, and nothing else came meanwhile, the batch goes on: the same totals and another name than that of its first file show it.
 
 Sending:
 
@@ -312,15 +313,19 @@ its own and goes on. For what comes behind it:
 - If the link is replaced while nobody has fetched the announced file, the sender sends the packet once more on the new
   link: the same `id` and port, and `again`. The port stays open all the time, for 30 s in all. The next file gets another port.
 - The receiver ignores a packet with `again` if the last file that this device announced has the same `id` and port. If it could not
-  connect for that one, or has taken the permission away since then, the packet is a new try. It is ignored, too, while the first try still runs. An older receiver
+  connect for that one, or has taken the permission away since then, the packet is a new try. It is ignored, too, while the first try still runs.
+  If that file was cancelled here before it had arrived, it is refused, as below. An older receiver
   takes it for another file and may report a failure, although the file is there: nobody listens on that port any more.
 - Nobody says that an empty file has arrived. When the file behind it is fetched, that shows it, if both were announced on the same
   link. So the sender does not wait before that file
   and does not announce it again: if the link ends, the transfer fails.
 - "Cancel" at the receiver ends what is there now. During a break the sender does not hear of it, and offers the next file when
-  the link is back. For 30 s the receiver refuses such a file: its two totals are those of what was cancelled, and its name is not that of
-  the first file of it. With that name, the same files are sent once more. A TCP connection that is closed at once tells the sender, so it stops.
-  An empty file has none and is just dropped.
+  the link is back. The same if it still fetches the next file from a cloud drive. For 10 min (20 times the limit for a silent
+  connection) after a cancel between two files, and for 30 s after one in the middle of a file, the receiver refuses such a file:
+  its two totals are those of what was cancelled, also of its last update, and its name is not that of the first file of it. With
+  that name, the same files are sent once more. A TCP connection that is closed at once tells the sender, so it stops. An empty
+  file has none, so it is taken: else its sender would call it sent. 2 s after such a refusal, files with the same totals are new
+  ones.
 - If the connection of a file itself breaks, that file fails. Nothing goes on in the middle.
 
 ### Folder packets (`deskweave.files.folder`)
@@ -545,8 +550,9 @@ the mouse of the receiver itself, or it takes `kvm-receive` away there, the rece
 
 One sender drives a receiver at a time. A new `enter` from another one ends the session of the
 first with `return`. A computer that drives another one ignores `enter`.
-For one second after somebody used the mouse here to take control back, `enter` is answered with
-`return`.
+For one second after somebody used the mouse or the emergency keys here to take control back, `enter` is answered with
+`return`. The computer that lost it waits twice as long each time that this happens again within 10 s after its last wait, less than 2 s after
+it came in: 2 s, 4 s and so on, at most 30 s. After the first second the `return` has the `why` `not_now`. The wait is forgotten when the pointer goes from here to that computer.
 
 **Why not.** A computer with Windows cannot be driven at times. Then it ends the session with `return`, and answers each `enter` with
 it, as long as that lasts. `why` is one of these words, and for any other the sender says only that it does not work right now:

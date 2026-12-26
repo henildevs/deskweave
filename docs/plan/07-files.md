@@ -323,6 +323,9 @@ the browser or another program on any page or file it likes, with no one at the 
   and phones often replace their link. The rest of the batch fails if there is no link at its turn.
 - **Unpairing** stops everything from and to that device at once.
 
+For later: two jobs with the same totals, one right after the other, can become one entry if the first file of the second one comes
+before the end of the first. An update packet before each new job would tell them apart.
+
 ## 07b: sending
 
 `deskweave send <id> <file or link>...`

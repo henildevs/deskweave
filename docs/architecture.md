@@ -426,7 +426,8 @@ holds changed copies of other people's packages, each with its licence and the r
 - **After a lock of GNOME** a computer can be controlled again from the next crossing on (`kvm/again.rs`, plan 04f, step 2). The desktop does not say why it ended the control, so Weave asks it for
   0.7 s whether the screen is locked. If it is not, somebody stopped it, and it stays off until `be-controlled` is allowed again or Weave starts again; the same where nobody can tell, and if the
   part of the desktop behind the portal crashes.
-  From 51 on the capture, which finds the edge and drives other computers, follows the same rule, but it begins again as soon as the screen is unlocked (plan 04e, part 3). Its permission
+  From 51 on the capture, which finds the edge and drives other computers, follows the same rule, but it begins again as soon as the screen is unlocked (plan 04e, part 3). If the whole portal
+  ended, which nobody stops by hand, it begins again after 1, 2, 4 and 8 s, on KDE too, but only with a saved permission; then it stays off. After a minute without an end, or when a person turns it on or allows it again, it counts anew. Its permission
   lies in `capture.token` in the data folder, only for the user, and is forgotten when neither `control` nor `be-controlled` is allowed any more; the one to be controlled (`kvm-restore-token`) goes with `be-controlled`. A pause keeps both. On older versions GNOME asks for it again after each lock.
   Two limits: who stops the control and locks the screen within 0.7 s after that gets it back after the unlock, because both ends look the same. And who comes over the edge in the first moment after
   a lock (0.3 s at most), before Weave knows of it, gets the pointer back only after 1 s.
@@ -462,6 +463,10 @@ holds changed copies of other people's packages, each with its licence and the r
     edge begins a look: what it sends waits, and what still moves after 250 ms is a hand here, which ends the control. A look
     without a hand is over after 40 ms, and the next one comes 300 ms after it began at the earliest. Tried on GNOME 46 and 51,
     on sway and on KDE 6.8.
+  - Who has to stay out after a hand here ended the control, and how long, is decided in one place for all systems (`Sending::refuses`, for each
+    computer on its own). It goes only by how soon the hand has to do it again, and by how short the
+    visit was, as Wayland does not tell whether the hand still moves. A wait is a
+    time that is looked at when the other computer comes, so nothing wakes up for it.
   - On Wayland without our own capture (all but GNOME and KDE Plasma 6), losing the capture to the
     compositor (a lock screen, for example) is not reported by `input-capture`. The mouse and keyboard work here again, but Weave notices only at the
     next touch of the edge. Until then a key that was held can go on repeating on the other one.

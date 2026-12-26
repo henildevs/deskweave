@@ -2,37 +2,70 @@
 
 ## Next
 
-- With GNOME, KDE, sway and similar desktops you can take your computer back from another one: push your own mouse to the edge, also while the other mouse
-  never rests, a key is held there, or Scroll Lock is on there. Before, the push did not count then.
-  It does not help while the other mouse makes wide jumps or keeps pulling the pointer away from the edge. For that, let your desktop start `deskweave pause on` for a
-  shortcut, or choose "Turn off for now" in the menu of Weave's icon as soon as you can reach it.
-- The app now says how you take back a computer with such a desktop, and has a button for it. Before, it said that moving the mouse is enough, which is so only with X11,
-  Windows and on a Mac.
-- When your mouse is at a computer with KDE Plasma 6:
-  - The pointer goes over the edge at the height where you push it, and comes back at the height where it left the other computer. Before, it always arrived
-    in the middle.
-  - KDE no longer asks again when another computer comes in through a new edge. And when a part of KDE restarts, or you take the pointer back with the keys
-    of KDE (Meta+Shift+Escape), you can go over the edge again right away. Before, that did not work until Weave started again.
-  - A new KDE (tried on 6.8.4) asks only once whether Weave may capture the mouse and the keyboard, if you tick "Allow the application to do this without
-    asking next time". Before, it asked at each start.
-  - When KDE locks the screen, also by itself, the pointer comes home. It goes over the edge again after the unlock.
 - When your mouse is at a computer with GNOME 51.0 or 51.1:
   - The pointer comes back at the height where it left the other computer. Before, it always arrived in the middle.
   - GNOME asks only once whether Weave may capture the mouse and the keyboard, if "Remember this selection" stays ticked. Before, it asked at each start. GNOME
     51.2 and later did that already.
   - GNOME no longer asks again when another computer comes in through a new edge, and you can go over the edge right after it. Before, that did not work until Weave
     started again.
+- When the part of GNOME 51 or KDE that lets Weave in ends by itself, you can go over the edge again a few seconds later, if you had said yes for good. If it
+  ends again and again, Weave tries four times; then "Try again" in the app brings it back. Before, that did not work until another computer came in, or you
+  allowed it again.
+- With GNOME 45 and 47 you cannot go over the edge to another computer any more, and Weave says so. Another computer can still control them.
 - With GNOME, the pointer now nearly always goes over the right edge beside the top bar, too. Before, in about every second session it did not, until Weave
   started again.
-- With GNOME 45 and 47 you cannot go over the edge to another computer any more, and Weave says so. Another computer can still control them.
-- GNOME and KDE ask again after a part of the desktop has restarted, if you had said yes without keeping it. Then whoever controls this computer gets back over
-  the edge, too.
-- When somebody comes in from another computer to one with GNOME and two screens, their pointer comes in at the right height. Before, it could be too low, or on
-  the other screen.
+
+## 0.2.2
+
+**Your own computer is yours**
+
+- With GNOME, KDE, sway and similar desktops you can take your computer back from another one: push your own mouse to the edge, also while the other mouse
+  never rests, a key is held there, or Scroll Lock is on there. Before, the push did not count then.
+  It does not help while the other mouse makes wide jumps or keeps pulling the pointer away from the edge. For that, let your desktop start `deskweave pause on` for a
+  shortcut, or choose "Turn off for now" in the menu of Weave's icon as soon as you can reach it.
+- The app now says how you take back a computer with such a desktop, and has a button for it. Before, it said that moving the mouse is enough, which is so only with X11,
+  Windows and on a Mac.
+- When you use your own mouse while another computer controls yours, you have it back in peace. If the other one comes in against your hand again and again, it has to
+  wait longer each time, up to 30 seconds. Before, it could come back every second.
+
+**When the screen locks**
+
 - On Linux with X11, the pointer comes home when the screen of your computer locks. With GNOME on X11 the screen does not lock while the pointer is at
   another computer: there, bring it home before you leave. If another program covers the whole screen, the pointer stays here, as that may be a lock
   screen, and the app says so.
-- On a Mac, the pointer comes home sooner when the screen locks.
+- With KDE Plasma 6 the pointer comes home, too, also when the screen locks by itself. It goes over the edge again after the unlock.
+- On a Mac, the pointer comes home sooner.
+
+**When your mouse is at a computer with KDE Plasma 6**
+
+- The pointer goes over the edge at the height where you push it, and comes back at the height where it left the other computer. Before, it always arrived
+  in the middle.
+- KDE no longer asks again when another computer comes in through a new edge. And when a part of KDE restarts, or you take the pointer back with the keys
+  of KDE (Meta+Shift+Escape), you can go over the edge again right away. Before, that did not work until Weave started again.
+- A new KDE (tried on 6.8.4) asks only once whether Weave may capture the mouse and the keyboard, if you tick "Allow the application to do this without
+  asking next time". Before, it asked at each start.
+
+**When another computer controls yours**
+
+- With GNOME and two screens, its pointer comes in at the right height. Before, it could be too low, or on the other screen.
+- GNOME and KDE ask again after a part of the desktop has restarted, if you had said yes without keeping it. Then the other computer gets back over the
+  edge, too.
+
+**When you send files**
+
+- When you cancel files that come in while the connection is away for a moment, the sender hears of it as soon as it is back. Before, it waited for
+  half a minute and then blamed a firewall.
+- When you add files on the phone while others are on their way, and then cancel on the computer, the added ones stay away, too.
+- Cancel now also stops a file that the other computer still fetches from a cloud drive. Before, it came after all if that took longer than half a minute.
+- When you have cancelled files and then send the same ones again in another order, at most the first try is refused. Before, all were for half a minute.
+- Files that are sent together stay one entry in the list, also when one of them has to be fetched from a cloud drive first. Before, that one began a
+  second entry.
+- When the other computer does not take a file, for instance after a cancel there, Weave says so in plain words.
+
+**Copying**
+
+- After you turn off sending of passwords, the last copied one is forgotten, too, and pictures on their way stop at once. A password that its password
+  manager clears from the clipboard is also forgotten.
 
 ## 0.2.1
 

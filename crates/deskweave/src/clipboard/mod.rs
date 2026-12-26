@@ -163,6 +163,8 @@ pub struct Sync {
     max_image_bytes: usize,
     /// The text that was sent or came last.
     last: Option<String>,
+    /// A password manager has marked it.
+    is_secret: bool,
     /// When it came from a device.
     remote_text: Option<Instant>,
     /// The image that was sent or came after that text. The next text takes it away.
@@ -209,6 +211,7 @@ impl Sync {
             last: None,
             remote_text: None,
             last_image: None,
+            is_secret: false,
             remote_image: None,
             last_change_ms: 0,
             last_text_ms: 0,
@@ -287,7 +290,10 @@ impl Sync {
     pub fn saw(&mut self, change: &Change) {
         let kind = match (&change.text, &change.image_png) {
             _ if change.concealed => "hidden",
-            (Some(text), _) if text.is_empty() => return self.forget_current(),
+            (Some(text), _) if text.is_empty() => {
+                self.forget_secret(); // The password manager has cleared it.
+                return self.forget_current();
+            }
             (Some(text), _) if text.len() <= MAX_TEXT_BYTES => "text",
             (None, Some(_)) => "image",
             _ => "other",
@@ -333,6 +339,7 @@ impl Sync {
 
     fn set_last_text(&mut self, text: String, from_device: Option<Instant>) {
         self.last = Some(text);
+        self.is_secret = false;
         self.last_text_ms = self.last_change_ms;
         self.remote_text = from_device;
         self.last_image = None;
@@ -371,16 +378,31 @@ impl Sync {
         // Nobody knows any more whether the picture that waits for its turn is a concealed one.
         if self.send_concealed && !allowed {
             self.copied();
+            self.forget_secret();
+            self.forget_image(); // Its transfer ends, so it goes out when it is copied again.
         }
         self.send_concealed = allowed;
     }
 
     pub fn set_images(&mut self, enabled: bool) {
-        // The same image goes out again after that. The text before it does not become the newest.
-        if enabled && !self.images && self.last_image.take().is_some() {
-            self.last = None;
+        // The same image goes out again after that.
+        if enabled && !self.images {
+            self.forget_image();
         }
         self.images = enabled;
+    }
+
+    /// The text before it does not become the newest.
+    fn forget_image(&mut self) {
+        if self.last_image.take().is_some() {
+            self.last = None;
+        }
+    }
+
+    fn forget_secret(&mut self) {
+        if std::mem::take(&mut self.is_secret) {
+            self.last = None;
+        }
     }
 
     pub fn set_max_image_bytes(&mut self, max_bytes: usize) {
@@ -429,7 +451,9 @@ impl Sync {
         let came_just_now = self
             .remote_text
             .is_some_and(|at| at.elapsed() < SAVED_AGAIN);
-        if self.last.as_deref() == Some(text) && (self.last_image.is_none() || came_just_now) {
+        let is_known = self.last.as_deref() == Some(text);
+        self.is_secret |= concealed && is_known;
+        if is_known && (self.last_image.is_none() || came_just_now) {
             return None;
         }
         if concealed && !self.send_concealed {
@@ -438,6 +462,7 @@ impl Sync {
         }
         self.last_change_ms = now_ms;
         self.set_last_text(text.to_owned(), None);
+        self.is_secret = concealed;
         self.remote_image = None; // our own image is not reported after what is newer here
         self.copied();
         Some(Packet::clipboard(text))
@@ -931,6 +956,42 @@ mod tests {
         assert!(s.on_local_change("A", false, 2000).is_some());
         assert_eq!(s.on_remote("B").as_deref(), Some("B"));
         assert!(s.on_local_change("A", false, 3000).is_some());
+    }
+
+    #[test]
+    fn a_password_is_forgotten_when_it_may_not_go_any_more_and_when_it_is_cleared() {
+        let off = |s: &mut Sync| s.set_send_concealed(false);
+        let cleared = |s: &mut Sync| s.saw(&Change::empty());
+        for end in [off, cleared] {
+            for (copied, goes_later) in [
+                (&[("password", true)][..], None),
+                (&[("text", false)], Some("text")),
+                (&[("password", true), ("text", false)], Some("text")),
+                // The password manager copies what was a normal text until now.
+                (&[("both", false), ("both", true)], None),
+            ] {
+                let mut s = Sync::new(true, true);
+                for (text, concealed) in copied {
+                    s.on_local_change(text, *concealed, 1);
+                }
+                assert!(s.on_link(false).is_some());
+                end(&mut s);
+                let later = s.on_link(false);
+                let text = later.as_ref().and_then(|pkt| pkt.body_str("content"));
+                assert_eq!(text, goes_later, "{copied:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_picture_that_was_cut_goes_out_when_it_is_copied_again() {
+        let mut s = Sync::new_with_images(true, true, true, default_max_image_bytes());
+        s.on_local_change("older", false, 1);
+        assert!(s.on_local_image(PNG, false, 2).is_some());
+        assert!(s.on_local_image(PNG, false, 3).is_none());
+        s.set_send_concealed(false);
+        assert!(s.on_link(true).is_none(), "the text is older");
+        assert!(s.on_local_image(PNG, false, 4).is_some());
     }
 
     #[test]

@@ -231,6 +231,7 @@ fn why(error: &str) -> Option<&'static str> {
         ("incomplete after", "broken_off"),
         ("no longer allowed", "broken_off"),
         ("does not match link certificate", "broken_off"),
+        ("did not take the", "not_taken"),
         ("payload I/O error", "broken_off"),
         ("became shorter", "cannot_read"),
         ("is not a file", "cannot_read"),
@@ -384,8 +385,9 @@ impl Device<'_> {
     fn offer_as(&self, id: i64, size: i64, body: Value) {
         let mut packet = Packet::new(packet::TYPE_SHARE, body.as_object().cloned().expect("map"));
         packet.id = id;
-        if size > 0 {
-            packet.with_payload_info(Some(size.unsigned_abs()), self.port);
+        // -1: not known.
+        if size != 0 {
+            packet.with_payload_info(u64::try_from(size).ok(), self.port);
         }
         self.peer.send(&packet);
     }
@@ -393,6 +395,12 @@ impl Device<'_> {
     fn is_not_called(&self) -> bool {
         thread::sleep(Duration::from_millis(300));
         matches!(self.listener.accept(), Err(e) if e.kind() == ErrorKind::WouldBlock)
+    }
+
+    /// The computer calls and says nothing: it does not want the file.
+    fn is_refused(&self) -> bool {
+        let call = std::io::copy(&mut self.accept_tcp(), &mut std::io::sink());
+        call.is_ok_and(|bytes| bytes == 0)
     }
 
     fn send_file(&self, name: &str, content: &[u8]) {
@@ -457,6 +465,11 @@ impl Incoming {
         let (content, ended) = self.rest();
         !ended && (content.len() as u64) < LONG
     }
+}
+
+/// What is said of one of `files` files, of one byte each, that are sent together.
+fn one_of(files: u64, name: &str) -> Value {
+    json!({ "filename": name, "numberOfFiles": files, "totalPayloadSize": files })
 }
 
 /// Sends the content and ends the stream properly.
@@ -1900,13 +1913,13 @@ fn a_repeated_offer_can_be_a_new_try() {
     finish(phone.accept(), b"1");
     wait_until("the file", || computer.names() == ["a"]);
 
-    // What was cancelled stays cancelled.
+    // What was cancelled stays cancelled, and the sender hears of it.
     phone.offer(2, "b", 1, false);
     let call = phone.accept_tcp();
     computer.cancel(&computer.transfers()[0]["id"]);
     assert!(is_closed(&mut { call }));
     phone.offer(2, "b", 1, true);
-    assert!(phone.is_not_called());
+    assert!(phone.is_refused());
 
     // An empty file and the one behind it are sent at once, so they can have the same number.
     phone.offer(3, "empty", 0, false);
@@ -1979,12 +1992,14 @@ fn what_is_cancelled_during_a_break_does_not_go_on_after_it() {
     let stopped = computer.transfers()[0]["id"].clone();
     computer.cancel(stopped);
     phone.peer.connect_again(&computer.daemon);
+    // This one is here, and "refused" would be wrong.
+    offer(&phone, 1, "a", 1, true);
+    assert!(phone.is_not_called());
     // The news of the next one was not sent before, or was lost with the link. It is told at once each time.
     for again in [false, true] {
-        offer(&phone, 2, "b", 1, again);
-        assert!(is_closed(&mut phone.accept_tcp()));
+        offer(&phone, 3, "b", 1, again);
+        assert!(phone.is_refused());
     }
-    offer(&phone, 3, "empty", 0, false);
     phone.sync();
     assert_eq!(computer.names(), ["a"]);
     let transfers = || {
@@ -2016,14 +2031,206 @@ fn another_transfer_is_welcome_after_a_cancel() {
         wait_until("the file", || computer.has(name));
     };
     let cancel = || computer.cancel(&computer.transfers()[0]["id"]);
-    // Other bytes, another number of files, and the same ones after the limit.
-    for (n, files, bytes, pause) in [(0, 3, 4, 0), (1, 4, 3, 0), (2, 3, 3, 1600)] {
+    // The same bytes and number of files, after a file was cut off and the short limit (30 s) has passed.
+    phone.offer_as(1, 1, one_of(2, "cut off"));
+    let call = phone.accept();
+    cancel();
+    drop(call);
+    thread::sleep(Duration::from_millis(1600));
+    arrives("later", 2, 2);
+    cancel();
+    // Other bytes, and another number of files.
+    for (n, files, bytes) in [(0, 3, 4), (1, 4, 3)] {
         arrives(&format!("first {n}"), 3, 3);
         cancel();
-        thread::sleep(Duration::from_millis(pause));
         arrives(&format!("next {n}"), files, bytes);
         cancel();
     }
+}
+
+/// Those files have the same two totals as what was cancelled, so it could be going on.
+#[test]
+fn the_same_files_in_another_order_are_welcome_after_a_cancel() {
+    let computer = Computer::start(&[]);
+    let phone = computer.device(0);
+    let offer = |id, name| phone.offer_as(id, 1, one_of(3, name));
+    let on_the_way = Duration::from_millis(2100);
+    let cancel = || computer.cancel(&computer.transfers()[0]["id"]);
+    offer(1, "a");
+    finish(phone.accept(), b"1");
+    wait_until("the first file", || computer.names() == ["a"]);
+    offer(2, "b");
+    let call = phone.accept_tcp();
+    cancel();
+    assert!(is_closed(&mut { call }));
+    offer(3, "c");
+    assert!(phone.is_refused());
+    // So the sender knows it, and this is new.
+    thread::sleep(on_the_way);
+    for (id, name) in [(4, "b"), (5, "c"), (6, "a")] {
+        offer(id, name);
+        finish(phone.accept(), b"1");
+    }
+    wait_until("the end", || computer.transfers()[0]["state"] == "done");
+    assert_eq!(computer.names(), ["a", "a 2", "b", "c"]);
+
+    // The network was gone at that moment. All of a small file can be on its way by then, and the sender goes on.
+    offer(7, "a");
+    let call = phone.accept();
+    cancel();
+    drop(call);
+    thread::sleep(on_the_way);
+    offer(8, "c");
+    assert!(phone.is_refused());
+    thread::sleep(on_the_way);
+    offer(9, "c");
+    let mut call = phone.accept();
+    // All of this one is here, so its sender hears nothing. It does when the next one is refused.
+    call.write_all(b"1").expect("write");
+    call.flush().expect("flush");
+    wait_until("its content", || computer.transfers()[0]["bytesDone"] == 1);
+    cancel();
+    thread::sleep(on_the_way);
+    offer(10, "b");
+    assert!(phone.is_refused());
+    thread::sleep(on_the_way);
+    offer(11, "b");
+    finish(phone.accept(), b"1");
+    wait_until("the file", || computer.has("b 2"));
+}
+
+/// An empty file has no connection. So its sender would never hear that it was refused, and call it sent.
+#[test]
+fn an_empty_file_comes_also_after_a_cancel() {
+    let computer = Computer::start(&[]);
+    let phone = computer.device(0);
+    let offer = |id, size, name: &str| {
+        let body = json!({ "filename": name, "numberOfFiles": 3, "totalPayloadSize": 2 });
+        phone.offer_as(id, size, body);
+    };
+    offer(1, 1, "one");
+    finish(phone.accept(), b"1");
+    wait_until("the first file", || computer.names() == ["one"]);
+    computer.cancel(&computer.transfers()[0]["id"]);
+    offer(2, 0, "empty");
+    // One that the cancelled job still has on the way stays out.
+    offer(3, 1, "late");
+    assert!(phone.is_refused());
+    for (id, name) in [(4, "one"), (5, "cloud")] {
+        offer(id, 1, name);
+        finish(phone.accept(), b"1");
+    }
+    wait_until("the end", || computer.transfers()[0]["state"] == "done");
+    assert_eq!(computer.names(), ["cloud", "empty", "one", "one 2"]);
+    assert_eq!(computer.transfers().len(), 2);
+}
+
+/// They are sent once more in the same order, which is always welcome.
+#[test]
+fn an_empty_first_file_brings_the_others_after_a_cancel() {
+    let computer = Computer::start(&[]);
+    let phone = computer.device(0);
+    let offer = |id, size, name: &str| {
+        let body = json!({ "filename": name, "numberOfFiles": 3, "totalPayloadSize": 2 });
+        phone.offer_as(id, size, body);
+    };
+    offer(1, 0, "empty");
+    wait_until("the empty file", || computer.names() == ["empty"]);
+    computer.cancel(&computer.transfers()[0]["id"]);
+    offer(2, 0, "empty");
+    for (id, name) in [(3, "one"), (4, "cloud")] {
+        offer(id, 1, name);
+        finish(phone.accept(), b"1");
+    }
+    wait_until("the end", || computer.transfers()[0]["state"] == "done");
+    assert_eq!(computer.names(), ["cloud", "empty", "empty 2", "one"]);
+}
+
+/// The sender still fetches the next file from a cloud drive, for longer than it may be silent.
+#[test]
+fn a_slow_file_does_not_come_after_a_cancel() {
+    let computer = Computer::start(&[SHORT_LIMIT]);
+    let phone = computer.device(0);
+    phone.offer_as(1, -1, one_of(2, "a"));
+    finish(phone.accept(), b"1");
+    wait_until("the first file", || computer.names() == ["a"]);
+    computer.cancel(&computer.transfers()[0]["id"]);
+    thread::sleep(Duration::from_millis(2100));
+    phone.offer_as(2, 1, one_of(2, "cloud"));
+    assert!(phone.is_refused());
+    assert_eq!(computer.names(), ["a"]);
+}
+
+#[test]
+fn a_cancel_counts_also_for_files_that_were_added_later() {
+    let computer = Computer::start(&[]);
+    let mut phone = computer.device(0);
+    let say = |phone: &Device, files: u64| {
+        let more = json!({ "numberOfFiles": files, "totalPayloadSize": files });
+        phone.send(packet::TYPE_SHARE_UPDATE, more, None);
+    };
+    // The last time some more are added after the cancel.
+    for (id, files, in_all) in [(1, 1, 3), (3, 2, 3), (5, 2, 4)] {
+        phone.offer_as(id, 1, one_of(files, "a"));
+        let call = phone.accept();
+        say(&phone, 3);
+        wait_until("the news", || computer.transfers()[0]["files"] == 3);
+        finish(call, b"1");
+        wait_until("the first file", || {
+            computer.transfers()[0]["filesDone"] == 1
+        });
+        phone.hang_up();
+        computer.cancel(&computer.transfers()[0]["id"]);
+        phone.peer.connect_again(&computer.daemon);
+        if in_all > 3 {
+            say(&phone, in_all);
+        }
+        phone.offer_as(id + 1, 1, one_of(in_all, "b"));
+        assert!(phone.is_refused());
+    }
+    assert_eq!(computer.names(), ["a", "a 2", "a 3"]);
+}
+
+/// Or it waits for half a minute, and then blames a firewall.
+#[test]
+fn a_sender_hears_after_a_break_that_its_file_was_cancelled() {
+    let computer = Computer::start(&[]);
+    let mut phone = computer.device(0);
+    // The last file, and one with others behind it.
+    for (id, files) in [(1, 1), (2, 3)] {
+        phone.offer_as(id, 1, one_of(files, "a"));
+        let call = phone.accept_tcp();
+        phone.hang_up();
+        computer.cancel(&computer.transfers()[0]["id"]);
+        assert!(is_closed(&mut { call }));
+        phone.peer.connect_again(&computer.daemon);
+        let mut again = one_of(files, "a");
+        again["again"] = json!(true);
+        phone.offer_as(id, 1, again);
+        assert!(phone.is_refused());
+    }
+    assert!(computer.names().is_empty());
+}
+
+#[test]
+fn a_slow_file_joins_those_before_it() {
+    let computer = Computer::start(&[("DESKWEAVE_FILES_BATCH_GAP_MS", "300")]);
+    let phone = computer.device(0);
+    for (id, name) in [(1, "a"), (2, "cloud"), (3, "b")] {
+        phone.offer_as(id, 1, one_of(3, name));
+        finish(phone.accept(), b"1");
+        wait_until("the file", || computer.has(name));
+        computer.wait_for("done"); // nothing came for a while
+    }
+    let transfers = computer.transfers();
+    assert_eq!(transfers.len(), 1);
+    assert_eq!(transfers[0]["filesDone"], 3);
+
+    // Once more is another transfer.
+    phone.offer_as(4, 1, one_of(3, "a"));
+    finish(phone.accept(), b"1");
+    wait_until("the file", || computer.has("a 2"));
+    assert_eq!(computer.transfers().len(), 2);
 }
 
 /// A computer that does not want a file calls and hangs up.
@@ -2037,7 +2244,10 @@ fn a_file_that_is_refused_ends_the_transfer_at_once() {
     let port = phone.share_number(0).payload_port().expect("a port");
     drop(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect"));
     let error = computer.wait_for_failure(transfer);
-    assert!(error.starts_with("'a': payload I/O error"), "{error}");
+    assert!(
+        error.starts_with("'a': the device did not take the file"),
+        "{error}"
+    );
     assert!(start.elapsed() < Duration::from_secs(9), "it waited");
     assert_eq!(phone.shares().len(), 1);
 }
@@ -3283,6 +3493,44 @@ fn a_file_ends_before_a_slow_one_is_there() {
     let id = computer.send(&phone.peer.id, &[&paths[1]]);
     wait_until("the first one is named", || shows(id, 0, "cloud"));
     assert_eq!(phone.shares().len(), 2);
+}
+
+#[test]
+fn a_slow_file_between_two_computers_joins_the_others_and_can_be_cancelled() {
+    let gap = [("DESKWEAVE_FILES_BATCH_GAP_MS", "3000")];
+    let [a, b] = two_computers(&[&FROM_A_CLOUD[..], &gap].concat());
+    let paths = ["one", "cloud", "two"].map(|name| {
+        let path = a.tmp.path().join(name);
+        fs::write(&path, b"1").expect("write");
+        path.display().to_string()
+    });
+    let send = || {
+        let [one, cloud, two] = &paths;
+        a.run_cli(&["send", &b.device_id, one, cloud, two])
+    };
+    assert!(send().status.success());
+    let all = json!(3);
+    wait_until("all of them", || newest(&b)["filesDone"] == all);
+    let id = newest(&b)["id"].clone();
+    thread::scope(|scope| {
+        let second = scope.spawn(send);
+        // The sender keeps the connection open for a moment after the content.
+        wait_until("the content of the first one", || {
+            newest(&b)["id"] != id && newest(&b)["bytesDone"] == 1
+        });
+        let before = newest(&b)["id"].as_u64().expect("a number");
+        assert_eq!(
+            Some(before),
+            id.as_u64().map(|id| id + 1),
+            "one entry for each"
+        );
+        let cancel = b.run_cli(&["files", "cancel", &before.to_string()]);
+        assert!(cancel.status.success());
+        assert!(!second.join().expect("send").status.success());
+    });
+    assert_eq!(newest(&b)["state"], "cancelled");
+    let names = names_in(&b.tmp.path().join("Downloads"));
+    assert!(!names.contains(&"cloud 2".into()), "{names:?}");
 }
 
 #[test]
