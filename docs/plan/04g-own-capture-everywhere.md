@@ -295,7 +295,7 @@ Found in step 2, on GNOME 51.0 (Ubuntu 26.10) and 51.2 (Fedora 45), with the rea
 - **The lock of KDE 5.27 needs no listener:** KWin itself takes pointer and keyboard from the strip at a lock, and gives a strip nothing until the unlock (5 of 5, and with the pointer at home). A held button does not cross.
 - **When KWin 5.27 crashes and starts anew,** Weave goes on, but its edges stay closed until control is allowed again or Weave starts again. It was so before.
 - With a portal that knows nothing of InputCapture KDE gets strips; with one that is silent or gone, or after a no, nothing.
-- The service: 4,881,560 bytes before step 3 (0.2.3), 4,991,064 after it, 4,851,104 now, all built on the same computer. Memory of its own with a neighbour, the pointer at home: about 620, 620 and 608 KiB.
+- The service: 4,881,560 bytes before step 3 (0.2.3), 4,991,064 after it, 4,851,104 after step 4. With all tasks of one kind (27 December) it is 4,734,584 without both steps and 4,695,504 with them. Memory of its own with a neighbour, the pointer at home: about 620, 620 and 608 KiB.
   One thread and no CPU time in 30 s at rest in all three.
 - **A click at an edge** on KDE 5.27: KDE offers no virtual mouse, so the first click only opens the strips for half a second, and the next one gets through (2 of 2).
 - **KWin 5.27 gives the keyboard to a strip that did not ask:** at a click on it (4 of 4), and after the unlock, if the pointer was away at the lock (6 of 6). Nothing typed reached a program
