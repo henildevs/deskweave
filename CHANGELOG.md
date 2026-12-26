@@ -43,6 +43,7 @@
   of the icon and the app say for whom Weave is ready, and that nobody controls this computer through it.
 - GNOME and KDE ask whether Weave may capture the input only when a computer is connected that stands at an edge. After a lock with GNOME up to 50 the
   question comes when the screen is unlocked again.
+- With GNOME 46, changing the keyboard layout while Weave runs brings no new question of GNOME, also with four layouts or more.
 - A computer that is not paired any more is at no edge, also for the command `deskweave kvm`. Another one can take its place.
 
 ## 0.2.2
