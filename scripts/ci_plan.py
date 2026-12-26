@@ -59,7 +59,7 @@ RULES = [
     (r"scripts/run-tests\.sh$", {"linux-tests", "macos-tests"}),
     (r"scripts/interop-kdeconnect\.sh$", {"interop"}),
     (r"scripts/interop-android\.sh$", {"android"}),
-    (r"scripts/gnome-desktop-test\.(sh|py)$", {"gnome"}),
+    (r"scripts/((gnome|kde)-desktop-test\.(sh|py)|desktop_test\.py)$", {"gnome"}),  # this job tries KDE, too
     (r"scripts/budget\.ps1$", {"windows", "windows-app"}),
     (r"scripts/windows-tests\.ps1$", {"windows-tests"}),
     # `windows` looks at their format, too.
@@ -165,6 +165,7 @@ def self_test():
         "scripts/interop-kdeconnect.sh": {"interop"},
         "scripts/interop-android.sh": {"android"},
         "scripts/gnome-desktop-test.sh": {"gnome"}, "scripts/gnome-desktop-test.py": {"gnome"},
+        "scripts/kde-desktop-test.sh": {"gnome"}, "scripts/kde-desktop-test.py": {"gnome"}, "scripts/desktop_test.py": {"gnome"},
         "scripts/budget.ps1": {"windows", "windows-app"}, "scripts/windows-tests.ps1": {"windows-tests"},
         "crates/deskweave/src/windows_pipe.rs": WINDOWS, "crates/deskweave/tests/windows.rs": {"windows", "windows-tests"},
         "crates/deskweave-core/src/pipe.rs": WINDOWS, "crates/deskweave-core/tests/pipe.rs": {"windows", "windows-tests"},
