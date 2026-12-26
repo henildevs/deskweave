@@ -33,7 +33,9 @@ fn has_woken() -> bool {
     false
 }
 
-pub const DEBOUNCE_DURATION: Duration = Duration::from_secs(2);
+pub const DEBOUNCE_DURATION: Duration = Duration::from_secs(1);
+/// From one look to the next. A bad Wi-Fi comes and goes all the time.
+const LEAST_PAUSE: Duration = Duration::from_secs(3);
 #[cfg(unix)]
 const READ_BUF_LEN: usize = 8192;
 
@@ -41,6 +43,7 @@ const READ_BUF_LEN: usize = 8192;
 pub struct Debounce {
     delay: Duration,
     deadline: Option<Instant>,
+    last: Option<Instant>,
 }
 
 impl Debounce {
@@ -48,11 +51,13 @@ impl Debounce {
         Self {
             delay,
             deadline: None,
+            last: None,
         }
     }
 
     pub fn on_event(&mut self, now: Instant) {
-        self.deadline = Some(now + self.delay);
+        let earliest = self.last.map(|last| last + LEAST_PAUSE);
+        self.deadline = earliest.max(Some(now + self.delay));
     }
 
     pub fn next_deadline(&self) -> Option<Instant> {
@@ -64,6 +69,7 @@ impl Debounce {
             && now >= deadline
         {
             self.deadline = None;
+            self.last = Some(now);
             true
         } else {
             false
@@ -285,26 +291,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn debounce_combines_burst_and_fires_2s_after_last() {
+    fn a_storm_of_events_is_one_and_the_next_one_waits() {
         let mut d = Debounce::new(DEBOUNCE_DURATION);
         let t0 = Instant::now();
-        assert_eq!(d.next_deadline(), None);
+        let at = |ms| t0 + Duration::from_millis(ms);
         assert!(!d.poll(t0));
-
-        // Three events 0.5 s apart: at t0, t0 + 0.5s, t0 + 1.0s
-        d.on_event(t0);
-        assert!(!d.poll(t0 + Duration::from_millis(500)));
-        d.on_event(t0 + Duration::from_millis(500));
-        assert!(!d.poll(t0 + Duration::from_millis(1000)));
-        d.on_event(t0 + Duration::from_millis(1000));
-
-        // Still pending just before 2 s after last event (t0 + 2.999 s)
-        assert!(!d.poll(t0 + Duration::from_millis(2999)));
-        assert!(d.next_deadline().is_some());
-
-        // Fires once at t0 + 3.0 s
-        assert!(d.poll(t0 + Duration::from_millis(3000)));
+        for ms in [0, 500, 1000] {
+            d.on_event(at(ms));
+            assert!(!d.poll(at(ms + 499)));
+        }
+        assert!(!d.poll(at(1999)));
+        assert!(d.poll(at(2000)));
         assert_eq!(d.next_deadline(), None);
-        assert!(!d.poll(t0 + Duration::from_millis(5000)));
+
+        // The Wi-Fi comes and goes.
+        d.on_event(at(2100));
+        assert!(!d.poll(at(4999)));
+        assert!(d.poll(at(5000)));
+
+        d.on_event(at(20_000));
+        assert!(d.poll(at(21_000)), "after a while it is quick again");
     }
 }

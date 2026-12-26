@@ -150,6 +150,8 @@ pub struct ActiveLink {
     may_drive: Option<Rc<()>>,
     /// It sent something although we are not paired, and was told so.
     told: bool,
+    /// For [`link::ask_after`].
+    pub asks: Option<socket2::Socket>,
 }
 
 impl ActiveLink {
@@ -684,6 +686,7 @@ impl Registry {
             listed: (meta.listed == current).then_some(meta.listed),
             may_drive: Some(may_drive),
             told: false,
+            asks: None,
         });
 
         self.changes.mark(changes::DEVICES);
@@ -757,6 +760,14 @@ impl Registry {
 
     /// After sleep, or for those that stayed cut. They still look alive here, but the others can have
     /// given them up long ago, or nothing gets there any more.
+    /// See [`link::ask_after`].
+    pub fn ask_links(&self, quiet: Duration) {
+        let links = self.devices.values().filter_map(|d| d.link.as_ref());
+        links
+            .filter_map(|link| link.asks.as_ref())
+            .for_each(|socket| crate::link::ask_after(socket, quiet));
+    }
+
     pub fn end_links(&mut self, is_over: impl Fn(&ActiveLink) -> bool) {
         let linked = |d: &DeviceEntry| {
             let link = d.link.as_ref().filter(|link| is_over(link))?;

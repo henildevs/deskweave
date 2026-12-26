@@ -497,6 +497,7 @@ fn handle_local_change(
     payload_state: &Rc<PayloadState>,
     transfers: &Tasks,
 ) {
+    link_ctx.registry.borrow().changes.wanted.notify_one();
     if let Some(text) = change.text {
         let pkt = sync
             .borrow_mut()

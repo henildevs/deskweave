@@ -35,6 +35,9 @@ pub const IDENTITY_TIMEOUT: Duration = Duration::from_secs(1);
 /// (`MILLIS_DELAY_BETWEEN_CONNECTIONS_TO_SAME_DEVICE`).
 pub const CALL_AGAIN_AFTER: Duration = Duration::from_millis(1100);
 
+/// See [`ask_after`].
+pub const QUIET: Duration = Duration::from_secs(30);
+
 /// Time for the other system to answer after [`LinkMsg::Check`]. Meanwhile this one sends again what
 /// got no answer, after about 0.2, 0.6 and 1.4 s.
 const ANSWER_WAIT: Duration = Duration::from_secs(3);
@@ -115,18 +118,25 @@ pub struct LinkContext {
     pub test_mode: bool,
 }
 
+/// The system asks the other side whether it is still there once nothing came for so long. To set it counts the silence
+/// before, too: a short time asks at once. A link that the other side has given up ends with the answer. Without one it
+/// ends as late as always.
+pub fn ask_after(socket: &socket2::Socket, quiet: Duration) {
+    let keepalive = TcpKeepalive::new()
+        .with_time(quiet)
+        .with_interval(Duration::from_secs(10))
+        .with_retries(3);
+    if let Err(e) = socket.set_tcp_keepalive(&keepalive) {
+        debug!("failed to set TCP keepalive: {e}");
+    }
+}
+
 pub fn configure_tcp(stream: &TcpStream) {
     if let Err(e) = stream.set_nodelay(true) {
         debug!("failed to set TCP_NODELAY: {e}");
     }
     let sock_ref = SockRef::from(stream);
-    let keepalive = TcpKeepalive::new()
-        .with_time(Duration::from_secs(30))
-        .with_interval(Duration::from_secs(10))
-        .with_retries(3);
-    if let Err(e) = sock_ref.set_tcp_keepalive(&keepalive) {
-        debug!("failed to set TCP keepalive: {e}");
-    }
+    ask_after(&sock_ref, QUIET);
     #[cfg(target_os = "linux")]
     if let Err(e) = sock_ref.set_tcp_user_timeout(Some(WRITE_WAIT)) {
         debug!("failed to set TCP_USER_TIMEOUT: {e}");
@@ -585,6 +595,7 @@ async fn run_after_tls(
     // On Windows the usual limits stay.
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let (socket, wire) = ((), |()| None::<(bool, u64)>);
+    let asks = SockRef::from(tls_stream.get_ref().0).try_clone().ok();
     let (read_half, mut write_half) = tokio::io::split(tls_stream);
     let mut reader = BufReader::new(read_half);
 
@@ -705,6 +716,11 @@ async fn run_after_tls(
     let Some((link_id, _paired)) = ctx.registry.borrow_mut().add_link(meta, tx) else {
         return;
     };
+    if let Some(entry) = ctx.registry.borrow_mut().devices.get_mut(&device_id)
+        && let Some(link) = &mut entry.link
+    {
+        link.asks = asks;
+    }
 
     let ends = (&mut reader, &mut write_half);
     let is_lost = carry(

@@ -179,6 +179,7 @@ impl Files {
             return Err(refusal(ErrorCode::BadState, &msg));
         }
         if entry.link.is_none() {
+            registry.changes.wanted.notify_one();
             return Err(not_connected());
         }
         let Some(link) = registry.link_for(device, packet_type) else {

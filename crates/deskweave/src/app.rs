@@ -25,7 +25,7 @@ use crate::identity::{self, Config};
 use crate::kvm::FOLLOWS;
 #[cfg(feature = "kvm")]
 use crate::kvm::service::KvmService;
-use crate::link::{CALL_AGAIN_AFTER, LinkContext};
+use crate::link::{self, CALL_AGAIN_AFTER, LinkContext};
 use crate::login::Login;
 #[cfg(feature = "mdns")]
 use crate::mdns::Mdns;
@@ -457,12 +457,58 @@ async fn link_again(
     true
 }
 
+/// Calls each paired device without a link that was near the last time.
+pub fn call_missing(app: &Rc<AppState>) {
+    let registry = app.link_ctx.registry.borrow();
+    for (device, ip) in registry
+        .trust
+        .iter()
+        .filter_map(|d| Some((&d.device_id, IpAddr::V4(d.last_address?))))
+    {
+        if !registry.has_link(device) && is_near(app, ip) {
+            let address = SocketAddr::new(ip, packet::UDP_PORT);
+            tokio::task::spawn_local(call_device(Rc::clone(app), device.to_owned(), address));
+        }
+    }
+}
+
+fn is_near(app: &AppState, ip: IpAddr) -> bool {
+    app.discovery_targets_override.is_some()
+        || matches!(ip.to_canonical(), IpAddr::V4(ip)
+            if discovery::is_near(&app.adapters.borrow(), &app.extra_targets, ip))
+}
+
+/// Tells the device where we are, so that it calls. If it still believes in a dead link it does not listen to that, but
+/// a call of ours ends that link, once we have shown who we are. Returns `false` if it has a link already.
+async fn call_device(app: Rc<AppState>, device: String, address: SocketAddr) -> bool {
+    let (id, to) = (device.clone(), Some(address));
+    if !link_again(Rc::clone(&app), id, to, Duration::ZERO).await {
+        return false;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let address = SocketAddr::new(address.ip().to_canonical(), packet::TCP_PORT_MIN);
+    let trusted = {
+        let mut registry = app.link_ctx.registry.borrow_mut();
+        let claim = (device.clone(), address.ip());
+        // An event and a broken link can both ask for this call.
+        let is_called =
+            registry.has_link(&device) || registry.device_id_limiter.limited(claim, Instant::now());
+        let trusted = registry.trust.get(&device).filter(|_| !is_called);
+        trusted.map(|trusted| trusted.protocol_version)
+    };
+    if let Some(version) = trusted {
+        link::call(&app.link_ctx, address.ip(), address, &device, version).await;
+    }
+    true
+}
+
 /// After sleep or a break in the network one side can believe in the dead link for a minute, and does
 /// not listen to the other. So there is one more call soon, and two after that minute: it began when the
 /// last packet came there, up to 12 s before we gave up the link. A device that is away for longer calls
 /// us when it is back. If a firewall or a taken UDP port here stops that, the two stay apart until
 /// somebody looks for devices in the app or one of them starts anew.
-const LOST_CALLS: [Duration; 4] = [
+const LOST_CALLS: [Duration; 5] = [
+    Duration::ZERO,
     // The other side announces itself, but maybe a firewall here stops that. Then only we can make
     // the link, so we do the same a moment later.
     CALL_AGAIN_AFTER.saturating_mul(2),
@@ -484,21 +530,14 @@ async fn call_lost_device(app: Rc<AppState>, device: String, address: SocketAddr
         match last(&app.link_ctx.registry.borrow()) {
             Some((_, true)) => {}
             Some((at, false)) if at == lost => {
-                let is_near = match address.ip().to_canonical() {
-                    IpAddr::V4(ip) => {
-                        discovery::is_near(&app.adapters.borrow(), &app.extra_targets, ip)
-                    }
-                    IpAddr::V6(_) => false,
-                };
-                if !is_near && app.discovery_targets_override.is_none() {
+                if !is_near(&app, address.ip()) {
                     continue;
                 }
             }
             // Unpaired, or it was back and is lost again: that loss has its own calls.
             _ => return,
         }
-        let address = Some(address);
-        if !link_again(Rc::clone(&app), device.clone(), address, Duration::ZERO).await {
+        if !call_device(Rc::clone(&app), device.clone(), address).await {
             return;
         }
     }
@@ -661,6 +700,8 @@ pub async fn follow_changes(app: Rc<AppState>) {
             }
         });
     }
+    let wanted = Rc::clone(&app.link_ctx.registry.borrow().changes.wanted);
+    let mut last_wanted = None::<Instant>;
     // It may have ended before it gave way.
     give_way(&app).await;
     loop {
@@ -673,6 +714,13 @@ pub async fn follow_changes(app: Rc<AppState>) {
                 app.clipboard.end_transfers().await;
                 let _one_at_a_time = app.changing.lock().await;
                 apply_settings(&app, &[], false).await;
+            }
+            // The user sits there. But nobody is called at each word that is copied.
+            () = wanted.notified() => {
+                if last_wanted.is_none_or(|last| last.elapsed() > Duration::from_secs(5)) {
+                    last_wanted = Some(Instant::now());
+                    call_missing(&app);
+                }
             }
             Some((device, address)) = ended.recv() => {
                 tokio::task::spawn_local(call_lost_device(Rc::clone(&app), device, address));
