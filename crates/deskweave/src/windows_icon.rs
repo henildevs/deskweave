@@ -167,7 +167,7 @@ impl Icon {
             let mut body = self.arrivals.title.clone();
             // In one line: `fit` lets no line break through.
             if !self.arrivals.body.is_empty() {
-                body.extend([". ", self.arrivals.body]);
+                body.extend([". ", &*self.arrivals.body]);
             }
             return self.pop_up("", body);
         }
@@ -262,7 +262,8 @@ mod tests {
         };
         let news = |ids: &[&str], number, title: &str| {
             let mut view = view(ids);
-            (view.arrivals.number, view.arrivals.body) = (number, "Some files did not arrive.");
+            view.arrivals.number = number;
+            view.arrivals.body = "Some files did not arrive.".to_owned();
             view.arrivals.title = title.to_owned();
             view
         };
@@ -293,7 +294,7 @@ mod tests {
         icon.show_pop_up();
         assert_eq!(title(&icon), "", "before the next one who asks");
         let mut only_gone = news(&[], 4, gone);
-        only_gone.arrivals.body = "";
+        only_gone.arrivals.body = String::new();
         icon.update(only_gone);
         icon.show_pop_up();
         assert_eq!(icon.look.pop_up.as_ref().expect("a pop-up").body, gone);

@@ -568,7 +568,7 @@ impl MacCapture {
                     self.next().await;
                 }
             };
-            tokio::task::spawn_local(tokio::time::timeout(RELEASE_WAIT, wait));
+            crate::task::spawn(tokio::time::timeout(RELEASE_WAIT, wait));
         }
     }
 }

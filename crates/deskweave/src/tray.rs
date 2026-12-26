@@ -37,13 +37,15 @@ pub struct Tray {
     /// `None` while nobody wants to hear of it.
     #[cfg(not(target_os = "macos"))]
     arrivals: std::cell::RefCell<Option<Arrivals>>,
+    /// The app says that it is in front. True only while there is one.
+    pub is_in_front: Cell<bool>,
 }
 
 /// `None`: the icon is not possible here. `shutdown` ends the daemon.
 pub fn start(app: &Rc<AppState>, shutdown: &Rc<Notify>, is_test: bool) -> Option<JoinHandle<()>> {
     app.features.check(features::ICON).ok()?;
     let (app, shutdown) = (Rc::clone(app), Rc::clone(shutdown));
-    Some(tokio::task::spawn_local(async move {
+    Some(crate::task::spawn(async move {
         let changes = app.link_ctx.registry.borrow().changes.clone();
         let press = |press| pressed(&app, &shutdown, press);
         let stops = || app.tray.ends.get();
@@ -139,9 +141,15 @@ fn look_who_is_here(app: &AppState, view: Option<&mut icon::View>, away: Duratio
     let registry = &mut *app.link_ctx.registry.borrow_mut();
     // Off, too, while everything is. When it is on again, what was before is no news.
     let is_on = app.applied.borrow().arrivals;
-    let Some(view) = view.filter(|_| is_on) else {
-        *arrivals = None;
+    if view.is_none() || !is_on {
         (registry.devices.values_mut()).for_each(|device| device.arrival = None);
+    }
+    let Some(view) = view else {
+        *arrivals = None;
+        #[cfg(feature = "files")]
+        if let Ok(files) = &app.files {
+            files.told(None);
+        }
         return;
     };
     // Without these features nobody is lost there, and no files fail.
@@ -155,7 +163,30 @@ fn look_who_is_here(app: &AppState, view: Option<&mut icon::View>, away: Duratio
     };
     #[cfg(not(feature = "files"))]
     let have_failed = |_: &str, _| false;
-    let mut computers = registry.devices.values_mut().filter_map(|device| {
+    let arrivals = arrivals.get_or_insert_with(|| Arrivals::new(away, lost.1));
+    let now = arrivals.now();
+    #[cfg(all(target_os = "linux", feature = "files"))]
+    let is_next = arrivals.is_next(now);
+    #[cfg(all(target_os = "linux", feature = "files"))]
+    let mut may_be_more = is_next;
+    // Before a computer that goes: that is why its files did not come, and then nobody has to say it twice.
+    #[cfg(all(target_os = "linux", feature = "files"))]
+    {
+        // The pop-up about the pointer waits for nobody.
+        if !arrivals.is_lost(&lost) && !is_next {
+            let from = arrivals.at(arrivals.free_at());
+            match crate::files_say::news(app, registry, away * 2 / 15, from) {
+                Ok(Some(news)) => {
+                    arrivals.say(now, news);
+                    may_be_more = true;
+                }
+                Ok(None) => {}
+                Err(at) => view.again = view.again.into_iter().chain([at]).min(),
+            }
+        }
+    }
+    let computers = registry.devices.values_mut().filter(|_| is_on);
+    let mut computers = computers.filter_map(|device| {
         let Some(trusted) = registry.trust.get(&device.id) else {
             device.arrival = None;
             return None;
@@ -165,10 +196,15 @@ fn look_who_is_here(app: &AppState, view: Option<&mut icon::View>, away: Duratio
         let (name, is_here) = (trusted.shown_name(), device.is_connected());
         is_computer.then_some((&*device.id, name, is_here, &mut device.arrival))
     });
-    let arrivals = arrivals.get_or_insert_with(|| Arrivals::new(away, lost.1));
-    arrivals.look(arrivals.now(), &mut computers, &lost, &have_failed);
+    arrivals.look(now, &mut computers, &lost, &have_failed);
     view.arrivals = arrivals.news.clone();
     view.again = view.again.into_iter().chain(arrivals.next()).min();
+    #[cfg(all(target_os = "linux", feature = "files"))]
+    if may_be_more {
+        // Another device can have files that nobody has told yet.
+        let files = arrivals.at(arrivals.free_at());
+        view.again = view.again.into_iter().chain(files).min();
+    }
 }
 
 fn pressed(app: &Rc<AppState>, shutdown: &Notify, press: icon::Press) {
@@ -189,7 +225,7 @@ fn pressed(app: &Rc<AppState>, shutdown: &Notify, press: icon::Press) {
         }
         icon::Press::Pause(on) => {
             let app = Rc::clone(app);
-            tokio::task::spawn_local(async move {
+            crate::task::spawn(async move {
                 match set_paused(&app, on).await {
                     Ok(None) => {}
                     Ok(Some(reason)) => warn!("{}", reason.text),
@@ -261,7 +297,7 @@ fn start_window(app: &Rc<AppState>, mut command: std::process::Command) {
         Ok((mut ended, mut window)) => {
             app.tray.window_runs.set(true);
             let app = Rc::clone(app);
-            tokio::task::spawn_local(async move {
+            crate::task::spawn(async move {
                 while matches!(window.try_wait(), Ok(None)) {
                     ended.recv().await;
                 }

@@ -2,6 +2,16 @@
 
 ## Next
 
+**Files say when they are there**
+
+- On Linux a short message says when files have come, from a computer or a phone: "3 files are in Downloads", with "Show in folder". Before, only files that
+  you dragged over the edge had one. It also comes when files did not arrive or were not sent, with the reason, also for those from the menu of the file
+  manager. While the app is in front it stays away, and it never names a file, as it can stand on a locked screen.
+- A sender that stops in the middle no longer counts as if all had arrived. On every system the app says it, and on Linux the message, too: "2 of 5 files
+  arrived", how many have not come, and why.
+- A program that sends fifty files one after the other gives one message at the end, not fifty.
+- If that folder is not there any more, "Show in folder" says so.
+
 **When your mouse is at a computer with sway, labwc, KDE Plasma 5.27 or a similar desktop**
 
 - The pointer goes over the edge at the height where you push it. Before, it always arrived in the middle.
@@ -13,6 +23,11 @@
 - When another app keeps the keyboard for itself, such as an open menu, the pointer comes back, and Weave says why.
 - On KDE Plasma 5.27, what you type reaches your program again after a click at such an edge, and after you unlock the screen. Before, it was lost until you
   clicked into the program.
+
+**When your mouse is at a computer with GNOME**
+
+- With GNOME, the pointer now nearly always goes over the right edge beside the top bar, too. Before, it stopped there in about
+  half of the cases, until another computer connected again.
 
 ## 0.2.3
 
