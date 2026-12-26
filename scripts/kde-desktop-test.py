@@ -344,8 +344,10 @@ def strips(a, id_b, linked, far):
     start("wev", ["stdbuf", "-oL", "wev"], WAYLAND_DISPLAY="wayland-try")
     wait("program with the keyboard", lambda: lines("wev", "wl_keyboard] enter"))
     a.cli("allow", id_b, "control")
-    check("nobody is asked: it captures", comes(lambda: capture(a).startswith("wayland"), 20), capture(a))
+    # That ended the link.
+    check("nobody is there: nothing is in use", comes(lambda: "it opens when a computer is here" in capture(a), 5), capture(a))
     wait("link after the rights", linked)
+    check("nobody is asked: it captures", comes(lambda: capture(a).startswith("wayland"), 20), capture(a))
     for y in (90, 650) * int(sys.argv[2]):
         came = cross(far, y)
         check("it comes in where it left", came is not None and abs(came - y / (HEIGHT - 1)) < 0.01, f"{y} {came}")

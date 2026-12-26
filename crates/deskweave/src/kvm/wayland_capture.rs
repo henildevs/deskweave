@@ -550,6 +550,12 @@ impl WaylandCapture {
         matches!(&self.inner, Inner::Portal(portal) if portal.stays())
     }
 
+    /// Our strips need no permission, also on KDE 5.27.
+    #[cfg(feature = "kvm-portal")]
+    pub fn shows_sign(&self) -> bool {
+        matches!(&self.inner, Inner::Portal(portal) if !portal.stays())
+    }
+
     /// The pointer goes over again after the unlock. The way back of who controls this computer stays open.
     fn is_locked(&self) -> bool {
         match &self.inner {
@@ -1930,6 +1936,8 @@ mod tests {
     async fn what_the_other_computer_sends_waits_until_the_strip_has_given_all_back() {
         let strips = crate::kvm::edge_strips::tests::that_gave_back().await;
         let mut c = WaylandCapture::with(Inner::Strips(Box::new(strips)), None);
+        #[cfg(feature = "kvm-portal")]
+        assert!(!c.shows_sign());
         assert!(c.is_away());
         assert_eq!(c.next().await, Captured::Home);
         assert!(!c.is_away());

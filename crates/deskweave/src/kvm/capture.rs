@@ -212,6 +212,17 @@ impl Capture {
         }
     }
 
+    /// Whether a permission of the desktop is in use, which may show a sign for sharing.
+    #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+    pub fn shows_sign(&self) -> bool {
+        match self {
+            Self::Wayland(capture) => capture.shows_sign(),
+            #[cfg(test)]
+            Self::Recording(r) => !r.stays.get(),
+            _ => false,
+        }
+    }
+
     /// Whether the thread of a capture that was given up still hangs, so that a new one would only wait for it.
     #[cfg(any(windows, test))]
     pub fn is_hung() -> bool {
