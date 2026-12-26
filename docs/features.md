@@ -370,9 +370,10 @@ edge or makes wide jumps, turn Weave off for now instead: with a shortcut for `d
 On sway, the first key that the other computer sends during such a push can get lost, and one that it
 lets go can stay pressed here until it is pressed again. On GNOME and KDE neither happens.
 
-After you have used your own mouse or the emergency keys, the other computer cannot come in for a second. If it comes in again soon after and
-you take yours back again, it has to wait for 2 seconds, then 4, 8, 16, and at most 30. Its pointer stays there meanwhile, and Weave there says that your computer
-cannot be controlled right now. After 10 seconds without this it begins with one second again, and also when you go over to that computer yourself.
+After you have used your own mouse or the emergency keys, the other computer cannot come in for a second. If it comes in again soon after, against
+your hand, so that you take yours back again at once, it has to wait for 2 seconds, then 4, 8, 16, and at most 30. Its pointer stays there meanwhile,
+and Weave there says that your computer cannot be controlled right now. It begins with one second again after 10 seconds without this, after a visit
+of more than 2 seconds, and when you go over to that computer yourself. So who works at two computers with the mouse of each does not wait.
 
 If the desktop of the computer that is controlled hangs, on GNOME, KDE, sway and the like, what you type arrives when it goes on, if that takes less than 5 seconds.
 After that your pointer comes back, so that nothing lands in another program later, and what you typed meanwhile may be lost. Go over the edge again

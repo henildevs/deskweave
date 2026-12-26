@@ -29,6 +29,9 @@ use crate::packet::{self, Packet};
 const TAKEN_BACK: Duration = Duration::from_secs(1);
 /// Who comes in again so soon after it had to wait, and is sent home by the hand here again, waits twice as long.
 const SOON: Duration = Duration::from_secs(10);
+/// But only if it came in against the hand: then the hand wins after 0.3 to 0.6 s. After a longer visit somebody works at both
+/// computers and changes from one mouse to the other.
+const SHORT_VISIT: Duration = Duration::from_secs(2);
 /// Long enough to work here in peace, short enough that nobody has to look for a switch.
 const LONGEST_WAIT: Duration = Duration::from_secs(30);
 /// The words for why a computer cannot be driven now: `why` in `return`.
@@ -60,6 +63,7 @@ pub(super) struct Driving {
 /// Another computer drives this one.
 struct Driven {
     device: String,
+    since: Instant,
     crossing: Crossing,
     /// How far the pointer is from the edge back, once it has touched it and while it is near
     /// (Wayland, where only the first touch is reported).
@@ -204,8 +208,9 @@ impl Sending {
         self.waits.retain(|(_, until, _)| now < *until + SOON);
         let guest = &driven.device;
         let last = self.waits.iter().position(|(who, ..)| who == guest);
-        let wait = last.map_or(TAKEN_BACK, |at| 2 * self.waits.swap_remove(at).2);
-        let wait = wait.min(LONGEST_WAIT);
+        let last = last.map(|at| self.waits.swap_remove(at).2);
+        let last = last.filter(|_| now.saturating_duration_since(driven.since) < SHORT_VISIT);
+        let wait = last.map_or(TAKEN_BACK, |wait| LONGEST_WAIT.min(2 * wait));
         self.waits.push((guest.clone(), now + wait, wait));
     }
 
@@ -1092,6 +1097,7 @@ impl KvmManager {
         );
         self.sending.driven = Some(Driven {
             device: device.to_owned(),
+            since: now,
             crossing,
             from_edge: None,
             place: None,
@@ -2777,6 +2783,47 @@ mod tests {
         }
     }
 
+    // In with one mouse, 5 s of work, a touch of the other mouse, and back 5 s later.
+    #[tokio::test]
+    async fn who_works_at_both_computers_does_not_wait() {
+        let mut h = Home::new().await;
+        for _ in 0..6 {
+            assert_eq!(h.wins(Duration::from_secs(5)).await, 1);
+            h.now += Duration::from_secs(5);
+        }
+        // Also after a visit that was sent home twice.
+        for (after, wait) in [(400, 1), (400, 2), (2000, 1)] {
+            h.now += Duration::from_secs(10);
+            let after = Duration::from_millis(after);
+            assert_eq!(h.wins(after).await, wait);
+        }
+    }
+
+    #[tokio::test]
+    async fn who_has_to_wait_is_told_so_also_over_a_new_link() {
+        let mut h = Home::new().await;
+        let wait = Duration::from_secs(4);
+        let until = Instant::now() + wait;
+        h.rig.mgr.sending.waits = vec![(PEER.to_owned(), until, wait)];
+        h.rig.packet(packet::TYPE_KVM_ENTER, enter(1)).await;
+        let refused = json!({"route": 1, "why": "not_now"});
+        assert_eq!(h.rig.sent(), [("return".to_owned(), refused)]);
+        assert_eq!(h.state(), "home");
+        h.rig.mgr.on_link_lost(PEER).await;
+        assert!(h.rig.mgr.sending.refuses(PEER, Instant::now()).is_some());
+    }
+
+    // It was no hand.
+    #[tokio::test]
+    async fn what_the_desktop_ends_does_not_count() {
+        let mut h = Home::driven().await;
+        h.captured(Captured::Hindered("no thread".into())).await;
+        assert_eq!(
+            (h.state().as_str(), h.rig.mgr.sending.waits.len()),
+            ("home", 0)
+        );
+    }
+
     #[tokio::test]
     async fn guests_who_take_turns_do_not_keep_it_from_the_hand() {
         let mut h = Home::new().await;
@@ -2808,9 +2855,14 @@ mod tests {
         h.now += Duration::from_secs(1);
         assert_eq!(h.wins(soon).await, 2);
 
-        // Going over there oneself.
+        // Going over there oneself: only this one is forgotten.
+        let until = h.now + LONGEST_WAIT;
+        let another = ("another".to_owned(), until, LONGEST_WAIT);
+        h.rig.mgr.sending.waits.push(another.clone());
         h.push(Edge::Right).await;
         assert_eq!(h.state(), "driving");
+        assert_eq!(h.rig.mgr.sending.waits, [another]);
+        h.rig.mgr.sending.waits.clear();
         h.rig.mgr.go_home("test", None).await;
         assert_eq!(h.wins(soon).await, 1);
 
