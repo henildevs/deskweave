@@ -277,8 +277,7 @@ pub struct WaylandCapture {
     watch: Watch,
     mode: Mode,
     held: Held,
-    /// Asks whether home holds a button. Only on GNOME: elsewhere a held button is not noticed, and
-    /// nothing is repaired.
+    /// Asks whether home holds a button. Without it nothing is repaired either.
     ask: Option<Ask>,
     /// Asked for this push, and not answered yet.
     asking: Option<Answer>,
@@ -352,6 +351,10 @@ fn is_on(desktop: &str, wanted: &str) -> bool {
 
 /// See [`WaylandCapture::ask`].
 fn asks_home(desktop: &str) -> Option<Ask> {
+    if is_on(desktop, "KDE") {
+        // Nothing there says it, so the pointer crosses with what is held. It comes home when that is let go.
+        return Some(|_| Box::pin(async { Ok(Home::Free) }));
+    }
     let ask: Ask = |edge| Box::pin(held_at_home(None, edge, LIMIT));
     is_on(desktop, "GNOME").then_some(ask)
 }
@@ -1671,9 +1674,9 @@ mod tests {
 
     #[cfg(feature = "kvm-portal")]
     #[test]
-    fn on_kde_nobody_is_asked_about_a_button_and_no_file_crosses() {
+    fn on_kde_what_is_held_crosses_and_is_let_go_at_home_and_no_file_crosses() {
         use crate::kvm::edge_portal::tests::{motion, ready, soon, try_all};
-        assert!(asks_home("ubuntu:GNOME").is_some());
+        assert!(asks_home("sway").is_none());
         try_all(async {
             let (desk, portal) = ready("KDE").await;
             let mut c = WaylandCapture::with(Inner::Portal(Box::new(portal)), asks_home("KDE"));
@@ -1683,10 +1686,8 @@ mod tests {
             let pushed = soon(c.next()).await;
             assert!(matches!(pushed, Captured::Push { outward: 4.0, .. }));
             assert_eq!(c.start(), Ok(()));
-            // It was pressed here. What the other computer never saw pressed does it no harm.
             desk.sends(None, &[button(LEFT, 0)]);
-            assert!(matches!(soon(c.next()).await, Captured::Event(_)));
-            assert_eq!(c.mode, Mode::Driving);
+            assert_eq!(soon(c.next()).await, Captured::MissedRelease(LEFT));
             #[cfg(feature = "drag")]
             {
                 c.watch.drags.push(Edge::Right);

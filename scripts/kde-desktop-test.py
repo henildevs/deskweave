@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Run by kde-desktop-test.sh, which says what this is."""
+import ctypes
 import os
 import socket
 import struct
@@ -69,6 +70,10 @@ class Hand:
 
     def to(self, x, y):
         self.send(self.fake, 9, struct.pack("=ii", int(x * 256), int(y * 256)))
+        self.settle()
+
+    def button(self, down):
+        self.send(self.fake, 2, struct.pack("=II", 272, down))
         self.settle()
 
     def keys(self, *codes):
@@ -157,6 +162,62 @@ def visitor(far):
     check("and it comes home", hand.push(-4, lambda: not driving(), 5))
 
 
+class Window:
+    """A small one of a program under XWayland, wherever KDE puts it. It knows whether KDE has told it that a button was let go."""
+
+    def __init__(self):
+        wait("XWayland", self.displays)
+        self.x = ctypes.CDLL("libX11.so.6")
+        for name in "XOpenDisplay", "XDefaultRootWindow", "XCreateSimpleWindow":
+            getattr(self.x, name).restype = ctypes.c_void_p
+        self.display = ctypes.c_void_p(self.x.XOpenDisplay(self.displays()[0].encode()))
+        root = ctypes.c_void_p(self.x.XDefaultRootWindow(self.display))
+        self.id = ctypes.c_void_p(self.x.XCreateSimpleWindow(self.display, root, 0, 0, 200, 200, 0, 0, 0))
+        self.x.XSelectInput(self.display, self.id, 1 << 2 | 1 << 3)  # the button is pressed, and let go
+        self.x.XMapWindow(self.display, self.id)
+        self.root = root
+
+    def middle(self):
+        x, y, child = ctypes.c_int(), ctypes.c_int(), ctypes.c_ulong()
+        self.x.XTranslateCoordinates(self.display, self.id, self.root, 100, 100, *map(ctypes.byref, (x, y, child)))
+        return x.value, y.value
+
+    @staticmethod
+    def displays():
+        # KWin also makes a second one, where nobody answers.
+        return sorted(":" + name[1:] for name in os.listdir("/tmp/.X11-unix") if name != "X77" and name[1:].isdigit())
+
+    def holds(self):
+        root, child, at, state = ctypes.c_ulong(), ctypes.c_ulong(), ctypes.c_int(), ctypes.c_uint()
+        self.x.XQueryPointer(self.display, self.id, ctypes.byref(root), ctypes.byref(child), *[ctypes.byref(at)] * 4, ctypes.byref(state))
+        return bool(state.value & 1 << 8)
+
+
+def held_button():
+    """What is held goes over with the pointer, and is let go at home."""
+    window = Window()
+
+    def takes():
+        hand.to(*window.middle())
+        hand.button(True)
+        return comes(window.holds, 0.5) or hand.button(False)
+
+    def knows():
+        x, y = window.middle()
+        hand.to(x + 1, y)
+        hand.to(x, y)
+        return not window.holds()
+
+    for _ in range(3):
+        wait("the window holds the button", takes)
+        check("a held button crosses", hand.push(20, driving, 5))
+        hand.button(False)
+        check("let go there: it is home", comes(lambda: not driving(), 5))
+        # XWayland hears of it when the pointer comes in again, which KDE does not allow while it believes that a button is held.
+        check("and KDE knows", comes(knows, 3))
+    window.x.XCloseDisplay(window.display)
+
+
 def lock(locked):
     """The lock is KDE's own. Only the program that asks for the password is another one, see kde-desktop-test.sh."""
     saver = ["org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver", "org.freedesktop.ScreenSaver."]
@@ -193,7 +254,7 @@ def start_kwin():
     if os.path.exists(path):
         os.remove(path)
     env = dict(QT_QUICK_BACKEND="software", KWIN_WAYLAND_NO_PERMISSION_CHECKS="1")
-    kwin = start("kwin", ["kwin_wayland", "--virtual", "--width", "1280", "--height", str(HEIGHT), "--socket", "wayland-try"], **env)
+    kwin = start("kwin", ["kwin_wayland", "--virtual", "--width", "1280", "--height", str(HEIGHT), "--socket", "wayland-try", "--xwayland"], **env)
     wait("KWin", lambda: os.path.exists(path), 60)
     hand = Hand(path)
     return kwin
@@ -279,6 +340,7 @@ def main():
         visitor(far)
     enter(far)
     takes_back(far, hand.by)
+    held_button()
     locked_screen(far)
 
     # Again without a question: from here on nobody presses Enter.

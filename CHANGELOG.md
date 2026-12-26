@@ -28,6 +28,8 @@
     of KDE (Meta+Shift+Escape), you can go over the edge again right away. Before, that did not work until Weave started again.
   - A new KDE (tried on 6.8.4) asks only once whether Weave may capture the mouse and the keyboard, if you tick "Allow the application to do this without
     asking next time". Before, it asked at each start.
+  - What you drag over the edge, a file, a text or a window, no longer hangs on the pointer after you let go. The pointer comes back, and what you dragged is
+    let go at the edge of your computer. For that, one of your devices must be allowed to control it. Else press Escape.
   - When KDE locks the screen, also by itself, the pointer comes home. It goes over the edge again after the unlock.
 - GNOME and KDE ask again after a part of the desktop has restarted, if you had said yes without keeping it. Then whoever controls this computer gets back over
   the edge, too.
