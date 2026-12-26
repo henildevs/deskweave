@@ -430,7 +430,7 @@ fn who_goes_and_is_back_has_one_pop_up_each_time() {
     let mut options = options(&desktop);
     options.env.push(("DESKWEAVE_AWAY_MS", "500".to_owned()));
     let daemon = DaemonGuard::start(options);
-    let mut peer = RawLinkPeer::connect_and_pair(&daemon, &"a".repeat(32), "Studio");
+    let mut peer = pair_calmly(&daemon, "a", "Studio");
     peer.hang_up();
     let gone = desktop.wait_for(1);
     assert_eq!(
@@ -654,11 +654,12 @@ fn files_come(peer: &RawLinkPeer, names: &[&str]) {
 
 /// A computer that is here from the start. It gets its rights only after it is paired, and that begins its link anew. The
 /// daemon takes one call in half a second, and here a computer that is away for so long has gone. So nobody tells of it.
-#[cfg(feature = "files")]
 fn pair_calmly(daemon: &DaemonGuard, id: &str, name: &str) -> RawLinkPeer {
     call(daemon, "settings", json!({ "arrivals": false }));
     let peer = RawLinkPeer::connect_and_pair(daemon, &id.repeat(32), name);
     call(daemon, "settings", json!({ "arrivals": true }));
+    // The icon has seen it.
+    thread::sleep(A_MOMENT);
     peer
 }
 
@@ -676,7 +677,6 @@ fn with_files_and(desktop: &Desktop, env: &[(&'static str, &str)]) -> (DaemonGua
     options.env.push(("DESKWEAVE_AWAY_MS", "500".to_owned()));
     let daemon = DaemonGuard::start(options);
     let peer = pair_calmly(&daemon, "a", "Desk");
-    thread::sleep(A_MOMENT);
     (daemon, peer)
 }
 
