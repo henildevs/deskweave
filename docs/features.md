@@ -347,12 +347,19 @@ GNOME 47, 51.0 or 51.1 or KDE Plasma 5, it always arrives in the middle for now.
 | Keys | What they do |
 |---|---|
 | Right Alt twice, quickly | the pointer comes back |
-| Ctrl+Alt+Super+Esc (Super is the Windows key) | the pointer comes back, and `control` is taken away from every device, until you allow it again. On the computer that is driven it only ends that; `be-controlled` stays allowed |
+| Ctrl+Alt+Super+Esc (Super is the Windows key) | the pointer comes back, and `control` is taken away from every device, until you allow it again. On a computer that another one controls it only ends that, and `be-controlled` stays allowed; with Wayland the keys do nothing there, see below |
 | Scroll Lock | the pointer stays on the computer where it is; again: it is free |
 
 The first time after each start, a pop-up on Linux says where the pointer is and how it comes back.
 
 On Wayland, Scroll Lock works only while the pointer is on the other computer.
+
+How you take back a computer that another one controls:
+
+- X11, Windows and a Mac: move its own mouse, or press Ctrl+Alt+Super+Esc there.
+- Wayland (GNOME, KDE, sway and the like): push its own mouse to an edge that leads to a computer. Or choose "Turn off for now" in the menu of
+  Weave's icon or in the app, or type `deskweave pause on`. On GNOME you can also stop it in the bar at the top. Weave does not get the keys that
+  are typed there.
 
 While another computer controls this one, its own mouse still works. On X11, Windows and a Mac, using it ends
 the control at once. On Wayland, Weave sees that mouse only at an edge that leads to a computer: push it
