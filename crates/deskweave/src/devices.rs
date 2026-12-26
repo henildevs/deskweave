@@ -1773,7 +1773,7 @@ mod tests {
         let known = Ipv4Addr::new(10, 0, 0, 7);
         let mut phone = crate::trust::tests::device(ID, &[]);
         phone.last_address = Some(known);
-        trust.save(phone).expect("save");
+        trust.keep(phone).wait().expect("save");
         let mut registry = Registry::new(trust, &ours.expect("identity"), Rc::default());
         let now = Instant::now();
         let mut is_limited = |ip: Ipv4Addr| registry.is_call_limited(ip.into(), now);

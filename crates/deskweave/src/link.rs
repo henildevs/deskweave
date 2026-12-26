@@ -1071,6 +1071,7 @@ mod tests {
         ours: TlsStream<TcpStream>,
         addr: SocketAddr,
         their_cert: Vec<u8>,
+        their_key: rustls::pki_types::PrivateKeyDer<'static>,
         _tmp: tempfile::TempDir,
     }
 
@@ -1082,7 +1083,7 @@ mod tests {
         let ours = ours.expect("identity");
         let our_credentials = || (ours.cert_der.clone(), ours.key_der.clone_key());
         let (id, theirs) = credentials();
-        let their_cert = theirs.0.to_vec();
+        let (their_cert, their_key) = (theirs.0.to_vec(), theirs.1.clone_key());
         let mut record = device(&id, &["files-send"]);
         record.cert_der = their_cert.clone();
         let mut trust = TrustStore::load(tmp.path()).expect("load");
@@ -1110,6 +1111,7 @@ mod tests {
             ours: server,
             addr,
             their_cert,
+            their_key,
             _tmp: tmp,
         }
     }
@@ -1121,6 +1123,38 @@ mod tests {
             outgoing: Vec::new(),
         };
         packet::encode(&Packet::encrypted_identity(id, "Peer", "phone", &lists))
+    }
+
+    /// Our own identity comes after a look at its certificate, and before it has said anything itself.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_paired_device_that_has_shown_its_certificate_is_no_unfinished_call() {
+        for is_paired in [true, false] {
+            let it = paired().await;
+            let (id, theirs) = match is_paired {
+                true => (it.id, (it.their_cert.into(), it.their_key)),
+                false => credentials(),
+            };
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await;
+            let listener = listener.expect("bind");
+            let mut tcp = TcpStream::connect(listener.local_addr().expect("address"))
+                .await
+                .expect("connect");
+            let (stream, addr) = listener.accept().await.expect("accept");
+            let place = Place::default();
+            let kept = Rc::downgrade(&place);
+            let device = async {
+                let says = packet::encode(&Packet::connection_identity(&id, "Peer", None));
+                tcp.write_all(&says).await.expect("write");
+                let config = tls::build_server_config(theirs.0, theirs.1).expect("server");
+                let mut tls = TlsAcceptor::from(config).accept(tcp).await.expect("tls");
+                tls.read_u8().await.expect("our identity");
+                kept.strong_count() == 0
+            };
+            tokio::select! {
+                () = handle_incoming(it.ctx, stream, addr, place) => panic!("it ended"),
+                is_given_back = device => assert_eq!(is_given_back, is_paired),
+            }
+        }
     }
 
     async fn sender(ctx: &LinkContext, id: &str) -> mpsc::UnboundedSender<LinkMsg> {
