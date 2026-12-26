@@ -394,6 +394,16 @@ mod tests {
         assert_eq!(desk.after(3600), None);
         assert_eq!(desk.is(0, false), None);
         assert_eq!(desk.after(15), says(GONE));
+        // It counts as one about the computer: that it is back again waits for a minute.
+        assert_eq!(desk.is(0, true), None);
+        assert_eq!(desk.after(60), says(BACK));
+        desk.lost.1 += 1;
+        assert_eq!(desk.after(60), says(HOME));
+        assert_eq!(desk.is(0, false), None);
+        assert_eq!(desk.after(20), None);
+        assert_eq!(desk.is(0, true), None);
+        assert_eq!(desk.after(39), None);
+        assert_eq!(desk.after(1), says(BACK));
         // Of a device that is not a computer, or not paired.
         desk.lost = ("Phone".into(), 99);
         assert_eq!(desk.after(60), None);
