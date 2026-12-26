@@ -243,7 +243,10 @@ fn a_change_of_the_network_is_noticed() {
         eprintln!("no administrator, nothing tested");
         return;
     }
-    let daemon = DaemonGuard::start(DaemonOptions::default());
+    let daemon = DaemonGuard::start(DaemonOptions {
+        hears_network: true,
+        ..DaemonOptions::default()
+    });
     let shown = || {
         let status = daemon.run_cli(&["status"]).stdout;
         String::from_utf8_lossy(&status).contains("10.77.7.1")

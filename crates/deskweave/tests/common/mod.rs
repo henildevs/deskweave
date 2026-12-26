@@ -74,6 +74,8 @@ pub struct DaemonOptions {
     pub mdns_port: Option<u16>,
     /// The icon in the panel. Off, so that its pop-ups are not in the way of other tests.
     pub icon: bool,
+    /// It hears of changes of the network and of waking up. Off, as they can come at any time.
+    pub hears_network: bool,
     pub log_filter: Option<String>,
     pub test_mode: bool,
     pub pair_timeout_ms: Option<u64>,
@@ -105,6 +107,7 @@ impl Default for DaemonOptions {
             mdns: false,
             mdns_port: None,
             icon: false,
+            hears_network: false,
             log_filter: None,
             test_mode: true,
             pair_timeout_ms: None,
@@ -198,6 +201,9 @@ impl DaemonGuard {
             cmd.env("DESKWEAVE_TEST_NO_CLIPBOARD", "1");
         }
 
+        if opts.hears_network {
+            cmd.env("DESKWEAVE_TEST_NETWORK", "1");
+        }
         if opts.discovery_targets_unset {
             cmd.env_remove("DESKWEAVE_DISCOVERY_TARGETS");
         } else {
