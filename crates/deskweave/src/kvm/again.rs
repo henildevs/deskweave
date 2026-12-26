@@ -1169,6 +1169,12 @@ mod tests {
             home.apply(false, false).await;
             assert_eq!(home.has(), (false, false));
             let desktop = home.rig.mgr.desktop().expect("a desktop");
+            home.apply_all(config.clone(), Allowed::default()).await;
+            assert!(!home.rig.mgr.opening);
+            assert!(
+                home.rig.mgr.may_ask_now(),
+                "who allows it is here to answer"
+            );
             desktop.token.save("saved", false);
             for again in [Allowed::default(), Allowed::of(&[KVM_RECEIVE])] {
                 home.apply_all(config.clone(), again).await;
@@ -1179,6 +1185,54 @@ mod tests {
             home.go_on("it opens", |home| home.has().0).await;
             assert_eq!(home.asked("Start"), 2);
             home.capture_begins().await;
+        });
+    }
+
+    /// Nothing else happens then that could close it.
+    #[test]
+    fn the_service_wakes_up_when_a_time_is_over() {
+        try_all(async {
+            let (mut home, _) = with_capture(true, |_| ()).await;
+            home.goes().await;
+            let again = &home.rig.mgr.again;
+            let (control, capture) = (again.control_until, again.capture_until);
+            assert!(control.is_some() && capture.is_some());
+            for (control, capture) in [(control, None), (None, capture)] {
+                let mgr = &mut home.rig.mgr;
+                (mgr.again.control_until, mgr.again.capture_until) = (control, capture);
+                assert_eq!(mgr.next_timer_deadline(), control.or(capture));
+            }
+        });
+    }
+
+    #[test]
+    fn an_answer_after_the_last_one_has_gone_holds_nothing_for_long() {
+        try_all(async {
+            let mut home = Home::new(|_| ()).await;
+            home.goes().await;
+            home.later(LEFT + ms(1000)).await;
+            assert!(!home.has().0);
+            // Somebody came for a moment, and the question was still open.
+            home.open().await;
+            assert!(home.has().0);
+            home.later(LEFT_ASKS + ms(1000)).await;
+            assert!(!home.has().0);
+        });
+    }
+
+    #[test]
+    fn what_fails_once_after_a_rest_is_tried_again() {
+        try_all(async {
+            let mut home = Home::new(|_| ()).await;
+            home.goes().await;
+            home.later(LEFT + ms(1000)).await;
+            home.rig.mgr.opening = true;
+            let broken = Backend::none(Reason::new("not_possible", "broken"));
+            home.rig.mgr.handle_ctl(KvmCtl::BackendOpened(broken)).await;
+            assert_eq!(home.why_now(), PORTAL_GONE);
+            home.comes().await;
+            home.enter(1).await;
+            home.is_let_in(1).await;
         });
     }
 
