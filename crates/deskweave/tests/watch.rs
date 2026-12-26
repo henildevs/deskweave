@@ -762,7 +762,12 @@ fn a_missing_device_is_called_when_a_file_is_to_go_to_it() {
     let tmp = DaemonGuard::new_temp();
     let file = tmp.path().join("a.txt");
     std::fs::write(&file, "a").expect("write");
-    let id = common::save_device(&tmp, "laptop", &["files"], Ipv4Addr::LOCALHOST);
+    let id = common::save_device(
+        &tmp,
+        "laptop",
+        &[deskweave::features::FILES_SEND],
+        Ipv4Addr::LOCALHOST,
+    );
     let there = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("listen");
     there.set_nonblocking(true).expect("nonblocking");
     let options = DaemonOptions {
@@ -773,6 +778,7 @@ fn a_missing_device_is_called_when_a_file_is_to_go_to_it() {
     thread::sleep(std::time::Duration::from_secs(1));
     assert!(there.accept().is_err(), "nobody asked for it yet");
     let answer = daemon.run_cli(&["send", &id, file.to_str().expect("path")]);
-    assert!(!answer.status.success(), "it is not there");
+    let said = String::from_utf8_lossy(&answer.stderr);
+    assert!(said.contains("not connected"), "{said}");
     wait_until("a call", || there.accept().is_ok());
 }
