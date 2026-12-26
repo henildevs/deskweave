@@ -490,6 +490,10 @@ holds changed copies of other people's packages, each with its licence and the r
     `hold` in `wayland_capture.rs`). What was pushed counts on for 0.6 s. With more than 60 ms between all motions nothing goes over; a slow mouse has
     8 ms. The first key or step of the wheel in the middle of a push is lost. A button that is pressed there does nothing until it is let go,
     for 3 s at most.
+  - In a top corner (`in_top_corner` in `crossing.rs`) a push has to last 0.4 s instead of 0.15, so that a hand that throws the pointer at the button that
+    closes a program stays here. Not on the way home, and not for files. On sway and its like the strip tells where the pointer is.
+    GNOME and KDE tell where it touched the edge and hold it there; what the hand moves along the edge meanwhile is added (`slides` in `edge_portal.rs`), and there it is
+    given back. KDE names a place that is one motion too far, sends this motion then, and can name one beyond the screen (seen with 6.8).
   - Who has to stay out after a hand here ended the control, and how long, is decided in one place for all systems (`Sending::refuses`, for each
     computer on its own). It goes only by how soon the hand has to do it again, and by how short the
     visit was, as Wayland does not tell whether the hand still moves. A wait is a

@@ -22,6 +22,8 @@ pub enum Captured {
         outward: f64,
         /// Where along the edge, if the system tells it.
         position: Option<f64>,
+        /// See [`in_top_corner`](super::crossing::in_top_corner).
+        corner: bool,
         held: Held,
     },
     /// While driving: the input to send. While driven (X11): what a local device does.

@@ -377,7 +377,8 @@ is the first one in the list below. The list of all is in the app and in `deskwe
 
 An edge opens only when both computers allow it, so the pointer never gets stuck there.
 
-Push the pointer against that edge for a moment, and it goes over, at the height where you push. From a computer
+Push the pointer against that edge for a moment, and it goes over, at the height where you push. In the top corners of a screen, where
+the button lies that closes a program, push a little longer. From a computer
 with GNOME 45 or 47 it does not go over, as these desktops cannot do that. Push it back the same way, or:
 
 | Keys | What they do |

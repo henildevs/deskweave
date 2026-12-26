@@ -26,6 +26,11 @@
 - On KDE Plasma 5.27, what you type reaches your program again after a click at such an edge, and after you unlock the screen. Before, it was lost until you
   clicked into the program.
 
+**At the edge of the screen**
+
+- In the top corners of a screen, where the button lies that closes a program, the pointer goes over less easily by accident: there a push has to last 0.4
+  seconds instead of 0.15.
+
 **When you type on another computer**
 
 - Right Alt pressed alone arrives there, so it works as Compose key, or to change the layout. It arrives with the next key, or after 0.4 seconds. Twice

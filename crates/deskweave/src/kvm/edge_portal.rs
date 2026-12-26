@@ -25,7 +25,7 @@ use zbus::{Message, MessageStream};
 use super::again::{
     End, LOCKED, LOCKS, SAVER, SAVER_PATH, SHIELD, SHIELD_PATH, ask_lock, is_locked, was_locked,
 };
-use super::crossing::{desktop, entry_point, outer_edges, position};
+use super::crossing::{desktop, entry_point, in_top_corner, outer_edges, position};
 use super::lane::{EventKind, ScrollAxis};
 use super::receiver::{Edge, ScreenRect};
 use super::remote_desktop::Token;
@@ -111,6 +111,8 @@ pub struct Portal {
     requests: u32,
     /// The input is ours: the number of this capture, and where it began.
     active: Option<(u32, Edge, (f64, f64))>,
+    /// KDE names a place that is one motion too far, and then sends this motion. Until it has come, the place is not known.
+    ahead: bool,
     given_back: u32,
     /// It was given back: until when GNOME must have stopped sending it. The answer to the call says
     /// nothing about that, as the portal does not wait for GNOME.
@@ -527,6 +529,7 @@ impl Portal {
             step: None,
             requests: 0,
             active: None,
+            ahead: false,
             given_back: 0,
             release: None,
             sending: 0,
@@ -676,7 +679,11 @@ impl Portal {
             Edge::Top => (x, y + inside),
             Edge::Bottom => (x, y - inside),
         };
-        let options = Options::from([("activation_id", id.into()), ("cursor_position", at.into())]);
+        let mut options = Options::from([("activation_id", id.into())]);
+        // Else the pointer stays where it is.
+        if !self.ahead || inside > 1.0 {
+            options.insert("cursor_position", at.into());
+        }
         self.call("Release", &(self.session.clone(), options));
         self.release = Some(Instant::now() + RELEASE);
     }
@@ -828,6 +835,7 @@ impl Portal {
                     .ok_or("the desktop names no edge")?
                     .0;
                 self.active = Some((id, edge, at));
+                self.ahead = self.own == KDE;
                 if id >= self.sending {
                     self.silent = None;
                 }
@@ -900,7 +908,54 @@ impl Portal {
         Ok(())
     }
 
-    /// Where the pointer touched the edge, as in [`position`].
+    /// The stretch of the edge where the pointer is. KDE names the place where the hand would be, which can be 100 pixels beyond it.
+    fn stretch(&self) -> Option<ScreenRect> {
+        let (_, edge, (x, y)) = self.active?;
+        let (x, y) = (x.floor() as i32, y.floor() as i32);
+        let far = |s: &ScreenRect| {
+            let beyond = |at: i32, start: i32, len: u32| {
+                at.abs_diff(at.clamp(start, start.saturating_add_unsigned(len - 1)))
+            };
+            let (x, y) = (beyond(x, s.x, s.width), beyond(y, s.y, s.height));
+            match edge {
+                Edge::Left | Edge::Right => (y, x),
+                Edge::Top | Edge::Bottom => (x, y),
+            }
+        };
+        outer_edges(&self.screens, edge).into_iter().min_by_key(far)
+    }
+
+    /// The hand moves on while the desktop holds the pointer at the edge. Without us the pointer would slide along it, so there it
+    /// crosses, or is given back.
+    pub fn slides(&mut self, dx: f64, dy: f64) {
+        let Some(s) = self.stretch() else { return };
+        let Some((_, edge, (x, y))) = &mut self.active else {
+            return;
+        };
+        let (along, step, start, len) = match edge {
+            Edge::Left | Edge::Right => (y, dy, s.y, s.height),
+            Edge::Top | Edge::Bottom => (x, dx, s.x, s.width),
+        };
+        let step = if std::mem::take(&mut self.ahead) {
+            -step
+        } else {
+            step
+        };
+        let start = f64::from(start);
+        *along = (*along + step).clamp(start, start + f64::from(len) - 1.0);
+    }
+
+    pub fn in_corner(&self) -> bool {
+        let (Some((_, edge, (x, y))), Some(s)) = (self.active, self.stretch()) else {
+            return false;
+        };
+        match edge {
+            Edge::Left | Edge::Right => in_top_corner(&self.screens, edge, s.x.into(), y),
+            Edge::Top | Edge::Bottom => in_top_corner(&self.screens, edge, x, s.y.into()),
+        }
+    }
+
+    /// Where the pointer is at the edge, as in [`position`].
     pub fn place(&self) -> Option<f64> {
         let (_, edge, (x, y)) = self.active?;
         let (x, y) = (x.floor() as i32, y.floor() as i32);
@@ -913,6 +968,7 @@ impl Portal {
             && let Some((x, y)) = entry_point(&self.screens, edge, position)
         {
             (*of, *at) = (edge, (x.into(), y.into()));
+            self.ahead = false;
         }
     }
 
@@ -1080,6 +1136,8 @@ pub(super) mod tests {
     use super::*;
     use crate::task::spawn;
 
+    /// The pointer is given back where it is.
+    const STAYS: (f64, f64) = (-1.0, -1.0);
     const LEFT: u32 = 0x110;
     const SESSION: &str = "/org/freedesktop/portal/desktop/session/1/weave";
     const REQUEST: &str = "/org/freedesktop/portal/desktop/request/1/";
@@ -1445,7 +1503,7 @@ pub(super) mod tests {
                     let (session, mut more) = release.expect("body");
                     assert_eq!(session.as_str(), SESSION);
                     let id = take(&mut more, "activation_id").expect("id");
-                    let at = take(&mut more, "cursor_position").expect("place");
+                    let at = take(&mut more, "cursor_position").unwrap_or(STAYS);
                     self.world.borrow_mut().given_back.push((id, at));
                     reply(&|m| m.build(&()))
                 }
@@ -2131,7 +2189,12 @@ pub(super) mod tests {
                 assert_eq!(soon(portal.next()).await, Ok(Told::Lost));
                 assert_eq!(soon(portal.next()).await, Ok(Told::Home));
                 assert!(portal.is_locked());
-                assert_eq!(desk.given_back(), Some((1919.0, 300.0)));
+                let place = if version == PLASMA {
+                    STAYS
+                } else {
+                    (1919.0, 300.0)
+                };
+                assert_eq!(desk.given_back(), Some(place));
                 desk.locks(":1.3", false).await;
                 let unlocked = async {
                     while portal.is_locked() {
@@ -2140,6 +2203,94 @@ pub(super) mod tests {
                 };
                 soon(unlocked).await;
                 takes(&desk, &mut portal, 2).await;
+            }
+        });
+    }
+
+    #[test]
+    fn the_pointer_slides_along_the_edge_while_the_desktop_holds_it() {
+        try_all(async {
+            let (desk, mut portal) = ready("50.1").await;
+            desk.says("Activated", 1, (1920.0, 300.0)).await;
+            assert_eq!(soon(portal.next()).await, Ok(Told::Begin(Edge::Right)));
+            for (dy, corner, home) in [
+                (-200.0, false, 100.0),
+                (-20.0, false, 80.0),
+                (-0.5, true, 79.5),
+                (-500.0, true, 0.0),
+                (5000.0, false, 1079.0),
+            ] {
+                portal.slides(-7.0, dy);
+                assert_eq!(portal.in_corner(), corner, "{home}");
+                assert_eq!(portal.place(), Some(f64::floor(home) / 1079.0));
+            }
+            portal.release(1.0);
+            assert_eq!(given(&desk, &mut portal, 1).await, (1919.0, 1079.0));
+            // Nothing is held any more.
+            portal.slides(0.0, -5000.0);
+            assert!(!portal.in_corner());
+        });
+    }
+
+    /// Where the input of this capture was given back.
+    async fn given(desk: &Desk, portal: &mut Portal, id: u32) -> (f64, f64) {
+        let given = async {
+            loop {
+                if let Some((last, at)) = desk.world.borrow().given_back.last()
+                    && *last == id
+                {
+                    return *at;
+                }
+                let _ = timeout(ms(1), portal.next()).await;
+            }
+        };
+        soon(given).await
+    }
+
+    #[test]
+    fn kde_names_a_place_beyond_the_edge() {
+        try_all(async {
+            // The second screen stands lower.
+            let zones = vec![(1280, 720, 0, 0), (1280, 720, 1280, 400)];
+            let (desk, portal) = desk(PLASMA, |world| world.zones = zones).await;
+            let mut portal = portal.expect("a session").expect("a desktop");
+            portal.watch(vec![Edge::Right]);
+            desk.settles(&mut portal).await;
+            for (id, at, corner, slid) in [
+                (1, (1378.0, 12.0), true, false),
+                (2, (1283.0, 90.0), false, true),
+                (3, (2661.0, 412.0), true, true),
+                (4, (2563.0, 500.0), false, false),
+            ] {
+                // Of two motions up by 11 the first one is in the place already, and it is one too far.
+                desk.says("Activated", id, at).await;
+                let begins = async { while portal.next().await != Ok(Told::Begin(Edge::Right)) {} };
+                soon(begins).await;
+                assert_eq!(portal.in_corner(), corner, "{at:?}");
+                portal.slides(0.0, -11.0);
+                portal.slides(0.0, -22.0);
+                assert_eq!(portal.in_corner(), corner || slid, "{at:?}");
+                portal.release(1.0);
+                let (x, y) = (
+                    at.0 - 1.0,
+                    f64::max(at.1 - 11.0, if at.0 > 2000.0 { 400.0 } else { 0.0 }),
+                );
+                assert_eq!(given(&desk, &mut portal, id).await, (x, y));
+            }
+            // Without a motion. What was dragged has to be let go inside, and who comes home does so at a height of its own.
+            for (id, inside, home, place) in [
+                (5, 1.0, None, STAYS),
+                (6, 200.0, None, (1178.0, 100.0)),
+                (7, 1.0, Some(0.0), (1278.0, 0.0)),
+            ] {
+                desk.says("Activated", id, (1378.0, 100.0)).await;
+                let begins = async { while portal.next().await != Ok(Told::Begin(Edge::Right)) {} };
+                soon(begins).await;
+                if let Some(position) = home {
+                    portal.come_home_at(Edge::Right, position);
+                }
+                portal.release(inside);
+                assert_eq!(given(&desk, &mut portal, id).await, place);
             }
         });
     }
