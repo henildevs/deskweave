@@ -385,6 +385,8 @@ with GNOME 45 or 47 it does not go over, as these desktops cannot do that. Push 
 
 The first time after each start, a pop-up on Linux says where the pointer is and how it comes back.
 
+While the pointer is at the other computer, all you type goes there, also if a dialog opens here.
+
 On Wayland, Scroll Lock works only while the pointer is on the other computer.
 
 How you take back a computer that another one controls:

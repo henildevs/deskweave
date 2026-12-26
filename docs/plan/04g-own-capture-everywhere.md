@@ -286,7 +286,7 @@ Found in step 2, on GNOME 51.0 (Ubuntu 26.10) and 51.2 (Fedora 45), with the rea
 - A panel (layer `top`) does not cover the strip. A notification (layer `overlay`) does on sway from 1.10 on and on labwc.
 - At rest on sway 1.9: one thread, no wake-up in 20 s, 624 kB of memory of its own (636 kB with the library). The program is 89 KB bigger until the library goes.
 
-**The end, built** (26 December): the library is gone, and with it 15 packages of the service (129 before all of 04g, 114 now).
+**The end, built** (26 December): the library is gone, and with it 14 packages: `cargo build` of the service compiles 105 now, 119 on the main branch before.
 
 - **KDE 5.27.11 (Ubuntu 24.04) goes through strips:** the bare pointer 100 of 100, with `crossModifier` 100 of 100, each time at the right height, with the keyboard there and then here again.
   Alt+Tab and the Meta key go to the other computer. Nobody is asked. The strip never grows.
