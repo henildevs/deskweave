@@ -1,23 +1,22 @@
 # What is new in Weave
 
-## Next
+## 0.2.3
 
-- On Linux with X11, a picture or text that you copy right after something else gets to your other devices. Before, it could get lost when the computer was busy.
-- On Linux with X11, Weave no longer needs more and more memory while another computer controls this one: with a fast mouse it was up to 1 MB a minute.
+**The sign for sharing, and the questions of your desktop**
 
-**What the app tells you**
+- With GNOME and KDE, Weave uses the permission for the mouse and the keyboard only while a computer is connected that may need it. So the orange sign for sharing
+  in GNOME goes away a minute after the last one has gone, or ten minutes where the desktop would ask again. As long as the permission is in use, the menu
+  of the icon and the app say for whom Weave is ready, and that nobody controls this computer through it.
+  Before GNOME 48 the permission for the edges stays in use, without a sign. The settings say so.
+- GNOME and KDE ask whether Weave may capture the input only when a computer is connected that stands at an edge. After a lock with GNOME up to 50 the
+  question comes when the screen is unlocked again.
+- With GNOME 46, changing the keyboard layout while Weave runs brings no new question of GNOME, also with four layouts or more.
 
-- The map says in a few words why something does not work although the devices are connected. What lies with this computer stands once, below it:
-  "Scroll Lock is on", "Your desktop asks". Before, that stood only on the page of the device.
-- While another computer controls this one, its name stands below this computer, "Used by MacBook", and the frame of its screen has the colour of the
-  MacBook. A press on it shows how to take it back.
-- The name of the device whose page is open stands on a filled ground. Before, a red ring stood around its screen.
-- A device that is connected while nothing of it is turned on has a green ring instead of a green dot, and "Nothing is on" below its name.
-- The last page of connecting says that you can close the app and Weave goes on, and offers to start it when you log in.
-- Where a computer stands, and "Forget this device", are now on the page of the device. Before, both were behind the pen "Name and colour".
-- When nothing is found, the app also shows the address of this computer, to type on the other one. On Linux it names the firewall as a possible reason.
-- The page with the code shows how much time is left.
-- "Quit Weave" says that this computer cannot be reached then.
+**Which computer went, and which is back**
+
+- On Linux and Windows a short message now says when one of your computers has gone ("MacBook is not here any more"), and when it is back. A gap of less
+  than 15 seconds says nothing, and phones never do. If your pointer was over there, you hear at once that it is back here. To turn it off: "Say who goes and
+  comes back" in the settings, or `deskweave feature off arrivals`.
 
 **Connecting, to its end**
 
@@ -33,20 +32,25 @@
 - A computer that calls itself "nobody" or "This computer" is shown as "Computer nobody", so that the map cannot say something wrong. Letters with
   a pile of accents no longer draw over the line above.
 
-**When very much comes in at once**
+**What the app tells you**
 
-- Weave goes on when the system has no files left. Commands and devices wait until there are some again.
-  If a file cannot be sent because of that, Weave says so. Before, it named the firewall.
-- Devices that you have paired get in first when very many calls come in at the same time.
-
-**Which computer went, and which is back**
-
-- On Linux and Windows a short message now says when one of your computers has gone ("MacBook is not here any more"), and when it is back. A gap of less
-  than 15 seconds says nothing, and phones never do. If your pointer was over there, you hear at once that it is back here. To turn it off: "Say who goes and
-  comes back" in the settings, or `deskweave feature off arrivals`.
+- The map says in a few words why something does not work although the devices are connected. What lies with this computer stands once, below it:
+  "Scroll Lock is on", "Your desktop asks". Before, that stood only on the page of the device.
+- While another computer controls this one, its name stands below this computer, "Used by MacBook", and the frame of its screen has the colour of the
+  MacBook. A press on it shows how to take it back.
+- The name of the device whose page is open stands on a filled ground. Before, a red ring stood around its screen.
+- A device that is connected while nothing of it is turned on has a green ring instead of a green dot, and "Nothing is on" below its name.
+- The last page of connecting says that you can close the app and Weave goes on, and offers to start it when you log in.
+- Where a computer stands, and "Forget this device", are now on the page of the device. Before, both were behind the pen "Name and colour".
+- When nothing is found, the app also shows the address of this computer, to type on the other one. On Linux it names the firewall as a possible reason.
+- The page with the code shows how much time is left.
+- "Quit Weave" says that this computer cannot be reached then.
 
 **When your mouse is at a computer with GNOME or KDE**
 
+- With GNOME and KDE Plasma 6, clicks at the edge reach the program there, also right after the pointer touched the edge: a scroll bar, or the button that closes a
+  maximised program. The same goes for the wheel and for what you type. Before, the first click, step of the wheel or key within about half a second was lost at an
+  edge that leads to another computer.
 - When your mouse is at a computer with GNOME 51.0 or 51.1:
   - The pointer comes back at the height where it left the other computer. Before, it always arrived in the middle.
   - GNOME asks only once whether Weave may capture the mouse and the keyboard, if "Remember this selection" stays ticked. Before, it asked at each start. GNOME
@@ -59,23 +63,24 @@
 - With GNOME 45 and 47 you cannot go over the edge to another computer any more, and Weave says so. Another computer can still control them.
 - When your mouse is at a computer with KDE Plasma 6, a file, a text or a window that you drag over the edge no longer hangs on the pointer after you let go. The
   pointer comes back, and what you dragged is let go at the edge of your computer. For that, a device that may control it must be connected. Else press Escape.
-- With GNOME and KDE, Weave uses the permission for the mouse and the keyboard only while a computer is connected that may need it. So the orange sign for sharing
-  in GNOME goes away a minute after the last one has gone, or ten minutes where the desktop would ask again. As long as the permission is in use, the menu
-  of the icon and the app say for whom Weave is ready, and that nobody controls this computer through it.
-  Before GNOME 48 the permission for the edges stays in use, without a sign. The settings say so.
-- GNOME and KDE ask whether Weave may capture the input only when a computer is connected that stands at an edge. After a lock with GNOME up to 50 the
-  question comes when the screen is unlocked again.
-- With GNOME 46, changing the keyboard layout while Weave runs brings no new question of GNOME, also with four layouts or more.
 - A computer that is not paired any more is at no edge, also for the command `deskweave kvm`. Another one can take its place.
-- With GNOME and KDE Plasma 6, clicks at the edge reach the program there, also right after the pointer touched the edge: a scroll bar, or the button that closes a
-  maximised program. The same goes for the wheel and for what you type. Before, the first click, step of the wheel or key within about half a second was lost at an
-  edge that leads to another computer.
+
+**On Linux with X11**
+
+- On Linux with X11, a picture or text that you copy right after something else gets to your other devices. Before, it could get lost when the computer was busy.
+- On Linux with X11, Weave no longer needs more and more memory while another computer controls this one: with a fast mouse it was up to 1 MB a minute.
 
 **When the disk is slow**
 
 - A slow or busy disk no longer holds up the mouse, the keyboard and the app while Weave saves something.
 - When you end a pairing and that cannot be saved, Weave says that it may be back after a restart. Before, only its log said so.
 - When a new pairing cannot be saved, it ends on both devices, and Weave says why. Before, both showed it, and after a restart only the other one did.
+
+**When very much comes in at once**
+
+- Weave goes on when the system has no files left. Commands and devices wait until there are some again.
+  If a file cannot be sent because of that, Weave says so. Before, it named the firewall.
+- Devices that you have paired get in first when very many calls come in at the same time.
 
 ## 0.2.2
 
