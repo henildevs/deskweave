@@ -395,6 +395,25 @@ def screens(number):
     wait(f"{number} screens", lambda: js("global.display.get_n_monitors()") == number)
 
 
+def layout(number):
+    js(f"Main.panel.statusArea.keyboard._inputSourceManager.inputSources[{number}].activate(true); 1")
+    time.sleep(1)
+
+
+def fourth_layout():
+    """To the fourth layout and back, GNOME brings another keyboard map."""
+    for number in 3, 0:
+        layout(number)
+        check("after a change of the layout the pointer crosses, and nobody is asked", bare()[0])
+
+
+def layouts_after_a_screen():
+    """A new screen has ended the capture on GNOME 46, and another one has begun."""
+    for number in 3, 0, 3, 0:
+        layout(number)
+    check("after a new screen the layout can change", js("1") == 1)
+
+
 def two_screens(far):
     """GNOME stops the pointer that comes in at that piece of edge, if it lies on its way."""
     if VERSION < 51:
@@ -417,6 +436,9 @@ def two_screens(far):
 
 def main():
     global mouse, VERSION
+    subprocess.run(["gsettings", "set", "org.gnome.desktop.input-sources", "sources",
+                    "[('xkb', 'us'), ('xkb', 'de'), ('xkb', 'fr'), ('xkb', 'pl')]"], check=True)
+    os.environ["MALLOC_PERTURB_"] = "165"  # a mistake with memory shows at once, and not only sometimes
     start("shell", ["gnome-shell", "--headless", "--wayland", "--unsafe-mode", *["--virtual-monitor", f"{WIDTH}x{HEIGHT}"] * 2,
                     "--wayland-display", "wayland-try"])
     owned = lambda name: call("org.freedesktop.DBus", "/", "org.freedesktop.DBus", "NameHasOwner", "(s)", name)[0]
@@ -469,6 +491,7 @@ def main():
     for _ in range(ROUNDS):
         crossed, took = bare()
         check("the bare pointer crosses", crossed, f"after {took:.2f} s")
+    fourth_layout()
     for _ in range(ROUNDS):
         files_cross(files)
     held = ("a window", hold_window), ("marked text", hold_text), ("a scroll bar", hold_scroll_bar), ("dragged text", hold_dragged_text)
@@ -501,6 +524,7 @@ def main():
     crossed, took = bare()
     check("the bare pointer still crosses", crossed, f"after {took:.2f} s")
     two_screens(far)
+    layouts_after_a_screen()
     a.process.terminate()
     a.process.wait(10)
     a.start()
