@@ -164,7 +164,7 @@ fn network_change_linux_announces_on_new_dummy_interface() {
             last_seen: None,
             follows: false,
         };
-        trust.save(phone).expect("save");
+        trust.keep(phone).wait().expect("save");
     }
 
     let mdns_port = free_udp_port();

@@ -612,7 +612,7 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let mut trust = TrustStore::load(tmp.path()).expect("load");
         for (id, allow) in devices {
-            trust.save(device(id, allow)).expect("save");
+            trust.keep(device(id, allow)).wait().expect("save");
         }
         trust
     }

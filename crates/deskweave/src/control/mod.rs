@@ -137,7 +137,7 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> Response {
             ipc::ok(req.id, result)
         }
         "connect" => answer(req.id, connect_command(req, &app).await),
-        "device" => answer(req.id, device_command(req, &app)),
+        "device" => answer(req.id, device_command(req, &app).await),
         "refresh" => {
             app.link_ctx.registry.borrow_mut().forget_clocks();
             let targets = current_targets(&app);
@@ -146,7 +146,7 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> Response {
             ipc::ok(req.id, json!({ "announced": n }))
         }
         "pair" => answer(req.id, pair_command(req, &app)),
-        "accept" | "reject" | "unpair" => answer(req.id, pairing_command(req, &app)),
+        "accept" | "reject" | "unpair" => answer(req.id, pairing_command(req, &app).await),
         #[cfg(feature = "icon")]
         "front" => answer(req.id, front_command(req, &app)),
         "ping" => answer(req.id, ping_command(req, &app)),
