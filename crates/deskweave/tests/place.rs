@@ -10,7 +10,7 @@ use std::thread;
 use std::time::Duration;
 
 use common::peer::RawLinkPeer;
-use common::{DaemonGuard, DaemonOptions, wait_until};
+use common::{DaemonGuard, DaemonOptions, Gate, wait_until};
 use deskweave::packet::{Packet, TYPE_KVM_PLACE};
 use serde_json::{Value, json};
 
@@ -134,7 +134,7 @@ fn two_choices_that_differ_move_nothing_until_one_gives_in() {
     wait_until("it was told", || {
         heard(&peer).last() == Some(&json!({ "edge": "left", "chosen": true }))
     });
-    assert_eq!(follows(&d, ID), false);
+    wait_until("saved", || follows(&d, ID) == false);
     // At the same moment somebody chose there, too.
     peer.send(&says("left", true));
     is_read(&d, &peer);
@@ -149,7 +149,7 @@ fn two_choices_that_differ_move_nothing_until_one_gives_in() {
     wait_until("it was told", || {
         heard(&peer).last() == Some(&json!({ "edge": "right", "chosen": true }))
     });
-    assert_eq!(follows(&d, ID), true);
+    wait_until("saved", || follows(&d, ID) == true);
     peer.send(&says("top", true));
     wait_until("it follows", || places(&d) == json!({ "top": ID }));
 }
@@ -394,7 +394,8 @@ fn a_new_pairing_starts_anew_and_an_old_record_counts_as_chosen() {
     // Somebody took it away here, so it stays away.
     peer.send(&says("left", true));
     is_read(&d, &peer);
-    assert_eq!((places(&d), follows(&d, ID)), (json!({}), json!(false)));
+    assert_eq!(places(&d), json!({}));
+    wait_until("saved", || follows(&d, ID) == false);
 
     assert!(d.run_cli(&["unpair", ID]).status.success());
     drop(peer);
@@ -402,4 +403,46 @@ fn a_new_pairing_starts_anew_and_an_old_record_counts_as_chosen() {
     assert_eq!(follows(&d, ID), true);
     peer.send(&says("left", true));
     wait_until("it follows", || places(&d) == json!({ "left": ID }));
+}
+
+/// Each step here has its answer while the disk stands still: the only thread does not wait for it.
+#[cfg(debug_assertions)]
+#[test]
+fn a_place_that_follows_waits_for_the_disk_and_nobody_else_does() {
+    let disk = Gate::new();
+    let gate = disk.path().to_string_lossy().into_owned();
+    let mut d = DaemonGuard::start(DaemonOptions {
+        allow: BOTH,
+        env: vec![("DESKWEAVE_TEST_SYNC_GATE", gate)],
+        ..DaemonOptions::default()
+    });
+    let peer = RawLinkPeer::connect_and_pair(&d, ID, "Laptop");
+    // Who chose the place, too.
+    place(&d, ID, "right");
+    wait_until("saved", || follows(&d, ID) == false);
+    disk.close();
+    peer.send(&says("right", true));
+    disk.wait();
+    is_read(&d, &peer);
+    assert_eq!(follows(&d, ID), false);
+    disk.open();
+    wait_until("saved", || follows(&d, ID) == true);
+
+    disk.close();
+    peer.send(&says("top", true));
+    disk.wait();
+    is_read(&d, &peer);
+    assert_eq!(places(&d), json!({ "right": ID }), "it is not saved yet");
+    // By the time it is saved, it is no longer true. So it does not count, and is not there after the next start.
+    peer.send(&says("right", true));
+    is_read(&d, &peer);
+    disk.open();
+    wait_until("the end of it", || {
+        d.stderr_text().contains("does not follow: it has changed")
+    });
+    assert_eq!(places(&d), json!({ "right": ID }));
+    assert_eq!(d.stop().code(), Some(0));
+    let config = fs::read_to_string(d.config_dir.join("config.json")).expect("read");
+    let config: Value = serde_json::from_str(&config).expect("JSON");
+    assert_eq!(config["kvm"]["neighbours"], json!({ "right": ID }));
 }

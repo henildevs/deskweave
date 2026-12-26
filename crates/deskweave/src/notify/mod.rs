@@ -39,6 +39,7 @@ use crate::fsutil;
 use crate::link::{CONNECT_TIMEOUT, LinkContext};
 use crate::packet::{self, Packet};
 use crate::payload::{self, PayloadLimits};
+use crate::saving::{self, Saving, Turn};
 
 /// For each device.
 const MAX_ENTRIES: usize = 50;
@@ -59,7 +60,7 @@ const MAX_ICON_PIXELS: u32 = 1024;
 const MAX_HASH_BYTES: usize = 64;
 /// All icons of one device together.
 const MAX_ICONS_BYTES: usize = 4 * 1024 * 1024;
-/// A pop-up waits this long for its icon.
+/// A pop-up waits this long for its icon, also for the disk.
 const ICON_WAIT: Duration = Duration::from_secs(3);
 /// Each device can show this many pop-ups at once, and then one more for each second.
 const MAX_BURST: u32 = 5;
@@ -152,7 +153,11 @@ struct IconFile {
 
 impl Drop for IconFile {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        let path = self.path.clone();
+        drop(saving::save(&self.path, Turn::Later, move || {
+            let _ = fs::remove_file(path); // it may never have been written
+            Ok(())
+        }));
     }
 }
 
@@ -416,12 +421,29 @@ impl Store {
         }
     }
 
-    /// `None`: the icon did not come, or cannot be used.
-    fn icon_arrived(&mut self, number: u64, bytes: Option<&[u8]>, folder: &Path) {
-        self.wake.notify_one();
-        let is_it = |e: &Entry| e.icon.as_ref().is_some_and(|i| i.number == number);
+    /// Writes an icon, for [`Self::icon_is_there`]. `None`: nobody waits for it any more, or it cannot be used.
+    fn write_icon(&self, number: u64, bytes: Vec<u8>, folder: &Path) -> Option<(IconFile, Saving)> {
         // Without an entry, the phone took the notification back meanwhile.
-        let Some(at) = self.entries.iter().position(is_it) else {
+        self.waits_for(number).filter(|_| is_small_png(&bytes))?;
+        let file = IconFile {
+            path: folder.join(format!("{number}.png")),
+            size: bytes.len(),
+        };
+        let path = file.path.clone();
+        let write = move || fsutil::write_private(&path, &bytes);
+        let saving = saving::save(&file.path, Turn::Later, write);
+        Some((file, saving))
+    }
+
+    fn waits_for(&self, number: u64) -> Option<usize> {
+        let is_it = |e: &Entry| e.icon.as_ref().is_some_and(|i| i.number == number);
+        self.entries.iter().position(is_it)
+    }
+
+    /// `None`: the icon did not come, or cannot be used.
+    fn icon_is_there(&mut self, number: u64, file: Option<IconFile>) {
+        self.wake.notify_one();
+        let Some(at) = self.waits_for(number) else {
             return;
         };
         let device = self.entries[at].device.clone();
@@ -429,18 +451,7 @@ impl Store {
             .of(&device)
             .filter_map(|e| e.icon.as_ref()?.file.as_ref());
         let used: usize = files.map(|f| f.size).sum();
-        let bytes = bytes.filter(|b| is_small_png(b) && used + b.len() <= MAX_ICONS_BYTES);
-        let file = bytes.and_then(|bytes| {
-            let file = IconFile {
-                path: folder.join(format!("{number}.png")),
-                size: bytes.len(),
-            };
-            let written = fsutil::write_private(&file.path, bytes);
-            written
-                .map_err(|e| warn!("notifications: cannot write an icon: {e}"))
-                .map(|()| file)
-                .ok()
-        });
+        let file = file.filter(|file| used + file.size <= MAX_ICONS_BYTES);
         match (&mut self.entries[at].icon, file) {
             (Some(icon), Some(file)) => icon.file = Some(file),
             (icon, _) => *icon = None,
@@ -689,19 +700,29 @@ impl Notifications {
         // slow, we call once and hang up.
         let icon = async move {
             if let Some(number) = number {
-                let bytes = async {
+                let mut has_come = false;
+                // It has its place until it is written, so a slow disk does not fill the memory.
+                let file = async {
                     let _call = calls.acquire().await;
-                    payload::fetch(cfg, ip, &cert, &packet, MAX_ICON_BYTES, &limits).await
+                    let bytes = payload::fetch(cfg, ip, &cert, &packet, MAX_ICON_BYTES, &limits);
+                    let bytes = bytes.await.ok()?;
+                    has_come = true;
+                    let (file, saving) = {
+                        let registry = registry.upgrade()?;
+                        let all = &registry.borrow().notifications;
+                        let icons = &all.running.as_ref()?.icons;
+                        all.store.write_icon(number, bytes, icons)?
+                    };
+                    // The registry must be free meanwhile. If the time is over, the file goes, and what still waits with it.
+                    saving.await.ok()?;
+                    Some(file)
                 };
-                let bytes = tokio::time::timeout(ICON_WAIT, bytes).await;
-                let bytes = bytes.ok().and_then(Result::ok);
+                let file = tokio::time::timeout(ICON_WAIT, file).await.ok().flatten();
                 if let Some(registry) = registry.upgrade() {
                     let all = &mut registry.borrow_mut().notifications;
-                    if let Some(running) = &all.running {
-                        (all.store).icon_arrived(number, bytes.as_deref(), &running.icons);
-                    }
+                    all.store.icon_is_there(number, file);
                 }
-                if bytes.is_some() {
+                if has_come {
                     return;
                 }
             }
@@ -790,6 +811,17 @@ fn packet_with(packet_type: &str, fields: &[(&str, Value)]) -> Packet {
     Packet::new(packet_type, body)
 }
 
+/// In its turn: a picture that still waits to be written would make the folder again.
+fn remove(icons: PathBuf) {
+    if saving::rests() && !icons.exists() {
+        return;
+    }
+    drop(saving::save(&icons.clone(), Turn::Later, move || {
+        let _ = fs::remove_dir_all(icons);
+        Ok(())
+    }));
+}
+
 /// Turns receiving on or off. Off forgets everything at once.
 pub async fn switch(ctx: &LinkContext, limits: PayloadLimits, on: bool) {
     let registry = &ctx.registry;
@@ -797,7 +829,7 @@ pub async fn switch(ctx: &LinkContext, limits: PayloadLimits, on: bool) {
     let icons = icons.unwrap_or_default(); // the daemon does not start without one
     let is_on = registry.borrow().notifications.running.is_some();
     if !is_on {
-        let _ = fs::remove_dir_all(&icons); // after a crash
+        remove(icons.clone()); // after a crash
     }
     if on == is_on {
         return;
@@ -821,7 +853,7 @@ pub async fn switch(ctx: &LinkContext, limits: PayloadLimits, on: bool) {
     }
     let store = &mut registry.borrow_mut().notifications.store;
     (store.to_close, store.next_pop_up) = (Vec::new(), HashMap::new());
-    let _ = fs::remove_dir_all(&icons);
+    remove(icons);
 }
 
 fn start(ctx: &LinkContext, limits: PayloadLimits, icons: PathBuf) {
@@ -1520,10 +1552,23 @@ mod tests {
         assert!(!is_small_png(&[0xff, 0xd8, 0xff]));
     }
 
+    impl Store {
+        fn icon_arrived(&mut self, number: u64, bytes: Option<&[u8]>, folder: &Path) {
+            let written = bytes.and_then(|bytes| self.write_icon(number, bytes.to_vec(), folder));
+            let file = written.and_then(|(file, saving)| saving.wait().map(|()| file).ok());
+            self.icon_is_there(number, file);
+        }
+    }
+
+    fn files_in(folder: &tempfile::TempDir) -> usize {
+        saving::all_until(Turn::Later).wait().expect("all");
+        fs::read_dir(folder.path()).expect("list").count()
+    }
+
     #[test]
     fn an_icon_is_kept_while_its_hash_is() {
         let folder = tempfile::tempdir().expect("a folder");
-        let files = || fs::read_dir(folder.path()).expect("list").count();
+        let files = || files_in(&folder);
         let news = |text: &str, hash: Value| {
             json!({
                 "id": "a", "title": "x", "text": text, "payloadHash": hash,
@@ -1591,6 +1636,6 @@ mod tests {
         store.icon_arrived(store.last_icon, Some(&big), folder.path());
         assert!(store.of("tablet").all(|e| e.icon.is_some()));
         store.remove(|_| true);
-        assert_eq!(fs::read_dir(folder.path()).expect("list").count(), 0);
+        assert_eq!(files_in(&folder), 0);
     }
 }

@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use crate::fsutil;
 
+#[derive(Clone)]
 pub struct Login {
     file: Option<PathBuf>,
     /// This program, or why it cannot be started at login. Worked out at the start: after an

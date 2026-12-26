@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
@@ -9,7 +11,7 @@ use log::{debug, info, warn};
 use serde_json::{Value, json};
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::sync::mpsc::{UnboundedSender, WeakUnboundedSender};
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, oneshot, watch};
 
 use crate::changes::{self, Changes};
 use crate::colour::{self, Colour};
@@ -24,6 +26,7 @@ use crate::notify::Notifications;
 use crate::packet::{self, Capabilities, Packet};
 use crate::pairing::{PairEffect, PairState, PairingMachine};
 use crate::place::Told;
+use crate::saving::{self, Saving};
 use crate::tls;
 use crate::trust::{TrustStore, TrustedDevice, der_to_cert_pem};
 
@@ -165,7 +168,7 @@ pub struct DeviceEntry {
     /// in it, or a device could make its request last for ever.
     request_ends: Option<Instant>,
     /// Its last request was refused for this.
-    clocks_differ: bool,
+    no_pairing: Option<&'static str>,
     /// Since when its new colours are counted, and how many came. A new link does not start it again.
     colours: Option<(Instant, u8)>,
     /// The same for the places.
@@ -201,6 +204,29 @@ pub struct LinkMeta {
     pub lane_keys: Option<RawLaneKeys>,
 }
 
+/// See [`end_pairings`].
+struct NewPairing {
+    device_id: String,
+    number: u64,
+    our_yes: Option<Packet>,
+    saving: Saving,
+    done: oneshot::Sender<io::Result<()>>,
+}
+
+/// Our yes goes out only when the pairing is on the disk: else the other computer could believe in one that is gone here
+/// after a crash.
+pub async fn end_pairings(registry: Rc<RefCell<Registry>>) {
+    let (tx, mut new) = tokio::sync::mpsc::unbounded_channel();
+    registry.borrow_mut().paired_tx = Some(tx);
+    while let Some(pairing) = new.recv().await {
+        let saved = pairing.saving.await;
+        let mut registry = registry.borrow_mut();
+        let number = pairing.number;
+        registry.is_saved(&pairing.device_id, number, pairing.our_yes, saved.is_ok());
+        let _ = pairing.done.send(saved);
+    }
+}
+
 pub struct Registry {
     pub devices: HashMap<String, DeviceEntry>,
     pub trust: TrustStore,
@@ -216,6 +242,10 @@ pub struct Registry {
     pub placed: Rc<Notify>,
     /// Told when the time for a yes begins or ends: `end_requests` must run.
     pub pair_timer: Rc<Notify>,
+    /// New pairings on their way to the disk, for [`end_pairings`].
+    paired_tx: Option<UnboundedSender<NewPairing>>,
+    /// The number of each of them that still counts: a device can be unpaired and paired again meanwhile.
+    new_pairings: HashMap<String, u64>,
     /// Gets each paired device that has ended its link, and where it was.
     ended_tx: Option<UnboundedSender<(String, SocketAddr)>>,
     pub udp_ip_limiter: RateLimiter<IpAddr>,
@@ -275,7 +305,7 @@ impl Registry {
                     incoming_capabilities: HashSet::new(),
                     outgoing_capabilities: HashSet::new(),
                     request_ends: None,
-                    clocks_differ: false,
+                    no_pairing: None,
                     colours: None,
                     places: None,
                     told: None,
@@ -299,6 +329,8 @@ impl Registry {
             coloured: Rc::default(),
             placed: Rc::default(),
             pair_timer: Rc::default(),
+            paired_tx: None,
+            new_pairings: HashMap::new(),
             ended_tx: None,
             udp_ip_limiter: RateLimiter::new(),
             tcp_ip_limiter: RateLimiter::new(),
@@ -544,9 +576,7 @@ impl Registry {
                 td.device_name = meta.name.clone();
                 td.device_type = meta.device_type.clone();
                 td.last_address = address;
-                if let Err(e) = self.trust.save(td) {
-                    warn!("failed to update trust record for {}: {e}", meta.id);
-                }
+                self.trust.remember(td);
             }
             if renamed {
                 self.renamed();
@@ -575,7 +605,7 @@ impl Registry {
                 incoming_capabilities: HashSet::new(),
                 outgoing_capabilities: HashSet::new(),
                 request_ends: None,
-                clocks_differ: false,
+                no_pairing: None,
                 colours: None,
                 places: None,
                 told: None,
@@ -756,7 +786,7 @@ impl Registry {
     /// The user tries again, maybe with the clock put right.
     pub fn forget_clocks(&mut self) {
         for device in self.devices.values_mut() {
-            device.clocks_differ = false;
+            device.no_pairing = None;
         }
         self.changes.mark(changes::DEVICES);
     }
@@ -786,12 +816,17 @@ impl Registry {
         clippy::too_many_lines,
         reason = "a flat list: one arm for each effect"
     )]
-    pub fn apply_effects(&mut self, device_id: &str, effects: Vec<PairEffect>) {
+    /// Gives back what is on its way to the disk, if a pairing begins or ends: who asked for that can wait for it.
+    pub fn apply_effects(&mut self, device_id: &str, effects: Vec<PairEffect>) -> Option<Saving> {
         if !effects.is_empty() {
             self.changes.mark(changes::DEVICES);
         }
+        let mut saving = None;
+        let is_new = effects.contains(&PairEffect::SaveTrust);
+        let mut our_yes = None;
         for effect in effects {
             match effect {
+                PairEffect::Send(pkt) if is_new => our_yes = Some(pkt),
                 PairEffect::Send(pkt) => {
                     let link = self.devices.get(device_id).and_then(|d| d.link.as_ref());
                     if let Some(link) = link {
@@ -808,7 +843,7 @@ impl Registry {
                 }
                 PairEffect::StartTimer => {
                     if let Some(entry) = self.devices.get_mut(device_id) {
-                        entry.clocks_differ = false;
+                        entry.no_pairing = None;
                         entry.request_ends = None;
                         // Whoever is asked anew, or asks, must not hear the old no later.
                         let is_it =
@@ -840,10 +875,21 @@ impl Registry {
                             last_seen: None,
                             follows,
                         };
-                        if let Err(e) = self.trust.save(dev) {
-                            warn!("failed to save trust file for {device_id}: {e}");
+                        let number = self.next_link_id; // each is used once
+                        self.next_link_id += 1;
+                        self.new_pairings.insert(device_id.to_owned(), number);
+                        let (done, told) = saving::told_later();
+                        saving = Some(told);
+                        let pairing = NewPairing {
+                            device_id: device_id.to_owned(),
+                            number,
+                            our_yes: our_yes.take(),
+                            saving: self.trust.keep(dev),
+                            done,
+                        };
+                        if let Some(tx) = &self.paired_tx {
+                            let _ = tx.send(pairing);
                         }
-                        self.tell_colour(device_id);
                     }
                 }
                 PairEffect::RemoveTrust => {
@@ -854,9 +900,8 @@ impl Registry {
                             link.may_drive = None;
                         }
                     }
-                    if let Err(e) = self.trust.remove(device_id) {
-                        warn!("failed to remove trust file for {device_id}: {e}");
-                    }
+                    self.new_pairings.remove(device_id);
+                    saving = Some(self.trust.remove(device_id));
                     self.unpaired.notify_one();
                     self.take_away(
                         device_id,
@@ -896,13 +941,14 @@ impl Registry {
                 }
                 PairEffect::ClocksDiffer => {
                     if let Some(entry) = self.devices.get_mut(device_id) {
-                        entry.clocks_differ = true;
+                        entry.no_pairing = Some("clock");
                     }
                 }
                 PairEffect::LogInfo(msg) => info!("{msg}"),
                 PairEffect::LogDebug(msg) => debug!("{msg}"),
             }
         }
+        saving
     }
 
     #[expect(
@@ -1104,6 +1150,28 @@ impl Registry {
         self.tell_colour(device_id);
     }
 
+    /// A new pairing is on the disk. If it is not, it ends on both sides: we would not know it after a restart, and the other
+    /// computer would still believe in it.
+    fn is_saved(&mut self, device_id: &str, number: u64, our_yes: Option<Packet>, is_saved: bool) {
+        // Else it was unpaired meanwhile.
+        if self.new_pairings.get(device_id) != Some(&number) {
+            return;
+        }
+        self.new_pairings.remove(device_id);
+        if !is_saved && let Some(entry) = self.devices.get_mut(device_id) {
+            warn!("the pairing with {device_id} could not be saved, so it ends");
+            entry.no_pairing = Some("not_saved");
+            let no = entry.pairing.cmd_unpair(&entry.name, device_id);
+            drop(self.apply_effects(device_id, no.unwrap_or_default()));
+            return;
+        }
+        let link = self.devices.get(device_id).and_then(|d| d.link.as_ref());
+        if let (Some(yes), Some(link)) = (our_yes, link) {
+            let _ = link.tx.send(LinkMsg::Send(yes));
+        }
+        self.tell_colour(device_id);
+    }
+
     /// Keeps what a paired device told, or that it tells none.
     fn set_own_colour(&mut self, device_id: &str, own: Option<Colour>) {
         let device = self.trust.get(device_id);
@@ -1111,9 +1179,7 @@ impl Registry {
             return;
         };
         device.own_colour = own;
-        if let Err(e) = self.trust.keep(device) {
-            warn!("failed to save the colour of {device_id}: {e}");
-        }
+        self.trust.remember(device);
         self.changes.mark(changes::DEVICES);
         self.coloured.notify_one();
     }
@@ -1196,8 +1262,8 @@ impl Registry {
         if let Some(ends) = waits {
             entry["expiresIn"] = json!(ends.duration_since(Instant::now()).as_secs());
         }
-        if d.clocks_differ {
-            entry["why"] = json!("clock");
+        if let Some(why) = d.no_pairing {
+            entry["why"] = json!(why);
         }
         if let Some(device) = self.trust.get(&d.id) {
             entry["features"] = self.features.of_device(device);
@@ -1250,7 +1316,7 @@ mod tests {
             let ours = identity::load_or_create(&tmp.path().join("a"), &tmp.path().join("b"));
             let ours = ours.expect("identity");
             let mut trust = TrustStore::load(tmp.path()).expect("load");
-            trust.keep(device(ID, allow)).expect("save");
+            trust.keep(device(ID, allow)).wait().expect("save");
             let mut registry = Registry::new(trust, &ours, Rc::default());
             let (clipboard_tx, clipboard) = unbounded_channel();
             registry.set_clipboard_tx(clipboard_tx);
@@ -1339,6 +1405,32 @@ mod tests {
     }
 
     #[test]
+    fn only_the_newest_pairing_hears_of_its_save() {
+        let mut probe = Probe::new(&[]);
+        let registry = &mut probe.registry;
+        let (tx, mut new) = unbounded_channel();
+        registry.paired_tx = Some(tx);
+        let mut pair = |registry: &mut Registry| {
+            let yes = PairEffect::Send(Packet::pair_accept());
+            drop(registry.apply_effects(ID, vec![yes, PairEffect::SaveTrust]));
+            let pairing: NewPairing = new.try_recv().expect("a pairing");
+            (pairing.number, pairing.our_yes)
+        };
+        let (first, first_yes) = pair(registry);
+        drop(registry.apply_effects(ID, vec![PairEffect::RemoveTrust]));
+        let (second, second_yes) = pair(registry);
+        while probe.link.try_recv().is_ok() {}
+
+        // The first could not be saved, and has been over for long.
+        registry.is_saved(ID, first, first_yes, false);
+        assert!(registry.trust.get(ID).is_some() && registry.devices[ID].paired);
+        assert!(probe.link.try_recv().is_err(), "a yes or no too early");
+        registry.is_saved(ID, second, second_yes, true);
+        let sent = probe.link.try_recv().expect("our yes");
+        assert!(matches!(sent, LinkMsg::Send(p) if p.packet_type == packet::TYPE_PAIR));
+    }
+
+    #[test]
     fn new_colours_are_counted_for_a_minute() {
         let mut probe = Probe::new(&[]);
         let link_id = probe.registry.devices[ID].link.as_ref().expect("a link").id;
@@ -1365,7 +1457,7 @@ mod tests {
         // What is picked here for it does not count beside what it tells.
         let mut device = probe.registry.trust.get(ID).expect("paired").clone();
         device.colour = Some("sky");
-        probe.registry.trust.keep(device).expect("save");
+        probe.registry.trust.keep(device).wait().expect("save");
         let ours = |name| Colour {
             name,
             picked: false,
@@ -1380,7 +1472,7 @@ mod tests {
             let mut probe = Probe::new(&[features::KVM_SEND]);
             let mut device = probe.registry.trust.get(ID).expect("paired").clone();
             device.follows = true;
-            probe.registry.trust.keep(device).expect("save");
+            probe.registry.trust.keep(device).wait().expect("save");
             let now = Instant::now();
             assert_eq!(
                 probe.registry.next_move(asks, now),
@@ -1417,7 +1509,7 @@ mod tests {
         for (id, name) in [("4", "b"), ("1", "c"), ("3", "a"), ("2", "b"), ("5", "a")] {
             let mut device = device(&id.repeat(32), &[]);
             name.clone_into(&mut device.device_name);
-            trust.keep(device).expect("save");
+            trust.keep(device).wait().expect("save");
         }
         let registry = Registry::new(trust, &ours.expect("identity"), Rc::default());
         let list = registry.list_devices_json();
@@ -1495,7 +1587,7 @@ mod tests {
                 .incoming_capabilities
                 .insert((*packet_type).to_owned());
         }
-        probe.registry.trust.remove(ID).expect("removed");
+        probe.registry.trust.remove(ID).wait().expect("removed");
         for packet_type in types {
             assert!(!goes(&mut probe, packet_type), "{packet_type} not paired");
         }
@@ -1529,11 +1621,16 @@ mod tests {
             let _held = tx.upgrade().expect("the link is there");
             assert_eq!(may.strong_count(), 1);
             if unpaired {
+                let effects = vec![PairEffect::RemoveTrust];
+                let removed = probe.registry.apply_effects(ID, effects);
+                removed.expect("it was paired").wait().expect("removed");
+            } else {
                 probe
                     .registry
-                    .apply_effects(ID, vec![PairEffect::RemoveTrust]);
-            } else {
-                probe.registry.trust.keep(device(ID, &[])).expect("save");
+                    .trust
+                    .keep(device(ID, &[]))
+                    .wait()
+                    .expect("save");
                 probe.registry.close_outdated_link(ID);
             }
             assert_eq!(may.strong_count(), 0, "unpaired: {unpaired}");
@@ -1553,7 +1650,7 @@ mod tests {
         ] {
             let mut probe = Probe::new(allow);
             let other = device(&"f".repeat(32), &["clipboard"]);
-            probe.registry.trust.keep(other).expect("save");
+            probe.registry.trust.keep(other).wait().expect("save");
             probe.heard();
             probe.registry.put_on_clipboard(ID, "text");
             assert_eq!(probe.heard() > 0, passes, "{allow:?}");
@@ -1576,11 +1673,11 @@ mod tests {
         });
         let mut known = device(&ours.0, &["clipboard", "files-receive"]);
         known.cert_der = ours.1.clone();
-        trust.keep(known).expect("save");
+        trust.keep(known).wait().expect("save");
         // As if the ID in the forged one were the same.
         let mut wrong = device(&forged.0, &["clipboard", "files-receive"]);
         wrong.cert_der = ours.1.clone();
-        trust.keep(wrong).expect("save");
+        trust.keep(wrong).wait().expect("save");
         let mut registry = probe.registry;
         registry.trust = trust;
         let lists = registry.capabilities_for(&ours.1);
@@ -1615,7 +1712,7 @@ mod tests {
             last_seen: None,
             follows: false,
         };
-        trust.save(phone).expect("save");
+        trust.keep(phone).wait().expect("save");
         let mut registry = Registry::new(trust, &ours.expect("identity"), Rc::default());
         let mut connect = |address: &str| {
             let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -1633,6 +1730,7 @@ mod tests {
                 lane_keys: None,
             };
             registry.add_link(meta, tx).expect("accepted");
+            saving::all_until(saving::Turn::Later).wait().expect("all");
             let saved = TrustStore::load(tmp.path()).expect("reload");
             saved.get(&id).and_then(|d| d.last_address)
         };

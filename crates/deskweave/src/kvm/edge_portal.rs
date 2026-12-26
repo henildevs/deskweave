@@ -404,7 +404,7 @@ impl Portal {
             }
             tokio::time::sleep(AGAIN).await;
             // The rights may have gone meanwhile, and the permission with them.
-            if !token.is_saved() {
+            if token.for_a_start().await.is_none() {
                 break;
             }
             opened = Self::connect(bus, token, is_kde, &mut asks).await;
@@ -480,7 +480,7 @@ impl Portal {
                 };
                 let mut created = answer(&mut bus, &portal, "/weave", None).await?;
                 // An earlier no does not count any more.
-                token.renew(None, &mut created);
+                token.renew(None, &mut created).await;
                 session_in(&mut created)?
             };
             let kind = ei::handshake::ContextType::Receiver;
@@ -538,7 +538,7 @@ impl Portal {
             return Reason::new(LOCKED, "the screen is locked");
         }
         if e.why == Some("portal_refused") {
-            token.save("", false);
+            token.save(String::new(), false).await;
         }
         e
     }
@@ -558,7 +558,7 @@ impl Portal {
         let create = call(portal, PATH, CAPTURE, "CreateSession2", &(options,));
         let created = ask(bus, &create, CALL).await?.body();
         let session = session_in(&mut created.deserialize().map_err(text)?)?;
-        let saved = token.read();
+        let saved = token.for_a_start().await;
         let mut options = Options::from([
             ("handle_token", "weave".into()),
             ("capabilities", 3_u32.into()), // keyboard and pointer
@@ -570,7 +570,7 @@ impl Portal {
         let start = call(portal, PATH, CAPTURE, "Start", &(&session, "", options));
         ask(bus, &start, CALL).await?;
         let mut started = answer(bus, portal, "/weave", None).await?;
-        token.renew(saved, &mut started);
+        token.renew(saved, &mut started).await;
         Ok(session)
     }
 
@@ -1382,7 +1382,7 @@ pub(super) mod tests {
                         let token = world.token();
                         spawn_local(async move {
                             tokio::time::sleep(ms(5)).await;
-                            token.forget();
+                            token.forget(true);
                         });
                     }
                     world.came = take(&mut options, "restore_token");

@@ -260,10 +260,11 @@ fn a_start_without_the_right_forgets_the_permissions_of_the_desktop() {
             policy: is_locked.then_some(policy),
             ..DaemonOptions::default()
         };
-        let d = DaemonGuard::start_with_dirs(tmp, opts, config, data, run);
-        // It answers when it has begun.
+        let mut d = DaemonGuard::start_with_dirs(tmp, opts, config, data, run);
+        // It answers when it has begun, and ends when all is on the disk.
         let answer = d.ipc_call("kvm", Map::new());
         assert_eq!(answer.error.is_some(), is_locked);
+        assert_eq!(d.stop().code(), Some(0));
         let left = files.map(|file| fs::read_to_string(file).ok());
         let left = left.each_ref().map(Option::as_deref);
         assert_eq!(left, after, "paused: {is_paused}, locked: {is_locked}");
