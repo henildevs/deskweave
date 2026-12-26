@@ -13,7 +13,7 @@
   allowed it again.
 - With GNOME 45 and 47 you cannot go over the edge to another computer any more, and Weave says so. Another computer can still control them.
 - When your mouse is at a computer with KDE Plasma 6, a file, a text or a window that you drag over the edge no longer hangs on the pointer after you let go. The
-  pointer comes back, and what you dragged is let go at the edge of your computer. For that, one of your devices must be allowed to control it. Else press Escape.
+  pointer comes back, and what you dragged is let go at the edge of your computer. For that, a device that may control it must be connected. Else press Escape.
 - With GNOME and KDE, Weave uses the permission for the mouse and the keyboard only while a computer is connected that may need it. So the orange sign for sharing
   in GNOME goes away a minute after the last one has gone, or ten minutes where the desktop would ask again. As long as the permission is in use, the menu
   of the icon and the app say for whom Weave is ready, and that nobody controls this computer through it.
