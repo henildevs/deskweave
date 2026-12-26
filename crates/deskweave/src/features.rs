@@ -17,6 +17,7 @@ use crate::trust::{TrustStore, TrustedDevice};
 
 pub const MDNS: &str = "mdns";
 pub const ICON: &str = "icon";
+pub const ARRIVALS: &str = "arrivals";
 pub const CLIPBOARD: &str = "clipboard";
 pub const CLIPBOARD_IMAGES: &str = "clipboard-images";
 pub const FILES_RECEIVE: &str = "files-receive";
@@ -81,6 +82,17 @@ pub(crate) static FEATURES: &[Feature] = &[
         incoming: &[],
         outgoing: &[],
         switch: |c| &mut c.icon,
+    },
+    // It speaks through the icon, which has no pop-ups on a Mac yet.
+    Feature {
+        id: ARRIVALS,
+        section: "arrivals",
+        built: cfg!(all(feature = "icon", not(target_os = "macos"))),
+        global: true,
+        needs: &[],
+        incoming: &[],
+        outgoing: &[],
+        switch: |c| &mut c.arrivals,
     },
     Feature {
         id: CLIPBOARD,
@@ -192,7 +204,7 @@ pub struct Word {
 }
 
 pub const PHONES: &[&str] = &["phone", "tablet"];
-const COMPUTERS: &[&str] = &["desktop", "laptop"];
+pub const COMPUTERS: &[&str] = &["desktop", "laptop"];
 
 pub const WORDS: &[Word] = &[
     Word {
@@ -647,6 +659,7 @@ mod tests {
             assert_eq!(state(&list, ICON), if icon { "on" } else { "not-built" });
             let mut nothing = Config {
                 mdns: false,
+                arrivals: false,
                 icon,
                 ..config
             };

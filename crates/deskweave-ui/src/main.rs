@@ -1065,6 +1065,10 @@ impl Desk {
                 let on = self.known().icon != Some(true);
                 self.set("settings", json!({ "icon": on }));
             }
+            Act::Arrivals => {
+                let on = self.known().arrivals != Some(true);
+                self.set("settings", json!({ "arrivals": on }));
+            }
             Act::SwapControl => {
                 let on = self.known().swap_control != Some(true);
                 self.set("kvm", json!({ "swapControl": on }));
@@ -1356,6 +1360,13 @@ mod tests {
             ),
             (
                 &Open::Settings,
+                Act::Arrivals,
+                "",
+                "settings",
+                json!({ "arrivals": false }),
+            ),
+            (
+                &Open::Settings,
                 Act::SwapControl,
                 "",
                 "kvm",
@@ -1373,7 +1384,7 @@ mod tests {
             let mut desk = beside();
             (desk.start, desk.open) = (start, page.clone());
             desk.turned -= READ;
-            desk.all["settings"] = json!({ "startAtLogin": false, "icon": true });
+            desk.all["settings"] = json!({ "startAtLogin": false, "icon": true, "arrivals": true });
             desk.all["files"] = json!({ "transfers": [
                 { "id": 7, "direction": "out", "state": "running", "kind": "file" }
             ] });

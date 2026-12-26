@@ -31,6 +31,7 @@ pub fn known() -> Known {
         controls: true,
         at_login: Some(true),
         icon: Some(true),
+        arrivals: Some(true),
         swap_control: Some(false),
         devices: vec![
             device("mac", "MacBook", Tone::Coral, Kind::Laptop, Place::Right),

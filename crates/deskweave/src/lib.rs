@@ -3,6 +3,8 @@
 #![cfg_attr(not(test), warn(clippy::too_many_lines))]
 
 mod app;
+#[cfg(all(feature = "icon", not(target_os = "macos")))]
+mod arrivals;
 #[cfg(target_os = "macos")]
 mod autorelease;
 pub mod changes;

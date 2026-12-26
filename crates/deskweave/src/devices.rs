@@ -174,6 +174,9 @@ pub struct DeviceEntry {
     pub told: Option<Told>,
     /// Since when it is counted how often its place here followed that, and how often.
     pub followed: Option<(Instant, u8)>,
+    /// What the pop-ups about who goes and is back have told.
+    #[cfg(all(feature = "icon", not(target_os = "macos")))]
+    pub arrival: Option<crate::arrivals::Known>,
 }
 
 impl DeviceEntry {
@@ -277,6 +280,8 @@ impl Registry {
                     places: None,
                     told: None,
                     followed: None,
+                    #[cfg(all(feature = "icon", not(target_os = "macos")))]
+                    arrival: None,
                 },
             );
         }
@@ -575,6 +580,8 @@ impl Registry {
                 places: None,
                 told: None,
                 followed: None,
+                #[cfg(all(feature = "icon", not(target_os = "macos")))]
+                arrival: None,
             });
 
         // Their yes was for the other certificate. Its link is gone, else this one was refused.
