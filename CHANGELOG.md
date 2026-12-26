@@ -51,6 +51,9 @@
 - With GNOME 45 and 47 you cannot go over the edge to another computer any more, and Weave says so. Another computer can still control them.
 - When your mouse is at a computer with KDE Plasma 6, a file, a text or a window that you drag over the edge no longer hangs on the pointer after you let go. The
   pointer comes back, and what you dragged is let go at the edge of your computer. For that, one of your devices must be allowed to control it. Else press Escape.
+- With GNOME and KDE Plasma 6, clicks at the edge reach the program there, also right after the pointer touched the edge: a scroll bar, or the button that closes a
+  maximised program. The same goes for the wheel and for what you type. Before, the first click, step of the wheel or key within about half a second was lost at an
+  edge that leads to another computer.
 
 **When the disk is slow**
 
