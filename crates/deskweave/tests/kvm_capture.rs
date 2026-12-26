@@ -201,6 +201,12 @@ impl Screen {
         (pointer.status == taken, keyboard.status == taken)
     }
 
+    /// Weave lets go before it says that it is home, but the display may not have read that yet. Nobody here has a mouse
+    /// meanwhile, so it must not take long.
+    fn wait_free(&self) {
+        common::wait_for("the mouse is free", ms(500), || self.grabbed() == FREE);
+    }
+
     /// Clicks and key presses that the window got since the last call.
     fn presses(&self) -> (usize, usize) {
         self.conn.sync().expect("sync");
@@ -595,7 +601,7 @@ fn capture_3_return_through_the_edge() {
     wait_until("B is home", || status(&desk.driven)["state"] == "home");
     let at = desk.a.at();
     assert!(near(at, (WIDTH - 2, HEIGHT / 4 + 100)), "{at:?}");
-    assert_eq!(desk.a.grabbed(), FREE);
+    desk.a.wait_free();
 
     // And again, on the next route.
     sleep(ms(600));
@@ -649,9 +655,8 @@ fn capture_5_a_frozen_computer_is_left() {
     desk.drive();
     desk.driven.signal("-STOP");
     desk.wait_home(ms(2500));
-    let grabbed = desk.a.grabbed();
+    desk.a.wait_free();
     desk.driven.signal("-CONT");
-    assert_eq!(grabbed, FREE);
 }
 
 #[test]
@@ -691,7 +696,7 @@ fn capture_6_a_computer_that_does_not_accept() {
     desk.cross();
     assert_eq!(desk.a.grabbed(), TAKEN);
     desk.wait_home(ms(1500));
-    assert_eq!(desk.a.grabbed(), FREE);
+    desk.a.wait_free();
 }
 
 /// Each push would hold the pointer for a second.
@@ -766,7 +771,7 @@ fn capture_a_lost_grab_goes_home() {
     }
     desk.a.conn.sync().expect("sync");
     desk.wait_home(ms(500));
-    assert_eq!(desk.a.grabbed(), FREE);
+    desk.a.wait_free();
 }
 
 /// A new window without a window manager: place and size. It is not shown yet.
@@ -1035,7 +1040,7 @@ fn nobody_goes_over_from_a_lock_screen() {
     conn.sync().expect("sync");
     sleep(MAKES_WAY);
     push(200, "home");
-    assert_eq!(a.grabbed(), FREE);
+    a.wait_free();
     assert_eq!(events(), at_home, "nothing is looked at");
     let is_told = || {
         let said = desk.driver.run_cli(&["status"]).stdout;
@@ -1512,7 +1517,7 @@ fn capture_a_hand_on_the_driven_computer_takes_it_back() {
         desk.a.move_by(3, 0);
         desk.wait_home(ms(500));
         assert_eq!(status(&desk.driven)["state"], "home");
-        assert_eq!(desk.a.grabbed(), FREE);
+        desk.a.wait_free();
         // It cannot come back at once, and after the second time not for 2 s.
         sleep(ms(2100));
     }
@@ -1549,7 +1554,8 @@ fn capture_9_caps_lock_agrees() {
         desk.push_back();
         wait_until("B is home", || status(&desk.driven)["state"] == "home");
         assert_eq!(states(), (!home, !home), "coming home changes nothing");
-        assert_eq!((a.grabbed(), a.presses().1), (FREE, 1), "only Shift");
+        a.wait_free();
+        assert_eq!(a.presses().1, 1, "only Shift");
         // The arrival guard.
         sleep(ms(600));
     }
@@ -1807,7 +1813,7 @@ fn the_keyboard_is_taken() {
     }
     a.conn.ungrab_keyboard(now).expect("ungrab");
     a.conn.sync().expect("sync");
-    assert_eq!(a.grabbed(), FREE);
+    a.wait_free();
     desk.cross();
 }
 
