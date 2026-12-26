@@ -164,7 +164,7 @@ pub async fn show(
         }
     }
     // A pop-up would stay with a button that does nothing.
-    for kind in [REQUEST, FILES, ARRIVALS, CAME] {
+    for kind in 0..icon.pop_ups.len() {
         icon.close_pop_up(kind);
     }
     let leave = async {
@@ -209,8 +209,9 @@ struct Icon {
     items: Vec<Item>,
     /// Of the menu.
     revision: u32,
-    /// One [`REQUEST`], one about dragged [`FILES`], one about [`ARRIVALS`], and one about files that [`CAME`] or not.
-    pop_ups: [Option<PopUp>; 4],
+    /// One [`REQUEST`], one about dragged [`FILES`], one about [`ARRIVALS`], one about files that [`CAME`], and the last ones
+    /// that say what is missing.
+    pop_ups: [Option<PopUp>; MISSING + 4],
     /// The number of the last news about those.
     told_arrivals: u64,
     told: Told,
@@ -234,6 +235,8 @@ const REQUEST: usize = 0;
 const FILES: usize = 1;
 const ARRIVALS: usize = 2;
 const CAME: usize = 3;
+/// From here on.
+const MISSING: usize = 4;
 
 /// The button of a pop-up about these files.
 fn button(files: &[PathBuf]) -> Vec<&'static str> {
@@ -350,6 +353,7 @@ impl Icon {
             let news = self.view.arrivals.clone();
             let (kind, files) = match news.files {
                 None => (ARRIVALS, Vec::new()),
+                Some(files) if news.stays => (self.free_or_oldest(), files),
                 Some(files) => (CAME, files),
             };
             // A new one, for the reason in `show_note`.
@@ -470,6 +474,13 @@ impl Icon {
         let files: Vec<String> = files.iter().map(|path| uri(path)).collect();
         let call = call(FILE_MANAGER, FILE_MANAGER_PATH, FILE_MANAGER, "ShowItems");
         self.send(build(call, vec![files.into(), token.into()]));
+    }
+
+    /// Whoever was away finds each one that says what is missing, but not without end.
+    fn free_or_oldest(&self) -> usize {
+        let kinds = MISSING..self.pop_ups.len();
+        let asked = |kind: &usize| self.pop_ups[*kind].as_ref().map(|pop_up| pop_up.asked);
+        kinds.min_by_key(asked).unwrap_or(CAME)
     }
 
     fn close_pop_up(&mut self, kind: usize) {

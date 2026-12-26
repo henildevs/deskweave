@@ -44,11 +44,13 @@ pub fn news(
         true => ended(name, &files),
         false => sent(name, &files),
     };
+    let stays = files.error.is_some() || files.done < files.files;
     Ok(Some(News {
         number: 0,
         title,
         body,
         files: Some(files.paths),
+        stays,
     }))
 }
 

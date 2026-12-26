@@ -891,6 +891,39 @@ fn who_goes_on_after_a_failure_has_no_others_missing() {
     assert_eq!(computer.names(), ["a", "c", "d"]);
 }
 
+/// One of six fails, two later ones do not get through any more, and then all are sent once more. All are here then.
+#[test]
+fn the_same_files_once_more_after_a_failure_are_a_new_job() {
+    let computer = Computer::start(&[("DESKWEAVE_FILES_BATCH_GAP_MS", "500")]);
+    let phone = computer.device(0);
+    let mut id = 0;
+    let mut send = |name: &str, is_whole: bool| {
+        id += 1;
+        phone.offer_as(id, 1, one_of(6, name));
+        let stream = phone.accept();
+        match is_whole {
+            true => finish(stream, b"1"),
+            false => drop(stream),
+        }
+    };
+    let failed = || {
+        let all = computer.transfers();
+        all.iter().filter(|t| t["state"] == "failed").count()
+    };
+    send("a", true);
+    send("b", false);
+    wait_until("the second fails", || failed() == 1);
+    send("c", true);
+    send("d", false);
+    wait_until("the fourth fails", || failed() == 2);
+    for name in ["a", "b", "c", "d", "e", "f"] {
+        send(name, true);
+    }
+    let all = computer.wait_for("done");
+    assert_eq!((&all["filesDone"], &all["files"]), (&json!(6), &json!(6)));
+    assert_eq!(failed(), 2);
+}
+
 /// After a file that failed, those that wait go on in a batch of their own.
 #[test]
 fn files_behind_a_failed_one_still_arrive() {
