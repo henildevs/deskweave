@@ -242,6 +242,7 @@ impl Files {
             }
             Err(e) => {
                 warn!("files: transfer {id} to {device} failed: {}", e.text);
+                self.say_over(&device);
                 let name = state.batch(id).and_then(|batch| batch.name.take());
                 let Reason { text, why } = e;
                 let text = match name {

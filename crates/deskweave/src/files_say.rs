@@ -78,7 +78,7 @@ pub fn ended(from: &str, dropped: &Dropped) -> (String, String) {
         let is_late = dropped
             .error
             .as_ref()
-            .is_some_and(|e| e.why == Some("incomplete"));
+            .is_some_and(|e| matches!(e.why, Some("incomplete" | "away")));
         let not = match (is_late, files - done) {
             (false, _) => "did not",
             (true, 1) => "has not come",
@@ -117,6 +117,10 @@ pub fn sent(to: &str, dropped: &Dropped) -> (String, String) {
         Some("peer_refused") => "It does not take files from here.",
         Some("broken_off" | "not_taken" | "timeout") => BROKEN_OFF,
         Some("unanswered") => "The connection broke off before the last answer.",
+        Some("stopped_there") => "It was stopped there, or could not be saved.",
+        Some("changed") => "A file has changed meanwhile.",
+        Some("breaks_off") => "The connection breaks off again and again.",
+        Some("stayed_away") => "It did not come back.",
         Some("is_folder") => "It does not take folders.",
         Some("too_many") => "There were too many at once.",
         Some("not_connected") => "It is not connected.",
@@ -161,6 +165,8 @@ fn why(error: Option<&Reason>, files: u64) -> String {
         Some("no_answer") => "They could not be fetched. A firewall there may block it.",
         Some("broken_off" | "timeout" | "incomplete") => BROKEN_OFF,
         Some("left_out") => "There were too many at once.",
+        Some("away") if files == 1 => "It may still come.",
+        Some("away") => "The rest may still come.",
         // Its own text is for the log, and for the window.
         _ => WRONG,
     };
@@ -256,6 +262,21 @@ pub mod tests {
         some.error = Some("os error 5".into());
         let strange = "From Studio. Something went wrong on the way.";
         assert_eq!(say(&some), pair("1 file did not arrive", strange));
+    }
+
+    #[test]
+    fn what_may_still_come_is_not_called_lost() {
+        let mut some = dropped(5, 2, Progress::Failed);
+        some.error = Some(Reason::new("away", "x"));
+        let (title, body) = ended("Studio", &some);
+        assert_eq!(title, "2 of 5 files arrived");
+        assert_eq!(
+            body,
+            "From Studio. 3 have not come. The rest may still come."
+        );
+        let mut one = dropped(1, 0, Progress::Failed);
+        one.error = Some(Reason::new("away", "x"));
+        assert_eq!(ended("Studio", &one).1, "From Studio. It may still come.");
     }
 
     #[test]

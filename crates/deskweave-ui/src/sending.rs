@@ -133,15 +133,21 @@ impl Desk {
             || done
                 .zip(files)
                 .is_some_and(|(done, files)| done + 1 >= files);
-        let known = done.zip(files).filter(|_| is_over && !more);
+        let may_come = failed["restMayCome"] == true;
+        let known = done.zip(files).filter(|_| is_over && !more && !may_come);
         let mut text = w::not_all_from(&answers::other(&self.all, &from).name, known);
-        if !["broken_off", "incomplete"].contains(&&*why) {
+        if may_come {
+            text = format!("{text} {}", w::MAY_COME);
+        } else if !["broken_off", "incomplete"].contains(&&*why) {
             let why = if why == "no_answer" { "not_got" } else { &why };
             let problem = answers::explain(why, &said);
             text = format!("{text} {}. {}", problem.title, problem.text);
         }
         self.failed.insert(from, Instant::now());
         self.say_for(text.trim_end().into(), Some(WARNED));
+        if let Some(bar) = self.bar.as_mut().filter(|_| may_come) {
+            bar.press = answers::press(w::STOP, Act::Stop, &failed["id"].to_string());
+        }
     }
 
     /// `again`: the rest of an earlier transfer. It stays if it cannot be sent this time either.
@@ -497,6 +503,22 @@ mod tests {
                 assert!(go("failed", "disk_full").is_none() && go("running", "").is_none());
             }
         }
+    }
+
+    #[test]
+    fn what_may_still_come_can_be_stopped() {
+        let mut desk = beside();
+        desk.hears("files", json!({ "transfers": [] }));
+        let transfer = json!({ "id": 7, "direction": "in", "device": "b", "kind": "file", "state": "failed",
+            "why": "broken_off", "error": "", "files": 5, "filesDone": 4, "restMayCome": true });
+        desk.hears("files", json!({ "transfers": [transfer] }));
+        let bar = desk.bar.clone().expect("it says so");
+        let says = bar.text.replace(['\u{2068}', '\u{2069}'], "");
+        let all = "Not everything from the laptop has arrived. The rest may still come.";
+        assert_eq!((&*says, &*bar.press.text), (all, w::STOP));
+        desk.act(bar.press.act, &bar.press.of);
+        assert_eq!(desk.tried, [("files", json!({ "cancel": 7 }))]);
+        assert!(desk.bar.is_none());
     }
 
     /// A number is said only when no more can come.

@@ -408,6 +408,8 @@ pub fn not_here(last: &str, no_network: bool) -> String {
     format!("Not here.{when}{then}")
 }
 pub const IS_WAITING: &str = "Waiting";
+pub const IS_AWAY: &str = "Waits for the device";
+pub const MAY_COME: &str = "The rest may still come.";
 pub const IS_MOVING: &str = "On the way";
 pub const IS_COUNTING: &str = "Counting what is in it";
 /// A folder is complete there only when its disk has all of it.
@@ -908,6 +910,26 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
         "unanswered" => (
             "Not sure if all of it arrived",
             "The connection broke off before the last answer. Look there.",
+        ),
+        "stopped_there" => (
+            "It does not take the rest",
+            concat!(
+                "It was stopped there, or it could not be saved, or ",
+                name!(),
+                " was restarted there."
+            ),
+        ),
+        "changed" => (
+            "A file has changed",
+            "It is not what you chose any more. Choose it again.",
+        ),
+        "breaks_off" => (
+            "The connection breaks off again and again",
+            "Send the rest when it is better.",
+        ),
+        "stayed_away" => (
+            "It did not come back",
+            "Send the rest when it is here again.",
         ),
         "timeout" => ("It took too long", "Try again."),
         "incomplete" => (

@@ -740,12 +740,23 @@ impl State {
             let old = self.forgotten.swap_remove(old);
             (job, all) = (Some(old.2), Some(old.3));
         }
+        let waiting = self
+            .transfers
+            .iter()
+            .find(|t| self.waits(t) && t.device == device);
+        let waiting = waiting.map(|t| t.id);
         for t in &mut self.transfers {
             if !is_new(t) || !t.is_with(&device, direction) {
                 continue;
             }
             let is_rest = job.replace(t.begin) == Some(t.begin);
-            match (&mut all, Dropped::of(t)) {
+            let mut next = Dropped::of(t);
+            if let Some(e) = next.as_mut().and_then(|next| next.error.as_mut())
+                && waiting == Some(t.id)
+            {
+                e.why = Some("away");
+            }
+            match (&mut all, next) {
                 (Some(all), Some(next)) => all.add(next, is_rest),
                 (all, next) => *all = next,
             }
@@ -1054,7 +1065,9 @@ impl Files {
                 at,
             } => {
                 let body = &packet.body;
-                if packet.packet_type == packet::TYPE_SHARE_UPDATE {
+                if packet.packet_type == packet::TYPE_REST {
+                    self.state.borrow_mut().is_over(&device_id);
+                } else if packet.packet_type == packet::TYPE_SHARE_UPDATE {
                     self.update_batch(&device_id, &packet);
                 } else if packet.packet_type == packet::TYPE_FOLDER
                     || packet.payload_size.is_some()
@@ -1639,7 +1652,14 @@ impl Files {
                 }
                 state.end_device(&device, In, Progress::Cancelled, None);
             }
-            Out => state.end(id, Progress::Cancelled, None),
+            Out => {
+                // Not one that still stands behind another: that one goes on.
+                let has_begun = |t: &Transfer| t.progress == Progress::Running || t.error.is_some();
+                if state.transfers.iter().any(|t| t.id == id && has_begun(t)) {
+                    self.say_over(&device);
+                }
+                state.end(id, Progress::Cancelled, None);
+            }
         }
         Ok(())
     }

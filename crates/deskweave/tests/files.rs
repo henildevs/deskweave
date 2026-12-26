@@ -4791,6 +4791,42 @@ fn what_waits_for_a_device_can_be_stopped_here() {
     assert!(error.contains("no longer allowed"), "{error}");
 }
 
+/// Else the device would say that the rest may still come.
+#[test]
+fn who_is_there_hears_that_nothing_more_comes() {
+    let computer = Computer::sending(&[]);
+    let other = computer.one_that_asks(0);
+    let files = three_files(&computer);
+    let is_over = || {
+        let packets = other.peer.packets.lock().expect("lock");
+        let over = packets
+            .iter()
+            .filter(|p| p.packet_type == packet::TYPE_REST);
+        over.count()
+    };
+    let id = other.breaks_off_after_one(&files);
+    let behind = computer.send(&other.peer.id, &files);
+    computer.cancel(behind);
+    drop(other.fetch(&other.question(0)));
+    assert_eq!(is_over(), 0, "that one had not begun");
+    computer.cancel(id);
+    wait_until("the word", || is_over() == 1);
+}
+
+#[test]
+fn a_job_that_is_over_for_its_sender_does_not_wait() {
+    let computer = Computer::start(&[]);
+    let other = computer.one_that_asks(0);
+    let id = breaks_off(&computer, &other, 7);
+    other.send(packet::TYPE_REST, json!({}), None);
+    wait_until("it hears it", || {
+        let all = computer.transfers();
+        let it = all.iter().find(|t| t["id"] == id).expect("it");
+        it["restMayCome"] == false && it["state"] == "failed"
+    });
+    assert_eq!(answer_to(&mut other.asks((7, 1), 2, "b")), Answer::No);
+}
+
 #[test]
 fn a_file_that_has_changed_is_not_sent_after_a_break() {
     let computer = Computer::sending(&[]);

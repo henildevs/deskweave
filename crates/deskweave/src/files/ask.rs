@@ -16,6 +16,7 @@ use super::disk::Item;
 use super::rest::GO_ON;
 use super::send::{Content, Link, gone, offer, open};
 use super::{Files, Progress, Reason};
+use crate::devices::LinkMsg;
 use crate::packet::{self, Packet};
 
 const PAUSE: Duration = Duration::from_secs(2);
@@ -153,6 +154,14 @@ impl Files {
         };
         let changed = || Reason::new("changed", "it has changed since it was chosen");
         is_same.then_some(()).ok_or_else(changed)
+    }
+
+    /// Tells the device that nothing more of the job comes. If it does not hear that, it hears no question either.
+    pub(super) fn say_over(&self, device: &str) {
+        if let Ok(to) = self.target(device, packet::TYPE_REST) {
+            let packet = Packet::new(packet::TYPE_REST, serde_json::Map::new());
+            let _ = to.tx.send(LinkMsg::Send(packet));
+        }
     }
 
     async fn link_of(&self, device: &str) {
