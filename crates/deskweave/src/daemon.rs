@@ -23,7 +23,9 @@ use tokio::signal::windows::{CtrlBreak, CtrlC, CtrlClose, ctrl_break, ctrl_c, ct
 use tokio::sync::Notify;
 use tokio::task::LocalSet;
 
-use crate::app::{AppState, current_targets, follow_changes, take_over_switches};
+use crate::app::{
+    AppState, call_missing, current_targets, follow_changes, is_near, take_over_switches,
+};
 use crate::changes;
 #[cfg(feature = "clipboard")]
 use crate::clipboard::controller::ClipboardController;
@@ -61,6 +63,8 @@ use crate::windows_pipe::{UnixListener, clear_existing_socket};
 #[cfg(unix)]
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 const DEFAULT_PAIR_TIMEOUT_MS: u64 = 30_000;
+/// For the answers to [`Registry::ask_links`].
+const ANSWER_WAIT: Duration = Duration::from_millis(1200);
 /// Longer than Wi-Fi needs to find its network again and to get the same address.
 const ADDRESS_WAIT: Duration = Duration::from_secs(10);
 
@@ -273,15 +277,29 @@ fn dragged_files(files: &Rc<Files>) -> crate::kvm::carry::Files {
 
 /// After a change of the network. An address that is back soon, as after a short break of the Wi-Fi, did
 /// the links with it no harm: the system sends again what got lost.
-async fn end_cut_links(registry: Rc<RefCell<Registry>>) {
+///
+/// With a new address (`has_moved`), or another way to the device, the old one hardly comes back. And who is missing gets
+/// a call, also if the link ends only now, because the other side gave it up during a break that nobody noticed here.
+/// Without `asks` it is all about an adapter of a container or a VPN, and nobody hears from us.
+async fn look_at_links(app: Rc<AppState>, has_moved: bool, asks: bool) {
+    let registry = &app.link_ctx.registry;
+    let is_moved = |link: &ActiveLink| has_moved || is_near(&app, link.addr.ip());
+    registry
+        .borrow_mut()
+        .end_links(|link| link.is_cut() && is_moved(link));
     let cut = registry.borrow().cut_links();
-    if cut.is_empty() {
-        return;
+    if asks {
+        call_missing(&app, |_| true);
+        registry.borrow().ask_links(Duration::from_secs(1));
+        tokio::time::sleep(ANSWER_WAIT).await;
+        registry.borrow().ask_links(link::QUIET);
     }
-    tokio::time::sleep(ADDRESS_WAIT).await;
-    let is_over = |link: &ActiveLink| cut.contains(&link.id) && link.is_cut();
-    registry.borrow_mut().end_links(is_over);
-    debug!("looked again at {} links without an address", cut.len());
+    if !cut.is_empty() {
+        tokio::time::sleep(ADDRESS_WAIT).await;
+        let is_over = |link: &ActiveLink| cut.contains(&link.id) && link.is_cut();
+        registry.borrow_mut().end_links(is_over);
+        debug!("looked again at {} links without an address", cut.len());
+    }
 }
 
 #[expect(
@@ -462,6 +480,7 @@ async fn serve(
         tcp_port,
         udp_port: cfg.udp_port,
         udp_blocked: cfg.udp_port != 0 && !udp_listen,
+        missing_again: Notify::new(),
         adapters: Rc::clone(&adapters),
         extra_targets,
         discovery_targets_override: cfg.discovery_targets_override,
@@ -500,39 +519,58 @@ async fn serve(
         && std::env::var_os("DESKWEAVE_TEST_NETWORK").is_none();
     if !is_deaf {
         let app_watch = Rc::clone(&app);
-        tokio::task::spawn_local(netwatch::watch(initial_key_set, move |adapters, slept| {
-            let app_inner = Rc::clone(&app_watch);
-            async move {
-                if slept {
-                    (app_inner.link_ctx.registry.borrow_mut()).end_links(|_| true);
-                }
-                let registry = Rc::clone(&app_inner.link_ctx.registry);
-                tokio::task::spawn_local(end_cut_links(registry));
-                // Also with the same list: a program that asked while an address was away asks again.
-                (app_inner.link_ctx.registry.borrow().changes).mark(changes::SETTINGS);
-                let Some(adapters) = adapters else {
-                    return;
-                };
-                *app_inner.adapters.borrow_mut() = adapters;
-                let targets = current_targets(&app_inner);
-                if !targets.is_empty() {
-                    let _ = discovery::announce(
-                        &app_inner.udp_socket,
-                        &app_inner.link_ctx,
-                        app_inner.tcp_port,
-                        &targets,
-                    )
-                    .await;
-                }
-                #[cfg(feature = "mdns")]
-                {
-                    let mdns = app_inner.mdns.borrow().clone();
-                    if let Some(mdns) = mdns {
-                        mdns.announce().await;
+        let looks = Rc::new(RefCell::new(None::<tokio::task::JoinHandle<()>>));
+        tokio::task::spawn_local(netwatch::watch(
+            initial_key_set,
+            move |adapters, slept, is_ours| {
+                let (app_inner, last_look) = (Rc::clone(&app_watch), Rc::clone(&looks));
+                async move {
+                    if slept {
+                        (app_inner.link_ctx.registry.borrow_mut()).end_links(|_| true);
+                    }
+                    let has_moved = adapters.as_ref().is_some_and(|now| {
+                        let before = app_inner.adapters.borrow();
+                        now.iter().any(|a| !before.iter().any(|b| b.ip == a.ip))
+                    });
+                    // It starts when this waits for the first time: then the adapters are the new ones.
+                    // An address of the user's own can lie behind a VPN.
+                    let asks = is_ours || !app_inner.extra_targets.is_empty();
+                    let look = look_at_links(Rc::clone(&app_inner), has_moved, asks);
+                    // Only the newest look goes on: an address may have been back since the last one.
+                    let is_looking =
+                        (last_look.borrow().as_ref()).is_some_and(|look| !look.is_finished());
+                    if (asks || !is_looking)
+                        && let Some(last) = last_look.replace(Some(tokio::task::spawn_local(look)))
+                    {
+                        last.abort();
+                    }
+                    // Also with the same list: a program that asked while an address was away asks again.
+                    (app_inner.link_ctx.registry.borrow().changes).mark(changes::SETTINGS);
+                    let Some(adapters) = adapters else {
+                        return;
+                    };
+                    *app_inner.adapters.borrow_mut() = adapters;
+                    app_inner.missing_again.notify_one();
+                    let targets = current_targets(&app_inner);
+                    if !targets.is_empty() {
+                        let _ = discovery::announce(
+                            &app_inner.udp_socket,
+                            &app_inner.link_ctx,
+                            app_inner.tcp_port,
+                            &targets,
+                        )
+                        .await;
+                    }
+                    #[cfg(feature = "mdns")]
+                    {
+                        let mdns = app_inner.mdns.borrow().clone();
+                        if let Some(mdns) = mdns {
+                            mdns.announce().await;
+                        }
                     }
                 }
-            }
-        }));
+            },
+        ));
     }
 
     tokio::task::spawn_local(follow_changes(Rc::clone(&app)));

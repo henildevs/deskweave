@@ -15,7 +15,7 @@ use tokio::sync::{Notify, oneshot, watch};
 
 use crate::changes::{self, Changes};
 use crate::colour::{self, Colour};
-use crate::features::{self, Features};
+use crate::features::{self, COMPUTERS, Features};
 use crate::identity::Identity;
 #[cfg(feature = "kvm")]
 use crate::kvm::lane::RawLaneKeys;
@@ -150,6 +150,8 @@ pub struct ActiveLink {
     may_drive: Option<Rc<()>>,
     /// It sent something although we are not paired, and was told so.
     told: bool,
+    /// For [`link::ask_after`].
+    pub asks: Option<socket2::Socket>,
 }
 
 impl ActiveLink {
@@ -256,7 +258,7 @@ pub struct Registry {
     /// The number of each of them that still counts: a device can be unpaired and paired again meanwhile.
     new_pairings: HashMap<String, u64>,
     /// Gets each paired device that has ended its link, and where it was.
-    ended_tx: Option<UnboundedSender<(String, SocketAddr)>>,
+    ended_tx: Option<UnboundedSender<(String, SocketAddr, bool)>>,
     pub udp_ip_limiter: RateLimiter<IpAddr>,
     tcp_ip_limiter: RateLimiter<IpAddr>,
     /// Of its own, so that others never fill it.
@@ -265,6 +267,8 @@ pub struct Registry {
     pub announced_calls: AnnouncedCalls,
     /// Our own calls that have not failed.
     pub our_calls: RateLimiter<Claim>,
+    /// Those of them that did not say whom they are for.
+    pub our_unnamed_calls: RateLimiter<Claim>,
     /// Only calls from the device, and of these not the refused half of two crossed calls. The one
     /// above also counts our calls to it.
     pub incoming_id_limiter: RateLimiter<Claim>,
@@ -349,6 +353,7 @@ impl Registry {
             device_id_limiter: RateLimiter::new(),
             announced_calls: AnnouncedCalls::default(),
             our_calls: RateLimiter::new(),
+            our_unnamed_calls: RateLimiter::new(),
             incoming_id_limiter: RateLimiter::new(),
             pair_failures: PairFailures::new(),
             call_backs: PairFailures::new(),
@@ -366,6 +371,25 @@ impl Registry {
     pub fn allows(&self, device_id: &str, feature: &str) -> bool {
         let device = self.trust.get(device_id);
         device.is_some_and(|device| self.features.allows(device, feature))
+    }
+
+    /// The user sits there and does something that these devices should get. Those without a link are called.
+    pub fn want(&self, who: impl Fn(&TrustedDevice) -> bool) {
+        let is_missing = |device: &&TrustedDevice| !self.has_link(&device.device_id) && who(device);
+        let missing = self.trust.iter().filter(is_missing);
+        let mut devices = self.changes.wanted.devices.borrow_mut();
+        devices.extend(missing.map(|device| device.device_id.clone()));
+        if !devices.is_empty() {
+            self.changes.wanted.news.notify_one();
+        }
+    }
+
+    /// Not a phone: it sleeps, and people copy all day.
+    pub fn want_for_copy(&self) {
+        self.want(|device| {
+            COMPUTERS.contains(&device.device_type.as_str())
+                && self.features.may_send(device, packet::TYPE_CLIPBOARD)
+        });
     }
 
     /// Whether we send this device a packet. The link asks this for each one that goes out.
@@ -474,7 +498,7 @@ impl Registry {
         }
     }
 
-    pub fn set_ended_tx(&mut self, tx: UnboundedSender<(String, SocketAddr)>) {
+    pub fn set_ended_tx(&mut self, tx: UnboundedSender<(String, SocketAddr, bool)>) {
         self.ended_tx = Some(tx);
     }
 
@@ -684,6 +708,7 @@ impl Registry {
             listed: (meta.listed == current).then_some(meta.listed),
             may_drive: Some(may_drive),
             told: false,
+            asks: None,
         });
 
         self.changes.mark(changes::DEVICES);
@@ -736,12 +761,12 @@ impl Registry {
     }
 
     /// Before [`Self::remove_link`], if it was not we who ended this link.
-    pub fn link_lost(&self, device_id: &str, link_id: u64) {
+    pub fn link_lost(&self, device_id: &str, link_id: u64, is_broken: bool) {
         if let Some(link) = self.paired(device_id).and_then(|d| d.link.as_ref())
             && link.id == link_id
             && let Some(ref tx) = self.ended_tx
         {
-            let _ = tx.send((device_id.to_owned(), link.addr));
+            let _ = tx.send((device_id.to_owned(), link.addr, is_broken));
         }
     }
 
@@ -757,6 +782,14 @@ impl Registry {
 
     /// After sleep, or for those that stayed cut. They still look alive here, but the others can have
     /// given them up long ago, or nothing gets there any more.
+    /// See [`link::ask_after`].
+    pub fn ask_links(&self, quiet: Duration) {
+        let links = self.devices.values().filter_map(|d| d.link.as_ref());
+        links
+            .filter_map(|link| link.asks.as_ref())
+            .for_each(|socket| crate::link::ask_after(socket, quiet));
+    }
+
     pub fn end_links(&mut self, is_over: impl Fn(&ActiveLink) -> bool) {
         let linked = |d: &DeviceEntry| {
             let link = d.link.as_ref().filter(|link| is_over(link))?;
@@ -767,7 +800,7 @@ impl Registry {
             if let Some(link) = &self.devices[&device_id].link {
                 let _ = link.tx.send(LinkMsg::Close);
             }
-            self.link_lost(&device_id, link_id);
+            self.link_lost(&device_id, link_id, true);
             self.remove_link(&device_id, link_id);
         }
     }
@@ -1336,6 +1369,30 @@ mod tests {
     const HERE: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 1716);
     const NOWHERE: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 1716);
 
+    #[cfg(feature = "clipboard")]
+    #[test]
+    fn a_copy_calls_only_computers_that_may_get_it() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ours = identity::load_or_create(&tmp.path().join("a"), &tmp.path().join("b"));
+        let mut trust = TrustStore::load(tmp.path()).expect("load");
+        let [may, may_not, phone] = ["1", "2", "3"].map(|id| id.repeat(32));
+        let clipboard: &[&str] = &["clipboard"];
+        for (id, kind, allow) in [
+            (&may, "laptop", clipboard),
+            (&may_not, "laptop", &[]),
+            (&phone, "phone", clipboard),
+        ] {
+            let mut device = device(id, allow);
+            device.device_type = kind.to_owned();
+            trust.keep(device).wait().expect("save");
+        }
+        let registry = Registry::new(trust, &ours.expect("identity"), Rc::default());
+        registry.want_for_copy();
+        assert_eq!(registry.changes.wanted.devices.take(), [may].into());
+        registry.want(|device| device.device_id == phone);
+        assert_eq!(registry.changes.wanted.devices.take(), [phone].into());
+    }
+
     /// A linked device that lists every type, and all that hears of its packets.
     struct Probe {
         registry: Registry,
@@ -1839,7 +1896,7 @@ mod tests {
         let mut messages = std::iter::from_fn(|| probe.link.try_recv().ok());
         assert!(messages.any(|message| matches!(message, LinkMsg::Close)));
         assert!(probe.registry.trust.get(ID).is_some(), "still paired");
-        assert_eq!(ended.try_recv().map(|(id, _)| id), Ok(ID.to_owned()));
+        assert_eq!(ended.try_recv().map(|(id, ..)| id), Ok(ID.to_owned()));
         assert_eq!(ended.try_recv(), Err(TryRecvError::Empty), "called once");
     }
 

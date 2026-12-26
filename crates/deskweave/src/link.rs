@@ -35,6 +35,9 @@ pub const IDENTITY_TIMEOUT: Duration = Duration::from_secs(1);
 /// (`MILLIS_DELAY_BETWEEN_CONNECTIONS_TO_SAME_DEVICE`).
 pub const CALL_AGAIN_AFTER: Duration = Duration::from_millis(1100);
 
+/// See [`ask_after`].
+pub const QUIET: Duration = Duration::from_secs(30);
+
 /// Time for the other system to answer after [`LinkMsg::Check`]. Meanwhile this one sends again what
 /// got no answer, after about 0.2, 0.6 and 1.4 s.
 const ANSWER_WAIT: Duration = Duration::from_secs(3);
@@ -115,18 +118,25 @@ pub struct LinkContext {
     pub test_mode: bool,
 }
 
+/// The system asks the other side whether it is still there once nothing came for so long. To set it counts the silence
+/// before, too: a short time asks at once. A link that the other side has given up ends with the answer. Without one it
+/// ends as late as always.
+pub fn ask_after(socket: &socket2::Socket, quiet: Duration) {
+    let keepalive = TcpKeepalive::new()
+        .with_time(quiet)
+        .with_interval(Duration::from_secs(10))
+        .with_retries(3);
+    if let Err(e) = socket.set_tcp_keepalive(&keepalive) {
+        debug!("failed to set TCP keepalive: {e}");
+    }
+}
+
 pub fn configure_tcp(stream: &TcpStream) {
     if let Err(e) = stream.set_nodelay(true) {
         debug!("failed to set TCP_NODELAY: {e}");
     }
     let sock_ref = SockRef::from(stream);
-    let keepalive = TcpKeepalive::new()
-        .with_time(Duration::from_secs(30))
-        .with_interval(Duration::from_secs(10))
-        .with_retries(3);
-    if let Err(e) = sock_ref.set_tcp_keepalive(&keepalive) {
-        debug!("failed to set TCP keepalive: {e}");
-    }
+    ask_after(&sock_ref, QUIET);
     #[cfg(target_os = "linux")]
     if let Err(e) = sock_ref.set_tcp_user_timeout(Some(WRITE_WAIT)) {
         debug!("failed to set TCP_USER_TIMEOUT: {e}");
@@ -218,6 +228,7 @@ pub async fn call(
     addr: SocketAddr,
     id: &str,
     version: u16,
+    names_it: bool,
 ) -> bool {
     let its_call = (id.to_owned(), addr.ip().to_canonical());
     let claim = (id.to_owned(), sender);
@@ -233,13 +244,26 @@ pub async fn call(
         return true; // it has called us since we heard of it
     }
     let _ = (ctx.registry.borrow_mut().our_calls).limited(claim.clone(), now);
+    if !names_it {
+        let _ = (ctx.registry.borrow_mut().our_unnamed_calls).limited(claim.clone(), now);
+    }
     let target = Some((id.to_owned(), version));
-    let answered = connect_outgoing(Rc::clone(ctx), addr, target).await;
+    let answered = connect_outgoing(Rc::clone(ctx), addr, target, names_it).await;
     if !answered {
         // The device may be calling us, and there is no call of ours any more that it could cross.
         (ctx.registry.borrow_mut().our_calls).forget(&claim, now);
     }
     answered
+}
+
+/// Whether the second call, theirs, ends when both call at once. Each has the ID of its caller, and whether it says whom it
+/// is for. If only one says it, that one stays. Both sides must come to the same.
+fn gives_way(ours: (&str, bool), theirs: (&str, bool)) -> bool {
+    match (ours.1, theirs.1) {
+        (true, false) => true,
+        (false, true) => false,
+        _ => ours.0 < theirs.0,
+    }
 }
 
 /// For a call while there is one from or to another address with the same ID. That is the same
@@ -275,16 +299,18 @@ pub async fn call_again(
         !reg.device_id_limiter.recent(&claim, Instant::now()) && !reg.has_link(id)
     };
     if may_call {
-        call(ctx, sender, addr, id, version).await;
+        call(ctx, sender, addr, id, version, true).await;
     }
 }
 
 /// Connects out to `addr` (we become the TLS server).
+/// Only the device in `target` gets a link. The other side reads its ID before that, but only if we name it.
 /// Returns `false` if that failed before the device has shown who it is. A link goes on by itself.
 pub async fn connect_outgoing(
     ctx: Rc<LinkContext>,
     addr: SocketAddr,
     target: Option<(String, u16)>,
+    names_it: bool,
 ) -> bool {
     let stream = match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
         Ok(Ok(s)) => s,
@@ -307,7 +333,8 @@ pub async fn connect_outgoing(
     configure_tcp(&stream);
     let mut stream = stream;
 
-    let target_ref = target.as_ref().map(|(id, ver)| (id.as_str(), *ver));
+    let named = target.as_ref().filter(|_| names_it);
+    let target_ref = named.map(|(id, ver)| (id.as_str(), *ver));
     let conn_pkt = Packet::connection_identity(
         &ctx.identity.device_id,
         &ctx.identity.device_name,
@@ -458,7 +485,11 @@ pub async fn handle_incoming(
         let claim = (device_id.clone(), ip);
         let _ = reg.device_id_limiter.limited(claim.clone(), now);
         let targeted = pkt.body.contains_key("targetDeviceId");
-        let gives_way = ctx.identity.device_id < device_id || !targeted;
+        let ours = (
+            &*ctx.identity.device_id,
+            !reg.our_unnamed_calls.recent(&claim, now),
+        );
+        let gives_way = gives_way(ours, (&device_id, targeted));
         let is_elsewhere = reg.incoming_id_limiter.elsewhere(&claim, now)
             || (gives_way && reg.our_calls.elsewhere(&claim, now));
         let refused = (gives_way && reg.our_calls.recent(&claim, now))
@@ -585,6 +616,7 @@ async fn run_after_tls(
     // On Windows the usual limits stay.
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let (socket, wire) = ((), |()| None::<(bool, u64)>);
+    let asks = SockRef::from(tls_stream.get_ref().0).try_clone().ok();
     let (read_half, mut write_half) = tokio::io::split(tls_stream);
     let mut reader = BufReader::new(read_half);
 
@@ -705,9 +737,14 @@ async fn run_after_tls(
     let Some((link_id, _paired)) = ctx.registry.borrow_mut().add_link(meta, tx) else {
         return;
     };
+    if let Some(entry) = ctx.registry.borrow_mut().devices.get_mut(&device_id)
+        && let Some(link) = &mut entry.link
+    {
+        link.asks = asks;
+    }
 
     let ends = (&mut reader, &mut write_half);
-    let is_lost = carry(
+    let end = carry(
         &ctx,
         (&device_id, link_id),
         ends,
@@ -718,8 +755,8 @@ async fn run_after_tls(
     .await;
 
     let mut registry = ctx.registry.borrow_mut();
-    if is_lost {
-        registry.link_lost(&device_id, link_id);
+    if end != End::Ours {
+        registry.link_lost(&device_id, link_id, end == End::Broken);
     }
     registry.remove_link(&device_id, link_id);
     // Up to 4 MiB in small pieces waited for it, and maybe more in the channel. The system gets them back at once.
@@ -897,8 +934,17 @@ async fn next_line(
     }
 }
 
+/// How a link ended.
+#[derive(Debug, PartialEq, Eq)]
+enum End {
+    Ours,
+    /// The device has closed it, maybe for new lists. So it calls first.
+    Theirs,
+    Broken,
+}
+
 /// Reads and writes until the link ends. It always hears the device and [`LinkMsg::Close`], also while the device takes
-/// nothing. Returns whether the link was lost: else we have ended it.
+/// nothing.
 async fn carry(
     ctx: &LinkContext,
     (device_id, link_id): (&str, u64),
@@ -909,7 +955,7 @@ async fn carry(
     rx: &mut mpsc::UnboundedReceiver<LinkMsg>,
     wire: impl Fn() -> Option<(bool, u64)>,
     ours: SocketAddr,
-) -> bool {
+) -> End {
     // Lives outside the loop: `select!` may drop the read future halfway through a line.
     let (mut line_buf, mut is_rest) = (Vec::new(), false);
     let mut waiting = Waiting::new();
@@ -946,12 +992,16 @@ async fn carry(
                     }
                     Ok(ReadLine::TooLarge) => {
                         debug!("packet from {device_id} exceeded max length, closing link");
-                        return false;
+                        return End::Ours;
                     }
-                    Ok(ReadLine::Eof) => return true,
+                    Ok(ReadLine::Eof) => return End::Theirs,
                     Err(e) => {
                         debug!("read error on link {device_id}: {e}");
-                        return true;
+                        // Not each program says goodbye before it hangs up.
+                        return match e.kind() {
+                            io::ErrorKind::UnexpectedEof => End::Theirs,
+                            _ => End::Broken,
+                        };
                     }
                 }
             }
@@ -960,7 +1010,7 @@ async fn carry(
                     waiting.push(pkt);
                     if waiting.bytes > MAX_WAITING {
                         debug!("too much waits for {device_id}, it takes nothing");
-                        return true;
+                        return End::Broken;
                     }
                 }
                 Some(LinkMsg::Check) => {
@@ -974,7 +1024,7 @@ async fn carry(
                     if tokio::time::timeout(LAST_WORDS, last_words).await.is_err() {
                         debug!("{device_id} did not take all before the end of its link");
                     }
-                    return false;
+                    return End::Ours;
                 }
             },
             // Without anything that waits there is no timer.
@@ -984,11 +1034,11 @@ async fn carry(
                     Ok(Ok(())) => {}
                     Ok(Err(e)) => {
                         debug!("write error on link {device_id}: {e}");
-                        return true;
+                        return End::Broken;
                     }
                     Err(_elapsed) => {
                         debug!("{device_id} takes nothing any more");
-                        return true;
+                        return End::Broken;
                     }
                 }
             }
@@ -1003,7 +1053,7 @@ async fn carry(
                 // sends nothing then; a Mac may count it as no answer.
                 if wire() == Some((true, came_before)) && !netif::is_lost(ours) {
                     debug!("{device_id} does not answer any more");
-                    return true;
+                    return End::Broken;
                 }
             }
         }
@@ -1051,6 +1101,14 @@ mod tests {
         };
         let (server, client) = tokio::join!(accept, connect);
         (server, client, addr)
+    }
+
+    #[test]
+    fn of_two_calls_at_once_exactly_one_stays() {
+        for (one, two) in [(true, true), (true, false), (false, true), (false, false)] {
+            let (a, b) = (("a", one), ("b", two));
+            assert_ne!(gives_way(a, b), gives_way(b, a), "{a:?} {b:?}");
+        }
     }
 
     #[cfg(feature = "kvm")]
@@ -1245,7 +1303,7 @@ mod tests {
     struct Link {
         tx: mpsc::UnboundedSender<LinkMsg>,
         task: tokio::task::JoinHandle<()>,
-        ended: mpsc::UnboundedReceiver<(String, SocketAddr)>,
+        ended: mpsc::UnboundedReceiver<(String, SocketAddr, bool)>,
     }
 
     /// Long, because it only matters when a test fails, or on a slow computer.
@@ -1307,10 +1365,7 @@ mod tests {
         done.expect("somebody waits for ever");
     }
 
-    type Carried = (
-        mpsc::UnboundedSender<LinkMsg>,
-        tokio::task::JoinHandle<bool>,
-    );
+    type Carried = (mpsc::UnboundedSender<LinkMsg>, tokio::task::JoinHandle<End>);
 
     fn say(tx: &mpsc::UnboundedSender<LinkMsg>, packet: Packet) {
         assert!(tx.send(LinkMsg::Send(packet)).is_ok());
@@ -1343,7 +1398,7 @@ mod tests {
             tokio::time::sleep(9 * WRITE_WAIT).await;
             let start = tokio::time::Instant::now();
             say(&tx, Packet::ping(Some("one more")));
-            assert!(task.await.expect("no panic"), "lost, so it is called again");
+            assert_eq!(task.await.expect("no panic"), End::Broken);
             let after = start.elapsed();
             assert!(
                 after >= WRITE_WAIT && after < WRITE_WAIT * 7 / 6,
@@ -1372,7 +1427,7 @@ mod tests {
                     let last = last.expect("a packet");
                     assert_eq!(last.packet_type, packet::TYPE_PAIR);
                 }
-                assert!(!task.await.expect("no panic"), "we have ended it");
+                assert_eq!(task.await.expect("no panic"), End::Ours);
                 let after = start.elapsed();
                 let expected = if reads { LAST_WORDS / 2 } else { LAST_WORDS };
                 assert!(after >= expected && after < expected * 5 / 4, "{after:?}");
@@ -1468,7 +1523,7 @@ mod tests {
                 }
                 let after = [0, 1, 2, 3, 5].map(|n| i64::from(LAST + n));
                 assert_eq!(got, [&[1], &after[..]].concat());
-                assert!(!task.await.expect("no panic"));
+                assert_eq!(task.await.expect("no panic"), End::Ours);
                 tokio::time::resume();
             }
         };
@@ -1824,7 +1879,7 @@ mod tests {
             assert!(carried.is_err(), "it goes on");
             assert_eq!(ctx.registry.borrow().devices[&id].pings_received, 2);
             assert!(tx.send(LinkMsg::Close).is_ok());
-            assert!(!task.await.expect("no panic"), "we have ended it");
+            assert_eq!(task.await.expect("no panic"), End::Ours);
             tokio::time::resume();
         };
         in_time(async {
@@ -1849,7 +1904,7 @@ mod tests {
             let ends = tokio::time::timeout(LONG, link.task).await;
             ends.expect("the link ends").expect("no panic");
             assert!(!ctx.registry.borrow().has_link(&id));
-            assert_eq!(link.ended.try_recv(), Ok((id, addr)), "called again");
+            assert_eq!(link.ended.try_recv(), Ok((id, addr, true)), "called again");
         };
         tokio::task::LocalSet::new().run_until(test).await;
     }
@@ -1968,7 +2023,7 @@ mod tests {
         tokio::select! {
             _ = link => {
                 assert!(!ctx.registry.borrow().has_link(&id));
-                assert_eq!(ended.recv().await, Some((id, it.addr)), "called again");
+                assert_eq!(ended.recv().await, Some((id, it.addr, true)), "called again");
                 return Some(start.elapsed());
             }
             () = later => {}

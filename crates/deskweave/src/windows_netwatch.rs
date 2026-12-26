@@ -115,12 +115,12 @@ impl Drop for Changes {
     }
 }
 
-pub async fn wait_and_drain(changes: &Changes) -> io::Result<()> {
+pub async fn wait_and_drain(changes: &Changes) -> io::Result<bool> {
     tokio::select! {
         () = changes.news.notified() => {}
         () = WAKING.notified() => {}
     }
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -142,7 +142,7 @@ mod tests {
         let (tell, mut told) = tokio::sync::mpsc::unbounded_channel();
         assert!(!has_woken());
         call(PBT_APMRESUMEAUTOMATIC);
-        let watch = watch(same, |_, has_woken| {
+        let watch = watch(same, |_, has_woken, _| {
             let _ = tell.send(has_woken);
             std::future::ready(())
         });

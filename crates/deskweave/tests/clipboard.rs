@@ -736,6 +736,31 @@ fn outgoing_sends_clipboard_once() {
 }
 
 #[test]
+fn a_missing_computer_is_called_when_something_is_copied() {
+    let Some((mode, _guard)) = alone("a_missing_computer_is_called_when_something_is_copied")
+    else {
+        return;
+    };
+    let tmp = DaemonGuard::new_temp();
+    common::save_device(&tmp, "laptop", &["clipboard"], Ipv4Addr::LOCALHOST);
+    let there = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("listen");
+    there.set_nonblocking(true).expect("nonblocking");
+    let options = DaemonOptions {
+        discovery_targets: there.local_addr().expect("address").to_string(),
+        ..DaemonOptions::default()
+    };
+    let _daemon = DaemonGuard::start_in(tmp, options);
+    thread::sleep(Duration::from_secs(1));
+    assert!(there.accept().is_err(), "nothing was copied yet");
+    let mut copies = 0;
+    wait_until("a call", || {
+        copies += 1;
+        write_system_clipboard(&mode, &format!("copy {copies}"));
+        there.accept().is_ok()
+    });
+}
+
+#[test]
 fn off_ignores_incoming_and_outgoing() {
     let Some((mode, _guard)) = alone("off_ignores_incoming_and_outgoing") else {
         return;

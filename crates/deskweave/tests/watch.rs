@@ -726,3 +726,59 @@ fn a_pause_wins_over_everything_and_forgets_nothing() {
     assert!(is_paused(&daemon));
     assert_eq!(state(&daemon), "paused");
 }
+
+/// Somebody sits there when the app opens. A device that is not here is called then, but not each time.
+#[test]
+fn who_is_missing_is_called_when_the_app_opens() {
+    let tmp = DaemonGuard::new_temp();
+    common::save_phone(&tmp, Ipv4Addr::LOCALHOST);
+    let phone = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("listen");
+    phone.set_nonblocking(true).expect("nonblocking");
+    let options = DaemonOptions {
+        discovery_targets: phone.local_addr().expect("address").to_string(),
+        ..DaemonOptions::default()
+    };
+    let daemon = DaemonGuard::start_in(tmp, options);
+    let calls = |within| {
+        let until = std::time::Instant::now() + within;
+        let mut calls = 0;
+        while std::time::Instant::now() < until {
+            calls += usize::from(phone.accept().is_ok());
+            thread::sleep(std::time::Duration::from_millis(20));
+        }
+        calls
+    };
+    let second = std::time::Duration::from_secs(1);
+    assert_eq!(calls(2 * second), 0, "nobody is there");
+    for _ in 0..10 {
+        drop(Watcher::start(&daemon, json!({})).expect("watch"));
+    }
+    assert_eq!(calls(3 * second), 1);
+}
+
+#[cfg(feature = "files")]
+#[test]
+fn a_missing_device_is_called_when_a_file_is_to_go_to_it() {
+    let tmp = DaemonGuard::new_temp();
+    let file = tmp.path().join("a.txt");
+    std::fs::write(&file, "a").expect("write");
+    let id = common::save_device(
+        &tmp,
+        "laptop",
+        &[deskweave::features::FILES_SEND],
+        Ipv4Addr::LOCALHOST,
+    );
+    let there = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("listen");
+    there.set_nonblocking(true).expect("nonblocking");
+    let options = DaemonOptions {
+        discovery_targets: there.local_addr().expect("address").to_string(),
+        ..DaemonOptions::default()
+    };
+    let daemon = DaemonGuard::start_in(tmp, options);
+    thread::sleep(std::time::Duration::from_secs(1));
+    assert!(there.accept().is_err(), "nobody asked for it yet");
+    let answer = daemon.run_cli(&["send", &id, file.to_str().expect("path")]);
+    let said = String::from_utf8_lossy(&answer.stderr);
+    assert!(said.contains("not connected"), "{said}");
+    wait_until("a call", || there.accept().is_ok());
+}

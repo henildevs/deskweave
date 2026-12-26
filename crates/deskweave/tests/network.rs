@@ -9,13 +9,10 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
+use common::peer::{RawLinkPeer, make_cert_with_cn};
+#[cfg(target_os = "linux")]
 use common::watcher::Watcher;
 use common::{DaemonGuard, DaemonOptions, free_udp_port};
-#[cfg(target_os = "linux")]
-use deskweave::{
-    identity,
-    trust::{TrustStore, TrustedDevice},
-};
 use deskweave::{mdns, netif};
 use serde_json::Value;
 #[cfg(target_os = "linux")]
@@ -144,27 +141,8 @@ fn network_change_linux_announces_on_new_dummy_interface() {
 
     // Two phones paired earlier: one was last seen in the network that comes up, one elsewhere.
     let tmp = DaemonGuard::new_temp();
-    let mut trust = TrustStore::load(&tmp.path().join("data")).expect("trust store");
     for address in [[10, 77, 0, 7], [10, 78, 0, 7]] {
-        let (device_id, _, cert_pem, _) = identity::generate_self_signed().expect("certificate");
-        let cert_der = identity::parse_cert_pem(&cert_pem).expect("parse");
-        let phone = TrustedDevice {
-            device_id,
-            device_name: "Phone".to_owned(),
-            device_type: "phone".to_owned(),
-            protocol_version: 8,
-            cert_der: cert_der.to_vec(),
-            cert_pem,
-            paired_at: 0,
-            last_address: Some(address.into()),
-            allow: Some(Vec::new()),
-            label: None,
-            colour: None,
-            own_colour: None,
-            last_seen: None,
-            follows: false,
-        };
-        trust.keep(phone).wait().expect("save");
+        common::save_phone(&tmp, address.into());
     }
 
     let mdns_port = free_udp_port();
@@ -226,9 +204,11 @@ fn network_change_linux_announces_on_new_dummy_interface() {
         let status = std::process::Command::new("sudo").args(args).status();
         assert!(status.expect("run sudo ip").success());
     };
-    // The daemon waits 2 s and then 10 s.
+    // The daemon waits up to 3 s and then 11 s.
     let limit = 3 * common::WAIT_TIMEOUT;
-    let looked = "looked again at 1 links";
+    common::wait_for("a call to the phone in that network", limit, || {
+        logged("outgoing TCP connect to 10.77.0.7:") > 0
+    });
     common::wait_until("connected", is_connected);
     address("add", "10.79.0.1/24");
     common::wait_until("the new address is used", || logged("10.79.0.255:1716") > 0);
@@ -240,9 +220,17 @@ fn network_change_linux_announces_on_new_dummy_interface() {
     common::wait_until("the change", || logged("network changed") > changes);
     address("add", "10.77.0.1/24");
     common::wait_until("here again", is_connected);
-    common::wait_for("the second look", limit, || logged(looked) == 1);
+    common::wait_until("a look at that", || logged("network changed") > changes + 1);
     assert!(is_connected());
     assert_eq!(logged("disconnected"), 0, "it was a short break");
+
+    // Away at both looks, but back in between, as in a bad Wi-Fi.
+    for (what, seconds) in [("del", 6), ("add", 4), ("del", 6), ("add", 1)] {
+        address(what, "10.77.0.1/24");
+        std::thread::sleep(Duration::from_secs(seconds));
+    }
+    assert!(is_connected());
+    assert_eq!(logged("disconnected"), 0, "it was not away all the time");
 
     // Away for a moment only: the list is the same afterwards. An app that asked meanwhile is told.
     watcher.lines();
@@ -255,12 +243,152 @@ fn network_change_linux_announces_on_new_dummy_interface() {
     drop(cleanup);
     common::wait_until("gone with the network", || !is_connected());
     common::wait_for("the link is over", limit, || logged("disconnected") == 1);
+    assert_eq!(logged("outgoing TCP connect to 10.78.0.7:"), 0);
 
     for line in d.stderr_text().lines() {
         if line.contains("network changed") || line.contains("10.77.0.255:1716") {
             println!("ran: {line}");
         }
     }
+}
+
+/// Docker and VPNs come and go. Nobody must hear of that, least of all a phone that sleeps.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_network_of_containers_sends_nothing_to_a_phone() {
+    if std::env::var("DESKWEAVE_TEST_NETCHANGE").as_deref() != Ok("1") {
+        println!("skipped: set DESKWEAVE_TEST_NETCHANGE=1");
+        return;
+    }
+    let _addresses = ADDRESSES.lock().unwrap_or_else(PoisonError::into_inner);
+    let sudo = |line: &str| {
+        let output = std::process::Command::new("sudo")
+            .args(line.split(' '))
+            .output()
+            .expect("run sudo");
+        assert!(output.status.success(), "{line}");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    const PHONE: &str = "00000000000000000000000000000078";
+    let d = DaemonGuard::start(DaemonOptions {
+        hears_network: true,
+        ..DaemonOptions::default()
+    });
+    let cert = make_cert_with_cn(PHONE);
+    let phone = RawLinkPeer::connect(&d, PHONE, "Phone", common::capabilities(), cert);
+    d.wait_for_link(PHONE);
+    let address = phone.below.local_addr().expect("address");
+    let port = address.as_socket().expect("an address").port();
+    // It only counts.
+    let rule = format!("INPUT -i lo -p tcp --dport {port}");
+    sudo(&format!("iptables -I {rule}"));
+    let packets = || {
+        let rules = sudo("iptables -nvxL INPUT");
+        let ours = rules
+            .lines()
+            .find(|line| line.contains(&format!("dpt:{port}")));
+        let count = ours.and_then(|line| line.split_whitespace().next()?.parse::<u64>().ok());
+        count.expect("a count")
+    };
+    let come_and_go = |name: &str, times| {
+        for _ in 0..times {
+            sudo(&format!("ip link add {name} type dummy"));
+            sudo(&format!("ip addr add 10.75.0.1/24 dev {name}"));
+            sudo(&format!("ip link set {name} up"));
+            std::thread::sleep(Duration::from_secs(3));
+            sudo(&format!("ip link del {name}"));
+            std::thread::sleep(Duration::from_secs(3));
+        }
+    };
+    let looks = || {
+        d.stderr_text()
+            .matches("did not change adapter set")
+            .count()
+    };
+    std::thread::sleep(Duration::from_secs(3));
+    let before = packets();
+    come_and_go("docker7", 3);
+    let (after, looks) = (packets(), looks());
+    // So that this count can fail.
+    come_and_go("dw3", 1);
+    let with_ours = packets();
+    // It asks once, and then as rarely as always. With the short time still set it would ask every 10 s.
+    std::thread::sleep(Duration::from_secs(22));
+    let later = packets() - with_ours;
+    sudo(&format!("iptables -D {rule}"));
+    assert!(looks >= 3, "{looks} looks");
+    assert_eq!(after, before);
+    assert!(with_ours > after);
+    assert!(later <= 1, "{later} packets later");
+    println!("ran: {} packets for a network of ours", with_ours - after);
+}
+
+/// The other side gave the link up while nothing could pass, and this one did not notice. Without a question it would
+/// believe in it for 30 s more.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_change_of_the_network_ends_a_link_that_the_other_side_has_given_up() {
+    if std::env::var("DESKWEAVE_TEST_NETCHANGE").as_deref() != Ok("1") {
+        println!("skipped: set DESKWEAVE_TEST_NETCHANGE=1");
+        return;
+    }
+    let _addresses = ADDRESSES.lock().unwrap_or_else(PoisonError::into_inner);
+    let sudo = |line: &str| {
+        let status = std::process::Command::new("sudo")
+            .args(line.split(' '))
+            .status();
+        status.expect("run sudo").success()
+    };
+    const PHONE: &str = "00000000000000000000000000000077";
+    struct Cleanup<F: Fn()>(F);
+    impl<F: Fn()> Drop for Cleanup<F> {
+        fn drop(&mut self) {
+            (self.0)();
+        }
+    }
+
+    let d = DaemonGuard::start(DaemonOptions {
+        hears_network: true,
+        ..DaemonOptions::default()
+    });
+    let cert = make_cert_with_cn(PHONE);
+    let mut phone = RawLinkPeer::connect(&d, PHONE, "Phone", common::capabilities(), cert);
+    d.wait_for_link(PHONE);
+
+    let port = phone.below.local_addr().expect("address");
+    let port = port.as_socket().expect("an address").port();
+    // Else our last packet still waits for its answer, and brings the no when it comes again.
+    std::thread::sleep(Duration::from_millis(500));
+    let rule = format!("INPUT -i lo -p tcp --sport {port} -j DROP");
+    let _cleanup = Cleanup(|| {
+        sudo("ip link del dw1");
+        sudo(&format!("iptables -D {rule}"));
+    });
+    assert!(sudo(&format!("iptables -I {rule}")));
+    // It says its end only once.
+    phone
+        .below
+        .set_linger(Some(Duration::ZERO))
+        .expect("linger");
+    phone.hang_up();
+    drop(phone);
+    assert!(sudo(&format!("iptables -D {rule}")));
+    let is_connected = || d.stderr_text().matches("disconnected").count() == 0;
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(is_connected(), "it cannot know that yet");
+
+    let begin = Instant::now();
+    for line in [
+        "link add dw1 type dummy",
+        "addr add 10.76.0.1/24 dev dw1",
+        "link set dw1 up",
+    ] {
+        assert!(sudo(&format!("ip {line}")), "{line}");
+    }
+    common::wait_for("the end of the link", Duration::from_secs(12), || {
+        !is_connected()
+    });
+    println!("ran: the link ended after {:?}", begin.elapsed());
 }
 
 #[cfg(target_os = "macos")]

@@ -14,6 +14,7 @@ as a new user (26 December 2026). The look stays as it is (plan 06); what change
 | **21d** | A word when files have arrived, and when some did not, also with the app closed |
 | **21e** | The pointer does not go over by accident, above all not in a game |
 | **21f** | Small things |
+| **21g** | A file that is on its way waits for a computer that is away for a while, and goes on |
 
 The order follows what people complain about most with programs of this kind. At the top, by far: "it says connected, but the pointer does not go
 over, and nothing says why", mostly because Scroll Lock was on. That is 21a. Each later part gets its details here before its code.
@@ -122,6 +123,10 @@ What a person sees: open the lid, and the other computer is there before the han
   side, or the desktop stopped telling us of copies; then the line on the map says "The clipboard is stuck". First find out whether it can happen.
 - **Measured:** seconds until the first crossing works again, a table of system, direction and cause, before and after. By a script where that can be
   done in a container or on GitHub's machines, by hand where a real lid is needed.
+- **Decided:** a missing computer is called when the network changes, when the app opens, when something is copied that is shared, and when a file is to
+  go. Not when the pointer pushes at the edge: for that Weave would have to watch the pointer while nobody is there.
+- **What remains:** a break somewhere in the middle of the network, that neither computer notices. If it lasts longer than about two minutes, they find
+  each other within 2 minutes after it, and after half an hour within 10: only for this a missing computer hears from us on a clock.
 
 ## 21d: files say when they are there
 
@@ -149,6 +154,10 @@ Smallest first. **Measured** by the drawn tests, each with a situation of its ow
 - The help says where new versions are, without asking anybody by itself.
 - What an absent computer may do, and its name, can be changed before it is back.
 - The text size of the system counts.
+
+## 21g: a file waits for the computer
+
+Moved to plan 22 (`22-files-arrive.md`).
 
 ## Tests
 

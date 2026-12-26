@@ -58,6 +58,7 @@ mod mac_session;
 #[cfg(feature = "mdns")]
 pub mod mdns;
 mod memory;
+pub mod missing;
 pub mod netif;
 pub mod netwatch;
 #[cfg(feature = "notifications")]

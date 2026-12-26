@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr, SocketAddrV4};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
@@ -17,7 +18,7 @@ use crate::clipboard::controller::ClipboardController;
 use crate::colour::Colour;
 use crate::devices::Registry;
 use crate::discovery;
-use crate::features::{self, Feature, Features, Reason, Refusal};
+use crate::features::{self, COMPUTERS, Feature, Features, Reason, Refusal};
 #[cfg(feature = "files")]
 use crate::files::Files;
 use crate::identity::{self, Config};
@@ -25,11 +26,12 @@ use crate::identity::{self, Config};
 use crate::kvm::FOLLOWS;
 #[cfg(feature = "kvm")]
 use crate::kvm::service::KvmService;
-use crate::link::{CALL_AGAIN_AFTER, LinkContext};
+use crate::link::{self, CALL_AGAIN_AFTER, LinkContext};
 use crate::login::Login;
 #[cfg(feature = "mdns")]
 use crate::mdns::Mdns;
 use crate::memory::release_memory;
+use crate::missing::Missing;
 use crate::netif::Adapter;
 #[cfg(feature = "notifications")]
 use crate::notify;
@@ -63,6 +65,8 @@ pub struct AppState {
     /// The system or another program keeps that port, so we do not hear when others search.
     pub udp_blocked: bool,
     pub adapters: Rc<RefCell<Vec<Adapter>>>,
+    /// A computer that is missing can perhaps be called again: another network, or the end of a pause.
+    pub missing_again: Notify,
     pub extra_targets: Vec<SocketAddrV4>,
     pub discovery_targets_override: Option<Vec<SocketAddr>>,
     #[cfg(feature = "mdns")]
@@ -332,6 +336,9 @@ pub async fn set_paused(app: &Rc<AppState>, paused: bool) -> Result<Option<Reaso
         }
         saving.into_iter().collect()
     };
+    if !paused {
+        app.missing_again.notify_one();
+    }
     change_rights(app, &devices, &ids, !paused, Vec::new(), &change).await
 }
 
@@ -457,51 +464,154 @@ async fn link_again(
     true
 }
 
+/// Those that [`Registry::want`] has named. But nobody is called at each word that is copied.
+fn call_wanted(app: &Rc<AppState>, last_calls: &mut HashMap<String, Instant>) {
+    let mut wanted = app.link_ctx.registry.borrow().changes.wanted.devices.take();
+    last_calls.retain(|_, at| at.elapsed() < Duration::from_secs(5));
+    wanted.retain(|device| !last_calls.contains_key(device));
+    call_missing(app, |device| wanted.contains(device));
+    last_calls.extend(wanted.into_iter().map(|device| (device, Instant::now())));
+}
+
+/// Calls each of these paired devices that has no link and was near the last time.
+pub fn call_missing(app: &Rc<AppState>, who: impl Fn(&str) -> bool) {
+    let registry = app.link_ctx.registry.borrow();
+    for (device, ip) in registry
+        .trust
+        .iter()
+        .filter_map(|d| Some((&d.device_id, IpAddr::V4(d.last_address?))))
+    {
+        if who(device) && !registry.has_link(device) && is_near(app, ip) {
+            let address = SocketAddr::new(ip, packet::UDP_PORT);
+            tokio::task::spawn_local(call_device(Rc::clone(app), device.to_owned(), address));
+        }
+    }
+}
+
+pub fn is_near(app: &AppState, ip: IpAddr) -> bool {
+    app.discovery_targets_override.is_some()
+        || matches!(ip.to_canonical(), IpAddr::V4(ip)
+            if discovery::is_near(&app.adapters.borrow(), &app.extra_targets, ip))
+}
+
+/// Those of the computers that are due hear where we are. It is enough: by now both sides have ended the dead link.
+async fn call_long_missing(app: &Rc<AppState>, missing: &mut Missing) {
+    for device in missing.take_due(Instant::now()) {
+        let trusted = app.link_ctx.registry.borrow().trust.get(&device).cloned();
+        let address = trusted.and_then(|trusted| trusted.last_address);
+        let Some(ip) = address.map(IpAddr::V4) else {
+            missing.forget(&device);
+            continue;
+        };
+        if app.features.is_paused() || !is_near(app, ip) {
+            missing.rest(&device);
+            continue;
+        }
+        let to = Some(SocketAddr::new(ip, packet::UDP_PORT));
+        if !link_again(Rc::clone(app), device.clone(), to, Duration::ZERO).await {
+            missing.forget(&device);
+        }
+    }
+}
+
+/// Tells the device where we are, so that it calls. If it still believes in a dead link it does not listen to that, but
+/// a call of ours ends that link, once we have shown who we are. Returns `false` if it has a link already.
+async fn call_device(app: Rc<AppState>, device: String, address: SocketAddr) -> bool {
+    let (id, to) = (device.clone(), Some(address));
+    if !link_again(Rc::clone(&app), id, to, Duration::ZERO).await {
+        return false;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Its first port has the number of discovery. A test has targets of its own, or none: at 1716 a real Weave may run.
+    let port = match &app.discovery_targets_override {
+        Some(targets) => targets.first().map(SocketAddr::port),
+        None => Some(packet::TCP_PORT_MIN),
+    };
+    let Some(port) = port else { return true };
+    let address = SocketAddr::new(address.ip().to_canonical(), port);
+    let trusted = {
+        let mut registry = app.link_ctx.registry.borrow_mut();
+        let claim = (device.clone(), address.ip());
+        // An event and a broken link can both ask for this call.
+        let is_called =
+            registry.has_link(&device) || registry.device_id_limiter.limited(claim, Instant::now());
+        let trusted = registry.trust.get(&device).filter(|_| !is_called);
+        trusted.map(|trusted| trusted.protocol_version)
+    };
+    if let Some(version) = trusted {
+        // Nothing was heard from there, and in another network a stranger can have this address.
+        link::call(
+            &app.link_ctx,
+            address.ip(),
+            address,
+            &device,
+            version,
+            false,
+        )
+        .await;
+    }
+    true
+}
+
 /// After sleep or a break in the network one side can believe in the dead link for a minute, and does
-/// not listen to the other. So there is one more call soon, and two after that minute: it began when the
-/// last packet came there, up to 12 s before we gave up the link. A device that is away for longer calls
-/// us when it is back. If a firewall or a taken UDP port here stops that, the two stay apart until
-/// somebody looks for devices in the app or one of them starts anew.
-const LOST_CALLS: [Duration; 4] = [
+/// not listen to the other, only to a call that gets through. So a broken link is called at once, there is
+/// one more call soon, and some until that minute is over: it began when the last packet came there, up to
+/// 12 s before we gave up the link. A device that is away for longer calls us when it is back. If a firewall or
+/// a taken UDP port here stops that, the two stay apart until the network changes, somebody opens the app,
+/// copies or sends something, or one of them starts anew.
+const LOST_CALLS: [Duration; 5] = [
     // The other side announces itself, but maybe a firewall here stops that. Then only we can make
     // the link, so we do the same a moment later.
     CALL_AGAIN_AFTER.saturating_mul(2),
     Duration::from_secs(12),
-    Duration::from_secs(48),
+    Duration::from_secs(24),
+    Duration::from_secs(24),
     Duration::from_secs(12),
 ];
 
-async fn call_lost_device(app: Rc<AppState>, device: String, address: SocketAddr) {
+/// Returns whether it is a computer that may still be missing after all these calls.
+async fn call_lost_device(
+    app: Rc<AppState>,
+    device: String,
+    address: SocketAddr,
+    is_broken: bool,
+) -> bool {
     let last = |reg: &Registry| {
         reg.paired(&device)
             .map(|d| (d.last_connected, d.link.is_some()))
     };
     let Some((lost, _)) = last(&app.link_ctx.registry.borrow()) else {
-        return;
+        return false;
     };
-    for wait in LOST_CALLS {
-        tokio::time::sleep(wait).await;
+    // Not a device that takes each link and drops it: the calls would follow each other without a pause.
+    let has_lived = lost.is_some_and(|since| since.elapsed() > LOST_CALLS[0]);
+    let at_once = (is_broken && has_lived).then_some(Duration::ZERO);
+    // A call to nobody takes some seconds itself. The next one comes at its time all the same. But after a sleep of this
+    // computer not all of them follow at once.
+    let mut at = tokio::time::Instant::now();
+    for wait in at_once.into_iter().chain(LOST_CALLS) {
+        at += wait;
+        tokio::time::sleep_until(at).await;
+        if at.elapsed() > LOST_CALLS[1] {
+            at = tokio::time::Instant::now();
+        }
         match last(&app.link_ctx.registry.borrow()) {
             Some((_, true)) => {}
             Some((at, false)) if at == lost => {
-                let is_near = match address.ip().to_canonical() {
-                    IpAddr::V4(ip) => {
-                        discovery::is_near(&app.adapters.borrow(), &app.extra_targets, ip)
-                    }
-                    IpAddr::V6(_) => false,
-                };
-                if !is_near && app.discovery_targets_override.is_none() {
+                if !is_near(&app, address.ip()) {
                     continue;
                 }
             }
             // Unpaired, or it was back and is lost again: that loss has its own calls.
-            _ => return,
+            _ => return false,
         }
-        let address = Some(address);
-        if !link_again(Rc::clone(&app), device.clone(), address, Duration::ZERO).await {
-            return;
+        if !call_device(Rc::clone(&app), device.clone(), address).await {
+            return false;
         }
     }
+    let registry = app.link_ctx.registry.borrow();
+    let kind = registry.trust.get(&device).map(|d| d.device_type.as_str());
+    is_broken && kind.is_some_and(|kind| COMPUTERS.contains(&kind))
 }
 
 /// Until plan 05c one switch counted for all devices. Once, each device that has no choice of its
@@ -661,9 +771,14 @@ pub async fn follow_changes(app: Rc<AppState>) {
             }
         });
     }
+    let wanted = Rc::clone(&app.link_ctx.registry.borrow().changes.wanted);
+    let mut last_calls = HashMap::new();
+    let mut missing = Missing::default();
+    let (missing_tx, mut still_missing) = tokio::sync::mpsc::unbounded_channel();
     // It may have ended before it gave way.
     give_way(&app).await;
     loop {
+        let next = missing.next();
         tokio::select! {
             () = coloured.notified() => give_way(&app).await,
             () = unpaired.notified() => {
@@ -674,8 +789,19 @@ pub async fn follow_changes(app: Rc<AppState>) {
                 let _one_at_a_time = app.changing.lock().await;
                 apply_settings(&app, &[], false).await;
             }
-            Some((device, address)) = ended.recv() => {
-                tokio::task::spawn_local(call_lost_device(Rc::clone(&app), device, address));
+            Some(device) = still_missing.recv() => missing.add(device, Instant::now()),
+            () = app.missing_again.notified() => missing.go_on(Instant::now()),
+            () = tokio::time::sleep_until(next.unwrap_or_else(Instant::now).into()), if next.is_some() => {
+                call_long_missing(&app, &mut missing).await;
+            }
+            () = wanted.news.notified() => call_wanted(&app, &mut last_calls),
+            Some((device, address, is_broken)) = ended.recv() => {
+                let (app, missing_tx) = (Rc::clone(&app), missing_tx.clone());
+                tokio::task::spawn_local(async move {
+                    if call_lost_device(app, device.clone(), address, is_broken).await {
+                        let _ = missing_tx.send(device);
+                    }
+                });
             }
         }
     }
