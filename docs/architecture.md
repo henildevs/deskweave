@@ -17,7 +17,7 @@ One app that does what TwinDesk does for computers and Android phones (see
 
 | Tier | Platform | Notes |
 |---|---|---|
-| 1 | Linux x86-64: X11, and Wayland on GNOME 45+, KDE Plasma 6.1+, wlroots (sway, Hyprland) | Main development platform |
+| 1 | Linux x86-64: X11, and Wayland on GNOME 46 and 48+, KDE Plasma 6.1+, wlroots (sway, Hyprland) | Main development platform |
 | 1 | macOS 13+ on Intel (`x86_64-apple-darwin`) | macOS 26 is the last Intel release. Rust has this target at Tier 2 since 1.90, so our CI is the safety net. |
 | 1 | Android 10+ and LineageOS 18.1+ phones | Through the stock **KDE Connect** app (F-Droid build, no Google services) and ADB. We write no phone app. |
 | 1 | Windows 11 (`x86_64-pc-windows-msvc`) | Windows on ARM runs the same programs; the tests run there after a merge. Windows 10 should work, but nothing tests it (plan 19). |
@@ -168,9 +168,7 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
      sleeping at 0 CPU. At home the tap only looks, at motion without a button. While a neighbour may get
      dragged files, it also sees the left button and motion with it, and never a key; at a press it reads
      how often the pasteboard of drags has changed, not what is on it (plan 07c).
-  2. Linux, watching the edges where the library uses a portal only (GNOME 47, 51.0 and 51.1, Hyprland; KDE 5.27 at the start): zbus may start short-lived tokio blocking-pool
-     threads while connecting to D-Bus; X11 and wlroots stay at one thread. (Those threads exit
-     after 1 s idle; the budget's thread check stays as it is.)
+  2. None any more: on Linux no way of watching the edges needs a thread (plan 04g, step 2).
   3. While the files feature uses the disk, and for one second after, that work runs in tokio's
      blocking pool: at most one job at a time per transfer, two when sending.
      Besides transfers of files and folders that is the clean-up when it is turned on, the check of a
@@ -186,7 +184,7 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   Nothing else may add a thread.
 - **Async:** `tokio` with the `current_thread` runtime only. Enable only the tokio features a
   plan lists. Do no blocking work on the runtime thread. The blocking
-  pool is only for exceptions 2 to 4.
+  pool is only for exceptions 3 and 4.
 - **No polling** where an event source exists. No timer ticks faster than once per second
   unless a plan says so. The planned exceptions: macOS has no clipboard-change event, so a
   500 ms pasteboard check runs while clipboard sync is on and a clipboard peer is connected
@@ -340,7 +338,7 @@ The milestone that first needs a library pins its exact version. These are the d
 | TLS | `rustls` 0.23 + `ring`, `tokio-rustls`, `x509-cert` | Section 4.2 |
 | mDNS | decided in plan 02b | `mdns-sd` runs its own thread, which breaks the one-thread daemon. UDP broadcast covers discovery until then. |
 | X.509 parsing | `rustls`, `x509-cert` | Public key from what rustls checks the signature with, subject CN with `x509-cert`; for pinning and the verification code |
-| Input capture and emulation | `input-capture` from Lan Mouse (GPL-3.0-or-later) on Wayland, but on KDE Plasma 6 and on GNOME 46, 48 to 50 and 51 from 51.2 on our own; our own emulation everywhere: on Wayland `zbus` and `reis` for GNOME and KDE, `wayland-client` with a virtual pointer and keyboard for sway and the like (plans 04e, 04f, 04g); `x11rb` on X11; `core-graphics` on macOS; `SendInput`, raw input and hooks on Windows, through `windows-sys` (plan 19) | X11 capture is missing upstream, so it is our own, with XFixes barriers and XInput 2 (plan 04b). |
+| Input capture and emulation | `input-capture` from Lan Mouse (GPL-3.0-or-later) on sway, Hyprland, KDE 5.27 and the like; our own on GNOME and KDE Plasma 6; our own emulation everywhere: on Wayland `zbus` and `reis` for GNOME and KDE, `wayland-client` with a virtual pointer and keyboard for sway and the like (plans 04e, 04f, 04g); `x11rb` on X11; `core-graphics` on macOS; `SendInput`, raw input and hooks on Windows, through `windows-sys` (plan 19) | X11 capture is missing upstream, so it is our own, with XFixes barriers and XInput 2 (plan 04b). |
 | Clipboard | Own backends on the daemon thread: `x11rb` (XFixes), `wayland-client` with ext/wlr data-control, `objc2-app-kit` on macOS. On Windows the calls of the system on a second thread, and `png` for bitmaps (plan 19) | `arboard` and `wl-clipboard-rs` start threads. GNOME's Mutter has no data-control, so GNOME uses the X11 backend through XWayland (plan 03). |
 | Notifications | `zbus`, straight to `org.freedesktop.Notifications` (Linux); none on macOS yet, although the app that they waited for is there since 0.1.0 | The version that `input-capture` links already. `notify-rust` needs another one, so two D-Bus stacks, and pretends to be another app on macOS (plan 08). |
 | Tray | our own `org.kde.StatusNotifierItem` and `com.canonical.dbusmenu` over `zbus` on Linux (plan 06d) | Inside `deskweaved`, on its thread. Can be turned off. `tray-icon` and `ksni` would bring a thread and more crates. On Windows `Shell_NotifyIconW`, from a hidden window on a second thread (plan 19). On a Mac `NSStatusItem` in a program of its own, because AppKit alone needs more memory than the daemon (plan 18b). |
@@ -428,7 +426,8 @@ holds changed copies of other people's packages, each with its licence and the r
 - **After a lock of GNOME** a computer can be controlled again from the next crossing on (`kvm/again.rs`, plan 04f, step 2). The desktop does not say why it ended the control, so Weave asks it for
   0.7 s whether the screen is locked. If it is not, somebody stopped it, and it stays off until `be-controlled` is allowed again or Weave starts again; the same where nobody can tell, and if the
   part of the desktop behind the portal crashes.
-  From 51.2 on the capture, which finds the edge and drives other computers, follows the same rule, but it begins again as soon as the screen is unlocked (plan 04e, part 3). Its permission
+  From 51 on the capture, which finds the edge and drives other computers, follows the same rule, but it begins again as soon as the screen is unlocked (plan 04e, part 3). If the whole portal
+  ended, which nobody stops by hand, it begins again after 1, 2, 4 and 8 s, on KDE too, but only with a saved permission; then it stays off. After a minute without an end, or when a person turns it on or allows it again, it counts anew. Its permission
   lies in `capture.token` in the data folder, only for the user, and is forgotten when neither `control` nor `be-controlled` is allowed any more; the one to be controlled (`kvm-restore-token`) goes with `be-controlled`. A pause keeps both. On older versions GNOME asks for it again after each lock.
   Two limits: who stops the control and locks the screen within 0.7 s after that gets it back after the unlock, because both ends look the same. And who comes over the edge in the first moment after
   a lock (0.3 s at most), before Weave knows of it, gets the pointer back only after 1 s.
@@ -445,7 +444,7 @@ holds changed copies of other people's packages, each with its licence and the r
   use its portal; 48, 50 and 51 do not have it (plan 04f). Changing between the layouts that are there is safe.
 - **Driving another computer (plan 04b):**
   - **How high the pointer goes over** is a number from 0 to 1 along the whole desktop, all screens together (`position` in `crossing.rs`), both ways.
-    With our own capture on GNOME and KDE the portal tells it, and takes the place to come home to. With the library (sway and the like, other versions of GNOME) nobody tells it:
+    With our own capture on GNOME and KDE the portal tells it, and takes the place to come home to. With the library (sway and the like) nobody tells it:
     the pointer goes over in the middle of the edge, and comes home where it left. Plan 04g ends that.
     GNOME has a line of its own at the right edge beside its top bar. On about every second start it comes before ours, and there the pointer does not go over.
   - On Wayland, keys that are held when control returns go to the program in front, because input
@@ -464,7 +463,7 @@ holds changed copies of other people's packages, each with its licence and the r
     computer on its own). It goes only by how soon the hand has to do it again, and by how short the
     visit was, as Wayland does not tell whether the hand still moves. A wait is a
     time that is looked at when the other computer comes, so nothing wakes up for it.
-  - On Wayland without our own capture (all but KDE Plasma 6 and GNOME 46, 48 to 50, and 51 from 51.2 on), losing the capture to the
+  - On Wayland without our own capture (all but GNOME and KDE Plasma 6), losing the capture to the
     compositor (a lock screen, for example) is not reported by `input-capture`. The mouse and keyboard work here again, but Weave notices only at the
     next touch of the edge. Until then a key that was held can go on repeating on the other one.
   - On Wayland the desktop does not say that a mouse button is held when the pointer comes to the
@@ -482,8 +481,8 @@ holds changed copies of other people's packages, each with its licence and the r
     control this computer** (`be-controlled`). Without one, what is let go at the edge can hang on
     the pointer until the next click. If XWayland does not answer within 50 ms, the pointer stays
     here at this push, and for the next 5 seconds it crosses without asking.
-  - On KDE Plasma 6 a held button is not noticed, by our own capture as little as by the library before: the pointer crosses with it, and what is held hangs at
-    home until the next click, text or a file that is dragged even longer (tried on 6.6 to 6.8). On sway, labwc and KDE 5.27 the desktop keeps the pointer while a button is held, so it does not cross.
+  - On KDE Plasma 6 a held button is not noticed: the pointer crosses with it. When it is let go, the pointer comes home, and the same repair as on GNOME lets it
+    go there, too. Without the right to inject, what is held hangs at home until the next click, text or a file until Escape. On sway, labwc and KDE 5.27 the desktop keeps the pointer while a button is held, so it does not cross.
   - On X11 a pointer that reports places instead of motion (a tablet, the mouse of a virtual
     machine) never crosses.
   - On X11 the pointer comes home when the screen locks, and the lock screen gets the grab. X11 has no message for this, so Weave goes
@@ -503,13 +502,14 @@ holds changed copies of other people's packages, each with its licence and the r
       so does Weave when a screen or a mouse is plugged in.
   - On GNOME and KDE every change of the screens, and every change of the edge a driven computer is
     entered through, can bring the permission dialog again, as it needs a new portal session. Not
-    on GNOME 50 and 51.2 and on KDE Plasma 6, where the edges can be set again (`docs/plan/04e-own-capture.md`). While the library asks,
-    the rest of the mouse part goes on. Only while this computer drives another one does it wait for the answer.
+    on GNOME from 50 on and on KDE Plasma 6, where the edges can be set again (`docs/plan/04e-own-capture.md`).
+    **On GNOME 45 and 47 watching the edges is not possible** (plan 04g, step 2): 47 stands still when a second session begins. A GNOME that is newer than all that were tried is taken for the newest one.
+    On GNOME 51 a file or a text that is dragged to the edge can hang until the next click, with every way that was tried (`docs/plan/04g-own-capture-everywhere.md`).
   - **KDE Plasma 6 has our own capture** (plan 04g, step 1), through the same portal as GNOME. Plasma 6.3 does not say which edge the pointer touched, so it is the nearest one.
     Only a KDE whose portal has no such part at all (5.27) is left to the library, which lays strips along the edges there and asks nobody. After a no, or when the portal is silent or gone, nothing else is tried.
     Weave listens to `org.freedesktop.ScreenSaver`: when KDE locks, also by itself, the input goes home, and pushes count again after the unlock. The state is asked for when all else is open, and when that name gets a new owner (KWin has started anew), all is opened again. Who controls the locked computer from another one gets back through the edge as always.
-  - On GNOME up to 51.1 and on KDE with version 1 of the InputCapture portal the permission is asked again each time sending is turned on or Weave
-    starts. From GNOME 51.2 on, and on KDE with version 2 of the portal, it is saved (plan 04e, part 3). On KDE (tried on 6.8.4) only if the user ticks the box in the question, which starts without a tick. A yes without
+  - On GNOME up to 50 and on KDE with version 1 of the InputCapture portal the permission is asked again each time sending is turned on or Weave
+    starts. From GNOME 51 on, and on KDE with version 2 of the portal, it is saved (plan 04e, part 3). On KDE (tried on 6.8.4) only if the user ticks the box in the question, which starts without a tick. A yes without
     the tick is not kept as a no: another computer that controls this one still gets a way home, after the desktop has asked again.
   - On KDE a no is the answer 1 (tried on 6.7.4 and 6.8.4). The answer 2 means that KWin or KDE's part of the portal has ended. It costs no permission, and with one the opening is tried again up to five times, two seconds
     apart. Without one it is not, as each try would ask the user.

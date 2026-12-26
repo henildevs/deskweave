@@ -2,7 +2,7 @@
 
 //! Being controlled comes back by itself after the desktop has ended it (GNOME, KDE): at the next crossing,
 //! after a lock of the screen or when the portal has gone. Not when somebody stopped it by hand. The capture, where its
-//! permission is saved (GNOME from 51.2 on; on KDE a lock does not end it), comes back by the same rule, but as soon as the screen is unlocked.
+//! permission is saved (GNOME from 51 on; on KDE a lock does not end it), comes back by the same rule, but as soon as the screen is unlocked.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -15,7 +15,7 @@ use zbus::message::Flags;
 use zbus::{Message, MessageStream};
 
 use super::edge_portal::{CALL, PORTAL_ENDED, RELEASE, ask, read};
-use super::remote_desktop::{RemoteDesktop, SESSION_ENDED, Token};
+use super::remote_desktop::{RemoteDesktop, Token};
 use super::wayland::{WaylandBackend, is_gnome};
 use super::{Backend, KvmCtl, KvmManager, body_u32};
 use crate::dbus;
@@ -33,6 +33,9 @@ const LOOK: Duration = Duration::from_millis(100);
 /// The lock screen of KDE.
 pub(super) const SAVER: &str = "org.freedesktop.ScreenSaver";
 pub(super) const SAVER_PATH: &str = "/org/freedesktop/ScreenSaver";
+/// The one of GNOME.
+pub(super) const SHIELD: &str = "org.gnome.ScreenSaver";
+pub(super) const SHIELD_PATH: &str = "/org/gnome/ScreenSaver";
 
 /// A capture cannot begin now.
 pub(super) const LOCKED: &str = "locked";
@@ -77,8 +80,7 @@ pub(super) async fn ask_lock(
 ) -> Result<Message, String> {
     // Not the name `org.gnome.ScreenSaver`: a program of 33 MB is started for that.
     let (to, path, interface) = if is_gnome {
-        let path = "/org/gnome/ScreenSaver";
-        ("org.gnome.Shell", path, "org.gnome.ScreenSaver")
+        ("org.gnome.Shell", SHIELD_PATH, SHIELD)
     } else {
         (SAVER, SAVER_PATH, SAVER)
     };
@@ -143,8 +145,9 @@ impl Desktop {
         }
     }
 
-    pub async fn open(&self) -> Result<RemoteDesktop, Reason> {
-        RemoteDesktop::open(&self.bus, &self.token, self.is_gnome).await
+    /// `again`: only with the permission that is saved. Nobody waits for a question.
+    pub async fn open(&self, again: bool) -> Result<RemoteDesktop, Reason> {
+        RemoteDesktop::open(&self.bus, &self.token, self.is_gnome, again).await
     }
 
     async fn was_locked(&self, end: End) -> Option<bool> {
@@ -154,7 +157,7 @@ impl Desktop {
     /// Waits until GNOME is unlocked. `Err`: nobody can tell any more.
     async fn unlocked(&self) -> Result<(), String> {
         let mut bus = connect(&self.bus).await.ok_or("no bus")?;
-        let rule = "type='signal',path='/org/gnome/ScreenSaver',member='ActiveChanged'";
+        let rule = format!("type='signal',path='{SHIELD_PATH}',member='ActiveChanged'");
         let watch = dbus::to_bus("AddMatch", &rule).map_err(|e| e.to_string())?;
         ask(&mut bus, &watch, CALL).await?;
         // Who sent it does not matter: GNOME itself is asked after each.
@@ -173,7 +176,7 @@ impl Desktop {
         };
         match locked {
             Some(false) => {
-                let portal = WaylandBackend::Portal(Box::new(self.open().await?));
+                let portal = WaylandBackend::Portal(Box::new(self.open(true).await?));
                 Ok(Backend::Wayland(portal))
             }
             Some(true) => Err(because(AFTER_LOCK)),
@@ -196,20 +199,25 @@ pub struct Again {
     may: bool,
     knock: Option<Knock>,
     pub(super) desktop: Option<Rc<Desktop>>,
+    /// How often the portal has ended the capture in a short time, and when last.
+    portal_ends: Option<(u32, Instant)>,
 }
 
 impl Again {
     pub fn deadline(&self) -> Option<Instant> {
         self.knock.as_ref().map(|k| k.until)
     }
+
+    /// A person turned it on or allowed it, so the ends of the portal before that do not count.
+    pub(super) fn counts_anew(&mut self) {
+        self.portal_ends = None;
+    }
 }
 
 impl KvmManager {
     pub(super) async fn portal_ended(&mut self, e: &str) {
         let is_portal = match &mut self.backend {
-            Backend::Wayland(WaylandBackend::Portal(portal)) if e != SESSION_ENDED => {
-                e == PORTAL_ENDED || portal.has_portal_ended().await
-            }
+            Backend::Wayland(backend) => backend.has_portal_ended(e).await,
             _ => e == PORTAL_ENDED,
         };
         self.backend_gone(because("desktop_ended")).await;
@@ -286,6 +294,29 @@ impl KvmManager {
                     && desktop.was_locked(End::Session).await == Some(true);
             if was_locked && desktop.unlocked().await.is_ok() {
                 let _ = ctl_tx.send(KvmCtl::CaptureMayBegin);
+            }
+        });
+    }
+
+    /// The capture ended for this reason. If that was the portal, which nobody stopped, and the desktop does not ask, then it
+    /// begins again after 1, 2, 4 and 8 s. After that it stays off.
+    pub(super) fn capture_again(&mut self, reason: &Reason, now: Instant) {
+        const TRIES: u32 = 4;
+        const CALM: Duration = Duration::from_secs(60);
+        let Some(desktop) = self.desktop().filter(|_| reason.text == PORTAL_ENDED) else {
+            return;
+        };
+        let lately = self.again.portal_ends.filter(|(_, at)| now < *at + CALM);
+        let tries = lately.map_or(0, |(tries, _)| tries);
+        if tries == TRIES {
+            return;
+        }
+        self.again.portal_ends = Some((tries + 1, now));
+        let ctl_tx = self.ctl_tx.clone();
+        tokio::task::spawn_local(async move {
+            sleep(Duration::from_secs(1 << tries)).await;
+            if desktop.capture.is_saved() {
+                let _ = ctl_tx.send(KvmCtl::CaptureAgain);
             }
         });
     }
@@ -482,7 +513,7 @@ mod tests {
         /// As when the user allows it.
         async fn open(&mut self) {
             let desktop = self.rig.mgr.desktop().expect("a desktop");
-            let opened = desktop.open().await;
+            let opened = desktop.open(false).await;
             let opened = opened.map(|p| Backend::Wayland(WaylandBackend::Portal(Box::new(p))));
             self.rig.mgr.backend = Backend::none("nothing yet");
             self.rig.mgr.opening = true;
@@ -632,27 +663,32 @@ mod tests {
         });
     }
 
-    /// The input closes a moment before the bus tells why. Nobody has stopped it here.
     #[test]
-    fn a_portal_that_ends_after_its_input_is_no_stop_of_the_user() {
+    fn it_comes_back_when_the_input_ended_before_the_portal() {
         try_all(async {
-            let mut home = Home::new(|w| w.is_kde = true).await;
-            home.enter(1).await;
-            home.is_let_in(1).await;
-            home.world.borrow_mut().closes = true;
+            let mut home = Home::new(|_| ()).await;
+            home.world.borrow().close_input();
             let world = home.world.clone();
             tokio::task::spawn_local(async move {
-                while !world.borrow().no_input {
-                    sleep(Duration::from_millis(1)).await;
-                }
-                sleep(Duration::from_millis(20)).await;
-                world.borrow_mut().closes = false;
+                sleep(ms(50)).await;
                 World::ends(&world, true).await;
             });
             home.why(PORTAL_GONE).await;
-            home.sent.clear();
-            home.enter(2).await;
-            home.is_let_in(2).await;
+            home.enter(1).await;
+            home.is_let_in(1).await;
+        });
+    }
+
+    #[test]
+    fn nobody_is_asked_when_the_permission_went_meanwhile() {
+        try_all(async {
+            let mut home = Home::new(|_| ()).await;
+            home.ends(true, PORTAL_GONE).await;
+            let desktop = home.rig.mgr.desktop().expect("a desktop");
+            std::fs::remove_file(&desktop.token.ours).expect("a token");
+            let before = home.asked("Start");
+            assert!(desktop.open_again().await.is_err());
+            assert_eq!(home.asked("Start"), before);
         });
     }
 
@@ -685,6 +721,16 @@ mod tests {
         async fn capture_begins(&mut self) {
             self.go_on("the capture", |home| home.capture() == "in a test")
                 .await;
+        }
+
+        /// Nor is anything left for the manager to hear.
+        async fn nothing_waits(&mut self) {
+            let desktop = self.rig.mgr.desktop().expect("a desktop");
+            self.go_on("nothing waits", |_| Rc::strong_count(&desktop) == 2)
+                .await;
+            while let Ok(ctl) = self.ctl.try_recv() {
+                self.rig.mgr.handle_ctl(ctl).await;
+            }
         }
 
         async fn capture_ends(&mut self) {
@@ -721,6 +767,75 @@ mod tests {
             assert!(home.is_stopped());
             World::lock_changes(&home.world, false).await;
             home.capture_begins().await;
+        });
+    }
+
+    #[test]
+    fn a_capture_that_the_portal_ended_begins_again_if_nobody_is_asked() {
+        try_all(async {
+            let lately = Instant::now();
+            let long_ago = lately.checked_sub(Duration::from_secs(61));
+            let long_ago = long_ago.expect("a computer that runs for a minute");
+            // The last is how often it has been tried after that, if it is tried.
+            for (is_saved, why, ends, tries) in [
+                (true, PORTAL_ENDED, None, Some(1)),
+                (true, PORTAL_ENDED, Some((1, lately)), Some(2)),
+                (true, PORTAL_ENDED, Some((4, long_ago)), Some(1)),
+                (true, PORTAL_ENDED, Some((4, lately)), None),
+                (true, "something else", None, None),
+                (false, PORTAL_ENDED, None, None),
+            ] {
+                let (mut home, _) = with_capture(is_saved, |_| ()).await;
+                home.rig.mgr.again.portal_ends = ends;
+                let since = Instant::now();
+                home.rig.mgr.capture_failed(why.into()).await;
+                assert!(home.rig.mgr.sending.failed);
+                assert_eq!(home.capture(), why, "until then people see why");
+                if let Some(tries) = tries {
+                    home.capture_begins().await;
+                    // Each time it waits twice as long.
+                    assert!(since.elapsed() >= Duration::from_secs(1 << (tries - 1)));
+                    let counted = home.rig.mgr.again.portal_ends.map(|(tries, _)| tries);
+                    assert_eq!(counted, Some(tries));
+                } else {
+                    home.nothing_waits().await;
+                    assert_eq!(home.capture(), why);
+                }
+            }
+
+            // It ends while the next one opens.
+            let (mut home, _) = with_capture(true, |_| ()).await;
+            let none = Capture::none(PORTAL_ENDED);
+            home.rig.mgr.on_capture_opened(none).await;
+            assert_eq!(home.capture(), PORTAL_ENDED);
+            home.capture_begins().await;
+
+            // Who turns it off in the meantime has the last word.
+            let (mut home, config) = with_capture(true, |_| ()).await;
+            home.rig.mgr.capture_failed(PORTAL_ENDED.into()).await;
+            let send = false;
+            let off = KvmConfig {
+                send,
+                ..config.clone()
+            };
+            home.apply_all(off, Allowed::default()).await;
+            home.nothing_waits().await;
+            assert_eq!(home.capture(), "send off");
+            assert!(home.rig.mgr.again.portal_ends.is_some());
+            home.apply_all(config.clone(), Allowed::default()).await;
+            assert!(home.rig.mgr.again.portal_ends.is_none());
+
+            // So does who allows it once more, but not a change of something else.
+            home.rig.mgr.again.portal_ends = Some((4, lately));
+            home.apply_all(config.clone(), Allowed::default()).await;
+            assert!(home.rig.mgr.again.portal_ends.is_some());
+            let capture = true;
+            let again = Allowed {
+                capture,
+                ..Allowed::default()
+            };
+            home.apply_all(config, again).await;
+            assert!(home.rig.mgr.again.portal_ends.is_none());
         });
     }
 
@@ -763,6 +878,8 @@ mod tests {
             for is_locked in [true, false] {
                 let (mut home, _) = with_capture(false, |_| ()).await;
                 home.is_locked(is_locked);
+                let at = Instant::now() + ms(100);
+                home.rig.mgr.sending.open_at = Some(at);
                 let locked = Capture::none(Reason::new(LOCKED, "the screen is locked"));
                 home.rig.mgr.handle_ctl(KvmCtl::CaptureOpened(locked)).await;
                 if is_locked {
@@ -771,6 +888,7 @@ mod tests {
                     World::lock_changes(&home.world, false).await;
                 }
                 home.capture_begins().await;
+                assert!(Instant::now() >= at, "not yet");
             }
         });
     }
