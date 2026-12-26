@@ -693,7 +693,11 @@ pub(super) mod tests {
                 "CreateSession" => {
                     // The part of GNOME is there only at the third time.
                     let tries = |w: &World| w.asked.iter().filter(|a| **a == name).count();
-                    let is_locked = self.world.borrow().locked == Some(true);
+                    // KDE lets it begin while it is locked.
+                    let is_locked = {
+                        let world = self.world.borrow();
+                        !world.is_kde && world.locked == Some(true)
+                    };
                     let code = u32::from(tries(&self.world.borrow()) < 3 || is_locked);
                     self.world.borrow_mut().bus = Some(self.bus.clone());
                     let results = [("session_handle", SESSION.into())].into();

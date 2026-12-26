@@ -186,15 +186,16 @@ impl Desktop {
         Ok(())
     }
 
-    /// Never where it is locked, or where nobody can tell: only GNOME refuses that itself. And without its login screen it
-    /// has no lock to ask about, so after a rest (`rests`), where nothing has gone wrong, it is tried.
+    /// Never where it is locked, or where nobody can tell: only GNOME refuses that itself. After a rest (`rests`), where
+    /// nothing has gone wrong, more is tried: KDE while it is locked, and GNOME without its login screen, which has no lock
+    /// to ask about.
     async fn open_again(&self, rests: bool) -> Result<Backend, Reason> {
         let locked = match connect(&self.bus).await {
             Some(mut bus) => is_locked(&mut bus, self.is_gnome).await,
             None => None,
         };
         match locked {
-            // KDE can be controlled while it is locked, too.
+            // KDE can be controlled while it is locked, too. It does not ask: the permission is there.
             Some(true) if self.is_gnome || !rests => Err(because(AFTER_LOCK)),
             None if !(self.is_gnome && rests) => {
                 Err("the desktop does not say whether it is locked".into())
@@ -1337,21 +1338,22 @@ mod tests {
                 let sending = &home.rig.mgr.sending;
                 assert!(sending.stopped && !sending.opening && !home.has().1);
             }
-            // The control: off in Weave after the portal has ended, and the other way round.
-            for stops_first in [true, false] {
+            // The control: turned off in Weave before the portal ends, while that is found out, and after it.
+            for when in 0..3 {
                 let mut home = Home::new(|_| ()).await;
-                if stops_first {
-                    home.ends(false, "stopped_here").await;
-                    home.rig.mgr.portal_ended(PORTAL_ENDED).await;
-                    home.known(2).await;
-                } else {
-                    home.ends(true, PORTAL_GONE).await;
+                if when == 0 {
                     home.apply(false, false).await;
                 }
+                World::ends(&home.world, true).await;
+                if when == 2 {
+                    home.why(PORTAL_GONE).await;
+                }
+                home.apply(false, false).await;
                 home.goes().await;
                 home.comes().await;
                 home.enter(1).await;
-                assert!(!home.rig.mgr.opening && !home.has().0, "{stops_first}");
+                home.nothing_waits().await;
+                assert!(!home.rig.mgr.opening && !home.has().0, "{when}");
             }
         });
     }
