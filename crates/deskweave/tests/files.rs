@@ -231,7 +231,7 @@ fn why(error: &str) -> Option<&'static str> {
         ("incomplete after", "broken_off"),
         ("no longer allowed", "broken_off"),
         ("does not match link certificate", "broken_off"),
-        ("payload I/O error", "broken_off"),
+        ("did not take the", "not_taken"),
         ("became shorter", "cannot_read"),
         ("is not a file", "cannot_read"),
         (NO_FILE, "cannot_read"),
@@ -2219,7 +2219,10 @@ fn a_file_that_is_refused_ends_the_transfer_at_once() {
     let port = phone.share_number(0).payload_port().expect("a port");
     drop(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect"));
     let error = computer.wait_for_failure(transfer);
-    assert!(error.starts_with("'a': payload I/O error"), "{error}");
+    assert!(
+        error.starts_with("'a': the device did not take the file"),
+        "{error}"
+    );
     assert!(start.elapsed() < Duration::from_secs(9), "it waited");
     assert_eq!(phone.shares().len(), 1);
 }

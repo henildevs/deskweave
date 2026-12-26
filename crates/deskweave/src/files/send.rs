@@ -426,6 +426,13 @@ impl Files {
                 );
                 Reason::new("no_answer", text)
             }
+            (PayloadError::Io(_), _) => {
+                let what = if size.is_some() { "file" } else { "folder" };
+                let text = format!(
+                    "the device did not take the {what}. It may have been cancelled there."
+                );
+                Reason::new("not_taken", text)
+            }
             (e, _) => Reason::new("broken_off", e.to_string()),
         })?;
         if matches!(content, Content::Folder(_)) {

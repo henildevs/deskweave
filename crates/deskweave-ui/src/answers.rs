@@ -1225,7 +1225,7 @@ mod tests {
             "no_answer clock bad_address no_network portal_asks portal_refused no_permission \
             not_possible after_lock portal_gone stopped_here control_stopped desktop_ended bad_name bad_place login_blocked not_got policy_locked policy_unreadable paused disk_full folder_missing cannot_write is_folder folder_too_big \
             too_many drag_keys drag_cross_key drag_no_file drag_no_end drag_slow drag_needs_control drag_off \
-            cannot_read left_out peer_refused broken_off timeout image_failed not_saved window_open silent gone"
+            cannot_read left_out peer_refused not_taken broken_off timeout image_failed not_saved window_open silent gone"
                 .split_whitespace()
         {
             assert!(w::why(why).is_some(), "{why}");
