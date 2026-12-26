@@ -1369,6 +1369,7 @@ mod tests {
     const HERE: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 1716);
     const NOWHERE: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 1716);
 
+    #[cfg(feature = "clipboard")]
     #[test]
     fn a_copy_calls_only_computers_that_may_get_it() {
         let tmp = tempfile::tempdir().expect("tempdir");

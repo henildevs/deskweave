@@ -312,8 +312,8 @@ fn a_network_of_containers_sends_nothing_to_a_phone() {
     // So that this count can fail.
     come_and_go("dw3", 1);
     let with_ours = packets();
-    // It asks once, and not for ever after.
-    std::thread::sleep(Duration::from_secs(8));
+    // It asks once, and then as rarely as always. With the short time still set it would ask every 10 s.
+    std::thread::sleep(Duration::from_secs(22));
     let later = packets() - with_ours;
     sudo(&format!("iptables -D {rule}"));
     assert!(looks >= 3, "{looks} looks");
