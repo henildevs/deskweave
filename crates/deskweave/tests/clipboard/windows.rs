@@ -214,27 +214,16 @@ fn number() -> u32 {
 
 struct Test {
     daemon: DaemonGuard,
-    peer: RawPeer,
+    peer: RawLinkPeer,
     ports: (u16, u16),
     _alone: MutexGuard<'static, ()>,
 }
 
 impl Test {
     fn start(name: &str) -> Option<Self> {
-        require_mode(name)?;
-        let alone = CLIP_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let ports = free_payload_port_range();
-        let daemon = DaemonGuard::start(DaemonOptions {
-            payload_port_min: Some(ports.0),
-            payload_port_max: Some(ports.1),
-            allow: &["clipboard"],
-            ..Default::default()
-        });
-        let addr = SocketAddr::from(([127, 0, 0, 1], daemon.tcp_port));
-        let mut peer = RawPeer::connect(addr, &"8".repeat(32), "WinPeer");
-        peer.pair_with(&daemon);
+        let (_, alone) = alone(name)?;
+        let (daemon, ports) = super::start();
+        let peer = paired(&daemon, &"8".repeat(32), "WinPeer");
         Some(Self {
             daemon,
             peer,
@@ -270,32 +259,23 @@ impl Test {
 
     /// The next one, which was copied here.
     fn gets_a_picture(&mut self) -> Vec<u8> {
-        let is_picture = |p: &Packet| p.packet_type == packet::TYPE_CLIPBOARD_FILE;
-        let packet = self.peer.recv_matching(common::WAIT_TIMEOUT, is_picture);
-        let limits = deskweave::payload::PayloadLimits {
-            port_min: self.ports.0,
-            port_max: self.ports.1,
-            timeout: Duration::from_secs(5),
-        };
+        let packet = self.peer.recv_image(common::WAIT_TIMEOUT);
         self.peer
-            .fetch_payload(&packet.expect("a picture"), &limits)
+            .fetch_payload(&packet.expect("a picture"), self.ports)
     }
 
     /// The daemon has this text of a device. It may not be in the clipboard yet.
     fn shows(&self, text: &str) {
-        let args = || Map::from_iter([("show".to_owned(), json!(true))]);
-        let status = || self.daemon.ipc_call("clipboard", args()).result;
+        let show = json!({ "show": true });
+        let status = || self.daemon.ipc_call("clipboard", show.clone()).result;
         wait_until("the daemon has it", || {
             status().expect("status")["text"] == text
         });
     }
 
     fn last(&self) -> String {
-        let status = self.daemon.ipc_call("clipboard", Map::new()).result;
-        status.expect("status")["last"]["kind"]
-            .as_str()
-            .expect("a kind")
-            .to_owned()
+        let kind = &clipboard_status(&self.daemon)["last"]["kind"];
+        kind.as_str().expect("a kind").to_owned()
     }
 
     fn last_is(&self, kind: &str) {
@@ -765,9 +745,7 @@ fn what_waits_goes_with_the_right_of_its_device() {
     let Some(mut test) = Test::start("what_waits_goes_with_the_right") else {
         return;
     };
-    let addr = SocketAddr::from(([127, 0, 0, 1], test.daemon.tcp_port));
-    let mut other = RawPeer::connect(addr, &"9".repeat(32), "Other");
-    other.pair_with(&test.daemon);
+    let other = paired(&test.daemon, &"9".repeat(32), "Other");
     let program = Program::new();
     for right in ["clipboard-images", "clipboard"] {
         copy(&[(TEXT, &wide(right))]);

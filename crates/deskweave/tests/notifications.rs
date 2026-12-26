@@ -18,7 +18,7 @@ use common::peer::*;
 use common::{CLI_BIN, DaemonGuard, DaemonOptions, free_ports, wait_until};
 use deskweave::packet::{self, Capabilities, Packet};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 const WORD: &[&str] = &["notifications"];
 const KEY: &str = "0|org.example.chat|7|null|10123";
@@ -48,7 +48,7 @@ fn error(daemon: &DaemonGuard, args: &[&str]) -> String {
 
 /// The newest first.
 fn items(daemon: &DaemonGuard) -> Vec<Value> {
-    let answer = daemon.ipc_call("notifications", Map::new());
+    let answer = daemon.ipc_call("notifications", json!({}));
     let result = answer.result.expect("the list");
     result["items"].as_array().expect("items").clone()
 }
@@ -111,9 +111,8 @@ impl<'a> Device<'a> {
         let id = "d".repeat(32);
         let credentials = make_cert_with_cn(&id);
         let peer = RawLinkPeer::connect(daemon, &id, "Stranger", phone_types(), credentials);
-        let device = Self { daemon, peer };
-        device.wait_for_link(true);
-        device
+        daemon.wait_for_link(&peer.id);
+        Self { daemon, peer }
     }
 
     fn allow(&mut self) {
@@ -125,37 +124,36 @@ impl<'a> Device<'a> {
         self.daemon.choose("deny", &self.peer.id, WORD);
     }
 
-    fn wait_for_link(&self, connected: bool) {
-        wait_until("the state of the link", || {
-            let device = self.daemon.find_device(&self.peer.id);
-            device.is_some_and(|d| d["connected"] == connected)
-        });
+    fn credentials(&self) -> Credentials {
+        let key = self.peer.key_der.clone_key();
+        (self.peer.id.clone(), (self.peer.cert_der.clone(), key))
     }
 
     /// Ends the link. Returns who the device is, for `back`.
     fn leave(self) -> Credentials {
-        let (daemon, id) = (self.daemon, self.peer.id.clone());
-        let credentials = (self.peer.cert_der.clone(), self.peer.key_der.clone_key());
+        let daemon = self.daemon;
+        let who = self.credentials();
         drop(self);
-        wait_until("the link ends", || {
-            let device = daemon.find_device(&id);
-            device.is_some_and(|d| d["connected"] == false)
-        });
-        (id, credentials)
+        daemon.wait_for_the_end_of_the_link(&who.0);
+        who
     }
 
     fn back(daemon: &'a DaemonGuard, (id, credentials): Credentials, types: Capabilities) -> Self {
         before_another_call();
         let peer = RawLinkPeer::connect(daemon, &id, "Phone", types, credentials);
-        let device = Self { daemon, peer };
-        device.wait_for_link(true);
-        device
+        daemon.wait_for_link(&peer.id);
+        Self { daemon, peer }
     }
 
     fn send(&self, body: Value) {
-        let body = body.as_object().expect("an object").clone();
-        self.peer
-            .send(&Packet::new(packet::TYPE_NOTIFICATION, body));
+        self.peer.send(&news(body));
+    }
+
+    /// Like `send`, with an icon at this port.
+    fn offer(&self, body: Value, size: usize, port: u16) {
+        let mut packet = news(body);
+        packet.with_payload_info(size as u64, port);
+        self.peer.send(&packet);
     }
 
     fn pings(&self) -> u64 {
@@ -183,6 +181,11 @@ impl<'a> Device<'a> {
         let parts = |p: Packet| (p.packet_type, Value::Object(p.body));
         all.into_iter().map(parts).collect()
     }
+}
+
+fn news(body: Value) -> Packet {
+    let body = body.as_object().expect("an object").clone();
+    Packet::new(packet::TYPE_NOTIFICATION, body)
 }
 
 fn asks(on: bool) -> (String, Value) {
@@ -399,7 +402,6 @@ fn a_window_does_not_move_the_mark_of_the_command_line() {
         phone.sync();
     };
     let ask = |args: Value| {
-        let args = args.as_object().cloned().expect("a map");
         let answer = daemon.ipc_call("notifications", args);
         let answer = answer.result.ok_or_else(|| answer.error.expect("an error"));
         answer.map(|answer| answer["items"][0]["version"].clone())
@@ -530,8 +532,7 @@ fn a_lost_link_keeps_the_list_until_the_phone_lists_it_again() {
 
     // The new link comes before the end of the old one.
     before_another_call();
-    let credentials = (phone.peer.cert_der.clone(), phone.peer.key_der.clone_key());
-    let again = Device::back(&daemon, (phone.peer.id.clone(), credentials), phone_types());
+    let again = Device::back(&daemon, phone.credentials(), phone_types());
     again.sync();
     assert_eq!(items(&daemon)[0]["canReply"], false);
 }
@@ -582,10 +583,7 @@ fn an_icon_that_nobody_wants_does_not_keep_the_phone_waiting() {
     });
     let mut phone = Device::phone(&daemon, 1, "Phone");
     let send = |phone: &Device, port: u16| {
-        let body = Map::from_iter([("id".to_owned(), json!(KEY))]);
-        let mut packet = Packet::new(packet::TYPE_NOTIFICATION, body);
-        packet.with_payload_info(256 * 1024 + 1, port); // too big for an icon
-        phone.peer.send(&packet);
+        phone.offer(json!({ "id": KEY }), 256 * 1024 + 1, port); // too big for an icon
         phone.sync();
     };
     let is_not_called =
@@ -783,8 +781,7 @@ fn the_control_command_checks_what_it_gets() {
             ),
             (json!({ "send": true }), "unknown argument"),
         ] {
-            let request = args.as_object().expect("args").clone();
-            let answer = daemon.ipc_call("notifications", request);
+            let answer = daemon.ipc_call("notifications", args.clone());
             let message = answer.error.expect("an error").message;
             assert!(message.contains(says), "{args}: {message}");
         }
@@ -895,8 +892,7 @@ fn icon_offers_cannot_use_up_the_sockets() {
     let phone = Device::phone(&daemon, 1, "Phone");
     let idle = own_memory_kib(&daemon);
     for n in 0..40 {
-        let body = Map::from_iter([("id".to_owned(), json!(n))]);
-        let mut packet = Packet::new(packet::TYPE_NOTIFICATION, body);
+        let mut packet = news(json!({ "id": n }));
         packet.with_payload_info(1000, port);
         // Nobody needs this, and 26 of them would be 13 MB.
         let info = packet.payload_transfer_info.as_mut().expect("set");
@@ -925,11 +921,6 @@ fn icon_offers_cannot_use_up_the_sockets() {
 /// Everything that needs a desktop. It is one of the test's own.
 #[cfg(target_os = "linux")]
 mod pop_ups {
-    use std::sync::Arc;
-
-    use tokio::io::AsyncWriteExt;
-    use tokio_rustls::TlsAcceptor;
-
     use super::common::desktop::{A_MOMENT, Desktop, During, GNOME, PLAIN, PLASMA, Shown};
     use super::*;
 
@@ -969,34 +960,24 @@ mod pop_ups {
         list.lines().nth(1).expect("two lines").to_owned()
     }
 
-    impl Device<'_> {
-        /// Like `send`, with an icon at this port.
-        fn offer(&self, body: Value, size: usize, port: u16) {
-            let body = body.as_object().expect("an object").clone();
-            let mut packet = Packet::new(packet::TYPE_NOTIFICATION, body);
-            packet.with_payload_info(size as u64, port);
-            self.peer.send(&packet);
-        }
+    /// Of the newest notification.
+    fn is_on_screen(daemon: &DaemonGuard) -> bool {
+        items(daemon)[0]["onScreen"] == true
+    }
 
+    impl Device<'_> {
         /// Gives these bytes to whoever calls first, as the phone does.
         fn serve(&self, port: u16, bytes: &[u8]) -> thread::JoinHandle<()> {
-            let config = raw_server_cfg(self.peer.cert_der.clone(), self.peer.key_der.clone_key());
+            let (_, (cert, key)) = self.credentials();
             let listener = TcpListener::bind(("127.0.0.1", port)).expect("bind");
             let bytes = bytes.to_owned();
             thread::spawn(move || {
-                let stream = listener.accept().expect("a call").0;
-                stream.set_nonblocking(true).expect("nonblocking");
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build();
-                runtime.expect("runtime").block_on(async {
-                    let stream = tokio::net::TcpStream::from_std(stream).expect("stream");
-                    let accept = TlsAcceptor::from(Arc::clone(&config)).accept(stream);
-                    let mut stream = accept.await.expect("tls");
-                    // The daemon hangs up when it has enough.
-                    let _ = stream.write_all(&bytes).await;
-                    let _ = stream.shutdown().await;
-                });
+                let mut stream = answer_as(listener.accept().expect("a call").0, cert, key);
+                assert!(!stream.conn.is_handshaking(), "the daemon hung up");
+                // It does that too when it has enough.
+                let _ = stream.write_all(&bytes);
+                stream.conn.send_close_notify();
+                let _ = stream.flush();
             })
         }
     }
@@ -1030,7 +1011,7 @@ mod pop_ups {
         assert_eq!(shown.icon.as_deref(), Some(TINY_PNG));
         assert_eq!(shown.source_device, "Phone");
         assert!(shown.resident);
-        wait_until("it is on screen", || items(&daemon)[0]["onScreen"] == true);
+        wait_until("it is on screen", || is_on_screen(&daemon));
         assert_eq!(items(&daemon)[1]["onScreen"], false);
         assert_eq!(pop_ups(&daemon), "pop-ups: dbus");
 
@@ -1068,13 +1049,13 @@ mod pop_ups {
         assert_eq!(desktop.closed(), [1]);
 
         desktop.close(2, 1); // timed out
-        wait_until("it timed out", || items(&daemon)[0]["onScreen"] == false);
+        wait_until("it timed out", || !is_on_screen(&daemon));
         phone.send(news("two, again", true));
         phone.send(news("three", false));
         assert_eq!(desktop.wait_for(4).id, 3);
         assert_eq!(desktop.closed(), [1, 2]);
         desktop.close(3, 1);
-        wait_until("it timed out", || items(&daemon)[0]["onScreen"] == false);
+        wait_until("it timed out", || !is_on_screen(&daemon));
         phone.send(json!({ "id": KEY, "isCancel": true }));
         wait_until("it left the history too", || desktop.closed() == [1, 2, 3]);
     }
@@ -1343,7 +1324,7 @@ mod pop_ups {
 
         phone.send(news("hi", "r2", true));
         assert_eq!(desktop.wait_for(3).actions, ["inline-reply", "Reply"]);
-        wait_until("on screen", || items(&daemon)[0]["onScreen"] == true);
+        wait_until("on screen", || is_on_screen(&daemon));
         desktop.reply(1, "more");
         desktop.wait_for(4);
         assert_eq!(phone.received(), [replies("r2", "more")]);
@@ -1373,9 +1354,7 @@ mod pop_ups {
         desktop.stop_service();
         desktop.next_id(1);
         desktop.start_service(PLAIN, true);
-        wait_until("nothing is on screen", || {
-            items(&daemon)[0]["onScreen"] == false
-        });
+        wait_until("nothing is on screen", || !is_on_screen(&daemon));
         desktop.press(1, "a0");
         desktop.reply(1, "x");
         thread::sleep(A_MOMENT);
@@ -1441,7 +1420,7 @@ mod pop_ups {
         phone.received();
         let news = |id: &str| json!({ "id": id, "title": id, "actions": ["Open"] });
         let works = |id: u32, key: &str| {
-            wait_until("on screen", || items(&daemon)[0]["onScreen"] == true);
+            wait_until("on screen", || is_on_screen(&daemon));
             desktop.press(id, "a0");
             wait_until("the press", || phone.received() == [presses(key, "Open")]);
         };
@@ -1543,9 +1522,7 @@ mod pop_ups {
         phone.send(news.clone());
         desktop.wait_for(1);
         desktop.restart_bus();
-        wait_until("nothing is on screen", || {
-            items(&daemon)[0]["onScreen"] == false
-        });
+        wait_until("nothing is on screen", || !is_on_screen(&daemon));
         let lost = "pop-ups: none (the connection to the session bus was lost)";
         wait_until("the reason", || pop_ups(&daemon) == lost);
         desktop.start_service(GNOME, true);
@@ -1553,7 +1530,7 @@ mod pop_ups {
         assert_eq!(desktop.wait_for(2).id, 2);
 
         // Without the phone it stays, but its buttons do nothing.
-        wait_until("on screen", || items(&daemon)[0]["onScreen"] == true);
+        wait_until("on screen", || is_on_screen(&daemon));
         let phone = phone.leave();
         desktop.press(2, "a0");
         wait_until("the refusal", || {
@@ -1722,7 +1699,7 @@ mod pop_ups {
         let last = last();
         let (shown, seconds) = (desktop.shown().len(), start.elapsed().as_secs() as usize);
         assert!((6..=6 + seconds).contains(&shown), "{shown} in {seconds} s");
-        wait_until("on screen", || items(&daemon)[0]["onScreen"] == true);
+        wait_until("on screen", || is_on_screen(&daemon));
         desktop.press_from_another_program(last.id, "a0");
         desktop.another_program_plays_the_bus();
         desktop.press(last.id + 1, "a0"); // of another program
@@ -1777,7 +1754,7 @@ mod pop_ups {
             "payloadHash": mark("hash"),
         }));
         assert!(desktop.wait_for(1).body.contains(MARK));
-        wait_until("on screen", || items(&daemon)[0]["onScreen"] == true);
+        wait_until("on screen", || is_on_screen(&daemon));
         desktop.press(1, "a0");
         desktop.reply(1, MARK);
         desktop.wait_for(2);

@@ -17,7 +17,8 @@ use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 use rustls::{
-    ClientConfig, DigitallySignedStruct, Error as TlsError, ServerConfig, SignatureScheme,
+    ClientConfig, DigitallySignedStruct, Error as TlsError, ServerConfig, ServerConnection,
+    SignatureScheme, StreamOwned,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
@@ -229,6 +230,24 @@ pub fn matching_ck(
     Arc::new(CertifiedKey::new(vec![cert], sk))
 }
 
+pub type Tls = StreamOwned<ServerConnection, std::net::TcpStream>;
+
+/// Answers a call for the bytes of a payload.
+pub fn answer_as(
+    call: std::net::TcpStream,
+    cert: CertificateDer<'static>,
+    key: PrivateKeyDer<'static>,
+) -> Tls {
+    let tls = ServerConnection::new(raw_server_cfg(cert, key)).expect("tls");
+    let mut stream = StreamOwned::new(tls, call);
+    while stream.conn.is_handshaking() {
+        if stream.conn.complete_io(&mut stream.sock).is_err() {
+            break; // the computer refused it
+        }
+    }
+    stream
+}
+
 pub fn pick_free_port_range(count: u16) -> (u16, u16) {
     let base = super::free_ports(count);
     (base, base + count - 1)
@@ -268,6 +287,7 @@ pub struct RawLinkPeer {
     pub lists: Capabilities,
     /// The identity that the daemon sent.
     pub listed: Packet,
+    pub daemon_cert: CertificateDer<'static>,
     /// The connection below the encryption.
     pub below: socket2::Socket,
     thread: Option<thread::JoinHandle<()>>,
@@ -340,8 +360,7 @@ impl RawLinkPeer {
         let key_ret = key.clone_key();
 
         let (send_tx, mut send_rx) = mpsc::unbounded_channel::<Vec<u8>>();
-        let (ready_tx, ready_rx) =
-            std::sync::mpsc::channel::<(SocketAddr, Packet, socket2::Socket)>();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let packets = Arc::new(Mutex::new(Vec::new()));
         let received = Arc::clone(&packets);
 
@@ -365,6 +384,8 @@ impl RawLinkPeer {
                 let Ok(tls) = TlsAcceptor::from(server_cfg).accept(tcp).await else {
                     return;
                 };
+                let shown = tls.get_ref().1.peer_certificates();
+                let shown = shown.expect("the daemon shows its certificate")[0].clone();
                 let (r, mut w) = tokio::io::split(tls);
                 let mut reader = BufReader::new(r);
 
@@ -378,7 +399,8 @@ impl RawLinkPeer {
                 if !matches!(reader.read_until(b'\n', &mut line).await, Ok(n) if n > 0) {
                     return;
                 }
-                let _ = ready_tx.send((from, packet::decode(&line).expect("an identity"), below));
+                let listed = packet::decode(&line).expect("an identity");
+                let _ = ready_tx.send((from, listed, shown.into_owned(), below));
                 line.clear();
 
                 loop {
@@ -408,7 +430,8 @@ impl RawLinkPeer {
             });
         });
 
-        let (from, listed, below) = ready_rx.recv_timeout(Duration::from_secs(5)).ok()?;
+        let (from, listed, daemon_cert, below) =
+            ready_rx.recv_timeout(Duration::from_secs(5)).ok()?;
 
         let is_taken = daemon.takes_link(id, from, || send_tx.is_closed());
         is_taken.then(|| Self {
@@ -420,6 +443,7 @@ impl RawLinkPeer {
             name: name.to_owned(),
             lists,
             listed,
+            daemon_cert,
             below,
             thread: Some(thread),
         })
