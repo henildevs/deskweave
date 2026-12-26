@@ -232,6 +232,7 @@ fn why(error: &str) -> Option<&'static str> {
         ("no longer allowed", "broken_off"),
         ("does not match link certificate", "broken_off"),
         ("did not take the", "not_taken"),
+        ("payload I/O error", "broken_off"),
         ("became shorter", "cannot_read"),
         ("is not a file", "cannot_read"),
         (NO_FILE, "cannot_read"),
@@ -2122,6 +2123,27 @@ fn an_empty_file_comes_also_after_a_cancel() {
     wait_until("the end", || computer.transfers()[0]["state"] == "done");
     assert_eq!(computer.names(), ["cloud", "empty", "one", "one 2"]);
     assert_eq!(computer.transfers().len(), 2);
+}
+
+/// They are sent once more in the same order, which is always welcome.
+#[test]
+fn an_empty_first_file_brings_the_others_after_a_cancel() {
+    let computer = Computer::start(&[]);
+    let phone = computer.device(0);
+    let offer = |id, size, name: &str| {
+        let body = json!({ "filename": name, "numberOfFiles": 3, "totalPayloadSize": 2 });
+        phone.offer_as(id, size, body);
+    };
+    offer(1, 0, "empty");
+    wait_until("the empty file", || computer.names() == ["empty"]);
+    computer.cancel(&computer.transfers()[0]["id"]);
+    offer(2, 0, "empty");
+    for (id, name) in [(3, "one"), (4, "cloud")] {
+        offer(id, 1, name);
+        finish(phone.accept(), b"1");
+    }
+    wait_until("the end", || computer.transfers()[0]["state"] == "done");
+    assert_eq!(computer.names(), ["cloud", "empty", "empty 2", "one"]);
 }
 
 /// The sender still fetches the next file from a cloud drive, for longer than it may be silent.

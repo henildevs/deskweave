@@ -1008,8 +1008,10 @@ impl Files {
         if let Some(batch) = state.batch(transfer) {
             batch.waiting += 1;
         }
-        if !is_empty {
-            state.stopped.remove(device); // An empty one can be of either job.
+        // An empty one can be of either job, except the first of it: then the same files are sent once more.
+        let is_first = |s: &Stopped| s.job.first == name;
+        if !is_empty || state.stopped.get(device).is_some_and(is_first) {
+            state.stopped.remove(device);
         }
         state.last_offers.retain(|last| last.device != device);
         state.last_offers.push(offer);
