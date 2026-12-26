@@ -250,6 +250,7 @@ fn files_have_a_pop_up_unless_the_app_is_in_front() {
     options.env.push(("DESKWEAVE_AWAY_MS", "500".to_owned()));
     let gap = ("DESKWEAVE_FILES_BATCH_GAP_MS", "300".to_owned());
     options.env.push(gap);
+    options.allow = &["files-receive"];
     let daemon = DaemonGuard::start(options);
     wait_until("the icon", || is_shown(&daemon) == Some(true));
     let peer = RawLinkPeer::connect_and_pair(&daemon, &"a".repeat(32), "Desk");
