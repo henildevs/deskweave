@@ -2,6 +2,19 @@
 
 ## Next
 
+**When you send files**
+
+- When you cancel files that come in while the connection is away for a moment, the sender hears of it as soon as it is back. Before, it waited for
+  half a minute and then blamed a firewall.
+- When you add files on the phone while others are on their way, and then cancel on the computer, the added ones stay away, too.
+- Cancel now also stops a file that the other computer still fetches from a cloud drive. Before, it came after all if that took longer than half a minute.
+- When you have cancelled files and then send the same ones again in another order, at most the first try is refused. Before, all were for half a minute.
+- Files that are sent together stay one entry in the list, also when one of them has to be fetched from a cloud drive first. Before, that one began a
+  second entry.
+- When the other computer does not take a file, for instance after a cancel there, Weave says so in plain words.
+
+**Mouse and keyboard**
+
 - With GNOME, KDE, sway and similar desktops you can take your computer back from another one: push your own mouse to the edge, also while the other mouse
   never rests, a key is held there, or Scroll Lock is on there. Before, the push did not count then.
   It does not help while the other mouse makes wide jumps or keeps pulling the pointer away from the edge. For that, let your desktop start `deskweave pause on` for a

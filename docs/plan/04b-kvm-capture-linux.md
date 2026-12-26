@@ -315,7 +315,7 @@ Added later (issue 119). While driven, `Begin` gave the input back at once, so t
   no hand, and the other computer goes on; the next look comes 300 ms after this one began at the earliest. No pixels are compared, so scaling and
   acceleration do not matter.
 - **What remains:** both mice move one pointer. Against wide jumps and a steady pull only turning Weave off helps: a shortcut of the desktop for
-  `deskweave pause on` always works, the menu only if one can still click it.
+  `deskweave pause on` works without the pointer, the menu only if one can still click it.
 - After the hand has won, nothing is typed any more that the other computer sent before; if that computer leaves by itself, it is. The same at a lock, when the link
   ends, and when control is turned off.
 - A button that the other computer lets go while the input has just become ours is let go at home once more, like a key. Before, that began the repair for a hand's
