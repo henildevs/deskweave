@@ -26,9 +26,9 @@ use x11rb::connection::{Connection, RequestConnection as _};
 use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
 use x11rb::protocol::xinput::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{
-    self, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ConnectionExt as _, CreateWindowAux, EventMask,
-    GrabMode, GrabStatus, InputFocus, KEY_PRESS_EVENT, KEY_RELEASE_EVENT, MOTION_NOTIFY_EVENT,
-    Window, WindowClass,
+    self, AtomEnum, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ConnectionExt as _, CreateWindowAux,
+    EventMask, GrabMode, GrabStatus, InputFocus, KEY_PRESS_EVENT, KEY_RELEASE_EVENT,
+    MOTION_NOTIFY_EVENT, PropMode, Window, WindowClass,
 };
 use x11rb::protocol::{Event, randr, xtest};
 use x11rb::rust_connection::RustConnection;
@@ -206,6 +206,20 @@ impl Screen {
     /// meanwhile, so it must not take long.
     fn wait_free(&self) {
         common::wait_for("the mouse is free", ms(500), || self.grabbed() == FREE);
+    }
+
+    /// The size of letters, as desktops with X11 tell their scale: 96 is 100 %.
+    fn letters(&self, dpi: u32) {
+        let (name, kind) = (AtomEnum::RESOURCE_MANAGER, AtomEnum::STRING);
+        let settings = format!("Xcursor.size:\t24\nXft.dpi:\t{dpi}\n");
+        let set = self.conn.change_property8(
+            PropMode::REPLACE,
+            self.root,
+            name,
+            kind,
+            settings.as_bytes(),
+        );
+        set.expect("set").check().expect("set");
     }
 
     fn layout(&self, layout: &[&str]) {
@@ -1176,6 +1190,46 @@ fn a_display_that_stands_still_does_not_hold_up_the_rest() {
     wait_until("its own mouse is watched again", captures);
     desk.drive();
     assert_eq!(desk.b.keys_held(), [0; 0], "a key went down again");
+}
+
+/// Between two scales the pointer goes as far as at home, counted in what both show equally large.
+#[test]
+fn the_pointer_goes_as_far_at_another_scale() {
+    if !mode_is("another scale", "x11") {
+        return;
+    }
+    let desk = Desk::new();
+    // One step of the hand after the other, so that the parts of pixels count.
+    for (here, there, want) in [
+        (96, 96, 100),
+        (192, 96, 50),
+        (96, 192, 200),
+        (192, 192, 100),
+        (144, 96, 67),
+    ] {
+        desk.a.letters(here);
+        desk.b.letters(there);
+        desk.drive();
+        desk.a.move_by(100, 0);
+        sleep(ms(300));
+        let start = desk.b.at();
+        for _ in 0..100 {
+            desk.a.move_by(1, 0);
+        }
+        let end = (start.0 + want, start.1);
+        wait_until(
+            &format!("{here} to {there}: {want} pixels from {start:?}"),
+            || near(desk.b.at(), end),
+        );
+        sleep(ms(200));
+        assert!(
+            near(desk.b.at(), end),
+            "{here} to {there}: {start:?} to {:?}",
+            desk.b.at()
+        );
+        desk.push_back();
+        sleep(ms(600));
+    }
 }
 
 /// A way to a display that can stand still for new programs, too.

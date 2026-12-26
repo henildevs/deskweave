@@ -105,6 +105,8 @@ pub struct Ways {
     pub takes_enter: bool,
     /// It may control this computer, and can.
     pub may_control: bool,
+    /// Between the two of us a step of the pointer counts scaled pixels.
+    pub is_scaled: bool,
 }
 
 pub enum KvmEvent {
@@ -711,11 +713,16 @@ impl Registry {
             {
                 let enter = packet::TYPE_KVM_ENTER;
                 let sends_enter = |d: &DeviceEntry| d.outgoing_capabilities.contains(enter);
+                let is_scaled = |d: &DeviceEntry| {
+                    let lists = [&d.incoming_capabilities, &d.outgoing_capabilities];
+                    lists.iter().any(|l| l.contains(packet::TYPE_KVM_SCALED))
+                };
                 let _ = tx.send(KvmEvent::PeerReady {
                     ways: Ways {
                         takes_enter: self.peer_accepts_packet(&meta.id, enter),
                         may_control: self.allows(&meta.id, features::KVM_RECEIVE)
                             && self.devices.get(&meta.id).is_some_and(sends_enter),
+                        is_scaled: self.devices.get(&meta.id).is_some_and(is_scaled),
                     },
                     device_id: meta.id,
                     peer_ip: meta.addr.ip().to_canonical(),
@@ -1579,9 +1586,11 @@ mod tests {
                 // Either of the two sends and takes the place.
                 let kvm = [features::KVM_SEND, features::KVM_RECEIVE];
                 let is_kvm = kvm.contains(&id) && kvm.iter().any(|id| allow.contains(id));
-                let is_place = |t: &str| is_kvm && t == packet::TYPE_KVM_PLACE;
-                // One is only a name in the lists, and nobody hears it.
-                let heard = |t: &&&str| **t != packet::TYPE_SAVED;
+                let shared = [packet::TYPE_KVM_PLACE, packet::TYPE_KVM_SCALED];
+                let is_place = |t: &str| is_kvm && shared.contains(&t);
+                // Two are only names in the lists, and nobody hears them.
+                let names = [packet::TYPE_SAVED, packet::TYPE_KVM_SCALED];
+                let heard = |t: &&&str| !names.contains(*t);
                 for packet_type in feature.incoming.iter().filter(heard) {
                     let passes = passes || is_place(packet_type);
                     let hears = probe.hears(packet_type);

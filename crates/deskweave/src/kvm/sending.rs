@@ -59,6 +59,8 @@ pub(super) struct Driving {
     lane_addr: Option<SocketAddr>,
     /// It has no mouse, so its pointer may be invisible.
     no_mouse: bool,
+    /// What a step here is divided by. It changes only with the next crossing.
+    scale: f64,
     drive: Drive,
 }
 
@@ -457,6 +459,8 @@ impl KvmManager {
                 if self.sending.driven.is_some() && self.sending.capture.is_wayland() {
                     self.on_hand_push(edge, outward, position, held, now).await;
                 } else if self.sending.driven.is_some() {
+                    // The push of a hand is as long as at a scale of 1.
+                    let outward = outward / self.backend.scale();
                     self.on_push_back(edge, outward, position, held, now).await;
                 } else if self.sending.driving.is_none() {
                     self.on_push(edge, outward, position, held, now).await;
@@ -469,7 +473,7 @@ impl KvmManager {
             }
             Captured::Motion { dx, dy } => {
                 if let Some(d) = &mut self.sending.driving {
-                    let out = d.drive.motion(dx, dy, now);
+                    let out = d.drive.motion(dx / d.scale, dy / d.scale, now);
                     self.send(out).await;
                 } else if let Some(driven) = &mut self.sending.driven
                     && driven.mouse.moved(dx, dy, now)
@@ -932,6 +936,7 @@ impl KvmManager {
         // Routes only go up on a link.
         peer.last_sent_route += 1;
         let route = peer.last_sent_route;
+        let is_scaled = peer.ways.is_scaled;
         if let Err(e) = self.sending.capture.start().await {
             self.close_unused_lane();
             return Err(e);
@@ -968,6 +973,11 @@ impl KvmManager {
             position,
             lane_addr: None,
             no_mouse: false,
+            scale: if is_scaled {
+                self.sending.capture.scale()
+            } else {
+                1.0
+            },
             drive: Drive::new(route, held, now),
         });
         self.sending.last_end = Value::Null;
@@ -1142,6 +1152,8 @@ impl KvmManager {
 
     /// Another computer drives this one from now on, through `edge`.
     pub(super) async fn on_driven(&mut self, device: &str, edge: Edge, now: Instant) {
+        let is_scaled = self.peers.get(device).is_some_and(|p| p.ways.is_scaled);
+        self.backend.count_scaled(is_scaled);
         let mut crossing = Crossing::new(CrossModifier::None);
         crossing.arrived(Some(edge), now);
         // Leaving and entering again and again must not make this computer forget its own mouse and keys, whoever
@@ -2301,6 +2313,61 @@ mod tests {
         h.rig.packet(packet::TYPE_KVM_EVENTS, button).await;
         h.push(Edge::Left).await;
         assert_eq!(h.state(), "driven");
+    }
+
+    /// The device has a new link, and counts scaled pixels, or an older Weave does not.
+    async fn links(h: &mut Home, is_scaled: bool) {
+        h.rig.is_scaled = is_scaled;
+        h.rig.link(PEER, None).await;
+        h.rig.sent();
+    }
+
+    #[tokio::test]
+    async fn a_step_that_goes_out_counts_scaled_pixels_if_both_do() {
+        for (is_scaled, sums) in [(true, [0.5, 1.0, 1.5]), (false, [1.0, 2.0, 3.0])] {
+            let mut h = Home::new().await;
+            links(&mut h, is_scaled).await;
+            h.capture.scale.set(Some(2.0));
+            h.push(Edge::Right).await;
+            assert_eq!(h.state(), "driving");
+            h.rig.sent();
+            // It counts from the crossing on.
+            h.capture.scale.set(Some(3.0));
+            for sum in sums {
+                h.now += Duration::from_millis(50);
+                h.captured(Captured::Motion { dx: 1.0, dy: -1.0 }).await;
+                let sent = h.rig.sent();
+                let [(kind, body)] = &sent[..] else {
+                    panic!("{sent:?}")
+                };
+                assert_eq!(kind, "move");
+                assert_eq!((&body["dx"], &body["dy"]), (&json!(sum), &json!(-sum)));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_step_that_comes_in_counts_scaled_pixels_if_both_do() {
+        for is_scaled in [true, false, true] {
+            let mut h = Home::new().await;
+            h.rig.rec.scale.set(2.0);
+            links(&mut h, is_scaled).await;
+            h.rig.hold_key(1).await;
+            assert_eq!(h.rig.rec.is_scaled.get(), is_scaled);
+            // On X11 the edge sees the larger steps. The hand pushes as far as always.
+            let push = async |h: &mut Home, seen: f64| {
+                h.now += Duration::from_secs(1);
+                for _ in 0..6 {
+                    h.push_by(Edge::Left, seen).await;
+                    h.now += Duration::from_millis(50);
+                }
+            };
+            push(&mut h, 18.0).await;
+            let is_enough = if is_scaled { "driven" } else { "home" };
+            assert_eq!(h.state(), is_enough, "{is_scaled}");
+            push(&mut h, 36.0).await;
+            assert_eq!(h.state(), "home");
+        }
     }
 
     // The guard is there for the end of the flick that brought the pointer.

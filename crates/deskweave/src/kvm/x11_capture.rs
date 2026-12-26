@@ -29,7 +29,7 @@ use super::capture::{Captured, Watch};
 use super::crossing::{Held, desktop, landing_point, outer_edges, position};
 use super::lane::{EventKind, ScrollAxis};
 use super::receiver::{Edge, ScreenRect};
-use super::x11::{monitors, whole_screen};
+use super::x11::{self, monitors, whole_screen};
 use crate::features::Reason;
 use crate::x_display::{self, Display};
 
@@ -71,6 +71,8 @@ pub struct X11Capture {
     root: Window,
     screen: ScreenRect,
     monitors: Vec<ScreenRect>,
+    /// That of the desktop when the pointer went over.
+    scale: f64,
     watch: Watch,
     barriers: Vec<(xfixes::Barrier, Edge)>,
     lock_key: bool,
@@ -167,6 +169,7 @@ impl X11Capture {
         let mut capture = Self {
             async_fd,
             monitors: monitors(&conn, root, screen),
+            scale: 1.0,
             conn,
             root,
             screen,
@@ -188,6 +191,10 @@ impl X11Capture {
         };
         capture.select_events().map_err(text)?;
         Ok(capture)
+    }
+
+    pub fn scale(&self) -> f64 {
+        self.scale
     }
 
     /// Somebody else has seen that the display stands still.
@@ -333,6 +340,7 @@ impl X11Capture {
     async fn begin(&mut self) -> Result<(), Reason> {
         // While driving nothing may wait for the server: a program can hold it. So all that is needed is asked now.
         self.manager = self.manager().unwrap_or_default();
+        self.scale = x11::scale(&self.conn, self.root);
         self.devices.clear();
         self.ask_devices(ALL_DEVICES)?;
         // First to hear of new windows, then to look at those that are there: so none is missed.

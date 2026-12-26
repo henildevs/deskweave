@@ -550,6 +550,15 @@ impl WaylandCapture {
         matches!(&self.inner, Inner::Portal(portal) if portal.stays())
     }
 
+    /// See [`super::capture::Capture::scale`]. At the edges of others than GNOME each step counts scaled pixels.
+    #[cfg(feature = "kvm-portal")]
+    pub fn scale(&self) -> f64 {
+        match &self.inner {
+            Inner::Portal(portal) => portal.scale(),
+            _ => 1.0,
+        }
+    }
+
     /// Our strips need no permission, also on KDE 5.27.
     #[cfg(feature = "kvm-portal")]
     pub fn shows_sign(&self) -> bool {
