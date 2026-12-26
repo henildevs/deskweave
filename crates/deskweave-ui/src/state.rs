@@ -755,7 +755,7 @@ fn one(known: &Known, device: &Device) -> Part {
         }
         if let Some(rest) = known.rest.iter().find(|r| r.to == device.id) {
             part.files = files(rest);
-            part.said.running = w::not_sent(rest.files.len()).into();
+            part.said.running = rest.how.clone().into();
             part.said.stop = press(w::SEND_REST, Act::Rest);
         }
     }

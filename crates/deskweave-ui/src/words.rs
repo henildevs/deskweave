@@ -440,6 +440,13 @@ pub fn not_sent(files: usize) -> String {
         _ => format!("{files} were not sent"),
     }
 }
+/// Nobody knows whether the first one of them arrived.
+pub fn may_be_missing(files: usize) -> String {
+    match files {
+        1 => "This may be missing there".into(),
+        _ => format!("{files} may be missing there"),
+    }
+}
 /// `folders`: how many of them are folders.
 pub fn arrived(files: u64, folders: u64) -> String {
     match (files, folders) {

@@ -163,6 +163,7 @@ impl Desk {
             to: id,
             files,
             stopped: false,
+            unsure: false,
         };
         self.press(steps, move |desk, said| {
             match said.into_iter().next() {
@@ -215,6 +216,7 @@ mod tests {
             to: "b".into(),
             files: vec![("/x/a".into(), Some(1 << 30))],
             stopped,
+            unsure: false,
         };
         desk.sent = vec![sent(7, false)];
         assert_eq!(go(&mut desk, "waiting", 0).as_deref(), Some(w::IS_WAITING));
@@ -655,7 +657,7 @@ mod tests {
 
     #[test]
     fn the_rest_can_be_sent_once() {
-        for ending in ["cancelled", "failed", "the daemon is gone"] {
+        for ending in ["cancelled", "failed", "unanswered", "the daemon is gone"] {
             let mut desk = beside_with_files();
             desk.open = Open::Device("b".into());
             desk.sent = vec![Sent {
@@ -665,8 +667,15 @@ mod tests {
                     .map(|path| (path.into(), Some(5)))
                     .into(),
                 stopped: false,
+                unsure: false,
             }];
-            let files = json!({ "transfers": [{ "id": 7, "state": ending, "filesDone": 1 }] });
+            let (state, line) = match ending {
+                "unanswered" => ("failed", w::may_be_missing(2)),
+                _ => (ending, w::not_sent(2)),
+            };
+            let files = json!({ "transfers": [
+                { "id": 7, "state": state, "why": ending, "filesDone": 1 }
+            ] });
             desk.hears("files", files);
             if desk.sent[0].number.is_some() {
                 let transfer = desk.all["files"]["transfers"][0].clone();
@@ -674,7 +683,7 @@ mod tests {
             }
             let part = seen(&desk);
             assert_eq!(part.files.len(), 2);
-            assert_eq!(part.said.running, w::not_sent(2));
+            assert_eq!(part.said.running, line);
             for _ in 0..2 {
                 desk.act(part.said.stop.act, &part.said.stop.of);
             }
