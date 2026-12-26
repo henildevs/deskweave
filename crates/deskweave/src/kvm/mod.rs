@@ -1357,6 +1357,7 @@ pub(crate) mod tests {
         }
 
         /// It may not control this computer, and does not let this one in.
+        #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
         pub async fn link_without_rights(&mut self, device: &str) {
             let tx = self.link_tx.downgrade();
             self.mgr
