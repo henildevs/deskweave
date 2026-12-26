@@ -4884,6 +4884,28 @@ fn who_stops_a_job_that_waits_hears_that_one_file_may_be_there() {
     );
 }
 
+/// The last file of a job is there already, and nobody heard it.
+#[test]
+fn a_job_whose_last_file_is_there_already_is_done() {
+    let computer = Computer::sending(&[]);
+    let other = computer.one_that_asks(0);
+    let id = computer.send(&other.peer.id, &three_files(&computer)[..1]);
+    let mut stream = other.fetch(&other.share_number(0));
+    stream.read(LONG_PART);
+    drop(stream);
+    let mut stream = other.fetch(&other.question(0));
+    let Incoming(tls) = &mut stream;
+    tls.conn.complete_io(&mut tls.sock).expect("handshake");
+    tls.conn.send_close_notify();
+    tls.flush().expect("it is here");
+    computer.wait_for_the_end(id);
+    let done = computer.transfer(id);
+    assert_eq!(
+        (&done["filesDone"], &done["confirmed"]),
+        (&json!(1), &json!(true))
+    );
+}
+
 #[test]
 fn a_job_that_was_stopped_there_ends() {
     let computer = Computer::sending(&[]);
@@ -4999,10 +5021,8 @@ fn a_folder_goes_on_after_a_break_if_it_is_still_the_same() {
     other.peer.connect_again(&computer.daemon);
     let id = computer.send(&other.peer.id, &[&folder]);
     let share = other.share_number(0);
-    drop(other.fetch(&share));
-    other.hang_up();
     fs::write(Path::new(&folder).join("one more"), b"1").expect("write");
-    other.peer.connect_again(&computer.daemon);
+    drop(other.fetch(&share));
     let error = computer.wait_for_failure(id);
     assert!(error.contains("it has changed"), "{error}");
 }

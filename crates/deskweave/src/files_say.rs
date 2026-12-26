@@ -14,11 +14,12 @@ use crate::features::Reason;
 use crate::files::Dropped;
 use crate::packet::is_harmful;
 
-/// What nobody has said yet, or when that can be said: not before `from`, and when a device was quiet for `quiet`.
+/// What nobody has said yet, or when that can be said: not before `from`, and when a device was quiet for a moment.
+/// `away`: so long nobody hears that a computer went.
 pub fn news(
     app: &AppState,
     registry: &Registry,
-    quiet: Duration,
+    away: Duration,
     from: Option<Instant>,
 ) -> Result<Option<News>, Instant> {
     let Ok(files) = &app.files else {
@@ -36,7 +37,7 @@ pub fn news(
         }
         false
     };
-    let Some((device, comes, files)) = files.untold(&waits, quiet, from)? else {
+    let Some((device, comes, files)) = files.untold(&waits, (away * 2 / 15, away), from)? else {
         return Ok(None);
     };
     let name = registry.shown_name(&device).unwrap_or("?");
@@ -44,6 +45,8 @@ pub fn news(
         true => ended(name, &files),
         false => sent(name, &files),
     };
+    #[cfg(target_os = "linux")]
+    let waits = files.error.as_ref().is_some_and(|e| e.why == Some("away")) && !comes;
     #[cfg(target_os = "linux")]
     let stays = files.error.is_some() || files.done < files.files;
     Ok(Some(News {
@@ -54,6 +57,8 @@ pub fn news(
         files: Some(files.paths),
         #[cfg(target_os = "linux")]
         stays,
+        #[cfg(target_os = "linux")]
+        waits,
         #[cfg(target_os = "linux")]
         job: files.id,
         #[cfg(target_os = "linux")]
@@ -99,6 +104,22 @@ pub fn ended(from: &str, dropped: &Dropped) -> (String, String) {
 /// Ours, on another device. Only what it has confirmed has arrived.
 pub fn sent(to: &str, dropped: &Dropped) -> (String, String) {
     let all = count(dropped.files, dropped.folders);
+    if dropped
+        .error
+        .as_ref()
+        .is_some_and(|e| e.why == Some("away"))
+    {
+        let rest = dropped.files.saturating_sub(dropped.done);
+        // Which of them are folders is known only of all or none.
+        let folders = match dropped.folders {
+            folders if folders == dropped.files => rest,
+            0 => 0,
+            _ => u64::from(rest > 1),
+        };
+        let wait = if rest == 1 { "waits" } else { "wait" };
+        let title = format!("{} {wait} for {to}", count(rest, folders));
+        return (title, format!("It goes on when {to} is back."));
+    }
     let Some(error) = &dropped.error else {
         if dropped.is_confirmed {
             return (format!("{all} arrived"), format!("On {to}."));
@@ -277,6 +298,24 @@ pub mod tests {
         let mut one = dropped(1, 0, Progress::Failed);
         one.error = Some(Reason::new("away", "x"));
         assert_eq!(ended("Studio", &one).1, "From Studio. It may still come.");
+    }
+
+    #[test]
+    fn what_waits_for_its_computer_says_so() {
+        let mut some = dropped(1, 0, Progress::Waiting);
+        some.error = Some(Reason::new("away", "x"));
+        let back = "It goes on when Desk is back.".to_owned();
+        for (files, done, folders, title) in [
+            (1, 0, 0, "1 file waits for Desk"),
+            (1, 0, 1, "1 folder waits for Desk"),
+            (5, 2, 0, "3 files wait for Desk"),
+            (5, 4, 0, "1 file waits for Desk"),
+            (5, 2, 5, "3 folders wait for Desk"),
+            (5, 2, 1, "3 files and folders wait for Desk"),
+        ] {
+            (some.files, some.done, some.folders) = (files, done, folders);
+            assert_eq!(sent("Desk", &some), (title.to_owned(), back.clone()));
+        }
     }
 
     #[test]

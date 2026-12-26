@@ -12,7 +12,7 @@ use tokio_rustls::server::TlsStream;
 
 use super::rest::GO_ON;
 use super::send::{Link, gone};
-use super::{Files, Progress, Reason};
+use super::{Files, Progress, Reason, What};
 use crate::devices::LinkMsg;
 use crate::packet::{self, Packet};
 
@@ -173,6 +173,9 @@ impl Files {
         let mut state = self.state.borrow_mut();
         state.changes.mark(crate::changes::FILES);
         if let Some(t) = state.transfers.iter_mut().find(|t| t.id == id) {
+            if let (true, What::Files(batch)) = (is_away, &mut t.what) {
+                batch.last_end = std::time::Instant::now();
+            }
             (t.progress, t.error) = match is_away {
                 true => (
                     Progress::Waiting,

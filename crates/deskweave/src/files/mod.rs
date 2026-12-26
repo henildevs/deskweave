@@ -366,6 +366,8 @@ struct Transfer {
     error: Option<Reason>,
     /// Nobody has to say how it ended: somebody did, or sees it, or it needs no word.
     is_told: bool,
+    /// Somebody has said that it waits for its device, or sees it. Once for a job.
+    is_wait_told: bool,
     what: What,
     /// Only while files are sent. It ends with this.
     sending: Option<send::Sending>,
@@ -379,6 +381,11 @@ impl Transfer {
 
     fn is_with(&self, device: &str, direction: Direction) -> bool {
         self.direction == direction && self.device == device
+    }
+
+    /// Ours, for a device that has to come back first.
+    fn is_away(&self) -> bool {
+        self.direction == Out && self.progress == Progress::Waiting && self.error.is_some()
     }
 
     /// Files that have ended, and nobody has said how.
@@ -421,6 +428,7 @@ impl State {
             progress,
             error: None,
             is_told: false,
+            is_wait_told: false,
             what,
             sending: None,
         });
@@ -565,8 +573,12 @@ impl State {
     #[cfg(all(feature = "icon", not(target_os = "macos")))]
     fn has_news(&self, device: &str) -> bool {
         let mut its = self.transfers.iter().filter(|t| t.device == device);
-        its.any(|t| t.progress.is_active() || t.is_news())
-            || self.forgotten.iter().any(|old| old.0 == device)
+        // One that waits does not keep its computer from being gone, once it is said. Nor do those behind it.
+        let goes_on = |t: &Transfer| match t.progress {
+            Progress::Waiting if t.direction == Out => t.is_away() && !t.is_wait_told,
+            progress => progress.is_active(),
+        };
+        its.any(|t| goes_on(t) || t.is_news()) || self.forgotten.iter().any(|old| old.0 == device)
     }
 
     fn end(&mut self, id: u64, progress: Progress, error: Option<Reason>) {
@@ -578,7 +590,7 @@ impl State {
             t.sending = None;
             // Who sends sees that it goes, and who stops it knows it.
             t.is_told |= progress == Progress::Cancelled
-                || (progress == Progress::Done && t.direction == Out);
+                || (progress == Progress::Done && t.direction == Out && !t.is_wait_told);
             if let What::Files(batch) = &mut t.what {
                 batch.name = None;
                 batch.waiting = 0;
@@ -706,6 +718,31 @@ impl State {
             }
         }
         Some(job)
+    }
+
+    /// A job that waits for its device, once.
+    #[cfg(all(not(target_os = "macos"), feature = "icon"))]
+    fn untold_wait(
+        &mut self,
+        away: Duration,
+        from: Option<Instant>,
+    ) -> Result<Option<(String, bool, Dropped)>, Instant> {
+        let mut next: Option<Instant> = None;
+        for t in &mut self.transfers {
+            let What::Files(batch) = &t.what else {
+                continue;
+            };
+            if t.is_wait_told || !t.is_away() {
+                continue;
+            }
+            let at = Some(batch.last_end + away).max(from);
+            if at <= Some(Instant::now()) {
+                t.is_wait_told = true;
+                return Ok(Dropped::of(t).map(|files| (t.device.clone(), false, files)));
+            }
+            next = next.into_iter().chain(at).min();
+        }
+        next.map_or(Ok(None), Err)
     }
 
     /// Takes what has ended without a word: all that one device sent, or all that did not get to it. One that sends
@@ -1702,15 +1739,41 @@ impl Files {
         self.state.borrow().has_news(device)
     }
 
-    /// See [`State::untold`].
+    /// See [`State::untold`], and the same for a job that waits for its device: after `away`, as nobody hears of a
+    /// computer that is gone for a shorter time.
     #[cfg(all(not(target_os = "macos"), feature = "icon"))]
     pub fn untold(
         &self,
         waits: &dyn Fn(&str, bool) -> bool,
-        quiet: Duration,
+        (quiet, away): (Duration, Duration),
         from: Option<Instant>,
     ) -> Result<Option<(String, bool, Dropped)>, Instant> {
-        self.state.borrow_mut().untold(waits, quiet, from)
+        let mut state = self.state.borrow_mut();
+        let waiting = state.untold_wait(away, from);
+        match (&waiting, state.untold(waits, quiet, from)) {
+            (Ok(Some(_)), _) => waiting,
+            (Err(at), Err(other)) => Err(other.min(*at)),
+            (Err(_), Ok(None)) => waiting,
+            (_, ended) => ended,
+        }
+    }
+
+    /// The jobs that wait for a device that has to come back.
+    #[cfg(all(target_os = "linux", feature = "icon"))]
+    pub fn waiting(&self) -> Vec<u64> {
+        let state = self.state.borrow();
+        let away = state.transfers.iter().filter(|t| t.is_away());
+        away.map(|t| t.id).collect()
+    }
+
+    /// The terminal says how this one ends, and also that it waits.
+    pub fn is_watched(&self, id: u64) {
+        self.told(Some(id));
+        let mut state = self.state.borrow_mut();
+        let it = state.transfers.iter_mut().find(|t| t.id == id);
+        if let Some(t) = it {
+            t.is_wait_told = true;
+        }
     }
 
     /// Somebody else says how this one ends, or has said it, together with what is left of its job after a file that
@@ -1730,6 +1793,7 @@ impl Files {
                 }
                 None => id.is_none() && !t.progress.is_active(),
             };
+            t.is_wait_told |= id.is_none() && t.is_away();
         }
     }
 
@@ -2233,6 +2297,39 @@ mod tests {
             both.add(of(other), false);
             assert_eq!(both.is_confirmed, one && other);
         }
+    }
+
+    #[test]
+    #[cfg(all(not(target_os = "macos"), feature = "icon"))]
+    fn a_job_that_waits_is_told_once_and_its_computer_does_not_wait_for_it() {
+        let mut state = State::default();
+        let waiting = |state: &mut State, is_away: bool| {
+            let id = state.add("a", Out, Progress::Waiting, What::Files(new_batch(3, None)));
+            let error = is_away.then(|| Reason::new("away", "x"));
+            state.transfers.back_mut().expect("it").error = error;
+            id
+        };
+        let id = waiting(&mut state, true);
+        let _behind_it = waiting(&mut state, false);
+        let (now, away) = (Duration::ZERO, Duration::from_secs(9));
+        assert!(
+            state.untold_wait(away, None).is_err(),
+            "not for a short gap"
+        );
+        assert!(
+            state.has_news("a"),
+            "that comes before its computer is gone"
+        );
+        let told = state
+            .untold_wait(now, None)
+            .expect("now")
+            .expect("it waits");
+        assert_eq!((&*told.0, told.1, told.2.id), ("a", false, id));
+        assert!(matches!(state.untold_wait(now, None), Ok(None)), "once");
+        assert!(!state.has_news("a"));
+        // Who heard that it waits also hears that it arrived.
+        state.end(id, Progress::Done, None);
+        assert!(state.has_news("a"));
     }
 
     #[test]
