@@ -484,8 +484,9 @@ holds changed copies of other people's packages, each with its licence and the r
     by three signs, and only while this computer drives another one: KDE says on the session bus that it is about to lock
     (needs `kvm-portal`); a program makes or shows a window over a whole screen without the window manager (i3lock, slock, xsecurelock);
     or it takes the focus from every window (xscreensaver and the lock screens of Cinnamon, MATE and Xfce, after 1 to 8 s). Then the
-    pointer stays at home for 2 s, and as long as such a window is there.
-    - GNOME on X11 gives no sign in time, and does not lock while the pointer is at another computer. Nor does xtrlock. Bring the pointer
+    pointer stays at home for 2 s, and as long as such a window is there. One that lets every click through, as a program that draws on
+    the screen has it (gromit-mpx), does not count. When a push fails because of such a window, `deskweave status` says so until it goes, and the app for at most 10 minutes.
+    - GNOME on X11 gives no sign in time, and does not lock while the pointer is at another computer. Nor do xtrlock, and xsecurelock with `XSECURELOCK_COMPOSITE_OBSCURER=0`. Bring the pointer
       home before you leave.
     - KDE tries for less than 0.1 s, so on a very busy computer it may be too late. A window that opens and closes several times a second can
       keep the lock screens that take the focus from being noticed.

@@ -15,7 +15,8 @@
 - When somebody comes in from another computer to one with GNOME and two screens, their pointer comes in at the right height. Before, it could be too low, or on
   the other screen.
 - On Linux with X11, the pointer comes home when the screen of your computer locks. With GNOME on X11 the screen does not lock while the pointer is at
-  another computer: there, bring it home before you leave.
+  another computer: there, bring it home before you leave. If another program covers the whole screen, the pointer stays here, as that may be a lock
+  screen, and the app says so.
 - On a Mac, the pointer comes home sooner when the screen locks.
 
 ## 0.2.1
