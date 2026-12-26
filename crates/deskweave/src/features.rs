@@ -124,7 +124,6 @@ pub(crate) static FEATURES: &[Feature] = &[
             packet::TYPE_SHARE,
             packet::TYPE_SHARE_UPDATE,
             packet::TYPE_FOLDER,
-            packet::TYPE_SAVED,
         ],
         outgoing: &[],
         switch: |c| &mut c.files.receive,
@@ -136,7 +135,7 @@ pub(crate) static FEATURES: &[Feature] = &[
         global: false,
         needs: &[],
         incoming: &[],
-        outgoing: &[packet::TYPE_SHARE, packet::TYPE_FOLDER, packet::TYPE_SAVED],
+        outgoing: &[packet::TYPE_SHARE, packet::TYPE_FOLDER],
         switch: |c| &mut c.files.send,
     },
     Feature {
@@ -757,8 +756,7 @@ mod tests {
         // What is in no feature never passes, and the list for each has only its own types.
         assert!(!f.may_receive(b, "kdeconnect.runcommand") && !f.may_send(b, "kdeconnect.sms"));
         let always = [packet::TYPE_PING, packet::TYPE_COLOUR];
-        let (folder, saved) = (packet::TYPE_FOLDER, packet::TYPE_SAVED);
-        let own = [share, packet::TYPE_SHARE_UPDATE, folder, saved];
+        let own = [share, packet::TYPE_SHARE_UPDATE, packet::TYPE_FOLDER];
         let files = [&always[..], &own].concat();
         assert_eq!(f.capabilities(Some(a)).incoming, files);
         assert_eq!(f.capabilities(Some(a)).outgoing, always);
@@ -949,9 +947,9 @@ mod tests {
         let mut outgoing = incoming.clone();
         if cfg!(feature = "files") {
             let share = "kdeconnect.share.request";
-            let own = ["deskweave.files.folder", "deskweave.files.saved"];
-            outgoing.extend([&[share][..], &own].concat());
-            incoming.extend([&[share, "kdeconnect.share.request.update"][..], &own].concat());
+            let folder = "deskweave.files.folder";
+            outgoing.extend([share, folder]);
+            incoming.extend([share, "kdeconnect.share.request.update", folder]);
         }
         let drive = [
             "deskweave.kvm.enter",

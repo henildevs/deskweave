@@ -1580,9 +1580,7 @@ mod tests {
                 let kvm = [features::KVM_SEND, features::KVM_RECEIVE];
                 let is_kvm = kvm.contains(&id) && kvm.iter().any(|id| allow.contains(id));
                 let is_place = |t: &str| is_kvm && t == packet::TYPE_KVM_PLACE;
-                // One is only a name in the lists, and nobody hears it.
-                let heard = |t: &&&str| **t != packet::TYPE_SAVED;
-                for packet_type in feature.incoming.iter().filter(heard) {
+                for packet_type in feature.incoming {
                     let passes = passes || is_place(packet_type);
                     let hears = probe.hears(packet_type);
                     assert_eq!(hears, passes, "{packet_type} in, with {allow:?}");

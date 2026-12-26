@@ -96,13 +96,10 @@ pub fn ended(from: &str, dropped: &Dropped) -> (String, String) {
     (title, format!("From {from}. {why}"))
 }
 
-/// Ours, on another device. Only what it has confirmed has arrived.
+/// Ours, on another computer.
 pub fn sent(to: &str, dropped: &Dropped) -> (String, String) {
     let all = count(dropped.files, dropped.folders);
     let Some(error) = &dropped.error else {
-        if dropped.is_confirmed {
-            return (format!("{all} arrived"), format!("On {to}."));
-        }
         let was = if dropped.files == 1 { "was" } else { "were" };
         return (format!("{all} {was} sent"), format!("To {to}."));
     };
@@ -116,18 +113,14 @@ pub fn sent(to: &str, dropped: &Dropped) -> (String, String) {
         Some("too_much_open") => "Too much is open on this computer. Try again in a moment.",
         Some("peer_refused") => "It does not take files from here.",
         Some("broken_off" | "not_taken" | "timeout") => BROKEN_OFF,
-        Some("unanswered") => "The connection broke off before the last answer.",
         Some("is_folder") => "It does not take folders.",
         Some("too_many") => "There were too many at once.",
         Some("not_connected") => "It is not connected.",
         _ => WRONG,
     };
     let title = match dropped.files {
-        1 if error.why == Some("unanswered") => format!("Not sure if {all} arrived"),
-        _ if error.why == Some("unanswered") => format!("Not sure if all {all} arrived"),
         1 => format!("{all} was not sent"),
         _ if dropped.done == 0 => format!("The {all} were not sent"),
-        _ if dropped.is_confirmed => format!("{} of {all} arrived", dropped.done),
         _ => format!("Not all of the {all} were sent"),
     };
     (title, format!("To {to}. {why}"))
@@ -201,7 +194,6 @@ pub mod tests {
             bytes_done: 0,
             paths: (0..done).map(path).collect(),
             folders: 0,
-            is_confirmed: false,
         }
     }
 
@@ -266,16 +258,6 @@ pub mod tests {
         assert_eq!(say(&ours), pair("1 file was sent", "To Studio."));
         ours.folders = 1;
         assert_eq!(say(&ours), pair("1 folder was sent", "To Studio."));
-        ours.is_confirmed = true;
-        assert_eq!(say(&ours), pair("1 folder arrived", "On Studio."));
-        let mut some = dropped(3, 2, Progress::Failed);
-        (some.is_confirmed, some.error) = (true, Some("os error 5".into()));
-        let strange = "To Studio. Something went wrong on the way.";
-        assert_eq!(say(&some), pair("2 of 3 files arrived", strange));
-        some.folders = 1;
-        let title = "2 of 3 files and folders arrived";
-        assert_eq!(say(&some), pair(title, strange));
-        ours.is_confirmed = false;
         ours.error = Some(Reason::new("broken_off", "x"));
         let gone = "To Studio. The connection broke off, or it was stopped there.";
         assert_eq!(say(&ours), pair("1 folder was not sent", gone));
@@ -289,12 +271,6 @@ pub mod tests {
             (ours.files, ours.error) = (files, Some(Reason::new("no_answer", "x")));
             assert_eq!(say(&ours), pair(title, &format!("To Studio. {it} {body}")));
         }
-        ours.error = Some(Reason::new("unanswered", "x"));
-        let unsure = "To Studio. The connection broke off before the last answer.";
-        assert_eq!(say(&ours), pair("Not sure if all 3 files arrived", unsure));
-        ours.files = 1;
-        assert_eq!(say(&ours), pair("Not sure if 1 file arrived", unsure));
-        ours.files = 3;
         // Nothing of it went: it was refused.
         ours.done = 0;
         for (why, body) in [

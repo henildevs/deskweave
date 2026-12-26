@@ -115,8 +115,6 @@ struct Entry {
     size: Option<u64>,
     /// It is a folder. How many files and folders are in it, and their bytes, says the sender.
     folder: Option<(u64, u64)>,
-    /// The sender waits until it is saved.
-    is_awaited: bool,
     port: Option<u16>,
     peer_ip: IpAddr,
     modified: Option<SystemTime>,
@@ -124,17 +122,6 @@ struct Entry {
     connection: Option<Connection>,
     /// The connection could not be made. That the task has ended can also mean the opposite.
     has_failed: Rc<Cell<bool>>,
-}
-
-impl Entry {
-    /// An empty file, unless its sender waits for the answer.
-    fn has_no_connection(&self) -> bool {
-        has_no_connection(self.size, self.is_awaited, self.port)
-    }
-}
-
-fn has_no_connection(size: Option<u64>, is_awaited: bool, port: Option<u16>) -> bool {
-    size == Some(0) && !(is_awaited && port.is_some())
 }
 
 struct Device {
@@ -199,8 +186,6 @@ pub struct Dropped {
     /// Those that are here, or the last ones of many, and how many of them are folders.
     pub paths: Vec<PathBuf>,
     pub folders: u64,
-    /// The other side has said that those of ours are saved there.
-    pub is_confirmed: bool,
 }
 
 #[cfg(all(not(target_os = "macos"), feature = "icon"))]
@@ -222,7 +207,6 @@ impl Dropped {
                 In => batch.received.iter().map(|r| u64::from(r.is_folder)).sum(),
                 Out => batch.sent_folders,
             },
-            is_confirmed: batch.is_confirmed,
         })
     }
 
@@ -232,7 +216,6 @@ impl Dropped {
         self.done += next.done;
         self.bytes_done += next.bytes_done;
         self.folders += next.folders;
-        self.is_confirmed &= next.is_confirmed;
         self.error = next.error.or(self.error.take());
         self.paths.extend(next.paths);
         let old = self.paths.len().saturating_sub(MAX_LISTED_FILES);
@@ -312,10 +295,8 @@ struct Batch {
     folders: Vec<u64>,
     /// How many of them there were, also when it has ended.
     sent_folders: u64,
-    /// All of a folder or of the last file is on the way, and the other side still saves it.
+    /// All of a folder is on the way, and the other side still saves it.
     is_saving: bool,
-    /// The other side has said of each sent one that it is saved there.
-    is_confirmed: bool,
     /// When the last file ended, or the batch itself, or when it began.
     last_end: Instant,
 }
@@ -785,7 +766,6 @@ fn new_batch(files: u64, bytes: Option<u64>) -> Batch {
         folders: Vec::new(),
         sent_folders: 0,
         is_saving: false,
-        is_confirmed: true,
         last_end: Instant::now(),
     }
 }
@@ -1119,12 +1099,6 @@ impl Files {
         true
     }
 
-    fn waits_for_answers(&self, device: &str) -> bool {
-        let registry = self.ctx.registry.borrow();
-        let device = registry.devices.get(device);
-        device.is_some_and(|d| d.outgoing_capabilities.contains(packet::TYPE_SAVED))
-    }
-
     fn add_file(self: &Rc<Self>, device: &str, peer_ip: IpAddr, packet: &Packet, at: Instant) {
         let Some(guard) = self.guard(In) else {
             return;
@@ -1147,9 +1121,8 @@ impl Files {
         let name = name.map(|name| name::clean_name(name, false));
         let name = name.unwrap_or_else(|| packet::now_millis().to_string());
         let (files, bytes) = (number_of_files(packet), total_bytes(packet));
-        let is_awaited = is_folder || self.waits_for_answers(device);
-        // Without a connection its sender would never hear that it was refused, and call it sent.
-        let is_empty = has_no_connection(size, is_awaited, port);
+        // An empty file has no connection. So its sender would never hear that it was refused, and call it sent.
+        let is_empty = size == Some(0);
         let goes_on = |s: &&mut Stopped| {
             !is_empty && s.job.goes_on(files, bytes, &name) && Instant::now() < s.until
         };
@@ -1211,7 +1184,6 @@ impl Files {
             name,
             size,
             folder,
-            is_awaited,
             port,
             peer_ip,
             modified: modified_time(packet),
@@ -1233,7 +1205,7 @@ impl Files {
     /// Connects for the first waiting file, before its turn: the sender gives up after some seconds
     /// without a connection.
     fn connect_first(&self, device: &str, state: &mut Device) {
-        let first = state.waiting.iter_mut().find(|e| !e.has_no_connection());
+        let first = state.waiting.iter_mut().find(|e| e.size != Some(0));
         let Some(entry) = first else {
             return;
         };
@@ -1334,7 +1306,7 @@ impl Files {
         if !self.ctx.registry.borrow().has_link(device) {
             return Err(Reason::new("broken_off", "the device is not connected"));
         }
-        if entry.has_no_connection() {
+        if entry.size == Some(0) {
             return Ok(None);
         }
         let mut connection = entry.connection.take().ok_or("no usable port")?;
@@ -1391,13 +1363,11 @@ impl Files {
         };
         let created = disk::run(Some(guard.clone()), create).await;
         let created = created.map_err(why_not_saved)?;
-        let is_awaited = entry.is_awaited;
-        let copied = self.copy(entry.transfer, &mut stream, created, is_awaited, guard);
+        let copied = self.copy(entry.transfer, &mut stream, created, guard);
         let (arrived, bytes, closed) = copied.await.map_err(why_not_saved)?;
         let complete = match (entry.size, &arrived) {
             // More is kept: a phone announces what its media library says, and sends the real file.
-            // But who waits for the answer ends properly, or has stopped it.
-            (Some(size), _) => bytes >= size && (!is_awaited || closed && !is_reset(&stream)),
+            (Some(size), _) => bytes >= size,
             (None, Arriving::File(_)) => closed,
             (None, Arriving::Folder(tree)) => closed && tree.is_complete() && !is_reset(&stream),
         };
@@ -1415,7 +1385,7 @@ impl Files {
         };
         let path = disk::run(Some(guard.clone()), finish).await?;
         drop(wanted);
-        if is_awaited {
+        if is_folder {
             // The sender waits for this. Without it, it hears that something went wrong here.
             let _ = tokio::time::timeout(self.limits.timeout, stream.shutdown()).await;
         }
@@ -1434,7 +1404,6 @@ impl Files {
         transfer: u64,
         stream: &mut TlsStream<TcpStream>,
         mut arriving: Arriving,
-        is_awaited: bool,
         guard: &mpsc::Sender<()>,
     ) -> io::Result<(Arriving, u64, bool)> {
         let mut buffer: Vec<u8> = Vec::with_capacity(BUFFER_BYTES);
@@ -1482,8 +1451,6 @@ impl Files {
                     if is_reset(stream) || !self.say_busy(stream, &mut said_busy).await {
                         return Ok((arriving, bytes, false));
                     }
-                } else if is_awaited {
-                    self.say_busy(stream, &mut said_busy).await; // if it has gone, the next read says so
                 }
             }
             if let (Some(closed), true) = (end, buffer.is_empty()) {
@@ -1493,7 +1460,7 @@ impl Files {
     }
 
     /// Every trip to the disk was some progress. The sender hears of it now and then, because it waits
-    /// until all is saved, and a slow disk can need long for what is on the way. `false`: it has
+    /// until the folder is saved, and a slow disk can need long for what is on the way. `false`: it has
     /// gone.
     async fn say_busy(&self, stream: &mut TlsStream<TcpStream>, last: &mut Instant) -> bool {
         if last.elapsed() < self.folder_wait / BUSY_PER_WAIT {
@@ -1707,8 +1674,6 @@ fn to_json(t: &Transfer) -> Value {
             entry["skipped"] = json!(batch.skipped);
             entry["folders"] = json!(batch.folders);
             entry["saving"] = json!(batch.is_saving);
-            let is_confirmed = batch.is_confirmed && batch.files_done > 0;
-            entry["confirmed"] = json!(t.direction == Out && is_confirmed);
             entry["received"] = received.collect();
             entry["error"] = json!(t.error.as_ref().map(|e| &e.text));
             entry["why"] = json!(t.error.as_ref().and_then(|e| e.why));
@@ -1717,7 +1682,7 @@ fn to_json(t: &Transfer) -> Value {
     entry
 }
 
-/// The sender stopped it. After its end nothing else tells: what came before can still be read.
+/// The sender stopped a folder. After its end nothing else tells: what came before can still be read.
 fn is_reset(stream: &TlsStream<TcpStream>) -> bool {
     let stream = stream.get_ref().0;
     // Windows knows it, but says so only to somebody who reads.
@@ -2080,16 +2045,6 @@ mod tests {
             state.transfers.back_mut().expect("it").is_told = told;
             state.end(id, end, None);
             assert_eq!(said(&mut state), None);
-        }
-        // Together they are confirmed only if each one is.
-        for (one, other) in [(true, true), (true, false), (false, true)] {
-            let of = |is_confirmed| Dropped {
-                is_confirmed,
-                ..crate::files_say::tests::dropped(1, 1, Progress::Done)
-            };
-            let mut both = of(one);
-            both.add(of(other), false);
-            assert_eq!(both.is_confirmed, one && other);
         }
     }
 
