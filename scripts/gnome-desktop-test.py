@@ -108,10 +108,8 @@ class Mouse:
     def wheel(self):
         self.do("NotifyPointerAxisDiscrete", "(ui)", 0, 1)
 
-    def keys(self, *codes):
-        for down, order in (True, codes), (False, reversed(codes)):
-            for code in order:
-                self.do("NotifyKeyboardKeycode", "(ub)", code, down)
+    def key(self, code, down):
+        self.do("NotifyKeyboardKeycode", "(ub)", code, down)
 
     def where(self):
         return js("global.get_pointer()")[:2]
@@ -177,7 +175,7 @@ def go_home():
     mouse.rest()
     if driving():
         for down in (True, False, True, False):
-            mouse.do("NotifyKeyboardKeycode", "(ub)", RIGHT_ALT, down)
+            mouse.key(RIGHT_ALT, down)
             time.sleep(0.03)
         wait("way back", lambda: not driving())
 

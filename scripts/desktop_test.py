@@ -211,18 +211,49 @@ def used_at_the_edge(hand, width, title, **env):
             hand.wheel()
             time.sleep(0.03)
 
+    def typed(*codes, gap=0.03):
+        """The next one goes down before the last one is up."""
+        for code, last in zip((*codes, None), (None, *codes)):
+            for key, down in (code, True), (last, False):
+                if key:
+                    hand.key(key, down)
+                    time.sleep(gap)
+
+    def held_key():
+        hand.key(30, True)
+        time.sleep(1)  # it repeats
+        hand.key(30, False)
+        for _ in range(10):
+            hand.by(-6, 0)
+            time.sleep(0.02)
+        click()
+
+    def held_button():
+        """The mouse goes on moving for longer than the edge may hold a button."""
+        hand.button(True)
+        for i in range(160):
+            hand.by(-6 if i % 2 else 3, 0)
+            time.sleep(0.025)
+        typed(30)
+        hand.button(False)
+
     got = lambda: [line[4:] for line in open(f"{DIR}/edge.log", errors="replace").read().splitlines() if line.startswith("got ")]
     program = start("edge", [sys.executable, os.path.abspath(__file__), BIN], **env)
     wait("program", lambda: lines("edge", "shown"))
     time.sleep(2)
-    for what, after, y, do, want in (
-            ("a click", 0.1, 400, click, "press release"),
-            ("a later click", 0.3, 400, click, "press release"),
-            ("a double click", 0.1, 400, twice, "press release press release"),
-            ("the wheel", 0.1, 400, wheel, "scroll scroll scroll"),
-            ("what is typed", 0.1, 400, lambda: [hand.keys(key) for key in (30, 31, 32)], "key up key up key up"),
-            ("a drag that begins there", 0.1, 400, drag, "press release"),
-            ("the button that closes it", 0.1, title, click, "press release closed")):
+    is_all = lambda want: lambda now: now == want
+    for what, after, y, do, is_right in (
+            ("a click", 0.1, 400, click, is_all("press release")),
+            ("a later click", 0.3, 400, click, is_all("press release")),
+            ("a double click", 0.1, 400, twice, is_all("press release press release")),
+            ("the wheel", 0.1, 400, wheel, is_all("scroll scroll scroll")),
+            ("what is typed", 0.1, 400, lambda: [typed(key) for key in (30, 31, 32)], is_all("key up key up key up")),
+            ("a drag that begins there", 0.1, 400, drag, is_all("press release")),
+            ("the button that closes it", 0.1, title, click, is_all("press release closed")),
+            # What comes at once ends the push, and is lost, but not what comes then.
+            ("fast typing during a push", 0.005, 400, lambda: typed(*range(30, 38)), lambda now: now.count("key") >= 7),
+            ("a click after a held key", 0.005, 400, held_key, lambda now: now.endswith("press release")),
+            ("what is typed with a button held", 0.005, 400, held_button, lambda now: "key up" in now)):
         bad = []
         for _ in range(3):
             hand.to(width - 301, y)
@@ -233,10 +264,11 @@ def used_at_the_edge(hand, width, title, **env):
                 time.sleep(0.004)
             time.sleep(after)
             do()
-            comes(lambda: len(got()) - before >= len(want.split()), 1)
+            now = lambda: " ".join(got()[before:])
+            comes(lambda: is_right(now()), 1)
             time.sleep(0.05)
-            if (now := " ".join(got()[before:])) != want or driving():
-                bad.append(now)
+            if not is_right(now()) or driving():
+                bad.append(now())
         check(f"{what} at the edge reaches the program", not bad, bad or "")
     program.kill()
     program.wait()

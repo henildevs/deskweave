@@ -81,6 +81,10 @@ class Hand:
         self.send(self.fake, 3, struct.pack("=Ii", 0, 15 * 256))
         self.settle()
 
+    def key(self, code, down):
+        self.send(self.fake, 10, struct.pack("=II", code, down))
+        self.settle()
+
     def keys(self, *codes):
         """Presses them, and lets them go again."""
         for down, order in (1, codes), (0, reversed(codes)):
