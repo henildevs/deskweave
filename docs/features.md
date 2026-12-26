@@ -417,6 +417,7 @@ When GNOME or KDE Plasma 6 locks the screen, also by itself, the pointer comes h
 In its bar at the top, GNOME shows an orange sign for sharing as long as Weave may use the mouse and the keyboard of this computer: while another computer is connected that may control it,
 or that stands at one of its edges. It does not mean that somebody uses this computer, or sees the screen: Weave never shows the screen to anybody. The stop button of the sign ends it until you allow it again in Weave.
 The sign goes away a minute after the last such computer has gone. Where the desktop would ask again, it is ten minutes. The menu of Weave's icon and the app say who is ready.
+Before GNOME 48 the permission to go over the edge stays open while Weave runs, without a sign. The settings say so. Weave reads nothing there before the pointer touches an edge with a computer.
 
 GNOME and KDE ask you once whether Weave may control the computer. sway, labwc, Hyprland and the like never ask: there `be-controlled` in Weave is the only lock on that door. It is off
 for each new device. Give it only to a computer that you trust: with it, whoever sits there can type here whatever you could.

@@ -576,6 +576,7 @@ pub fn known(all: &Value, now: u64) -> Known {
         no_panel: settings["iconShown"] == false,
         icon_broke: settings["iconBroken"] == true,
         paused: is_paused,
+        waits_at_edge: kvm["captureStays"] == true && !is_paused,
         ready: kvm["ready"].as_array().filter(|_| !is_paused).map(|ids| {
             let names = ids.iter().map(|id| name(entry(all, &text(id))));
             names.collect()
@@ -1319,6 +1320,22 @@ mod tests {
         assert_eq!(names, [name(entry(&all, "mac"))]);
         all["devices"]["paused"] = json!(true);
         assert_eq!(known(&all, 0).ready, None);
+    }
+
+    #[test]
+    fn what_stays_open_is_said_unless_there_is_more_to_say() {
+        let mut all = all();
+        let about = |all: &Value| {
+            let said = view(&known(all, NOW), &Open::Settings).right.said;
+            said.text.to_string()
+        };
+        all["kvm"]["captureStays"] = json!(true);
+        assert_eq!(about(&all), w::WAITS_AT_EDGE);
+        all["kvm"]["ready"] = json!([]);
+        assert_eq!(about(&all), w::why_ready(&[]));
+        all["kvm"]["ready"] = Value::Null;
+        all["devices"]["paused"] = json!(true);
+        assert_ne!(about(&all), w::WAITS_AT_EDGE);
     }
 
     #[test]

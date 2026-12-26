@@ -866,6 +866,11 @@ pub fn size(bytes: u64) -> String {
 
 // This computer
 pub const THIS_COMPUTER: &str = "This computer";
+pub const WAITS_AT_EDGE: &str = concat!(
+    "Your desktop lets ",
+    name!(),
+    " wait at the edges all the time. It reads nothing before your pointer touches an edge with a computer."
+);
 /// As long as the desktop may show a sign for sharing.
 pub fn why_ready(names: &[String]) -> String {
     let nobody = concat!(

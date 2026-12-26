@@ -1130,6 +1130,7 @@ mod tests {
             home.later(LEFT_ASKS * 2).await;
             assert_eq!(home.has(), (false, true));
             assert_eq!(home.ready(), None);
+            assert_eq!(home.rig.mgr.status_json()["captureStays"], true);
             assert_eq!(home.rig.mgr.next_timer_deadline(), None, "it may sleep");
         });
     }

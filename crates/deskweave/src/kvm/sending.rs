@@ -1337,6 +1337,10 @@ impl KvmManager {
         status["locked"] = json!(s.driven.as_ref().map_or_else(is_locked, |d| d.locked));
         status["lastEnd"] = s.last_end.clone();
         status["capture"] = json!(s.capture.name());
+        #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+        if self.sending.capture.stays() {
+            status["captureStays"] = json!(true);
+        }
         if let Some(reason) = s.capture.reason() {
             status["captureReason"] = json!(reason.text);
             status["captureWhy"] = json!(reason.why);

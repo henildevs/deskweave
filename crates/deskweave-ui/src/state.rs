@@ -56,6 +56,8 @@ pub struct Known {
     pub paused: bool,
     /// The desktop may show that something is shared, but nobody uses it now. Those who may, and are here.
     pub ready: Option<Vec<String>>,
+    /// The desktop lets Weave wait at the edges all the time, also while nobody is here. Before GNOME 48.
+    pub waits_at_edge: bool,
     /// This computer has no address in a local network, and nobody is connected.
     pub no_network: bool,
     /// Deskweave does not run, or does not answer.
@@ -901,9 +903,11 @@ fn settings(known: &Known) -> Part {
     });
     let presses = vec![main(w::DONE, Act::Map), press(help(known), Act::Keys)];
     // Who is in control stands below, in the frame.
-    let below = match known.ready.as_ref().filter(|_| known.driver().is_none()) {
-        Some(names) => w::why_ready(names),
-        None => this_one(known).to_owned(),
+    let below = match (&known.ready, known.driver()) {
+        (_, Some(_)) => this_one(known).to_owned(),
+        (Some(names), _) => w::why_ready(names),
+        _ if known.waits_at_edge => w::WAITS_AT_EDGE.to_owned(),
+        _ => this_one(known).to_owned(),
     };
     let mut part = said(w::shown(&known.name), below);
     part.said.fixed = true;

@@ -144,6 +144,7 @@ pub const NAMES: &[&str] = &[
     "pointer-there",
     "ready-about",
     "ready-nobody",
+    "waits-at-edge",
     "ready-asks",
     "driven",
     "driven-settings",
@@ -324,6 +325,10 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             let mut problem = wrong(title, "")?;
             problem.text = text.into();
             known.devices[0].problem = ours(problem);
+            Open::Settings
+        }
+        "waits-at-edge" => {
+            known.waits_at_edge = true;
             Open::Settings
         }
         "ready-nobody" => {
