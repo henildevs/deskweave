@@ -372,6 +372,7 @@ fn edges(watch: &Watch) -> Vec<Edge> {
 }
 
 /// By `XDG_CURRENT_DESKTOP`, for example "ubuntu:GNOME".
+#[cfg(feature = "kvm-portal")]
 fn is_on(desktop: &str, wanted: &str) -> bool {
     desktop.split(':').any(|name| name == wanted)
 }
@@ -386,6 +387,7 @@ fn asks_home(desktop: &str) -> Option<Ask> {
 impl WaylandCapture {
     pub async fn open() -> Result<Self, Reason> {
         info!("kvm: on GNOME and KDE the desktop may ask now whether it may capture the input");
+        #[cfg(feature = "kvm-portal")]
         let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
         #[cfg(feature = "kvm-portal")]
         if (is_on(&desktop, "GNOME") || is_on(&desktop, "KDE"))
