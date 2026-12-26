@@ -70,8 +70,13 @@ fn first_of(values: [&Value; 2]) -> String {
 /// One of our own words would say something else on the map, as in "Used by nobody".
 fn name(device: &Value) -> String {
     let name = first_of([&device["label"], &device["name"]]);
-    let shown = w::shown(&name).trim().to_lowercase();
-    let is_ours = |ours: &str| shown == ours.to_lowercase();
+    // Without what nobody sees, else one such sign would make it another name that looks the same.
+    let seen = |name: &str| {
+        let name = name.chars().filter(|c| !w::draws_nothing(*c));
+        name.collect::<String>().to_lowercase()
+    };
+    let shown = seen(&w::shown(&name));
+    let is_ours = |ours: &str| shown == seen(ours);
     match ["nobody", w::THIS_COMPUTER, w::PROGRAM]
         .iter()
         .any(|ours| is_ours(ours))
@@ -772,6 +777,12 @@ mod tests {
             ("nobody", "Computer nobody"),
             ("\u{200E}This Computer ", "Computer \u{200E}This Computer "),
             ("weave", "Computer weave"),
+            ("no\u{34F}body", "Computer no\u{34F}body"),
+            ("nobody\u{200C}", "Computer nobody\u{200C}"),
+            (
+                "This\u{A0}\u{2060}computer",
+                "Computer This\u{A0}\u{2060}computer",
+            ),
             ("Weaver", "Weaver"),
             ("", ""),
         ] {

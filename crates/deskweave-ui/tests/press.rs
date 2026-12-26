@@ -281,7 +281,7 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
         "both-differ",
         &[ALL, ("Put it on the left", "Place 0"), SEND, FOLDER, FORGET],
     ),
-    ("nothing-on", &[ALL, FORGET]),
+    ("nothing-on", &[ALL, ("Set it up", "Guide mac"), FORGET]),
     ("not-here", &[ALL, ("Forget this device", "Forget kitchen")]),
     (
         "gone",

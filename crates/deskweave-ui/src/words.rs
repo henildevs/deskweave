@@ -248,7 +248,7 @@ pub fn clean(line: &str) -> String {
 }
 
 /// Spaces, letters that are only there to fill, and signs that only change others.
-fn draws_nothing(c: char) -> bool {
+pub fn draws_nothing(c: char) -> bool {
     c.is_whitespace()
         || matches!(c, '\u{AD}' | '\u{34F}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}'
             | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200D}' | '\u{2060}'..='\u{206F}' | '\u{2800}'
@@ -308,6 +308,8 @@ pub const GONE: &str = "It is not there any more.";
 pub const TURNING_ON: &str = "Turning on";
 pub const TURNING_OFF: &str = "Turning off";
 pub const TURN_ON: &str = "Turn on";
+/// Leads from the page of a computer back into the steps of connecting.
+pub const SET_UP: &str = "Set it up";
 pub const FORGET_DEVICE: &str = "Forget this device";
 
 pub fn go_past(edge: &str) -> String {

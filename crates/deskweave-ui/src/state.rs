@@ -745,9 +745,33 @@ fn one(known: &Known, device: &Device) -> Part {
             part.said.stop = press(w::SEND_REST, Act::Rest);
         }
     }
-    part.presses = vec![on(&device.id, press(w::FORGET_DEVICE, Act::Forget))];
+    let guide = step_left(known, device).map(|_| press(w::SET_UP, Act::Guide));
+    let presses = guide
+        .into_iter()
+        .chain([press(w::FORGET_DEVICE, Act::Forget)]);
+    part.presses = presses.map(|press| on(&device.id, press)).collect();
     part.lines = rows(known, device, place);
     part
+}
+
+/// The step of connecting that a computer could still go through. That may be so on purpose.
+pub fn step_left(known: &Known, device: &Device) -> Option<fn(Other) -> Step> {
+    if known.paused || !device.here || device.kind == Kind::Phone {
+        return None;
+    }
+    let is_off = |choice: &(&str, Switch)| choice.1 == Switch::Off;
+    if !device.choices.is_empty() && device.choices.iter().all(is_off) {
+        return Some(Step::What);
+    }
+    let mouse = device.choices.iter().find(|c| c.0 == "control");
+    let wants_place = mouse.is_some_and(|c| !is_off(c)) && has_room(known, device);
+    wants_place.then_some(Step::Where)
+}
+
+/// It has no place yet, and there is one.
+pub fn has_room(known: &Known, device: &Device) -> bool {
+    let is_free = |place: &Place| known.devices.iter().all(|d| d.place != *place);
+    known.controls && device.place == Place::Nowhere && PLACES[..4].iter().any(is_free)
 }
 
 /// What it may do, and where it stands.

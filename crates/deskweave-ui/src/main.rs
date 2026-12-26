@@ -136,6 +136,9 @@ struct Desk {
     ends: Option<Instant>,
     /// Found, but not the one that was looked for.
     skip: Vec<String>,
+    /// Connecting with this one was left before the last answer. Only the last one, and only while the app runs: on the
+    /// page of any other a button leads there.
+    unfinished: Option<String>,
     /// It was found, but the user looks for another one.
     other_than: Option<String>,
     /// It asks soon whether macOS allows it by now.
@@ -481,6 +484,7 @@ impl Desk {
             turned: Instant::now(),
             ends: None,
             skip: Vec::new(),
+            unfinished: None,
             other_than: None,
             asks_again: false,
             speed: None,
@@ -871,8 +875,13 @@ impl Desk {
             Act::None if of == "lost" => self.lost = self.all["kvm"]["lastEnd"].clone(),
             Act::None => {}
             Act::Close => quit(),
-            Act::Map | Act::Cancel | Act::Done => self.open = Open::Map,
+            Act::Map | Act::Cancel => self.open = Open::Map,
+            Act::Done => {
+                self.unfinished = None;
+                self.open = Open::Map;
+            }
             Act::Open => self.open_device(of.into()),
+            Act::Guide => self.guide(of.into()),
             Act::Settings => self.open = Open::Settings,
             Act::Keys => self.open = Open::Keys,
             Act::Edit => self.open = Open::Edit(id),

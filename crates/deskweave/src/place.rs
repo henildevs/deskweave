@@ -2,7 +2,7 @@
 
 //! Where two computers stand to each other, the same on both: "Place packet" in `docs/protocol.md`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use log::{debug, info, warn};
@@ -118,13 +118,19 @@ impl Registry {
     /// Somebody here has moved, added or taken away devices. These were the places before.
     pub fn places_chosen(&mut self, before: &BTreeMap<String, String>) {
         let after = self.features.stored().kvm.neighbours;
-        let moved = |(edge, _): &(&String, &String)| before.get(*edge) != after.get(*edge);
-        let all = before.iter().chain(&after).filter(moved);
-        let chosen: BTreeSet<String> = all.map(|(_, id)| id.clone()).collect();
+        let at = |places: &BTreeMap<String, String>, id: &str| {
+            places
+                .iter()
+                .find(|(_, placed)| *placed == id)
+                .map(|(edge, _)| edge.clone())
+        };
+        let ids = self.trust.iter().map(|d| d.device_id.clone());
+        let chosen: Vec<String> = ids.filter(|id| at(before, id) != at(&after, id)).collect();
         for device in chosen {
             self.set_follows(&device, false);
-            self.agree(&device);
+            // Always as a choice, also if it fits: what the other one told last may be older than a move that is on its way there.
             self.tell_place(&device);
+            self.agree(&device);
         }
         // An edge may be free now.
         self.placed.notify_one();
@@ -186,13 +192,13 @@ impl Registry {
     pub fn told(&self) -> Value {
         let knows =
             |d: &DeviceEntry| d.is_connected() && d.incoming_capabilities.contains(TYPE_KVM_PLACE);
-        let here = self.devices.iter().filter(|(_, entry)| knows(entry));
-        let told = here.map(|(id, entry)| {
+        // One by one: `collect` would bring a sort of its own into the program, 7 KB.
+        let mut all = Map::new();
+        for (id, entry) in self.devices.iter().filter(|(_, entry)| knows(entry)) {
             let chosen = |told: Told| told.edge.filter(|_| told.chosen).unwrap_or(NONE);
-            let edge = entry.told.map(chosen);
-            (id.clone(), edge.into())
-        });
-        Value::Object(told.collect())
+            all.insert(id.clone(), entry.told.map(chosen).into());
+        }
+        Value::Object(all)
     }
 
     /// Its place has followed, or that did not work: either way it counts.

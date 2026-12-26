@@ -148,20 +148,22 @@ impl Desk {
         }
     }
 
-    /// A press on a computer on the map. If its beginning was left in the middle, it goes on there.
+    /// A press on a computer on the map. Only if connecting was left in the middle, it goes on there.
     pub(super) fn open_device(&mut self, id: String) {
+        if self.unfinished.as_ref() == Some(&id) && matches!(self.open, Open::Map | Open::Device(_))
+        {
+            return self.guide(id);
+        }
+        self.open = Open::Device(id);
+    }
+
+    /// The next step of connecting with it, or its page if there is none.
+    pub(super) fn guide(&mut self, id: String) {
         let known = self.known();
-        let from_map = matches!(self.open, Open::Map | Open::Device(_));
-        let device = known
-            .device(&id)
-            .filter(|d| d.here && d.kind != Kind::Phone);
-        let it = || answers::other(&self.all, &id);
-        self.open = match device.filter(|_| from_map && !known.paused) {
-            Some(d) if !d.choices.is_empty() && d.choices.iter().all(|c| c.1 == Switch::Off) => {
-                Open::Pair(Step::What(it()))
-            }
-            Some(_) if self.wants_place(&id) => Open::Pair(Step::Where(it())),
-            _ => Open::Device(id),
+        let step = known.device(&id).and_then(|d| step_left(&known, d));
+        self.open = match step {
+            Some(step) => Open::Pair(step(answers::other(&self.all, &id))),
+            None => Open::Device(id),
         };
     }
 
@@ -170,12 +172,9 @@ impl Desk {
         answers::is_on(entry(&self.all, id), "control") && self.has_room_for(id)
     }
 
-    /// It has no place yet, and there is one.
     fn has_room_for(&self, id: &str) -> bool {
         let known = self.known();
-        let device = known.device(id).filter(|d| d.place == Place::Nowhere);
-        let is_free = |place: &Place| known.devices.iter().all(|d| d.place != *place);
-        known.controls && device.is_some() && PLACES[..4].iter().any(is_free)
+        known.device(id).is_some_and(|d| has_room(&known, d))
     }
 
     /// The first device that is not connected with us and that nobody said no to.
@@ -223,6 +222,13 @@ impl Desk {
         self.hide();
         self.turned = Instant::now();
         let turn = self.turned;
+        match &self.open {
+            Open::Pair(What(it) | Where(it) | There(it)) => self.unfinished = Some(it.id.clone()),
+            // "Let me choose" and "Later" lead to its page.
+            Open::Pair(Try(_) | Worked(_)) => self.unfinished = None,
+            Open::Device(id) if self.unfinished.as_ref() == Some(id) => self.unfinished = None,
+            _ => {}
+        }
         if let Some((it, code)) = question(was, &self.yes)
             && !matches!(
                 self.open,
@@ -1075,33 +1081,112 @@ mod tests {
         assert_eq!(right.text, w::COME_BACK, "the way back");
     }
 
-    /// The app was closed in the middle. The map leads to where it was left.
+    /// A computer that may do this, and where it stands. The app knows of no connecting that was left.
+    fn paired(features: Value, places: Value) -> Desk {
+        let mut desk = beside_with(features);
+        desk.first()["offers"] = json!(["control", "clipboard"]);
+        desk.all["features"] = json!({ "features": [{ "id": "kvm-send", "state": "on" }] });
+        desk.all["kvm"] = json!({ "neighbours": places });
+        desk.open = Open::Map;
+        desk
+    }
+
+    /// Presses, and what is open then.
+    fn opens(desk: &mut Desk, act: Act) -> &'static str {
+        let was = desk.open.clone();
+        desk.act(act, "b");
+        if desk.open != was {
+            desk.entered(&was);
+        }
+        match &desk.open {
+            Open::Map => "map",
+            Open::Pair(Step::What(it)) if it.id == "b" => "what",
+            Open::Pair(Step::Where(it)) if it.id == "b" => "where",
+            Open::Device(id) if id == "b" => "device",
+            _ => "another",
+        }
+    }
+
+    fn has_a_way_back(desk: &Desk) -> bool {
+        let right = view(&desk.known(), &desk.shown()).right;
+        right.presses.iter().any(|p| p.act == Act::Guide)
+    }
+
     #[test]
-    fn who_left_in_the_middle_goes_on_from_the_map() {
-        let is_open = |features: Value, places: Value, from: Open| {
-            let mut desk = beside_with(features);
-            desk.first()["offers"] = json!(["control", "clipboard"]);
-            desk.all["features"] = json!({ "features": [{ "id": "kvm-send", "state": "on" }] });
-            desk.all["kvm"] = json!({ "neighbours": places });
-            desk.open = from;
-            desk.act(Act::Open, "b");
-            match &desk.open {
-                Open::Pair(Step::What(it)) if it.id == "b" => "what",
-                Open::Pair(Step::Where(it)) if it.id == "b" => "where",
-                Open::Device(id) if id == "b" => "device",
-                _ => "another",
+    fn who_left_in_the_middle_goes_on_from_the_map_until_it_is_answered() {
+        for (features, step, later) in [
+            (json!({}), "what", Act::Choose),
+            (json!({ "kvm-send": "on" }), "where", Act::Choose),
+            (json!({ "kvm-send": "on" }), "where", Act::Done),
+        ] {
+            let mut desk = paired(features, json!({}));
+            assert_eq!(opens(&mut desk, Act::Guide), step);
+            for _ in 0..2 {
+                assert_eq!(opens(&mut desk, Act::Map), "map");
+                assert_eq!(opens(&mut desk, Act::Open), step, "it goes on");
             }
-        };
+            // "Later", or "Let me choose".
+            opens(&mut desk, later);
+            for _ in 0..2 {
+                opens(&mut desk, Act::Map);
+                assert_eq!(opens(&mut desk, Act::Open), "device", "{step}: answered");
+            }
+            assert!(has_a_way_back(&desk));
+            assert_eq!(opens(&mut desk, Act::Guide), step);
+        }
+    }
+
+    /// Everything is off, or it has no place, on purpose: no press on the map leads into the guide.
+    #[test]
+    fn what_is_so_on_purpose_opens_its_page() {
         let (on, off) = (json!({ "kvm-send": "on" }), json!({}));
-        assert_eq!(is_open(off.clone(), json!({}), Open::Map), "what");
-        assert_eq!(is_open(on.clone(), json!({}), Open::Map), "where");
-        assert_eq!(is_open(on, json!({ "left": "b" }), Open::Map), "device");
-        assert_eq!(
-            is_open(json!({ "clipboard": "on" }), json!({}), Open::Map),
-            "device"
-        );
-        // "Keep it" and "Back" lead to the page of the device.
-        assert_eq!(is_open(off, json!({}), Open::Forget("b".into())), "device");
+        for (features, places, step) in [
+            (off, json!({}), Some("what")),
+            (on.clone(), json!({}), Some("where")),
+            (on, json!({ "left": "b" }), None),
+            (json!({ "clipboard": "on" }), json!({}), None),
+        ] {
+            let mut desk = paired(features, places);
+            for _ in 0..3 {
+                assert_eq!(opens(&mut desk, Act::Open), "device");
+                assert_eq!(has_a_way_back(&desk), step.is_some());
+                opens(&mut desk, Act::Map);
+            }
+            assert_eq!(opens(&mut desk, Act::Guide), step.unwrap_or("device"));
+        }
+    }
+
+    /// A phone has no such steps, and with one that is away nothing can go on.
+    #[test]
+    fn a_phone_and_who_is_away_get_no_guide() {
+        for (key, value) in [("type", json!("phone")), ("connected", json!(false))] {
+            for features in [json!({}), json!({ "kvm-send": "on" })] {
+                let mut desk = paired(features, json!({}));
+                desk.first()[key] = value.clone();
+                desk.unfinished = Some("b".into());
+                assert_eq!(opens(&mut desk, Act::Open), "device", "{key}");
+                assert!(!has_a_way_back(&desk), "{key}");
+            }
+        }
+    }
+
+    #[test]
+    fn where_it_stands_is_not_taken_away_by_another_request_but_by_a_no() {
+        let mut desk = paired(json!({ "kvm-send": "on" }), json!({}));
+        let where_it_is = Open::Pair(Step::Where(other_one()));
+        desk.open = where_it_is.clone();
+        let mut another = asks("9B4F21C7");
+        another["id"] = json!("c");
+        desk.add(another);
+        desk.follow();
+        assert!(desk.open == where_it_is, "somebody is answering");
+
+        desk.first()["paired"] = json!(false);
+        desk.follow();
+        let Open::Pair(Step::Stopped(it, title, ..)) = &desk.open else {
+            panic!("it is not connected any more");
+        };
+        assert_eq!((&*it.id, &**title), ("b", &*w::no_yes(&it.name)));
     }
 
     #[test]

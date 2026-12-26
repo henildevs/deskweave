@@ -535,7 +535,7 @@ The feature `kvm-receive` takes `enter`, `leave`, `events`, `move`, `lock` and `
   | What happens | The mark here | The mark there |
   |---|---|---|
   | They are paired | follows | follows |
-  | Somebody chooses a place here, or takes it away | chosen, and it is told | follows: it takes the opposite, and tells that with `"chosen": false` |
+  | Somebody chooses a place here, or takes it away | chosen, and it is told with `"chosen": true`, also if it fits what the other side told last: that may be old by now | follows: it takes the opposite, and tells that with `"chosen": false` |
   | A side hears the edge where the other one stands already, or chooses it | follows | follows, as it hears the same |
   | Both choose at the same moment, and it does not fit | chosen: nothing moves | chosen: nothing moves |
   | Then somebody chooses here what was told | follows | follows, as it hears that it fits |

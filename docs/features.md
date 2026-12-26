@@ -118,6 +118,9 @@ The first time, connecting asks for the side. You answer on one computer; the ot
 when you move a computer later, on whichever of the two you do it. While the mouse is at another computer it waits until the mouse is home.
 A computer with Weave 0.2.2 or older does not hear of it: say there, too, where this one stands. The app reminds you.
 
+If you leave connecting before the last answer, a press on the computer goes on there. After "Later" a press opens its page, and "Set it up"
+on that page leads back.
+
 ## Everything off for now
 
 `deskweave pause on` turns everything off for all devices, also what is on its way. They stay paired

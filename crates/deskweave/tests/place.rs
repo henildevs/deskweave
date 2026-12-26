@@ -6,6 +6,8 @@ mod common;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
+use std::thread;
+use std::time::Duration;
 
 use common::peer::RawLinkPeer;
 use common::{DaemonGuard, DaemonOptions, wait_until};
@@ -145,11 +147,101 @@ fn two_choices_that_differ_move_nothing_until_one_gives_in() {
     // The button of the app is a choice like any other. It is what the other one said, so they agree.
     kvm(&d, json!({ "places": { "left": ID } }));
     wait_until("it was told", || {
-        heard(&peer).last() == Some(&json!({ "edge": "right", "chosen": false }))
+        heard(&peer).last() == Some(&json!({ "edge": "right", "chosen": true }))
     });
     assert_eq!(follows(&d, ID), true);
     peer.send(&says("top", true));
     wait_until("it follows", || places(&d) == json!({ "top": ID }));
+}
+
+/// Somebody moves it and moves it back at once. What the other one says to the first move comes late.
+#[test]
+fn a_place_that_is_taken_back_at_once_is_a_choice_too() {
+    let d = start();
+    let peer = RawLinkPeer::connect_and_pair(&d, ID, "Laptop");
+    place(&d, ID, "right");
+    peer.send(&says("right", false));
+    wait_until("agreed", || follows(&d, ID) == true);
+    place(&d, ID, "top");
+    place(&d, ID, "right");
+    let choice = |edge: &str| json!({ "edge": edge, "chosen": true });
+    is_read(&d, &peer);
+    assert_eq!(
+        heard(&peer)[1..],
+        [choice("left"), choice("bottom"), choice("left")]
+    );
+    for late in ["top", "right"] {
+        peer.send(&says(late, false));
+    }
+    is_read(&d, &peer);
+    assert_eq!(places(&d), json!({ "right": ID }));
+    // It ends there: no word brings another one.
+    assert_eq!(heard(&peer).len(), 4);
+}
+
+#[test]
+fn two_real_ones_agree_however_fast_somebody_chooses() {
+    let (a, b) = two();
+    let (ida, idb) = (a.device_id.clone(), b.device_id.clone());
+    let fits = |edge: &str| {
+        let across = if edge == "right" { "left" } else { "right" };
+        wait_until("both agree", || {
+            places(&a) == json!({ edge: idb }) && places(&b) == json!({ across: ida })
+        });
+        wait_until("both follow", || {
+            follows(&a, &idb) == true && follows(&b, &ida) == true
+        });
+    };
+    place(&a, &idb, "right");
+    fits("right");
+    // In turn, as a place follows only so often.
+    for (i, wait) in [1, 4, 15, 40, 100].into_iter().enumerate() {
+        let (d, id, edge) = [(&b, &ida, "left"), (&a, &idb, "right")][i % 2];
+        place(d, id, "top");
+        thread::sleep(Duration::from_millis(wait));
+        place(d, id, edge);
+        fits("right");
+    }
+}
+
+/// Both choose at the same moment, and both take it back: it ends, and the same on both.
+#[test]
+fn two_that_choose_at_once_do_not_chase_each_other() {
+    let (a, b) = two();
+    let (ida, idb) = (a.device_id.clone(), b.device_id.clone());
+    place(&a, &idb, "right");
+    wait_until("agreed", || {
+        places(&b) == json!({ "left": ida }) && follows(&a, &idb) == true
+    });
+    thread::scope(|both| {
+        both.spawn(|| ["top", "right"].map(|edge| place(&a, &idb, edge)));
+        both.spawn(|| ["top", "left"].map(|edge| place(&b, &ida, edge)));
+    });
+    let moved = || {
+        let said = |d: &DaemonGuard| d.stderr_text().matches("follows what it told").count();
+        said(&a) + said(&b)
+    };
+    wait_until("both agree", || {
+        places(&a) == json!({ "right": idb }) && places(&b) == json!({ "left": ida })
+    });
+    thread::sleep(Duration::from_millis(500));
+    assert!(moved() <= 5, "one before, and at most two on each side");
+    assert_eq!(places(&a), json!({ "right": idb }));
+    assert_eq!(places(&b), json!({ "left": ida }));
+}
+
+/// What was told belongs to the link: the next one starts without it, and nothing moves by an old word.
+#[test]
+fn a_new_link_forgets_what_was_told() {
+    let d = start();
+    let mut peer = RawLinkPeer::connect_and_pair(&d, ID, "Laptop");
+    let told = || kvm(&d, json!({}))["told"][ID].clone();
+    peer.send(&says("left", true));
+    wait_until("it follows", || places(&d) == json!({ "left": ID }));
+    assert_eq!(told(), "left");
+    peer.connect_again(&d);
+    is_read(&d, &peer);
+    assert_eq!(told(), json!(null));
 }
 
 #[test]
