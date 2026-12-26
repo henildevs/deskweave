@@ -4,6 +4,7 @@
 //! The part of the [`KvmManager`] that watches the edges: at home it leads the pointer to a
 //! neighbour and drives it, and while driven it leads the pointer back.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
@@ -27,6 +28,10 @@ use crate::packet::{self, Packet};
 /// How long another computer cannot come back after somebody used this one, and how long this one
 /// remembers its own mouse and keys if it comes back by itself.
 const TAKEN_BACK: Duration = Duration::from_secs(1);
+/// Who comes in again so soon after it had to wait, and is sent home by the hand here again, waits twice as long.
+const SOON: Duration = Duration::from_secs(10);
+/// Long enough to work here in peace, short enough that nobody has to look for a switch.
+const LONGEST_WAIT: Duration = Duration::from_secs(30);
 /// The words for why a computer cannot be driven now: `why` in `return`.
 const WHY_NOT: [&str; 3] = ["raised", "locked", "remote"];
 /// Behind such a word in `lastEnd`, if it is about this computer and not about the other one.
@@ -101,6 +106,8 @@ pub(super) struct Sending {
     last_end: Value,
     /// When the user of this computer last took it back from another one.
     taken_back: Option<Instant>,
+    /// The computers that a hand here has sent home: until when each has to wait, and how long that is.
+    waits: BTreeMap<String, (Instant, Duration)>,
     #[cfg(feature = "drag")]
     carry: Carry,
 }
@@ -128,6 +135,7 @@ impl Sending {
             back: None,
             last_end: Value::Null,
             taken_back: None,
+            waits: BTreeMap::new(),
             #[cfg(feature = "drag")]
             carry: Carry::default(),
         }
@@ -178,6 +186,26 @@ impl Sending {
     pub fn was_taken_back(&self, now: Instant) -> bool {
         let at = self.taken_back;
         at.is_some_and(|at| now.saturating_duration_since(at) < TAKEN_BACK)
+    }
+
+    /// `device` cannot come in now, because this computer is in use: what the `return` says.
+    pub fn refuses(&self, device: &str, now: Instant) -> Option<Value> {
+        if self.was_taken_back(now) {
+            return Some(json!({}));
+        }
+        let (until, _) = self.waits.get(device)?;
+        (now < *until).then(|| json!({ "why": "not_now" }))
+    }
+
+    /// A hand here ends the visit. Nothing has to know whether it still moves: on Wayland nobody tells.
+    fn hand_won(&mut self, now: Instant) {
+        let Some(driven) = &self.driven else {
+            return;
+        };
+        self.waits.retain(|_, (until, _)| now < *until + SOON);
+        let last = self.waits.get(&driven.device);
+        let wait = last.map_or(TAKEN_BACK, |(_, wait)| (2 * *wait).min(LONGEST_WAIT));
+        self.waits.insert(driven.device.clone(), (now + wait, wait));
     }
 
     fn placed(&self) -> impl Iterator<Item = Edge> {
@@ -522,7 +550,8 @@ impl KvmManager {
             // TwinDesk lets a key typed here go to the program here, and only the chord is ours.
             if let EventKind::Key { code, pressed } = kind {
                 if driven.keys.key(code, pressed, now).1 == Some(Hotkey::Emergency) {
-                    self.take_back("the emergency keys were pressed here", now)
+                    self.sending.taken_back = Some(now);
+                    self.give_back("the emergency keys were pressed here", json!({}))
                         .await;
                 }
             } else if driven.mouse.clicked(now) {
@@ -873,6 +902,8 @@ impl KvmManager {
         }
         self.send_tls(&device, Packet::kvm(packet::TYPE_KVM_ENTER, route, body));
         info!("kvm: driving {device}");
+        // Whoever goes there wants both.
+        self.sending.waits.remove(&device);
         self.sending.driving = Some(Driving {
             device,
             edge,
@@ -1171,6 +1202,7 @@ impl KvmManager {
     async fn take_back(&mut self, why: &str, now: Instant) {
         self.sending.taken_back = Some(now);
         self.sending.forget_waiting();
+        self.sending.hand_won(now);
         self.give_back(why, json!({})).await;
     }
 
@@ -2718,7 +2750,64 @@ mod tests {
             "refused at once"
         );
         let later = h.now + TAKEN_BACK;
-        assert!(!h.rig.mgr.sending.was_taken_back(later));
+        assert_eq!(h.rig.mgr.sending.refuses(PEER, later), None);
+    }
+
+    impl Home {
+        /// `PEER` comes in, the mouse here is used `after` that, and `PEER` has to wait for so many seconds.
+        async fn wins(&mut self, after: Duration) -> u64 {
+            let now = self.now;
+            self.rig.mgr.on_driven(PEER, Edge::Left, now).await;
+            self.now += after;
+            self.captured(Captured::Motion { dx: 9.0, dy: 0.0 }).await;
+            assert_eq!(self.state(), "home");
+            self.waits()
+        }
+
+        fn waits(&self) -> u64 {
+            let refuses = |device, s| {
+                let at = self.now + Duration::from_secs(s);
+                self.rig.mgr.sending.refuses(device, at)
+            };
+            assert_eq!(refuses("another", 1), None);
+            let wait = (0..99).find(|s| refuses(PEER, *s).is_none());
+            for s in 1..wait.expect("an end") {
+                assert_eq!(refuses(PEER, s), Some(json!({"why": "not_now"})));
+            }
+            wait.expect("an end")
+        }
+    }
+
+    // Else it would have the pointer for a third of a second each time, without an end.
+    #[tokio::test]
+    async fn who_comes_in_again_and_again_waits_longer_each_time() {
+        let soon = Duration::from_millis(400);
+        let mut h = Home::new().await;
+        for wait in [1, 2, 4, 8, 16, 30, 30] {
+            assert_eq!(h.wins(soon).await, wait);
+            h.now += Duration::from_secs(wait);
+        }
+        // A visit in peace, and it begins anew.
+        assert_eq!(h.wins(SOON).await, 1);
+        h.now += Duration::from_secs(1);
+        assert_eq!(h.wins(soon).await, 2);
+
+        // Going over there oneself.
+        h.push(Edge::Right).await;
+        assert_eq!(h.state(), "driving");
+        h.rig.mgr.go_home("test", None).await;
+        assert_eq!(h.wins(soon).await, 1);
+
+        // The emergency keys do what they always did.
+        for _ in 0..3 {
+            h.now += Duration::from_secs(1);
+            let now = h.now;
+            h.rig.mgr.on_driven(PEER, Edge::Left, now).await;
+            for (code, pressed) in [CTRL, ALT, SUPER, ESC].map(|code| (code, true)) {
+                h.key(code, pressed).await;
+            }
+            assert_eq!((h.state().as_str(), h.waits()), ("home", 1));
+        }
     }
 
     #[tokio::test]

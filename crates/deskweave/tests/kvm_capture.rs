@@ -1036,11 +1036,7 @@ fn capture_a_hand_on_the_driven_computer_takes_it_back() {
     };
     let keys = [KEY_CTRL, KEY_ALT, KEY_SUPER, KEY_ESC].map(|key| key as u8 + 8);
     let hands: [(&str, &dyn Fn()); 3] = [
-        ("a move", &|| move_device(conn, first, mouse, -20)),
-        ("a click", &|| {
-            fake(xinput::DEVICE_BUTTON_PRESS_EVENT, 1, mouse);
-            fake(xinput::DEVICE_BUTTON_RELEASE_EVENT, 1, mouse);
-        }),
+        // First, as these do not count: from the second hand in a row on it has to wait longer.
         ("the emergency keys", &|| {
             for event in [
                 xinput::DEVICE_KEY_PRESS_EVENT,
@@ -1048,6 +1044,11 @@ fn capture_a_hand_on_the_driven_computer_takes_it_back() {
             ] {
                 keys.iter().for_each(|key| fake(event, *key, keyboard));
             }
+        }),
+        ("a move", &|| move_device(conn, first, mouse, -20)),
+        ("a click", &|| {
+            fake(xinput::DEVICE_BUTTON_PRESS_EVENT, 1, mouse);
+            fake(xinput::DEVICE_BUTTON_RELEASE_EVENT, 1, mouse);
         }),
     ];
     for (hand, uses) in hands {

@@ -1136,8 +1136,7 @@ fn a_hand_here_takes_over() {
     // SAFETY: only numbers go in.
     let mouse = |how, dx| unsafe { mouse_event(how, dx, 0, 0, 0) };
     let hands: [(&str, &dyn Fn()); 3] = [
-        ("a move", &|| mouse(MOUSEEVENTF_MOVE, 20)),
-        ("the wheel", &|| mouse(MOUSEEVENTF_WHEEL, 0)),
+        // First, as these do not count: from the second hand in a row on it has to wait longer.
         ("the emergency keys", &|| {
             chord.iter().for_each(|key| by_place(*key, 0));
             chord
@@ -1145,6 +1144,8 @@ fn a_hand_here_takes_over() {
                 .rev()
                 .for_each(|key| by_place(*key, KEYEVENTF_KEYUP));
         }),
+        ("a move", &|| mouse(MOUSEEVENTF_MOVE, 20)),
+        ("the wheel", &|| mouse(MOUSEEVENTF_WHEEL, 0)),
     ];
     for (hand, uses) in hands {
         driver.enter_window();

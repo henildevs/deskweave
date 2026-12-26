@@ -24,6 +24,8 @@
   another computer: there, bring it home before you leave. If another program covers the whole screen, the pointer stays here, as that may be a lock
   screen, and the app says so.
 - On a Mac, the pointer comes home sooner when the screen locks.
+- When you use your own mouse while another computer controls yours, you have it back in peace. If the other one comes in again and again, it has to wait longer each
+  time, up to 30 seconds. Before, it could come back every second.
 
 ## 0.2.1
 
