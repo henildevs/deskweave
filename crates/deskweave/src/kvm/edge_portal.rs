@@ -237,7 +237,7 @@ fn scales(message: &Message) -> Option<Vec<((i32, i32), f64)>> {
         };
         match screen.fields() {
             [Value::I32(x), Value::I32(y), Value::F64(scale), ..] => {
-                Some(((*x, *y), scale.max(1.0)))
+                Some(((*x, *y), scale.clamp(1.0, 5.0)))
             }
             _ => None,
         }
