@@ -4187,11 +4187,17 @@ fn an_empty_file_has_an_answer_too() {
     for n in 0..3 {
         let share = other.share_number(n);
         assert_eq!(share.payload_size, Some(i64::from(n == 1)));
-        assert_ne!(computer.transfer(id)["state"], "done");
+        let transfer = computer.transfer(id);
+        assert_ne!(transfer["state"], "done");
+        assert!(n > 0 || transfer["confirmed"] == false, "nothing is there");
         assert!(other.fetch(&share).rest().1);
     }
     computer.wait_for_the_end(id);
-    assert_eq!(computer.transfer(id)["filesDone"], 3);
+    let transfer = computer.transfer(id);
+    assert_eq!(
+        (&transfer["filesDone"], &transfer["confirmed"]),
+        (&json!(3), &json!(true))
+    );
     // A phone gets no port for it, and has no answer.
     let phone = computer.phone(1);
     let id = computer.send(&phone.peer.id, &[&empty]);

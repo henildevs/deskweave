@@ -1705,7 +1705,8 @@ fn to_json(t: &Transfer) -> Value {
             entry["skipped"] = json!(batch.skipped);
             entry["folders"] = json!(batch.folders);
             entry["saving"] = json!(batch.is_saving);
-            entry["confirmed"] = json!(t.direction == Out && batch.is_confirmed);
+            let is_confirmed = batch.is_confirmed && batch.files_done > 0;
+            entry["confirmed"] = json!(t.direction == Out && is_confirmed);
             entry["received"] = received.collect();
             entry["error"] = json!(t.error.as_ref().map(|e| &e.text));
             entry["why"] = json!(t.error.as_ref().and_then(|e| e.why));
@@ -2077,6 +2078,16 @@ mod tests {
             state.transfers.back_mut().expect("it").is_told = told;
             state.end(id, end, None);
             assert_eq!(said(&mut state), None);
+        }
+        // Together they are confirmed only if each one is.
+        for (one, other) in [(true, true), (true, false), (false, true)] {
+            let of = |is_confirmed| Dropped {
+                is_confirmed,
+                ..crate::files_say::tests::dropped(1, 1, Progress::Done)
+            };
+            let mut both = of(one);
+            both.add(of(other), false);
+            assert_eq!(both.is_confirmed, one && other);
         }
     }
 

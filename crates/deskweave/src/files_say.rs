@@ -122,7 +122,7 @@ pub fn sent(to: &str, dropped: &Dropped) -> (String, String) {
         _ if error.why == Some("unanswered") => format!("Not sure if all {all} arrived"),
         1 => format!("{all} was not sent"),
         _ if dropped.done == 0 => format!("The {all} were not sent"),
-        files if dropped.is_confirmed => format!("{} of {files} files arrived", dropped.done),
+        _ if dropped.is_confirmed => format!("{} of {all} arrived", dropped.done),
         _ => format!("Not all of the {all} were sent"),
     };
     (title, format!("To {to}. {why}"))
@@ -268,6 +268,9 @@ pub mod tests {
         (some.is_confirmed, some.error) = (true, Some("os error 5".into()));
         let strange = "To Studio. Something went wrong on the way.";
         assert_eq!(say(&some), pair("2 of 3 files arrived", strange));
+        some.folders = 1;
+        let title = "2 of 3 files and folders arrived";
+        assert_eq!(say(&some), pair(title, strange));
         ours.is_confirmed = false;
         ours.error = Some(Reason::new("broken_off", "x"));
         let gone = "To Studio. The connection broke off, or it was stopped there.";
