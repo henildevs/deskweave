@@ -4463,6 +4463,39 @@ fn a_break_between_two_files_ends_what_was_there() {
     assert_eq!(states(), ["done", "failed"]);
 }
 
+/// A sender that does not wait for the answer.
+#[test]
+fn a_file_right_behind_a_question_belongs_to_the_rest() {
+    let computer = Computer::start(&[]);
+    let other = computer.one_that_asks(0);
+    other.offer_place((7, 0), 3, "a");
+    arrives(other.accept());
+    let mut stream = other.asks((7, 1), 2, "b");
+    other.offer_place((7, 2), 2, "c");
+    other.sync();
+    assert_eq!(answer_to(&mut stream), Answer::GoOn);
+    arrives(stream);
+    arrives(other.accept());
+    assert_eq!(computer.names(), ["a", "b", "c"]);
+    let done = computer.wait_for("done");
+    assert_eq!((&done["files"], &done["filesDone"]), (&json!(2), &json!(2)));
+    let all = computer.transfers();
+    let is_open = |t: &Value| t["state"] == "running" || t["state"] == "waiting";
+    assert!(!all.iter().any(is_open), "{all:?}");
+}
+
+/// Else it could keep a processor busy.
+#[test]
+fn a_sender_cannot_talk_on_after_the_answer() {
+    let computer = Computer::start(&[]);
+    let other = computer.one_that_asks(0);
+    let mut stream = other.asks((7, 0), 1, "a");
+    let start = Instant::now();
+    while stream.write_all(&[0; 1024]).is_ok() {
+        assert!(start.elapsed() < Duration::from_secs(5), "it listens on");
+    }
+}
+
 #[test]
 fn a_file_before_a_later_one_does_not_count_as_saved() {
     let computer = Computer::start(&[]);

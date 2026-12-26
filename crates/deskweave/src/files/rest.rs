@@ -114,6 +114,15 @@ impl State {
         batch.rest = entry.size.unwrap_or(u64::MAX);
         let id = self.add(device, In, Progress::Running, What::Files(batch));
         self.open_job(device, place.job)?.transfer = id;
+        // Of a sender that does not wait for the answer. No question has a transfer yet.
+        let waiting = if old > 0 {
+            self.move_waiting(device, old, id)
+        } else {
+            0
+        };
+        if let Some(batch) = self.batch(id) {
+            batch.waiting = waiting;
+        }
         Some(id)
     }
 

@@ -341,6 +341,7 @@ After an answer without "go on" the sender closes the connection. The receiver w
 - For each device only its last job is remembered, in memory, until its right to send files is taken away. `place` and `job` are compared with that
   one and with nothing else.
 - A file of a job that was stopped here is refused also without a question: the receiver connects and closes at once.
+- The sender announces nothing else of the job before it has the answer.
 - A question without `job`, `place` or a port, or from a device that does not list the name, is ignored.
 
 **A short break.** After sleep all links are closed, and new ones are there about 2 s later. A payload connection is one of
