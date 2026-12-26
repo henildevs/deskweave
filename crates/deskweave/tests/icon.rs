@@ -1465,7 +1465,9 @@ mod dragged {
     }
 
     /// The daemon fetches a file of 100 bytes. What is written into the answer comes there.
-    fn large_file(peer: &RawLinkPeer) -> impl std::io::Write + use<> {
+    fn large_file(
+        peer: &RawLinkPeer,
+    ) -> rustls::StreamOwned<rustls::ServerConnection, std::net::TcpStream> {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         listener.set_nonblocking(true).expect("nonblocking");
         let port = listener.local_addr().expect("an address").port();
@@ -1528,6 +1530,8 @@ mod dragged {
         thread::sleep(Duration::from_millis(1500));
         assert_eq!(about_files(&desktop).len(), told, "it goes on for ever");
         file.write_all(&[7; 60]).expect("write");
+        // It lists `deskweave.files.saved`, so without this it would have stopped the file.
+        file.conn.send_close_notify();
         file.flush().expect("flush");
         drop(file);
         let end = wait_for(&desktop, "1 file is in Downloads", "From Stbudio.");
@@ -1551,6 +1555,8 @@ mod dragged {
         });
         assert!(stays_closed, "it comes back");
         file.write_all(&[7; 60]).expect("write");
+        // It lists `deskweave.files.saved`, so without this it would have stopped the file.
+        file.conn.send_close_notify();
         file.flush().expect("flush");
         drop(file);
         let end = wait_for(&desktop, "1 file is in Downloads", "From Stbudio.");
