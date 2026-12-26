@@ -38,6 +38,8 @@ pub(super) struct Going {
     /// The folders have to be counted again: after a break, and with each new link. Not before each question, as that can
     /// be a million files.
     pub(super) counts: bool,
+    /// On which the last file was offered.
+    link: Link,
 }
 
 /// Anything else would be the same a moment later.
@@ -66,7 +68,7 @@ impl Files {
         let asks = job.since.is_some();
         match self.target(device, packet::TYPE_REST) {
             Err(refusal) if asks => return Err(gone(refusal)),
-            Ok(_) if has_answer => {}
+            Ok(to) if has_answer => job.link = Some(to.tx),
             _ => return Ok(()),
         }
         let number = *job.number.get_or_insert(packet.id);
@@ -108,8 +110,7 @@ impl Files {
             (job.pause, job.counts) = (PAUSE * (job.breaks - 1).min(1), true);
         }
         let since = *job.since.get_or_insert_with(Instant::now);
-        // The link that nobody has answered on, if there is still one.
-        let link = self.target(device, packet::TYPE_REST).ok().map(|to| to.tx);
+        let link = job.link.take();
         let longer = job.pause.saturating_sub(PAUSE);
         tokio::time::sleep(job.pause - longer).await;
         let link_ends = async {
@@ -131,7 +132,7 @@ impl Files {
         Err(Reason::new("stayed_away", text))
     }
 
-    /// The answer to a question. An error with `is_here`: it has this file already, and the next one can come.
+    /// The answer, if this was a question. An error with `is_here`: it has this file already, and the next one can come.
     pub(super) async fn may_go_on(
         &self,
         id: u64,
@@ -139,6 +140,9 @@ impl Files {
         link: &Link,
         job: &mut Going,
     ) -> Result<(), Reason> {
+        if job.since.is_none() {
+            return Ok(());
+        }
         let answer = self.answer(stream, link).await?;
         job.since = None;
         self.set_away(id, false);

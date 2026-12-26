@@ -277,17 +277,17 @@ impl Files {
             let is_new = job.breaks == 0;
             // All of them before the first packet: it needs the sum, and a long pause between two items
             // ends the batch on the other side.
-            let counts = std::mem::take(&mut job.counts) || is_new;
-            for item in items[done..].iter_mut().filter(|_| counts) {
-                let Some(before) = item.folder else {
+            let counts = std::mem::take(&mut job.counts);
+            for item in items[done..].iter_mut().filter(|i| i.folder.is_some()) {
+                if !is_new {
+                    if counts {
+                        self.is_unchanged(id, item, &job, guard).await?;
+                    }
                     continue;
-                };
-                let counted = self.count(id, item, guard).await?;
-                if !is_new && counted != before {
-                    return Err(changed());
                 }
+                let counted = self.count(id, item, guard).await?;
                 item.folder = Some(counted);
-                if let (true, Some(batch)) = (is_new, self.state.borrow_mut().batch(id)) {
+                if let Some(batch) = self.state.borrow_mut().batch(id) {
                     batch.folders.push(counted.1);
                     batch.sent_folders += 1;
                 }
@@ -350,7 +350,6 @@ impl Files {
             let mut packet = offer(item, &content, rest);
             let is_folder = item.folder.is_some();
             let is_awaited = !is_folder && self.target(device, packet::TYPE_SAVED).is_ok();
-            let asks = job.since.is_some();
             self.mark(device, &mut packet, place, job, is_folder || is_awaited)?;
             place += 1;
             let is_empty = !is_awaited && matches!(&content, Content::File(f) if f.size == 0);
@@ -379,9 +378,8 @@ impl Files {
                     let size = content.size();
                     let fetched = self.fetched(device, packet, size, may_repeat).await;
                     let (mut stream, link) = fetched?;
-                    if asks {
-                        self.may_go_on(id, &mut stream, &link, job).await?;
-                    }
+                    self.may_go_on(id, &mut stream, &link, job).await?;
+                    self.is_unchanged(id, item, job, guard).await?;
                     let sent = self.send_content(id, stream, content, buffer, wait, guard);
                     Ok((sent.await?, link))
                 };
@@ -453,6 +451,21 @@ impl Files {
         self.set_unanswered(id, false);
         self.count_one(id);
         Ok(())
+    }
+
+    /// After a break a folder is sent only with the sums that it had when it was counted first. Also right before its
+    /// content goes out, as the device decides when that is. A file is compared when it is opened.
+    async fn is_unchanged(
+        &self,
+        id: u64,
+        item: &Item,
+        job: &Going,
+        guard: &mpsc::Sender<()>,
+    ) -> Result<(), Reason> {
+        match item.folder.filter(|_| job.breaks > 0) {
+            Some(before) if self.count(id, item, guard).await? != before => Err(changed()),
+            _ => Ok(()),
+        }
     }
 
     /// Only these have arrived. What there was of the next one begins again.

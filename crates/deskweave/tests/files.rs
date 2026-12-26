@@ -5018,6 +5018,45 @@ fn a_job_does_not_wait_for_ever() {
     assert!(error.contains("did not come back"), "{error}");
 }
 
+/// The device decides when it answers. It must not get what was not there when somebody chose the folder.
+#[test]
+fn a_folder_that_changes_while_a_question_waits_is_not_sent() {
+    let computer = Computer::sending(&[]);
+    let other = computer.one_that_asks(0);
+    let folder = computer.folder("photos", 2);
+    let id = computer.send(&other.peer.id, &[&folder]);
+    drop(other.fetch(&other.share_number(0)));
+    let question = other.question(0);
+    fs::write(Path::new(&folder).join("later"), b"secret").expect("write");
+    let (content, ended) = other.says(&question, 1).rest();
+    assert!(!ended && content.is_empty(), "{content:?}");
+    let error = computer.wait_for_failure(id);
+    assert!(error.contains("it has changed"), "{error}");
+}
+
+/// The next question comes soon on the new link, and not after the long pause that the old one had by then.
+#[test]
+fn a_link_that_is_replaced_while_a_question_waits_begins_anew() {
+    let computer = Computer::sending(&[]);
+    let mut other = computer.one_that_asks(0);
+    let files = three_files(&computer);
+    let id = other.breaks_off_after_one(&files);
+    for n in 0..2 {
+        drop(other.fetch(&other.question(n)));
+    }
+    let waiting = other.fetch(&other.question(2));
+    other.peer.connect_again(&computer.daemon);
+    let start = Instant::now();
+    drop(waiting);
+    other.question(0);
+    assert!(
+        start.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        start.elapsed()
+    );
+    computer.cancel(id);
+}
+
 /// It is there, and takes each question, but says nothing.
 #[test]
 fn who_never_answers_is_asked_more_and_more_rarely() {
