@@ -82,7 +82,9 @@ const MAX_REPLY_BYTES: usize = 5000 * 4 + 1;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 /// `send` waits for the disk: one that sleeps needs some time.
 const SEND_TIMEOUT: Duration = Duration::from_secs(60);
-const PROGRESS_INTERVAL: Duration = Duration::from_secs(1);
+/// How often a transfer is looked at: at first often, as a small file is there at once.
+const PROGRESS_FIRST: Duration = Duration::from_millis(20);
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 const STOP_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -804,6 +806,9 @@ fn print_transfer(t: &Value) {
     if let Some(error) = t["error"].as_str() {
         println!("     {}", for_terminal(error));
     }
+    if t["restMayCome"] == true {
+        println!("     The rest may still come. To stop that: deskweave files cancel {id}");
+    }
     for file in t["received"].as_array().into_iter().flatten() {
         let note = if file["isFolder"] == true {
             "  (folder)"
@@ -886,6 +891,7 @@ fn watch_sending(sock_path: &Path, id: u64, what: &str) -> Result<(), Stop> {
     let show = std::io::stdout().is_terminal();
     println!("transfer {id} started. Ctrl-C ends only this display. To stop it, type:");
     println!("  deskweave files cancel {id}");
+    let (mut pause, mut waits) = (PROGRESS_FIRST, false);
     loop {
         let result = call_daemon(sock_path, "files", &json!({}))?;
         let transfers = result["transfers"].as_array().into_iter().flatten();
@@ -901,6 +907,16 @@ fn watch_sending(sock_path: &Path, id: u64, what: &str) -> Result<(), Stop> {
             print!("\r\x1b[K{state}: {}", files_done(t));
             let _ = std::io::stdout().flush();
         }
+        // A script would wait without a word, for up to a day.
+        if waits != (t["why"] == "away") {
+            waits = !waits;
+            if waits {
+                println!(
+                    "{}it waits for the device",
+                    if show { "\r\x1b[K" } else { "" }
+                );
+            }
+        }
         if !matches!(state, "waiting" | "running") {
             if show {
                 println!();
@@ -913,7 +929,8 @@ fn watch_sending(sock_path: &Path, id: u64, what: &str) -> Result<(), Stop> {
             eprintln!("error: {}", for_terminal(error));
             return Err(Stop::Failed);
         }
-        thread::sleep(PROGRESS_INTERVAL);
+        thread::sleep(pause);
+        pause = (pause * 2).min(PROGRESS_INTERVAL);
     }
 }
 
