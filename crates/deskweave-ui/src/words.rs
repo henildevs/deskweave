@@ -59,6 +59,7 @@ pub const DIFFER_WHY: &str =
 pub const TRY_AGAIN: &str = "Try again";
 pub const ASKS_THERE: &str = "It asks the same question there.";
 pub const WAITING: &str = "Waiting for you";
+pub const A_MOMENT: &str = "One moment";
 pub const CANCEL: &str = "Cancel";
 pub const WHAT_WORKS: &str = "What should work between\u{a0}them?";
 pub const ALL_OFF: &str = "Everything is off until you say so.";
@@ -94,6 +95,35 @@ pub fn these(words: &[&str]) -> (String, &'static str, &'static str) {
     }
 }
 pub const CHOOSE: &str = "Let me choose";
+/// Before it is turned on. `both`: it is controlled and controls, and the desktop asks for each.
+pub fn desktop_will_ask(both: bool) -> String {
+    let times = if both { " up to twice" } else { "" };
+    format!("Your desktop then asks{times} whether {PROGRAM} may do this. Say yes.")
+}
+pub const MACOS_WILL_ASK: &str = concat!(
+    "macOS may then want you to allow ",
+    name!(),
+    " in the System Settings."
+);
+pub const WHERE: &str = "Where does it stand?";
+pub fn where_is(it: &str) -> String {
+    format!("Press the side of this computer where you see {}.", the(it))
+}
+pub const THIS_ONE: &str = "This one";
+/// It cannot be told where it stands.
+pub fn older(it: &str) -> String {
+    format!(
+        "On {}, say where this computer stands, too. {PROGRAM} is older there and does not hear it from here.",
+        the(it)
+    )
+}
+pub const BOTH_DIFFER: &str = "Both sides differ";
+pub fn differ_why(it: &str, place: &str) -> String {
+    format!("On {}, somebody chose that it stands {place}.", the(it))
+}
+pub fn put_it(place: &str) -> String {
+    format!("Put it {place}")
+}
 pub const ASKS_YOU_THERE: &str = "It asks you there.";
 pub const LATER: &str = "Later";
 pub const TRY: &str = "Try it";
@@ -102,7 +132,11 @@ pub const THAT_WORKS: &str = "That works";
 /// After the first crossing. True also where no icon shows it.
 pub const GOES_ON: &str = concat!("You can close this. ", name!(), " goes on.");
 pub const IS_BACK: &str = "You are back on this computer.";
-pub const COME_BACK: &str = "Come back the same way, or press Right Alt twice.";
+pub const COME_BACK: &str = if cfg!(target_os = "macos") {
+    "Come back the same way, or press Right Option twice."
+} else {
+    "Come back the same way, or press Right Alt twice."
+};
 pub const ANOTHER_COMPUTER: &str = "Another computer";
 pub const WITH_COMPUTER: &str = "With Linux, macOS or Windows.";
 pub const COMPUTER: &str = "Computer";
@@ -155,6 +189,13 @@ pub fn same_on(it: &str) -> String {
 }
 pub const SAME_WAY: &str = "Come back the same way.";
 pub const PLACE_FIRST: &str = "Say where it stands first.";
+/// This computer cannot control others, so only the other one can.
+pub fn place_there(it: &str) -> String {
+    format!(
+        "On {}, say where this computer stands. Then use its mouse here.",
+        the(it)
+    )
+}
 pub fn push_from_there(it: &str, edge: &str) -> String {
     format!(
         "On {}, push the pointer past the {edge} edge of its screen.",
@@ -276,7 +317,12 @@ pub fn go_past(edge: &str) -> String {
     format!("Move past the {edge} edge of this screen to get there.")
 }
 pub fn you_control(edge: &str) -> String {
-    format!("You control it now. Move past the {edge} edge to go back, or press Right Alt twice.")
+    let key = if cfg!(target_os = "macos") {
+        "Option"
+    } else {
+        "Alt"
+    };
+    format!("You control it now. Move past the {edge} edge to go back, or press Right {key} twice.")
 }
 pub fn come_back(edge: &str) -> String {
     format!("Go {edge} to come back")

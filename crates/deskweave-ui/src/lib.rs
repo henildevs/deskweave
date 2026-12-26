@@ -37,6 +37,7 @@ pub fn window() -> Result<App, slint::PlatformError> {
     say.set_places(list(words::PLACES));
     say.set_looks(list(words::LOOKS));
     say.set_spots(list(words::SPOTS));
+    say.set_this_one(words::THIS_ONE.into());
     // The last pictures: all computers of the map, or both halves, in one size and the one before.
     // Of large ones only the one before, which is the other half: at 4K each takes megabytes.
     let made = RefCell::new(Vec::<((Shades, i32, i32, [f32; 4], Course), Image)>::new());
@@ -251,6 +252,7 @@ fn part(old: Part, new: state::Part) -> Part {
         files: filled(old.files, new.files),
         theirs: filled(old.theirs, new.theirs),
         presses: filled(old.presses, new.presses),
+        spots: filled(old.spots, new.spots),
         ..new.said
     }
 }

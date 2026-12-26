@@ -58,8 +58,10 @@ impl Desk {
         let is_free = match &self.open {
             Open::Map => true,
             Open::Pair(step) => {
-                !matches!(step, Code(..) | Waiting(..) | What(_) | There(_) | Try(_))
-                    && !matches!(step, Stopped(.., Some(_)))
+                !matches!(
+                    step,
+                    Code(..) | Waiting(..) | What(_) | Where(_) | There(_) | Try(_)
+                ) && !matches!(step, Stopped(.., Some(_)))
             }
             _ => false,
         };
@@ -97,7 +99,9 @@ impl Desk {
                     self.accept(it.clone());
                 }
             }
-            Code(it, ..) | Waiting(it, _) | What(it) | There(it) | Try(it) if !is_paired => {
+            Code(it, ..) | Waiting(it, _) | What(it) | Where(it) | There(it) | Try(it)
+                if !is_paired =>
+            {
                 let soon = Instant::now() + Duration::from_secs(2);
                 let is_late = self.ends.is_some_and(|ends| ends <= soon);
                 let (what, why) = if was_asked && device["connected"] != true {
@@ -118,35 +122,60 @@ impl Desk {
                     self.stopped(it, "clock", "", Some(String::new()));
                 }
             }
+            // It was answered on the other side, or here a moment ago.
+            Where(it) if answers::place(all, &id) != Place::Nowhere => {
+                self.open = Open::Pair(There(it));
+            }
             There(it) => {
                 let theirs = |word| answers::they_allow(&device, word) == Some(true);
-                if self.trouble(&id) {
-                    self.open = Open::Device(id);
+                let mouse = theirs("control") || theirs("be-controlled");
+                if self.wants_place(&id) {
+                    // It may be about to tell what somebody chose there.
+                    if !mouse || answers::has_told(all, &device) {
+                        self.open = Open::Pair(Where(it));
+                    }
                 } else if theirs("control") && answers::is_on(&device, "control") {
                     self.open = Open::Pair(Try(it));
-                } else if ["control", "be-controlled", "clipboard", "files"]
-                    .into_iter()
-                    .any(theirs)
-                {
+                } else if mouse || theirs("clipboard") || theirs("files") {
                     self.open = Open::Device(id);
                 }
             }
-            // The device says what is wrong, and what to do.
-            Try(_) if self.trouble(&id) => self.open = Open::Device(id),
-            Try(it) if all["kvm"]["device"] == id => {
-                self.open = match all["kvm"]["state"].as_str() {
-                    Some("driving") => Open::Pair(Worked(it)),
-                    _ => Open::Device(id),
-                }
+            // While the other one is here, the page says how to take this computer back, and then goes on.
+            Try(it) if all["kvm"]["device"] == id && all["kvm"]["state"] == "driving" => {
+                self.open = Open::Pair(Worked(it));
             }
             _ => {}
         }
     }
 
-    /// Something is wrong with a device, for example a permission of macOS is missing.
-    fn trouble(&self, id: &str) -> bool {
+    /// A press on a computer on the map. If its beginning was left in the middle, it goes on there.
+    pub(super) fn open_device(&mut self, id: String) {
         let known = self.known();
-        known.device(id).is_some_and(|d| d.problem.is_some())
+        let from_map = matches!(self.open, Open::Map | Open::Device(_));
+        let device = known
+            .device(&id)
+            .filter(|d| d.here && d.kind != Kind::Phone);
+        let it = || answers::other(&self.all, &id);
+        self.open = match device.filter(|_| from_map && !known.paused) {
+            Some(d) if !d.choices.is_empty() && d.choices.iter().all(|c| c.1 == Switch::Off) => {
+                Open::Pair(Step::What(it()))
+            }
+            Some(_) if self.wants_place(&id) => Open::Pair(Step::Where(it())),
+            _ => Open::Device(id),
+        };
+    }
+
+    /// This computer may control it, but nobody has said where it stands.
+    fn wants_place(&self, id: &str) -> bool {
+        answers::is_on(entry(&self.all, id), "control") && self.has_room_for(id)
+    }
+
+    /// It has no place yet, and there is one.
+    fn has_room_for(&self, id: &str) -> bool {
+        let known = self.known();
+        let device = known.device(id).filter(|d| d.place == Place::Nowhere);
+        let is_free = |place: &Place| known.devices.iter().all(|d| d.place != *place);
+        known.controls && device.is_some() && PLACES[..4].iter().any(is_free)
     }
 
     /// The first device that is not connected with us and that nobody said no to.
@@ -393,27 +422,23 @@ impl Desk {
         });
     }
 
-    /// Everything that the page names. The one who asked gets the other computer on the right, the
-    /// other one on the left, so that both agree.
+    /// Everything that the page names.
     pub(super) fn all_three(&mut self, id: String) {
-        let known = self.known();
-        let words = together(&known, &id);
-        let mut steps = vec![("allow", json!({ "id": id, "features": words }))];
-        let first = if self.asked {
-            Place::Right
-        } else {
-            Place::Left
-        };
-        let is_free = |place: &Place| known.devices.iter().all(|d| d.place != *place);
-        let place = [first].into_iter().chain(PLACES).find(is_free);
-        let has_none = known.device(&id).is_some_and(|d| d.place == Place::Nowhere);
-        if has_none
-            && words.contains(&"control")
-            && let Some(place) = place
-        {
-            steps.push(("kvm", moved(&self.all, &id, place)));
-        }
-        self.open = Open::Pair(Step::There(answers::other(&self.all, &id)));
+        let words = together(&self.known(), &id);
+        let it = answers::other(&self.all, &id);
+        // Who is the first to say yes says also where it stands. After that the other side knows it.
+        let mouse = ["control", "be-controlled"];
+        let device = entry(&self.all, &id);
+        let is_first = !mouse
+            .iter()
+            .any(|word| answers::they_allow(device, word) == Some(true));
+        self.open = Open::Pair(
+            match words.contains(&"control") && is_first && self.has_room_for(&id) {
+                true => Step::Where(it),
+                false => Step::There(it),
+            },
+        );
+        let steps = vec![("allow", json!({ "id": id, "features": words }))];
         self.press(steps, move |desk, said| {
             desk.complain(said);
             if desk.bar.is_some() {

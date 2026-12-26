@@ -181,14 +181,14 @@ impl Registry {
         Err(later)
     }
 
-    /// For the app: what was chosen on each connected computer, or null. One that does not know the packet is not
-    /// there.
+    /// For the app: what was chosen on each connected computer, `none` also for nothing, and null until it has told.
+    /// One that does not know the packet is not there.
     pub fn told(&self) -> Value {
         let knows = |id: &str| self.peer_accepts_packet(id, TYPE_KVM_PLACE);
         let here = self.devices.iter().filter(|(id, _)| knows(id));
         let told = here.map(|(id, entry)| {
-            let edge = entry.told.filter(|told| told.chosen);
-            let edge = edge.map(|told| told.edge.unwrap_or(NONE));
+            let chosen = |told: Told| told.edge.filter(|_| told.chosen).unwrap_or(NONE);
+            let edge = entry.told.map(chosen);
             (id.clone(), edge.into())
         });
         Value::Object(told.collect())

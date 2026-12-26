@@ -43,6 +43,8 @@ export struct File { name: string, size: string, part: float }
 export struct Problem { title: string, text: string, press: Press,
     // It lies with this computer, so the map says it once, below this one.
     ours: bool }
+// A side of this computer, while somebody is asked where the other one stands. `name`: who is there already.
+export struct Spot { place: Place, name: string, press: Press }
 export struct Part {
     // `only-name`: this half has nothing to say, it is there for the picture.
     from: string, title: string, only-name: bool, text: string, tone: Tone, code: string, pointer: bool, time: float,
@@ -50,7 +52,7 @@ export struct Part {
     picture: image,
     // `running`: nothing moves any more, and this is what it came to.
     send: Press, send-folder: Press, stop: Press, running: string, problem: Problem,
-    lines: [Line], messages: [Line], copied: [Line], received: [Line], arrived: [Line], files: [File], theirs: [Press], presses: [Press],
+    lines: [Line], messages: [Line], copied: [Line], received: [Line], arrived: [Line], files: [File], theirs: [Press], presses: [Press], spots: [Spot],
     // `fixed`: the presses stay at the bottom while the rest scrolls.
     fixed: bool,
 }
@@ -81,6 +83,7 @@ export global Say {
     in property <[string]> places;
     in property <[string]> looks;
     in property <[string]> spots;
+    in property <string> this-one;
 }
 
 // What changes many times a second while files are sent. By itself, because a change in a struct

@@ -103,8 +103,43 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
             ("Let me choose", "Choose mac"),
         ],
     ),
+    (
+        "what-asks",
+        &[
+            BACK,
+            ("Turn on all three", "All mac"),
+            ("Let me choose", "Choose mac"),
+        ],
+    ),
+    (
+        "where",
+        &[
+            BACK,
+            ("Left", "Place 0"),
+            ("Right", "Place 1"),
+            ("Above", "Place 2"),
+            ("Below", "Place 3"),
+            ("Let me choose", "Choose mac"),
+        ],
+    ),
+    // Only the sides where nobody stands.
+    (
+        "where-taken",
+        &[BACK, ("Right", "Place 1"), ("Let me choose", "Choose mac")],
+    ),
+    ("where-asks", &[BACK, ("Later", "Done ")]),
     ("there", &[BACK, ("Later", "Done ")]),
     ("try", &[BACK, ("Skip", "Done ")]),
+    (
+        "try-refused",
+        &[BACK, ("Ask again", "Choice "), ("Later", "Done ")],
+    ),
+    ("try-driven", &[BACK, ("Later", "Done ")]),
+    ("try-older", &[BACK, ("Skip", "Done ")]),
+    (
+        "try-differ",
+        &[BACK, ("Put it on the left", "Place 0"), ("Later", "Done ")],
+    ),
     ("worked", &[BACK, ("Done", "Done ")]),
     ("back", &[BACK, ("Done", "Done ")]),
     ("not-found", &[BACK, ("Try again", "Look "), A_PHONE]),
@@ -241,6 +276,10 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     (
         "problem",
         &[ALL, ("Turn on", "Choice control on"), SEND, FOLDER, FORGET],
+    ),
+    (
+        "both-differ",
+        &[ALL, ("Put it on the left", "Place 0"), SEND, FOLDER, FORGET],
     ),
     ("nothing-on", &[ALL, FORGET]),
     ("not-here", &[ALL, ("Forget this device", "Forget kitchen")]),

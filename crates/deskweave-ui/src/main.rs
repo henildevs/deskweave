@@ -418,6 +418,7 @@ fn opened(open: &Open) -> String {
             | Stopped(it, ..)
             | Waiting(it, _)
             | What(it)
+            | Where(it)
             | There(it)
             | Try(it)
             | Worked(it),
@@ -871,7 +872,7 @@ impl Desk {
             Act::None => {}
             Act::Close => quit(),
             Act::Map | Act::Cancel | Act::Done => self.open = Open::Map,
-            Act::Open => self.open = Open::Device(of.into()),
+            Act::Open => self.open_device(of.into()),
             Act::Settings => self.open = Open::Settings,
             Act::Keys => self.open = Open::Keys,
             Act::Edit => self.open = Open::Edit(id),

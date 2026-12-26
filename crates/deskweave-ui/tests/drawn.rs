@@ -1138,6 +1138,7 @@ fn with_names_that_hurt(sizes: &[(u32, u32)]) {
                 | Step::Differs(it, _)
                 | Step::Waiting(it, _)
                 | Step::What(it)
+                | Step::Where(it)
                 | Step::There(it)
                 | Step::Try(it)
                 | Step::Worked(it),

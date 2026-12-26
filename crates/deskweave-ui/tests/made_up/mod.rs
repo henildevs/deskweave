@@ -128,8 +128,16 @@ pub const NAMES: &[&str] = &[
     "code",
     "waiting",
     "what",
+    "what-asks",
+    "where",
+    "where-taken",
+    "where-asks",
     "there",
     "try",
+    "try-refused",
+    "try-driven",
+    "try-older",
+    "try-differ",
     "worked",
     "back",
     "differs",
@@ -181,6 +189,7 @@ pub const NAMES: &[&str] = &[
     "picture-tiny",
     "picture-unseen",
     "problem",
+    "both-differ",
     "nothing-on",
     "paused",
     "paused-device",
@@ -248,6 +257,14 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
     let why = w::nothing_why(name == "port-taken");
     let nothing = (w::NOTHING, why.as_str());
     let mac = || Open::Device("mac".into());
+    let known_word = |word: &str, button: &str| {
+        let (title, text) = w::why(word).expect("a word of the service");
+        Problem {
+            text: text.into(),
+            ours: true,
+            ..wrong(title, button).expect("a problem")
+        }
+    };
     let keep =
         |known: &mut Known, ids: &[&str]| known.devices.retain(|d| ids.contains(&d.id.as_str()));
     let open = match name {
@@ -284,8 +301,57 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
         "code" => Open::Pair(Step::Code(other(), "9B4F".into(), "21C7".into(), 1.0)),
         "waiting" => Open::Pair(Step::Waiting(other(), 0.7)),
         "what" => Open::Pair(Step::What(other())),
-        "there" => Open::Pair(Step::There(other())),
+        // The desktop of this computer wants a yes for it.
+        "what-asks" => {
+            known.asks = Asks::Desktop;
+            Open::Pair(Step::What(other()))
+        }
+        "where" | "where-taken" | "where-asks" => {
+            // The first computer, or one more.
+            if name != "where-taken" {
+                known.devices.retain(|d| d.id == "mac");
+            }
+            known.devices[0].place = Place::Nowhere;
+            if name == "where-asks" {
+                known.devices[0].stops = Some(known_word("portal_asks", ""));
+            }
+            Open::Pair(Step::Where(other()))
+        }
+        "there" => {
+            // All is on here, and still off there.
+            for choice in &mut known.devices[0].choices {
+                choice.1 = Switch::Half;
+            }
+            Open::Pair(Step::There(other()))
+        }
         "try" => Open::Pair(Step::Try(other())),
+        "try-refused" => {
+            known.devices[0].stops = Some(known_word("portal_refused", w::ASK_AGAIN));
+            Open::Pair(Step::Try(other()))
+        }
+        "try-driven" => {
+            known.driven = "mac".into();
+            let mut problem = wrong(w::DRIVEN, "")?;
+            problem.text = w::DRIVEN_WHY.into();
+            known.devices[0].stops = Some(problem);
+            Open::Pair(Step::Try(other()))
+        }
+        "try-older" => {
+            known.devices[0].older = true;
+            Open::Pair(Step::Try(other()))
+        }
+        "try-differ" | "both-differ" => {
+            let place = w::PLACES[0];
+            let mut problem = wrong(w::BOTH_DIFFER, &w::put_it(place))?;
+            problem.text = w::differ_why(it, place).into();
+            (problem.press.act, problem.press.of) = (Act::Place, "0".into());
+            known.devices[0].problem = Some(problem.clone());
+            known.devices[0].stops = Some(problem);
+            match name {
+                "both-differ" => mac(),
+                _ => Open::Pair(Step::Try(other())),
+            }
+        }
         "worked" | "back" => {
             known.at_login = Some(false);
             if name == "worked" {
