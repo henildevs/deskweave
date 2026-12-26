@@ -115,6 +115,11 @@ impl X11Backend {
         Ok(opened)
     }
 
+    /// Somebody else has seen that the display stands still.
+    pub fn give_up(&self) {
+        self.conn.stream().give_up();
+    }
+
     /// The display stood still for too long. Nothing works here any more, see [`Self::open_again`].
     pub fn gave_up(&self) -> bool {
         self.conn.stream().gave_up()

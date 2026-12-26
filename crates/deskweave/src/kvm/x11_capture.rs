@@ -502,6 +502,10 @@ impl X11Capture {
 
     pub async fn next(&mut self) -> Captured {
         loop {
+            // First of all: what it could not ask about looks like something else, for example like a hand here.
+            if self.gave_up() {
+                return Captured::Closed("the display stands still".into());
+            }
             if let Some(captured) = self.queue.pop_front() {
                 return captured;
             }

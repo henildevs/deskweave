@@ -394,6 +394,13 @@ impl KvmManager {
             false => "; to retry, allow control again",
         };
         log::warn!("kvm: input capture stopped working: {text}{hint}");
+        // It has the same display, and would wait for it as long once more.
+        #[cfg(target_os = "linux")]
+        if let super::Backend::X11(backend) = &self.backend
+            && gave_up
+        {
+            backend.give_up();
+        }
         self.sending.failed = true;
         self.remember_end("lost");
         self.go_home("the input capture ended", None).await;
@@ -404,6 +411,10 @@ impl KvmManager {
             // Opening waits until the display goes on.
             self.sending.failed = false;
             self.update_capture().await;
+            #[cfg(target_os = "linux")]
+            if matches!(&self.backend, super::Backend::X11(b) if b.gave_up()) {
+                self.open_again().await;
+            }
         }
     }
 

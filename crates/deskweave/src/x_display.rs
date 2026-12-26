@@ -6,8 +6,8 @@ use std::fmt::Display as Text;
 use std::io::{self, ErrorKind, IoSlice};
 use std::os::fd::{AsFd, AsRawFd, RawFd};
 use std::os::unix::net::UnixStream as StdStream;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -152,19 +152,48 @@ async fn connect() -> Result<(Display, usize), String> {
     Err(why)
 }
 
-/// Connects, and does the first things there. If the display stands still again meanwhile, this begins again.
+/// The longest pause of [`open`].
+const LONGEST_PAUSE: Duration = Duration::from_secs(60);
+
+/// Nobody opens a connection before this time, and the pause that led to it. One for all, else the pause of one would
+/// be filled with the wait of another. No lock is held while somebody waits: who holds it may not get a turn.
+static PAUSE: Mutex<(Option<Instant>, Duration)> = Mutex::new((None, Duration::ZERO));
+
+fn pause() -> MutexGuard<'static, (Option<Instant>, Duration)> {
+    PAUSE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn longer(pause: Duration) -> Duration {
+    (pause * 2).clamp(LONGEST, LONGEST_PAUSE)
+}
+
+/// Connects, and does the first things there. If the display stands still again meanwhile, this begins again, each time
+/// after a longer pause.
 pub async fn open<T>(
     mut with: impl FnMut((Display, usize)) -> Result<T, String>,
 ) -> Result<T, String> {
     loop {
+        let until = pause().0;
+        if let Some(until) = until.filter(|until| *until > Instant::now()) {
+            tokio::time::sleep_until(until.into()).await;
+            continue; // somebody else may have tried meanwhile
+        }
         let connected = connect().await?;
+        if pause().0 != until {
+            continue; // it stood still again for somebody else
+        }
         let gave_up = Arc::clone(&connected.0.stream().gave_up);
         match with(connected) {
             Err(e) if gave_up.load(Relaxed) => log::warn!("the display stands still again: {e}"),
-            done => return done,
+            done => {
+                *pause() = (None, Duration::ZERO);
+                return done;
+            }
         }
-        // The service stood still for this. Now the others have their turn.
-        tokio::time::sleep(LONGEST).await;
+        // The service stood still for this. Now the rest of it has its turn.
+        let mut pause = pause();
+        pause.1 = longer(pause.1);
+        pause.0 = Some(Instant::now() + pause.1);
     }
 }
 
@@ -207,4 +236,17 @@ pub async fn greet(
         }
     }
     connect.into_setup().map_err(text)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_pause_grows_up_to_a_minute() {
+        let mut pause = std::time::Duration::ZERO;
+        let mut next = || {
+            pause = super::longer(pause);
+            pause.as_secs()
+        };
+        assert_eq!([(); 6].map(|()| next()), [5, 10, 20, 40, 60, 60]);
+    }
 }

@@ -1164,7 +1164,9 @@ impl Way {
     const OPEN: u32 = 0;
     /// Only the first words on a new connection get through.
     const GREETS: u32 = 1;
-    const CLOSED: u32 = 2;
+    /// The display tells what happens, but hears nothing.
+    const DEAF: u32 = 2;
+    const CLOSED: u32 = 3;
 
     fn to(screen: &Screen) -> Self {
         let socket = |display: &str| format!("/tmp/.X11-unix/X{}", &display[1..]);
@@ -1189,8 +1191,8 @@ impl Way {
                     client.try_clone().expect("clone"),
                     server.try_clone().expect("clone"),
                 );
-                Self::carry(client, server, Arc::clone(&now));
-                Self::carry(ends.1, ends.0, Arc::clone(&now));
+                Self::carry(client, server, Self::OPEN, Arc::clone(&now));
+                Self::carry(ends.1, ends.0, Self::DEAF, Arc::clone(&now));
             }
         });
         Self {
@@ -1200,14 +1202,15 @@ impl Way {
         }
     }
 
-    fn carry(mut from: UnixStream, mut to: UnixStream, state: Arc<AtomicU32>) {
+    /// `passes`: the state in which this direction is open, too.
+    fn carry(mut from: UnixStream, mut to: UnixStream, passes: u32, state: Arc<AtomicU32>) {
         std::thread::spawn(move || {
-            let (mut part, mut passes) = ([0; 65_536], Self::GREETS);
+            let (mut part, mut greets) = ([0; 65_536], Self::GREETS);
             while let Ok(n @ 1..) = from.read(&mut part) {
-                while state.load(Ordering::SeqCst) > passes {
+                while ![Self::OPEN, passes, greets].contains(&state.load(Ordering::SeqCst)) {
                     sleep(ms(1));
                 }
-                passes = Self::OPEN;
+                greets = Self::OPEN;
                 if to.write_all(&part[..n]).is_err() {
                     break;
                 }
@@ -1222,6 +1225,12 @@ impl Way {
 
     fn is(&self, state: u32) {
         self.state.store(state, Ordering::SeqCst);
+    }
+}
+
+impl Drop for Way {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(format!("/tmp/.X11-unix/X{}", &self.display[1..]));
     }
 }
 
@@ -1259,6 +1268,10 @@ fn a_display_that_stands_still_twice_does_not_keep_a_key_down() {
     way.is(Way::GREETS);
     let again = || desk.driven.stderr_text().contains("stands still again");
     common::wait_for("it gives up again", ms(20_000), again);
+    // Before the next try the rest of the service has its turn.
+    let asked = Instant::now();
+    status(&desk.driven);
+    assert!(asked.elapsed() < ms(2_000), "{:?}", asked.elapsed());
     assert_eq!(desk.b.keys_held(), [KEY_A]);
     assert!(way.made() > before);
     way.is(Way::OPEN);
@@ -1266,6 +1279,42 @@ fn a_display_that_stands_still_twice_does_not_keep_a_key_down() {
         status(&desk.driven)["backend"] == "x11"
     });
     wait_until("A is let go", || desk.b.keys_held().is_empty());
+    desk.drive();
+}
+
+/// Weave asks from what a key comes, and gets no answer. That is not a hand on this computer.
+#[test]
+fn a_display_that_does_not_answer_is_not_a_hand_here() {
+    if !mode_is("does not answer", "x11") {
+        return;
+    }
+    let (a, b) = (Screen::new(), Screen::new());
+    let way = Way::to(&b);
+    let on = |display: &str| DaemonOptions {
+        x_display: Some(display.to_owned()),
+        ..DaemonOptions::default()
+    };
+    let (driver, driven) = pair(on(&a.display), on(&way.display));
+    let desk = Desk {
+        a,
+        b,
+        driver,
+        driven,
+    };
+    desk.drive_far();
+    way.is(Way::DEAF);
+    // The first key that it hears of.
+    desk.b.tap(KEY_A);
+    let log = || desk.driven.stderr_text();
+    let ended = || log().contains("input capture stopped working");
+    common::wait_for("it gives up", ms(20_000), ended);
+    assert_eq!(status(&desk.driven)["why"], "hangs");
+    assert!(!log().contains("the pointer goes back"), "{}", log());
+    desk.wait_home(ms(5_000));
+    way.is(Way::OPEN);
+    wait_until("it can be controlled again", || {
+        status(&desk.driven)["backend"] == "x11"
+    });
     desk.drive();
 }
 
