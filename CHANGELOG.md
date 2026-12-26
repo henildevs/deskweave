@@ -46,6 +46,12 @@
 - The page with the code shows how much time is left.
 - "Quit Weave" says that this computer cannot be reached then.
 
+**When a computer comes back**
+
+- After sleep, a break of the Wi-Fi, another address or a restart of the router, your computers find each other again within a few seconds. Before, it could take
+  more than a minute, and with a new address it always did.
+- When one of your computers is missing, Weave looks for it as soon as you open the app, copy something, or send it a file.
+
 **When your mouse is at a computer with GNOME or KDE**
 
 - With GNOME and KDE Plasma 6, clicks at the edge reach the program there, also right after the pointer touched the edge: a scroll bar, or the button that closes a

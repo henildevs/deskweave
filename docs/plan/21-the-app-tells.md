@@ -14,6 +14,7 @@ as a new user (26 December 2026). The look stays as it is (plan 06); what change
 | **21d** | A word when files have arrived, and when some did not, also with the app closed |
 | **21e** | The pointer does not go over by accident, above all not in a game |
 | **21f** | Small things |
+| **21g** | A file that is on its way waits for a computer that is away for a while, and goes on |
 
 The order follows what people complain about most with programs of this kind. At the top, by far: "it says connected, but the pointer does not go
 over, and nothing says why", mostly because Scroll Lock was on. That is 21a. Each later part gets its details here before its code.
@@ -149,6 +150,27 @@ Smallest first. **Measured** by the drawn tests, each with a situation of its ow
 - The help says where new versions are, without asking anybody by itself.
 - What an absent computer may do, and its name, can be changed before it is back.
 - The text size of the system counts.
+
+## 21g: a file waits for the computer
+
+Measured for 21c: a file that is on its way goes on after a gap of 10 s and after a restart of the service on the other side (40 of 40 times). After a gap of
+40 or 90 s it never does (0 of 40): nothing came for 30 s, the sending ends, and the user begins again, also with the files that had arrived.
+
+What a person sees: "Waits for MacBook" at the file, and it goes on when the MacBook is back. "Cancel" is there all the time.
+
+- **When it waits:** the device was connected, and the link broke or nothing came for 30 s. A no is a no: declined, the right taken away, unpaired, sending turned
+  off, the disk full. Then it ends as today, with the same words.
+- **How long:** as long as the sender runs, at most 24 hours. Then: "MacBook did not come back". It is not saved: after a restart of the sender nothing waits, because
+  a file that suddenly goes out days later surprises.
+- **How it goes on:** files that arrived stay and are not sent again. The one that was cut begins anew. The protocol of KDE Connect knows no "from here on";
+  for two computers with Weave a later step can add it, if large films show the need.
+- **What wakes it:** the new link, which 21c brings within seconds. Nothing asks again and again, and no timer runs but the one for the end.
+- **What it holds meanwhile:** the paths, no open file and no buffer. When it goes on it looks again: a file that has changed since goes as it is now, one that is
+  gone is told as today. Something new for the same device stands behind it in the queue, other devices do not wait.
+- **Phones:** the same rule, as the sender decides alone. An unfinished file on the other side is removed as today.
+- **Open, for the review of the plan:** whether 24 hours is right, and whether dragged files wait, too, or end with the drag.
+- **Tests:** a gap of 40 s and of 10 minutes, two files of three had arrived, cancel while it waits, unpaired while it waits, the file changed or gone meanwhile, quit
+  while it waits. **Measured:** the same 40 tries after 40 and 90 s, and wake-ups while something waits.
 
 ## Tests
 

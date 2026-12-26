@@ -114,7 +114,7 @@ of a Mac comes with 18b.
   `intro.js`, `sidebar-model.js`, `atomicfile.js`
 
 ### 21 The app tells how things are
-Parts: 21a, 21b, 21c, 21d, 21e, 21f
+Parts: 21a, 21b, 21c, 21d, 21e, 21f, 21g
 
 What Weave knows stands where people look: on the map (21a). Connecting leads to the first crossing (21b), computers come back alone (21c), files say
 when they are there (21d), nobody goes over by accident (21e), and small things (21f). Plan: `21-the-app-tells.md`. It has no reference in TwinDesk.
