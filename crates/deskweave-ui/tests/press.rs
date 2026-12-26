@@ -1601,9 +1601,12 @@ fn how_things_are_is_said() {
     ] {
         let (known, open) = made_up::situation(name).unwrap();
         let right = view(&known, &open).right;
+        // A Mac has the same key under another name.
+        let is_mac = cfg!(target_os = "macos");
+        let key = if is_mac { "Right Option" } else { "Right Alt" };
         assert_eq!(
             (right.said.text.as_str(), right.lines[0].text.as_str()),
-            (text, first_switch),
+            (text.replace("Right Alt", key).as_str(), first_switch),
             "{name}"
         );
     }
