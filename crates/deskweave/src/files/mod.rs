@@ -222,8 +222,16 @@ use Direction::{In, Out};
 /// up with the same files sent once more: they begin with the first one again.
 struct Job {
     files: u64,
-    bytes: u64,
+    bytes: Option<u64>,
     first: String,
+}
+
+impl Job {
+    /// Whether what a device announces is a later file of this job. Without the bytes nobody can say.
+    fn goes_on(&self, files: u64, bytes: Option<u64>, name: &str) -> bool {
+        let is_same = (self.files, self.bytes) == (files, bytes) && bytes.is_some();
+        is_same && self.first != name
+    }
 }
 
 /// A job that was cancelled here before all of its files were announced. During a break of the link the sender
@@ -254,7 +262,7 @@ impl Offer {
 
 /// Files that are sent together.
 struct Batch {
-    /// Only if a device sends more than one file, and says how many bytes they are.
+    /// Only if a device sends it.
     job: Option<Job>,
     files: u64,
     files_done: u64,
@@ -849,8 +857,12 @@ impl Files {
 
     fn update_batch(&self, device: &str, packet: &Packet) {
         let mut state = self.state.borrow_mut();
+        let (files, bytes) = (number_of_files(packet), total_bytes(packet));
         let active = |t: &&mut Transfer| t.is_active(device, In);
         let Some(t) = state.transfers.iter_mut().rev().find(active) else {
+            if let Some(stopped) = state.stopped.get_mut(device) {
+                (stopped.job.files, stopped.job.bytes) = (files, bytes);
+            }
             return;
         };
         let id = t.id;
@@ -858,8 +870,10 @@ impl Files {
             return;
         };
         let known = batch.files_done + batch.waiting + u64::from(batch.name.is_some());
-        batch.files = number_of_files(packet).max(known);
-        batch.bytes = total_bytes(packet);
+        (batch.files, batch.bytes) = (files.max(known), bytes);
+        if let Some(job) = &mut batch.job {
+            (job.files, job.bytes) = (files, bytes);
+        }
         if batch.is_idle() && !batch.expects_more() {
             state.end(id, Progress::Done, None);
         }
@@ -910,9 +924,7 @@ impl Files {
         let name = name.unwrap_or_else(|| packet::now_millis().to_string());
         let (files, bytes) = (number_of_files(packet), total_bytes(packet));
         let goes_on = |s: &Stopped| {
-            let is_later =
-                (s.job.files, Some(s.job.bytes)) == (files, bytes) && s.job.first != name;
-            is_later && s.at.elapsed() < self.limits.timeout
+            s.job.goes_on(files, bytes, &name) && s.at.elapsed() < self.limits.timeout
         };
         if state.stopped.get(device).is_some_and(goes_on) {
             debug!("files: {device} goes on with what was cancelled here");
@@ -937,8 +949,7 @@ impl Files {
             Some((id, _)) => id,
             None => {
                 let mut batch = new_batch(files, bytes.or(size.filter(|_| files == 1)));
-                let bytes = bytes.filter(|_| files > 1);
-                batch.job = bytes.map(|bytes| Job {
+                batch.job = Some(Job {
                     files,
                     bytes,
                     first: name.clone(),

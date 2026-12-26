@@ -2041,6 +2041,36 @@ fn another_transfer_is_welcome_after_a_cancel() {
     }
 }
 
+#[test]
+fn a_cancel_counts_also_for_files_that_were_added_later() {
+    let computer = Computer::start(&[]);
+    let mut phone = computer.device(0);
+    let say = |phone: &Device, files: u64| {
+        let more = json!({ "numberOfFiles": files, "totalPayloadSize": files });
+        phone.send(packet::TYPE_SHARE_UPDATE, more, None);
+    };
+    // The last time some more are added after the cancel.
+    for (id, files, in_all) in [(1, 1, 3), (3, 2, 3), (5, 2, 4)] {
+        phone.offer_as(id, 1, one_of(files, "a"));
+        let call = phone.accept();
+        say(&phone, 3);
+        wait_until("the news", || computer.transfers()[0]["files"] == 3);
+        finish(call, b"1");
+        wait_until("the first file", || {
+            computer.transfers()[0]["filesDone"] == 1
+        });
+        phone.hang_up();
+        computer.cancel(&computer.transfers()[0]["id"]);
+        phone.peer.connect_again(&computer.daemon);
+        if in_all > 3 {
+            say(&phone, in_all);
+        }
+        phone.offer_as(id + 1, 1, one_of(in_all, "b"));
+        assert!(phone.is_refused());
+    }
+    assert_eq!(computer.names(), ["a", "a 2", "a 3"]);
+}
+
 /// Or it waits for half a minute, and then blames a firewall.
 #[test]
 fn a_sender_hears_after_a_break_that_its_file_was_cancelled() {

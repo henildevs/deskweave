@@ -6,6 +6,7 @@
 
 - When you cancel files that come in while the connection is away for a moment, the sender hears of it as soon as it is back. Before, it waited for
   half a minute and then blamed a firewall.
+- When you add files on the phone while others are on their way, and then cancel on the computer, the added ones stay away, too.
 
 ## 0.2.1
 
