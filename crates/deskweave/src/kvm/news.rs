@@ -67,6 +67,16 @@ impl News {
         }
     }
 
+    /// Whether files that come from this device, or go there, can still be the ones of a drag.
+    #[cfg(all(target_os = "linux", feature = "icon"))]
+    pub fn waits(&self, device: &str, comes: bool) -> bool {
+        self.drags.iter().any(|drag| match &drag.about {
+            About::Comes(c) if comes => c.device == device && c.job == Job::Open,
+            About::Goes(c) if !comes => c.device == device && c.job == Job::Open,
+            _ => false,
+        })
+    }
+
     /// The pointer of `device` came in. `files`: how many it says that it brings.
     pub fn entered(&mut self, device: &str, files: Option<u64>) {
         self.left();

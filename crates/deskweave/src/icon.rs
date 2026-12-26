@@ -61,8 +61,8 @@ pub struct Note {
     /// Another drag has a higher one.
     pub number: u64,
     pub stage: Stage,
-    /// It goes on within a stage.
-    pub step: u8,
+    /// It goes on within a stage. At the end: how many are here, as more can come after all.
+    pub step: u64,
     /// There is nothing new to say, and what is there stays.
     pub waits: bool,
     /// The hand of the user is here, and has just done something that this answers.
@@ -125,6 +125,16 @@ pub async fn show(
     icon.send(to_bus("NameHasOwner", &WATCHER));
     let mut next_look = Instant::now() + PAUSE;
     loop {
+        if let Some((files, token)) = icon.shows.take() {
+            // The file manager would say nothing, or something of its own.
+            if is_there(&files).await {
+                icon.show_files(&files, token);
+            } else {
+                let title = "The folder is not there any more".to_owned();
+                let body = "It was moved or deleted, or its disk is not connected.".to_owned();
+                icon.notify(CAME, title, body, Vec::new(), 1);
+            }
+        }
         for message in std::mem::take(&mut icon.out) {
             dbus::send(&stream, &message).await?;
         }
@@ -154,7 +164,7 @@ pub async fn show(
         }
     }
     // A pop-up would stay with a button that does nothing.
-    for kind in [REQUEST, FILES, ARRIVALS] {
+    for kind in 0..icon.pop_ups.len() {
         icon.close_pop_up(kind);
     }
     let leave = async {
@@ -172,6 +182,17 @@ pub async fn show(
     left.unwrap_or(Ok(()))
 }
 
+/// Whether the folder of these files is there. A disk that does not answer counts as there.
+async fn is_there(files: &[PathBuf]) -> bool {
+    let folder = files.last().and_then(|file| file.parent());
+    let Some(folder) = folder.map(Path::to_owned) else {
+        return false;
+    };
+    let look = tokio::task::spawn_blocking(move || folder.is_dir());
+    let there = tokio::time::timeout(TIMEOUT, look).await;
+    there.is_ok_and(|there| there.unwrap_or(true)) || files.is_empty()
+}
+
 #[derive(Default)]
 struct Icon {
     /// Of our connection.
@@ -180,21 +201,24 @@ struct Icon {
     out: Vec<Message>,
     /// What the user has clicked.
     wishes: Vec<Press>,
+    /// The files that the user wants to see, and what lets the file manager come to the front.
+    shows: Option<(Vec<PathBuf>, String)>,
     /// `None`: the bus has not answered yet.
     has_panel: Option<bool>,
     view: View,
     items: Vec<Item>,
     /// Of the menu.
     revision: u32,
-    /// One [`REQUEST`], one about [`FILES`], and one about [`ARRIVALS`].
-    pop_ups: [Option<PopUp>; 3],
+    /// One [`REQUEST`], one about dragged [`FILES`], one about [`ARRIVALS`], one about files that [`CAME`], and the last ones
+    /// that say what is missing.
+    pop_ups: [Option<PopUp>; MISSING + 4],
     /// The number of the last news about those.
     told_arrivals: u64,
     told: Told,
     /// Our calls for pop-ups that are over, but have no answer yet. When it comes, they are closed.
     late: Vec<NonZeroU32>,
     /// What was said last of each drag that there still is something to say about.
-    said: Vec<(u64, Stage, u8)>,
+    said: Vec<(u64, Stage, u64)>,
     /// The drag that the pop-up about files is about, and how far it is there.
     about: (u64, Stage),
     /// What it said last was urgent.
@@ -210,6 +234,17 @@ struct Icon {
 const REQUEST: usize = 0;
 const FILES: usize = 1;
 const ARRIVALS: usize = 2;
+const CAME: usize = 3;
+/// From here on.
+const MISSING: usize = 4;
+
+/// The button of a pop-up about these files.
+fn button(files: &[PathBuf]) -> Vec<&'static str> {
+    match files.is_empty() {
+        true => Vec::new(),
+        false => vec!["show", "Show in folder"],
+    }
+}
 
 /// One on the screen.
 struct PopUp {
@@ -222,6 +257,8 @@ struct PopUp {
     shown: Option<(u32, String)>,
     /// That program is the notification service.
     is_sure: bool,
+    /// See [`News::job`]. 0: none that can go on.
+    job: u64,
     /// What its button shows, and what lets the file manager come to the front.
     files: Vec<PathBuf>,
     token: String,
@@ -282,7 +319,8 @@ impl Icon {
             // How far it is, is said only in the pop-up that is there: two drags do not take turns, and what
             // the user closes stays closed until the end.
             let is_there = note.number == self.about.0 && self.pop_ups[FILES].is_some();
-            let step = if is_there { note.step } else { 0 };
+            let is_step = is_there || note.stage == Stage::End;
+            let step = if is_step { note.step } else { 0 };
             !note.waits && said.map(|said| (said.1, said.2)) < Some((note.stage, step))
         };
         // Nothing hides what the user holds.
@@ -316,9 +354,26 @@ impl Icon {
         if self.next_arrivals().is_some_and(is_due) {
             self.told_arrivals = self.view.arrivals.number;
             let news = self.view.arrivals.clone();
+            // Its sender was slow and has gone on: what was missing is told anew.
+            let is_same = |p: &PopUp| p.job != 0 && p.job == news.job;
+            for kind in MISSING..self.pop_ups.len() {
+                if self.pop_ups[kind].as_ref().is_some_and(is_same) {
+                    self.close_pop_up(kind);
+                }
+            }
+            let (kind, files) = match news.files {
+                None => (ARRIVALS, Vec::new()),
+                Some(files) if news.stays => (self.free_or_oldest(), files),
+                Some(files) => (CAME, files),
+            };
             // A new one, for the reason in `show_note`.
-            self.close_pop_up(ARRIVALS);
-            self.notify(ARRIVALS, news.title, news.body.to_owned(), Vec::new(), 1);
+            self.close_pop_up(kind);
+            self.notify(kind, news.title, news.body, button(&files), 1);
+            if let Some(pop_up) = &mut self.pop_ups[kind] {
+                pop_up.files = files;
+                // One that counts several jobs stays: of the others something is still missing.
+                pop_up.job = if news.is_one { news.job } else { 0 };
+            }
         }
     }
 
@@ -354,12 +409,8 @@ impl Icon {
             true => (note.number, Stage::Held, 0),
             false => (note.number, note.stage, note.step),
         });
-        let actions = match note.files.is_empty() {
-            true => Vec::new(),
-            false => vec!["show", "Show in folder"],
-        };
         let urgency = if is_urgent { 2 } else { 1 };
-        self.notify(FILES, note.title, note.body, actions, urgency);
+        self.notify(FILES, note.title, note.body, button(&note.files), urgency);
         if let Some(pop_up) = &mut self.pop_ups[FILES] {
             pop_up.files = note.files;
         }
@@ -424,6 +475,7 @@ impl Icon {
             replaces,
             shown: None,
             is_sure,
+            job: 0,
             files: Vec::new(),
             token: String::new(),
         });
@@ -435,6 +487,13 @@ impl Icon {
         let files: Vec<String> = files.iter().map(|path| uri(path)).collect();
         let call = call(FILE_MANAGER, FILE_MANAGER_PATH, FILE_MANAGER, "ShowItems");
         self.send(build(call, vec![files.into(), token.into()]));
+    }
+
+    /// Whoever was away finds each one that says what is missing, but not without end.
+    fn free_or_oldest(&self) -> usize {
+        let kinds = MISSING..self.pop_ups.len();
+        let asked = |kind: &usize| self.pop_ups[*kind].as_ref().map(|pop_up| pop_up.asked);
+        kinds.min_by_key(asked).unwrap_or(CAME)
     }
 
     fn close_pop_up(&mut self, kind: usize) {
@@ -565,7 +624,7 @@ impl Icon {
                         let (files, token) = (std::mem::take(files), std::mem::take(token));
                         if !files.is_empty() {
                             self.close_pop_up(kind);
-                            self.show_files(&files, token);
+                            self.shows = Some((files, token));
                         }
                     }
                     // It comes before the press.

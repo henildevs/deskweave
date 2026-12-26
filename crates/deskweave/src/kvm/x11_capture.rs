@@ -833,7 +833,7 @@ impl X11Capture {
         }
         let _ = self.watch(&Watch::default());
         if self.grab.is_some() {
-            tokio::task::spawn_local(async move {
+            crate::task::spawn(async move {
                 while self.grab.is_some() && self.step().await.is_ok() {}
                 self.sync();
             });

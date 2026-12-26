@@ -87,7 +87,7 @@ impl ClipboardController {
         let (tx, mut rx) = mpsc::unbounded_channel();
         link_ctx.registry.borrow_mut().set_clipboard_tx(tx);
         let (this, ctx) = (Rc::clone(&ctrl), Rc::clone(link_ctx));
-        *ctrl.events_task.borrow_mut() = Some(tokio::task::spawn_local(async move {
+        *ctrl.events_task.borrow_mut() = Some(crate::task::spawn(async move {
             while let Some(ev) = rx.recv().await {
                 this.handle_event(ev, &ctx);
             }
@@ -276,7 +276,7 @@ impl ClipboardController {
         let ctx = Rc::clone(link_ctx);
         let payload_state = Rc::clone(&self.payload_state);
         let transfers = self.transfers.clone();
-        let handle = tokio::task::spawn_local(run_clipboard_backend(
+        let handle = crate::task::spawn(run_clipboard_backend(
             backend,
             sync,
             ctx,

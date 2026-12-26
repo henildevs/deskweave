@@ -305,10 +305,10 @@ the browser or another program on any page or file it likes, with no one at the 
 - An incoming batch has no ID on the wire. A file joins the device's current transfer while that
   one still expects files, else it starts a new one.
 - **A batch always ends.** A file that fails ends its transfer as `failed`; later files start a new
-  one. A transfer with nothing queued or moving, whose last file ended over 10 s ago, is `done`
-  and says "2 of 3 files". (Changed after the review: nothing failed here, and the number is the
-  sender's, for its whole job. A job that we joined late never adds up.) If the queue was full and
-  we left files out, it is `failed`. This is worked out from the stored time when a packet arrives
+  one. A transfer with nothing queued or moving, whose last file ended over 10 s ago, is `failed`
+  with `incomplete`, and says "2 of 3 files". (Until plan 21d it was `done`, and a sender that was stopped looked as if all had come. The
+  number is the sender's, for its whole job, so after a restart of Weave in the middle of one the files from before are missing in the sum.)
+  If the queue was full and we left files out, it is `failed` with `left_out`. This is worked out from the stored time when a packet arrives
   or `files` is asked, so it needs no timer. Entries
   queued behind a failed file go on in the new transfer, which expects only what is still missing.
 - The daemon keeps one list, in memory only: the waiting and running transfers, and the last 20
