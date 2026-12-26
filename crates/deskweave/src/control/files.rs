@@ -2,7 +2,7 @@
 
 use std::io::ErrorKind;
 use std::path::Path;
-#[cfg(all(not(target_os = "macos"), feature = "icon"))]
+#[cfg(all(target_os = "linux", feature = "icon"))]
 use std::path::PathBuf;
 
 use deskweave_core::ipc::{self, ErrorCode};
@@ -67,7 +67,7 @@ pub async fn send_command(req: &ipc::Request, app: &AppState) -> Result<Value, R
                 files.told(Some(id));
             }
         }
-        #[cfg(all(not(target_os = "macos"), feature = "icon"))]
+        #[cfg(all(target_os = "linux", feature = "icon"))]
         (Err(why), Some(false)) => {
             let device = req.args.get("id").and_then(Value::as_str);
             let paths = req.args.get("paths").and_then(Value::as_array);

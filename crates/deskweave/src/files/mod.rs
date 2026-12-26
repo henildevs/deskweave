@@ -1564,7 +1564,7 @@ impl Files {
     }
 
     /// Nothing of this was sent, and who wanted it does not look: it came from the menu of the file manager.
-    #[cfg(all(not(target_os = "macos"), feature = "icon"))]
+    #[cfg(all(target_os = "linux", feature = "icon"))]
     pub fn refused(&self, device: &str, (files, folders): (u64, u64), why: Refusal) {
         let mut state = self.state.borrow_mut();
         let mut batch = new_batch(files, None);
