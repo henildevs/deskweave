@@ -23,7 +23,7 @@ No source of Lan Mouse or of another GPL program is opened.
 | KDE: you press KDE's own keys to get the pointer back (Meta+Shift+Escape) | the same: stuck | home, and it works again (tried) |
 | KDE: that part **hangs** while your pointer is away | nobody can promise anything, and Weave says nothing | Weave's pop-up says so, and names the keys that help. They do (tried) |
 | GNOME 51.0: another computer comes in through a new edge | asks, and the edge is dead after it | works (step 2) |
-| GNOME 51.0: a file or text dragged to the edge | hangs in 4 of 140, until the next click | **hangs in 9 and 19 of 140** (two tries, step 2) |
+| GNOME 51.0: a file or text dragged to the edge | hangs now and then, until Escape or the next click | the same: with the same files and texts side by side it hung in 16 of 120 drags with the library and in 18 with ours, on 51.2 in 24 and in 16 (step 2) |
 | GNOME 45 and 47 (their distributions have ended) | works | **not possible**, and the app says so (step 2) |
 | KDE, sway: another computer controls this one, and a hand here pushes at the edge | the first key that it sends can get lost | it does not |
 
@@ -165,6 +165,24 @@ at the touch, and only after the keyboard came; no second request for the lock; 
 | No inhibitor (labwc, river, Mir) | the desktop's own shortcuts work here, also while the pointer is away: Alt+Tab changes the program on this computer |
 | A panel lies at the edge | the last pixel of an edge that leads somewhere is ours, as today. The panel can still be clicked beside it |
 
+## Not decided: the keys at a computer that is controlled
+
+Ctrl+Alt+Super+Esc ends the control only on the computer that controls. On a controlled computer with Wayland Weave never gets what is typed there: 0 of 36 on GNOME 46, 51.0
+and 51.2, before and after step 2. X11, Windows and a Mac see it. The way for that would be the portal `GlobalShortcuts`: Weave names a shortcut, and the desktop says when it was pressed.
+
+| Desktop | Offered | The person gets |
+|---|---|---|
+| GNOME 51 (from 48 on, to be tried) | yes, by its portal | very likely one question of GNOME that shows the keys: Add or Cancel |
+| KDE 6.7, 6.8 | yes | to be tried: a question or nothing, and the keys can be changed in its settings |
+| Hyprland | yes | the person writes a line into its settings |
+| GNOME 46 (Ubuntu 24.04), sway, labwc | no | |
+
+- **When it asks:** right after the question about being controlled, never by itself later. A no there must not take the control away.
+- **How much:** about 120 lines beside `remote_desktop.rs`, with its calls (a session, `BindShortcuts`, the signal `Activated`), and 80 of tests. About 10 KB of program, and nothing new linked.
+- **First to try, one day:** whether the keys arrive while the other computer holds a key or never stops moving, and whether GNOME takes Weave without a program file of that name.
+- **Stays impossible:** GNOME 46 and sway, and a desktop that hangs.
+- **Without any code:** each of these desktops can run a command for a shortcut, and `deskweave pause on` ends the control.
+
 ## Limits that stay
 
 - Touchpad gestures do not cross. Neither way tells them.
@@ -174,12 +192,13 @@ at the touch, and only after the keyboard came; no second request for the lock; 
 - GNOME 51 loses a drag at the edge now and then, with every way that was tried. Without a capture none hangs.
 - What is held in a program of Wayland is known only on GNOME 46 to 50 (the strip of 04e), and on sway and labwc.
 - GNOME, two screens: somebody who comes in from another computer can arrive at the wrong height if the pointer here lies right at the outer edge of the other screen.
+- No test of its own, for later: the way of sway must never say that the portal has ended (`has_portal_ended`). That needs a pretended compositor.
 
 ## Stop here
 
 - **Step 1:** two working days for the tries that are left. If, on 6.8 or 6.7, fewer than 100 of 100 crossings and ways back of the bare pointer work, or the input does not come home after a killed portal or for a lock screen, or more than
   10 drags in 140 hang above what hangs with the library, and the cause is not found in that time: KDE keeps the library, step 2 does not come, and we ask again whether strips are the way for KDE.
-- **Step 2:** 9 and 19 of 140 hung in two tries, so one try of 140 says little. It is tried with 280 rounds on 51.0. More than 55 that hang: it waits for Ubuntu 26.10 to get 51.2.
+- **Step 2:** 9 and 19 of 140 hung in two tries, so one try of 140 says little. It is tried with 280 rounds on 51.0. More than 55 that hang: it waits for Ubuntu 26.10 to get 51.2. (It was 21. The "4 of 140" in plan 04e left out the files of X11 programs, so it cannot be compared.)
 - **Step 3:** three working days until 100 of 100 of the bare pointer, and 20 of 20 of all else, on sway 1.12 and labwc. If not, the library's layer shell stays; the 503 KB of step 2 are won by then. **If only sway 1.9 misses it, step 3 goes on**, as nothing works there today.
   If strips fail only on KDE 5.27, it becomes "not possible on this desktop", and the docs say so.
 - None of the steps changes the queue, the rules of a push or `Repair`. If one needs to, it is too big: back to this plan.
@@ -226,6 +245,21 @@ Found in step 1:
 - KDE 6.8.4 has version 2 of the portal and saves the permission, but only if the user ticks a box that starts without a tick. The token stays the same from start to start. It holds over a killed part of KDE, too.
 - 6.7.4 needs the end of the session said to KDE's own part when the portal is dead, as GNOME 46 does.
 - A held button crosses each time, and what is dragged hangs (20 of 20, with the library as well): plan 07c.
+
+Found in step 2, on GNOME 51.0 (Ubuntu 26.10) and 51.2 (Fedora 45), with the real portal and a pretended hand:
+
+- 21 of 280 drags hung on 51.0 (10 and 11 of 140), 18 of 140 on 51.2: all of them files and texts. No window, marking or scroll bar hung.
+- The library is no better: 120 drags each of the same files and texts, 16 against our 18 on 51.0, 24 against our 16 on 51.2. What hangs sticks to the pointer. Escape ended it 46 of 46 times, and a click drops it.
+- 51.0 saves the permission, too: Weave started again, and nobody was asked.
+- Another computer comes in through each of the other edges: nobody is asked, and a bare push crosses afterwards (5 of 5). With the library it was 0 of 5.
+- When the part of the portal that is the desktop's own is killed, being controlled comes back at the next crossing (tried on KDE 6.8.4). On GNOME only the pretended desktop of the tests has tried it.
+- When the portal of GNOME is killed, capturing works again after it was turned off and on, nobody is asked, and Weave ends with code 0.
+- The input can end a moment before the bus tells why. Then Weave took it for a stop by hand, and being controlled stayed off. Now it asks the bus.
+- **Open:** on GNOME up to 50 a no leaves no mark, so another question can follow it when a guest comes in after the portal has restarted. A refusal can also mean a locked
+  screen there, so it needs the question about the lock first. On KDE with version 1 of the portal it is repaired: a no is marked until the next yes.
+- A capture is opened at most once in a second. If an opening fails for another reason than the lock, it stays off as before, until control is allowed again,
+  or until another computer controls this one again after that had ended, too.
+- The service has 4,820,608 bytes, 506,920 less than after step 1. One package less is built.
 
 ## Decided
 
