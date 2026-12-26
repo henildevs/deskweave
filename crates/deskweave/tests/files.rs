@@ -4293,3 +4293,108 @@ fn a_receiver_that_ends_before_the_name_has_not_got_the_file() {
     let there = there.iter().filter(|name| !name.starts_with('.')).count();
     assert_eq!((&newest(&a)["filesDone"], there), (&json!(1), 1));
 }
+
+/// How a sender ends the connection after the last byte.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum End {
+    Goodbye,
+    /// Without the goodbye of TLS, as a program that is ended.
+    Close,
+    /// It still listens.
+    Half,
+    Reset,
+}
+const ENDS: [End; 4] = [End::Goodbye, End::Close, End::Half, End::Reset];
+
+/// Sends the content and ends like this. Returns what is still open.
+fn end_like(mut stream: Tls, content: &[u8], end: End) -> Option<Tls> {
+    stream.write_all(content).expect("send content");
+    if end == End::Goodbye {
+        stream.conn.send_close_notify();
+    }
+    stream.flush().expect("flush");
+    match end {
+        End::Goodbye | End::Close => None,
+        End::Half => {
+            let half = stream.sock.shutdown(std::net::Shutdown::Write);
+            half.expect("half closed");
+            Some(stream)
+        }
+        End::Reset => {
+            // What nobody has read yet goes with a reset, whoever sends it.
+            thread::sleep(Duration::from_millis(300));
+            let socket = socket2::SockRef::from(&stream.sock);
+            socket.set_linger(Some(Duration::ZERO)).expect("a reset");
+            None
+        }
+    }
+}
+
+/// A phone, KDE Connect, and Weave before `deskweave.files.saved`: all bytes are here, so the file is, too.
+#[test]
+fn a_file_of_a_sender_without_answers_arrives_however_it_ends() {
+    let computer = Computer::start(&[]);
+    let mut lists = common::capabilities();
+    lists.outgoing.retain(|t| *t != packet::TYPE_SAVED);
+    let (phone, older) = (computer.phone(0), computer.device_that_lists(1, lists));
+    let mut expected = Vec::new();
+    for (who, sender) in [("phone", &phone), ("older", &older)] {
+        for end in ENDS {
+            let name = format!("{who} {end:?}");
+            sender.announce(&name, 5);
+            let _open = end_like(sender.accept(), b"hello", end);
+            wait_until(&name, || computer.has(&name));
+            assert_eq!(computer.wait_for("done")["filesDone"], 1, "{name}");
+            assert_eq!(computer.content(&name), b"hello", "{name}");
+            expected.push(name);
+        }
+        // An empty one needs no connection at all.
+        let name = format!("{who} empty");
+        sender.announce(&name, 0);
+        wait_until(&name, || computer.has(&name));
+        expected.push(name);
+    }
+    expected.sort();
+    assert_eq!(computer.names(), expected);
+}
+
+/// Who says that it waits for the answer, ends properly. If not, somebody has stopped it there: Weave does that also
+/// when all bytes are sent. A folder had this rule before a file had it.
+#[test]
+fn a_sender_that_waits_for_the_answer_has_to_say_goodbye() {
+    let computer = Computer::start(&[]);
+    let mut lists = common::capabilities();
+    lists.outgoing.retain(|t| *t != packet::TYPE_SAVED);
+    let (weave, older) = (computer.device(0), computer.device_that_lists(1, lists));
+    let one = [file("x", b"1", 0), b"E".to_vec()].concat();
+    let count = json!({ "entries": 1, "bytes": 1 });
+    for end in ENDS {
+        for (what, sender) in [
+            ("file", &weave),
+            ("empty", &weave),
+            ("folder", &weave),
+            ("older folder", &older),
+        ] {
+            let name = format!("{what} {end:?}");
+            let content = match what {
+                "file" => b"hello".to_vec(),
+                "empty" => Vec::new(),
+                _ => one.clone(),
+            };
+            if what.ends_with("folder") {
+                sender.announce_folder(&name, count.clone(), -1);
+            } else {
+                let body = json!({ "filename": &name, "numberOfFiles": 1 });
+                sender.send(packet::TYPE_SHARE, body, Some(content.len() as i64));
+            }
+            let _open = end_like(sender.accept(), &content, end);
+            let is_kept = end == End::Goodbye;
+            wait_until(&name, || {
+                let newest = &computer.transfers()[0];
+                newest["state"] == if is_kept { "done" } else { "failed" }
+            });
+            assert_eq!(computer.has(&name), is_kept, "{name}");
+        }
+    }
+    assert_eq!(computer.names().len(), 4);
+}
