@@ -635,6 +635,7 @@ pub fn take_over_switches(config_dir: &Path, features: &Features, trust: &mut Tr
         let fits = fits.map(|f| f.id.to_owned());
         match &mut device.allow {
             Some(_) if is_phone => continue,
+            Some(allow) if allow.iter().any(|id| id == features::SWAP_CONTROL) => {}
             Some(allow) => allow.push(features::SWAP_CONTROL.to_owned()),
             None => device.allow = Some(fits.collect()),
         }

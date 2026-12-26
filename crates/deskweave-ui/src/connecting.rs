@@ -27,6 +27,12 @@ fn tick(turn: Instant) {
     });
 }
 
+/// The pointer is at this computer now, or its pointer is here.
+fn has_crossed(all: &Value, id: &str) -> bool {
+    let is = |state: &str| all["kvm"]["state"] == state;
+    all["kvm"]["device"] == id && (is("driving") || is("driven"))
+}
+
 impl Desk {
     pub(super) fn can_be_connected(&self) -> Option<Other> {
         self.found(|d| {
@@ -143,15 +149,14 @@ impl Desk {
                     }
                 } else if theirs("control") && answers::is_on(&device, "control") {
                     self.open = Open::Pair(Try(it));
+                    // It may have come over already.
+                    self.follow();
                 } else if mouse || theirs("clipboard") || theirs("files") {
                     self.open = Open::Device(id);
                 }
             }
             // The other one may come over first. Then it works as well, and here stands how to take this computer back.
-            Try(it)
-                if all["kvm"]["device"] == id
-                    && (all["kvm"]["state"] == "driving" || all["kvm"]["state"] == "driven") =>
-            {
+            Try(it) if has_crossed(all, &id) => {
                 self.open = Open::Pair(Worked(it));
             }
             _ => {}
@@ -1144,6 +1149,14 @@ mod tests {
             desk.all["kvm"] = kvm("home");
             desk.follow();
             assert!(matches!(&desk.open, Open::Pair(Step::Try(_))));
+            // Another one is not it.
+            desk.all["kvm"] = kvm(state);
+            desk.all["kvm"]["device"] = json!("c");
+            desk.follow();
+            assert!(matches!(&desk.open, Open::Pair(Step::Try(_))));
+            // Also when it had come over before that page was there: then no other news comes.
+            desk.first()["theyAllow"] = json!(["kvm-send", "kvm-receive"]);
+            desk.open = Open::Pair(Step::There(answers::other(&desk.all, "b")));
             desk.all["kvm"] = kvm(state);
             desk.follow();
             let page = view(&desk.known(), &desk.shown());
