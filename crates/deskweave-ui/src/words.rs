@@ -728,7 +728,7 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
         "drag_needs_control" => (
             "Files cannot go over the edge yet",
             concat!(
-                "Let a device control this computer first. ",
+                "A device that may control this computer has to be connected. ",
                 name!(),
                 " needs that to end the drag here."
             ),

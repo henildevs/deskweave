@@ -1242,7 +1242,7 @@ impl KvmManager {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use std::cell::RefCell;
+    use std::cell::Cell;
 
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 

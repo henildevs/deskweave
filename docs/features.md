@@ -293,7 +293,7 @@ sent to its folder for received files. It is always a copy, and the originals st
 about a second at the edge, because the drag has to end there first.
 
 On GNOME, Weave ends the drag by pressing Esc, with what lets another computer control this one. So
-`be-controlled` must be allowed there, too, for at least one device; else the window says so. The pointer may
+a device that is allowed `be-controlled` there must be connected, too; else the app says so. The pointer may
 flicker at the edge, that belongs to it. It does not work with files out of a program that runs under XWayland. XWayland itself has to run:
 GNOME starts it for the first program that needs it, and Weave does not. On other Linux desktops and other versions of GNOME, dragged files stay
 where they are.
@@ -419,8 +419,8 @@ desktop does not pass them on. GNOME and KDE ask for permission each time `contr
 when the first device gets it, and when Weave starts.
 
 On GNOME, a text or a window that you drag against the edge stays on this computer, and a file does
-unless you [allowed that](#dragging-files-over-the-edge). The pointer may cross for a moment, and comes back when you let go. For that, allow `be-controlled` too,
-for at least one device: without it, what you let go at the edge can hang on the pointer until the
+unless you [allowed that](#dragging-files-over-the-edge). The pointer may cross for a moment, and comes back when you let go. For that, a computer
+that is allowed `be-controlled` must be connected: without it, what you let go at the edge can hang on the pointer until the
 next click. On other Wayland desktops this can happen in any case.
 
 To cross only while a key is held, set `"crossModifier"` in the `kvm` part of `config.json` to
