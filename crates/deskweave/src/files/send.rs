@@ -342,7 +342,8 @@ impl Files {
                     stream.get_mut().1.send_close_notify();
                     in_time(wait, stream.flush()).await?;
                     if is_awaited {
-                        may_take_long(&stream);
+                        #[cfg(target_os = "linux")]
+                        only_our_limit(&socket2::SockRef::from(stream.get_ref().0));
                         let name = item.name();
                         *unsaved = Some(Unsaved { name, stream, link });
                     } else {
@@ -548,9 +549,9 @@ impl Files {
     }
 }
 
-/// The device waits for its disk now, and may take nothing for longer than a minute. What is stopped here meanwhile must
-/// not be saved there, also when its end is on the way already. So this connection closes with a reset, which throws
-/// away what is not read yet.
+/// The device waits for its disk now, and may take nothing for longer than a minute. A folder that is stopped here
+/// meanwhile must not be saved there, also when its end is on the way already. So this connection closes with a reset,
+/// which throws away what is not read yet. Not so for a file: a reset could take away one that is whole.
 fn may_take_long(stream: &TlsStream<TcpStream>) {
     let socket = socket2::SockRef::from(stream.get_ref().0);
     #[cfg(target_os = "linux")]

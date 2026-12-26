@@ -314,11 +314,11 @@ KDE Connect and Weave up to 0.2.2, all stays as above, and nobody says whether a
 - While the receiver writes, it says now and then that it is still busy, as for a folder. The sender gives up after the same 5 minutes of silence.
 - If the link was lost or replaced since the file was fetched, it gives up after 15 s of silence: the connection of a file outlives a short break, but
   then a sign of life comes soon. The same for a folder. Nobody knows then whether the file is there.
-- A sender that stops the file while it waits closes with a TCP reset, as for a folder, and the receiver then deletes it.
+- A file is complete when all its bytes are there, however the connection ends. So one that is stopped after its last byte is still saved, and one whose
+  sender is only gone is not lost. The sender counts it only with the answer.
 - The next file is announced and sent while the answer is on the way: to wait first would cost a way there and back for each. But the
   end of that file, and the one after it, wait for the answer. So at most two files are open.
 - An empty file has `payloadSize` 0 and a port. The receiver connects, and answers as for any other.
-- A file whose sender did not end properly is deleted, also when all of its bytes are there: the sender has stopped it.
 - "Saved" means: under its final name. It does not say that the disk has written it out.
 
 **A short break.** After sleep all links are closed, and new ones are there about 2 s later. A payload connection is one of
