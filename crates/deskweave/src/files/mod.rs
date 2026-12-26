@@ -22,7 +22,6 @@ use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::IpAddr;
 use std::path::PathBuf;
-use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -93,10 +92,8 @@ impl Drop for ReleaseMemory {
 struct Task<T>(JoinHandle<T>);
 
 impl<T: 'static> Task<T> {
-    /// Boxed, so that tokio's code is in the program once and not once per kind of task (18 KiB).
     fn spawn(future: impl Future<Output = T> + 'static) -> Self {
-        let future: Pin<Box<dyn Future<Output = T>>> = Box::pin(future);
-        Self(tokio::task::spawn_local(future))
+        Self(crate::task::spawn(future))
     }
 }
 

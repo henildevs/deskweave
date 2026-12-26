@@ -331,7 +331,7 @@ impl KvmManager {
                 self.mark();
                 let ctl_tx = self.ctl_tx.clone();
                 let at = self.sending.next_opening(Instant::now());
-                tokio::task::spawn_local(async move {
+                crate::task::spawn(async move {
                     tokio::time::sleep_until(at.into()).await;
                     let _ = ctl_tx.send(KvmCtl::CaptureOpened(Capture::open().await));
                 });

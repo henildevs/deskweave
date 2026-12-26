@@ -37,7 +37,7 @@ pub fn notes(app: &AppState) -> (Vec<Note>, Option<Instant>) {
     if needs_folder && !std::mem::replace(&mut news.asks, true) {
         let (files, news) = (Rc::clone(files), Rc::clone(&kvm.news));
         let changes = registry.changes.clone();
-        tokio::task::spawn_local(async move {
+        crate::task::spawn(async move {
             let folder = files.receive_folder().await;
             let mut news = news.borrow_mut();
             news.asks = false;
