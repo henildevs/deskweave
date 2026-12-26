@@ -323,7 +323,7 @@ its own and goes on. For what comes behind it:
   the link is back. The same if it still fetches the next file from a cloud drive. For 10 min (20 times the limit for a silent connection) after
   such a cancel, the receiver refuses such a file: its two totals are those of what was cancelled, also of its last update, and its name is not that of
   the first file of it. With that name, the same files are sent once more. A TCP connection that is closed at once tells the sender, so it stops.
-  An empty file has none and is just dropped. 2 s after the sender was told, by this or because a connection closed that it still needed, files with
+  An empty file has none, so it is taken: else its sender would call it sent. 2 s after the sender was told, by this or because a connection closed that it still needed, files with
   the same totals are new ones.
 - If the connection of a file itself breaks, that file fails. Nothing goes on in the middle.
 

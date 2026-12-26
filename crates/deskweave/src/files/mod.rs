@@ -957,16 +957,17 @@ impl Files {
         let name = name.map(|name| name::clean_name(name, false));
         let name = name.unwrap_or_else(|| packet::now_millis().to_string());
         let (files, bytes) = (number_of_files(packet), total_bytes(packet));
-        let goes_on =
-            |s: &&mut Stopped| s.job.goes_on(files, bytes, &name) && Instant::now() < s.until;
+        // An empty file has no connection. So its sender would never hear that it was refused, and call it sent.
+        let is_empty = size == Some(0);
+        let goes_on = |s: &&mut Stopped| {
+            !is_empty && s.job.goes_on(files, bytes, &name) && Instant::now() < s.until
+        };
         if let Some(stopped) = state.stopped.get_mut(device).filter(goes_on) {
             debug!("files: {device} goes on with what was cancelled here");
-            if size != Some(0) {
-                stopped.until = stopped.until.min(self.heard());
-                offer.refuse(peer_ip);
-                state.last_offers.retain(|last| last.device != device);
-                state.last_offers.push(offer);
-            }
+            stopped.until = stopped.until.min(self.heard());
+            offer.refuse(peer_ip);
+            state.last_offers.retain(|last| last.device != device);
+            state.last_offers.push(offer);
             return;
         }
         let waiting = state.devices.get(device).map_or(0, |d| d.waiting.len());
@@ -993,7 +994,6 @@ impl Files {
                     bytes,
                     first: name.clone(),
                 });
-                state.stopped.remove(device);
                 let id = state.add(device, In, Progress::Waiting, What::Files(batch));
                 if let Some(t) = state.transfers.back_mut() {
                     t.begin = at;
@@ -1003,6 +1003,9 @@ impl Files {
         };
         if let Some(batch) = state.batch(transfer) {
             batch.waiting += 1;
+        }
+        if !is_empty {
+            state.stopped.remove(device); // An empty one can be of either job.
         }
         state.last_offers.retain(|last| last.device != device);
         state.last_offers.push(offer);

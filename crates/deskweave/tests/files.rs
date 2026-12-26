@@ -1994,7 +1994,6 @@ fn what_is_cancelled_during_a_break_does_not_go_on_after_it() {
     // This one is here, and "refused" would be wrong.
     offer(&phone, 1, "a", 1, true);
     assert!(phone.is_not_called());
-    offer(&phone, 2, "empty", 0, false);
     // The news of the next one was not sent before, or was lost with the link. It is told at once each time.
     for again in [false, true] {
         offer(&phone, 3, "b", 1, again);
@@ -2086,6 +2085,29 @@ fn the_same_files_in_another_order_are_welcome_after_a_cancel() {
     offer(10, "b");
     finish(phone.accept(), b"1");
     wait_until("the file", || computer.has("b 2"));
+}
+
+/// An empty file has no connection. So its sender would never hear that it was refused, and call it sent.
+#[test]
+fn an_empty_file_comes_also_after_a_cancel() {
+    let computer = Computer::start(&[]);
+    let phone = computer.device(0);
+    let offer = |id, size, name: &str| {
+        let body = json!({ "filename": name, "numberOfFiles": 3, "totalPayloadSize": 2 });
+        phone.offer_as(id, size, body);
+    };
+    offer(1, 1, "one");
+    finish(phone.accept(), b"1");
+    wait_until("the first file", || computer.names() == ["one"]);
+    computer.cancel(&computer.transfers()[0]["id"]);
+    offer(2, 0, "empty");
+    for (id, name) in [(3, "one"), (4, "cloud")] {
+        offer(id, 1, name);
+        finish(phone.accept(), b"1");
+    }
+    wait_until("the end", || computer.transfers()[0]["state"] == "done");
+    assert_eq!(computer.names(), ["cloud", "empty", "one", "one 2"]);
+    assert_eq!(computer.transfers().len(), 2);
 }
 
 /// The sender still fetches the next file from a cloud drive, for longer than it may be silent.
