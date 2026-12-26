@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr, SocketAddrV4};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
@@ -457,15 +458,24 @@ async fn link_again(
     true
 }
 
-/// Calls each paired device without a link that was near the last time.
-pub fn call_missing(app: &Rc<AppState>) {
+/// Those that [`Registry::want`] has named. But nobody is called at each word that is copied.
+fn call_wanted(app: &Rc<AppState>, last_calls: &mut HashMap<String, Instant>) {
+    let mut wanted = app.link_ctx.registry.borrow().changes.wanted.devices.take();
+    last_calls.retain(|_, at| at.elapsed() < Duration::from_secs(5));
+    wanted.retain(|device| !last_calls.contains_key(device));
+    call_missing(app, |device| wanted.contains(device));
+    last_calls.extend(wanted.into_iter().map(|device| (device, Instant::now())));
+}
+
+/// Calls each of these paired devices that has no link and was near the last time.
+pub fn call_missing(app: &Rc<AppState>, who: impl Fn(&str) -> bool) {
     let registry = app.link_ctx.registry.borrow();
     for (device, ip) in registry
         .trust
         .iter()
         .filter_map(|d| Some((&d.device_id, IpAddr::V4(d.last_address?))))
     {
-        if !registry.has_link(device) && is_near(app, ip) {
+        if who(device) && !registry.has_link(device) && is_near(app, ip) {
             let address = SocketAddr::new(ip, packet::UDP_PORT);
             tokio::task::spawn_local(call_device(Rc::clone(app), device.to_owned(), address));
         }
@@ -519,16 +529,17 @@ async fn call_device(app: Rc<AppState>, device: String, address: SocketAddr) -> 
 
 /// After sleep or a break in the network one side can believe in the dead link for a minute, and does
 /// not listen to the other, only to a call that gets through. So a broken link is called at once, there is
-/// one more call soon, and two after that minute: it began when the last packet came there, up to 12 s
-/// before we gave up the link. A device that is away for longer calls us when it is back. If a firewall or
+/// one more call soon, and some until that minute is over: it began when the last packet came there, up to
+/// 12 s before we gave up the link. A device that is away for longer calls us when it is back. If a firewall or
 /// a taken UDP port here stops that, the two stay apart until the network changes, somebody opens the app,
 /// copies or sends something, or one of them starts anew.
-const LOST_CALLS: [Duration; 4] = [
+const LOST_CALLS: [Duration; 5] = [
     // The other side announces itself, but maybe a firewall here stops that. Then only we can make
     // the link, so we do the same a moment later.
     CALL_AGAIN_AFTER.saturating_mul(2),
     Duration::from_secs(12),
-    Duration::from_secs(48),
+    Duration::from_secs(24),
+    Duration::from_secs(24),
     Duration::from_secs(12),
 ];
 
@@ -543,11 +554,15 @@ async fn call_lost_device(app: Rc<AppState>, device: String, address: SocketAddr
     // Not a device that takes each link and drops it: the calls would follow each other without a pause.
     let has_lived = lost.is_some_and(|since| since.elapsed() > LOST_CALLS[0]);
     let at_once = (is_broken && has_lived).then_some(Duration::ZERO);
-    // A call to nobody takes some seconds itself. The next one comes at its time all the same.
+    // A call to nobody takes some seconds itself. The next one comes at its time all the same. But after a sleep of this
+    // computer not all of them follow at once.
     let mut at = tokio::time::Instant::now();
     for wait in at_once.into_iter().chain(LOST_CALLS) {
         at += wait;
         tokio::time::sleep_until(at).await;
+        if at.elapsed() > LOST_CALLS[1] {
+            at = tokio::time::Instant::now();
+        }
         match last(&app.link_ctx.registry.borrow()) {
             Some((_, true)) => {}
             Some((at, false)) if at == lost => {
@@ -722,7 +737,7 @@ pub async fn follow_changes(app: Rc<AppState>) {
         });
     }
     let wanted = Rc::clone(&app.link_ctx.registry.borrow().changes.wanted);
-    let mut last_wanted = None::<Instant>;
+    let mut last_calls = HashMap::new();
     // It may have ended before it gave way.
     give_way(&app).await;
     loop {
@@ -736,13 +751,7 @@ pub async fn follow_changes(app: Rc<AppState>) {
                 let _one_at_a_time = app.changing.lock().await;
                 apply_settings(&app, &[], false).await;
             }
-            // The user sits there. But nobody is called at each word that is copied.
-            () = wanted.notified() => {
-                if last_wanted.is_none_or(|last| last.elapsed() > Duration::from_secs(5)) {
-                    last_wanted = Some(Instant::now());
-                    call_missing(&app);
-                }
-            }
+            () = wanted.news.notified() => call_wanted(&app, &mut last_calls),
             Some((device, address, is_broken)) = ended.recv() => {
                 tokio::task::spawn_local(call_lost_device(Rc::clone(&app), device, address, is_broken));
             }

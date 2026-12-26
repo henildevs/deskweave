@@ -2,6 +2,8 @@
 
 //! Tells a watcher which parts of the state have changed. Never what: it asks for that.
 
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -28,11 +30,17 @@ pub const SETTINGS: usize = 5;
 const PAUSE: Duration = Duration::from_millis(250);
 
 /// A counter for each topic. All clones are the same one.
+/// Devices without a link that should get something now, by [`crate::devices::Registry::want`].
+#[derive(Debug, Default)]
+pub struct Wanted {
+    pub devices: RefCell<HashSet<String>>,
+    pub news: Notify,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Changes {
     counts: watch::Sender<[u64; TOPICS.len()]>,
-    /// Told when the user does something that a device without a link should get.
-    pub wanted: Rc<Notify>,
+    pub wanted: Rc<Wanted>,
 }
 
 impl Changes {

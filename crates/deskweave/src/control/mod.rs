@@ -233,7 +233,7 @@ pub async fn handle_connection(stream: UnixStream, app: Rc<AppState>, shutdown: 
                 continue;
             };
             let changes = app.link_ctx.registry.borrow().changes.clone();
-            changes.wanted.notify_one();
+            app.link_ctx.registry.borrow().want(|_| true);
             return changes.tell(&front, reader, write_half).await;
         }
 

@@ -179,7 +179,7 @@ impl Files {
             return Err(refusal(ErrorCode::BadState, &msg));
         }
         if entry.link.is_none() {
-            registry.changes.wanted.notify_one();
+            registry.want(|missing| missing.device_id == *device);
             return Err(not_connected());
         }
         let Some(link) = registry.link_for(device, packet_type) else {

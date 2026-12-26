@@ -1103,7 +1103,6 @@ mod tests {
         (server, client, addr)
     }
 
-    #[cfg(feature = "kvm")]
     #[test]
     fn of_two_calls_at_once_exactly_one_stays() {
         for (one, two) in [(true, true), (true, false), (false, true), (false, false)] {
@@ -1112,6 +1111,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "kvm")]
     #[tokio::test(flavor = "current_thread")]
     async fn both_ends_of_a_link_derive_matching_lane_keys() {
         let (server, client, addr) = connected(credentials().1, credentials().1).await;

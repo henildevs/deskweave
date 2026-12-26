@@ -289,7 +289,7 @@ async fn look_at_links(app: Rc<AppState>, has_moved: bool, asks: bool) {
         .end_links(|link| link.is_cut() && is_moved(link));
     let cut = registry.borrow().cut_links();
     if asks {
-        call_missing(&app);
+        call_missing(&app, |_| true);
         registry.borrow().ask_links(Duration::from_secs(1));
         tokio::time::sleep(ANSWER_WAIT).await;
         registry.borrow().ask_links(link::QUIET);

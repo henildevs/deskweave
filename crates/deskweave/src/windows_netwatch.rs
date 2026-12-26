@@ -142,7 +142,7 @@ mod tests {
         let (tell, mut told) = tokio::sync::mpsc::unbounded_channel();
         assert!(!has_woken());
         call(PBT_APMRESUMEAUTOMATIC);
-        let watch = watch(same, |_, has_woken| {
+        let watch = watch(same, |_, has_woken, _| {
             let _ = tell.send(has_woken);
             std::future::ready(())
         });

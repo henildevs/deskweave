@@ -15,7 +15,7 @@ use tokio::sync::{Notify, oneshot, watch};
 
 use crate::changes::{self, Changes};
 use crate::colour::{self, Colour};
-use crate::features::{self, Features};
+use crate::features::{self, COMPUTERS, Features};
 use crate::identity::Identity;
 #[cfg(feature = "kvm")]
 use crate::kvm::lane::RawLaneKeys;
@@ -371,6 +371,25 @@ impl Registry {
     pub fn allows(&self, device_id: &str, feature: &str) -> bool {
         let device = self.trust.get(device_id);
         device.is_some_and(|device| self.features.allows(device, feature))
+    }
+
+    /// The user sits there and does something that these devices should get. Those without a link are called.
+    pub fn want(&self, who: impl Fn(&TrustedDevice) -> bool) {
+        let is_missing = |device: &&TrustedDevice| !self.has_link(&device.device_id) && who(device);
+        let missing = self.trust.iter().filter(is_missing);
+        let mut devices = self.changes.wanted.devices.borrow_mut();
+        devices.extend(missing.map(|device| device.device_id.clone()));
+        if !devices.is_empty() {
+            self.changes.wanted.news.notify_one();
+        }
+    }
+
+    /// Not a phone: it sleeps, and people copy all day.
+    pub fn want_for_copy(&self) {
+        self.want(|device| {
+            COMPUTERS.contains(&device.device_type.as_str())
+                && self.features.may_send(device, packet::TYPE_CLIPBOARD)
+        });
     }
 
     /// Whether we send this device a packet. The link asks this for each one that goes out.
@@ -1349,6 +1368,29 @@ mod tests {
     /// An address that each computer has, and one of the examples in books, which none has.
     const HERE: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 1716);
     const NOWHERE: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 1716);
+
+    #[test]
+    fn a_copy_calls_only_computers_that_may_get_it() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ours = identity::load_or_create(&tmp.path().join("a"), &tmp.path().join("b"));
+        let mut trust = TrustStore::load(tmp.path()).expect("load");
+        let [may, may_not, phone] = ["1", "2", "3"].map(|id| id.repeat(32));
+        let clipboard: &[&str] = &["clipboard"];
+        for (id, kind, allow) in [
+            (&may, "laptop", clipboard),
+            (&may_not, "laptop", &[]),
+            (&phone, "phone", clipboard),
+        ] {
+            let mut device = device(id, allow);
+            device.device_type = kind.to_owned();
+            trust.keep(device).wait().expect("save");
+        }
+        let registry = Registry::new(trust, &ours.expect("identity"), Rc::default());
+        registry.want_for_copy();
+        assert_eq!(registry.changes.wanted.devices.take(), [may].into());
+        registry.want(|device| device.device_id == phone);
+        assert_eq!(registry.changes.wanted.devices.take(), [phone].into());
+    }
 
     /// A linked device that lists every type, and all that hears of its packets.
     struct Probe {
