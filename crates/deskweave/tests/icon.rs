@@ -655,7 +655,14 @@ fn files_come(peer: &RawLinkPeer, names: &[&str]) {
 /// A computer that is here, and pop-ups that come one third of a second after each other at the earliest.
 #[cfg(feature = "files")]
 fn with_files(desktop: &Desktop) -> (DaemonGuard, RawLinkPeer) {
+    with_files_and(desktop, &[])
+}
+
+#[cfg(feature = "files")]
+fn with_files_and(desktop: &Desktop, env: &[(&'static str, &str)]) -> (DaemonGuard, RawLinkPeer) {
     let mut options = options(desktop);
+    let env = env.iter().map(|(key, value)| (*key, (*value).to_owned()));
+    options.env.extend(env);
     options.env.push(("DESKWEAVE_AWAY_MS", "500".to_owned()));
     let daemon = DaemonGuard::start(options);
     let peer = RawLinkPeer::connect_and_pair(&daemon, &"a".repeat(32), "Desk");
@@ -847,7 +854,9 @@ fn while_the_app_is_in_front_no_pop_up_tells_of_files() {
 #[cfg(feature = "files")]
 fn files_that_did_not_get_there_are_told_once() {
     let desktop = Desktop::start(PLASMA);
-    let (daemon, mut peer) = with_files(&desktop);
+    // So the link ends before the file is offered. Behind an offer the computer waits for the link to come back.
+    let slow = [("DESKWEAVE_DISK_DELAY_MS", "100")];
+    let (daemon, mut peer) = with_files_and(&desktop, &slow);
     let file = daemon.tmp.path().join("a.txt");
     fs::write(&file, "text").expect("write");
     // Nobody fetches it, and then the computer goes. That is told after it, without the files.
