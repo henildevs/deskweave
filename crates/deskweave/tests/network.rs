@@ -252,6 +252,73 @@ fn network_change_linux_announces_on_new_dummy_interface() {
     }
 }
 
+/// Docker and VPNs come and go. Nobody must hear of that, least of all a phone that sleeps.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_network_of_containers_sends_nothing_to_a_phone() {
+    if std::env::var("DESKWEAVE_TEST_NETCHANGE").as_deref() != Ok("1") {
+        println!("skipped: set DESKWEAVE_TEST_NETCHANGE=1");
+        return;
+    }
+    let _addresses = ADDRESSES.lock().unwrap_or_else(PoisonError::into_inner);
+    let sudo = |line: &str| {
+        let output = std::process::Command::new("sudo")
+            .args(line.split(' '))
+            .output()
+            .expect("run sudo");
+        assert!(output.status.success(), "{line}");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    const PHONE: &str = "00000000000000000000000000000078";
+    let d = DaemonGuard::start(DaemonOptions {
+        hears_network: true,
+        ..DaemonOptions::default()
+    });
+    let cert = make_cert_with_cn(PHONE);
+    let phone = RawLinkPeer::connect(&d, PHONE, "Phone", common::capabilities(), cert);
+    d.wait_for_link(PHONE);
+    let address = phone.below.local_addr().expect("address");
+    let port = address.as_socket().expect("an address").port();
+    // It only counts.
+    let rule = format!("INPUT -i lo -p tcp --dport {port}");
+    sudo(&format!("iptables -I {rule}"));
+    let packets = || {
+        let rules = sudo("iptables -nvxL INPUT");
+        let ours = rules
+            .lines()
+            .find(|line| line.contains(&format!("dpt:{port}")));
+        let count = ours.and_then(|line| line.split_whitespace().next()?.parse::<u64>().ok());
+        count.expect("a count")
+    };
+    let come_and_go = |name: &str, times| {
+        for _ in 0..times {
+            sudo(&format!("ip link add {name} type dummy"));
+            sudo(&format!("ip addr add 10.75.0.1/24 dev {name}"));
+            sudo(&format!("ip link set {name} up"));
+            std::thread::sleep(Duration::from_secs(3));
+            sudo(&format!("ip link del {name}"));
+            std::thread::sleep(Duration::from_secs(3));
+        }
+    };
+    let looks = || {
+        d.stderr_text()
+            .matches("did not change adapter set")
+            .count()
+    };
+    std::thread::sleep(Duration::from_secs(3));
+    let before = packets();
+    come_and_go("docker7", 3);
+    let (after, looks) = (packets(), looks());
+    // So that this count can fail.
+    come_and_go("dw3", 1);
+    let with_ours = packets();
+    sudo(&format!("iptables -D {rule}"));
+    assert!(looks >= 3, "{looks} looks");
+    assert_eq!(after, before);
+    assert!(with_ours > after);
+    println!("ran: {} packets for a network of ours", with_ours - after);
+}
+
 /// The other side gave the link up while nothing could pass, and this one did not notice. Without a question it would
 /// believe in it for 30 s more.
 #[cfg(target_os = "linux")]

@@ -182,19 +182,67 @@ fn open_changes() -> io::Result<AsyncFd<OwnedFd>> {
         .map_err(Into::into)
 }
 
+/// Whether one of these messages of the kernel is about an adapter that can lead to a device, not one of a container or
+/// a VPN. A route alone does not count: an adapter or an address comes or goes with it, or it is not for our networks.
+#[cfg(target_os = "linux")]
+fn is_ours(mut messages: &[u8]) -> bool {
+    const NAME: u16 = 3; // `IFLA_IFNAME` and `IFA_LABEL`
+    let number = |bytes: &[u8]| bytes.try_into().map_or(0, u32::from_ne_bytes);
+    let half = |bytes: &[u8]| bytes.try_into().map_or(0, u16::from_ne_bytes);
+    while let Some(head) = messages.get(..16) {
+        let len = number(&head[..4]) as usize;
+        let start = match half(&head[4..6]) {
+            libc::RTM_NEWLINK | libc::RTM_DELLINK => Some(32),
+            libc::RTM_NEWADDR | libc::RTM_DELADDR => Some(24),
+            _ => None,
+        };
+        let mut attributes = start.and_then(|start| messages.get(start..len));
+        if start.is_some() && attributes.is_none() {
+            return true; // cut off
+        }
+        let (mut name, mut is_scan) = (None, false);
+        while let Some((head, rest)) = attributes.and_then(|all| all.split_at_checked(4)) {
+            let (size, kind) = (half(&head[..2]) as usize, half(&head[2..]));
+            if kind == NAME {
+                let text = rest.split(|byte| *byte == 0).next().unwrap_or_default();
+                name = Some(String::from_utf8_lossy(text));
+            }
+            // Wi-Fi tells of each look for networks this way.
+            is_scan |= kind == libc::IFLA_WIRELESS;
+            attributes = rest.get(size.next_multiple_of(4).max(4) - 4..);
+        }
+        let is_other = |name: &str| name == "lo" || crate::netif::is_virtual(name);
+        if start.is_some() && !is_scan && !name.is_some_and(|name| is_other(&name)) {
+            return true;
+        }
+        messages = messages
+            .get(len.next_multiple_of(4).max(16)..)
+            .unwrap_or_default();
+    }
+    false
+}
+
+/// Elsewhere nothing tells us that: see [`watch`].
+#[cfg(all(unix, not(target_os = "linux")))]
+fn is_ours(_messages: &[u8]) -> bool {
+    true
+}
+
+/// Returns whether it can be about a way to a device.
 #[cfg(unix)]
-async fn wait_and_drain(async_fd: &AsyncFd<OwnedFd>) -> io::Result<()> {
+async fn wait_and_drain(async_fd: &AsyncFd<OwnedFd>) -> io::Result<bool> {
     let mut buf = [0u8; READ_BUF_LEN];
     loop {
         let mut guard = async_fd.readable().await?;
         let raw_fd = async_fd.get_ref().as_raw_fd();
-        let mut drained_any = false;
+        let (mut drained_any, mut about_us) = (false, false);
         loop {
             // SAFETY: `raw_fd` is a valid non-blocking socket owned by `async_fd`, and `buf` is a
             // writable stack slice of length `READ_BUF_LEN`.
             let n = unsafe { libc::read(raw_fd, buf.as_mut_ptr().cast(), buf.len()) };
-            if n > 0 {
+            if let Ok(n @ 1..) = usize::try_from(n) {
                 drained_any = true;
+                about_us |= is_ours(&buf[..n]);
                 continue;
             }
             if n == 0 {
@@ -207,7 +255,7 @@ async fn wait_and_drain(async_fd: &AsyncFd<OwnedFd>) -> io::Result<()> {
             if err.raw_os_error() == Some(libc::ENOBUFS) {
                 // The kernel dropped messages because too many arrived at once: that is a burst
                 // of network changes, so report an event and keep watching. Review fix, PR #6.
-                drained_any = true;
+                (drained_any, about_us) = (true, true);
                 continue;
             }
             match err.kind() {
@@ -221,18 +269,19 @@ async fn wait_and_drain(async_fd: &AsyncFd<OwnedFd>) -> io::Result<()> {
         }
         guard.clear_ready();
         if drained_any {
-            return Ok(());
+            return Ok(about_us);
         }
     }
 }
 
 /// Runs the OS network-change watcher task. Invokes `on_change` 1 s after the last event: with the new
 /// adapter list if the set of `(ip, broadcast)` pairs has changed or, with `true`, the computer has
-/// slept. With `None` the list is the same: an address was away for a moment, or it is one that the
-/// list leaves out.
+/// slept. With `None` the list is the same: an address was away for a moment, or the event was about an
+/// adapter that the list leaves out. The last value says whether it can have been about a way to a device. Only
+/// Linux tells us. The others wait for 3 more quiet seconds then, so a container that starts is asked about once.
 pub async fn watch<F, Fut>(mut last_set: Vec<(Ipv4Addr, Ipv4Addr)>, mut on_change: F)
 where
-    F: FnMut(Option<Vec<Adapter>>, bool) -> Fut,
+    F: FnMut(Option<Vec<Adapter>>, bool, bool) -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
     let changes = match open_changes() {
@@ -244,43 +293,44 @@ where
     };
 
     let mut debounce = Debounce::new(DEBOUNCE_DURATION);
+    let (mut is_ours, mut has_waited) = (false, false);
 
     loop {
-        match debounce.next_deadline() {
-            None => {
-                if let Err(e) = wait_and_drain(&changes).await {
-                    warn!("network change watcher stopped: {e}");
-                    return;
+        let deadline = debounce.next_deadline();
+        let until = tokio::time::Instant::from_std(deadline.unwrap_or_else(Instant::now));
+        tokio::select! {
+            event = wait_and_drain(&changes) => {
+                match event {
+                    Ok(about_us) => is_ours |= about_us,
+                    Err(e) => {
+                        warn!("network change watcher stopped: {e}");
+                        return;
+                    }
                 }
                 debug!("network event");
+                has_waited = false;
                 debounce.on_event(Instant::now());
             }
-            Some(deadline) => {
-                tokio::select! {
-                    res = wait_and_drain(&changes) => {
-                        if let Err(e) = res {
-                            warn!("network change watcher stopped: {e}");
-                            return;
-                        }
-                        debug!("network event");
-                        debounce.on_event(Instant::now());
-                    }
-                    () = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
-                        if debounce.poll(Instant::now()) {
-                            let current = netif::adapters();
-                            let current_set = adapter_key_set(&current);
-                            let has_woken = has_woken();
-                            if has_woken || current_set != last_set {
-                                info!("network changed: {} adapter(s)", current.len());
-                                last_set = current_set;
-                                on_change(Some(current), has_woken).await;
-                            } else {
-                                debug!("network event did not change adapter set");
-                                on_change(None, false).await;
-                            }
-                        }
-                    }
+            () = tokio::time::sleep_until(until), if deadline.is_some() => {
+                if !debounce.poll(Instant::now()) {
+                    continue;
                 }
+                let current = netif::adapters();
+                let current_set = adapter_key_set(&current);
+                let has_woken = has_woken();
+                if has_woken || current_set != last_set {
+                    info!("network changed: {} adapter(s)", current.len());
+                    last_set = current_set;
+                    on_change(Some(current), has_woken, true).await;
+                } else if cfg!(target_os = "linux") || has_waited {
+                    debug!("network event did not change adapter set");
+                    on_change(None, false, is_ours).await;
+                } else {
+                    has_waited = true;
+                    debounce.on_event(Instant::now());
+                    continue;
+                }
+                (is_ours, has_waited) = (false, false);
             }
         }
     }

@@ -267,6 +267,8 @@ pub struct Registry {
     pub announced_calls: AnnouncedCalls,
     /// Our own calls that have not failed.
     pub our_calls: RateLimiter<Claim>,
+    /// Those of them that did not say whom they are for.
+    pub our_unnamed_calls: RateLimiter<Claim>,
     /// Only calls from the device, and of these not the refused half of two crossed calls. The one
     /// above also counts our calls to it.
     pub incoming_id_limiter: RateLimiter<Claim>,
@@ -351,6 +353,7 @@ impl Registry {
             device_id_limiter: RateLimiter::new(),
             announced_calls: AnnouncedCalls::default(),
             our_calls: RateLimiter::new(),
+            our_unnamed_calls: RateLimiter::new(),
             incoming_id_limiter: RateLimiter::new(),
             pair_failures: PairFailures::new(),
             call_backs: PairFailures::new(),

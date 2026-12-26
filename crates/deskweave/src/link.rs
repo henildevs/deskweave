@@ -228,6 +228,7 @@ pub async fn call(
     addr: SocketAddr,
     id: &str,
     version: u16,
+    names_it: bool,
 ) -> bool {
     let its_call = (id.to_owned(), addr.ip().to_canonical());
     let claim = (id.to_owned(), sender);
@@ -243,13 +244,26 @@ pub async fn call(
         return true; // it has called us since we heard of it
     }
     let _ = (ctx.registry.borrow_mut().our_calls).limited(claim.clone(), now);
+    if !names_it {
+        let _ = (ctx.registry.borrow_mut().our_unnamed_calls).limited(claim.clone(), now);
+    }
     let target = Some((id.to_owned(), version));
-    let answered = connect_outgoing(Rc::clone(ctx), addr, target).await;
+    let answered = connect_outgoing(Rc::clone(ctx), addr, target, names_it).await;
     if !answered {
         // The device may be calling us, and there is no call of ours any more that it could cross.
         (ctx.registry.borrow_mut().our_calls).forget(&claim, now);
     }
     answered
+}
+
+/// Whether the second call, theirs, ends when both call at once. Each has the ID of its caller, and whether it says whom it
+/// is for. If only one says it, that one stays. Both sides must come to the same.
+fn gives_way(ours: (&str, bool), theirs: (&str, bool)) -> bool {
+    match (ours.1, theirs.1) {
+        (true, false) => true,
+        (false, true) => false,
+        _ => ours.0 < theirs.0,
+    }
 }
 
 /// For a call while there is one from or to another address with the same ID. That is the same
@@ -285,16 +299,18 @@ pub async fn call_again(
         !reg.device_id_limiter.recent(&claim, Instant::now()) && !reg.has_link(id)
     };
     if may_call {
-        call(ctx, sender, addr, id, version).await;
+        call(ctx, sender, addr, id, version, true).await;
     }
 }
 
 /// Connects out to `addr` (we become the TLS server).
+/// Only the device in `target` gets a link. The other side reads its ID before that, but only if we name it.
 /// Returns `false` if that failed before the device has shown who it is. A link goes on by itself.
 pub async fn connect_outgoing(
     ctx: Rc<LinkContext>,
     addr: SocketAddr,
     target: Option<(String, u16)>,
+    names_it: bool,
 ) -> bool {
     let stream = match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
         Ok(Ok(s)) => s,
@@ -317,7 +333,8 @@ pub async fn connect_outgoing(
     configure_tcp(&stream);
     let mut stream = stream;
 
-    let target_ref = target.as_ref().map(|(id, ver)| (id.as_str(), *ver));
+    let named = target.as_ref().filter(|_| names_it);
+    let target_ref = named.map(|(id, ver)| (id.as_str(), *ver));
     let conn_pkt = Packet::connection_identity(
         &ctx.identity.device_id,
         &ctx.identity.device_name,
@@ -468,7 +485,11 @@ pub async fn handle_incoming(
         let claim = (device_id.clone(), ip);
         let _ = reg.device_id_limiter.limited(claim.clone(), now);
         let targeted = pkt.body.contains_key("targetDeviceId");
-        let gives_way = ctx.identity.device_id < device_id || !targeted;
+        let ours = (
+            &*ctx.identity.device_id,
+            !reg.our_unnamed_calls.recent(&claim, now),
+        );
+        let gives_way = gives_way(ours, (&device_id, targeted));
         let is_elsewhere = reg.incoming_id_limiter.elsewhere(&claim, now)
             || (gives_way && reg.our_calls.elsewhere(&claim, now));
         let refused = (gives_way && reg.our_calls.recent(&claim, now))
@@ -1083,6 +1104,14 @@ mod tests {
     }
 
     #[cfg(feature = "kvm")]
+    #[test]
+    fn of_two_calls_at_once_exactly_one_stays() {
+        for (one, two) in [(true, true), (true, false), (false, true), (false, false)] {
+            let (a, b) = (("a", one), ("b", two));
+            assert_ne!(gives_way(a, b), gives_way(b, a), "{a:?} {b:?}");
+        }
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn both_ends_of_a_link_derive_matching_lane_keys() {
         let (server, client, addr) = connected(credentials().1, credentials().1).await;

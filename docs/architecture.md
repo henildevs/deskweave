@@ -215,6 +215,9 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   and at most every 3 s (`Debounce`). Then every link is asked once whether the other side still knows it (`ask_after`: for a moment
   the keepalive starts after 1 s instead of 30). A "no" ends the link. Silence ends it as late as always, so a phone that sleeps or a slow
   network loses nothing. And every paired device without a link is called.
+  An adapter of a container or a VPN does not count, unless the user has entered addresses of his own (`extraTargets`), as they can lie
+  behind it. On Linux the kernel names the adapter of each event. Windows and macOS do not tell us, so there we wait for 3 more quiet
+  seconds when our list of addresses is still the same, and then ask.
   A link always hears the device and its own end, also while the device takes nothing of what we write (`carry` in
   `link.rs`). What was said before the end gets one more second. The time limit for writing is as long as Linux waits by itself, so that
   a phone that sleeps for a while keeps its link; it runs only while something waits. A packet
@@ -222,9 +225,14 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
 - **Who calls whom.** A call is an announcement to this one address, and 0.3 s later a TCP connection of ours (`call_device`), because a device
   that believes in a dead link does not listen to announcements, but a new link with the right key takes the place of the old one.
   When the link of a paired device broke, we call at once and after about 2, 14, 62 and 74 s, until it is back (`LOST_CALLS`). When the
-  device ended it itself, it goes first, and our first call comes after 2 s. We also call who is missing when the app opens,
+  device ended it itself, or the link had lived for less than 2 s, our first call comes after 2 s. We also call who is missing when the app opens,
   something is copied, or a file is to go to it, at most every 5 s. Otherwise nobody is called, and nothing runs on a clock.
   Outside of our present networks nobody is called: a stranger can have the address there.
+- **What others can see of a call.** The announcement has our name and our ID, as the one to the whole network has. The connection has the
+  same, and does not say whom it is for: another network can have the same numbers, and there the address belongs to a stranger. We
+  name the device only when it was heard from that address. If both sides call at once and one of them names the other, that call stays;
+  else the one from the lower ID (`gives_way`). While a computer is missing, somebody in the same network can see that a call follows
+  when something is copied, at most every 5 s, but not what.
 - **Lazy features.** Every feature except mDNS, the icon and its pop-ups about who goes and is back (`arrivals`, plan 18c) is off on a new
   install (without mDNS, computers do not find each other on networks that filter broadcasts; without the icon, a closed
   window would leave nothing to see). A feature runs only if at least one

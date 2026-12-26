@@ -503,7 +503,16 @@ async fn call_device(app: Rc<AppState>, device: String, address: SocketAddr) -> 
         trusted.map(|trusted| trusted.protocol_version)
     };
     if let Some(version) = trusted {
-        link::call(&app.link_ctx, address.ip(), address, &device, version).await;
+        // Nothing was heard from there, and in another network a stranger can have this address.
+        link::call(
+            &app.link_ctx,
+            address.ip(),
+            address,
+            &device,
+            version,
+            false,
+        )
+        .await;
     }
     true
 }
@@ -531,7 +540,9 @@ async fn call_lost_device(app: Rc<AppState>, device: String, address: SocketAddr
     let Some((lost, _)) = last(&app.link_ctx.registry.borrow()) else {
         return;
     };
-    let at_once = is_broken.then_some(Duration::ZERO);
+    // Not a device that takes each link and drops it: the calls would follow each other without a pause.
+    let has_lived = lost.is_some_and(|since| since.elapsed() > LOST_CALLS[0]);
+    let at_once = (is_broken && has_lived).then_some(Duration::ZERO);
     // A call to nobody takes some seconds itself. The next one comes at its time all the same.
     let mut at = tokio::time::Instant::now();
     for wait in at_once.into_iter().chain(LOST_CALLS) {

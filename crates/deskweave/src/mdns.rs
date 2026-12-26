@@ -530,7 +530,8 @@ impl MdnsService {
                 let ctx_clone = Rc::clone(&ctx);
                 tokio::task::spawn_local(async move {
                     let _slot = slot;
-                    if !link::call(&ctx_clone, sender_ip, connect_addr, &dev_id, proto).await {
+                    if !link::call(&ctx_clone, sender_ip, connect_addr, &dev_id, proto, true).await
+                    {
                         link::call_again(&ctx_clone, sender_ip, connect_addr, &dev_id, proto).await;
                     }
                 });

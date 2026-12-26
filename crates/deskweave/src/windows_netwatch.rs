@@ -115,12 +115,12 @@ impl Drop for Changes {
     }
 }
 
-pub async fn wait_and_drain(changes: &Changes) -> io::Result<()> {
+pub async fn wait_and_drain(changes: &Changes) -> io::Result<bool> {
     tokio::select! {
         () = changes.news.notified() => {}
         () = WAKING.notified() => {}
     }
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]

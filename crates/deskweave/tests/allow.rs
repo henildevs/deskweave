@@ -9,7 +9,7 @@
 mod common;
 
 use std::fs;
-use std::io::{ErrorKind, Write as _};
+use std::io::{BufRead as _, ErrorKind, Write as _};
 use std::net::{TcpListener, UdpSocket};
 use std::path::Path;
 use std::thread;
@@ -355,9 +355,49 @@ fn a_lost_device_is_called_more_than_once() {
     let _silent = TcpListener::bind(address).expect("listen");
     // It is back and lost again: this loss has its own calls, and those for the first one end.
     peer.connect_again(&d);
+    thread::sleep(Duration::from_millis(2500));
     lose(&peer);
     // The third is due after 14.5 s. If the second connection held it up, it would come after 19.
     assert_eq!(calls_within(17, &ear), 3);
+}
+
+/// Each call to it comes after the usual pause of 2 s.
+#[test]
+fn a_device_that_drops_each_link_is_not_called_in_a_storm() {
+    let (d, mut peer, ear) = lost_device();
+    let start = Instant::now();
+    let mut calls = 0;
+    while start.elapsed() < Duration::from_secs(10) {
+        peer.connect_again(&d);
+        lose(&peer);
+        ear.recv(&mut [0; 8192]).expect("a call");
+        calls += 1;
+    }
+    assert!(calls <= 5, "{calls} calls");
+}
+
+/// In another network a stranger can have the last address.
+#[test]
+fn a_call_to_the_last_address_does_not_say_whom_it_is_for() {
+    let (d, mut peer, ear) = lost_device();
+    let address = ear.local_addr().expect("address");
+    let there = TcpListener::bind(address).expect("listen");
+    there.set_nonblocking(true).expect("nonblocking");
+    peer.connect_again(&d);
+    lose(&peer);
+    let mut call = None;
+    common::wait_for("a call", Duration::from_secs(20), || {
+        call = there.accept().ok();
+        call.is_some()
+    });
+    let (stream, _) = call.expect("a call");
+    stream.set_nonblocking(false).expect("blocking");
+    let mut said = String::new();
+    std::io::BufReader::new(stream)
+        .read_line(&mut said)
+        .expect("its identity");
+    assert!(said.contains(&d.device_id), "{said}");
+    assert!(!said.contains("target") && !said.contains(ID), "{said}");
 }
 
 #[test]

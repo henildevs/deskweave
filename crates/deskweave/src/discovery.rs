@@ -178,7 +178,7 @@ pub async fn listen_loop(socket: Rc<UdpSocket>, ctx: Rc<LinkContext>, tcp_port: 
 
         tokio::task::spawn_local(async move {
             let _slot = slot;
-            if link::call(&ctx_clone, sender_ip, connect_addr, &device_id, proto).await {
+            if link::call(&ctx_clone, sender_ip, connect_addr, &device_id, proto, true).await {
                 return;
             }
             // Else two devices that both cannot be called would ask each other for ever. KDE
