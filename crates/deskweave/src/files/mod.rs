@@ -347,6 +347,13 @@ impl Transfer {
     fn is_with(&self, device: &str, direction: Direction) -> bool {
         self.direction == direction && self.device == device
     }
+
+    /// Files that have ended, and nobody has said how.
+    #[cfg(all(feature = "icon", not(target_os = "macos")))]
+    fn is_news(&self) -> bool {
+        let is_file = matches!(self.what, What::Files(_));
+        is_file && !self.is_told && !self.progress.is_active()
+    }
 }
 
 #[derive(Default)]
@@ -486,11 +493,10 @@ impl State {
     }
 
     #[cfg(all(feature = "icon", not(target_os = "macos")))]
-    fn have_failed(&self, device: &str, ago: Duration) -> bool {
-        self.transfers.iter().any(|t| {
-            let ended = matches!(&t.what, What::Files(batch) if batch.last_end.elapsed() <= ago);
-            ended && !t.is_told && t.progress == Progress::Failed && t.device == device
-        })
+    fn has_news(&self, device: &str) -> bool {
+        let mut its = self.transfers.iter().filter(|t| t.device == device);
+        its.any(|t| t.progress.is_active() || t.is_news())
+            || self.forgotten.iter().any(|old| old.0 == device)
     }
 
     fn end(&mut self, id: u64, progress: Progress, error: Option<Reason>) {
@@ -643,11 +649,7 @@ impl State {
         quiet: Duration,
         from: Option<Instant>,
     ) -> Result<Option<(String, bool, Dropped)>, Instant> {
-        let is_new = |t: &Transfer| {
-            let is_file = matches!(t.what, What::Files(_));
-            is_file && !t.is_told && !t.progress.is_active()
-        };
-        let new = self.transfers.iter().filter(|t| is_new(t));
+        let new = self.transfers.iter().filter(|t| t.is_news());
         let new = new.map(|t| (&*t.device, t.direction));
         let old = self.forgotten.iter().map(|old| (&*old.0, old.1));
         let mut next: Option<(Instant, String, Direction)> = None;
@@ -680,7 +682,7 @@ impl State {
             (job, all) = (Some(old.2), Some(old.3));
         }
         for t in &mut self.transfers {
-            if !is_new(t) || !t.is_with(&device, direction) {
+            if !t.is_news() || !t.is_with(&device, direction) {
                 continue;
             }
             let is_rest = job.replace(t.begin) == Some(t.begin);
@@ -1523,10 +1525,10 @@ impl Files {
         active.map(about).collect()
     }
 
-    /// Whether files from or to this device did not arrive in this last time.
+    /// Whether files from or to this device still go on, or nobody has said yet how they ended.
     #[cfg(all(feature = "icon", not(target_os = "macos")))]
-    pub fn have_failed(&self, device: &str, ago: Duration) -> bool {
-        self.state.borrow().have_failed(device, ago)
+    pub fn has_news(&self, device: &str) -> bool {
+        self.state.borrow().has_news(device)
     }
 
     /// See [`State::untold`].
@@ -1950,23 +1952,23 @@ mod tests {
 
     #[test]
     #[cfg(all(feature = "icon", not(target_os = "macos")))]
-    fn only_files_that_failed_lately_and_of_this_device_are_missing() {
+    fn a_device_has_news_until_somebody_has_said_how_its_files_ended() {
         let mut state = State::default();
-        for (device, progress) in [
-            ("a", None),
-            ("b", Some(Progress::Done)),
-            ("c", Some(Progress::Failed)),
+        for (device, direction, end, has_news) in [
+            ("a", In, None, true),
+            ("b", In, Some(Progress::Done), true),
+            ("c", Out, Some(Progress::Failed), true),
+            ("d", Out, Some(Progress::Done), false),
+            ("e", In, Some(Progress::Cancelled), false),
         ] {
             let batch = What::Files(new_batch(2, None));
-            let id = state.add(device, In, Progress::Running, batch);
-            if let Some(progress) = progress {
-                state.end(id, progress, None);
+            let id = state.add(device, direction, Progress::Running, batch);
+            if let Some(end) = end {
+                state.end(id, end, None);
             }
+            assert_eq!(state.has_news(device), has_news, "{device}");
         }
-        let missing = |ago| ["a", "b", "c"].map(|device| state.have_failed(device, ago));
-        assert_eq!(missing(Duration::from_secs(60)), [false, false, true]);
-        std::thread::sleep(Duration::from_millis(5));
-        assert_eq!(missing(Duration::ZERO), [false; 3]);
+        assert!(!state.has_news("f"));
     }
 
     #[test]
@@ -2003,7 +2005,7 @@ mod tests {
         state.file_ended(next, Ok(received("5")));
         let ours = state.add("a", Out, Progress::Running, What::Files(new_batch(2, None)));
         state.end(ours, Progress::Failed, Some(full()));
-        assert!(state.have_failed("a", Duration::from_secs(9)));
+        assert!(state.has_news("a") && !state.has_news("b"));
         // Not while more can come soon, or before its turn, and what is waited for holds up nothing else.
         let quiet = Duration::from_secs(2);
         assert!(state.untold(&nobody, quiet, None).is_err());
@@ -2026,10 +2028,7 @@ mod tests {
         state.file_ended(next, Ok(received("6")));
         assert_eq!(said(&mut state), Some(("a".into(), true, 5, 6, why)));
         assert_eq!(said(&mut state), None);
-        assert!(
-            !state.have_failed("a", Duration::from_secs(9)),
-            "that was said"
-        );
+        assert!(!state.has_news("a"), "that was said");
         // What needs no word: it was sent, or somebody stopped it, or the terminal says it.
         for (direction, end, told) in [
             (Out, Progress::Done, false),

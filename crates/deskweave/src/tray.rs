@@ -152,17 +152,17 @@ fn look_who_is_here(app: &AppState, view: Option<&mut icon::View>, away: Duratio
         }
         return;
     };
-    // Without these features nobody is lost there, and no files fail.
+    // Without these features nobody is lost there, and there are no files.
     let lost = <(String, u64)>::default();
     #[cfg(feature = "kvm")]
     let lost = (app.kvm.as_ref()).map_or(lost, |kvm| kvm.lost.borrow().clone());
     #[cfg(feature = "files")]
-    let have_failed = |device: &str, ago| {
+    let files_first = |device: &str| {
         let files = app.files.as_ref();
-        files.is_ok_and(|files| files.have_failed(device, ago))
+        files.is_ok_and(|files| files.has_news(device))
     };
     #[cfg(not(feature = "files"))]
-    let have_failed = |_: &str, _| false;
+    let files_first = |_: &str| false;
     let arrivals = arrivals.get_or_insert_with(|| Arrivals::new(away, lost.1));
     let now = arrivals.now();
     #[cfg(feature = "files")]
@@ -196,7 +196,7 @@ fn look_who_is_here(app: &AppState, view: Option<&mut icon::View>, away: Duratio
         let (name, is_here) = (trusted.shown_name(), device.is_connected());
         is_computer.then_some((&*device.id, name, is_here, &mut device.arrival))
     });
-    arrivals.look(now, &mut computers, &lost, &have_failed);
+    arrivals.look(now, &mut computers, &lost, &files_first);
     view.arrivals = arrivals.news.clone();
     view.again = view.again.into_iter().chain(arrivals.next()).min();
     #[cfg(feature = "files")]
