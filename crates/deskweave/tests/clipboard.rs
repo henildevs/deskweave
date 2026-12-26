@@ -376,8 +376,6 @@ pb.writeObjects($([item]));
 fn clipboard_command_and_cli_persist_config() {
     let tmp = DaemonGuard::new_temp();
     let cfg_dir = tmp.path().join("config");
-    let data_dir = tmp.path().join("data");
-    let rt_dir = tmp.path().join("runtime");
     fs::create_dir_all(&cfg_dir).expect("mkdir cfg");
     let cfg_path = cfg_dir.join("config.json");
     fs::write(
@@ -386,7 +384,7 @@ fn clipboard_command_and_cli_persist_config() {
     )
     .expect("write cfg");
 
-    let mut d = DaemonGuard::start_with_dirs(
+    let mut d = DaemonGuard::start_in(
         tmp,
         DaemonOptions {
             mdns: true,
@@ -394,9 +392,6 @@ fn clipboard_command_and_cli_persist_config() {
             allow: &["clipboard"],
             ..Default::default()
         },
-        cfg_dir.clone(),
-        data_dir.clone(),
-        rt_dir.clone(),
     );
 
     // Default off.
@@ -447,18 +442,11 @@ fn clipboard_command_and_cli_persist_config() {
     // Restart and confirm values survived (mdns: true prevents start_with_dirs from rewriting config.json).
     drop(peer);
     d.stop();
-    let tmp2 = DaemonGuard::new_temp();
-    let mut d2 = DaemonGuard::start_with_dirs(
-        tmp2,
-        DaemonOptions {
-            mdns: true,
-            mdns_port: Some(common::free_udp_port()),
-            ..Default::default()
-        },
-        cfg_dir.clone(),
-        data_dir,
-        rt_dir,
-    );
+    let mut d2 = d.again(DaemonOptions {
+        mdns: true,
+        mdns_port: Some(common::free_udp_port()),
+        ..Default::default()
+    });
     let q = clipboard_status(&d2);
     assert_eq!(q["sync"], true);
     if clipboard_mode().is_some() {
@@ -733,6 +721,35 @@ fn outgoing_sends_clipboard_once() {
         !d.stderr_text().contains(sample),
         "daemon logged clipboard text"
     );
+}
+
+#[test]
+fn a_missing_computer_is_called_when_something_is_copied() {
+    let Some((mode, _guard)) = alone("a_missing_computer_is_called_when_something_is_copied")
+    else {
+        return;
+    };
+    let tmp = DaemonGuard::new_temp();
+    common::save_device(&tmp, "laptop", &["clipboard"], Ipv4Addr::LOCALHOST);
+    let there = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("listen");
+    there.set_nonblocking(true).expect("nonblocking");
+    let options = DaemonOptions {
+        discovery_targets: there.local_addr().expect("address").to_string(),
+        allow: &["clipboard"],
+        ..DaemonOptions::default()
+    };
+    let _daemon = DaemonGuard::start_in(tmp, options);
+    // macOS does not tell of a copy. We look for one only while somebody is there who gets it.
+    #[cfg(target_os = "macos")]
+    let _somebody = paired(&_daemon, &"b".repeat(32), "Somebody");
+    thread::sleep(Duration::from_secs(1));
+    assert!(there.accept().is_err(), "nothing was copied yet");
+    let mut copies = 0;
+    wait_until("a call", || {
+        copies += 1;
+        write_system_clipboard(&mode, &format!("copy {copies}"));
+        there.accept().is_ok()
+    });
 }
 
 #[test]

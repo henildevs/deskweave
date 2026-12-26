@@ -1361,9 +1361,12 @@ fn sway_a_lock_screen_takes_all_of_it_back() {
     desk.place("right");
     for _ in 0..rounds() {
         desk.cross(200);
+        desk.until("no keyboard");
         let lock = (desk.lock)(true);
         desk.sent();
         desk.is_home();
+        // The lock screen has the keyboard only with its first picture.
+        desk.until("held 0 on 0");
         // Only the keyboard: labwc 0.7.1 never lets a lock screen have the pointer, also without us.
         desk.type_key(D, true);
         desk.type_key(D, false);
@@ -1864,33 +1867,30 @@ fn sway_when_weave_hangs_the_hand_is_home() {
     let Some(_guard) = alone("sway_when_weave_hangs") else {
         return;
     };
-    let mut desk = Desk::new(ONE);
-    desk.place("right");
-    // Not while the pointer is home.
-    let (route, _) = desk.cross(200);
-    desk.come_home(route, 0.5);
-    let pid = desk.daemon.pid().expect("runs").to_string();
-    let stands_still = || {
-        let kill = |name: &str| {
-            let done = std::process::Command::new("kill")
-                .args(["-s", name, &pid])
-                .status();
-            assert!(done.expect("kill").success());
-        };
-        kill("STOP");
-        std::thread::sleep(Duration::from_secs(31));
-        kill("CONT");
+    // In one the pointer has come home, in the other one it is away. Both stand still at the same time.
+    let [mut home, mut away] = [Desk::new(ONE), Desk::new(ONE)];
+    home.place("right");
+    away.place("right");
+    let (route, _) = home.cross(200);
+    home.come_home(route, 0.5);
+    away.cross(200);
+    away.log.lock().expect("log").clear();
+    let pids = [&home, &away].map(|desk| desk.daemon.pid().expect("runs").to_string());
+    let kill = |name: &str| {
+        let mut kill = std::process::Command::new("kill");
+        let done = kill.args(["-s", name]).args(&pids).status();
+        assert!(done.expect("kill").success());
     };
-    stands_still();
-    desk.cross(200);
-    desk.log.lock().expect("log").clear();
+    kill("STOP");
+    std::thread::sleep(Duration::from_secs(31));
     // One that is stopped ends only when it goes on.
-    stands_still();
+    kill("CONT");
     wait_until("the system has ended it", || {
-        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"));
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", pids[1]));
         stat.map_or(true, |stat| stat.contains(") Z "))
     });
-    desk.works_here();
+    away.works_here();
+    home.cross(200);
 }
 
 /// The pointer comes home while sway stands still, and once more when it is there again.

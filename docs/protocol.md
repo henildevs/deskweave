@@ -70,8 +70,8 @@ Sent by both sides immediately after the TLS handshake completes.
 | `deviceName` | string | Must be non-empty after sanitizing |
 | `deviceType` | string | Always `"desktop"` from Weave in this milestone |
 | `protocolVersion` | integer | Must match any pre-TLS `protocolVersion` |
-| `incomingCapabilities` | array of string | `["kdeconnect.ping", "deskweave.colour", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "kdeconnect.share.request", "kdeconnect.share.request.update", "deskweave.files.folder", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "deskweave.kvm.place", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "kdeconnect.notification"]` |
-| `outgoingCapabilities` | array of string | `["kdeconnect.ping", "deskweave.colour", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "kdeconnect.share.request", "deskweave.files.folder", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "deskweave.kvm.place", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "kdeconnect.notification.request", "kdeconnect.notification.reply", "kdeconnect.notification.action"]` |
+| `incomingCapabilities` | array of string | `["kdeconnect.ping", "deskweave.colour", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "kdeconnect.share.request", "kdeconnect.share.request.update", "deskweave.files.folder", "deskweave.files.saved", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "deskweave.kvm.place", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "kdeconnect.notification"]` |
+| `outgoingCapabilities` | array of string | `["kdeconnect.ping", "deskweave.colour", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "kdeconnect.share.request", "deskweave.files.folder", "deskweave.files.saved", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "deskweave.kvm.place", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "kdeconnect.notification.request", "kdeconnect.notification.reply", "kdeconnect.notification.action"]` |
 
 #### Capability lists
 
@@ -281,7 +281,7 @@ ignored.
 
 - One file at a time per device. The connection for the first waiting file is opened at once, because
   the sender waits only some seconds for it.
-- No `payloadSize`, or 0: an empty file, without a connection. `-1`: the size is unknown.
+- No `payloadSize`, or 0: an empty file, without a connection (but see "The answer for a file"). `-1`: the size is unknown.
 - **A file is complete** when at least `payloadSize` bytes came, whatever ended the stream. More bytes
   are kept, because a phone may announce a wrong size. With an unknown size, the stream must end with
   a TLS `close_notify`. Everything else is deleted.
@@ -301,9 +301,25 @@ Sending:
   phone gives up after 10 s of silence.
 - Exactly `payloadSize` bytes are sent. If the file became shorter, or the transfer is stopped, the
   connection closes without a `close_notify`, so the receiver deletes its part.
-- An empty file is a packet without `payloadSize` and without a connection.
+- An empty file is a packet without `payloadSize` and without a connection (but see "The answer for a file").
 - Files that were dragged over the edge are sent the same way, when the button is let go. Before that the other
   computer hears only how many there are (`files` in `deskweave.kvm.enter`), and nothing of the button that is held.
+
+**The answer for a file (`deskweave.files.saved`).** Of our own. The name stands only in the two lists; no such packet is ever
+sent. Incoming: "I close properly when your file is saved." Outgoing: "I wait for that." If the other side does not list it, as
+KDE Connect and Weave up to 0.2.2, all stays as above, and nobody says whether a file was saved. If it does:
+
+- The sender ends a file with its TLS `close_notify`, but does not close the connection. The receiver answers with its own
+  `close_notify`, once the file has its final name. A connection that ends in another way means: not saved.
+- While the receiver writes, it says now and then that it is still busy, as for a folder. The sender gives up after the same 5 minutes of silence.
+- If the link was lost or replaced since the file was fetched, it gives up after 15 s of silence: the connection of a file outlives a short break, but
+  then a sign of life comes soon. The same for a folder. Nobody knows then whether the file is there.
+- A file is complete when all its bytes are there, however the connection ends. So one that is stopped after its last byte is still saved, and one whose
+  sender is only gone is not lost. The sender counts it only with the answer.
+- The next file is announced and sent while the answer is on the way: to wait first would cost a way there and back for each. But the
+  end of that file, and the one after it, wait for the answer. So at most two files are open.
+- An empty file has `payloadSize` 0 and a port. The receiver connects, and answers as for any other.
+- "Saved" means: under its final name. It does not say that the disk has written it out.
 
 **A short break.** After sleep all links are closed, and new ones are there about 2 s later. A payload connection is one of
 its own and goes on. For what comes behind it:
@@ -316,7 +332,7 @@ its own and goes on. For what comes behind it:
   connect for that one, or has taken the permission away since then, the packet is a new try. It is ignored, too, while the first try still runs.
   If that file was cancelled here before it had arrived, it is refused, as below. An older receiver
   takes it for another file and may report a failure, although the file is there: nobody listens on that port any more.
-- Nobody says that an empty file has arrived. When the file behind it is fetched, that shows it, if both were announced on the same
+- Nobody says that an empty file without a connection has arrived. When the file behind it is fetched, that shows it, if both were announced on the same
   link. So the sender does not wait before that file
   and does not announce it again: if the link ends, the transfer fails.
 - "Cancel" at the receiver ends what is there now. During a break the sender does not hear of it, and offers the next file when

@@ -51,7 +51,6 @@ tokio = { version = "=1.55.0", default-features = false, features = ["rt", "net"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 log = "=0.4.35"
-env_logger = { version = "=0.11.13", default-features = false }
 rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
 x509-cert = { version = "=0.3.2", default-features = false, features = ["std"] }
@@ -86,7 +85,7 @@ reis = { version = "=0.7.1", optional = true, default-features = false, features
 [target.'cfg(windows)'.dependencies]
 png = { version = "=0.18.1", optional = true }
 windows-sys = { version = "=0.61.2", features = [
-    "Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock",
+    "Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Globalization", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock",
     "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Power",
     "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
 ] }

@@ -2,6 +2,15 @@
 
 ## Next
 
+**When a computer comes back**
+
+- After sleep, a break of the Wi-Fi, another address or a restart of the router, your computers find each other again within a few seconds. Before, it could take
+  more than a minute, and with a new address it always did.
+- When one of your computers is missing, Weave looks for it as soon as you open the app, copy something, or send it a file. On a Mac, copying
+  does that only while another device is connected.
+- After a break that neither computer noticed, they find each other within 2 minutes, or within 10 if it took longer than half an hour. Before, they
+  mostly stayed apart.
+
 **Files say when they are there**
 
 - On Linux and Windows a short message says when files have come, from a computer or a phone: "3 files are in Downloads". On Linux it has "Show in folder",
@@ -12,7 +21,12 @@
 - A sender that stops in the middle no longer counts as if all had arrived. On every system the app says it, and on Linux and Windows the message, too: "2 of 5 files
   arrived", how many have not come, and why.
 - A program that sends fifty files one after the other gives one message at the end, not fifty.
+- A sent file counts only when the other computer has saved it. Before, it counted as soon as it was on its way, also when the disk over there was full.
+  Both computers need this version for that. Weave says "Arrived" only then, and "Sent" to a phone or an older version, which do not say whether they
+  saved a file.
 - If that folder is not there any more, "Show in folder" says so.
+- When a computer goes in the middle of a file, you hear first that the file did not arrive, and then that the computer is not here any more. Before, it was
+  often the other way round.
 
 **When your mouse is at a computer with sway, labwc, KDE Plasma 5.27 or a similar desktop**
 

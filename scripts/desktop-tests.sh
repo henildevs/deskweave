@@ -69,7 +69,9 @@ group kvm-capture-x11 env DESKWEAVE_TEST_KVM=x11 \
   "${desktop_test[@]}" --test kvm_capture -- --nocapture --test-threads=4
 group wayland env XDG_RUNTIME_DIR="$OUT" WAYLAND_DISPLAY="$WL_SOCK" SWAYSOCK="$SWAY_SOCK" \
   DESKWEAVE_TEST_CLIPBOARD=wayland DESKWEAVE_TEST_KVM=wayland \
-  "${desktop_test[@]}" --test clipboard --test kvm --test kvm_capture "${one_at_a_time[@]}"
+  "${desktop_test[@]}" --test clipboard --test kvm --test kvm_capture "${one_at_a_time[@]}" --skip sway_
+# Each of these starts a sway of its own.
+group kvm-sway env DESKWEAVE_TEST_KVM=wayland "${desktop_test[@]}" --test kvm sway_ "${one_at_a_time[@]}"
 group kvm-labwc env PATH="${OUT}/labwc:$PATH" DESKWEAVE_TEST_KVM=wayland \
   "${desktop_test[@]}" --test kvm sway_ "${one_at_a_time[@]}" --skip two_screens --skip the_right_screen
 

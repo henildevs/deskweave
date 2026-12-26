@@ -61,10 +61,14 @@ impl<K: Eq + Hash> Default for RateLimiter<K> {
 
 impl<K: Eq + Hash> RateLimiter<K> {
     pub fn new() -> Self {
+        Self::every(RATE_LIMIT_WINDOW)
+    }
+
+    pub fn every(window: Duration) -> Self {
         Self {
             seen: HashMap::new(),
             last_cleanup: None,
-            window: RATE_LIMIT_WINDOW,
+            window,
             max_keys: MAX_TRACKED_KEYS,
         }
     }

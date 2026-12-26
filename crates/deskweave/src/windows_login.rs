@@ -10,6 +10,7 @@ use std::ptr::null_mut;
 
 use deskweave_core::{name, pipe::wide};
 use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+use windows_sys::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
 use windows_sys::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW,
     RegSetKeyValueW,
@@ -102,9 +103,22 @@ impl Login {
         let mut text = [0u16; MAX_LINE + 2];
         let length = self.read(RUN, RRF_RT_REG_SZ, &mut text);
         // It counts the zero at the end.
+        let (Some(length), line) = (length, wide(line)) else {
+            return false;
+        };
+        let text = &text[..length / 2];
         // For Windows a path is the same in capitals.
-        let same = |text: &[u16]| String::from_utf16_lossy(text).to_lowercase();
-        length.is_some_and(|length| same(&text[..length / 2]) == same(&wide(line)))
+        // SAFETY: It reads as many letters as each of the two has.
+        let order = unsafe {
+            CompareStringOrdinal(
+                text.as_ptr(),
+                text.len() as i32,
+                line.as_ptr(),
+                line.len() as i32,
+                1,
+            )
+        };
+        order == CSTR_EQUAL
     }
 
     fn is_blocked(&self) -> bool {
@@ -180,6 +194,8 @@ mod tests {
         here.set(false).expect("nothing to remove");
         here.set(true).expect("on");
         assert!(here.is_on());
+        let capitals = login(root, "C:\\PROGRAM FILES\\K\u{dc}CHE & CO\\DESKWEAVED.EXE");
+        assert!(capitals.is_on(), "the same");
         let moved = login(root, r"D:\Weave\deskweaved.exe");
         assert!(!moved.is_on());
         moved.set(true).expect("on");

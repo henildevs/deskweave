@@ -10,7 +10,7 @@ use deskweave_ui::Drag;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
-use std::process::{Child, Command};
+use std::process::Command;
 use std::sync::atomic::Ordering::Relaxed;
 use std::thread::sleep;
 use std::time::UNIX_EPOCH;
@@ -207,7 +207,7 @@ fn one() {
         choose(&["a b.txt"]);
         press(Act::Send, "");
         until("it arrived", move |d| {
-            let bar = |bar: &Problem| bar.text.starts_with("Sent to ");
+            let bar = |bar: &Problem| bar.text.starts_with("Arrived on ");
             let is_done = d.all["files"]["transfers"][0]["state"] == "done";
             d.bar.as_ref().is_some_and(bar) && is_done && files(d).is_empty()
         });
@@ -575,11 +575,10 @@ fn one_again() {
 
         // A second start ends by itself.
         let again = |role| {
-            let mut again = Command::new(std::env::current_exe().expect("a path"));
-            again.args(["--exact", role, "--ignored", "--nocapture"]);
-            again.spawn().expect("it starts")
+            let me = std::env::current_exe().expect("a path");
+            window_for(&me, role).spawn().expect("it starts")
         };
-        let mut second = again("real::second");
+        let mut second = again("by_hand::second");
         let end = Instant::now() + Duration::from_secs(30);
         while second.try_wait().expect("a child").is_none() {
             assert!(Instant::now() < end, "the second window stays");
@@ -722,14 +721,6 @@ fn other() {
 
 #[test]
 #[ignore = "started by one"]
-fn second() {
-    let app = open().expect("a window");
-    slint::run_event_loop_until_quit().expect("the loop runs");
-    assert!(!app.window().is_visible(), "it was never shown");
-}
-
-#[test]
-#[ignore = "started by one"]
 fn silent() {
     window_that(|| {
         until("a window without an answer", |d| {
@@ -845,14 +836,6 @@ async fn answer(
 }
 
 /// Ends with the test, however it ends.
-struct Program(Child);
-impl Drop for Program {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
 #[test]
 fn two_computers() {
     let Some(daemon) = std::env::var_os("DESKWEAVED") else {
@@ -905,9 +888,8 @@ fn two_computers() {
             "a" => (":91", "1.5", "17161", "17162", address.trim()),
             _ => (":92", "1", "17162", "17161", "unix:path=/none"),
         };
-        let mut window = Command::new(home.join("window"));
-        window
-            .args(["--exact", role, "--ignored", "--nocapture"])
+        let mut window = window_for(&home.join("window"), role);
+        on_port(&mut window, port, theirs)
             .env_remove("WAYLAND_DISPLAY")
             // Each its own files, and never those of whoever runs the test.
             .env_remove("XDG_CONFIG_HOME")
@@ -920,12 +902,7 @@ fn two_computers() {
             .env("HOME", &home)
             .env("XDG_RUNTIME_DIR", home.join("run"))
             .env("MEET", folder.join("meet"))
-            .env("DBUS_SESSION_BUS_ADDRESS", bus)
-            .env("DESKWEAVE_TEST_MODE", "1")
-            .env("DESKWEAVE_TCP_PORT", "0")
-            .env("DESKWEAVE_MDNS_PORT", "0")
-            .env("DESKWEAVE_UDP_PORT", port)
-            .env("DESKWEAVE_DISCOVERY_TARGETS", format!("127.0.0.1:{theirs}"));
+            .env("DBUS_SESSION_BUS_ADDRESS", bus);
         window.spawn().expect("a window")
     };
     let (mut one, mut other) = (start("a", "real::one"), start("b", "real::other"));

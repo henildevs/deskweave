@@ -252,8 +252,16 @@ fn files_have_a_pop_up_unless_the_app_is_in_front() {
     options.env.push(gap);
     options.allow = &["files-receive"];
     let daemon = DaemonGuard::start(options);
-    wait_until("the icon", || is_shown(&daemon) == Some(true));
+    // Nothing is told while it pairs, and its link begins anew.
+    let icon = |on: bool| {
+        let args = json!({ "icon": on }).as_object().cloned();
+        let set = daemon.ipc_call("settings", args.expect("a map"));
+        assert!(set.ok, "{:?}", set.error);
+    };
+    icon(false);
     let peer = RawLinkPeer::connect_and_pair(&daemon, &"a".repeat(32), "Desk");
+    icon(true);
+    wait_until("the icon", || is_shown(&daemon) == Some(true));
     let pop_ups = || daemon.stderr_text().matches("a pop-up: who came").count();
     let ended = || {
         let files = daemon.ipc_call("files", Map::new()).result;
@@ -301,11 +309,8 @@ fn asks_to_connect(daemon: &DaemonGuard) -> RawLinkPeer {
 
 /// Stops it, and starts it with the same folders.
 fn start_again(mut daemon: DaemonGuard) -> DaemonGuard {
-    let dirs = [&daemon.config_dir, &daemon.data_dir, &daemon.runtime_dir];
-    let [config, data, runtime] = dirs.map(Clone::clone);
-    let tmp = std::mem::replace(&mut daemon.tmp, DaemonGuard::new_temp());
     assert!(daemon.stop().success());
-    let daemon = DaemonGuard::start_with_dirs(tmp, options(), config, data, runtime);
+    let daemon = daemon.again(options());
     wait_until("the icon", || is_shown(&daemon) == Some(true));
     daemon
 }

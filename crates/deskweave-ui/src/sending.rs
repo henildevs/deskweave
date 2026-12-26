@@ -57,9 +57,14 @@ impl Desk {
                 Some("done") if self.bar.is_none() => {
                     let skipped = transfer["skipped"].as_u64().unwrap_or(0);
                     let time = if skipped > 0 { WARNED } else { SAID };
-                    self.say_for(w::sent_to(&it, skipped), Some(time));
+                    let arrived = transfer["confirmed"] == true;
+                    self.say_for(w::sent_to(&it, arrived, skipped), Some(time));
                 }
                 Some("done") => {}
+                // Also for who has stopped it here: it may have gone to the wrong computer.
+                Some("cancelled") if transfer["why"] == "unanswered" => {
+                    self.say_for(w::STOPPED_LATE.into(), Some(WARNED));
+                }
                 Some("cancelled") if sent.stopped => {}
                 Some("cancelled") => self.say(w::STOPPED.into()),
                 Some("failed") => {
@@ -162,6 +167,7 @@ impl Desk {
             to: id,
             files,
             stopped: false,
+            unsure: false,
         };
         self.press(steps, move |desk, said| {
             match said.into_iter().next() {
@@ -214,6 +220,7 @@ mod tests {
             to: "b".into(),
             files: vec![("/x/a".into(), Some(1 << 30))],
             stopped,
+            unsure: false,
         };
         desk.sent = vec![sent(7, false)];
         assert_eq!(go(&mut desk, "waiting", 0).as_deref(), Some(w::IS_WAITING));
@@ -231,7 +238,7 @@ mod tests {
         let how = desk.known().sending.expect("it runs").how;
         assert_eq!(how, w::IS_MOVING, "nobody knows how much comes");
         for (state, text) in [
-            ("done", w::sent_to("laptop", 0)),
+            ("done", w::sent_to("laptop", false, 0)),
             ("cancelled", w::STOPPED.into()),
         ] {
             desk.sent = vec![sent(7, false)];
@@ -243,6 +250,15 @@ mod tests {
         desk.sent = vec![sent(7, true)];
         go(&mut desk, "cancelled", 0);
         assert!(desk.bar.is_none(), "whoever stops it knows that");
+        // But not that it was too late: it may have gone to the wrong computer.
+        for stopped_here in [true, false] {
+            desk.sent = vec![sent(7, stopped_here)];
+            let late =
+                json!({ "id": 7, "state": "cancelled", "why": "unanswered", "filesDone": 0 });
+            desk.hears("files", json!({ "transfers": [late] }));
+            assert_eq!(desk.bar.take().expect("it says so").text, w::STOPPED_LATE);
+            assert_eq!(desk.known().rest[0].how, w::may_be_missing(1));
+        }
         // The end of one does not hide what went wrong with another.
         desk.sent = vec![sent(6, false), sent(7, false)];
         let failed = json!({ "id": 6, "state": "failed", "why": "peer_refused" });
@@ -434,13 +450,13 @@ mod tests {
         desk.act(Act::Rest, "");
         assert_eq!(desk.tried[0].1["paths"], json!(["/x/Photos"]));
         answer(&mut desk, Ok(json!({ "transfer": 8 })));
-        let done = json!({ "id": 8, "state": "done", "skipped": 3 });
+        let done = json!({ "id": 8, "state": "done", "skipped": 3, "confirmed": true });
         hear(&mut desk, &done);
         let (bar, time) = (
             desk.bar.expect("it says so").text,
             desk.said.expect("time").1,
         );
-        assert_eq!(bar, w::sent_to("laptop", 3));
+        assert_eq!(bar, w::sent_to("laptop", true, 3));
         assert_eq!(time, WARNED, "there is more to read");
     }
 
@@ -654,7 +670,7 @@ mod tests {
 
     #[test]
     fn the_rest_can_be_sent_once() {
-        for ending in ["cancelled", "failed", "the daemon is gone"] {
+        for ending in ["cancelled", "failed", "unanswered", "the daemon is gone"] {
             let mut desk = beside_with_files();
             desk.open = Open::Device("b".into());
             desk.sent = vec![Sent {
@@ -664,8 +680,15 @@ mod tests {
                     .map(|path| (path.into(), Some(5)))
                     .into(),
                 stopped: false,
+                unsure: false,
             }];
-            let files = json!({ "transfers": [{ "id": 7, "state": ending, "filesDone": 1 }] });
+            let (state, line) = match ending {
+                "unanswered" => ("failed", w::may_be_missing(2)),
+                _ => (ending, w::not_sent(2)),
+            };
+            let files = json!({ "transfers": [
+                { "id": 7, "state": state, "why": ending, "filesDone": 1 }
+            ] });
             desk.hears("files", files);
             if desk.sent[0].number.is_some() {
                 let transfer = desk.all["files"]["transfers"][0].clone();
@@ -673,7 +696,7 @@ mod tests {
             }
             let part = seen(&desk);
             assert_eq!(part.files.len(), 2);
-            assert_eq!(part.said.running, w::not_sent(2));
+            assert_eq!(part.said.running, line);
             for _ in 0..2 {
                 desk.act(part.said.stop.act, &part.said.stop.of);
             }
