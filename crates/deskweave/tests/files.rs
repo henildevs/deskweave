@@ -2112,7 +2112,10 @@ fn an_empty_file_comes_also_after_a_cancel() {
     wait_until("the first file", || computer.names() == ["one"]);
     computer.cancel(&computer.transfers()[0]["id"]);
     offer(2, 0, "empty");
-    for (id, name) in [(3, "one"), (4, "cloud")] {
+    // One that the cancelled job still has on the way stays out.
+    offer(3, 1, "late");
+    assert!(phone.is_refused());
+    for (id, name) in [(4, "one"), (5, "cloud")] {
         offer(id, 1, name);
         finish(phone.accept(), b"1");
     }

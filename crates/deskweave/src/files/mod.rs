@@ -399,14 +399,19 @@ impl State {
     }
 
     /// The last job of this device goes on, although its batch has ended: the sender needed long for this file.
-    fn late_batch(&mut self, device: &str, goes_on: impl Fn(&Batch, &Job) -> bool) -> Option<u64> {
+    fn late_batch(
+        &mut self,
+        device: &str,
+        slow: Duration,
+        goes_on: impl Fn(&Job) -> bool,
+    ) -> Option<u64> {
         let of_files = |t: &&mut Transfer| {
             t.device == device && t.direction == In && matches!(t.what, What::Files(_))
         };
         let last = self.transfers.iter_mut().rev().find(of_files)?;
         let is_it = match &last.what {
             What::Files(batch) if last.progress == Progress::Done && batch.expects_more() => {
-                batch.job.as_ref().is_some_and(|job| goes_on(batch, job))
+                batch.last_end.elapsed() < slow && batch.job.as_ref().is_some_and(&goes_on)
             }
             _ => false,
         };
@@ -982,11 +987,9 @@ impl Files {
         let number = |key| u64::try_from(packet.body_i64(key).unwrap_or(0)).unwrap_or(0);
         let folder = is_folder.then(|| (number("entries"), number("bytes")));
         let slow = self.limits.timeout * SLOW_FILE;
-        let is_late = |batch: &Batch, job: &Job| {
-            batch.last_end.elapsed() < slow && job.goes_on(files, bytes, &name)
-        };
+        let is_late = |job: &Job| job.goes_on(files, bytes, &name);
         let open = state.open_batch(device).map(|(id, _)| id);
-        let transfer = match open.or_else(|| state.late_batch(device, is_late)) {
+        let transfer = match open.or_else(|| state.late_batch(device, slow, is_late)) {
             Some(id) => id,
             None => {
                 let mut batch = new_batch(files, bytes.or(size.filter(|_| files == 1)));
@@ -1689,7 +1692,7 @@ mod tests {
                 assert!(state.is_done(id));
             }
             // And it does not take it in later.
-            assert!(state.late_batch("a", |_, _| true).is_none());
+            assert!(state.late_batch("a", BATCH_GAP, |_| true).is_none());
             let batch = What::Files(new_batch(1, None));
             state.add("a", In, Progress::Waiting, batch);
             let dropped = state.dropped("a", In, let_go, 0).ok();
@@ -1700,20 +1703,30 @@ mod tests {
     #[test]
     #[cfg(feature = "drag")]
     fn a_drop_does_not_join_a_job_that_ended_before() {
-        let mut state = State::default();
-        for device in ["a", "b"] {
-            let mut batch = new_batch(3, None);
-            batch.job = Some(Job {
+        let job = || {
+            Some(Job {
                 files: 3,
                 bytes: None,
                 first: String::new(),
-            });
+            })
+        };
+        let mut state = State::default();
+        for device in ["a", "b"] {
+            let mut batch = new_batch(3, None);
+            batch.job = job();
             let id = state.add(device, In, Progress::Running, What::Files(batch));
             state.end(id, Progress::Done, None);
         }
         state.end_stopped("a", BATCH_GAP);
-        let late = ["a", "b"].map(|device| state.late_batch(device, |_, _| true));
+        let late = ["a", "b"].map(|device| state.late_batch(device, BATCH_GAP, |_| true));
         assert_eq!(late, [None, Some(2)], "only that of the device");
+        // One that still moves keeps its job.
+        let mut batch = new_batch(3, None);
+        batch.job = job();
+        state.add("a", In, Progress::Running, What::Files(batch));
+        state.end_stopped("a", BATCH_GAP);
+        let open = state.open_batch("a").expect("it goes on");
+        assert!(open.1.job.is_some());
     }
 
     #[test]
@@ -1728,8 +1741,10 @@ mod tests {
             });
             let id = state.add("a", In, Progress::Running, What::Files(batch));
             state.end(id, progress, None);
-            assert!(state.late_batch("b", |_, _| true).is_none());
-            let late = state.late_batch("a", |_, _| true);
+            assert!(state.late_batch("b", BATCH_GAP, |_| true).is_none());
+            let too_late = state.late_batch("a", Duration::ZERO, |_| true);
+            assert!(too_late.is_none());
+            let late = state.late_batch("a", BATCH_GAP, |_| true);
             assert_eq!(late, (progress == Progress::Done).then_some(id));
         }
     }
