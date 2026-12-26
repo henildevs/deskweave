@@ -61,6 +61,10 @@ impl Desk {
                     self.say_for(w::sent_to(&it, arrived, skipped), Some(time));
                 }
                 Some("done") => {}
+                // Also for who has stopped it here: it may have gone to the wrong computer.
+                Some("cancelled") if transfer["why"] == "unanswered" => {
+                    self.say_for(w::STOPPED_LATE.into(), Some(WARNED));
+                }
                 Some("cancelled") if sent.stopped => {}
                 Some("cancelled") => self.say(w::STOPPED.into()),
                 Some("failed") => {
@@ -252,6 +256,15 @@ mod tests {
         desk.sent = vec![sent(7, true)];
         go(&mut desk, "cancelled", 0);
         assert!(desk.bar.is_none(), "whoever stops it knows that");
+        // But not that it was too late: it may have gone to the wrong computer.
+        for stopped_here in [true, false] {
+            desk.sent = vec![sent(7, stopped_here)];
+            let late =
+                json!({ "id": 7, "state": "cancelled", "why": "unanswered", "filesDone": 0 });
+            desk.hears("files", json!({ "transfers": [late] }));
+            assert_eq!(desk.bar.take().expect("it says so").text, w::STOPPED_LATE);
+            assert_eq!(desk.known().rest[0].how, w::may_be_missing(1));
+        }
         // The end of one does not hide what went wrong with another.
         desk.sent = vec![sent(6, false), sent(7, false)];
         let failed = json!({ "id": 6, "state": "failed", "why": "peer_refused" });

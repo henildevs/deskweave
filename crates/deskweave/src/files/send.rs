@@ -308,9 +308,7 @@ impl Files {
         guard: &mpsc::Sender<()>,
     ) -> Result<(), Reason> {
         let (there, items) = items.split_at(done);
-        if let Some(batch) = self.state.borrow_mut().batch(id) {
-            batch.bytes_done = disk::bytes_of(there);
-        }
+        self.begin_after(id, there);
         let mut buffer = Vec::with_capacity(BUFFER_BYTES);
         if let Some(first) = items.first() {
             self.now_at(id, first.name());
@@ -375,6 +373,7 @@ impl Files {
                 let before = self.is_answered(id, unsaved);
                 let (mut stream, link);
                 ((), ((stream, buffer, skipped), link)) = tokio::try_join!(before, content)?;
+                self.set_unanswered(id, !is_folder);
                 // But a file from a cloud drive can need minutes. Then this one ends first.
                 let soon = self.limits.timeout / ENDS_FIRST;
                 opened = tokio::time::timeout(soon, opening.as_mut()).await;
@@ -405,6 +404,7 @@ impl Files {
                 batch.files_done += 1;
                 batch.is_confirmed &= is_folder;
                 batch.skipped += skipped;
+                batch.is_unanswered = false;
             }
             next = match opened {
                 Ok(next) => next,
@@ -431,15 +431,31 @@ impl Files {
         if let (Err(_), Some(file)) = (&answer, unsaved.take()) {
             self.now_at(id, file.name);
         }
+        // Without an answer nobody knows, also while it waits for the device.
         answer?;
+        self.set_unanswered(id, false);
         self.count_one(id);
         Ok(())
+    }
+
+    /// Only these have arrived. What there was of the next one begins again.
+    fn begin_after(&self, id: u64, there: &[Item]) {
+        if let Some(batch) = self.state.borrow_mut().batch(id) {
+            batch.bytes_done = disk::bytes_of(there);
+            batch.is_unanswered = false;
+        }
     }
 
     /// What the window shows, and what an error is about.
     fn now_at(&self, id: u64, name: String) {
         if let Some(batch) = self.state.borrow_mut().batch(id) {
             batch.name = Some(name);
+        }
+    }
+
+    fn set_unanswered(&self, id: u64, is_unanswered: bool) {
+        if let Some(batch) = self.state.borrow_mut().batch(id) {
+            batch.is_unanswered = is_unanswered;
         }
     }
 
