@@ -53,8 +53,9 @@ export struct Part {
     // `running`: nothing moves any more, and this is what it came to.
     send: Press, send-folder: Press, stop: Press, running: string, problem: Problem,
     lines: [Line], messages: [Line], copied: [Line], received: [Line], arrived: [Line], files: [File], theirs: [Press], presses: [Press], spots: [Spot],
-    // `fixed`: the presses stay at the bottom while the rest scrolls.
-    fixed: bool,
+    // `fixed`: the presses stay at the bottom while the rest scrolls. `takes`: files are held over the app, and what falls beside all
+    // devices goes to this one, whatever its page says.
+    fixed: bool, takes: bool,
 }
 
 export struct Shades { darkest: color, dark: color, light: color, lightest: color }

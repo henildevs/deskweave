@@ -945,6 +945,46 @@ fn where_files_go_there_is_one_ring() {
     }
 }
 
+/// In a narrow window the page covers the map. So the frame of the page says it, whatever page it is.
+#[test]
+fn the_page_that_covers_the_map_says_who_gets_the_files() {
+    for theme in [Theme::Light, Theme::Dark] {
+        for size in [(380, 480), (380, 560), (1060, 640)] {
+            for (name, to) in [
+                ("device", "mac"),
+                ("edit", "mac"),
+                ("forget", "mac"),
+                ("message", "phone"),
+                ("phone", "phone"),
+            ] {
+                for gets in [true, false] {
+                    let (mut known, on) = made_up::situation(name).unwrap();
+                    known.drag = Some(to.into());
+                    let device = known.devices.iter_mut().find(|d| d.id == to);
+                    let files = device.unwrap().choices.iter_mut().find(|c| c.0 == "files");
+                    files.unwrap().1 = if gets { Switch::On } else { Switch::Off };
+                    let c = open_this(name, &known, &on, theme, size);
+                    c.drag(LogicalPosition::new(-1.0, -1.0));
+                    assert_eq!(
+                        c.by_id("Side::taker").len(),
+                        usize::from(gets),
+                        "{}",
+                        c.what
+                    );
+                    let shot = c.app.window().take_snapshot().unwrap();
+                    let at = |x: f32| {
+                        let row = shot.height() as usize / 2;
+                        let p = shot.as_slice()[row * shot.width() as usize + x as usize];
+                        [p.r, p.g, p.b]
+                    };
+                    let far = contrast(at(c.side() + 1.5), at(c.side() + 8.0));
+                    assert_eq!(far > 3.0, gets, "{}: {far}", c.what);
+                }
+            }
+        }
+    }
+}
+
 /// A row of the shelf that is scrolled away takes nothing that is meant for the map.
 #[test]
 fn what_is_scrolled_away_gets_nothing() {

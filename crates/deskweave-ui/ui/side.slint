@@ -121,7 +121,7 @@ export component Side inherits Rectangle {
     property <Ink> ink: Look.ink(part.tone);
     property <string> title: part.title;
     changed title => { scroll.content-y = 0; }
-    if Drag.over && Drag.on == "" && part.send.text != "": taker := Rectangle { border-width: 3px; border-color: root.ink.main; }
+    if part.takes && Drag.on == "": taker := Rectangle { border-width: 3px; border-color: root.ink.main; }
     Back { x: root.m - 10px; y: 12px; width: self.preferred-width; ink: root.ink; act: Act.map; }
     HorizontalLayout {
         x: parent.width - self.width - root.m + 9px;

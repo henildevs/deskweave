@@ -966,7 +966,7 @@ mod tests {
             desk.all["kvm"]["neighbours"] = json!({ "right": "b" });
             desk.first()["theyAllow"] = json!(["kvm-send"]);
             for why in whys {
-                desk.all["kvm"]["why"] = json!(why);
+                desk.all["kvm"]["captureWhy"] = json!(why);
                 desk.follow();
                 assert_eq!(
                     page(&desk).left.said.title,
@@ -974,7 +974,7 @@ mod tests {
                     "{backend}"
                 );
             }
-            desk.all["kvm"]["why"] = json!(null);
+            desk.all["kvm"]["captureWhy"] = json!(null);
             desk.follow();
             assert_eq!(page(&desk).left.said.title, w::TRY, "{backend}");
             (desk.all["kvm"]["state"], desk.all["kvm"]["device"]) = (json!("driving"), json!("b"));

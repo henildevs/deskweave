@@ -407,6 +407,8 @@ fn page(known: &Known, open: &Open) -> View {
         } else {
             Tone::None
         };
+        let is_meant = view.drag.as_ref() == Some(&device.id);
+        view.right.said.takes = is_meant && !known.paused && device.gets();
     } else {
         view.right.said.tone = known.tone;
     }
