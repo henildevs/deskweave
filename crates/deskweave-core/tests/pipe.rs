@@ -2,6 +2,10 @@
 
 //! Both sides of the control pipe against each other, and against programs that do not behave.
 #![cfg(windows)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "only the program has to be small"
+)]
 
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::Shutdown;

@@ -1,0 +1,3 @@
+disallowed-methods = [
+    { path = "tokio::task::spawn_local", reason = "`crate::task::spawn` keeps the program small, see there" },
+]
