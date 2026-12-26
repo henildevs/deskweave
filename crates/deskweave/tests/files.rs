@@ -4518,6 +4518,7 @@ fn a_question_waits_for_the_old_try() {
     is_quiet(&mut stream);
     finish(old, b"1");
     assert_eq!(answer_to(&mut stream), Answer::IsHere);
+    drop(stream); // as every sender does then
     assert_eq!(computer.names(), ["a", "b"]);
     // It is stopped while the question waits.
     other.offer_place((8, 0), 1, "c");

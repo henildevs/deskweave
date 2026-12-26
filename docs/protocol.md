@@ -336,6 +336,8 @@ behind an older try that still runs, the receiver answers on that connection:
 | Byte 2, and a proper end | No: the job was stopped here, a file of it could not be saved, or it is not known, as after a restart. The job is over |
 | Anything else | One more break. The sender may ask again |
 
+After an answer without "go on" the sender closes the connection. The receiver waits for that, for 30 s at most: only then the next file of this device has its turn.
+
 - For each device only its last job is remembered, in memory, until its right to send files is taken away. `place` and `job` are compared with that
   one and with nothing else.
 - A file of a job that was stopped here is refused also without a question: the receiver connects and closes at once.

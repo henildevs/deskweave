@@ -52,6 +52,8 @@ use disk::{Partial, Tree};
 use folder::is_too_big;
 use rest::{LastJob, Place};
 
+/// What the receiver says while it still writes. The other bytes are in `rest.rs`.
+const BUSY: u8 = 0;
 const BUFFER_BYTES: usize = 256 * 1024;
 /// TwinDesk's `FILE_MAX_BYTES`.
 const MAX_FILE_BYTES: u64 = 16 << 40;
@@ -391,7 +393,7 @@ struct State {
     /// The last one of each device, until its next job.
     stopped: HashMap<String, Stopped>,
     /// Of each device that can go on after a break.
-    last_jobs: HashMap<String, LastJob>,
+    last_jobs: Vec<LastJob>,
     /// What left the list before anybody was told, for each device and direction, and when its last job began.
     #[cfg(all(target_os = "linux", feature = "icon"))]
     forgotten: Vec<(String, Direction, Instant, Dropped)>,
@@ -800,8 +802,7 @@ impl State {
                     if let Some(t) = self.transfers.back_mut() {
                         (t.begin, t.is_told) = (begin, is_told);
                     }
-                    let mut last = self.last_jobs.values_mut();
-                    if let Some(last) = last.find(|last| last.transfer == id) {
+                    if let Some(last) = self.last_job(&device).filter(|last| last.transfer == id) {
                         last.transfer = rest;
                     }
                     let entries = self.devices.get_mut(&device);
@@ -1024,7 +1025,7 @@ impl Files {
                 state.devices = HashMap::new();
                 state.last_offers = Vec::new();
                 state.stopped = HashMap::new();
-                state.last_jobs = HashMap::new();
+                state.last_jobs = Vec::new();
             }
         }
         drop(running.guard);
@@ -1071,7 +1072,7 @@ impl Files {
                 if direction == In {
                     // Allowed again, it may come again. Not so after a cancel.
                     state.last_offers.retain(|last| last.device != device_id);
-                    state.last_jobs.remove(&device_id);
+                    state.last_jobs.retain(|last| last.device != device_id);
                 }
                 self.update_menus();
             }
@@ -1240,7 +1241,7 @@ impl Files {
         };
         if let Some(batch) = state.batch(transfer) {
             batch.waiting += 1;
-            if let Some(last) = state.last_jobs.get_mut(device).filter(|_| place.is_some()) {
+            if let Some(last) = state.last_job(device).filter(|_| place.is_some()) {
                 last.transfer = transfer;
             }
         }
@@ -1305,14 +1306,11 @@ impl Files {
     async fn work(self: Rc<Self>, device: String, guard: mpsc::Sender<()>) {
         let _release = ReleaseMemory;
         while let Some(mut entry) = self.next_file(&device) {
-            let place = entry.place;
-            if let Some(place) = place.filter(Place::is_question)
-                && !self.goes_on(&device, &mut entry, place).await
-            {
+            let result = self.receive(&device, &mut entry, &guard).await;
+            let Some(result) = result.transpose() else {
                 continue;
-            }
+            };
             let id = entry.transfer;
-            let result = self.receive(&device, entry, &guard).await;
             match &result {
                 Ok(file) => info!("files: received {} bytes from {device}", file.bytes),
                 Err(e) => warn!("files: a file or folder from {device} failed: {}", e.text),
@@ -1320,7 +1318,7 @@ impl Files {
             #[cfg(target_os = "macos")]
             let path = result.as_ref().ok().map(|file| file.path.clone());
             let mut state = self.state.borrow_mut();
-            if let Some(place) = place {
+            if let Some(place) = entry.place {
                 state.place_ended(&device, place, result.as_ref().err());
             }
             state.file_ended(id, result);
@@ -1407,40 +1405,48 @@ impl Files {
         }
     }
 
+    /// `None`: it was only a question, and its file does not come.
     async fn receive(
         &self,
         device: &str,
-        mut entry: Entry,
+        entry: &mut Entry,
         guard: &mpsc::Sender<()>,
-    ) -> Result<Received, Reason> {
-        let connected = self.connect(device, &mut entry).await;
+    ) -> Result<Option<Received>, Reason> {
+        let connected = self.connect(device, entry).await;
         if connected.is_err() {
             // If it is announced again, that is a new try.
             let offers = &mut self.state.borrow_mut().last_offers;
             offers.retain(|last| last.device != device || last.id != (entry.id, entry.port));
         }
-        let stream = connected?;
-        let (name, modified) = (entry.name, entry.modified);
+        let mut stream = connected?;
+        if let (Some(place), Some(stream)) = (entry.place, &mut stream)
+            && place.is_question()
+            && !self.goes_on(device, entry, place, stream).await
+        {
+            return Ok(None);
+        }
+        let (name, modified) = (std::mem::take(&mut entry.name), entry.modified);
         let chosen = self.folder.borrow().clone();
         let Some(mut stream) = stream else {
             let job = move || disk::create_empty(&disk::folder(&chosen)?, &name, modified);
             let path = disk::run(Some(guard.clone()), job).await;
-            return Ok(Received {
+            return Ok(Some(Received {
                 path: path?,
                 bytes: 0,
                 size_unknown: false,
                 is_folder: false,
-            });
+            }));
         };
         // Only now: a sender whose connection closes stops at once, one without waits.
         if entry.size.is_some_and(|size| size > MAX_FILE_BYTES) {
             return Err("the file is too big".into());
         }
         let (size, pool, held) = (entry.size.unwrap_or(0), Handle::current(), guard.clone());
-        let (is_folder, title) = (entry.folder.is_some(), name.clone());
+        let (folder, title) = (entry.folder, name.clone());
+        let is_folder = folder.is_some();
         let create = move || {
             let to = disk::folder(&chosen)?;
-            Ok(match entry.folder {
+            Ok(match folder {
                 None => Arriving::File(Partial::create(to, size, pool, held)?),
                 Some(size) => Arriving::Folder(Tree::create(to, title, size, pool, held)?.into()),
             })
@@ -1473,14 +1479,14 @@ impl Files {
         drop(wanted);
         if is_awaited {
             // The sender waits for this. Without it, it hears that something went wrong here.
-            let _ = tokio::time::timeout(self.limits.timeout, stream.shutdown()).await;
+            self.close(&mut stream).await;
         }
-        Ok(Received {
+        Ok(Some(Received {
             path,
             bytes,
             size_unknown: entry.size.is_none() && !is_folder,
             is_folder,
-        })
+        }))
     }
 
     /// Copies until the stream ends. Returns the file or folder, how many bytes its files have, and
@@ -1556,12 +1562,28 @@ impl Files {
             return true;
         }
         *last = Instant::now();
+        self.say(stream, BUSY).await
+    }
+
+    /// `false`: it has gone.
+    async fn say(&self, stream: &mut TlsStream<TcpStream>, byte: u8) -> bool {
         let say = async {
-            stream.write_all(&[0]).await?;
+            stream.write_all(&[byte]).await?;
             stream.flush().await
         };
         let said = tokio::time::timeout(self.limits.timeout, say).await;
         matches!(said, Ok(Ok(())))
+    }
+
+    /// Ends properly, and lets the other side end first: if something of it is still unread, Windows takes back
+    /// what we have said.
+    async fn close(&self, stream: &mut TlsStream<TcpStream>) {
+        let close = async {
+            stream.shutdown().await?;
+            while stream.read(&mut [0; 64]).await? > 0 {}
+            io::Result::Ok(())
+        };
+        let _ = tokio::time::timeout(self.limits.timeout, close).await;
     }
 
     /// Stops a transfer that has not ended. If it comes from a device, all else that the device
@@ -1582,7 +1604,7 @@ impl Files {
             .map_err(|msg| Refusal(ErrorCode::NotFound, msg, None))?;
         match direction {
             In => {
-                if let Some(last) = state.last_jobs.get_mut(&device) {
+                if let Some(last) = state.last_job(&device) {
                     last.is_stopped = true;
                 }
                 let open = state.open_batch(&device);

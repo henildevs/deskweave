@@ -959,6 +959,7 @@ mod tests {
             let own = ["deskweave.files.folder", "deskweave.files.saved"];
             outgoing.extend([&[share][..], &own].concat());
             incoming.extend([&[share, "kdeconnect.share.request.update"][..], &own].concat());
+            incoming.push("deskweave.files.rest");
         }
         let drive = [
             "deskweave.kvm.enter",

@@ -6,9 +6,10 @@
 use std::net::IpAddr;
 
 use log::debug;
-use tokio::io::AsyncWriteExt;
+use tokio::net::TcpStream;
+use tokio_rustls::client::TlsStream;
 
-use super::{Entry, Files, In, Job, Offer, Progress, Reason, State, Task, Transfer, What};
+use super::{Entry, Files, In, Job, Offer, Progress, Reason, State, Transfer, What};
 use super::{new_batch, number_of_files, total_bytes};
 use crate::packet::{self, Packet};
 
@@ -18,6 +19,7 @@ const NO: u8 = 2;
 
 /// The last job of a device.
 pub(super) struct LastJob {
+    pub(super) device: String,
     number: i64,
     /// The newest one of it. 0: there is none yet.
     pub(super) transfer: u64,
@@ -47,26 +49,32 @@ impl Place {
 impl State {
     /// Whether this file may come. A question waits its turn first.
     pub(super) fn takes(&mut self, device: &str, place: Place, files: u64) -> bool {
-        match self.last_jobs.get(device) {
+        match self.last_job(device) {
             _ if place.is_question() => true,
             Some(last) if last.number == place.job => !last.is_stopped,
             _ => {
                 let job = LastJob {
+                    device: device.to_owned(),
                     number: place.job,
                     transfer: 0,
                     saved: place.place,
                     end: place.place.saturating_add(files),
                     is_stopped: false,
                 };
-                self.last_jobs.insert(device.to_owned(), job);
+                self.last_jobs.retain(|last| last.device != device);
+                self.last_jobs.push(job);
                 true
             }
         }
     }
 
+    pub(super) fn last_job(&mut self, device: &str) -> Option<&mut LastJob> {
+        self.last_jobs.iter_mut().find(|last| last.device == device)
+    }
+
     fn open_job(&mut self, device: &str, number: i64) -> Option<&mut LastJob> {
-        let last = self.last_jobs.get_mut(device);
-        last.filter(|last| last.number == number && !last.is_stopped)
+        self.last_job(device)
+            .filter(|last| last.number == number && !last.is_stopped)
     }
 
     /// A file of it has ended.
@@ -111,11 +119,9 @@ impl State {
 
     /// It broke off, and the rest of its job may still come.
     pub(super) fn waits(&self, t: &Transfer) -> bool {
-        let last = self.last_jobs.get(&t.device);
+        let mut jobs = self.last_jobs.iter();
         t.progress == Progress::Failed
-            && last.is_some_and(|last| {
-                last.transfer == t.id && !last.is_stopped && last.saved < last.end
-            })
+            && jobs.any(|last| last.transfer == t.id && !last.is_stopped && last.saved < last.end)
     }
 
     /// Somebody stops what waits for its rest.
@@ -124,7 +130,7 @@ impl State {
         let Some(device) = waiting.map(|t| t.device.clone()) else {
             return false;
         };
-        if let Some(last) = self.last_jobs.get_mut(&device) {
+        if let Some(last) = self.last_job(&device) {
             last.is_stopped = true;
         }
         self.end(id, Progress::Cancelled, None);
@@ -164,39 +170,30 @@ impl Files {
     }
 
     /// Answers a question that has its turn. `true`: its file comes now, on the same connection.
-    pub(super) async fn goes_on(&self, device: &str, entry: &mut Entry, place: Place) -> bool {
-        let Ok(Some(mut stream)) = self.connect(device, entry).await else {
-            return false;
-        };
+    pub(super) async fn goes_on(
+        &self,
+        device: &str,
+        entry: &mut Entry,
+        place: Place,
+        stream: &mut TlsStream<TcpStream>,
+    ) -> bool {
         let saved = {
             let mut state = self.state.borrow_mut();
             state.open_job(device, place.job).map(|last| last.saved)
         };
-        let answer = match saved {
-            Some(saved) if place.place < saved => None,
-            Some(_) => Some(GO_ON),
-            None => Some(NO),
-        };
-        debug!("files: {device} asks for the rest of a job, the answer is {answer:?}");
-        let say = async {
-            if let Some(answer) = answer {
-                stream.write_all(&[answer]).await?;
-            }
-            match answer {
-                Some(GO_ON) => stream.flush().await,
-                _ => stream.shutdown().await,
-            }
-        };
-        let said = tokio::time::timeout(self.limits.timeout, say).await;
-        if answer != Some(GO_ON) || !matches!(said, Ok(Ok(()))) {
+        let is_here = saved.is_some_and(|saved| place.place < saved);
+        let answer = if saved.is_some() { GO_ON } else { NO };
+        debug!("files: {device} asks for the rest of a job: {answer}, {is_here}");
+        if !is_here && !self.say(stream, answer).await {
+            return false;
+        }
+        if is_here || answer == NO {
+            self.close(stream).await;
             return false;
         }
         // Not if it was stopped meanwhile.
-        let Some(id) = self.state.borrow_mut().go_on(device, entry, place) else {
-            return false;
-        };
-        entry.transfer = id;
-        entry.connection = Some(Task::spawn(async { Ok(stream) }));
-        true
+        let id = self.state.borrow_mut().go_on(device, entry, place);
+        entry.transfer = id.unwrap_or(0);
+        id.is_some()
     }
 }
