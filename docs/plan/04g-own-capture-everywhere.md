@@ -279,12 +279,28 @@ Found in step 2, on GNOME 51.0 (Ubuntu 26.10) and 51.2 (Fedora 45), with the rea
 - **sway 1.7** (Ubuntu 22.04, Debian 12) crosses and comes home as well. It tells a wheel only in whole clicks, and keeps a screen that was turned off in its own reckoning of places.
 - **A lock on labwc** takes the pointer and the keyboard only with the first picture of the lock screen, 3 to 7 ms later. 0.7.1 and 0.8.3 hide the strip first (`wl_surface.leave`), and that counts. 0.20.2 says nothing.
 - **niri 26.04** (as a window of a headless sway): the bare pointer and a lock screen 5 of 5, what the other computer types 10 of 10, a held button once. It moves the keyboard up to 20 ms after it has answered; see the strip that goes, above.
-  `crossModifier` was tried there only with a pretended Control, 10 of 10, as niri does not tell which keys of a virtual keyboard are held. **Hyprland and COSMIC: not tried,** they do not start without a graphics card. KDE 5.27 needs the code of step 1.
+  `crossModifier` was tried there only with a pretended Control, 10 of 10, as niri does not tell which keys of a virtual keyboard are held. **Hyprland and COSMIC: not tried,** they do not start without a graphics card.
 - **The pointer is seen** at the touch, and at once when it is home (`wp_cursor_shape`; compared on pictures of all six). While it is away it is not.
 - Two screens on labwc: 20 of 20 on all three.
 - A lock screen of labwc 0.7.1 never gets the pointer, also without Weave.
 - A panel (layer `top`) does not cover the strip. A notification (layer `overlay`) does on sway from 1.10 on and on labwc.
 - At rest on sway 1.9: one thread, no wake-up in 20 s, 624 kB of memory of its own (636 kB with the library). The program is 89 KB bigger until the library goes.
+
+**The end, built** (26 December): the library is gone, and with it 15 packages of the service (129 before all of 04g, 114 now).
+
+- **KDE 5.27.11 (Ubuntu 24.04) goes through strips:** the bare pointer 100 of 100, with `crossModifier` 100 of 100, each time at the right height, with the keyboard there and then here again.
+  Alt+Tab and the Meta key go to the other computer. Nobody is asked. The strip never grows.
+- **KWin 5.27 leaves the keyboard to a strip that does not want it any more.** The pointer came home, but no program here got a key (0 of 100). So the strip goes, and a new one comes.
+  The same on each desktop that has not moved the keyboard by its answer to `sync`, such as niri (30 of 30 afterwards).
+- **The lock of KDE 5.27 needs no listener:** KWin itself takes pointer and keyboard from the strip at a lock, and gives a strip nothing until the unlock (5 of 5, and with the pointer at home). A held button does not cross.
+- **When KWin 5.27 crashes and starts anew,** Weave goes on, but its edges stay closed until control is allowed again or Weave starts again. It was so before.
+- With a portal that knows nothing of InputCapture KDE gets strips; with one that is silent or gone, or after a no, nothing.
+- The service: 4,773,168 bytes before step 3, 4,878,064 after it, 4,742,824 now, all on the main branch of 26 December. Memory of its own with a neighbour, the pointer at home: about 620, 620 and 608 KiB.
+  One thread and no CPU time in 30 s at rest in all three.
+- **A click at an edge** on KDE 5.27: KDE offers no virtual mouse, so the first click only opens the strips for half a second, and the next one gets through (2 of 2).
+  A build from nothing takes as long as before: 80 s before 04g, 82 s after the three steps, 78 s now, on three computers of the same kind.
+- **No way over the edge** ("Not possible on this desktop"): GNOME 45 and 47, and what has neither a portal nor a layer shell. By the table of wayland.app that is Weston, Cage and GameScope.
+  Tried on Weston and Cage: the log says which part is missing.
 
 ## Decided
 

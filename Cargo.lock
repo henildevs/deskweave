@@ -99,12 +99,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c7a9e344b352bef7873e51ff425c2f90d5aa2a252db2b84289c93ff30beb3d7"
 
 [[package]]
-name = "anyhow"
-version = "1.0.105"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
-
-[[package]]
 name = "arboard"
 version = "3.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -120,12 +114,6 @@ dependencies = [
  "windows-sys 0.61.2",
  "x11rb 0.13.2",
 ]
-
-[[package]]
-name = "arraydeque"
-version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7d902e3d592a523def97af8f317b08ce16b7ab854c1985a0c671e6f15cebc236"
 
 [[package]]
 name = "arrayref"
@@ -923,10 +911,7 @@ dependencies = [
  "deskweave-core",
  "embed-resource",
  "env_logger",
- "futures-core",
  "if-addrs",
- "input-capture",
- "input-event",
  "libc",
  "log",
  "objc2 0.6.5",
@@ -2259,46 +2244,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "input-capture"
-version = "0.4.0"
-source = "git+https://github.com/feschber/lan-mouse?rev=e2b0f9b423b23bf9e9603422eda9872f4dd577ee#e2b0f9b423b23bf9e9603422eda9872f4dd577ee"
-dependencies = [
- "async-trait",
- "bitflags 2.13.2",
- "core-foundation 0.10.1",
- "core-foundation-sys",
- "core-graphics 0.25.0",
- "futures",
- "futures-core",
- "input-event",
- "keycode",
- "libc",
- "log",
- "once_cell",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
- "wayland-client",
- "wayland-protocols",
- "wayland-protocols-wlr",
- "windows 0.61.3",
-]
-
-[[package]]
-name = "input-event"
-version = "0.4.0"
-source = "git+https://github.com/feschber/lan-mouse?rev=e2b0f9b423b23bf9e9603422eda9872f4dd577ee#e2b0f9b423b23bf9e9603422eda9872f4dd577ee"
-dependencies = [
- "futures-core",
- "log",
- "num_enum",
- "reis",
- "serde",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "input-sys"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2416,30 +2361,6 @@ checksum = "0fbe853b403ae61a04233030ae8a79d94975281ed9770a1f9e246732b534b28d"
 dependencies = [
  "bitflags 2.13.2",
  "serde",
-]
-
-[[package]]
-name = "keycode"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "29541831d33940ea1c68a1b8980382c1a507c95a528a98c0e335b361b9726975"
-dependencies = [
- "arraydeque",
- "arrayvec",
- "bitflags 2.13.2",
- "keycode_macro",
-]
-
-[[package]]
-name = "keycode_macro"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4facccc788054d521c263b66648eee8caf470f59cf8340d8cd0cce4a74ebcab2"
-dependencies = [
- "anyhow",
- "heck",
- "proc-macro2",
- "quote",
 ]
 
 [[package]]
@@ -4726,19 +4647,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c9cc2678c2cdd569ef8215e2afd7954ada2ae20b4fdd2c5fe6139a3b02d105db"
 dependencies = [
  "rustls",
- "tokio",
-]
-
-[[package]]
-name = "tokio-util"
-version = "0.7.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9ae9cec805b01e8fc3fd2fe289f89149a9b66dd16786abd8b19cfa7b48cb0098"
-dependencies = [
- "bytes",
- "futures-core",
- "futures-sink",
- "pin-project-lite",
  "tokio",
 ]
 

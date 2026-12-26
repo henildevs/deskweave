@@ -11,7 +11,7 @@ import time
 from desktop_test import FAR_HEIGHT, Daemon, FarMouse, check, comes, driving, far_screen, lines, pair, run, start, takes_back, wait
 
 HEIGHT = 720
-ENTER, ESCAPE, TAB, SPACE, SHIFT, META = 28, 1, 15, 57, 42, 125
+ENTER, ESCAPE, TAB, SPACE, SHIFT, META, A = 28, 1, 15, 57, 42, 125, 30
 BACKEND, PORTAL = "xdg-desktop-portal-kde", "/xdg-desktop-portal( |$)"
 
 
@@ -83,6 +83,14 @@ class Hand:
                 self.send(self.fake, 10, struct.pack("=II", code, down))
             self.settle()
             time.sleep(0.03)
+
+    def key(self, code, down):
+        self.send(self.fake, 10, struct.pack("=II", code, down))
+        self.settle()
+
+    def button(self, down):
+        self.send(self.fake, 2, struct.pack("=II", 0x110, down))
+        self.settle()
 
     def push(self, dx, condition, limit):
         def pushed():
@@ -254,7 +262,14 @@ def start_kwin():
     if os.path.exists(path):
         os.remove(path)
     env = dict(QT_QUICK_BACKEND="software", KWIN_WAYLAND_NO_PERMISSION_CHECKS="1")
-    kwin = start("kwin", ["kwin_wayland", "--virtual", "--width", "1280", "--height", str(HEIGHT), "--socket", "wayland-try", "--xwayland"], **env)
+    # For `Window`. With Plasma 5 it crashes without a screen, before Weave does anything, and KWin hangs then.
+    xwayland = ["--xwayland"] if os.environ["KDE_SESSION_VERSION"] != "5" else []
+    if not xwayland:
+        # So that the program lies under the strips.
+        os.makedirs(os.path.expanduser("~/.config"), exist_ok=True)
+        with open(os.path.expanduser("~/.config/kwinrc"), "w") as config:
+            config.write("[Windows]\nPlacement=Maximizing\n")
+    kwin = start("kwin", ["kwin_wayland", "--virtual", "--width", "1280", "--height", str(HEIGHT), "--socket", "wayland-try", *xwayland], **env)
     wait("KWin", lambda: os.path.exists(path), 60)
     hand = Hand(path)
     return kwin
@@ -299,10 +314,63 @@ def not_saved(a, id_b, far, linked):
     check("the other computer gets back over the edge", far.push(20, lambda: not driving("B")) or not driving("B"))
 
 
+def typed(far, away):
+    """Whether a key goes to the other computer, or to the program here, and to nobody else."""
+    here = lambda: lines("wev", f"key: {A + 8}; state: 1")
+    before = here()
+    hand.key(A, 1)
+    came = comes(lambda: far.holds(A) if away else here() > before, 3)
+    alone = here() == before if away else not far.holds(A)
+    hand.key(A, 0)
+    return came and alone and comes(lambda: not far.holds(A), 3)
+
+
+def clicked():
+    before = lines("wev", "wl_pointer] button")
+    hand.button(1)
+    hand.button(0)
+    time.sleep(0.1)
+    return lines("wev", "wl_pointer] button") > before
+
+
+def strips(a, id_b, linked, far):
+    """KDE 5.27: strips along the edges, and nobody is asked."""
+    start("wev", ["stdbuf", "-oL", "wev"], WAYLAND_DISPLAY="wayland-try")
+    wait("program with the keyboard", lambda: lines("wev", "wl_keyboard] enter"))
+    a.cli("allow", id_b, "control")
+    check("nobody is asked: it captures", comes(lambda: capture(a).startswith("wayland"), 20), capture(a))
+    wait("link after the rights", linked)
+    for y in (90, 650) * int(sys.argv[2]):
+        came = cross(far, y)
+        check("it comes in where it left", came is not None and abs(came - y / (HEIGHT - 1)) < 0.01, f"{y} {came}")
+        check("what is typed goes there", typed(far, True))
+        time.sleep(0.6)
+        check("it comes home", hand.push(-4, lambda: not driving(), 5))
+        check("what is typed stays here", typed(far, False))
+    # KDE has no protocol for a mouse of ours. So the first click only opens the strip, and the next one gets through.
+    hand.to(1279, 300)
+    check("the edge can be clicked", comes(clicked, 3))
+    time.sleep(1)
+    hand.to(1200, 300)
+    hand.button(1)
+    check("with a held button it stays here", not hand.push(4, driving, 1))
+    hand.button(0)
+    check("without it, it crosses", hand.push(4, driving, 3))
+    lock(True)
+    check("KDE is locked: it is home", comes(lambda: not driving(), 5))
+    check("and the pointer stays there", cross(far, 300) is None)
+    lock(False)
+    check("it is unlocked: the pointer crosses", cross(far, 300) is not None)
+    a.process.kill()
+    a.process.wait()
+    check("Weave is killed: what is typed stays here", typed(far, False))
+
+
 def main():
     start("pipewire", ["pipewire"])
     kwin = start_kwin()
-    env = dict(WAYLAND_DISPLAY="wayland-try", QT_QUICK_BACKEND="software", KDE_FULL_SESSION="true", KDE_SESSION_VERSION="6")
+    version = os.environ["KDE_SESSION_VERSION"]
+    env = dict(WAYLAND_DISPLAY="wayland-try", QT_QUICK_BACKEND="software", KDE_FULL_SESSION="true", KDE_SESSION_VERSION=version)
     subprocess.run(["dbus-update-activation-environment", "XDG_CURRENT_DESKTOP=KDE", "XDG_SESSION_TYPE=wayland",
                     *(f"{k}={v}" for k, v in env.items())], check=True)
     a, b = Daemon("A", 1826, **env), Daemon("B", 1827, **far_screen())
@@ -310,6 +378,8 @@ def main():
     b.cli("allow", id_a, "be-controlled")
     a.cli("kvm", "place", id_b, "right")
     far = FarMouse(":77")
+    if version == "5":
+        return strips(a, id_b, linked, far)
 
     a.cli("allow", id_b, "control")
     answers([ESCAPE], lambda: "(" in capture(a))

@@ -222,12 +222,15 @@ impl Capture {
     }
 
     /// Watches these edges from now on. An error means that the capture no longer works.
-    pub async fn watch(&mut self, watch: &Watch) -> Result<(), Reason> {
+    pub fn watch(&mut self, watch: &Watch) -> Result<(), Reason> {
         match self {
             #[cfg(target_os = "linux")]
             Self::X11(c) => c.watch(watch).map_err(Reason::from),
             #[cfg(target_os = "linux")]
-            Self::Wayland(c) => c.watch(watch).await.map_err(Reason::from),
+            Self::Wayland(c) => {
+                c.watch(watch);
+                Ok(())
+            }
             #[cfg(target_os = "macos")]
             Self::MacOs(c) => c.watch(watch),
             #[cfg(windows)]
@@ -259,10 +262,10 @@ impl Capture {
     }
 
     /// The push does not count: the pointer moves freely again.
-    pub async fn let_go(&mut self) {
+    pub fn let_go(&mut self) {
         match self {
             #[cfg(target_os = "linux")]
-            Self::Wayland(c) => c.release().await,
+            Self::Wayland(c) => c.release(),
             #[cfg(test)]
             Self::Recording(r) => r.log("let go"),
             _ => {}
@@ -270,10 +273,10 @@ impl Capture {
     }
 
     /// What the other computer sent was injected just now.
-    pub async fn injected(&mut self) {
+    pub fn injected(&mut self) {
         match self {
             #[cfg(target_os = "linux")]
-            Self::Wayland(c) => c.injected().await,
+            Self::Wayland(c) => c.injected(),
             #[cfg(test)]
             Self::Recording(r) => r.injected.set(r.injected.get() + 1),
             _ => {}
@@ -304,10 +307,10 @@ impl Capture {
     }
 
     /// The answer to [`Captured::MissedRelease`] if nothing can be injected.
-    pub async fn cannot_repair(&mut self) {
+    pub fn cannot_repair(&mut self) {
         match self {
             #[cfg(target_os = "linux")]
-            Self::Wayland(c) => c.cannot_repair().await,
+            Self::Wayland(c) => c.cannot_repair(),
             #[cfg(test)]
             Self::Recording(r) => r.log("cannot repair"),
             _ => {}
@@ -315,12 +318,12 @@ impl Capture {
     }
 
     /// Gives all input back, with the pointer at `position` of `edge` where the system allows it.
-    pub async fn stop(&mut self, edge: Edge, position: f64) {
+    pub fn stop(&mut self, edge: Edge, position: f64) {
         match self {
             #[cfg(target_os = "linux")]
             Self::X11(c) => c.stop(edge, position),
             #[cfg(target_os = "linux")]
-            Self::Wayland(c) => c.stop(position).await,
+            Self::Wayland(c) => c.stop(position),
             #[cfg(target_os = "macos")]
             Self::MacOs(c) => c.stop(edge, position),
             #[cfg(windows)]

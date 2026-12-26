@@ -374,8 +374,8 @@ is the first one in the list below. The list of all is in the app and in `deskwe
 
 An edge opens only when both computers allow it, so the pointer never gets stuck there.
 
-Push the pointer against that edge for a moment, and it goes over, at the height where you push. From a computer with
-KDE Plasma 5 it always arrives in the middle for now. From one with GNOME 45 or 47 it does not go over, as these desktops cannot do that. Push it back the same way, or:
+Push the pointer against that edge for a moment, and it goes over, at the height where you push. From a computer
+with GNOME 45 or 47 it does not go over, as these desktops cannot do that. Push it back the same way, or:
 
 | Keys | What they do |
 |---|---|
@@ -400,8 +400,7 @@ there as always. That ends the control, and the pointer goes over. If `control` 
 computer there, only the control ends, and also while the other computer is in use at that moment, holds a key or a button, or has Scroll Lock on:
 then push for about half a second, and once more to go over. Both mice move the same pointer, so if the other one keeps pulling it away from the
 edge or makes wide jumps, turn Weave off for now instead: with a shortcut for `deskweave pause on`, or in the menu if you can reach it. Files that you drag stay here. This was tried on GNOME, KDE and sway.
-On KDE Plasma 5, the first key that the other computer sends during such a push can get lost, and one that it
-lets go can stay pressed here until it is pressed again. On GNOME, KDE Plasma 6, sway and the like neither happens. But if somebody over there types very fast (20 keys a second) while their pointer trembles at such an
+What the other computer types during such a push arrives. But if somebody over there types very fast (20 keys a second) while their pointer trembles at such an
 edge of a computer with GNOME, about 1 key in 100 gets lost, and 3 clicks in 100.
 
 After you have used your own mouse or the emergency keys, the other computer cannot come in for a second. If it comes in again soon after, against
@@ -449,9 +448,10 @@ when the first device gets it, and when Weave starts.
 On GNOME, a text or a window that you drag against the edge stays on this computer, and a file does
 unless you [allowed that](#dragging-files-over-the-edge). The pointer may cross for a moment, and comes back when you let go. For that, allow `be-controlled` too,
 for at least one device: without it, what you let go at the edge can hang on the pointer until the
-next click. On sway, labwc and the like the pointer does not cross while a mouse button is held.
+next click. On sway, labwc, KDE Plasma 5 and the like the pointer does not cross while a mouse button is held.
 
-On sway, labwc and the like you can click, scroll and drag at an edge that leads to another computer, as at any other. The pointer
+On sway, labwc and the like you can click, scroll and drag at an edge that leads to another computer, as at any other. On KDE Plasma
+5.27 the first click there only opens the edge for half a second, and the next one arrives. The pointer
 also goes over while a program covers the whole screen, unless it is a lock screen that uses the desktop's own lock. If a screen
 is plugged in on sway while the pointer is away, it comes home, but sway gives the keys to the new, empty workspace until you click.
 
@@ -459,7 +459,7 @@ On KDE Plasma 6 the pointer goes over the edge with a file, a text or a window. 
 computer. That needs `be-controlled` as well, for at least one device. Without it a file or a text stays on the pointer: Escape frees it.
 
 To cross only while a key is held, set `"crossModifier"` in the `kvm` part of `config.json` to
-`control`, `alt`, `shift` or `super`, and restart Weave. On sway, labwc and the like, what you type while the pointer lies at the edge
+`control`, `alt`, `shift` or `super`, and restart Weave. On sway, labwc, KDE Plasma 5 and the like, what you type while the pointer lies at the edge
 then goes nowhere: the desktop says only to who has the keyboard whether that key is held.
 
 If Control and Command (on Linux Ctrl and Super) lie where you do not expect them when another

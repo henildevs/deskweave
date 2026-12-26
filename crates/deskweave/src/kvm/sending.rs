@@ -332,7 +332,7 @@ impl KvmManager {
             return;
         }
         if watch != self.sending.watch {
-            let result = self.sending.capture.watch(&watch).await;
+            let result = self.sending.capture.watch(&watch);
             self.sending.watch = watch;
             if let Err(e) = result {
                 let _ = self.ctl_tx.send(KvmCtl::CaptureFailed(e));
@@ -447,7 +447,7 @@ impl KvmManager {
                     && driven.mouse.moved(dx, dy, now)
                 {
                     self.take_back("the mouse here was moved", now).await;
-                    self.sending.capture.let_go().await;
+                    self.sending.capture.let_go();
                 }
             }
             Captured::Event(kind) => self.on_input(kind, now).await,
@@ -488,7 +488,7 @@ impl KvmManager {
         self.apply_now(&[InjectOp::Button { code, pressed }]).await;
         if self.backend.reason().is_some() {
             debug!("kvm: home cannot be told");
-            self.sending.capture.cannot_repair().await;
+            self.sending.capture.cannot_repair();
         } else {
             self.sending.pressed = Some(code);
         }
@@ -537,7 +537,7 @@ impl KvmManager {
         }
         let end = tokio::time::Instant::now() + GOES_HOME;
         if self.sending.capture.is_away() {
-            self.sending.capture.let_go().await;
+            self.sending.capture.let_go();
         }
         while self.sending.capture.is_away() {
             let next = tokio::time::timeout_at(end, self.sending.capture.next());
@@ -549,7 +549,7 @@ impl KvmManager {
 
     pub(super) async fn apply_waiting(&mut self) {
         if !self.sending.waiting.is_empty() {
-            self.sending.capture.injected().await;
+            self.sending.capture.injected();
         }
         for op in std::mem::take(&mut self.sending.waiting) {
             // As in `give_release`.
@@ -628,7 +628,7 @@ impl KvmManager {
     ) {
         if !self.sending.watch.open.contains(&edge) {
             // Sending was turned off or the device was unpaired during the push.
-            self.sending.capture.let_go().await;
+            self.sending.capture.let_go();
             return;
         }
         // Windows does not tell which keys are pressed at home, but that Scroll Lock is on. Then the app has to say why
@@ -645,7 +645,7 @@ impl KvmManager {
         }
         match self.sending.crossing.motion(edge, outward, held, now) {
             Step::Pushing => {}
-            Step::Idle => self.sending.capture.let_go().await,
+            Step::Idle => self.sending.capture.let_go(),
             Step::Cross => self.cross(edge, position, held, now).await,
         }
     }
@@ -654,7 +654,7 @@ impl KvmManager {
         if let Err(e) = self.drive(edge, position, held, None, now).await {
             let device = self.sending.neighbour(edge).cloned();
             self.say_why(device.as_deref(), &e);
-            self.sending.capture.let_go().await;
+            self.sending.capture.let_go();
         }
     }
 
@@ -679,19 +679,19 @@ impl KvmManager {
             if driven.mouse.moved(outward, 0.0, now) {
                 self.take_back("the mouse here was pushed against the edge", now)
                     .await;
-                self.sending.capture.let_go().await;
+                self.sending.capture.let_go();
             }
             return;
         }
         match self.sending.crossing.motion(edge, outward, held, now) {
             Step::Pushing => {}
-            Step::Idle => self.sending.capture.let_go().await,
+            Step::Idle => self.sending.capture.let_go(),
             Step::Cross => {
                 self.take_back("the mouse here was pushed against the edge", now)
                     .await;
                 match self.sending.watch.open.contains(&edge) {
                     true => self.cross(edge, position, held, now).await,
-                    false => self.sending.capture.let_go().await,
+                    false => self.sending.capture.let_go(),
                 }
             }
         }
@@ -733,7 +733,7 @@ impl KvmManager {
         };
         let step = self.sending.crossing.motion(edge, outward, held, now);
         if step == Step::Idle && !self.sending.carry.is_asked() {
-            self.sending.capture.let_go().await;
+            self.sending.capture.let_go();
         }
         if step == Step::Cross
             && let Some(device) = self.sending.neighbour(edge).cloned()
@@ -801,7 +801,7 @@ impl KvmManager {
             Err(e) if e.why.is_none() => debug!("kvm: a drag stays here: {}", e.text),
             Err(e) => self.files_stay(Some(device), &e),
         }
-        self.sending.capture.let_go().await;
+        self.sending.capture.let_go();
     }
 
     #[cfg(feature = "drag")]
@@ -914,7 +914,7 @@ impl KvmManager {
         if let Some((clicks, _)) = carried
             && !self.sending.capture.still_held(clicks)
         {
-            self.sending.capture.stop(edge, position).await;
+            self.sending.capture.stop(edge, position);
             self.close_unused_lane();
             return Err("the button was let go".into());
         }
@@ -992,7 +992,7 @@ impl KvmManager {
         let leave = Packet::kvm(packet::TYPE_KVM_LEAVE, d.drive.route(), json!({}));
         self.send_tls(&d.device, leave);
         let position = position.unwrap_or(d.position);
-        self.sending.capture.stop(d.edge, position).await;
+        self.sending.capture.stop(d.edge, position);
         self.sending.crossing.arrived(Some(d.edge), Instant::now());
         self.sending.locked = false;
         self.mark();
@@ -1198,7 +1198,7 @@ impl KvmManager {
     /// The other computer sends something. It may come back to us late, so what was pushed here before
     /// does not count any more: else its motion alone could be a hand's, bit by bit.
     pub(super) async fn before_injected(&mut self) {
-        self.sending.capture.injected().await;
+        self.sending.capture.injected();
         for edge in EDGES {
             self.sending.crossing.left(edge);
         }
