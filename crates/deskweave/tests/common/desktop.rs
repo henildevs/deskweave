@@ -101,6 +101,7 @@ impl Desktop {
             r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
              "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
             <busconfig><type>session</type><listen>unix:path={0}/bus</listen><auth>EXTERNAL</auth>
+            <servicedir>{0}</servicedir>
             <policy context="default"><allow send_destination="*" eavesdrop="true"/>
             <allow eavesdrop="true"/><allow own="*"/></policy>
             </busconfig>"#,
@@ -114,6 +115,13 @@ impl Desktop {
             log: Arc::default(),
             service: None,
         }
+    }
+
+    /// From now on the bus can start this one, as each real portal. Only who has the name already can be reached.
+    pub fn knows(&self, name: &str) {
+        let service = format!("[D-BUS Service]\nName={name}\nExec=/bin/false\n");
+        let file = self.dir.path().join(format!("{name}.service"));
+        fs::write(file, service).expect("write the service");
     }
 
     /// Nobody keeps a connection.

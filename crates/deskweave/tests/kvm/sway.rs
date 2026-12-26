@@ -1963,3 +1963,64 @@ fn sway_that_ends_is_noticed_at_once() {
     assert_eq!(desk.status()["why"], "desktop_ended");
     assert_eq!(desk.status()["sessions"], json!([]));
 }
+
+/// So it is with KDE 5.27: its portal knows nothing of this. Where the portal is only gone, KDE may have said no before, and
+/// nothing else is tried. Phosh names itself after GNOME, but there is no GNOME that could answer.
+#[cfg(feature = "kvm-portal")]
+#[test]
+fn sway_as_a_kde_or_a_gnome_whose_portal_has_no_such_part_gets_strips() {
+    let Some(_guard) = alone("sway_as_a_kde") else {
+        return;
+    };
+    let tmp = DaemonGuard::new_temp();
+    let sway = Sway::start(tmp.path(), ONE);
+    for (name, is_there, wanted) in [
+        ("KDE", true, "wayland"),
+        ("KDE", false, "none"),
+        ("Phosh:GNOME", false, "wayland"),
+    ] {
+        let desktop = common::desktop::Desktop::without_service();
+        desktop.knows("org.freedesktop.portal.Desktop");
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let (ready, is_ready) = std::sync::mpsc::channel();
+        let address = desktop.address();
+        let portal = std::thread::spawn(move || {
+            common::desktop::runtime().block_on(async {
+                let portal = zbus::connection::Builder::address(address.as_str())
+                    .and_then(|b| b.name("org.freedesktop.portal.Desktop"))
+                    .and_then(|b| {
+                        b.serve_at("/org/freedesktop/portal/desktop", zbus::fdo::ObjectManager)
+                    });
+                let portal = match is_there {
+                    true => Some(portal.expect("a portal").build().await.expect("the bus")),
+                    false => None,
+                };
+                ready.send(()).expect("the test waits");
+                let _ = stopped.await;
+                drop(portal);
+            });
+        });
+        is_ready.recv().expect("the portal");
+        let options = DaemonOptions {
+            allow: &["control"],
+            wayland_display: Some(sway.socket.clone()),
+            env: vec![
+                ("XDG_CURRENT_DESKTOP", name.to_owned()),
+                ("DBUS_SESSION_BUS_ADDRESS", desktop.address()),
+            ],
+            ..DaemonOptions::default()
+        };
+        let daemon = DaemonGuard::start(options);
+        let peer = PairedPeer::connect_and_pair(&daemon, "3123456789abcdef0123456789abcdef");
+        let placed = daemon.run_cli(&["kvm", "place", &peer.id, "right"]);
+        assert!(placed.status.success(), "{placed:?}");
+        wait_until(&format!("{name} has chosen {wanted}"), || {
+            let status = get_kvm_status(&daemon);
+            status["capture"] == wanted
+                && (wanted == "wayland" || status["captureWhy"] == "not_possible")
+        });
+        drop(daemon);
+        let _ = stop.send(());
+        portal.join().expect("the portal");
+    }
+}

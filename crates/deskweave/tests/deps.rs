@@ -30,9 +30,6 @@ const ALLOWED: &[&str] = &[
     "objc2",
     "objc2-foundation",
     "objc2-app-kit",
-    "input-event",
-    "input-capture",
-    "futures-core",
     "core-graphics",
     "core-foundation",
     "zbus",
@@ -97,7 +94,14 @@ fn daemon_dependencies_are_allowlisted() {
 fn what_must_not_come_back_is_not_in_the_lockfile() {
     let lock_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock");
     let contents = fs::read_to_string(&lock_path).expect("read Cargo.lock");
-    let forbidden = ["aws-lc-rs", "aws-lc-sys", "cmake", "input-emulation"];
+    let forbidden = [
+        "aws-lc-rs",
+        "aws-lc-sys",
+        "cmake",
+        "input-capture",
+        "input-emulation",
+        "input-event",
+    ];
     for line in contents.lines() {
         let trimmed = line.trim();
         for name in forbidden {
@@ -110,7 +114,7 @@ fn what_must_not_come_back_is_not_in_the_lockfile() {
     }
 }
 
-/// `input-capture` brings one too. Another version here would link a second D-Bus stack.
+/// Another version would link a second D-Bus stack.
 #[test]
 fn the_lockfile_has_one_zbus() {
     let lock_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock");

@@ -10,7 +10,6 @@ use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
-use input_event::{Event, KeyboardEvent, PointerEvent};
 use tokio::io::unix::AsyncFd;
 use tokio::time::timeout;
 use wayland_client::protocol::wl_buffer::WlBuffer;
@@ -44,10 +43,11 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_man
 use wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1;
 
 use super::crossing::{PUSH_GAP, desktop, outer_edges, outward, position};
+use super::lane::{EventKind, ScrollAxis};
 use super::receiver::{Edge, ScreenRect};
 use super::service::wait_deadline;
 use super::virtual_input::{in_memory, plain, scroll};
-use super::wayland_capture::Told;
+use super::wayland_capture::{Input, Told};
 use super::wire::{Screens, flush, socket_of, step, sync, text};
 
 const ANSWER: Duration = Duration::from_secs(3);
@@ -88,6 +88,7 @@ struct Strip {
     told: (u32, u32),
     /// No screen shows it, so what comes then is not for us.
     is_hidden: bool,
+    since: Instant,
 }
 
 impl Strip {
@@ -155,6 +156,8 @@ enum Done {
     /// The keyboard went back for a moment.
     Keys,
     GiveBack,
+    /// A strip got the keyboard and had not asked.
+    NotAsked,
 }
 
 /// What the desktop has, and what it told.
@@ -239,12 +242,11 @@ fn is_synced(desk: &mut Desk) -> &mut bool {
 }
 
 impl Strips {
-    /// `None`: this desktop does not have what it takes.
-    pub async fn open() -> Result<Option<Self>, String> {
+    pub async fn open() -> Result<Self, String> {
         Self::on(Connection::connect_to_env().map_err(text)?).await
     }
 
-    async fn on(conn: Connection) -> Result<Option<Self>, String> {
+    async fn on(conn: Connection) -> Result<Self, String> {
         let socket = socket_of(&conn)?;
         let mut queue = conn.new_event_queue();
         let mut desk = Desk::new(conn.clone(), queue.handle());
@@ -259,12 +261,15 @@ impl Strips {
         timeout(ANSWER, start)
             .await
             .map_err(|_| "the desktop does not answer")??;
-        Ok(desk.is_possible().then_some(Self {
+        if let Some(what) = desk.lacks() {
+            return Err(format!("this desktop has no {what}"));
+        }
+        Ok(Self {
             conn,
             socket,
             queue,
             desk,
-        }))
+        })
     }
 
     /// `needs_key`: one has to be held to cross. See [`Self::take_keys`].
@@ -399,15 +404,20 @@ impl Desk {
         }
     }
 
-    fn is_possible(&self) -> bool {
-        self.seat.is_some()
-            && self.compositor.is_some()
-            && self.shm.is_some()
-            && self.viewporter.is_some()
-            && self.layers.is_some()
-            && self.constraints.is_some()
-            && self.relatives.is_some()
-            && self.screens.are_told()
+    /// What this takes, and the desktop does not have.
+    fn lacks(&self) -> Option<&'static str> {
+        let needs = [
+            ("zwlr_layer_shell_v1", self.layers.is_some()),
+            ("zwp_pointer_constraints_v1", self.constraints.is_some()),
+            ("zwp_relative_pointer_manager_v1", self.relatives.is_some()),
+            ("wp_viewporter", self.viewporter.is_some()),
+            ("wl_seat", self.seat.is_some()),
+            ("wl_compositor", self.compositor.is_some()),
+            ("wl_shm", self.shm.is_some()),
+            ("zxdg_output_manager_v1", self.screens.are_told()),
+        ];
+        let lacks = needs.into_iter().find(|(_, is_there)| !is_there);
+        lacks.map(|(name, _)| name)
     }
 
     fn strip(&self, id: u32) -> Option<&Strip> {
@@ -480,7 +490,13 @@ impl Desk {
             view,
             told: (0, 0),
             is_hidden: false,
+            since: Instant::now(),
         };
+        if self.open.is_some() {
+            let nothing = compositor.create_region(&self.qh, ());
+            strip.surface.set_input_region(Some(&nothing));
+            nothing.destroy();
+        }
         strip.lie();
         // Also where a panel lies.
         strip.layer.set_exclusive_zone(-1);
@@ -502,17 +518,36 @@ impl Desk {
     /// All was given back, and the desktop has worked it off. But KWin 5.27 leaves the keyboard to a strip until that is gone,
     /// and niri for a moment.
     fn is_home(&mut self) {
-        let id = self.focus.take();
-        if let Some(at) = self.strips.iter().position(|s| Some(s.id) == id) {
-            let strip = self.strips.swap_remove(at);
-            self.is_put_back = self.inside.as_ref().is_some_and(|i| i.strip == strip.id);
-            self.end(strip);
-            self.stale = true;
+        if self.renew() {
             self.conn.display().sync(&self.qh, Done::GiveBack);
             return;
         }
         self.back = None;
         self.ready.push_back(Told::Home);
+    }
+
+    /// Another strip instead of the one with the keyboard, if one has it.
+    fn renew(&mut self) -> bool {
+        let id = self.focus.take();
+        let Some(at) = self.strips.iter().position(|s| Some(s.id) == id) else {
+            return false;
+        };
+        let strip = self.strips.swap_remove(at);
+        self.is_put_back = self.inside.as_ref().is_some_and(|i| i.strip == strip.id);
+        self.end(strip);
+        self.stale = true;
+        true
+    }
+
+    /// KWin 5.27 gives the keyboard to a strip that is clicked, and to one that had it before a lock. Then no program gets
+    /// what is typed. A desktop that gives it to each new strip keeps it so, as else this would never end.
+    fn not_asked(&mut self) {
+        let is_clicked = self.open.is_some();
+        let is_it = |s: &Strip| is_clicked || s.since.elapsed() > OPEN;
+        let strip = self.focus.and_then(|id| self.strip(id));
+        if self.taken.is_none() && self.back.is_none() && strip.is_some_and(is_it) {
+            self.renew();
+        }
     }
 
     /// The pointer cannot be on this one any more.
@@ -695,14 +730,7 @@ impl Desk {
 
     fn give_back(&mut self) {
         self.is_pushing = false;
-        // What is for nobody any more. A key is not forgotten: see `Captured::Swallowed`.
-        self.ready.retain(|told| {
-            !matches!(told, Told::Begin(_) | Told::Input(_))
-                || matches!(
-                    told,
-                    Told::Input(Event::Keyboard(KeyboardEvent::Key { .. }))
-                )
-        });
+        self.ready.retain(Told::stays);
         let Some(taken) = self.taken.take() else {
             return;
         };
@@ -736,9 +764,9 @@ impl Desk {
     }
 
     /// Input of a push, or for the other computer.
-    fn input(&mut self, event: Event) {
+    fn input(&mut self, input: Input) {
         if self.is_pushing || self.taken.is_some() {
-            self.ready.push_back(Told::Input(event));
+            self.ready.push_back(Told::Input(input));
         }
     }
 
@@ -836,8 +864,7 @@ impl Desk {
         if self.needs_key && self.taken.as_ref().is_none_or(|t| !t.has_keys) {
             return;
         }
-        let motion = PointerEvent::Motion { time: 0, dx, dy };
-        self.input(Event::Pointer(motion));
+        self.input(Input::Motion { dx, dy });
     }
 
     fn on_pointer(&mut self, event: wl_pointer::Event) {
@@ -882,13 +909,11 @@ impl Desk {
                     self.given.retain(|given| *given != button);
                     return;
                 }
-                let state = u32::from(state == ButtonState::Pressed);
-                self.give_button(time, button, state != 0);
-                self.input(Event::Pointer(PointerEvent::Button {
-                    time: 0,
-                    button,
-                    state,
-                }));
+                let pressed = state == ButtonState::Pressed;
+                self.give_button(time, button, pressed);
+                if let Some(input) = Input::button(button, pressed) {
+                    self.input(input);
+                }
             }
             E::Axis {
                 time,
@@ -915,18 +940,14 @@ impl Desk {
                 if self.ours != Some(self.turned_at) {
                     self.give_wheel(turned);
                 }
-                for (axis, (value, clicks)) in (0..).zip(turned) {
+                let axes = [ScrollAxis::Vertical, ScrollAxis::Horizontal];
+                for (axis, (value, v120)) in axes.into_iter().zip(turned) {
                     // A wheel tells both.
-                    let event = match (clicks, value) {
+                    self.input(Input::Event(match (v120, value) {
                         (0, 0.0) => continue,
-                        (0, value) => PointerEvent::Axis {
-                            time: 0,
-                            axis,
-                            value,
-                        },
-                        (value, _) => PointerEvent::AxisDiscrete120 { axis, value },
-                    };
-                    self.input(Event::Pointer(event));
+                        (0, value) => EventKind::ScrollSmooth { axis, value },
+                        (v120, _) => EventKind::Scroll { axis, v120 },
+                    }));
                 }
             }
             _ => {}
@@ -939,6 +960,10 @@ impl Desk {
             E::Enter { surface, .. } => {
                 let strip = self.strips.iter().find(|s| s.surface == *surface);
                 self.focus = strip.map(|s| s.id);
+                if self.focus.is_some() && self.taken.is_none() {
+                    // The click that brought it comes before the answer, and opens the strips.
+                    self.conn.display().sync(&self.qh, Done::NotAsked);
+                }
             }
             E::Leave { .. } => self.focus = None,
             _ => {}
@@ -969,31 +994,17 @@ impl Desk {
                 state: WEnum::Value(state),
                 ..
             } => {
-                let state = u8::from(state != wl_keyboard::KeyState::Released);
+                let pressed = state != wl_keyboard::KeyState::Released;
                 if taken.held != 0 {
                     taken.held &= !modifier(key);
                 }
-                let key = KeyboardEvent::Key {
-                    time: 0,
-                    key,
-                    state,
-                };
-                self.input(Event::Keyboard(key));
+                if let Some(input) = Input::key(key, pressed) {
+                    self.input(input);
+                }
             }
-            E::Modifiers {
-                mods_depressed: depressed,
-                mods_latched: latched,
-                mods_locked: locked,
-                group,
-                ..
-            } => {
-                let modifiers = KeyboardEvent::Modifiers {
-                    depressed: depressed | taken.held,
-                    latched,
-                    locked,
-                    group,
-                };
-                self.input(Event::Keyboard(modifiers));
+            E::Modifiers { mods_depressed, .. } => {
+                let bits = mods_depressed | taken.held;
+                self.input(Input::Modifiers(bits));
             }
             _ => {}
         }
@@ -1117,6 +1128,7 @@ on!(WlCallback, Done, |desk, _callback, _event, done| {
         Done::Lock => desk.lock_again(),
         Done::Keys => desk.kept_keys(),
         Done::GiveBack => desk.is_home(),
+        Done::NotAsked => desk.not_asked(),
     }
 });
 
@@ -1198,7 +1210,7 @@ pub(super) mod tests {
 
     /// They have just given all back, and the desktop has not answered yet.
     pub(in crate::kvm) async fn that_gave_back() -> Strips {
-        let mut strips = strips("").await.expect("strips");
+        let mut strips = strips("").await.expect("it opens");
         let desk = &mut strips.desk;
         desk.conn.display().sync(&desk.qh, Done::GiveBack);
         desk.back = Some(Instant::now() + LIMIT);
@@ -1206,10 +1218,9 @@ pub(super) mod tests {
     }
 
     /// On a desktop that has all they need but this, and only answers that it has done all.
-    async fn strips(lacks: &str) -> Option<Strips> {
+    async fn strips(lacks: &str) -> Result<Strips, String> {
         let names = NEEDS.into_iter().filter(|name| *name != lacks);
-        let opened = Strips::on(desktop(names.collect()).0).await;
-        opened.expect("it answers")
+        Strips::on(desktop(names.collect()).0).await
     }
 
     const NEEDS: [&str; 8] = [
@@ -1223,12 +1234,13 @@ pub(super) mod tests {
         "zxdg_output_manager_v1",
     ];
 
-    /// Without one of these there would be no strip, and nobody would say so.
+    /// Without one of these there is no strip, and the app says what is missing.
     #[tokio::test]
-    async fn a_desktop_that_lacks_something_gets_no_strips() {
-        assert!(strips("").await.is_some());
+    async fn a_desktop_that_lacks_something_is_told() {
+        assert!(strips("").await.is_ok());
         for lacks in NEEDS {
-            assert!(strips(lacks).await.is_none(), "without {lacks}");
+            let words = format!("this desktop has no {lacks}");
+            assert_eq!(strips(lacks).await.err(), Some(words));
         }
     }
 }

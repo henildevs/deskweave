@@ -799,6 +799,9 @@ jobs:
       - run: sudo modprobe vgem || { sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)" && sudo modprobe vgem; }
       # KDE Plasma 6.8, in a container. Here, because it needs the same program and the same changes.
       - run: scripts/kde-desktop-test.sh target/interop
+      # KDE Plasma 5.27, which has no portal for this.
+      - run: scripts/kde-desktop-test.sh target/interop
+        env: { IMAGE: "ubuntu@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09" }
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: rust-toolchain.toml
