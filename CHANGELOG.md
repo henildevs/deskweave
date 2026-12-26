@@ -18,6 +18,12 @@
 - The page with the code shows how much time is left.
 - "Quit Weave" says that this computer cannot be reached then.
 
+**Which computer went, and which is back**
+
+- On Linux and Windows a short message now says when one of your computers has gone ("MacBook is not here any more"), and when it is back. A gap of less
+  than 15 seconds says nothing, and phones never do. If your pointer was over there, you hear at once that it is back here. To turn it off: "Say who goes and
+  comes back" in the settings, or `deskweave feature off arrivals`.
+
 **When your mouse is at a computer with GNOME or KDE**
 
 - When your mouse is at a computer with GNOME 51.0 or 51.1:

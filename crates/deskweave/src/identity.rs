@@ -132,6 +132,7 @@ pub struct Config {
     pub announce_to: Vec<String>,
     pub mdns: bool,
     pub icon: bool,
+    pub arrivals: bool,
     pub clipboard: ClipboardConfig,
     pub files: FilesConfig,
     pub kvm: KvmConfig,
@@ -150,6 +151,7 @@ impl Default for Config {
             announce_to: Vec::new(),
             mdns: true,
             icon: true,
+            arrivals: true,
             clipboard: ClipboardConfig::default(),
             files: FilesConfig::default(),
             kvm: KvmConfig::default(),
@@ -205,6 +207,8 @@ struct ConfigFile {
     mdns: bool,
     #[serde(default = "default_on")]
     icon: bool,
+    #[serde(default = "default_on")]
+    arrivals: bool,
     #[serde(default)]
     clipboard: ClipboardConfigFile,
     #[serde(default)]
@@ -453,6 +457,7 @@ fn load_or_create_config(config_dir: &Path, device_id: &str) -> Result<Config, I
         announce_to: parsed.announce_to,
         mdns: parsed.mdns,
         icon: parsed.icon,
+        arrivals: parsed.arrivals,
         clipboard: ClipboardConfig {
             sync: parsed.clipboard.sync,
             send_concealed: parsed.clipboard.send_concealed,
@@ -502,6 +507,7 @@ pub fn save_section(
         "paused" => serde_json::json!(config.paused),
         "mdns" => serde_json::json!(config.mdns),
         "icon" => serde_json::json!(config.icon),
+        "arrivals" => serde_json::json!(config.arrivals),
         "clipboard" => serde_json::json!({
             "sync": config.clipboard.sync,
             "sendConcealed": config.clipboard.send_concealed,
