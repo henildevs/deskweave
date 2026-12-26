@@ -3,6 +3,7 @@
 //! Which computer went and which is back: when that is worth a pop-up, and what it says. The rules are in
 //! `docs/plan/18c-comes-and-goes.md`.
 
+#[cfg(target_os = "linux")]
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
@@ -22,6 +23,7 @@ pub struct News {
     pub title: String,
     pub body: String,
     /// It is about files, and these are here. `None`: it is about a computer.
+    #[cfg(target_os = "linux")]
     pub files: Option<Vec<PathBuf>>,
 }
 
@@ -187,6 +189,7 @@ impl Arrivals {
                 number: 1 + LAST.fetch_add(1, Relaxed),
                 title: [before, &names, after[0], after[1]].concat(),
                 body: body.to_owned(),
+                #[cfg(target_os = "linux")]
                 files: None,
             };
         }

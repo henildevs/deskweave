@@ -164,7 +164,7 @@ impl Icon {
     fn show_pop_up(&mut self) {
         if self.arrivals.is_new(self.told_arrivals) {
             self.told_arrivals = self.arrivals.number;
-            let body = [&*self.arrivals.title, self.arrivals.body].join("\n");
+            let body = [&*self.arrivals.title, &*self.arrivals.body].join("\n");
             return self.pop_up("", body);
         }
         let Some(request) = self.told.next(&self.requests) else {
@@ -258,7 +258,8 @@ mod tests {
         };
         let news = |ids: &[&str], number, title: &str| {
             let mut view = view(ids);
-            (view.arrivals.number, view.arrivals.body) = (number, "Some files did not arrive.");
+            view.arrivals.number = number;
+            view.arrivals.body = "Some files did not arrive.".to_owned();
             view.arrivals.title = title.to_owned();
             view
         };

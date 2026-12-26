@@ -499,9 +499,7 @@ mod tests {
             ),
         ] {
             let mut desk = beside();
-            let device =
-                json!({ "id": "b", "name": "laptop", "paired": true, "connected": connected });
-            desk.all["devices"] = json!([device]);
+            desk.first()["connected"] = json!(connected);
             desk.hears("files", json!({ "transfers": [] }));
             let transfer = |id, state: &str| {
                 json!({ "id": id, "direction": "in", "device": "b", "kind": "file", "state": state,
@@ -511,6 +509,7 @@ mod tests {
             let all: Vec<_> = rest.into_iter().chain([transfer(7, "failed")]).collect();
             desk.hears("files", json!({ "transfers": all }));
             let says = desk.bar.take().expect("it says so").text;
+            let says = says.replace(['\u{2068}', '\u{2069}'], "");
             assert!(says.starts_with(begins), "{why} {connected}: {says}");
         }
     }
