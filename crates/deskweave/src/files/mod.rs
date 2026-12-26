@@ -368,6 +368,8 @@ struct Transfer {
     is_told: bool,
     /// Somebody has said that it waits for its device, or sees it. Once for a job.
     is_wait_told: bool,
+    /// A pop-up has said it. So one says the end, too, whoever else would have.
+    is_wait_said: bool,
     what: What,
     /// Only while files are sent. It ends with this.
     sending: Option<send::Sending>,
@@ -439,6 +441,7 @@ impl State {
             error: None,
             is_told: false,
             is_wait_told: false,
+            is_wait_said: false,
             what,
             sending: None,
         });
@@ -595,8 +598,12 @@ impl State {
             t.error = error;
             t.sending = None;
             // Who sends sees that it goes, and who stops it knows it.
-            t.is_told |= progress == Progress::Cancelled
-                || (progress == Progress::Done && t.direction == Out && !t.is_wait_told);
+            t.is_told = match progress {
+                Progress::Cancelled => true,
+                _ if t.is_wait_said => false,
+                Progress::Done if t.direction == Out => true,
+                _ => t.is_told,
+            };
             if let What::Files(batch) = &mut t.what {
                 batch.name = None;
                 batch.waiting = 0;
@@ -762,7 +769,7 @@ impl State {
             }
             let at = Some(batch.last_end + away).max(from);
             if at <= Some(Instant::now()) {
-                t.is_wait_told = true;
+                (t.is_wait_told, t.is_wait_said) = (true, true);
                 return Ok(Dropped::of(t).map(|files| (t.device.clone(), false, files)));
             }
             next = next.into_iter().chain(at).min();
@@ -1851,12 +1858,14 @@ impl Files {
     }
 
     /// What [`Files::dropped`] has found, by its number. `None`: it has ended, and so many others after it that
-    /// the list has forgotten it. What still goes on is never forgotten.
+    /// the list has forgotten it. What still goes on is never forgotten. Or a pop-up has said that it waits, which then says
+    /// its end, too.
     #[cfg(all(target_os = "linux", feature = "icon", feature = "drag"))]
     pub fn found(&self, id: u64) -> Option<Dropped> {
         let mut state = self.state.borrow_mut();
         state.end_overdue(self.batch_gap);
-        let transfer = state.transfers.iter().find(|t| t.id == id)?;
+        let mut all = state.transfers.iter();
+        let transfer = all.find(|t| t.id == id && !t.is_wait_said)?;
         state.whole(transfer)
     }
 
@@ -2346,9 +2355,22 @@ mod tests {
         assert_eq!((&*told.0, told.1, told.2.id), ("a", false, id));
         assert!(matches!(state.untold_wait(now, None), Ok(None)), "once");
         assert!(!state.has_news("a"));
-        // Who heard that it waits also hears that it arrived.
-        state.end(id, Progress::Done, None);
-        assert!(state.has_news("a"));
+        // Who heard that it waits also hears that it arrived, also if the pop-up of a drag wanted to say that. Who only
+        // saw it in the app does not.
+        for (is_said, end, told) in [
+            (true, Progress::Done, true),
+            (true, Progress::Failed, true),
+            (true, Progress::Cancelled, false),
+            (false, Progress::Done, false),
+            (false, Progress::Failed, false),
+        ] {
+            let mut state = State::default();
+            let id = waiting(&mut state, true);
+            let it = state.transfers.back_mut().expect("it");
+            (it.is_told, it.is_wait_told, it.is_wait_said) = (true, true, is_said);
+            state.end(id, end, None);
+            assert_eq!(state.has_news("a"), told, "{is_said} {end:?}");
+        }
     }
 
     /// Both are due at the same moment, and files to the same device had failed before.
