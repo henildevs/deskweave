@@ -1361,9 +1361,12 @@ fn sway_a_lock_screen_takes_all_of_it_back() {
     desk.place("right");
     for _ in 0..rounds() {
         desk.cross(200);
+        desk.until("no keyboard");
         let lock = (desk.lock)(true);
         desk.sent();
         desk.is_home();
+        // The lock screen has the keyboard only with its first picture.
+        desk.until("held 0 on 0");
         // Only the keyboard: labwc 0.7.1 never lets a lock screen have the pointer, also without us.
         desk.type_key(D, true);
         desk.type_key(D, false);
