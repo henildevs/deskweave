@@ -506,7 +506,8 @@ holds changed copies of other people's packages, each with its licence and the r
     **On GNOME 45 and 47 watching the edges is not possible** (plan 04g, step 2): 47 stands still when a second session begins. A GNOME that is newer than all that were tried is taken for the newest one.
     **Before GNOME 48** (tried on 46) a keyboard that comes anew is another layout, and the session goes on; only a pointer that comes anew is another screen.
     A session that is not needed any more is turned off (`Disable`) and not closed, and its connection stays as long as Weave runs, so that the layout can be changed
-    then. It cannot be used again. Each new one needs a yes of the user, so there are few: at most 28 KiB each here. While nobody is there the capture stays open: it shows no sign.
+    then. It cannot be used again. Each new one needs a yes of the user, so there are few: at most 28 KiB each here. While nobody is there the capture stays open: it shows no sign. Its edges stay set, too:
+    after a list without edges a session takes nothing any more, also when they are set again (tried on 46, 0 of 30).
     On GNOME 51 a file or a text that is dragged to the edge can hang until the next click, with every way that was tried (`docs/plan/04g-own-capture-everywhere.md`).
   - **KDE Plasma 6 has our own capture** (plan 04g, step 1), through the same portal as GNOME. Plasma 6.3 does not say which edge the pointer touched, so it is the nearest one.
     Only a KDE whose portal has no such part at all (5.27) is left to the library, which lays strips along the edges there and asks nobody. After a no, or when the portal is silent or gone, nothing else is tried.
