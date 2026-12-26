@@ -17,8 +17,8 @@
 - On Linux with X11, the pointer comes home when the screen of your computer locks. With GNOME on X11 the screen does not lock while the pointer is at
   another computer: there, bring it home before you leave.
 - On a Mac, the pointer comes home sooner when the screen locks.
-- When you turn off that copied passwords go to your other devices, pictures that are on their way stop at once, too. Before, they could be fetched for up
-  to half a minute more.
+- After you turn off sending of passwords, the last copied one is forgotten, too, and pictures on their way stop at once. A password that its password
+  manager clears from the clipboard is also forgotten.
 
 ## 0.2.1
 

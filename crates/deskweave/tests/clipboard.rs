@@ -914,6 +914,14 @@ fn concealed_skipped_then_allowed() {
         .recv_type(Duration::from_secs(5), packet::TYPE_CLIPBOARD)
         .expect("concealed item sent once sendConcealed is true");
     assert_eq!(pkt.body_str("content"), Some(secret2));
+
+    assert!(
+        d.ipc_call("clipboard", json!({ "sendConcealed": false }))
+            .ok
+    );
+    let later = paired(&d, "45454545454545454545454545454545", "ClipPeer4b");
+    let got = later.recv_type(Duration::from_millis(700), packet::TYPE_CLIPBOARD_CONNECT);
+    assert!(got.is_none(), "it is forgotten");
     d.stop();
     assert!(!d.stderr_text().contains(secret1));
     assert!(!d.stderr_text().contains(secret2));
@@ -1195,6 +1203,9 @@ fn a_picture_cannot_be_fetched_when_passwords_stay_here_again() {
     passwords(false);
     // By itself the offer ends after 30 s.
     wait_until("the image is not offered any more", || !is_open());
+    write_system_clipboard_png(&mode, TINY_PNG);
+    let again = peer.recv_image(Duration::from_secs(3));
+    assert!(again.is_some(), "copied again, it goes out");
 }
 
 /// Another device keeps images, so turning them off is not what ends it.
