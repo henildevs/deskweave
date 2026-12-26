@@ -8,10 +8,11 @@ use std::os::fd::{AsFd, AsRawFd, RawFd};
 use std::os::unix::net::UnixStream as StdStream;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpStream, UnixStream};
+use tokio::time::Instant;
 use x11rb::protocol::xproto::Setup;
 use x11rb::reexports::x11rb_protocol::connect::Connect;
 use x11rb::reexports::x11rb_protocol::parse_display::{ConnectAddress, parse_display};
@@ -169,20 +170,27 @@ fn longer(pause: Duration) -> Duration {
 
 /// Connects, and does the first things there. If the display stands still again meanwhile, this begins again, each time
 /// after a longer pause.
-pub async fn open<T>(
-    mut with: impl FnMut((Display, usize)) -> Result<T, String>,
+pub async fn open<T>(with: impl FnMut((Display, usize)) -> Result<T, String>) -> Result<T, String> {
+    let gave_up = |(conn, _): &(Display, usize)| Arc::clone(&conn.stream().gave_up);
+    open_with(connect, gave_up, with).await
+}
+
+async fn open_with<C, T>(
+    mut connect: impl AsyncFnMut() -> Result<C, String>,
+    gave_up: impl Fn(&C) -> Arc<AtomicBool>,
+    mut with: impl FnMut(C) -> Result<T, String>,
 ) -> Result<T, String> {
     loop {
         let until = pause().0;
         if let Some(until) = until.filter(|until| *until > Instant::now()) {
-            tokio::time::sleep_until(until.into()).await;
+            tokio::time::sleep_until(until).await;
             continue; // somebody else may have tried meanwhile
         }
         let connected = connect().await?;
         if pause().0 != until {
             continue; // it stood still again for somebody else
         }
-        let gave_up = Arc::clone(&connected.0.stream().gave_up);
+        let gave_up = gave_up(&connected);
         match with(connected) {
             Err(e) if gave_up.load(Relaxed) => log::warn!("the display stands still again: {e}"),
             done => {
@@ -240,13 +248,49 @@ pub async fn greet(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
     #[test]
     fn the_pause_grows_up_to_a_minute() {
-        let mut pause = std::time::Duration::ZERO;
+        let mut pause = Duration::ZERO;
         let mut next = || {
-            pause = super::longer(pause);
+            pause = longer(pause);
             pause.as_secs()
         };
         assert_eq!([(); 6].map(|()| next()), [5, 10, 20, 40, 60, 60]);
+    }
+
+    /// One test, because the pause is one for all.
+    #[tokio::test(start_paused = true)]
+    async fn it_begins_again_after_the_pause_of_all() {
+        let (connected, tried) = (Cell::new(0), Cell::new(0));
+        let start = Instant::now();
+        let connect = async || {
+            connected.set(connected.get() + 1);
+            if connected.get() == 1 {
+                // Meanwhile it stands still for somebody else.
+                *pause() = (Some(Instant::now() + LONGEST), LONGEST);
+            }
+            Ok(Arc::new(AtomicBool::new(false)))
+        };
+        let with = |gave_up: Arc<AtomicBool>| {
+            tried.set(tried.get() + 1);
+            gave_up.store(tried.get() == 1, Relaxed);
+            if tried.get() == 1 {
+                Err("no answer".to_owned())
+            } else {
+                Ok(())
+            }
+        };
+        assert_eq!(open_with(connect, Arc::clone, with).await, Ok(()));
+        assert_eq!(
+            (connected.get(), tried.get()),
+            (3, 2),
+            "one connection is not used"
+        );
+        assert_eq!(start.elapsed().as_secs(), 5 + 10);
+        assert_eq!(*pause(), (None, Duration::ZERO), "it works again");
     }
 }
