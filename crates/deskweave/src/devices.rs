@@ -172,8 +172,8 @@ pub struct DeviceEntry {
     pub(crate) places: Option<(Instant, u8)>,
     /// Where it stands beside this computer, as it told on this link.
     pub told: Option<Told>,
-    /// When its place here followed that last.
-    pub followed: Option<Instant>,
+    /// Since when it is counted how often its place here followed that, and how often.
+    pub followed: Option<(Instant, u8)>,
 }
 
 impl DeviceEntry {
@@ -1300,7 +1300,12 @@ mod tests {
                 self.registry.notifications.forget(ID);
                 all + items.as_array().expect("items").len()
             };
-            all
+            let told = self
+                .registry
+                .devices
+                .get_mut(ID)
+                .and_then(|d| d.told.take());
+            all + usize::from(told.is_some())
         }
 
         /// Whether a link ended, and by itself.
@@ -1317,7 +1322,7 @@ mod tests {
         fn hears(&mut self, packet_type: &str) -> bool {
             self.heard();
             // Enough for each module to take it.
-            let body = json!({ "content": "x", "id": "1", "title": "t" });
+            let body = json!({ "content": "x", "id": "1", "title": "t", "edge": "left" });
             let body = body.as_object().expect("an object").clone();
             let link_id = self.registry.devices[ID].link.as_ref().expect("a link").id;
             let packet = Packet::new(packet_type, body);
@@ -1360,6 +1365,36 @@ mod tests {
         };
         assert_eq!(probe.registry.other_colour(ours("sky")), None);
         assert!(probe.registry.other_colour(ours("coral")).is_some());
+    }
+
+    #[test]
+    fn a_place_follows_only_so_often() {
+        for (asks, most, time) in [(false, 6, 60), (true, 3, 600)] {
+            let mut probe = Probe::new(&[features::KVM_SEND]);
+            let mut device = probe.registry.trust.get(ID).expect("paired").clone();
+            device.follows = true;
+            probe.registry.trust.keep(device).expect("save");
+            let now = Instant::now();
+            assert_eq!(
+                probe.registry.next_move(asks, now),
+                Err(None),
+                "nothing was told"
+            );
+            assert!(probe.hears(packet::TYPE_KVM_PLACE));
+            let told = Told {
+                edge: Some("left"),
+                chosen: true,
+            };
+            probe.registry.devices.get_mut(ID).expect("listed").told = Some(told);
+            for _ in 0..most {
+                assert!(probe.registry.next_move(asks, Instant::now()).is_ok());
+                probe.registry.has_followed(ID, asks);
+            }
+            let later = probe.registry.next_move(asks, Instant::now());
+            let at = later.expect_err("too often").expect("a time");
+            assert!(at >= now + Duration::from_secs(time));
+            assert!(probe.registry.next_move(asks, at).is_ok());
+        }
     }
 
     #[test]

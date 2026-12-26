@@ -515,6 +515,7 @@ async fn after_emergency(app: &Rc<AppState>) {
 #[cfg(feature = "kvm")]
 async fn follow_places(app: &AppState) -> Option<Instant> {
     let registry = &app.link_ctx.registry;
+    let asks = crate::kvm::desktop_asks();
     let next = || {
         let is_home = app
             .kvm
@@ -523,9 +524,7 @@ async fn follow_places(app: &AppState) -> Option<Instant> {
         if !is_home {
             return Err(None);
         }
-        registry
-            .borrow()
-            .next_move(crate::kvm::desktop_asks(), Instant::now())
+        registry.borrow().next_move(asks, Instant::now())
     };
     loop {
         let to = match next() {
@@ -553,7 +552,7 @@ async fn follow_places(app: &AppState) -> Option<Instant> {
         if let Err(e) = moved {
             warn!("kvm: the place of {device} does not follow: {}", e.1);
         }
-        registry.borrow_mut().has_followed(device);
+        registry.borrow_mut().has_followed(device, asks);
     }
 }
 

@@ -6,10 +6,9 @@ mod common;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
-use std::time::Duration;
 
 use common::peer::RawLinkPeer;
-use common::{DaemonGuard, DaemonOptions, wait_for, wait_until};
+use common::{DaemonGuard, DaemonOptions, wait_until};
 use deskweave::packet::{Packet, TYPE_KVM_PLACE};
 use serde_json::{Value, json};
 
@@ -114,16 +113,13 @@ fn the_other_one_takes_the_opposite_place_and_the_last_choice_counts() {
     place(&b, &ida, "top");
     wait_until("the way back", || places(&a) == json!({ "bottom": idb }));
     wait_until("agreed again", || follows(&b, &ida) == true);
-    // Taken away: there, too. B has followed a moment ago, so it takes its time.
+    // Taken away: there, too.
     kvm(&a, json!({ "unplace": idb }));
-    let limit = Duration::from_secs(20);
-    wait_for("nowhere", limit, || places(&b) == json!({}));
+    wait_until("nowhere", || places(&b) == json!({}));
     // That is no choice of B, so it follows the next one, too.
     assert_eq!(follows(&b, &ida), true);
     place(&a, &idb, "left");
-    wait_for("the opposite", limit, || {
-        places(&b) == json!({ "right": ida })
-    });
+    wait_until("the opposite", || places(&b) == json!({ "right": ida }));
     assert_eq!(places(&a), json!({ "left": idb }));
 }
 
@@ -185,7 +181,7 @@ fn a_follower_is_not_followed_and_a_third_one_never_moves() {
 }
 
 #[test]
-fn a_flood_of_places_moves_it_once() {
+fn a_flood_of_places_moves_it_a_few_times() {
     let d = start();
     let peer = RawLinkPeer::connect_and_pair(&d, ID, "Laptop");
     peer.send(&says("left", true));
@@ -195,7 +191,8 @@ fn a_flood_of_places_moves_it_once() {
         .collect();
     peer.send_together(&many);
     is_read(&d, &peer);
-    assert_eq!(places(&d), json!({ "left": ID }), "not again so soon");
+    let moved = d.stderr_text().matches("follows what it told").count();
+    assert!((1..=6).contains(&moved), "{moved}");
     // The first one and 29 of these counted.
     assert_eq!(kvm(&d, json!({}))["told"][ID], "none");
     assert!(!peer.is_closed());

@@ -13,10 +13,10 @@ use crate::features;
 use crate::packet::{Packet, TYPE_KVM_PLACE};
 
 const NONE: &str = "none";
-/// So long the place of a device does not follow again. Each time costs a write to the disk and a new watch at the edges.
-const AGAIN: Duration = Duration::from_secs(10);
+/// So often the place of a device follows in this time. Each time costs a write to the disk and a new watch at the edges.
+const FOLLOWS: (u8, Duration) = (6, Duration::from_secs(60));
 /// The same where the desktop may ask somebody each time.
-const AGAIN_ASKS: Duration = Duration::from_secs(600);
+const FOLLOWS_IF_ASKED: (u8, Duration) = (3, Duration::from_secs(600));
 
 /// What a computer told last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,8 +166,9 @@ impl Registry {
             if told.edge == self.edge_of(id) || !is_free || !may {
                 continue;
             }
-            let wait = if asks { AGAIN_ASKS } else { AGAIN };
-            match entry.followed.map(|at| at + wait).filter(|at| *at > now) {
+            let (most, time) = if asks { FOLLOWS_IF_ASKED } else { FOLLOWS };
+            let full = entry.followed.filter(|(_, times)| *times >= most);
+            match full.map(|(since, _)| since + time).filter(|at| *at > now) {
                 Some(at) => later = Some(later.map_or(at, |first| first.min(at))),
                 None => {
                     return Ok(Move {
@@ -193,10 +194,16 @@ impl Registry {
         Value::Object(told.collect())
     }
 
-    /// Its place has followed, or that did not work: either way not again soon.
-    pub fn has_followed(&mut self, device: &str) {
+    /// Its place has followed, or that did not work: either way it counts.
+    pub fn has_followed(&mut self, device: &str, asks: bool) {
+        let (now, time) = (
+            Instant::now(),
+            if asks { FOLLOWS_IF_ASKED } else { FOLLOWS }.1,
+        );
         if let Some(entry) = self.devices.get_mut(device) {
-            entry.followed = Some(Instant::now());
+            let counted = entry.followed.filter(|(since, _)| *since + time > now);
+            let (since, times) = counted.unwrap_or((now, 0));
+            entry.followed = Some((since, times.saturating_add(1)));
         }
         info!("kvm: the place of {device} follows what it told");
         self.tell_place(device);
