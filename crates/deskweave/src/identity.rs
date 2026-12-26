@@ -693,6 +693,7 @@ mod tests {
         let day = |n| SystemTime::UNIX_EPOCH + Duration::from_secs(n * DAY_SECS);
         // A clock that stands at its beginning, today, and a year with another form of the date.
         let clocks = [day(0), day(1), day(365), SystemTime::now(), day(90 * 365)];
+        let mut serials = std::collections::HashSet::new();
         for now in clocks.repeat(5) {
             let (id, _, cert_pem, spki) = generate_at(now).expect("generate");
             let cert = parse_cert_pem(&cert_pem).expect("PEM");
@@ -705,6 +706,14 @@ mod tests {
             assert_eq!(content.subject().to_string(), name);
             assert_eq!(content.issuer(), content.subject());
             assert_eq!(tls::cert_spki_der(&cert), spki);
+            let serial = content.serial_number().as_bytes();
+            assert!(serial.len() == 20 && serial[0] < 0x80, "{serial:?}");
+            assert!(serials.insert(serial.to_vec()), "the same number twice");
+            // ecdsa-with-SHA384, in both places.
+            for label in [read.signature_algorithm(), content.signature()] {
+                assert_eq!(label.oid.to_string(), "1.2.840.10045.4.3.3");
+                assert_eq!(label.parameters, None);
+            }
             let validity = content.validity();
             let days = |time: Time| time.to_unix_duration().as_secs() / DAY_SECS;
             let today = now.duration_since(day(0)).expect("a date").as_secs() / DAY_SECS;
@@ -718,6 +727,37 @@ mod tests {
                 .verify(&signed, signature)
                 .expect("signed by its own key");
         }
+    }
+
+    /// Somebody who knows nothing of our libraries.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn openssl_takes_the_certificate_and_its_key() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let openssl = |args: &[&str]| {
+            let mut openssl = std::process::Command::new("openssl");
+            openssl.args(args).current_dir(dir.path()).output()
+        };
+        if std::env::var_os("CI").is_none() && openssl(&["version"]).is_err() {
+            return println!("skipped (there is no openssl, and this is not CI)");
+        }
+        let says = |args: &[&str]| {
+            let out = openssl(args).expect("openssl");
+            let error = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{args:?}: {error}");
+            String::from_utf8(out.stdout).expect("text")
+        };
+        let (id, key, cert, _) = generate_self_signed().expect("generate");
+        fs::write(dir.path().join("key"), key).expect("write");
+        fs::write(dir.path().join("cert"), cert).expect("write");
+        says(&["verify", "-check_ss_sig", "-CAfile", "cert", "cert"]);
+        let theirs = says(&["x509", "-in", "cert", "-noout", "-pubkey"]);
+        assert_eq!(says(&["pkey", "-in", "key", "-pubout"]), theirs);
+        let rfc = [
+            "x509", "-in", "cert", "-noout", "-subject", "-nameopt", "RFC2253",
+        ];
+        let name = format!("subject=OU=KDE Connect,O=KDE,CN={id}\n");
+        assert_eq!(says(&rfc), name);
     }
 
     #[test]
