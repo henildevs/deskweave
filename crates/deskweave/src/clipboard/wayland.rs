@@ -458,37 +458,31 @@ impl WaylandBackend {
     }
 
     fn set_selection_mimes(&mut self, mimes: &[&str]) {
-        match self.protocol {
+        // Both protocols do the same, each with types of its own.
+        macro_rules! offer {
+            ($manager:expr, $device:expr, $source:expr) => {{
+                let src = $manager.create_data_source(&self.qh, ());
+                for mime in mimes {
+                    src.offer((*mime).to_owned());
+                }
+                $device.set_selection(Some(&src));
+                // Not before: the clipboard would be empty for a moment.
+                if let Some(old) = $source.replace(src) {
+                    old.destroy();
+                }
+            }};
+        }
+        match &mut self.protocol {
             Protocol::Ext {
-                ref manager,
-                ref device,
-                ref mut source,
-            } => {
-                let src = manager.create_data_source(&self.qh, ());
-                for mime in mimes {
-                    src.offer((*mime).to_owned());
-                }
-                device.set_selection(Some(&src));
-                // Not before: the clipboard would be empty for a moment.
-                if let Some(old) = source.replace(src) {
-                    old.destroy();
-                }
-            }
+                manager,
+                device,
+                source,
+            } => offer!(manager, device, source),
             Protocol::Wlr {
-                ref manager,
-                ref device,
-                ref mut source,
-            } => {
-                let src = manager.create_data_source(&self.qh, ());
-                for mime in mimes {
-                    src.offer((*mime).to_owned());
-                }
-                device.set_selection(Some(&src));
-                // Not before: the clipboard would be empty for a moment.
-                if let Some(old) = source.replace(src) {
-                    old.destroy();
-                }
-            }
+                manager,
+                device,
+                source,
+            } => offer!(manager, device, source),
         }
         let _ = self.conn.flush();
     }
