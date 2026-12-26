@@ -472,7 +472,7 @@ pub fn call_missing(app: &Rc<AppState>) {
     }
 }
 
-fn is_near(app: &AppState, ip: IpAddr) -> bool {
+pub fn is_near(app: &AppState, ip: IpAddr) -> bool {
     app.discovery_targets_override.is_some()
         || matches!(ip.to_canonical(), IpAddr::V4(ip)
             if discovery::is_near(&app.adapters.borrow(), &app.extra_targets, ip))

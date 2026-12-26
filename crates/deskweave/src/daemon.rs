@@ -23,7 +23,9 @@ use tokio::signal::windows::{CtrlBreak, CtrlC, CtrlClose, ctrl_break, ctrl_c, ct
 use tokio::sync::Notify;
 use tokio::task::LocalSet;
 
-use crate::app::{AppState, call_missing, current_targets, follow_changes, take_over_switches};
+use crate::app::{
+    AppState, call_missing, current_targets, follow_changes, is_near, take_over_switches,
+};
 use crate::changes;
 #[cfg(feature = "clipboard")]
 use crate::clipboard::controller::ClipboardController;
@@ -276,21 +278,22 @@ fn dragged_files(files: &Rc<Files>) -> crate::kvm::carry::Files {
 /// After a change of the network. An address that is back soon, as after a short break of the Wi-Fi, did
 /// the links with it no harm: the system sends again what got lost.
 ///
-/// With a new address (`has_moved`) the old one hardly comes back. And who is missing gets a call, also if the link ends
-/// only now, because the other side gave it up during a break that nobody noticed here.
+/// With a new address (`has_moved`), or another way to the device, the old one hardly comes back. And who is missing gets
+/// a call, also if the link ends only now, because the other side gave it up during a break that nobody noticed here.
 async fn look_at_links(app: Rc<AppState>, has_moved: bool) {
     let registry = &app.link_ctx.registry;
+    let is_moved = |link: &ActiveLink| has_moved || is_near(&app, link.addr.ip());
+    registry
+        .borrow_mut()
+        .end_links(|link| link.is_cut() && is_moved(link));
     let cut = registry.borrow().cut_links();
-    let is_over = |link: &ActiveLink| cut.contains(&link.id) && link.is_cut();
-    if has_moved {
-        registry.borrow_mut().end_links(is_over);
-    }
     call_missing(&app);
     registry.borrow().ask_links(Duration::from_secs(1));
     tokio::time::sleep(ANSWER_WAIT).await;
     registry.borrow().ask_links(link::QUIET);
-    if !has_moved && !cut.is_empty() {
+    if !cut.is_empty() {
         tokio::time::sleep(ADDRESS_WAIT).await;
+        let is_over = |link: &ActiveLink| cut.contains(&link.id) && link.is_cut();
         registry.borrow_mut().end_links(is_over);
         debug!("looked again at {} links without an address", cut.len());
     }
@@ -512,8 +515,9 @@ async fn serve(
         && std::env::var_os("DESKWEAVE_TEST_NETWORK").is_none();
     if !is_deaf {
         let app_watch = Rc::clone(&app);
+        let looks = Rc::new(RefCell::new(None::<tokio::task::JoinHandle<()>>));
         tokio::task::spawn_local(netwatch::watch(initial_key_set, move |adapters, slept| {
-            let app_inner = Rc::clone(&app_watch);
+            let (app_inner, last_look) = (Rc::clone(&app_watch), Rc::clone(&looks));
             async move {
                 if slept {
                     (app_inner.link_ctx.registry.borrow_mut()).end_links(|_| true);
@@ -523,7 +527,11 @@ async fn serve(
                     now.iter().any(|a| !before.iter().any(|b| b.ip == a.ip))
                 });
                 // It starts when this waits for the first time: then the adapters are the new ones.
-                tokio::task::spawn_local(look_at_links(Rc::clone(&app_inner), has_moved));
+                let look = look_at_links(Rc::clone(&app_inner), has_moved);
+                // Only the newest look goes on: an address may have been back since the last one.
+                if let Some(last) = last_look.replace(Some(tokio::task::spawn_local(look))) {
+                    last.abort();
+                }
                 // Also with the same list: a program that asked while an address was away asks again.
                 (app_inner.link_ctx.registry.borrow().changes).mark(changes::SETTINGS);
                 let Some(adapters) = adapters else {

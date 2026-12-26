@@ -209,7 +209,6 @@ fn network_change_linux_announces_on_new_dummy_interface() {
     common::wait_for("a call to the phone in that network", limit, || {
         logged("outgoing TCP connect to 10.77.0.7:") > 0
     });
-    let looked = "looked again at 1 links";
     common::wait_until("connected", is_connected);
     address("add", "10.79.0.1/24");
     common::wait_until("the new address is used", || logged("10.79.0.255:1716") > 0);
@@ -221,9 +220,17 @@ fn network_change_linux_announces_on_new_dummy_interface() {
     common::wait_until("the change", || logged("network changed") > changes);
     address("add", "10.77.0.1/24");
     common::wait_until("here again", is_connected);
-    common::wait_for("the second look", limit, || logged(looked) == 1);
+    common::wait_until("a look at that", || logged("network changed") > changes + 1);
     assert!(is_connected());
     assert_eq!(logged("disconnected"), 0, "it was a short break");
+
+    // Away at both looks, but back in between, as in a bad Wi-Fi.
+    for (what, seconds) in [("del", 6), ("add", 4), ("del", 6), ("add", 1)] {
+        address(what, "10.77.0.1/24");
+        std::thread::sleep(Duration::from_secs(seconds));
+    }
+    assert!(is_connected());
+    assert_eq!(logged("disconnected"), 0, "it was not away all the time");
 
     // Away for a moment only: the list is the same afterwards. An app that asked meanwhile is told.
     watcher.lines();

@@ -209,8 +209,8 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   acknowledged since (`LinkMsg::Check`; Linux and macOS). If not, the link ends. The other system acknowledges also for a
   program that hangs.
   A link whose own address this computer does not have any more (Wi-Fi off, or a cable pulled, also when the Wi-Fi is in
-  the same network) counts as not connected at once. It ends if the address is still missing about 11 s after the change,
-  or at once when there is a new address.
+  the same network) counts as not connected at once. It ends if the address is missing for about 11 s after the change,
+  or at once when there is a new address or another way to the device.
 - **After a change of the network** (an address, a route, an adapter; on Windows waking up, too) we look once when it was quiet for 1 s,
   and at most every 3 s (`Debounce`). Then every link is asked once whether the other side still knows it (`ask_after`: for a moment
   the keepalive starts after 1 s instead of 30). A "no" ends the link. Silence ends it as late as always, so a phone that sleeps or a slow
