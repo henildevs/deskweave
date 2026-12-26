@@ -819,6 +819,10 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             "Files were on their way",
             "The rest of them may not have arrived.",
         ),
+        "unanswered" => (
+            "Not sure if all of it arrived",
+            "The connection broke off before the last answer. Look there.",
+        ),
         "timeout" => ("It took too long", "Try again."),
         "incomplete" => (
             "It stopped in the middle",

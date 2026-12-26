@@ -1402,7 +1402,7 @@ impl Files {
         let complete = match (entry.size, &arrived) {
             // More is kept: a phone announces what its media library says, and sends the real file.
             // But who waits for the answer ends properly, or has stopped it.
-            (Some(size), _) => bytes >= size && (closed || !is_awaited),
+            (Some(size), _) => bytes >= size && (!is_awaited || closed && !is_reset(&stream)),
             (None, Arriving::File(_)) => closed,
             (None, Arriving::Folder(tree)) => closed && tree.is_complete() && !is_reset(&stream),
         };
@@ -1712,7 +1712,7 @@ fn to_json(t: &Transfer) -> Value {
     entry
 }
 
-/// The sender stopped a folder. After its end nothing else tells: what came before can still be read.
+/// The sender stopped it. After its end nothing else tells: what came before can still be read.
 fn is_reset(stream: &TlsStream<TcpStream>) -> bool {
     let stream = stream.get_ref().0;
     // Windows knows it, but says so only to somebody who reads.

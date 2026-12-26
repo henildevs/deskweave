@@ -227,6 +227,7 @@ fn why(error: &str) -> Option<&'static str> {
     let words = [
         ("may block deskweaved", "no_answer"),
         ("does not answer", "timeout"),
+        (NOT_SAID, "unanswered"),
         ("). Look there for the reason.", "broken_off"),
         ("device is not connected", "broken_off"),
         ("device not found", "broken_off"),
@@ -253,6 +254,9 @@ fn why(error: &str) -> Option<&'static str> {
     let known = words.iter().find(|(text, _)| error.contains(text));
     known.map(|(_, why)| *why)
 }
+
+/// Nobody knows then whether the last file is there.
+const NOT_SAID: &str = "the device did not say whether it has saved it";
 
 /// What the system says about a file that is not there.
 const NO_FILE: &str = match cfg!(windows) {
@@ -3385,13 +3389,13 @@ fn a_device_that_is_still_busy_gets_more_time() {
     let (id, mut stream) = start();
     is_busy(&mut stream);
     let error = computer.wait_for_failure(id);
-    assert!(error.ends_with("the device does not answer"), "{error}");
+    assert!(error.ends_with(NOT_SAID), "{error}");
     // Nobody is busy for ever: it stops while more still comes.
     let (id, mut stream) = start();
     let is_stopped = (0..1000).any(|_| stream.0.write_all(&[0; 1 << 16]).is_err());
     assert!(is_stopped, "it reads all of 64 MiB");
     let error = computer.wait_for_failure(id);
-    assert!(error.ends_with("the device does not answer"), "{error}");
+    assert!(error.ends_with(NOT_SAID), "{error}");
 
     // Of two folders each has its own size, not the sum so far.
     let more = computer.folder("more", 2);
@@ -3973,12 +3977,14 @@ fn a_sent_file_without_an_answer_has_not_arrived() {
     );
     assert_eq!(computer.transfer(id)["filesDone"], 0);
 
-    // It says nothing at all.
+    // It says nothing at all. It has as long as for a folder.
+    let start = Instant::now();
     let id = computer.send(&other.peer.id, &[&a]);
     let mut stream = other.fetch(&other.share_number(2));
     stream.0.read_to_end(&mut Vec::new()).expect("the end");
     let error = computer.wait_for_failure(id);
-    assert!(error.ends_with("the device does not answer"), "{error}");
+    assert!(error.ends_with(NOT_SAID), "{error}");
+    assert!(start.elapsed() > Duration::from_millis(2500), "too short");
 
     // What fails behind a file does not take that one away.
     let id = computer.send(&other.peer.id, &[&a, &b]);
@@ -3990,6 +3996,126 @@ fn a_sent_file_without_an_answer_has_not_arrived() {
     let error = computer.wait_for_failure(id);
     assert!(error.starts_with("'b': "), "{error}");
     assert_eq!(computer.transfer(id)["filesDone"], 1);
+
+    // Both fail: the one that broke off first is named.
+    let id = computer.send(&other.peer.id, &[&a, &b]);
+    let mut stream = other.fetch(&other.share_number(5));
+    stream.0.read_to_end(&mut Vec::new()).expect("the end");
+    drop(other.fetch(&other.share_number(6)));
+    thread::sleep(Duration::from_millis(300));
+    drop(stream);
+    let error = computer.wait_for_failure(id);
+    assert!(error.starts_with("'b': "), "{error}");
+    assert_eq!(computer.transfer(id)["filesDone"], 0);
+}
+
+/// A connection for a file outlives a short break of the link. But if nothing comes after it, nobody waits for long, and
+/// the next job goes on.
+#[test]
+fn a_lost_link_shortens_the_wait_for_the_answer() {
+    let computer = Computer::sending(&[SHORT_LIMIT]);
+    let mut other = computer.device(0);
+    let file = computer.file("a", b"1");
+    let sent = |other: &Device| {
+        let before = other.shares().len();
+        let id = computer.send(&other.peer.id, &[&file]);
+        let mut stream = other.fetch(&other.share_number(before));
+        stream.0.read_to_end(&mut Vec::new()).expect("the end");
+        (id, stream)
+    };
+    let (id, mut stream) = sent(&other);
+    other.peer.connect_again(&computer.daemon);
+    assert!(stream.rest().1);
+    computer.wait_for_the_end(id);
+
+    for comes_back in [true, false] {
+        let (id, _stream) = sent(&other);
+        let next = computer.send(&other.peer.id, &[&file]);
+        let start = Instant::now();
+        if comes_back {
+            other.peer.connect_again(&computer.daemon);
+        } else {
+            other.hang_up();
+        }
+        let error = computer.wait_for_failure(id);
+        assert!(error.ends_with(NOT_SAID), "{error}");
+        assert!(start.elapsed() < Duration::from_secs(5), "too long");
+        if comes_back {
+            assert!(other.fetch(&other.share_number(0)).rest().1);
+            computer.wait_for_the_end(next);
+        }
+    }
+}
+
+/// All of it is on the way, also its end. A folder does the same.
+#[test]
+fn a_file_that_is_stopped_while_it_is_saved_does_not_appear() {
+    let [a, b] = two_different_computers(&[], &[("DESKWEAVE_DISK_DELAY_MS", "500")]);
+    let path = a.tmp.path().join("1");
+    fs::write(&path, b"1").expect("write");
+    let args = json!({ "id": b.device_id, "paths": [path.display().to_string()] });
+    a.ipc_call("send", args).result.expect("a transfer");
+    wait_until("only the answer is missing", || {
+        newest(&a)["saving"] == true
+    });
+    let id = newest(&a)["id"].to_string();
+    assert!(a.run_cli(&["files", "cancel", &id]).status.success());
+    wait_until("it hears of that", || newest(&b)["state"] == "failed");
+    assert_eq!(newest(&a)["state"], "cancelled");
+    let downloads = b.tmp.path().join("Downloads");
+    wait_until("nothing is left", || names_in(&downloads).is_empty());
+}
+
+/// The other side needs longer for the first one than a silent connection may last.
+#[test]
+fn a_file_before_one_that_cannot_be_read_counts() {
+    let slow = [("DESKWEAVE_DISK_DELAY_MS", "1200")];
+    let [a, b] = two_different_computers(&[SHORT_LIMIT], &slow);
+    let paths = ["1", "2"].map(|name| {
+        let path = a.tmp.path().join(name);
+        fs::write(&path, b"1").expect("write");
+        path.display().to_string()
+    });
+    let args = json!({ "id": b.device_id, "paths": paths });
+    a.ipc_call("send", args).result.expect("a transfer");
+    fs::remove_file(&paths[1]).expect("remove");
+    wait_until("it fails", || newest(&a)["state"] == "failed");
+    let failed = newest(&a);
+    assert_eq!(
+        (&failed["filesDone"], &failed["why"]),
+        (&json!(1), &json!("cannot_read"))
+    );
+}
+
+/// A folder had an answer before a file had one.
+#[test]
+fn an_older_version_confirms_only_folders() {
+    let computer = Computer::sending(&[]);
+    let mut lists = common::capabilities();
+    lists.incoming.retain(|t| *t != packet::TYPE_SAVED);
+    let other = computer.device_that_lists(0, lists);
+    let (photos, file) = (computer.folder("photos", 1), computer.file("a", b"1"));
+    for (n, (path, is_confirmed)) in [(&photos, true), (&file, false)].into_iter().enumerate() {
+        let id = computer.send(&other.peer.id, &[path]);
+        assert!(other.fetch(&other.share_number(n)).rest().1);
+        computer.wait_for_the_end(id);
+        assert_eq!(computer.transfer(id)["confirmed"], is_confirmed, "{path}");
+    }
+}
+
+/// It has a connection, so its sender hears of it.
+#[test]
+fn an_empty_file_of_a_stopped_job_is_refused() {
+    let computer = Computer::start(&[]);
+    let other = computer.device(0);
+    let body = |name: &str| json!({ "filename": name, "numberOfFiles": 3, "totalPayloadSize": 1 });
+    other.send(packet::TYPE_SHARE, body("one"), Some(1));
+    finish(other.accept(), b"1");
+    wait_until("the first file", || computer.names() == ["one"]);
+    computer.cancel(&computer.transfers()[0]["id"]);
+    other.send(packet::TYPE_SHARE, body("empty"), Some(0));
+    assert!(other.is_refused());
+    assert_eq!(computer.names(), ["one"]);
 }
 
 #[test]

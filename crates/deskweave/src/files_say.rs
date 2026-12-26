@@ -106,12 +106,15 @@ pub fn sent(to: &str, dropped: &Dropped) -> (String, String) {
         Some("folder_too_big") => "The folder is too big.",
         Some("peer_refused") => "It does not take files from here.",
         Some("broken_off" | "not_taken" | "timeout") => BROKEN_OFF,
+        Some("unanswered") => "The connection broke off before the last answer.",
         Some("is_folder") => "It does not take folders.",
         Some("too_many") => "There were too many at once.",
         Some("not_connected") => "It is not connected.",
         _ => WRONG,
     };
     let title = match dropped.files {
+        1 if error.why == Some("unanswered") => format!("Not sure if {all} arrived"),
+        _ if error.why == Some("unanswered") => format!("Not sure if all {all} arrived"),
         1 => format!("{all} was not sent"),
         _ if dropped.done == 0 => format!("The {all} were not sent"),
         files if dropped.is_confirmed => format!("{} of {files} files arrived", dropped.done),
@@ -273,6 +276,12 @@ pub mod tests {
             (ours.files, ours.error) = (files, Some(Reason::new("no_answer", "x")));
             assert_eq!(say(&ours), pair(title, &format!("To Studio. {it} {body}")));
         }
+        ours.error = Some(Reason::new("unanswered", "x"));
+        let unsure = "To Studio. The connection broke off before the last answer.";
+        assert_eq!(say(&ours), pair("Not sure if all 3 files arrived", unsure));
+        ours.files = 1;
+        assert_eq!(say(&ours), pair("Not sure if 1 file arrived", unsure));
+        ours.files = 3;
         // Nothing of it went: it was refused.
         ours.done = 0;
         for (why, body) in [

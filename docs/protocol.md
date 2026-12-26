@@ -311,7 +311,10 @@ KDE Connect and Weave up to 0.2.2, all stays as above, and nobody says whether a
 
 - The sender ends a file with its TLS `close_notify`, but does not close the connection. The receiver answers with its own
   `close_notify`, once the file has its final name. A connection that ends in another way means: not saved.
-- While the receiver writes, it says now and then that it is still busy, as for a folder. The sender gives up after the same 5 minutes.
+- While the receiver writes, it says now and then that it is still busy, as for a folder. The sender gives up after the same 5 minutes of silence.
+- If the link was lost or replaced since the file was fetched, it gives up after 15 s of silence: the connection of a file outlives a short break, but
+  then a sign of life comes soon. The same for a folder. Nobody knows then whether the file is there.
+- A sender that stops the file while it waits closes with a TCP reset, as for a folder, and the receiver then deletes it.
 - The next file is announced and sent while the answer is on the way: to wait first would cost a way there and back for each. But the
   end of that file, and the one after it, wait for the answer. So at most two files are open.
 - An empty file has `payloadSize` 0 and a port. The receiver connects, and answers as for any other.

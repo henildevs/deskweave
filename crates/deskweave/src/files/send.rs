@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::runtime::Handle;
+use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{Mutex, mpsc};
 use tokio_rustls::server::TlsStream;
 
@@ -47,7 +48,11 @@ enum Content {
 struct Unsaved {
     name: String,
     stream: TlsStream<TcpStream>,
+    link: Link,
 }
+
+/// The link that was there when the device fetched it, if there was still one.
+type Link = Option<UnboundedSender<LinkMsg>>;
 
 /// A batch that is being sent, or waits.
 pub(super) struct Sending {
@@ -221,10 +226,9 @@ impl Files {
         let sending = self.send_files(id, &device, items, bytes, &mut unsaved, &guard);
         let result = sending.await;
         if result.is_err() {
-            // The one before it may have arrived. Then it counts. The error stays that of this one.
-            let answer = self.is_answered(id, &mut unsaved);
+            // The one before it may still arrive. Then it counts. The error stays that of this one.
             let name = self.state.borrow_mut().batch(id).map(|b| b.name.clone());
-            let _ = tokio::time::timeout(self.limits.timeout, answer).await;
+            let _ = self.is_answered(id, &mut unsaved).await;
             if let (Some(name), Some(batch)) = (name, self.state.borrow_mut().batch(id)) {
                 batch.name = name;
             }
@@ -321,8 +325,8 @@ impl Files {
                 // The answer to the one before it comes meanwhile: to wait for it first would cost a way
                 // there and back for each file. But never are two of them open.
                 let before = self.is_answered(id, unsaved);
-                let mut stream;
-                ((), (stream, buffer)) = tokio::try_join!(before, content)?;
+                let (mut stream, link);
+                ((), (stream, buffer, link)) = tokio::try_join!(before, content)?;
                 // But a file from a cloud drive can need minutes. Then this one ends first.
                 let soon = self.limits.timeout / ENDS_FIRST;
                 opened = tokio::time::timeout(soon, opening.as_mut()).await;
@@ -337,12 +341,13 @@ impl Files {
                     stream.get_mut().1.send_close_notify();
                     in_time(wait, stream.flush()).await?;
                     if is_awaited {
+                        may_take_long(&stream);
                         let name = item.name();
-                        *unsaved = Some(Unsaved { name, stream });
+                        *unsaved = Some(Unsaved { name, stream, link });
                     } else {
                         // Nothing behind a folder has to wait for that disk.
                         self.set_saving(id, true);
-                        is_saved(&mut stream, wait).await?;
+                        self.is_saved(&mut stream, &link).await?;
                         self.set_saving(id, false);
                     }
                 }
@@ -372,7 +377,7 @@ impl Files {
         let Some(file) = unsaved.as_mut() else {
             return Ok(());
         };
-        let answer = is_saved(&mut file.stream, self.folder_wait).await;
+        let answer = self.is_saved(&mut file.stream, &file.link).await;
         if let (Err(_), Some(file)) = (&answer, unsaved.take()) {
             self.now_at(id, file.name);
         }
@@ -438,7 +443,7 @@ impl Files {
         mut buffer: Vec<u8>,
         wait: Duration,
         guard: &mpsc::Sender<()>,
-    ) -> Result<(TlsStream<TcpStream>, Vec<u8>), Reason> {
+    ) -> Result<(TlsStream<TcpStream>, Vec<u8>, Link), Reason> {
         let packet_type = packet.packet_type.clone();
         let target = || self.target(device, &packet_type);
         let to = target().map_err(gone)?;
@@ -469,15 +474,9 @@ impl Files {
             }
             (e, _) => Reason::new("broken_off", e.to_string()),
         })?;
+        let link = target().ok().map(|to| to.tx);
         if matches!(content, Content::Folder(_)) {
-            let socket = socket2::SockRef::from(stream.get_ref().0);
-            #[cfg(target_os = "linux")]
-            only_our_limit(&socket);
-            // A folder that is stopped here must not be saved there, also when its end is on the way
-            // already. So this connection closes with a reset, which throws away what is not read yet.
-            if let Err(e) = socket.set_linger(Some(Duration::ZERO)) {
-                warn!("files: a stopped folder may still be saved there: {e}");
-            }
+            may_take_long(&stream);
         }
         loop {
             let result;
@@ -510,7 +509,49 @@ impl Files {
         {
             batch.skipped += walk.skipped;
         }
-        Ok((stream, buffer))
+        Ok((stream, buffer, link))
+    }
+
+    /// Waits until the device closes properly, which means: saved. Each byte before that means that it is
+    /// still busy, so the time begins again.
+    async fn is_saved(&self, stream: &mut TlsStream<TcpStream>, link: &Link) -> Result<(), Reason> {
+        let mut busy = [0; 64];
+        for _ in 0..MAX_BUSY {
+            // This connection can outlive a short break of the link. But then a sign of life comes soon.
+            let is_gone = async {
+                if let Some(link) = link {
+                    link.closed().await;
+                }
+                tokio::time::sleep(self.limits.timeout / 2).await;
+            };
+            let read = tokio::select! {
+                read = stream.read(&mut busy) => read,
+                _ = tokio::time::timeout(self.folder_wait, is_gone) => break,
+            };
+            match read {
+                Ok(0) => return Ok(()),
+                Ok(_) => {}
+                Err(_) => {
+                    let text =
+                        "the device stopped it (it was not saved). Look there for the reason.";
+                    return Err(Reason::new("broken_off", text));
+                }
+            }
+        }
+        let text = "the device did not say whether it has saved it";
+        Err(Reason::new("unanswered", text))
+    }
+}
+
+/// The device waits for its disk now, and may take nothing for longer than a minute. What is stopped here meanwhile must
+/// not be saved there, also when its end is on the way already. So this connection closes with a reset, which throws
+/// away what is not read yet.
+fn may_take_long(stream: &TlsStream<TcpStream>) {
+    let socket = socket2::SockRef::from(stream.get_ref().0);
+    #[cfg(target_os = "linux")]
+    only_our_limit(&socket);
+    if let Err(e) = socket.set_linger(Some(Duration::ZERO)) {
+        warn!("files: what is stopped may still be saved there: {e}");
     }
 }
 
@@ -521,22 +562,6 @@ fn only_our_limit(socket: &socket2::SockRef<'_>) {
     if let Err(e) = socket.set_tcp_user_timeout(None) {
         warn!("files: the limit of the system stays: {e}");
     }
-}
-
-/// Waits until the device closes properly, which means: saved. Each byte before that means that it is
-/// still busy, so the time begins again.
-async fn is_saved(stream: &mut TlsStream<TcpStream>, wait: Duration) -> Result<(), Reason> {
-    let mut busy = [0; 64];
-    for _ in 0..MAX_BUSY {
-        let read = async {
-            let read = stream.read(&mut busy).await;
-            read.map_err(|_| io::Error::other("it was not saved"))
-        };
-        if in_time(wait, read).await? == 0 {
-            return Ok(());
-        }
-    }
-    Err(Reason::new("timeout", "the device does not answer"))
 }
 
 /// Fails if the device takes nothing for too long.
