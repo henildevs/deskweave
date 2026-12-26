@@ -281,8 +281,9 @@ impl X11Backend {
         let raw_fd = conn.stream().as_raw_fd();
         // SAFETY: it borrows the X11 socket owned by `conn`, and `async_fd` is declared
         // before `conn` in `X11Backend` so epoll deregisters before `conn` closes it.
-        let async_fd = unsafe { AsyncFd::register(raw_fd) }
-            .map_err(|e| format!("AsyncFd registration failed: {e}"))?;
+        let async_fd =
+            unsafe { AsyncFd::register_with_interest(raw_fd, tokio::io::Interest::READABLE) }
+                .map_err(|e| format!("AsyncFd registration failed: {e}"))?;
 
         Ok(Self {
             async_fd,
