@@ -29,192 +29,160 @@ impl News {
     }
 }
 
-/// A paired computer as it is now.
-pub struct Computer {
-    pub id: String,
-    pub name: String,
-    pub is_here: bool,
-}
+/// A moment, in ms: numbers cost less code than [`Instant`]. 0 is never.
+type Time = u64;
+/// When we began to look. So all that is counted back from now is after 0.
+const START: Time = 1 << 32;
 
-struct Known {
-    id: String,
+/// What is known about one paired computer. It lives as long as the pair.
+pub struct Known {
     is_here: bool,
     /// When that changed last.
-    since: Instant,
+    since: Time,
     /// It was here since we look.
     was_here: bool,
     /// What the user believes.
     seems_here: bool,
     /// When the last pop-up about it came.
-    told: Option<Instant>,
+    told: Time,
     /// When the last one said that the pointer came home from it.
-    lost: Option<Instant>,
+    lost: Time,
 }
 
+/// A paired computer as it is now: its ID, its name, whether it is here, and what was known until now.
+pub type Computer<'a> = (&'a str, &'a str, bool, &'a mut Option<Known>);
+
 pub struct Arrivals {
-    away: Duration,
-    /// Between two pop-ups about the same computer: one that comes and goes all the time does not fill the screen.
-    pause: Duration,
-    /// So long each pop-up has the screen for itself.
-    reading: Duration,
-    known: Vec<Known>,
+    away: Time,
+    start: Instant,
     /// How often the pointer came home because a connection broke.
     lost: u64,
     /// When the last pop-up came.
-    last: Option<Instant>,
-    news: News,
+    last: Time,
+    /// When to look again, if nothing changes before.
+    next: Time,
+    pub news: News,
 }
 
 impl Arrivals {
     /// `lost`: as for [`Self::look`]. What was before is no news.
     pub fn new(away: Duration, lost: u64) -> Self {
         Self {
-            away,
-            pause: away * 4,
-            reading: away * 2 / 3,
-            known: Vec::new(),
+            away: away.as_millis() as Time,
+            start: Instant::now(),
             lost,
-            last: None,
+            last: 0,
+            next: 0,
             news: News::default(),
         }
     }
 
+    pub fn now(&self) -> Time {
+        START + self.start.elapsed().as_millis() as Time
+    }
+
+    pub fn next(&self) -> Option<Instant> {
+        let wait = self.next.checked_sub(START)?;
+        Some(self.start + Duration::from_millis(wait))
+    }
+
     /// `lost`: the device from which the pointer came home last because the connection broke, and how often that
-    /// was. `have_failed`: whether files from or to this device did not arrive since then.
+    /// was. `have_failed`: whether files from or to this device did not arrive in this last time.
     pub fn look(
         &mut self,
-        now: Instant,
-        computers: &[Computer],
+        now: Time,
+        computers: &mut dyn Iterator<Item = Computer>,
         lost: &(String, u64),
-        have_failed: &dyn Fn(&str, Instant) -> bool,
+        have_failed: &dyn Fn(&str, Duration) -> bool,
     ) {
-        self.known
-            .retain(|known| computers.iter().any(|c| c.id == known.id));
+        // Between two pop-ups about the same computer: one that comes and goes all the time does not fill the
+        // screen. And so long each pop-up has the screen for itself.
+        let (pause, reading) = (self.away * 4, self.away * 2 / 3);
         let is_lost = std::mem::replace(&mut self.lost, lost.1) != lost.1;
-        let mut home = None;
-        for computer in computers {
-            let Some(known) = self.known.iter_mut().find(|k| k.id == computer.id) else {
-                self.known.push(Known {
-                    id: computer.id.clone(),
-                    is_here: computer.is_here,
-                    since: now,
-                    was_here: computer.is_here,
-                    seems_here: true,
-                    told: None,
-                    lost: None,
-                });
-                continue;
-            };
-            let waits = known.lost.is_some_and(|at| now < at + self.pause);
-            if is_lost && lost.0 == computer.id && !waits {
-                (known.lost, known.told) = (Some(now), Some(now));
-                home = Some(&*computer.name);
+        let mut next = Time::MAX;
+        let (mut names, mut several) = (String::new(), false);
+        let (mut what, mut body) = (None, "");
+        for (id, name, is_here, known) in computers {
+            let known = known.get_or_insert(Known {
+                is_here,
+                since: now,
+                was_here: is_here,
+                seems_here: true,
+                told: 0,
+                lost: 0,
+            });
+            let is_home = is_lost && lost.0 == id && now >= known.lost + pause;
+            if is_home {
+                known.lost = now;
             }
-            if known.is_here != computer.is_here {
-                // Who looks at another pop-up has not seen this one yet, and it is not true any more.
-                if known.told.is_some() && known.told == self.last {
+            if known.is_here != is_here {
+                // Another pop-up can still be on the screen. Then this one is not true any more when its turn comes.
+                if known.told == self.last {
                     self.news.title.clear();
                 }
-                (known.is_here, known.since, known.was_here) = (computer.is_here, now, true);
+                (known.is_here, known.since, known.was_here) = (is_here, now, true);
                 // A moment before, the pop-up about the pointer said it.
-                let is_told = known.lost.is_some_and(|at| now < at + self.reading);
-                known.seems_here &= computer.is_here || !is_told;
+                known.seems_here &= is_here || now >= known.lost + reading;
             }
-        }
-        if let Some(name) = home {
-            let title = format!("Your pointer is back here from \u{201c}{name}\u{201d}");
-            return self.say(now, title, "The connection was interrupted.");
-        }
-        let (mut gone, mut back, mut failed) = (Vec::new(), Vec::new(), false);
-        for at in 0..self.known.len() {
-            if self.due(&self.known[at]).is_none_or(|due| now < due) {
+            if is_home {
+                body = "The connection was interrupted.";
+            } else if is_here == known.seems_here {
                 continue;
+            } else {
+                let away = if is_here { 0 } else { self.away };
+                let mut due = (known.since + away).max(known.told + pause);
+                due = due.max(self.last + reading);
+                // The pointer goes first, and one pop-up tells of one kind.
+                if is_lost || what.is_some_and(|what| what != is_here) {
+                    due = due.max(now + reading);
+                }
+                if due > now {
+                    next = next.min(due);
+                    continue;
+                }
+                known.seems_here = is_here;
+                if !known.was_here {
+                    continue;
+                }
+                what = Some(is_here);
+                // It can take a minute until we notice that a computer is gone.
+                let before = known.since - pause;
+                let from = if is_here && known.told > 0 {
+                    known.told
+                } else {
+                    before.max(known.told)
+                };
+                if have_failed(id, Duration::from_millis(now - from)) {
+                    body = "Some files did not arrive.";
+                }
             }
-            let known = &mut self.known[at];
-            known.seems_here = known.is_here;
-            if !known.was_here {
-                continue;
-            }
-            // It can take a minute until we notice that a computer is gone.
-            let before = known.since.checked_sub(self.pause).unwrap_or(known.since);
-            let told = known.told.replace(now);
-            let from = told.filter(|told| known.is_here || *told > before);
-            failed |= have_failed(&known.id, from.unwrap_or(before));
-            let name = computers.iter().find(|c| c.id == known.id);
-            let names = if known.is_here { &mut back } else { &mut gone };
-            names.extend(name.map(|c| &*c.name));
+            known.told = now;
+            several = !names.is_empty();
+            let comma = if several { ", " } else { "" };
+            names = [&names, comma, "\u{201c}", name, "\u{201d}"].concat();
         }
-        let mut title = String::new();
-        together(&mut title, &gone, " not here any more");
-        together(&mut title, &back, " connected");
-        if !title.is_empty() {
-            let body = if failed {
-                "Some files did not arrive."
+        if !names.is_empty() {
+            let before = if what.is_none() {
+                "Your pointer is back here from "
             } else {
                 ""
             };
-            self.say(now, title, body);
+            let is = if several { " are" } else { " is" };
+            let after = match what {
+                None => [""; 2],
+                Some(false) => [is, " not here any more"],
+                Some(true) => [is, " connected"],
+            };
+            self.last = now;
+            next = next.max(now + reading);
+            self.news = News {
+                number: 1 + LAST.fetch_add(1, Relaxed),
+                title: [before, &names, after[0], after[1]].concat(),
+                body,
+            };
         }
+        self.next = if next == Time::MAX { 0 } else { next };
     }
-
-    fn say(&mut self, now: Instant, title: String, body: &'static str) {
-        self.last = Some(now);
-        let number = 1 + LAST.fetch_add(1, Relaxed);
-        self.news = News {
-            number,
-            title,
-            body,
-        };
-    }
-
-    /// When there is something to say about this one.
-    fn due(&self, known: &Known) -> Option<Instant> {
-        if known.is_here == known.seems_here {
-            return None;
-        }
-        let away = if known.is_here {
-            Duration::ZERO
-        } else {
-            self.away
-        };
-        let pause = known.told.map(|told| told + self.pause);
-        let reading = self.last.map(|last| last + self.reading);
-        Some(known.since + away).max(pause).max(reading)
-    }
-
-    /// When to look again, if nothing changes before.
-    pub fn next(&self) -> Option<Instant> {
-        self.known.iter().filter_map(|known| self.due(known)).min()
-    }
-
-    pub fn news(&self) -> &News {
-        &self.news
-    }
-}
-
-/// Adds "“A” is", "“A” and “B” are" or "“A”, “B” and 3 more are" and what they are.
-fn together(text: &mut String, names: &[&str], what: &str) {
-    if names.is_empty() {
-        return;
-    }
-    if !text.is_empty() {
-        text.push_str(", ");
-    }
-    for (at, name) in names.iter().take(2).enumerate() {
-        if at > 0 {
-            text.push_str(if names.len() == 2 { " and " } else { ", " });
-        }
-        text.push('\u{201c}');
-        text.push_str(name);
-        text.push('\u{201d}');
-    }
-    if names.len() > 2 {
-        text.push_str(" and ");
-        text.push_str(&(names.len() - 2).to_string());
-        text.push_str(" more");
-    }
-    text.push_str(if names.len() == 1 { " is" } else { " are" });
-    text.push_str(what);
 }
 
 #[cfg(test)]
@@ -224,28 +192,24 @@ mod tests {
     /// Some computers, and what they do.
     struct Desk {
         arrivals: Arrivals,
-        now: Instant,
-        computers: Vec<Computer>,
+        now: Time,
+        /// The name, whether it is here, and what is known.
+        computers: Vec<(&'static str, bool, Option<Known>)>,
         lost: (String, u64),
         /// Whose files did not arrive, and when that was.
-        failed: Vec<(&'static str, Instant)>,
+        failed: Vec<(&'static str, Time)>,
         number: u64,
     }
 
     impl Desk {
-        fn new(computers: &[(&str, bool)]) -> Self {
-            let computer = |(name, is_here): &(&str, bool)| Computer {
-                id: name.to_lowercase(),
-                name: (*name).to_owned(),
-                is_here: *is_here,
-            };
+        fn new(computers: &[(&'static str, bool)]) -> Self {
+            let computer = |c: &(&'static str, bool)| (c.0, c.1, None);
             let mut desk = Self {
                 // The pointer came home from there before anybody looked.
                 arrivals: Arrivals::new(AWAY, 7),
-                // Far from the start of this computer, before which there is no time.
-                now: Instant::now() + Duration::from_secs(3600),
+                now: START,
                 computers: computers.iter().map(computer).collect(),
-                lost: ("mac".into(), 7),
+                lost: ("Mac".into(), 7),
                 failed: Vec::new(),
                 number: 0,
             };
@@ -255,24 +219,28 @@ mod tests {
 
         /// The news after so many seconds, if there are new ones.
         fn after(&mut self, seconds: u64) -> Option<String> {
-            self.now += Duration::from_secs(seconds);
+            self.now += seconds * 1000;
             let (now, lost, failed) = (self.now, &self.lost, &self.failed);
-            let failed = |id: &str, since| failed.iter().any(|f| f.0 == id && f.1 >= since);
-            (self.arrivals).look(now, &self.computers, lost, &failed);
-            let news = self.arrivals.news();
+            let failed = |id: &str, ago: Duration| {
+                let ago = ago.as_millis() as Time;
+                failed.iter().any(|f| f.0 == id && f.1 + ago >= now)
+            };
+            let computers = self.computers.iter_mut();
+            let mut computers = computers.map(|c| (c.0, c.0, c.1, &mut c.2));
+            (self.arrivals).look(now, &mut computers, lost, &failed);
+            let news = &self.arrivals.news;
             let is_new = std::mem::replace(&mut self.number, news.number) != news.number;
             is_new.then(|| format!("{}|{}", news.title, news.body))
         }
 
         fn is(&mut self, computer: usize, is_here: bool) -> Option<String> {
-            self.computers[computer].is_here = is_here;
+            self.computers[computer].1 = is_here;
             self.after(0)
         }
 
         /// The seconds until it wants to look again.
         fn next(&self) -> Option<u64> {
-            let next = self.arrivals.next();
-            next.map(|at| (at - self.now).as_secs())
+            (self.arrivals.next > 0).then(|| (self.arrivals.next - self.now) / 1000)
         }
     }
 
@@ -315,11 +283,7 @@ mod tests {
     #[test]
     fn a_new_pair_or_an_end_of_one_is_no_news() {
         let mut desk = Desk::new(&[("Mac", true)]);
-        desk.computers.push(Computer {
-            id: "tower".into(),
-            name: "Tower".into(),
-            is_here: true,
-        });
+        desk.computers.push(("Tower", true, None));
         assert_eq!(desk.after(1), None);
         assert_eq!(desk.is(1, false), None);
         desk.computers.pop();
@@ -335,9 +299,9 @@ mod tests {
         // Ten minutes, every second another state, and files that fail.
         let mut told = Vec::new();
         for second in 1..=600 {
-            desk.failed.push(("mac", desk.now));
+            desk.failed.push(("Mac", desk.now));
             desk.lost.1 += 1;
-            desk.computers[0].is_here = second % 2 == 1;
+            desk.computers[0].1 = second % 2 == 1;
             told.extend(desk.after(1).map(|_| second));
         }
         assert_eq!(told.len(), 10, "{told:?}");
@@ -367,13 +331,13 @@ mod tests {
         assert_eq!(desk.is(3, false), None);
         assert_eq!(desk.after(12), says(GONE));
         assert_eq!(desk.after(9), None);
-        let others = "“Tower”, “Deck” and 1 more are not here any more|";
+        let others = "“Tower”, “Deck”, “Pi” are not here any more|";
         assert_eq!(desk.after(1), says(others));
         desk.after(60);
         assert_eq!(desk.is(3, true), says("“Pi” is connected|"));
         assert_eq!(desk.is(0, true), None);
         assert_eq!(desk.is(1, true), None);
-        assert_eq!(desk.after(10), says("“Mac” and “Tower” are connected|"));
+        assert_eq!(desk.after(10), says("“Mac”, “Tower” are connected|"));
         assert_eq!(desk.after(60), None);
         assert_eq!(desk.is(0, false), None);
         assert_eq!(desk.after(15), says(GONE));
@@ -388,12 +352,12 @@ mod tests {
         let mut desk = Desk::new(&[("Mac", true), ("Tower", true)]);
         assert_eq!(desk.is(0, false), None);
         assert_eq!(desk.after(15), says(GONE));
-        assert!(desk.arrivals.news().is_new(0));
-        assert!(!desk.arrivals.news().is_new(desk.number));
+        assert!(desk.arrivals.news.is_new(0));
+        assert!(!desk.arrivals.news.is_new(desk.number));
         assert_eq!(desk.is(1, false), None);
-        assert!(desk.arrivals.news().is_new(0), "that is another one");
+        assert!(desk.arrivals.news.is_new(0), "that is another one");
         assert_eq!(desk.is(0, true), None);
-        assert!(!desk.arrivals.news().is_new(0));
+        assert!(!desk.arrivals.news.is_new(0));
     }
 
     #[test]
@@ -418,7 +382,7 @@ mod tests {
         assert_eq!(desk.is(0, false), None);
         assert_eq!(desk.after(15), says(GONE));
         // Of a device that is not a computer, or not paired.
-        desk.lost = ("phone".into(), 99);
+        desk.lost = ("Phone".into(), 99);
         assert_eq!(desk.after(60), None);
     }
 
@@ -427,21 +391,17 @@ mod tests {
         let failed = "Some files did not arrive.";
         let mut desk = Desk::new(&[("Mac", true)]);
         // Long before, and on the way to somebody else.
-        desk.failed = vec![
-            ("mac", desk.now),
-            ("tower", desk.now + Duration::from_secs(90)),
-        ];
+        desk.failed = vec![("Mac", desk.now), ("Tower", desk.now + 90_000)];
         assert_eq!(desk.after(90), None);
         assert_eq!(desk.is(0, false), None);
         assert_eq!(desk.after(15), says(GONE));
         // After it, while the computer was away. That is told once.
-        desk.failed
-            .push(("mac", desk.now + Duration::from_secs(15)));
+        desk.failed.push(("Mac", desk.now + 15_000));
         assert_eq!(desk.after(600), None);
         assert_eq!(desk.is(0, true), says(&format!("{BACK}{failed}")));
         assert_eq!(desk.after(90), None);
         // Silence in the middle of a file: it fails half a minute before the connection does.
-        desk.failed.push(("mac", desk.now));
+        desk.failed.push(("Mac", desk.now));
         assert_eq!(desk.after(31), None);
         assert_eq!(desk.is(0, false), None);
         assert_eq!(desk.after(15), says(&format!("{GONE}{failed}")));

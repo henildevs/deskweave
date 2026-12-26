@@ -422,9 +422,9 @@ impl State {
     }
 
     #[cfg(all(feature = "icon", not(target_os = "macos")))]
-    fn have_failed(&self, device: &str, since: Instant) -> bool {
+    fn have_failed(&self, device: &str, ago: Duration) -> bool {
         self.transfers.iter().any(|t| {
-            let ended = matches!(&t.what, What::Files(batch) if batch.last_end >= since);
+            let ended = matches!(&t.what, What::Files(batch) if batch.last_end.elapsed() <= ago);
             ended && t.progress == Progress::Failed && t.device == device
         })
     }
@@ -1368,10 +1368,10 @@ impl Files {
         active.map(about).collect()
     }
 
-    /// Whether files from or to this device did not arrive since then.
+    /// Whether files from or to this device did not arrive in this last time.
     #[cfg(all(feature = "icon", not(target_os = "macos")))]
-    pub fn have_failed(&self, device: &str, since: Instant) -> bool {
-        self.state.borrow().have_failed(device, since)
+    pub fn have_failed(&self, device: &str, ago: Duration) -> bool {
+        self.state.borrow().have_failed(device, ago)
     }
 
     /// The files that were let go at `let_go`, here if they come `from_there`, or else on this device: what began
@@ -1747,8 +1747,7 @@ mod tests {
 
     #[test]
     #[cfg(all(feature = "icon", not(target_os = "macos")))]
-    fn only_files_that_failed_since_then_and_of_this_device_are_missing() {
-        let start = Instant::now();
+    fn only_files_that_failed_lately_and_of_this_device_are_missing() {
         let mut state = State::default();
         for (device, progress) in [
             ("a", None),
@@ -1761,9 +1760,10 @@ mod tests {
                 state.end(id, progress, None);
             }
         }
-        let missing = |since| ["a", "b", "c"].map(|device| state.have_failed(device, since));
-        assert_eq!(missing(start), [false, false, true]);
-        assert_eq!(missing(start + Duration::from_secs(60)), [false; 3]);
+        let missing = |ago| ["a", "b", "c"].map(|device| state.have_failed(device, ago));
+        assert_eq!(missing(Duration::from_secs(60)), [false, false, true]);
+        std::thread::sleep(Duration::from_millis(5));
+        assert_eq!(missing(Duration::ZERO), [false; 3]);
     }
 
     #[test]

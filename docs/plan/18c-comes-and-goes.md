@@ -61,8 +61,9 @@ calm: who only lost the network for a moment, or uses a phone, hears nothing.
 
 ## Budget
 
-The program grows by 15 KB, of 5.4 MB (Linux). That is more than "a few KB", but 0.3 %, and all of it hangs on the icon. At rest it uses no processor.
-It remembers the name and a few numbers for each paired computer.
+By itself it is about 10 KB of program. As much was saved elsewhere: two lists of network adapters were sorted by code that took 13 KB. So on
+Windows the program is 1.5 KB smaller than before. At rest it uses no processor.
+It remembers a few numbers for each paired computer.
 
 ## Mac
 

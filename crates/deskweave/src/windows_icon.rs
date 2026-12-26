@@ -103,8 +103,8 @@ pub async fn show(
                     (icon.is_new, again) = (true, None);
                 }
                 if is_due(icon.look_again) {
-                    let Some(view) = view() else { break };
-                    icon.update(view);
+                    icon.look_again = None;
+                    changed.mark_changed();
                 }
                 if is_due(icon.next_pop_up()) {
                     icon.show_pop_up();
@@ -164,7 +164,6 @@ impl Icon {
     fn show_pop_up(&mut self) {
         if self.arrivals.is_new(self.told_arrivals) {
             self.told_arrivals = self.arrivals.number;
-            debug!("a pop-up: a computer went or is back");
             let body = [&*self.arrivals.title, self.arrivals.body].join("\n");
             return self.pop_up("", body);
         }

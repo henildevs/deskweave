@@ -18,7 +18,7 @@ use tokio::task::JoinHandle;
 
 use crate::app::{AppState, set_paused};
 #[cfg(not(target_os = "macos"))]
-use crate::arrivals::{self, Arrivals, Computer};
+use crate::arrivals::{self, Arrivals};
 use crate::devices::DeviceEntry;
 use crate::pairing::PairState;
 use crate::{changes, features, icon_view as icon};
@@ -133,11 +133,13 @@ fn view(app: &AppState) -> Option<icon::View> {
 /// `away`: so long nobody hears that a computer went.
 #[cfg(not(target_os = "macos"))]
 fn look_who_is_here(app: &AppState, view: Option<&mut icon::View>, away: Duration) {
-    // Off, too, while everything is.
-    let is_on = app.applied.borrow().arrivals;
     let mut arrivals = app.tray.arrivals.borrow_mut();
+    let registry = &mut *app.link_ctx.registry.borrow_mut();
+    // Off, too, while everything is. When it is on again, what was before is no news.
+    let is_on = app.applied.borrow().arrivals;
     let Some(view) = view.filter(|_| is_on) else {
-        *arrivals = None; // when it is on again, what was before is no news
+        *arrivals = None;
+        (registry.devices.values_mut()).for_each(|device| device.arrival = None);
         return;
     };
     // Without these features nobody is lost there, and no files fail.
@@ -145,27 +147,30 @@ fn look_who_is_here(app: &AppState, view: Option<&mut icon::View>, away: Duratio
     #[cfg(feature = "kvm")]
     let lost = (app.kvm.as_ref()).map_or(lost, |kvm| kvm.lost.borrow().clone());
     #[cfg(feature = "files")]
-    let have_failed = |device: &str, since| {
+    let have_failed = |device: &str, ago| {
         let files = app.files.as_ref();
-        files.is_ok_and(|files| files.have_failed(device, since))
+        files.is_ok_and(|files| files.have_failed(device, ago))
     };
     #[cfg(not(feature = "files"))]
     let have_failed = |_: &str, _| false;
-    let registry = app.link_ctx.registry.borrow();
-    let devices = registry.trust.iter().filter_map(|trusted| {
-        let device = registry.devices.get(&trusted.device_id)?;
+    let mut computers = registry.devices.values_mut().filter_map(|device| {
         // A phone comes and goes all day.
         let is_computer = features::COMPUTERS.contains(&&*device.device_type);
-        is_computer.then(|| Computer {
-            id: device.id.clone(),
-            name: trusted.shown_name().to_owned(),
-            is_here: device.is_connected(),
-        })
+        let trusted = registry.trust.get(&device.id).filter(|_| is_computer);
+        let is_here = device.is_connected();
+        if trusted.is_none() {
+            device.arrival = None;
+        }
+        Some((
+            &*device.id,
+            trusted?.shown_name(),
+            is_here,
+            &mut device.arrival,
+        ))
     });
-    let now = std::time::Instant::now();
     let arrivals = arrivals.get_or_insert_with(|| Arrivals::new(away, lost.1));
-    arrivals.look(now, &devices.collect::<Vec<_>>(), &lost, &have_failed);
-    view.arrivals = arrivals.news().clone();
+    arrivals.look(arrivals.now(), &mut computers, &lost, &have_failed);
+    view.arrivals = arrivals.news.clone();
     view.again = view.again.into_iter().chain(arrivals.next()).min();
 }
 

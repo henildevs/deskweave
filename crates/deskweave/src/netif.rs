@@ -165,7 +165,7 @@ pub fn adapters() -> Vec<Adapter> {
 /// Stable sort by rank: 0 = default route adapter, 1 = wired (`en*`, `eth*`), 2 = other.
 pub fn rank(mut adapters: Vec<Adapter>, default_iface: Option<&str>) -> Vec<Adapter> {
     let def = default_iface.filter(|s| !s.is_empty());
-    adapters.sort_by_key(|a| {
+    let rank = |a: &Adapter| {
         if def == Some(a.name.as_str()) {
             0
         } else if a.name.starts_with("en") || a.name.starts_with("eth") {
@@ -173,8 +173,13 @@ pub fn rank(mut adapters: Vec<Adapter>, default_iface: Option<&str>) -> Vec<Adap
         } else {
             2
         }
-    });
-    adapters
+    };
+    // By hand, because `sort_by_key` of these few is 6 KB of program.
+    let mut ranked = Vec::with_capacity(adapters.len());
+    for turn in 0..=2 {
+        ranked.extend(adapters.extract_if(.., |a| rank(a) == turn));
+    }
+    ranked
 }
 
 /// Parses `/proc/net/route` contents and returns the default IPv4 route interface with lowest metric.
