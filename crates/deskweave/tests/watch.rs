@@ -491,6 +491,9 @@ fn the_settings_of_this_computer() {
     // Only where there is an icon.
     if cfg!(feature = "icon") {
         first["icon"] = json!(false);
+        if !cfg!(target_os = "macos") {
+            first["arrivals"] = json!(true);
+        }
     }
     assert_eq!(set(&daemon, json!({})), Ok(first.clone()));
     for wrong in [

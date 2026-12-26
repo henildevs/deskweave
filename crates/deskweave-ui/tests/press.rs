@@ -346,7 +346,7 @@ fn every_switch_and_icon_says_what_it_does() {
         };
         let to = |state: &Switch| if *state == Switch::Off { "on" } else { "off" };
         let switches = match c.name {
-            "settings" | "no-panel" | "asked" => ["AtLogin ", "Icon ", "SwapControl "]
+            "settings" | "no-panel" | "asked" => ["AtLogin ", "Icon ", "Arrivals ", "SwapControl "]
                 .into_iter()
                 .map(String::from)
                 .collect(),

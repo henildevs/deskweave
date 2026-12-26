@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The icon beside the clock of Windows, its menu, and one pop-up: when somebody wants to connect. This
-//! side decides, on the thread of the daemon. The calls of Windows are in `windows_thread.rs`: they can
+//! The icon beside the clock of Windows, its menu, and two pop-ups: when somebody wants to connect, and when a
+//! computer goes or is back. This side decides, on the thread of the daemon. The calls of Windows are in `windows_thread.rs`: they can
 //! take long, and nothing here ever waits for them without a limit.
 
 use std::future::pending;
@@ -36,6 +36,7 @@ pub async fn show(
         told: Told::new(wait),
         ..Icon::default()
     };
+    icon.told_arrivals = first.arrivals.number;
     icon.update(first);
     let mut next_look = Instant::now() + PAUSE;
     // The thread has not answered yet, and when that is too long.
@@ -49,9 +50,14 @@ pub async fn show(
             window.show(icon.look.clone());
             (is_asked, late) = (true, Some(Instant::now() + limit));
         }
+        let until = icon.until;
         let look = async {
             tokio::time::sleep_until(next_look.into()).await;
-            _ = changed.changed().await;
+            let change = changed.changed();
+            match until {
+                Some(at) => _ = tokio::time::timeout_at(at.into(), change).await,
+                None => _ = change.await,
+            }
         };
         let turn = [late, again, icon.next_request()];
         let turn = turn.into_iter().flatten().min();
@@ -125,6 +131,10 @@ struct Icon {
     told: Told,
     /// How many there were.
     pop_ups: u64,
+    /// The number of the last news about who went or is back.
+    told_arrivals: u64,
+    /// When to look again, if nothing changes before.
+    until: Option<Instant>,
 }
 
 impl Icon {
@@ -133,8 +143,17 @@ impl Icon {
         self.is_new |= state != self.look.state || items != self.look.items;
         (self.look.state, self.look.items) = (state, items);
         (self.has_window, self.requests) = (view.window, view.requests);
-        if self.told.is_over(&self.requests) && self.look.pop_up.is_some() {
+        self.until = view.again;
+        let is_over = self.told.is_over(&self.requests);
+        if is_over && self.look.pop_up.as_ref().is_some_and(|p| !p.is_quiet) {
             (self.look.pop_up, self.is_new) = (None, true);
+        }
+        // There is room for one. Who wants to connect waits for an answer, so that one stays.
+        let news = view.arrivals;
+        if news.number > self.told_arrivals && is_over {
+            self.told_arrivals = news.number;
+            debug!("a pop-up: a computer went or is back");
+            self.pop_up(news.title, news.body, true);
         }
     }
 
@@ -150,16 +169,22 @@ impl Icon {
         let title = match request.is_phone {
             true => "A phone wants to connect",
             false => "A computer wants to connect",
-        };
+        }
+        .to_owned();
         let what = advice(self.has_window);
         let body = format!("It calls itself \u{201c}{}\u{201d}. {what}", request.name);
         debug!("a pop-up: somebody wants to connect");
+        self.pop_up(title, body, false);
+    }
+
+    fn pop_up(&mut self, title: String, body: String, is_quiet: bool) {
         self.pop_ups += 1;
         let number = self.pop_ups;
         self.look.pop_up = Some(PopUp {
             number,
             title,
             body,
+            is_quiet,
         });
         self.is_new = true;
     }

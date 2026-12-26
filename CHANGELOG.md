@@ -2,6 +2,12 @@
 
 ## Next
 
+**Which computer went, and which is back**
+
+- On Linux and Windows a short message now says when one of your computers has gone ("MacBook is not here any more"), and when it is back. A gap of less
+  than 15 seconds says nothing, and phones never do. If your pointer was over there, you hear at once that it is back here. To turn it off: "Say who goes and
+  comes back" in the settings, or `deskweave feature off arrivals`.
+
 **When you send files**
 
 - When you cancel files that come in while the connection is away for a moment, the sender hears of it as soon as it is back. Before, it waited for

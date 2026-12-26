@@ -2,8 +2,8 @@
 // Derived from TwinDesk (GPL-3.0-only) @ 1004343: shared/traymenu.js
 
 //! The icon in the Linux panel (`org.kde.StatusNotifierItem`) and its menu
-//! (`com.canonical.dbusmenu`), on a D-Bus connection of their own. Over the same one go two pop-ups:
-//! when somebody wants to connect, and about files that are dragged over the edge.
+//! (`com.canonical.dbusmenu`), on a D-Bus connection of their own. Over the same one go three pop-ups:
+//! when somebody wants to connect, about files that are dragged over the edge, and when a computer goes or is back.
 
 use deskweave_core::name;
 use std::collections::HashMap;
@@ -118,6 +118,7 @@ pub async fn show(
     // How a drag ended before this connection may have been told long ago.
     let ended = first.notes.iter().filter(|n| n.stage == Stage::End);
     icon.said = ended.map(|n| (n.number, n.stage, n.step)).collect();
+    icon.told_arrivals = first.arrivals.number;
     icon.note_pause = wait.unwrap_or(BETWEEN_DRAGS);
     icon.update(first);
     icon.register();
@@ -138,7 +139,8 @@ pub async fn show(
                 None => _ = change.await,
             }
         };
-        let turn = [icon.next_request(), icon.next_note().map(|next| next.0)];
+        let note = icon.next_note().map(|next| next.0);
+        let turn = [icon.next_request(), note, icon.next_arrivals()];
         let turn = turn.into_iter().flatten().min();
         tokio::select! {
             message = dbus::next(&mut stream) => icon.read(&message?),
@@ -152,7 +154,7 @@ pub async fn show(
         }
     }
     // A pop-up would stay with a button that does nothing.
-    for kind in [REQUEST, FILES] {
+    for kind in [REQUEST, FILES, ARRIVALS] {
         icon.close_pop_up(kind);
     }
     let leave = async {
@@ -184,8 +186,10 @@ struct Icon {
     items: Vec<Item>,
     /// Of the menu.
     revision: u32,
-    /// One [`REQUEST`] and one about [`FILES`].
-    pop_ups: [Option<PopUp>; 2],
+    /// One [`REQUEST`], one about [`FILES`], and one about [`ARRIVALS`].
+    pop_ups: [Option<PopUp>; 3],
+    /// The number of the last news about those.
+    told_arrivals: u64,
     told: Told,
     /// Our calls for pop-ups that are over, but have no answer yet. When it comes, they are closed.
     late: Vec<NonZeroU32>,
@@ -205,6 +209,7 @@ struct Icon {
 
 const REQUEST: usize = 0;
 const FILES: usize = 1;
+const ARRIVALS: usize = 2;
 
 /// One on the screen.
 struct PopUp {
@@ -308,6 +313,18 @@ impl Icon {
         if let Some((_, at)) = self.next_note().filter(|next| is_due(next.0)) {
             self.show_note(at);
         }
+        if self.next_arrivals().is_some_and(is_due) {
+            self.told_arrivals = self.view.arrivals.number;
+            let news = self.view.arrivals.clone();
+            // A new one, for the reason in `show_note`.
+            self.close_pop_up(ARRIVALS);
+            self.notify(ARRIVALS, news.title, news.body, Vec::new(), 1);
+        }
+    }
+
+    fn next_arrivals(&self) -> Option<Instant> {
+        let is_new = self.view.arrivals.number > self.told_arrivals;
+        (is_new && self.late.len() < MAX_LATE).then(Instant::now)
     }
 
     /// There is one about files at a time. Another drag gets a new one, never the old one with new words: GNOME
@@ -383,7 +400,11 @@ impl Icon {
         let replaces = before.and_then(|p| p.shown);
         let before = replaces.as_ref().map_or(0, |shown| shown.0);
         // Resident: else one click makes GNOME close all of ours.
-        let hints = vec![("urgency", Value::U8(urgency)), ("resident", true.into())];
+        let mut hints = vec![("urgency", Value::U8(urgency)), ("resident", true.into())];
+        if kind == ARRIVALS {
+            // It does not stay in the list of the desktop: soon it is not true any more.
+            hints.push(("transient", true.into()));
+        }
         let notify = Message::method_call(NOTIFICATIONS_PATH, "Notify")
             .and_then(|m| m.destination(NOTIFICATIONS)?.interface(NOTIFICATIONS));
         let arguments = vec![

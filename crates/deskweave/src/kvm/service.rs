@@ -37,6 +37,8 @@ pub struct KvmService {
     task: RefCell<Option<(oneshot::Sender<()>, JoinHandle<()>)>>,
     emergency: Rc<Notify>,
     pub pointer: Pointer,
+    /// See [`KvmManager::lost`].
+    pub lost: Rc<RefCell<(String, u64)>>,
     #[cfg(feature = "drag")]
     pub news: Rc<RefCell<super::news::News>>,
 }
@@ -71,6 +73,7 @@ impl KvmService {
         }
         #[cfg(feature = "drag")]
         let news = Rc::clone(&mgr.news);
+        let lost = Rc::clone(&mgr.lost);
         let pointer = Rc::new(RefCell::new(("home", None)));
         let show = Rc::clone(&pointer);
         let task = tokio::task::spawn_local(async move {
@@ -82,6 +85,7 @@ impl KvmService {
             task: RefCell::new(Some((stop_tx, task))),
             emergency,
             pointer,
+            lost,
             #[cfg(feature = "drag")]
             news,
         }
@@ -192,7 +196,7 @@ pub(super) async fn on_event(mgr: &mut KvmManager, ev: KvmEvent) {
             may_control,
         } => {
             if may_control && mgr.is_driving_device(&device_id) {
-                mgr.remember_end("lost");
+                mgr.remember_lost();
             }
             mgr.on_link_lost(&device_id).await;
         }

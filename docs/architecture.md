@@ -210,8 +210,8 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   When we did not end the link of a paired device ourselves, we call this one device after about 2, 14, 62 and 74 s, until it
   is back (`LOST_CALLS`). The other side can believe in the dead link for a minute, and does not listen before.
   Outside of our present networks nobody is called: a stranger can have the address there.
-- **Lazy features.** Every feature except mDNS and the icon is off on a new install (without mDNS,
-  computers do not find each other on networks that filter broadcasts; without the icon, a closed
+- **Lazy features.** Every feature except mDNS, the icon and its pop-ups about who goes and is back (`arrivals`, plan 18c) is off on a new
+  install (without mDNS, computers do not find each other on networks that filter broadcasts; without the icon, a closed
   window would leave nothing to see). A feature runs only if at least one
   paired device may use it (plan 05c). One that is off starts no task, opens no socket and loads nothing heavy. This follows TwinDesk's
   `shared/test/lazy-features.js` rule.
@@ -220,7 +220,7 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   - left out of the build with its Cargo feature (saves size and code memory; official builds
     include all);
   - allowed by the user for each paired device, nothing at first (what no device may use costs no
-    CPU and no allocated memory). Only `mdns` and `icon` belong to no device (`global` in their
+    CPU and no allocated memory). Only `mdns`, `icon` and `arrivals` belong to no device (`global` in their
     row) and have a switch;
   - locked off by an administrator in a root-owned policy file. A policy can only turn
     features off.

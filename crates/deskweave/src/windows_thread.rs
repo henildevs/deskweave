@@ -27,9 +27,9 @@ use windows_sys::Win32::UI::HiDpi::{
 };
 use windows_sys::Win32::UI::Input::Ime::ImmDisableIME;
 use windows_sys::Win32::UI::Shell::{
-    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_LARGE_ICON, NIIF_USER, NIM_ADD,
-    NIM_DELETE, NIM_MODIFY, NIM_SETFOCUS, NIM_SETVERSION, NIN_BALLOONUSERCLICK, NIN_SELECT,
-    NINF_KEY, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_LARGE_ICON, NIIF_NOSOUND,
+    NIIF_USER, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETFOCUS, NIM_SETVERSION, NIN_BALLOONUSERCLICK,
+    NIN_SELECT, NINF_KEY, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu,
@@ -79,8 +79,10 @@ pub struct Look {
 pub struct PopUp {
     /// Each one has its own, from 1 on.
     pub number: u64,
-    pub title: &'static str,
+    pub title: String,
     pub body: String,
+    /// Without a sound.
+    pub is_quiet: bool,
 }
 
 /// What happens there.
@@ -331,9 +333,17 @@ impl Here {
         // Without a text it takes the last one away.
         data.uFlags = NIF_INFO;
         if let Some(pop_up) = &look.pop_up {
-            fill(&mut data.szInfoTitle, pop_up.title);
-            fill(&mut data.szInfo, &pop_up.body);
+            // Without a text there is no pop-up, but without a title there is.
+            let (title, body) = match (&*pop_up.title, &*pop_up.body) {
+                (title, "") => ("", title),
+                both => both,
+            };
+            fill(&mut data.szInfoTitle, title);
+            fill(&mut data.szInfo, body);
             data.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON;
+            if pop_up.is_quiet {
+                data.dwInfoFlags |= NIIF_NOSOUND;
+            }
             data.hBalloonIcon = picture(window, look.state, SM_CXICON, self.colours.get());
         }
         let is_taken = say(NIM_MODIFY, &data);

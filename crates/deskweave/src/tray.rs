@@ -17,6 +17,8 @@ use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
 use crate::app::{AppState, set_paused};
+#[cfg(not(target_os = "macos"))]
+use crate::arrivals::{self, Arrivals, Computer};
 use crate::devices::DeviceEntry;
 use crate::pairing::PairState;
 use crate::{changes, features, icon_view as icon};
@@ -32,6 +34,9 @@ pub struct Tray {
     window_runs: std::cell::RefCell<Option<crate::windows_start::Program>>,
     /// The daemon ends.
     ends: Cell<bool>,
+    /// `None` while nobody wants to hear of it.
+    #[cfg(not(target_os = "macos"))]
+    arrivals: std::cell::RefCell<Option<Arrivals>>,
 }
 
 /// `None`: the icon is not possible here. `shutdown` ends the daemon.
@@ -42,11 +47,21 @@ pub fn start(app: &Rc<AppState>, shutdown: &Rc<Notify>, is_test: bool) -> Option
         let changes = app.link_ctx.registry.borrow().changes.clone();
         let press = |press| pressed(&app, &shutdown, press);
         let stops = || app.tray.ends.get();
+        let time = |name| {
+            let ms = std::env::var(name).ok().filter(|_| is_test)?;
+            ms.parse().ok().map(Duration::from_millis)
+        };
+        let wait = time("DESKWEAVE_ICON_WAIT_MS");
+        #[cfg(not(target_os = "macos"))]
+        let away = time("DESKWEAVE_AWAY_MS").unwrap_or(arrivals::AWAY);
         let view = || {
-            let view = view(&app);
+            #[cfg_attr(target_os = "macos", expect(unused_mut))]
+            let mut view = view(&app);
             if view.is_none() {
                 app.tray.shown.set(None); // when it is on again, there is a new answer
             }
+            #[cfg(not(target_os = "macos"))]
+            look_who_is_here(&app, view.as_mut(), away);
             view
         };
         let shown = |shown| {
@@ -54,9 +69,6 @@ pub fn start(app: &Rc<AppState>, shutdown: &Rc<Notify>, is_test: bool) -> Option
                 changes.mark(changes::SETTINGS);
             }
         };
-        let wait = std::env::var("DESKWEAVE_ICON_WAIT_MS").ok();
-        let wait = wait.filter(|_| is_test).and_then(|ms| ms.parse().ok());
-        let wait = wait.map(Duration::from_millis);
         icon::run(&changes, view, press, stops, shown, wait).await;
     }))
 }
@@ -116,6 +128,48 @@ fn view(app: &AppState) -> Option<icon::View> {
         (view.notes, view.again) = crate::dropped::notes(app);
     }
     Some(view)
+}
+
+/// `away`: so long nobody hears that a computer went.
+#[cfg(not(target_os = "macos"))]
+fn look_who_is_here(app: &AppState, view: Option<&mut icon::View>, away: Duration) {
+    // Off, too, while everything is.
+    let is_on = app.applied.borrow().arrivals;
+    let mut arrivals = app.tray.arrivals.borrow_mut();
+    let Some(view) = view.filter(|_| is_on) else {
+        *arrivals = None; // when it is on again, what was before is no news
+        return;
+    };
+    // Without these features nobody is lost there, and no files are on their way.
+    let lost = <(String, u64)>::default();
+    let files: Vec<(u64, String, bool)> = Vec::new();
+    #[cfg(feature = "kvm")]
+    let lost = (app.kvm.as_ref()).map_or(lost, |kvm| kvm.lost.borrow().clone());
+    #[cfg(feature = "files")]
+    let files = app.files.as_ref().map_or(files, |all| all.unfinished());
+    // What became of dragged files has a pop-up of its own.
+    #[cfg(all(feature = "drag", target_os = "linux"))]
+    let files = if view.notes.is_empty() {
+        files
+    } else {
+        Vec::new()
+    };
+    let registry = app.link_ctx.registry.borrow();
+    let devices = registry.trust.iter().filter_map(|trusted| {
+        let device = registry.devices.get(&trusted.device_id)?;
+        // A phone comes and goes all day.
+        let is_computer = features::COMPUTERS.contains(&&*device.device_type);
+        is_computer.then(|| Computer {
+            id: device.id.clone(),
+            name: trusted.shown_name().to_owned(),
+            is_here: device.is_connected(),
+        })
+    });
+    let now = std::time::Instant::now();
+    let arrivals = arrivals.get_or_insert_with(|| Arrivals::new(away, lost.1));
+    arrivals.look(now, &devices.collect::<Vec<_>>(), &lost, &files);
+    view.arrivals = arrivals.news().clone();
+    view.again = view.again.into_iter().chain(arrivals.next()).min();
 }
 
 fn pressed(app: &Rc<AppState>, shutdown: &Notify, press: icon::Press) {

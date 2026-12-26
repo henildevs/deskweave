@@ -1360,6 +1360,18 @@ impl Files {
         active.map(about).collect()
     }
 
+    /// The number and the device of all that are on their way (`true`), or broke off.
+    #[cfg(all(feature = "icon", not(target_os = "macos")))]
+    pub fn unfinished(&self) -> Vec<(u64, String, bool)> {
+        let state = self.state.borrow();
+        let transfers = state.transfers.iter();
+        let transfers = transfers.map(|t| (t, t.progress.is_active()));
+        let transfers = transfers.filter(|(t, goes_on)| *goes_on || t.progress == Progress::Failed);
+        transfers
+            .map(|(t, goes_on)| (t.id, t.device.clone(), goes_on))
+            .collect()
+    }
+
     /// The files that were let go at `let_go`, here if they come `from_there`, or else on this device: what began
     /// first after that. The drag before it has the transfer `after`.
     /// `Err`: nothing yet, and until when it can still come. `None`: that is open, because the device still sends
