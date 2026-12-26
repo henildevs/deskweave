@@ -3,6 +3,7 @@
 ## Next
 
 - On Linux with X11, a picture or text that you copy right after something else gets to your other devices. Before, it could get lost when the computer was busy.
+- On Linux with X11, Weave no longer needs more and more memory while another computer controls this one: with a fast mouse it was up to 1 MB a minute.
 
 **What the app tells you**
 
@@ -24,7 +25,8 @@
 - You answer once. The other computer takes the opposite side by itself, and follows when you move one of them later. If somebody chose a side on
   both and they do not fit, both say so, with a button. For this, both computers need this version.
 - With GNOME, KDE and on a Mac, connecting goes on to "Try it". Before, it ended as soon as the desktop or macOS asked for its permission. The app says before
-  that the desktop is going to ask, and how often. If you said no, "Ask again" is right there.
+  that the desktop is going to ask, how often, and what to press there: on GNOME "Turn on the switch, then press Share", with a small drawing. The
+  question of the desktop may not name Weave, so the app says that, too. If you said no, "Ask again" is right there.
 - If you leave connecting in the middle, a press on that computer on the map goes on there. Later its page has "Set it up" for that.
 - When you are over there for the first time, the app says how you come back, on every system.
 - In a small app, the page of a device now has a frame while you hold files over it, also with "Name and colour" or a message open: that is where they go.
@@ -60,6 +62,12 @@
 - With GNOME and KDE Plasma 6, clicks at the edge reach the program there, also right after the pointer touched the edge: a scroll bar, or the button that closes a
   maximised program. The same goes for the wheel and for what you type. Before, the first click, step of the wheel or key within about half a second was lost at an
   edge that leads to another computer.
+
+**When the disk is slow**
+
+- A slow or busy disk no longer holds up the mouse, the keyboard and the app while Weave saves something.
+- When you end a pairing and that cannot be saved, Weave says that it may be back after a restart. Before, only its log said so.
+- When a new pairing cannot be saved, it ends on both devices, and Weave says why. Before, both showed it, and after a restart only the other one did.
 
 ## 0.2.2
 

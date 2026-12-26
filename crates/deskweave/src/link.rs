@@ -1086,7 +1086,7 @@ mod tests {
         let mut record = device(&id, &["files-send"]);
         record.cert_der = their_cert.clone();
         let mut trust = TrustStore::load(tmp.path()).expect("load");
-        trust.keep(record).expect("save");
+        trust.keep(record).wait().expect("save");
 
         let (server, client, _) = connected(our_credentials(), theirs).await;
         let addr = server.get_ref().0.peer_addr().expect("their address");

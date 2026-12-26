@@ -23,7 +23,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use common::peer::*;
-use common::{DaemonGuard, DaemonOptions, free_ports, output, spawn, wait_until};
+use common::{DaemonGuard, DaemonOptions, Gate, free_ports, output, spawn, wait_until};
 use deskweave::packet::{self, Capabilities, Packet};
 use deskweave_core::ipc::ErrorCode;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -2384,14 +2384,20 @@ fn only_silence_ends_sending() {
 /// A phone waits 1 s for the next packet when a file has ended, and this disk is slower.
 #[test]
 fn the_next_file_is_ready_before_one_ends() {
-    let computer = Computer::sending(&[("DESKWEAVE_DISK_DELAY_MS", "1500")]);
+    let gate = Gate::new();
+    let computer = Computer::sending(&[
+        ("DESKWEAVE_DISK_DELAY_MS", "1500"),
+        ("DESKWEAVE_DISK_GATE", gate.path().to_str().expect("a path")),
+    ]);
     let phone = computer.device(0);
     let paths = ["a", "b", "c"].map(|name| computer.file(name, name.as_bytes()));
-    let start = Instant::now();
+    gate.close();
     thread::scope(|scope| {
         let accepted = scope.spawn(|| computer.send(&phone.peer.id, &paths));
-        thread::sleep(Duration::from_millis(300));
-        answers_before(&computer, start + Duration::from_millis(1500));
+        gate.wait();
+        assert!(computer.daemon.ipc_call("status", json!({})).ok);
+        assert!(!accepted.is_finished(), "the disk still waits");
+        gate.open();
         accepted.join().expect("a transfer");
     });
     for (n, content) in [b"a", b"b", b"c"].into_iter().enumerate() {
@@ -2591,18 +2597,22 @@ fn sending_needs_little_memory_and_no_lasting_thread() {
 /// Checking the files takes long, and meanwhile the user changes their mind.
 #[test]
 fn what_is_checked_before_a_slow_disk_is_checked_again_after_it() {
-    let computer = Computer::sending(&[("DESKWEAVE_DISK_DELAY_MS", "1500")]);
+    let gate = Gate::new();
+    let path = gate.path();
+    let computer = Computer::sending(&[("DESKWEAVE_DISK_GATE", path.to_str().expect("a path"))]);
     let mut phone = computer.device(0);
     let id = phone.peer.id.clone();
     let path = computer.file("a", b"1");
     let refusal_after = |args: &[&str]| {
+        gate.close();
         thread::scope(|scope| {
             let send = scope.spawn(|| {
                 let url = "https://example.org/";
                 computer.refuses_to_send(json!({ "id": id, "paths": [path], "urls": [url] }))
             });
-            thread::sleep(Duration::from_millis(400));
+            gate.wait();
             computer.cli(args);
+            gate.open();
             send.join().expect("a refusal")
         })
     };
@@ -2718,18 +2728,21 @@ fn a_pause_ends_what_is_on_its_way() {
 /// Taking `files-send` away waits up to 2 s for a slow disk, and only one change is made at a time.
 #[test]
 fn a_pause_does_not_wait_for_another_change() {
-    let computer = Computer::sending(&[("DESKWEAVE_DISK_DELAY_MS", "3000")]);
+    let gate = Gate::new();
+    let path = gate.path();
+    let computer = Computer::sending(&[("DESKWEAVE_DISK_GATE", path.to_str().expect("a path"))]);
     let phone = computer.device(0);
     let id = &phone.peer.id;
     let path = computer.file("a", b"1");
     let daemon = &computer.daemon;
     let call = |cmd: &str, args: Value| daemon.ipc_call(cmd, args);
     let files = json!({ "id": id, "features": ["files-send"] });
-    // A slow computer can be too late to see it, but not each time.
+    // The first change gives up after 2 s. A slow computer can be too late to see it, but not each time.
     let is_first = (0..5).any(|_| {
+        gate.close();
         let is_first = thread::scope(|scope| {
             scope.spawn(|| call("send", json!({ "id": id, "paths": [path] })));
-            thread::sleep(Duration::from_millis(300));
+            gate.wait();
             let deny = scope.spawn(|| call("deny", files.clone()));
             wait_until("the first change", || {
                 let device = daemon.find_device(id).expect("device");
@@ -2739,8 +2752,11 @@ fn a_pause_does_not_wait_for_another_change() {
             wait_until("the pause", || {
                 call("status", json!({})).result.expect("status")["paused"] == true
             });
+            // If the pause had waited for it, its answer is here by now.
             thread::sleep(Duration::from_millis(200));
-            !deny.is_finished()
+            let is_first = !deny.is_finished();
+            gate.open();
+            is_first
         });
         assert!(call("pause", json!({ "on": false })).ok);
         assert!(call("allow", files.clone()).ok);

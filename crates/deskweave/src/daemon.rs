@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 #[cfg(unix)]
 use std::fs::{self, Permissions};
 use std::io::ErrorKind;
@@ -28,7 +28,7 @@ use crate::changes;
 #[cfg(feature = "clipboard")]
 use crate::clipboard::controller::ClipboardController;
 use crate::control::handle_connection;
-use crate::devices::{ActiveLink, Registry};
+use crate::devices::{ActiveLink, Registry, end_pairings};
 use crate::discovery;
 #[cfg(any(feature = "files", feature = "kvm"))]
 use crate::features;
@@ -52,6 +52,7 @@ use crate::packet;
 #[cfg(any(feature = "clipboard", feature = "files", feature = "notifications"))]
 use crate::payload::PayloadLimits;
 use crate::policy;
+use crate::saving;
 use crate::tls;
 use crate::trust::TrustStore;
 #[cfg(windows)]
@@ -399,6 +400,7 @@ async fn serve(
         test_mode: cfg.test_mode,
     });
 
+    tokio::task::spawn_local(end_pairings(Rc::clone(&link_ctx.registry)));
     // Before anything that can make a link: a link announces itself to them once.
     #[cfg(feature = "clipboard")]
     let clipboard = ClipboardController::start(user_cfg.clipboard, cfg.payload_limits, &link_ctx);
@@ -453,6 +455,7 @@ async fn serve(
         tray: crate::tray::Tray::default(),
         features,
         changing: tokio::sync::Mutex::new(()),
+        unpausing: Cell::default(),
         watchers: Rc::default(),
         window: RefCell::default(),
         applied,
@@ -608,6 +611,7 @@ async fn serve(
     if let Ok(kvm) = &app.kvm {
         kvm.stop().await;
     }
+    app.link_ctx.registry.borrow_mut().save_last_seen();
     // Who said yes to us must not go on believing that we are paired.
     let refused = app.link_ctx.registry.borrow_mut().end_requests(None);
     if refused.is_some() {
@@ -633,8 +637,7 @@ async fn serve(
     crate::tray::stop(&app, tray).await;
     #[cfg(feature = "clipboard")]
     app.clipboard.closed().await;
-    // Last: the disk can be slow, and the keys held on another computer had to come up first.
-    app.link_ctx.registry.borrow_mut().save_last_seen();
+    saving::finish().await;
 
     drop(listener);
     #[cfg(unix)]
@@ -850,7 +853,7 @@ mod drag_tests {
         let (cert, key) = credentials();
         let client_cfg = tls::build_client_config(cert, key).expect("client");
         let mut trust = TrustStore::load(dir).expect("load");
-        trust.keep(device(PEER, allow)).expect("save");
+        trust.keep(device(PEER, allow)).wait().expect("save");
         let mut registry = Registry::new(trust, &ours, Rc::default());
         let takes = [packet::TYPE_SHARE, packet::TYPE_FOLDER];
         let meta = LinkMeta {

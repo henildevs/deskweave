@@ -266,6 +266,11 @@ fn stops(all: &Value, device: &Value) -> Option<Problem> {
     None
 }
 
+/// Whether the desktop asks now.
+pub fn is_asking(problem: &Problem) -> bool {
+    w::why("portal_asks").is_some_and(|why| problem.title == why.0)
+}
+
 /// Somebody chose another place for it on the other side. While a pointer is away, a new place only waits.
 fn differs(all: &Value, device: &Value) -> Option<Problem> {
     let (here, there) = (place(all, &text(&device["id"])), told(all, device));
@@ -594,12 +599,13 @@ pub fn known(all: &Value, now: u64) -> Known {
                 false if no_network => None,
                 false => interrupted(all, device, now),
             },
-            stops: Some(device).filter(|d| is_here(d)).and_then(|device| {
-                let ended = || interrupted(all, device, now);
-                stops(all, device)
+            stops: match is_here(device) {
+                true => stops(all, device)
                     .or_else(|| differs(all, device))
-                    .or_else(ended)
-            }),
+                    .or_else(|| interrupted(all, device, now)),
+                // The link starts again just when the mouse is turned on, and the desktop asks then.
+                false => stops(all, device).filter(is_asking),
+            },
             told: told(all, device),
             older: is_older(all, device),
             message: message(all, |m| m["device"] == id),
@@ -625,7 +631,7 @@ pub fn known(all: &Value, now: u64) -> Known {
         }),
         locked: kvm["locked"] == true,
         asks: match kvm["asks"] == true {
-            true => Asks::Desktop,
+            true => Asks::Desktop(w::yes_here()),
             false if cfg!(target_os = "macos") => Asks::Macos,
             false => Asks::Nobody,
         },

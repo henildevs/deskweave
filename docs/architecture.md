@@ -135,7 +135,7 @@ From TwinDesk `SECURITY.md` and KDE Connect `core/backends/lan/lanlinkprovider.c
 - A packet that offers a picture or an icon can wait until that is fetched. Of it only the size and the port are kept.
 - These limits are for one device or one link, and there is none for all together. So what can be held grows with the number of paired
   devices. The most for each: about 7 MB for the 64 KiB of input below, 1 MiB of a line that has not ended, a copied picture up to the
-  size that is set (10 MB at first), 4 MiB that wait to be written, and four icons of 256 KB. A device that is not paired can hold 8 KiB of a
+  size that is set (10 MB at first), 4 MiB that wait to be written, and four icons of 256 KB, or five while the disk hangs. A device that is not paired can hold 8 KiB of a
   line, and its certificate: with certificates of 60 KB, the 42 that there can be (`MAX_UNPAIRED_LINKS`) took 13 MB when measured, more than
   the certificates alone.
 - At most 384 calls that came in may be without an encrypted identity (`MAX_UNFINISHED`), and 128 on macOS, because a program may have
@@ -151,7 +151,7 @@ From TwinDesk `SECURITY.md` and KDE Connect `core/backends/lan/lanlinkprovider.c
   we send on this one goes out. A single packet that is longer than that is dropped: an honest one has at most about 44 KB.
   Steps of the mouse over UDP (4.5) have neither this limit nor an age: what the system kept of them is done, however late.
 - At most four copied pictures are offered at a time. A fifth device waits for a place, unless something newer is copied.
-- From a paired device, at most 30 new colours in 60 s count (`deskweave.colour`), also over several links. Each is a write to the disk.
+- From a paired device, at most 30 new colours in 60 s count (`deskweave.colour`), also over several links. Each may be a write to the disk.
 
 ### 4.5 Fast input lane (computer to computer)
 
@@ -186,6 +186,11 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   5. Windows, from plan 19 on: `windows` (a hidden window for the icon and the end of the session), `clipboard` (a window that only
      gets messages: it hears of changes, reads, writes and makes pictures, while a paired device may use the clipboard) and `input` (it hears the mouse
      here while this computer is driven or a neighbour is open; the keyboard, too, while it is driven; and it has the hooks while the pointer is away). All sleep, and the daemon never waits for one without a limit; why they are three stands in plan 19, part 4.
+  6. While something waits to be saved (settings, paired devices, what the desktop allowed, icons of notifications): one thread, `disk`, in
+     `saving.rs`. It writes one file after the other and ends with the last one. For each file the newest state replaces what still waits, a deletion
+     too; what the user did goes before what is only remembered. Only the request that needs a file on the disk waits for it: a right counts when it is
+     saved, and our yes to a pairing goes out then, or our no if it cannot be saved. Taking a right away counts at once, and the answer says if it could not be saved. At its end the
+     daemon waits up to 3 s for the rest. In a debug build a write of these on the daemon's own thread is an error.
   Nothing else may add a thread.
 - **Async:** `tokio` with the `current_thread` runtime only. Enable only the tokio features a
   plan lists. Do no blocking work on the runtime thread. The blocking

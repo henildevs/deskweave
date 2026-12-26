@@ -100,6 +100,11 @@ impl Desk {
                 }
             }
             Code(it, ..) | Waiting(it, _) | What(it) | Where(it) | There(it) | Try(it)
+                if device["why"] == "not_saved" =>
+            {
+                self.stopped(it, "not_saved", "", None);
+            }
+            Code(it, ..) | Waiting(it, _) | What(it) | Where(it) | There(it) | Try(it)
                 if !is_paired =>
             {
                 let soon = Instant::now() + Duration::from_secs(2);
@@ -549,6 +554,31 @@ mod tests {
     }
 
     #[test]
+    fn a_pairing_that_was_not_saved_says_so() {
+        let device = json!({ "id": "b", "name": "laptop", "type": "laptop", "paired": false,
+            "connected": true, "pair_state": "not_paired", "why": "not_saved" });
+        let it = || Other {
+            id: "b".into(),
+            ..Other::default()
+        };
+        // The answer to "All" may still be on its way, so also the steps after it.
+        let steps = [
+            Step::Code(it(), "9B4F".into(), "21C7".into(), 1.0),
+            Step::Waiting(it(), 1.0),
+            Step::What(it()),
+            Step::Where(it()),
+            Step::There(it()),
+            Step::Try(it()),
+        ];
+        for step in steps {
+            let mut desk = desk(step, device.clone());
+            desk.follow();
+            let title = w::why("not_saved").expect("a known word").0;
+            assert!(matches!(&desk.open, Open::Pair(Step::Stopped(_, what, ..)) if what == title));
+        }
+    }
+
+    #[test]
     fn a_request_does_not_take_the_address_away() {
         let typed = Step::Stopped(Other::default(), "".into(), "".into(), Some("".into()));
         let mut desk = desk(typed.clone(), asks("9B4F21C7"));
@@ -955,8 +985,8 @@ mod tests {
             kvm["asks"] = json!(asks_first);
             desk.all["kvm"] = kvm;
             let page = |desk: &Desk| view(&desk.known(), &desk.shown());
-            let said = page(&desk).right.said.text.to_string();
-            let warns = said.contains("desktop then asks") || said.contains("macOS may then");
+            let said = page(&desk).left.said.text.to_string();
+            let warns = said.contains("Your desktop asks") || said.contains("macOS may then");
             // What macOS says before is in the program for macOS only.
             let should = asks_first || cfg!(target_os = "macos");
             assert_eq!(warns, should, "{backend}: {said}");
@@ -973,6 +1003,8 @@ mod tests {
             desk.first()["theyAllow"] = json!(["kvm-send"]);
             for why in whys {
                 desk.all["kvm"]["captureWhy"] = json!(why);
+                // The link starts again meanwhile. What the desktop asks is said all the same.
+                desk.first()["connected"] = json!(*why != "portal_asks");
                 desk.follow();
                 assert_eq!(
                     page(&desk).left.said.title,
@@ -981,6 +1013,7 @@ mod tests {
                 );
             }
             desk.all["kvm"]["captureWhy"] = json!(null);
+            desk.first()["connected"] = json!(true);
             desk.follow();
             assert_eq!(page(&desk).left.said.title, w::TRY, "{backend}");
             (desk.all["kvm"]["state"], desk.all["kvm"]["device"]) = (json!("driving"), json!("b"));

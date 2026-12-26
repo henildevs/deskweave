@@ -86,7 +86,8 @@ pub struct Known {
 pub enum Asks {
     #[default]
     Nobody,
-    Desktop,
+    /// And how to say yes there.
+    Desktop(w::Yes),
     Macos,
 }
 
@@ -1135,24 +1136,33 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
             };
             let mice = ["control", "be-controlled"].map(|word| words.contains(&word));
             let first = match known.asks {
-                Asks::Desktop if mice.contains(&true) => w::desktop_will_ask(mice == [true; 2]),
+                Asks::Desktop(yes) if mice.contains(&true) => {
+                    w::desktop_will_ask(mice == [true; 2], yes)
+                }
                 Asks::Macos if mice.contains(&true) => w::MACOS_WILL_ASK.into(),
                 _ => String::new(),
             };
             let (names, mouse, turn_on) = w::these(&words);
-            let mouse = [mouse, &first].join(" ").trim().to_owned();
             let presses = vec![
                 on(&it.id, main(turn_on, Act::All)),
                 on(&it.id, press(w::CHOOSE, Act::Choose)),
             ];
-            (
-                said(w::WHAT_WORKS, text),
-                Part {
-                    lines: also(known, &it.id),
-                    presses,
-                    ..said(names, mouse)
-                },
-            )
+            // This half is this computer, and its desktop asks.
+            let mut left = said(w::WHAT_WORKS, [text, first].join(" ").trim());
+            if let Asks::Desktop(w::Yes {
+                button: Some(button),
+                ..
+            }) = known.asks
+                && mice.contains(&true)
+            {
+                (left.said.has_dialog, left.said.button) = (true, button.into());
+            }
+            let right = Part {
+                lines: also(known, &it.id),
+                presses,
+                ..said(names, mouse)
+            };
+            (left, right)
         }
         Step::Where(it) => {
             other = it;

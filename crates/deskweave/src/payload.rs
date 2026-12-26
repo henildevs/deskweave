@@ -556,7 +556,7 @@ mod tests {
         let mut record = device(&id, &["files-send"]);
         record.cert_der = cert.to_vec();
         let mut trust = TrustStore::load(tmp.path()).expect("load");
-        trust.keep(record).expect("save");
+        trust.keep(record).wait().expect("save");
         let registry = RefCell::new(Registry::new(trust, &ours, Rc::default()));
         let connect = |ip: IpAddr| {
             let (tx, sent) = tokio::sync::mpsc::unbounded_channel();
