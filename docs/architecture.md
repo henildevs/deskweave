@@ -348,7 +348,7 @@ The milestone that first needs a library pins its exact version. These are the d
 | TLS | `rustls` 0.23 + `ring`, `tokio-rustls`, `x509-cert` | Section 4.2 |
 | mDNS | decided in plan 02b | `mdns-sd` runs its own thread, which breaks the one-thread daemon. UDP broadcast covers discovery until then. |
 | X.509 parsing | `rustls`, `x509-cert` | Public key from what rustls checks the signature with, subject CN with `x509-cert`; for pinning and the verification code |
-| Input capture and emulation | `input-capture` from Lan Mouse (GPL-3.0-or-later) on sway, Hyprland, KDE 5.27 and the like; our own on GNOME and KDE Plasma 6; our own emulation everywhere: on Wayland `zbus` and `reis` for GNOME and KDE, `wayland-client` with a virtual pointer and keyboard for sway and the like (plans 04e, 04f, 04g); `x11rb` on X11; `core-graphics` on macOS; `SendInput`, raw input and hooks on Windows, through `windows-sys` (plan 19) | X11 capture is missing upstream, so it is our own, with XFixes barriers and XInput 2 (plan 04b). |
+| Input capture and emulation | `input-capture` from Lan Mouse (GPL-3.0-or-later) on KDE 5.27; our own on GNOME, KDE Plasma 6, sway, labwc and the like; our own emulation everywhere: on Wayland `zbus` and `reis` for GNOME and KDE, `wayland-client` with a virtual pointer and keyboard for sway and the like (plans 04e, 04f, 04g); `x11rb` on X11; `core-graphics` on macOS; `SendInput`, raw input and hooks on Windows, through `windows-sys` (plan 19) | X11 capture is missing upstream, so it is our own, with XFixes barriers and XInput 2 (plan 04b). |
 | Clipboard | Own backends on the daemon thread: `x11rb` (XFixes), `wayland-client` with ext/wlr data-control, `objc2-app-kit` on macOS. On Windows the calls of the system on a second thread, and `png` for bitmaps (plan 19) | `arboard` and `wl-clipboard-rs` start threads. GNOME's Mutter has no data-control, so GNOME uses the X11 backend through XWayland (plan 03). |
 | Notifications | `zbus`, straight to `org.freedesktop.Notifications` (Linux); none on macOS yet, although the app that they waited for is there since 0.1.0 | The version that `input-capture` links already. `notify-rust` needs another one, so two D-Bus stacks, and pretends to be another app on macOS (plan 08). |
 | Tray | our own `org.kde.StatusNotifierItem` and `com.canonical.dbusmenu` over `zbus` on Linux (plan 06d) | Inside `deskweaved`, on its thread. Can be turned off. `tray-icon` and `ksni` would bring a thread and more crates. On Windows `Shell_NotifyIconW`, from a hidden window on a second thread (plan 19). On a Mac `NSStatusItem` in a program of its own, because AppKit alone needs more memory than the daemon (plan 18b). |
@@ -446,6 +446,15 @@ holds changed copies of other people's packages, each with its licence and the r
   So the right `be-controlled` is the only gate. A new device does not have it: until somebody gives it on this computer, Weave does not even connect to the desktop for this, and nothing that such
   a device sends moves or types anything. When it is taken away, all that is held is let go. A desktop without `zwlr_virtual_pointer_manager_v1` and `zwp_virtual_keyboard_manager_v1`, and without a
   portal for it, cannot be controlled, and the app says that ("Not possible on this desktop").
+- **Controlling another computer from sway, labwc and the like** (`kvm/edge_strips.rs`, plan 04g, step 3): a see-through strip, one pixel thick, lies along each edge that leads to a computer. At a touch it only counts how
+  far the hand pushes; the keyboard stays with the program that has it, unless a key has to be held to cross. The desktop gives us the mouse and the keyboard at the crossing only, and takes them back from a program that ends, in whatever way.
+  **If Weave hangs meanwhile, the system ends it after 30 s** (`alarm`), as these desktops have no keys that end this. It writes no line about it, and nothing starts it again but the person or the next login. One that somebody has stopped (`SIGSTOP`) is ended only when it goes on.
+  - Where another program has the keyboard for itself, such as an open menu, sway from 1.10 on does not give it to us. The pointer comes back after a second, and the app says why.
+  - sway 1.9 does not let a strip hold the pointer. So the strip grows over its screen, and the pointer moves on it, unseen: it comes home where it has got to meanwhile. It is home as soon as it gets to a second screen, or to a strip at another edge.
+  - At a lock sway takes back everything itself. labwc 0.7 and 0.8 first say that the strip is not shown any more, and that counts. labwc 0.20 says nothing until the lock screen has its first picture,
+    some milliseconds later.
+  - Where a key has to be held to cross, a push without it takes the keyboard for some hundredths of a second. A key typed just then gets lost.
+  - A notification that lies on the edge covers the strip there. Beside it the pointer crosses.
   What is typed goes to a lock screen, too, as from a real keyboard. Another keymap is followed, but of several layouts in one keymap the first one is used: these protocols do not tell which one is on. On a Japanese keyboard, where Caps Lock is Shift and that key, it cannot be switched from the other computer. Nor do they tell Num Lock:
   until it is pressed on the other computer, the keypad sends arrows. If Weave is killed (`SIGKILL`) with a mouse button held, the button can stay pressed.
   The same if the right is taken away while the desktop stands still for longer than 2 s; what its socket has already still arrives if it goes on sooner. When the desktop ends, the app
@@ -455,8 +464,8 @@ holds changed copies of other people's packages, each with its licence and the r
   the user logs out: also other options of a layout, and the change to a fourth layout and back. Else changing between the layouts that are there is safe.
 - **Driving another computer (plan 04b):**
   - **How high the pointer goes over** is a number from 0 to 1 along the whole desktop, all screens together (`position` in `crossing.rs`), both ways.
-    With our own capture on GNOME and KDE the portal tells it, and takes the place to come home to. With the library (sway and the like) nobody tells it:
-    the pointer goes over in the middle of the edge, and comes home where it left. Plan 04g ends that.
+    With our own capture on GNOME and KDE the portal tells it, and takes the place to come home to. On sway, labwc and the like
+    our strip tells it, too, but the pointer comes home where it left. With the library (KDE 5.27) nobody tells it: the pointer goes over in the middle of the edge.
     GNOME has a line of its own at the right edge beside its top bar. On about every second start it comes before ours, and there the pointer does not go over.
   - On Wayland, keys that are held when control returns go to the program in front, because input
     cannot be held back after the capture ends.
@@ -479,7 +488,7 @@ holds changed copies of other people's packages, each with its licence and the r
     computer on its own). It goes only by how soon the hand has to do it again, and by how short the
     visit was, as Wayland does not tell whether the hand still moves. A wait is a
     time that is looked at when the other computer comes, so nothing wakes up for it.
-  - On Wayland without our own capture (all but GNOME and KDE Plasma 6), losing the capture to the
+  - On Wayland without our own capture (KDE 5.27), losing the capture to the
     compositor (a lock screen, for example) is not reported by `input-capture`. The mouse and keyboard work here again, but Weave notices only at the
     next touch of the edge. Until then a key that was held can go on repeating on the other one.
   - On Wayland the desktop does not say that a mouse button is held when the pointer comes to the
@@ -498,7 +507,7 @@ holds changed copies of other people's packages, each with its licence and the r
     the pointer until the next click. If XWayland does not answer within 50 ms, the pointer stays
     here at this push, and for the next 5 seconds it crosses without asking.
   - On KDE Plasma 6 a held button is not noticed: the pointer crosses with it. When it is let go, the pointer comes home, and the same repair as on GNOME lets it
-    go there, too. Without the right to inject, what is held hangs at home until the next click, text or a file until Escape. On sway, labwc and KDE 5.27 the desktop keeps the pointer while a button is held, so it does not cross.
+    go there, too. Without the right to inject, what is held hangs at home until the next click, text or a file until Escape. On sway, labwc and the like, and on KDE 5.27, the desktop keeps the pointer while a button is held, so it does not cross.
   - On X11 a pointer that reports places instead of motion (a tablet, the mouse of a virtual
     machine) never crosses.
   - On X11 the pointer comes home when the screen locks, and the lock screen gets the grab. X11 has no message for this, so Weave goes

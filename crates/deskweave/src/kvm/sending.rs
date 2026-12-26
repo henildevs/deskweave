@@ -305,6 +305,7 @@ impl KvmManager {
             back: self.sending.back,
             driven: self.sending.driven.is_some(),
             hand,
+            needs_key: self.sending.crossing.needs_key(),
         };
         #[cfg(feature = "drag")]
         if watch != self.sending.watch {
@@ -433,7 +434,7 @@ impl KvmManager {
                 position,
                 held,
             } => {
-                if self.sending.driven.is_some() && self.sending.capture.keeps_back_edge() {
+                if self.sending.driven.is_some() && self.sending.capture.is_wayland() {
                     self.on_hand_push(edge, outward, position, held, now).await;
                 } else if self.sending.driven.is_some() {
                     self.on_push_back(edge, outward, position, held, now).await;

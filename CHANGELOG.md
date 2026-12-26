@@ -1,5 +1,17 @@
 # What is new in Weave
 
+## Next
+
+**When your mouse is at a computer with sway, labwc or a similar desktop**
+
+- The pointer goes over the edge at the height where you push it. Before, it always arrived in the middle.
+- On older versions of sway (1.9, as in Ubuntu 24.04) the pointer comes home every time. Before, it often did not, and what you typed for the
+  other computer went to the program here.
+- When the screen is locked while your pointer is at the other computer, the mouse and the keyboard are here again, and the other computer knows it.
+- What you move while you hold a mouse button stays here.
+- You can click, scroll and drag at an edge that leads to another computer, such as a scroll bar there. Before, nothing of that arrived.
+- When another app keeps the keyboard for itself, such as an open menu, the pointer comes back, and Weave says why.
+
 ## 0.2.3
 
 **The sign for sharing, and the questions of your desktop**

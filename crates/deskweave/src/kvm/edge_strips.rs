@@ -1,0 +1,1234 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The pointer at an edge on sway, labwc and others with a layer shell. Along each edge that leads somewhere lies a
+//! see-through strip, 1 pixel thick. At the touch only the pointer is in it, and nothing is taken yet. When a push
+//! crosses, the pointer is locked there and the keyboard comes to it. Nobody is asked, and the desktop takes all of it
+//! away when this program ends.
+
+use std::collections::VecDeque;
+use std::os::fd::AsFd;
+use std::os::unix::net::UnixStream;
+use std::time::{Duration, Instant};
+
+use input_event::{Event, KeyboardEvent, PointerEvent};
+use tokio::io::unix::AsyncFd;
+use tokio::time::timeout;
+use wayland_client::protocol::wl_buffer::WlBuffer;
+use wayland_client::protocol::wl_callback::WlCallback;
+use wayland_client::protocol::wl_compositor::WlCompositor;
+use wayland_client::protocol::wl_keyboard::{self, WlKeyboard};
+use wayland_client::protocol::wl_output::WlOutput;
+use wayland_client::protocol::wl_pointer::{self, Axis, ButtonState, WlPointer};
+use wayland_client::protocol::wl_region::WlRegion;
+use wayland_client::protocol::wl_registry::{self, WlRegistry};
+use wayland_client::protocol::wl_seat::{self, WlSeat};
+use wayland_client::protocol::wl_shm::{self, WlShm};
+use wayland_client::protocol::wl_shm_pool::WlShmPool;
+use wayland_client::protocol::wl_surface::{self, WlSurface};
+use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum, delegate_noop};
+use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1};
+use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1;
+use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1;
+use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::zwp_keyboard_shortcuts_inhibitor_v1::{self, ZwpKeyboardShortcutsInhibitorV1};
+use wayland_protocols::wp::pointer_constraints::zv1::client::zwp_locked_pointer_v1::{self, ZwpLockedPointerV1};
+use wayland_protocols::wp::pointer_constraints::zv1::client::zwp_pointer_constraints_v1::{Lifetime, ZwpPointerConstraintsV1};
+use wayland_protocols::wp::relative_pointer::zv1::client::zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1;
+use wayland_protocols::wp::relative_pointer::zv1::client::zwp_relative_pointer_v1::{self, ZwpRelativePointerV1};
+use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
+use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
+use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_manager_v1::ZxdgOutputManagerV1;
+use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_v1::ZxdgOutputV1;
+use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1};
+use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{self, Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1};
+use wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1;
+use wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1;
+
+use super::crossing::{PUSH_GAP, desktop, outer_edges, outward, position};
+use super::receiver::{Edge, ScreenRect};
+use super::service::wait_deadline;
+use super::virtual_input::{in_memory, plain, scroll};
+use super::wayland_capture::Told;
+use super::wire::{Screens, flush, socket_of, step, sync, text};
+
+const ANSWER: Duration = Duration::from_secs(3);
+/// So long the desktop may take to give us the keyboard, and to take all of it back.
+const LIMIT: Duration = Duration::from_secs(1);
+/// So long after the last question for the lock the strip grows: sway 1.9 never gives one.
+const LOCK: Duration = Duration::from_millis(30);
+/// So long after a click or the wheel at the edge the strip lets the pointer through to the program under it.
+const OPEN: Duration = Duration::from_millis(500);
+/// So many seconds this program may stand still while the input is ours. The desktop has no keys that end that, as with a
+/// portal, so then the system ends us, and home has everything again.
+const HANGS: libc::c_uint = 30;
+
+/// 0: it may stand still.
+fn end_if_it_hangs(seconds: libc::c_uint) {
+    // SAFETY: it only sets the one alarm of this process, which nobody else uses.
+    unsafe { libc::alarm(seconds) };
+}
+
+/// Where a strip lies.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Place {
+    edge: Edge,
+    /// On the whole desktop.
+    rect: ScreenRect,
+    /// The name of its screen, and where that is.
+    output: u32,
+    screen: ScreenRect,
+}
+
+struct Strip {
+    id: u32,
+    place: Place,
+    surface: WlSurface,
+    layer: ZwlrLayerSurfaceV1,
+    view: WpViewport,
+    /// As the desktop said it last.
+    told: (u32, u32),
+    /// No screen shows it, so what comes then is not for us.
+    is_hidden: bool,
+}
+
+impl Strip {
+    /// Along its edge.
+    fn lie(&self) {
+        let Place { rect, screen, .. } = self.place;
+        let (dx, dy) = (rect.x.abs_diff(screen.x), rect.y.abs_diff(screen.y));
+        let (dx, dy) = (dx.cast_signed(), dy.cast_signed());
+        let (anchor, top, left) = match self.place.edge {
+            Edge::Left => (Anchor::Left | Anchor::Top, dy, 0),
+            Edge::Right => (Anchor::Right | Anchor::Top, dy, 0),
+            Edge::Top => (Anchor::Top | Anchor::Left, 0, dx),
+            Edge::Bottom => (Anchor::Bottom | Anchor::Left, 0, dx),
+        };
+        self.layer.set_anchor(anchor);
+        self.layer.set_margin(top, 0, 0, left);
+        self.layer.set_size(rect.width, rect.height);
+    }
+
+    /// Over its whole screen.
+    fn grow(&self) {
+        self.layer.set_anchor(Anchor::all());
+        self.layer.set_margin(0, 0, 0, 0);
+        self.layer.set_size(0, 0);
+        self.surface.commit();
+    }
+
+    fn end(self) {
+        self.layer.destroy();
+        self.view.destroy();
+        self.surface.destroy();
+    }
+}
+
+/// Where the pointer is, while it is on one of our surfaces.
+struct Inside {
+    strip: u32,
+    serial: u32,
+    at: (f64, f64),
+}
+
+/// What is ours, or was asked for.
+struct Taken {
+    strip: u32,
+    /// Else it is only the keyboard, for a push that needs a key: see [`Strips::take_keys`].
+    has_crossed: bool,
+    lock: Option<ZwpLockedPointerV1>,
+    is_locked: bool,
+    inhibitor: Option<ZwpKeyboardShortcutsInhibitorV1>,
+    has_keys: bool,
+    /// It was here before the crossing, and has not left since.
+    is_kept: bool,
+    /// The modifiers that were held when it came. labwc does not say them for a virtual keyboard.
+    held: u32,
+    /// It lies over the whole screen.
+    grown: bool,
+    /// Until when the keyboard must be here, or after it the lock.
+    until: Instant,
+}
+
+/// What a `sync` is for: all before it is done.
+enum Done {
+    /// The first question for the lock.
+    Lock,
+    /// The keyboard went back for a moment.
+    Keys,
+    GiveBack,
+}
+
+/// What the desktop has, and what it told.
+struct Desk {
+    conn: Connection,
+    qh: QueueHandle<Self>,
+    is_synced: bool,
+    screens: Screens,
+    seat: Option<WlSeat>,
+    compositor: Option<WlCompositor>,
+    shm: Option<WlShm>,
+    viewporter: Option<WpViewporter>,
+    layers: Option<ZwlrLayerShellV1>,
+    constraints: Option<ZwpPointerConstraintsV1>,
+    relatives: Option<ZwpRelativePointerManagerV1>,
+    /// Not on labwc.
+    inhibits: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
+    shapes: Option<WpCursorShapeManagerV1>,
+    /// Not on KDE.
+    hands: Option<ZwlrVirtualPointerManagerV1>,
+    /// Gives a click on a strip to the program under it. Made for the first one.
+    hand: Option<ZwlrVirtualPointerV1>,
+    /// Until when the strips let the pointer through.
+    open: Option<Instant>,
+    /// The buttons that were given on and whose release has not come here.
+    given: Vec<u32>,
+    /// The time of what was given on last. It is 1 ms before that of the mouse, whose times never go back. So if it comes
+    /// here again, it is known.
+    ours: Option<u32>,
+    pointer: Option<(WlPointer, ZwpRelativePointerV1)>,
+    keyboard: Option<WlKeyboard>,
+    /// One see-through pixel, for all strips.
+    pixel: Option<WlBuffer>,
+    edges: Vec<Edge>,
+    needs_key: bool,
+    strips: Vec<Strip>,
+    ids: u32,
+    /// The screens or the edges have changed.
+    stale: bool,
+    inside: Option<Inside>,
+    /// The pointer has touched the edge, and nobody has said yet that this is over.
+    is_pushing: bool,
+    taken: Option<Taken>,
+    /// The strip that has the keyboard, whatever we asked for.
+    focus: Option<u32>,
+    /// A strip was put back under the pointer, which rests there. To enter it is no touch.
+    is_put_back: bool,
+    /// The keyboard was taken for a push, and none came of it. A hand that pushes on without the key gets it for so long.
+    rests: Option<Instant>,
+    /// The last crossing brought no keyboard: another program has it for itself, such as an open menu.
+    is_refused: bool,
+    /// All was given back. Until when the desktop must have done it.
+    back: Option<Instant>,
+    /// Of the pointer, until its `frame`: the distance and the clicks of both axes.
+    wheel: [(f64, i32); 2],
+    turned_at: u32,
+    ready: VecDeque<Told>,
+}
+
+pub struct Strips {
+    conn: Connection,
+    socket: AsyncFd<UnixStream>,
+    queue: EventQueue<Desk>,
+    desk: Desk,
+}
+
+/// The bit of a key as in the usual keymaps, or 0.
+fn modifier(code: u32) -> u32 {
+    let code = u16::try_from(code).ok();
+    code.and_then(|code| plain().get(&code).copied())
+        .map_or(0, |(bit, _)| bit)
+}
+
+/// Only a motion makes the desktop look what is under the pointer now.
+fn look(hand: &ZwlrVirtualPointerV1, time: u32) {
+    hand.motion(time, 0.0, 0.0);
+    hand.frame();
+}
+
+fn is_synced(desk: &mut Desk) -> &mut bool {
+    &mut desk.is_synced
+}
+
+impl Strips {
+    /// `None`: this desktop does not have what it takes.
+    pub async fn open() -> Result<Option<Self>, String> {
+        Self::on(Connection::connect_to_env().map_err(text)?).await
+    }
+
+    async fn on(conn: Connection) -> Result<Option<Self>, String> {
+        let socket = socket_of(&conn)?;
+        let mut queue = conn.new_event_queue();
+        let mut desk = Desk::new(conn.clone(), queue.handle());
+        conn.display().get_registry(&desk.qh, ());
+        let start = async {
+            // What there is; the pointer, the keyboard and the places of the screens.
+            for _ in 0..2 {
+                sync(&conn, &socket, &mut queue, &mut desk, is_synced).await?;
+            }
+            Ok::<_, String>(())
+        };
+        timeout(ANSWER, start)
+            .await
+            .map_err(|_| "the desktop does not answer")??;
+        Ok(desk.is_possible().then_some(Self {
+            conn,
+            socket,
+            queue,
+            desk,
+        }))
+    }
+
+    /// `needs_key`: one has to be held to cross. See [`Self::take_keys`].
+    pub fn watch(&mut self, edges: Vec<Edge>, needs_key: bool) {
+        self.desk.needs_key = needs_key;
+        if edges != self.desk.edges {
+            (self.desk.edges, self.desk.stale) = (edges, true);
+        }
+    }
+
+    /// Where along the edge the pointer is, as in [`position`].
+    pub fn place(&self) -> Option<f64> {
+        let inside = self.desk.inside.as_ref()?;
+        let rect = self.desk.strip(inside.strip)?.place;
+        let (x, y) = (inside.at.0.floor() as i32, inside.at.1.floor() as i32);
+        let (x, y) = (rect.rect.x.saturating_add(x), rect.rect.y.saturating_add(y));
+        let all = desktop(&self.desk.screens.rects());
+        Some(position(all, rect.edge, x, y))
+    }
+
+    /// Whether what is injected now would come to us.
+    pub fn is_away(&self) -> bool {
+        self.desk.taken.is_some() || self.desk.back.is_some()
+    }
+
+    /// Whether the last crossing ended because the desktop did not give the keyboard.
+    pub fn is_refused(&self) -> bool {
+        self.desk.is_refused
+    }
+
+    /// Only who has the keyboard is told which keys are held. So where one is needed to cross, the keyboard comes here at
+    /// the touch already, and what is typed there goes nowhere.
+    pub fn take_keys(&mut self) {
+        self.desk.take_keys();
+        // As in `release`.
+        let _ = flush(&self.conn);
+    }
+
+    /// The push has crossed: everything is for the other computer now. `false`: the pointer is not at the edge any more.
+    pub fn cross(&mut self) -> bool {
+        self.desk.cross() && flush(&self.conn).is_ok()
+    }
+
+    /// The push is over, or the pointer comes home, to where it left. (A hint of the lock could say another place, but sway
+    /// does not follow it for a strip, and labwc puts the pointer at the other end of the screen.)
+    pub fn release(&mut self) {
+        self.desk.give_back();
+        // If it is not all out, `next` goes on.
+        let _ = flush(&self.conn);
+    }
+
+    /// Can be dropped at any time. `Err`: it has ended.
+    pub async fn next(&mut self) -> Result<Told, String> {
+        if self.desk.taken.is_some() {
+            // Twice a second at least, as then the other computer is asked whether it is there.
+            end_if_it_hangs(HANGS);
+        }
+        loop {
+            if let Some(told) = self.desk.ready.pop_front() {
+                return Ok(told);
+            }
+            if self.desk.stale && !self.is_away() {
+                self.desk.arrange();
+                continue;
+            }
+            flush(&self.conn)?;
+            let limit = self.desk.back.or(self.desk.limit());
+            let open = self.desk.open;
+            // The limit comes last: if we stood still ourselves, the answer may be there already.
+            tokio::select! {
+                biased;
+                done = step(&self.conn, &self.socket, &mut self.queue, &mut self.desk) => done?,
+                () = wait_deadline(limit) => {
+                    if self.desk.back.is_some() {
+                        // The caller drops this connection, which gives all of it back, and makes a new one.
+                        return Ok(Told::Anew);
+                    }
+                    self.desk.waited();
+                }
+                () = wait_deadline(open) => self.desk.close(),
+            }
+        }
+    }
+}
+
+impl Drop for Strips {
+    fn drop(&mut self) {
+        end_if_it_hangs(0);
+    }
+}
+
+impl Desk {
+    fn new(conn: Connection, qh: QueueHandle<Self>) -> Self {
+        Self {
+            conn,
+            qh,
+            is_synced: false,
+            screens: Screens::default(),
+            seat: None,
+            compositor: None,
+            shm: None,
+            viewporter: None,
+            layers: None,
+            constraints: None,
+            relatives: None,
+            inhibits: None,
+            shapes: None,
+            hands: None,
+            hand: None,
+            open: None,
+            given: Vec::new(),
+            ours: None,
+            pointer: None,
+            keyboard: None,
+            pixel: None,
+            edges: Vec::new(),
+            needs_key: false,
+            strips: Vec::new(),
+            ids: 0,
+            stale: false,
+            inside: None,
+            is_pushing: false,
+            taken: None,
+            focus: None,
+            is_put_back: false,
+            rests: None,
+            is_refused: false,
+            back: None,
+            wheel: [(0.0, 0); 2],
+            turned_at: 0,
+            ready: VecDeque::new(),
+        }
+    }
+
+    fn is_possible(&self) -> bool {
+        self.seat.is_some()
+            && self.compositor.is_some()
+            && self.shm.is_some()
+            && self.viewporter.is_some()
+            && self.layers.is_some()
+            && self.constraints.is_some()
+            && self.relatives.is_some()
+            && self.screens.are_told()
+    }
+
+    fn strip(&self, id: u32) -> Option<&Strip> {
+        self.strips.iter().find(|s| s.id == id)
+    }
+
+    /// Strips where the desktop ends now. Those that lie right stay.
+    fn arrange(&mut self) {
+        self.stale = false;
+        let screens = self.screens.rects();
+        let mut wanted = Vec::new();
+        for &edge in &self.edges {
+            for rect in outer_edges(&screens, edge) {
+                let has = |s: &ScreenRect| {
+                    (0..i64::from(s.width)).contains(&(i64::from(rect.x) - i64::from(s.x)))
+                        && (0..i64::from(s.height)).contains(&(i64::from(rect.y) - i64::from(s.y)))
+                };
+                let output = self.screens.outputs.iter().find(|o| has(&o.screen));
+                wanted.extend(output.map(|o| Place {
+                    edge,
+                    rect,
+                    output: o.name,
+                    screen: o.screen,
+                }));
+            }
+        }
+        let gone: Vec<Strip> = self
+            .strips
+            .extract_if(.., |s| !wanted.contains(&s.place))
+            .collect();
+        for strip in gone {
+            self.end(strip);
+        }
+        for place in wanted {
+            if self.strips.iter().all(|s| s.place != place)
+                && let Err(e) = self.add(place)
+            {
+                log::warn!("kvm: no strip at the edge: {e}");
+            }
+        }
+    }
+
+    fn add(&mut self, place: Place) -> Result<(), String> {
+        let (Some(compositor), Some(layers), Some(viewporter), Some(shm)) =
+            (&self.compositor, &self.layers, &self.viewporter, &self.shm)
+        else {
+            return Err("the desktop took something away".into());
+        };
+        if self.pixel.is_none() {
+            let clear = in_memory("\0\0\0\0").map_err(text)?;
+            let pool = shm.create_pool(clear.as_fd(), 4, &self.qh, ());
+            let format = wl_shm::Format::Argb8888;
+            self.pixel = Some(pool.create_buffer(0, 1, 1, 4, format, &self.qh, ()));
+            pool.destroy();
+        }
+        let outputs = &self.screens.outputs;
+        let output = outputs.iter().find(|o| o.name == place.output);
+        let output = output.map(|o| &o.output);
+        self.ids += 1;
+        let id = self.ids;
+        let surface = compositor.create_surface(&self.qh, ());
+        let name = "weave".to_owned();
+        let layer = layers.get_layer_surface(&surface, output, Layer::Overlay, name, &self.qh, id);
+        let view = viewporter.get_viewport(&surface, &self.qh, ());
+        let strip = Strip {
+            id,
+            place,
+            surface,
+            layer,
+            view,
+            told: (0, 0),
+            is_hidden: false,
+        };
+        strip.lie();
+        // Also where a panel lies.
+        strip.layer.set_exclusive_zone(-1);
+        strip
+            .layer
+            .set_keyboard_interactivity(KeyboardInteractivity::None);
+        strip.surface.commit();
+        self.strips.push(strip);
+        log::debug!("kvm: a strip at the {} edge", place.edge.name());
+        Ok(())
+    }
+
+    fn end(&mut self, strip: Strip) {
+        self.forget(strip.id);
+        self.focus = self.focus.filter(|id| *id != strip.id);
+        strip.end();
+    }
+
+    /// All was given back, and the desktop has worked it off. But KWin 5.27 leaves the keyboard to a strip until that is gone,
+    /// and niri for a moment.
+    fn is_home(&mut self) {
+        let id = self.focus.take();
+        if let Some(at) = self.strips.iter().position(|s| Some(s.id) == id) {
+            let strip = self.strips.swap_remove(at);
+            self.is_put_back = self.inside.as_ref().is_some_and(|i| i.strip == strip.id);
+            self.end(strip);
+            self.stale = true;
+            self.conn.display().sync(&self.qh, Done::GiveBack);
+            return;
+        }
+        self.back = None;
+        self.ready.push_back(Told::Home);
+    }
+
+    /// The pointer cannot be on this one any more.
+    fn forget(&mut self, strip: u32) {
+        if self.inside.as_ref().is_some_and(|i| i.strip == strip) {
+            self.left();
+        }
+        if self.taken.as_ref().is_some_and(|t| t.strip == strip) {
+            self.lost();
+        }
+    }
+
+    /// The pointer is not on a surface of ours any more.
+    fn left(&mut self) {
+        self.inside = None;
+        self.over();
+    }
+
+    fn over(&mut self) {
+        if self.taken.is_some() {
+            self.lost();
+        } else if std::mem::take(&mut self.is_pushing) {
+            self.ready.push_back(Told::Lost);
+        }
+    }
+
+    /// labwc says this first at a lock. The pointer and the keyboard leave the strip only once the lock screen is there.
+    fn shown(&mut self, surface: &WlSurface, output: &WlOutput, is_shown: bool) {
+        let mut outputs = self.screens.outputs.iter();
+        let name = outputs.find(|o| o.output == *output).map(|o| o.name);
+        // Another screen at the same place shows it, too. That one does not count.
+        let is_it = |s: &&mut Strip| s.surface == *surface && Some(s.place.output) == name;
+        let Some(strip) = self.strips.iter_mut().find(is_it) else {
+            return;
+        };
+        strip.is_hidden = !is_shown;
+        let id = strip.id;
+        if !is_shown && self.inside.as_ref().is_some_and(|i| i.strip == id) {
+            self.over();
+        }
+    }
+
+    /// The desktop took something back, so it gets all of it.
+    fn lost(&mut self) {
+        self.give_back();
+        self.ready.push_back(Told::Lost);
+    }
+
+    fn touched(&mut self) {
+        if self.is_pushing || self.taken.is_some() || self.back.is_some() {
+            return;
+        }
+        let strip = self.inside.as_ref().and_then(|i| self.strip(i.strip));
+        if let Some(edge) = strip.filter(|s| !s.is_hidden).map(|s| s.place.edge) {
+            self.is_pushing = true;
+            self.ready.push_back(Told::Begin(edge));
+        }
+    }
+
+    fn take_keys(&mut self) {
+        let strip = self.inside.as_ref().and_then(|i| self.strip(i.strip));
+        let Some(strip) = strip.filter(|_| self.taken.is_none() && self.back.is_none()) else {
+            return;
+        };
+        let exclusive = KeyboardInteractivity::Exclusive;
+        strip.layer.set_keyboard_interactivity(exclusive);
+        strip.surface.commit();
+        self.taken = Some(Taken {
+            strip: strip.id,
+            has_crossed: false,
+            lock: None,
+            is_locked: false,
+            inhibitor: None,
+            has_keys: false,
+            is_kept: false,
+            held: 0,
+            grown: false,
+            until: Instant::now() + LIMIT,
+        });
+    }
+
+    /// First the lock, then the keyboard: labwc gives no lock to who has the keyboard, and sway only to such a one, so
+    /// there [`Self::lock_again`] comes after it. A keyboard that is here already goes back for a moment.
+    fn cross(&mut self) -> bool {
+        let Some(inside) = self.inside.as_ref().filter(|_| self.is_pushing) else {
+            return false;
+        };
+        let (Some(strip), Some(seat), Some((pointer, _))) =
+            (self.strip(inside.strip), &self.seat, &self.pointer)
+        else {
+            return false;
+        };
+        if self.taken.is_some() {
+            let none = KeyboardInteractivity::None;
+            strip.layer.set_keyboard_interactivity(none);
+            strip.surface.commit();
+        }
+        let lock = self.lock(strip);
+        let inhibits = self.inhibits.as_ref();
+        let inhibitor = inhibits.map(|i| i.inhibit_shortcuts(&strip.surface, seat, &self.qh, ()));
+        // Else it stays to be seen at the edge.
+        pointer.set_cursor(inside.serial, None, 0, 0);
+        (self.is_pushing, self.is_refused) = (false, false);
+        let before = self.taken.take().filter(|t| t.has_keys);
+        self.take_keys();
+        let Some(taken) = &mut self.taken else {
+            return false;
+        };
+        if let Some(before) = before {
+            (taken.is_kept, taken.held) = (true, before.held);
+            self.conn.display().sync(&self.qh, Done::Keys);
+        }
+        (taken.has_crossed, taken.lock, taken.inhibitor) = (true, lock, inhibitor);
+        true
+    }
+
+    fn lock_again(&mut self) {
+        let is_open = |t: &&mut Taken| t.has_keys && !t.is_locked;
+        let Some(taken) = self.taken.as_mut().filter(is_open) else {
+            return;
+        };
+        taken.lock.take().inspect(ZwpLockedPointerV1::destroy);
+        taken.until = Instant::now() + LOCK;
+        let strip = taken.strip;
+        let lock = self.strip(strip).and_then(|strip| self.lock(strip));
+        if let Some(taken) = &mut self.taken {
+            taken.lock = lock;
+        }
+    }
+
+    /// niri looks at what was asked for only now and then. So it may not have seen the keyboard go and come, and says nothing.
+    fn kept_keys(&mut self) {
+        if let Some(taken) = self.taken.as_mut().filter(|t| t.is_kept && !t.has_keys) {
+            (taken.has_keys, taken.until) = (true, Instant::now() + LOCK);
+            self.is_done();
+        }
+    }
+
+    fn lock(&self, strip: &Strip) -> Option<ZwpLockedPointerV1> {
+        let (constraints, (pointer, _)) = (self.constraints.as_ref()?, self.pointer.as_ref()?);
+        let always = Lifetime::Persistent;
+        Some(constraints.lock_pointer(&strip.surface, pointer, None, always, &self.qh, ()))
+    }
+
+    /// Something has come.
+    fn is_done(&self) {
+        if self.taken.as_ref().is_some_and(|t| t.has_crossed) && self.limit().is_none() {
+            log::debug!("kvm: the input is ours");
+        }
+    }
+
+    /// Until when something must have come.
+    fn limit(&self) -> Option<Instant> {
+        let taken = self.taken.as_ref()?;
+        let is_ours = taken.is_locked || taken.grown || !taken.has_crossed;
+        let is_done = taken.has_keys && is_ours;
+        (!is_done).then_some(taken.until)
+    }
+
+    /// The limit is over.
+    fn waited(&mut self) {
+        let Some(taken) = &mut self.taken else {
+            return;
+        };
+        if taken.has_keys {
+            // The pointer moves on it, unseen, and no program here gets anything.
+            log::debug!("kvm: no lock, so the strip grows");
+            taken.grown = true;
+            let strip = taken.strip;
+            if let Some(strip) = self.strip(strip) {
+                strip.grow();
+            }
+            self.is_done();
+        } else {
+            log::debug!("kvm: the desktop does not give the keyboard");
+            self.is_refused = true;
+            self.lost();
+        }
+    }
+
+    fn give_back(&mut self) {
+        self.is_pushing = false;
+        // What is for nobody any more. A key is not forgotten: see `Captured::Swallowed`.
+        self.ready.retain(|told| {
+            !matches!(told, Told::Begin(_) | Told::Input(_))
+                || matches!(
+                    told,
+                    Told::Input(Event::Keyboard(KeyboardEvent::Key { .. }))
+                )
+        });
+        let Some(taken) = self.taken.take() else {
+            return;
+        };
+        end_if_it_hangs(0);
+        self.rests = (!taken.has_crossed).then(|| Instant::now() + PUSH_GAP);
+        let strip = self.strip(taken.strip);
+        taken.lock.inspect(ZwpLockedPointerV1::destroy);
+        taken
+            .inhibitor
+            .inspect(ZwpKeyboardShortcutsInhibitorV1::destroy);
+        if let (Some(inside), Some(shapes), Some((pointer, _))) =
+            (&self.inside, &self.shapes, &self.pointer)
+            && taken.has_crossed
+        {
+            // It still lies in the strip, where no program shows it.
+            let device = shapes.get_pointer(pointer, &self.qh, ());
+            device.set_shape(inside.serial, Shape::Default);
+            device.destroy();
+        }
+        if let Some(strip) = strip {
+            if taken.grown {
+                strip.lie();
+            }
+            strip
+                .layer
+                .set_keyboard_interactivity(KeyboardInteractivity::None);
+            strip.surface.commit();
+        }
+        self.conn.display().sync(&self.qh, Done::GiveBack);
+        self.back = Some(Instant::now() + LIMIT);
+    }
+
+    /// Input of a push, or for the other computer.
+    fn input(&mut self, event: Event) {
+        if self.is_pushing || self.taken.is_some() {
+            self.ready.push_back(Told::Input(event));
+        }
+    }
+
+    /// The pointer goes through all strips to the programs under them, for a while: in a corner one lies over the other. `None`: nothing here can give on what came
+    /// to the strip. The next click gets there by itself then.
+    fn let_through(&mut self) -> Option<&ZwlrVirtualPointerV1> {
+        let id = self.inside.as_ref()?.strip;
+        self.strip(id).filter(|s| !s.is_hidden)?;
+        let nothing = self.compositor.as_ref()?.create_region(&self.qh, ());
+        for strip in &self.strips {
+            strip.surface.set_input_region(Some(&nothing));
+            strip.surface.commit();
+        }
+        nothing.destroy();
+        self.open = Some(Instant::now() + OPEN);
+        if self.hand.is_none() {
+            let hands = self.hands.as_ref();
+            self.hand = hands.map(|h| h.create_virtual_pointer(self.seat.as_ref(), &self.qh, ()));
+        }
+        self.hand.as_ref()
+    }
+
+    fn close(&mut self) {
+        self.open = None;
+        for strip in &self.strips {
+            strip.surface.set_input_region(None);
+            strip.surface.commit();
+        }
+    }
+
+    /// Whether the pointer only rests at the edge: what it does is for the program there.
+    fn is_resting(&self) -> bool {
+        self.back.is_none() && self.taken.as_ref().is_none_or(|t| !t.has_crossed)
+    }
+
+    /// A button on the strip. The program gets the press from us and the release from the mouse itself, so what is dragged
+    /// from the edge goes on.
+    fn give_button(&mut self, time: u32, button: u32, is_pressed: bool) {
+        if !is_pressed {
+            // It was let go before the desktop heard of us, so nobody else would let it go in the program.
+            if let Some(at) = self.given.iter().position(|given| *given == button)
+                && let Some(hand) = &self.hand
+            {
+                hand.button(time, button, ButtonState::Released);
+                hand.frame();
+                self.given.swap_remove(at);
+            }
+            return;
+        }
+        let ours = time.wrapping_sub(1);
+        if self.is_resting()
+            && let Some(hand) = self.let_through()
+        {
+            // The desktop leaves the pointer where a button is held, so it is let go before.
+            hand.button(ours, button, ButtonState::Released);
+            hand.frame();
+            look(hand, ours);
+            hand.button(ours, button, ButtonState::Pressed);
+            hand.frame();
+            self.ours = Some(ours);
+            if !self.given.contains(&button) {
+                self.given.push(button);
+            }
+        }
+    }
+
+    fn give_wheel(&mut self, turned: [(f64, i32); 2]) {
+        let ours = self.turned_at.wrapping_sub(1);
+        if turned != [(0.0, 0); 2]
+            && self.is_resting()
+            && let Some(hand) = self.let_through()
+        {
+            look(hand, ours);
+            let axes = [Axis::VerticalScroll, Axis::HorizontalScroll];
+            for (axis, (value, clicks)) in axes.into_iter().zip(turned) {
+                if (value, clicks) != (0.0, 0) {
+                    let whole = clicks != 0 && clicks % 120 == 0;
+                    scroll(hand, ours, axis, value, whole.then_some(clicks / 120));
+                    hand.frame();
+                }
+            }
+            self.ours = Some(ours);
+        }
+    }
+
+    fn moved(&mut self, dx: f64, dy: f64) {
+        // Where the pointer still lies in the strip, nothing enters it.
+        let strip = self.inside.as_ref().and_then(|i| self.strip(i.strip));
+        if strip.is_some_and(|s| outward(s.place.edge, dx, dy) > 0.0)
+            && self.rests <= Some(Instant::now())
+        {
+            self.touched();
+        }
+        // Before that it is not known whether the key is held, and without it the push would end.
+        if self.needs_key && self.taken.as_ref().is_none_or(|t| !t.has_keys) {
+            return;
+        }
+        let motion = PointerEvent::Motion { time: 0, dx, dy };
+        self.input(Event::Pointer(motion));
+    }
+
+    fn on_pointer(&mut self, event: wl_pointer::Event) {
+        use wl_pointer::Event as E;
+        match event {
+            E::Enter {
+                serial,
+                surface,
+                surface_x,
+                surface_y,
+            } => {
+                let Some(strip) = self.strips.iter().find(|s| s.surface == surface) else {
+                    return;
+                };
+                self.inside = Some(Inside {
+                    strip: strip.id,
+                    serial,
+                    at: (surface_x, surface_y),
+                });
+                if !std::mem::take(&mut self.is_put_back) {
+                    self.touched();
+                }
+            }
+            E::Motion {
+                surface_x,
+                surface_y,
+                ..
+            } => {
+                if let Some(inside) = &mut self.inside {
+                    inside.at = (surface_x, surface_y);
+                }
+            }
+            E::Leave { .. } => self.left(),
+            E::Button {
+                time,
+                button,
+                state: WEnum::Value(state),
+                ..
+            } => {
+                if self.ours == Some(time) {
+                    // Let go by us, for the program: it has it now, and the mouse lets it go there.
+                    self.given.retain(|given| *given != button);
+                    return;
+                }
+                let state = u32::from(state == ButtonState::Pressed);
+                self.give_button(time, button, state != 0);
+                self.input(Event::Pointer(PointerEvent::Button {
+                    time: 0,
+                    button,
+                    state,
+                }));
+            }
+            E::Axis {
+                time,
+                axis: WEnum::Value(axis),
+                value,
+            } => {
+                self.wheel[usize::from(axis != Axis::VerticalScroll)].0 += value;
+                self.turned_at = time;
+            }
+            E::AxisValue120 {
+                axis: WEnum::Value(axis),
+                value120,
+            } => self.wheel[usize::from(axis != Axis::VerticalScroll)].1 += value120,
+            // sway 1.7 has only whole clicks.
+            E::AxisDiscrete {
+                axis: WEnum::Value(axis),
+                discrete,
+            } => {
+                let of_axis = usize::from(axis != Axis::VerticalScroll);
+                self.wheel[of_axis].1 += discrete.saturating_mul(120);
+            }
+            E::Frame => {
+                let turned = std::mem::take(&mut self.wheel);
+                if self.ours != Some(self.turned_at) {
+                    self.give_wheel(turned);
+                }
+                for (axis, (value, clicks)) in (0..).zip(turned) {
+                    // A wheel tells both.
+                    let event = match (clicks, value) {
+                        (0, 0.0) => continue,
+                        (0, value) => PointerEvent::Axis {
+                            time: 0,
+                            axis,
+                            value,
+                        },
+                        (value, _) => PointerEvent::AxisDiscrete120 { axis, value },
+                    };
+                    self.input(Event::Pointer(event));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn on_keyboard(&mut self, event: wl_keyboard::Event) {
+        use wl_keyboard::Event as E;
+        match &event {
+            E::Enter { surface, .. } => {
+                let strip = self.strips.iter().find(|s| s.surface == *surface);
+                self.focus = strip.map(|s| s.id);
+            }
+            E::Leave { .. } => self.focus = None,
+            _ => {}
+        }
+        let Some(taken) = &mut self.taken else {
+            return;
+        };
+        match event {
+            E::Enter { surface, keys, .. } => {
+                if self.strips.iter().all(|s| s.surface != surface) {
+                    return;
+                }
+                // What is held was pressed for a program here, so nobody is told.
+                taken.has_keys = true;
+                let codes = keys.as_chunks().0.iter();
+                let bits = codes.map(|code| modifier(u32::from_ne_bytes(*code)));
+                taken.held = bits.fold(0, |all, bit| all | bit);
+                if taken.has_crossed && !taken.is_locked {
+                    // Whether the first question was heard may lie behind this one.
+                    self.conn.display().sync(&self.qh, Done::Lock);
+                }
+                self.is_done();
+            }
+            E::Leave { .. } if taken.has_keys => self.lost(),
+            E::Leave { .. } => taken.is_kept = false,
+            E::Key {
+                key,
+                state: WEnum::Value(state),
+                ..
+            } => {
+                let state = u8::from(state != wl_keyboard::KeyState::Released);
+                if taken.held != 0 {
+                    taken.held &= !modifier(key);
+                }
+                let key = KeyboardEvent::Key {
+                    time: 0,
+                    key,
+                    state,
+                };
+                self.input(Event::Keyboard(key));
+            }
+            E::Modifiers {
+                mods_depressed: depressed,
+                mods_latched: latched,
+                mods_locked: locked,
+                group,
+                ..
+            } => {
+                let modifiers = KeyboardEvent::Modifiers {
+                    depressed: depressed | taken.held,
+                    latched,
+                    locked,
+                    group,
+                };
+                self.input(Event::Keyboard(modifiers));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// One function for each kind of thing that tells something.
+macro_rules! on {
+    ($kind:ty, $data:ty, |$desk:ident, $from:ident, $event:ident, $told:pat_param| $do:expr) => {
+        impl Dispatch<$kind, $data> for Desk {
+            fn event(
+                $desk: &mut Self,
+                $from: &$kind,
+                $event: <$kind as wayland_client::Proxy>::Event,
+                $told: &$data,
+                _: &Connection,
+                _: &QueueHandle<Self>,
+            ) {
+                $do
+            }
+        }
+    };
+}
+
+on!(WlRegistry, (), |desk, registry, event, ()| match event {
+    wl_registry::Event::Global {
+        name,
+        interface,
+        version,
+    } => desk.found(registry, name, &interface, version),
+    wl_registry::Event::GlobalRemove { name } => {
+        desk.screens.remove(name);
+        desk.stale = true;
+    }
+    _ => {}
+});
+on!(WlSeat, (), |desk, seat, event, ()| {
+    if let wl_seat::Event::Capabilities {
+        capabilities: WEnum::Value(has),
+    } = event
+    {
+        desk.has(seat, has);
+    }
+});
+on!(WlPointer, (), |desk, _pointer, event, ()| desk
+    .on_pointer(event));
+on!(WlKeyboard, (), |desk, _keyboard, event, ()| desk
+    .on_keyboard(event));
+on!(ZwpRelativePointerV1, (), |desk, _pointer, event, ()| {
+    if let zwp_relative_pointer_v1::Event::RelativeMotion { dx, dy, .. } = event {
+        desk.moved(dx, dy);
+    }
+});
+on!(ZwpLockedPointerV1, (), |desk, lock, event, ()| {
+    let taken = desk.taken.as_mut();
+    let Some(taken) = taken.filter(|t| t.lock.as_ref() == Some(lock)) else {
+        return;
+    };
+    match event {
+        zwp_locked_pointer_v1::Event::Locked => {
+            taken.is_locked = true;
+            desk.is_done();
+        }
+        _ => desk.lost(),
+    }
+});
+on!(
+    ZwpKeyboardShortcutsInhibitorV1,
+    (),
+    |desk, inhibitor, event, ()| {
+        let taken = desk.taken.as_ref();
+        let is_ours = taken.is_some_and(|t| t.inhibitor.as_ref() == Some(inhibitor));
+        if is_ours && matches!(event, zwp_keyboard_shortcuts_inhibitor_v1::Event::Inactive) {
+            desk.lost();
+        }
+    }
+);
+on!(ZwlrLayerSurfaceV1, u32, |desk, layer, event, id| {
+    match event {
+        zwlr_layer_surface_v1::Event::Configure {
+            serial,
+            width,
+            height,
+        } => {
+            layer.ack_configure(serial);
+            let strip = desk.strips.iter_mut().find(|s| s.id == *id);
+            // Else sway answers each commit with one more of these.
+            if let Some(strip) = strip.filter(|s| s.told != (width, height)) {
+                strip.told = (width, height);
+                let strip = &*strip;
+                let size = |n: u32| i32::try_from(n).unwrap_or(1).max(1);
+                strip.view.set_destination(size(width), size(height));
+                strip.surface.attach(desk.pixel.as_ref(), 0, 0);
+                strip.surface.commit();
+            }
+        }
+        zwlr_layer_surface_v1::Event::Closed => {
+            desk.forget(*id);
+            for strip in desk.strips.extract_if(.., |s| s.id == *id) {
+                strip.end();
+            }
+            desk.stale = true;
+        }
+        _ => {}
+    }
+});
+on!(ZxdgOutputV1, u32, |desk, _output, event, name| {
+    desk.screens.told(*name, &event);
+    desk.stale = true;
+});
+on!(WlSurface, (), |desk, surface, event, ()| match event {
+    wl_surface::Event::Enter { output } => desk.shown(surface, &output, true),
+    wl_surface::Event::Leave { output } => desk.shown(surface, &output, false),
+    _ => {}
+});
+on!(WlCallback, (), |desk, _callback, _event, ()| {
+    desk.is_synced = true;
+});
+on!(WlCallback, Done, |desk, _callback, _event, done| {
+    match done {
+        Done::Lock => desk.lock_again(),
+        Done::Keys => desk.kept_keys(),
+        Done::GiveBack => desk.is_home(),
+    }
+});
+
+impl Desk {
+    fn found(&mut self, registry: &WlRegistry, name: u32, interface: &str, version: u32) {
+        let qh = &self.qh;
+        match interface {
+            "wl_seat" if self.seat.is_none() => {
+                self.seat = Some(registry.bind(name, version.min(8), qh, ()));
+            }
+            "wl_compositor" => self.compositor = Some(registry.bind(name, 1, qh, ())),
+            "wl_shm" => self.shm = Some(registry.bind(name, 1, qh, ())),
+            "wp_viewporter" => self.viewporter = Some(registry.bind(name, 1, qh, ())),
+            "zwlr_layer_shell_v1" => {
+                self.layers = Some(registry.bind(name, version.min(4), qh, ()));
+            }
+            "zwp_pointer_constraints_v1" => {
+                self.constraints = Some(registry.bind(name, 1, qh, ()));
+            }
+            "zwp_relative_pointer_manager_v1" => {
+                self.relatives = Some(registry.bind(name, 1, qh, ()));
+            }
+            "zwp_keyboard_shortcuts_inhibit_manager_v1" => {
+                self.inhibits = Some(registry.bind(name, 1, qh, ()));
+            }
+            "zwlr_virtual_pointer_manager_v1" => self.hands = Some(registry.bind(name, 1, qh, ())),
+            "wp_cursor_shape_manager_v1" => self.shapes = Some(registry.bind(name, 1, qh, ())),
+            _ => {
+                self.screens.add(registry, name, interface, version, qh);
+                self.stale = true;
+            }
+        }
+    }
+
+    fn has(&mut self, seat: &WlSeat, has: wl_seat::Capability) {
+        let (qh, pointer) = (&self.qh, wl_seat::Capability::Pointer);
+        if has.contains(pointer) && self.pointer.is_none() {
+            if let Some(relatives) = &self.relatives {
+                let pointer = seat.get_pointer(qh, ());
+                let relative = relatives.get_relative_pointer(&pointer, qh, ());
+                self.pointer = Some((pointer, relative));
+            }
+        } else if !has.contains(pointer)
+            && let Some((_, relative)) = self.pointer.take()
+        {
+            relative.destroy();
+            self.left();
+        }
+        if !has.contains(wl_seat::Capability::Keyboard) {
+            self.keyboard = None;
+        } else if self.keyboard.is_none() {
+            self.keyboard = Some(seat.get_keyboard(&self.qh, ()));
+        }
+    }
+}
+
+delegate_noop!(Desk: ignore WlOutput);
+delegate_noop!(Desk: ignore WlShm);
+delegate_noop!(Desk: ignore WlBuffer);
+delegate_noop!(Desk: WlCompositor);
+delegate_noop!(Desk: WlShmPool);
+delegate_noop!(Desk: WpViewporter);
+delegate_noop!(Desk: WpViewport);
+delegate_noop!(Desk: ZwlrLayerShellV1);
+delegate_noop!(Desk: ZwpPointerConstraintsV1);
+delegate_noop!(Desk: ZwpRelativePointerManagerV1);
+delegate_noop!(Desk: ZwpKeyboardShortcutsInhibitManagerV1);
+delegate_noop!(Desk: ZxdgOutputManagerV1);
+delegate_noop!(Desk: WpCursorShapeManagerV1);
+delegate_noop!(Desk: WpCursorShapeDeviceV1);
+delegate_noop!(Desk: WlRegion);
+delegate_noop!(Desk: ZwlrVirtualPointerManagerV1);
+delegate_noop!(Desk: ZwlrVirtualPointerV1);
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::super::virtual_input::tests::desktop;
+    use super::*;
+
+    /// They have just given all back, and the desktop has not answered yet.
+    pub(in crate::kvm) async fn that_gave_back() -> Strips {
+        let mut strips = strips("").await.expect("strips");
+        let desk = &mut strips.desk;
+        desk.conn.display().sync(&desk.qh, Done::GiveBack);
+        desk.back = Some(Instant::now() + LIMIT);
+        strips
+    }
+
+    /// On a desktop that has all they need but this, and only answers that it has done all.
+    async fn strips(lacks: &str) -> Option<Strips> {
+        let names = NEEDS.into_iter().filter(|name| *name != lacks);
+        let opened = Strips::on(desktop(names.collect()).0).await;
+        opened.expect("it answers")
+    }
+
+    const NEEDS: [&str; 8] = [
+        "wl_seat",
+        "wl_compositor",
+        "wl_shm",
+        "wp_viewporter",
+        "zwlr_layer_shell_v1",
+        "zwp_pointer_constraints_v1",
+        "zwp_relative_pointer_manager_v1",
+        "zxdg_output_manager_v1",
+    ];
+
+    /// Without one of these there would be no strip, and nobody would say so.
+    #[tokio::test]
+    async fn a_desktop_that_lacks_something_gets_no_strips() {
+        assert!(strips("").await.is_some());
+        for lacks in NEEDS {
+            assert!(strips(lacks).await.is_none(), "without {lacks}");
+        }
+    }
+}
