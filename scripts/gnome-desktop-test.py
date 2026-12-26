@@ -419,14 +419,7 @@ def main():
         crossed, took = bare()
         check("the bare pointer crosses", crossed, f"after {took:.2f} s")
     for _ in range(ROUNDS):
-        before = len(failed)
         files_cross(files)
-        # GNOME 51 itself loses a drag now and then, with every way that was tried (plan 04g). Twice in a row counts.
-        if VERSION >= 51 and len(failed) > before:
-            log("once more")
-            del failed[before:]
-            mouse.click()
-            files_cross(files)
     held = ("a window", hold_window), ("marked text", hold_text), ("a scroll bar", hold_scroll_bar), ("dragged text", hold_dragged_text)
     # GNOME 51 lets a pointer over that holds something else than a file: there is no strip (plan 04e, part 3).
     for name, hold in held if VERSION < 51 else ():
