@@ -1549,9 +1549,14 @@ impl Files {
             state.forgotten = Vec::new();
         }
         let it = state.transfers.iter().find(|t| Some(t.id) == id);
-        let begin = it.map(|t| t.begin);
+        let job = it.map(|t| (t.begin, t.device.clone(), t.direction));
         for t in &mut state.transfers {
-            t.is_told |= id.map_or(!t.progress.is_active(), |_| Some(t.begin) == begin);
+            t.is_told |= match &job {
+                Some((begin, device, direction)) => {
+                    t.begin == *begin && t.is_with(device, *direction)
+                }
+                None => id.is_none() && !t.progress.is_active(),
+            };
         }
     }
 

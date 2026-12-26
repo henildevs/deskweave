@@ -1346,16 +1346,22 @@ mod dragged {
 
     #[test]
     fn dragged_files_that_do_not_arrive_say_why() {
-        one_of_three_fails(false);
+        one_of_three_fails(false, false);
     }
 
     #[test]
     fn dragged_files_that_go_on_after_one_has_failed() {
-        one_of_three_fails(true);
+        one_of_three_fails(true, false);
     }
 
-    /// `is_late`: the third one is announced when the second one has failed, and that is said already.
-    fn one_of_three_fails(is_late: bool) {
+    #[test]
+    fn dragged_files_that_go_on_when_the_user_has_closed_it() {
+        one_of_three_fails(true, true);
+    }
+
+    /// `is_late`: the third one is announced when the second one has failed, and that is said already. `is_closed`: and
+    /// the user has read it.
+    fn one_of_three_fails(is_late: bool, is_closed: bool) {
         if is_skipped() {
             return;
         }
@@ -1381,9 +1387,23 @@ mod dragged {
             let why = "From Stbudio. 2 did not. Something went wrong on the way.";
             wait_for(&desktop, "1 of 3 files arrived", why);
         }
+        if is_closed {
+            // Its number comes a second later.
+            thread::sleep(Duration::from_secs(2));
+            desktop.close(hover.id, 2);
+            thread::sleep(A_MOMENT);
+        }
         say(&peer, packet::TYPE_SHARE, of_three("c"));
         let why = "From Stbudio. 1 did not. Something went wrong on the way.";
         let end = wait_for(&desktop, "2 of 3 files arrived", why);
+        if is_closed {
+            // What was read is not true any more. So it comes once more, and only once.
+            assert_eq!(end.replaces, 0);
+            thread::sleep(Duration::from_secs(4));
+            let shown = about_files(&desktop);
+            assert!(shown.iter().all(|s| [hover.id, end.id].contains(&s.id)));
+            return;
+        }
         assert_eq!(end.id, hover.id);
         assert_eq!(
             end.actions,
