@@ -7,6 +7,7 @@
 use std::io::ErrorKind;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use futures_core::Stream;
@@ -31,6 +32,13 @@ use crate::fsutil;
 use crate::saving::{self, Turn};
 
 const REMOTE: &str = "org.freedesktop.portal.RemoteDesktop";
+
+/// The files of permissions that are forgotten, while the disk does not have that yet. For all [`Token`]s of a file.
+static FORGOTTEN: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+fn forgotten() -> MutexGuard<'static, Vec<PathBuf>> {
+    FORGOTTEN.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// What the desktop gave the last time, so that it does not ask the user again. By its documents each is good for one start.
 #[derive(Clone)]
@@ -65,7 +73,7 @@ impl Token {
     pub fn forget(&self, only_ours: bool) {
         let is_over = move |token: &Self| {
             if only_ours {
-                !token.is_saved()
+                token.read().is_none()
             } else {
                 token.is_empty()
             }
@@ -74,12 +82,15 @@ impl Token {
             return;
         }
         let token = self.clone();
+        forgotten().push(self.ours.clone());
         // It looks again in its turn: a new one may still be on its way to the disk.
         drop(saving::save(&self.ours, Turn::First, move || {
-            if !is_over(&token) {
-                fsutil::write_private(&token.ours, b"")?;
-            }
-            Ok(())
+            let done = match is_over(&token) {
+                true => Ok(()),
+                false => fsutil::write_private(&token.ours, b""),
+            };
+            token.counts_again();
+            done
         }));
     }
 
@@ -106,8 +117,13 @@ impl Token {
         (!token.is_empty()).then_some((token, is_old))
     }
 
+    /// For what is decided now: one that was forgotten a moment ago is none, whatever the disk still has.
     pub fn is_saved(&self) -> bool {
-        self.read().is_some()
+        !forgotten().contains(&self.ours) && self.read().is_some()
+    }
+
+    fn counts_again(&self) {
+        forgotten().retain(|file| *file != self.ours);
     }
 
     /// Saves what a start has brought, in place of the one that it was given. That one is used up. So if this is lost in a
@@ -120,6 +136,7 @@ impl Token {
             None if self.old.is_some() => self.save(String::new(), false).await,
             // Nobody said no: see `is_empty`.
             None => {
+                self.counts_again();
                 let ours = self.ours.clone();
                 let remove = move || {
                     let _ = std::fs::remove_file(ours);
@@ -131,6 +148,8 @@ impl Token {
     }
 
     pub(super) async fn save(&self, token: String, was_old: bool) {
+        // This takes the place of a forgetting that still waits for the disk.
+        self.counts_again();
         let to = self.clone();
         let write = move || {
             fsutil::write_private(&to.ours, token.as_bytes())?;
@@ -426,6 +445,7 @@ impl RemoteDesktop {
             devices,
             ..
         } = self;
+        // The socket first: GNOME 46 can crash when a session ends that still has one (2 of 119 times, and 0 of 480 this way).
         drop((context, connection, input, devices));
         let interface = "org.freedesktop.portal.Session";
         let close = call(&portal, &session, interface, "Close", &());
@@ -728,7 +748,11 @@ pub(super) mod tests {
                 "CreateSession" => {
                     // The part of GNOME is there only at the third time.
                     let tries = |w: &World| w.asked.iter().filter(|a| **a == name).count();
-                    let is_locked = self.world.borrow().locked == Some(true);
+                    // KDE lets it begin while it is locked.
+                    let is_locked = {
+                        let world = self.world.borrow();
+                        !world.is_kde && world.locked == Some(true)
+                    };
                     let code = u32::from(tries(&self.world.borrow()) < 3 || is_locked);
                     self.world.borrow_mut().bus = Some(self.bus.clone());
                     let results = [("session_handle", SESSION.into())].into();
@@ -996,14 +1020,41 @@ pub(super) mod tests {
                 Ok(())
             },
         ));
+        assert!(token.is_saved());
         token.forget(false);
-        assert!(token.is_saved(), "it is not forgotten yet");
+        assert!(
+            token.read().is_some() && !token.is_saved(),
+            "the disk still has it"
+        );
         std::thread::spawn(move || {
             std::thread::sleep(ms(50));
             drop(go);
         });
         try_all(async {
             assert_eq!(token.for_a_start().await, None);
+            token.save("new".into(), false).await;
+            assert!(token.is_saved());
+        });
+    }
+
+    #[test]
+    fn what_is_saved_counts_after_a_forgetting_that_never_got_to_the_disk() {
+        try_all(async {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let token = tokens(&dir);
+            token.save("first".into(), false).await;
+            let slow = saving::slow(&dir.path().join("slow"));
+            token.forget(false);
+            let mut saves = std::pin::pin!(token.save("second".into(), false));
+            tokio::select! {
+                biased;
+                () = &mut saves => panic!("the disk is not that fast"),
+                () = std::future::ready(()) => {}
+            }
+            drop(slow);
+            saves.await;
+            assert!(token.is_saved());
+            assert_eq!(token.read(), Some(("second".into(), false)));
         });
     }
 

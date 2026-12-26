@@ -38,6 +38,8 @@ pub struct KvmService {
     task: RefCell<Option<(oneshot::Sender<()>, JoinHandle<()>)>>,
     emergency: Rc<Notify>,
     pub pointer: Pointer,
+    /// See [`KvmManager::ready`].
+    pub ready: Rc<RefCell<Option<Vec<String>>>>,
     /// See [`KvmManager::lost`].
     pub lost: Rc<RefCell<(String, u64)>>,
     #[cfg(feature = "drag")]
@@ -78,6 +80,7 @@ impl KvmService {
         let lost = Rc::clone(&mgr.lost);
         let pointer = Rc::new(RefCell::new(("home", None)));
         let show = Rc::clone(&pointer);
+        let ready = Rc::clone(&mgr.ready);
         let task = tokio::task::spawn_local(async move {
             mgr.apply_config(config).await;
             run(mgr, event_rx, ctl_rx, stop_rx, show).await;
@@ -87,6 +90,7 @@ impl KvmService {
             task: RefCell::new(Some((stop_tx, task))),
             emergency,
             pointer,
+            ready,
             lost,
             #[cfg(feature = "drag")]
             news,
@@ -166,6 +170,8 @@ pub(super) async fn run(
             }
             () = wait_deadline(deadline) => mgr.on_tick().await,
         }
+        #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+        mgr.say_who_is_ready();
         let (state, device) = mgr.pointer();
         // The icon looks here when it is told.
         let mut shown = pointer.borrow_mut();
@@ -189,11 +195,11 @@ pub(super) async fn on_event(mgr: &mut KvmManager, ev: KvmEvent) {
             device_id,
             peer_ip,
             lane_keys,
-            takes_enter,
+            ways,
             tx,
             may,
         } => {
-            mgr.on_peer_ready(device_id, peer_ip, lane_keys, tx, may, takes_enter)
+            mgr.on_peer_ready(device_id, peer_ip, lane_keys, tx, may, ways)
                 .await;
         }
         KvmEvent::LinkLost {

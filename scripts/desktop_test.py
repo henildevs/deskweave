@@ -138,8 +138,8 @@ def pair(a, b):
         """Pairing ends the link, and a real computer is found again by itself. Here nothing is searched."""
         if a.peer("connected") and b.peer("connected"):
             return True
+        time.sleep(0.6)  # one address may call once in half a second
         a.cli("connect", f"127.0.0.1:{b.port}")
-        time.sleep(0.5)
     return id_a, id_b, linked
 
 

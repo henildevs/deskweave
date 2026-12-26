@@ -151,6 +151,10 @@ pub const NAMES: &[&str] = &[
     "map-5",
     "moved",
     "pointer-there",
+    "ready-about",
+    "ready-nobody",
+    "waits-at-edge",
+    "ready-asks",
     "driven",
     "driven-settings",
     "scroll-lock",
@@ -379,6 +383,27 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             Open::Map
         }
         "map-5" => Open::Map,
+        "ready-about" => {
+            known.ready = Some(vec![it.into()]);
+            Open::Settings
+        }
+        // One may control it, and the desktop asks whether it may control another one.
+        "ready-asks" => {
+            known.ready = Some(vec![it.into()]);
+            let (title, text) = w::why("portal_asks")?;
+            let mut problem = wrong(title, "")?;
+            problem.text = text.into();
+            known.devices[0].problem = ours(problem);
+            Open::Settings
+        }
+        "waits-at-edge" => {
+            known.waits_at_edge = true;
+            Open::Settings
+        }
+        "ready-nobody" => {
+            known.ready = Some(Vec::new());
+            Open::Settings
+        }
         "moved" => {
             let was = known.devices.clone();
             known.devices[0].place = Place::Left;
@@ -403,6 +428,7 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
         // This computer was pressed on that map.
         "driven-settings" => {
             known.driven = "mac".into();
+            known.ready = Some(vec![it.into()]);
             let mut problem = wrong(w::DRIVEN, w::TURN_OFF)?;
             problem.text = w::DRIVEN_WAYLAND.into();
             problem.press.act = Act::Pause;

@@ -848,7 +848,7 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
         "drag_needs_control" => (
             "Files cannot go over the edge yet",
             concat!(
-                "Let a device control this computer first. ",
+                "A device that may control this computer has to be connected. ",
                 name!(),
                 " needs that to end the drag here."
             ),
@@ -977,6 +977,24 @@ pub fn size(bytes: u64) -> String {
 
 // This computer
 pub const THIS_COMPUTER: &str = "This computer";
+pub const WAITS_AT_EDGE: &str = concat!(
+    "Your desktop lets ",
+    name!(),
+    " wait at the edges all the time. It reads nothing before your pointer touches an edge with a computer."
+);
+/// As long as the desktop may show a sign for sharing.
+pub fn why_ready(names: &[String]) -> String {
+    let nobody = concat!(
+        "Nobody controls this computer or sees your screen through ",
+        name!(),
+        "."
+    );
+    if names.is_empty() {
+        return format!("{nobody} A sign for sharing goes away in a few minutes.");
+    }
+    let names = names.iter().map(|n| the(n)).collect::<Vec<_>>().join(", ");
+    format!("{nobody} A sign for sharing means that it is ready for {names}.")
+}
 pub const NAME: &str = "Name";
 pub const OTHERS_SEE: &str = "Others see this name";
 pub const ONE_COLOUR: &str = "All your computers show this one in it";

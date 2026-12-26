@@ -83,7 +83,8 @@ not said yes, "Try it", "That works". `connecting.rs` chooses the step, `pair()`
   want a switch and then "Share", KDE Plasma 6.8 has "Allow", with a box for the next time. The names of buttons are said only in English, and a
   desktop that nobody has looked at gets the general words (`yes_on` in `words.rs`). While it asks, after a no, or when macOS has not
   allowed it yet, the left half says that instead of "Try it", in short lines that stay readable beside the dialog, with "Ask again" or "Try again", and "Later". After the yes it goes on by itself.
-  Nobody is told to push the pointer while it cannot go over.
+  Nobody is told to push the pointer while it cannot go over. The sentence before names no moment: the question for the edges comes only when both
+  have said yes.
 - **The place is asked for, never guessed.** A picture with this computer in the middle and four places round it; a taken one shows who stands there.
   Who says yes first is asked. The other one waits a moment for what was told, and goes on with the opposite place.
   If it is told of none, or there is an older version, it asks, too.

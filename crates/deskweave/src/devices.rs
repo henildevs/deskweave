@@ -97,14 +97,23 @@ pub enum FilesEvent {
     Dropped(String),
 }
 
+/// Who may control whom.
+#[derive(Clone, Copy)]
+pub struct Ways {
+    /// We may control it, and it lets us. Its edge opens only then: else each push there would hold the pointer until it is
+    /// clear that nobody answers.
+    pub takes_enter: bool,
+    /// It may control this computer, and can.
+    pub may_control: bool,
+}
+
 pub enum KvmEvent {
     PeerReady {
         device_id: String,
         peer_ip: IpAddr,
         /// `None`: this link has no lane.
         lane_keys: Option<RawLaneKeys>,
-        /// We may control it, and it lets us.
-        takes_enter: bool,
+        ways: Ways,
         /// Weak: the link ends when the registry drops its sender.
         tx: WeakUnboundedSender<LinkMsg>,
         /// Gone as soon as the device may not drive any more. What waits in the queue then counts no more.
@@ -700,8 +709,14 @@ impl Registry {
             if kvm.iter().any(|id| self.allows(&meta.id, id))
                 && let Some(ref tx) = self.kvm_tx
             {
+                let enter = packet::TYPE_KVM_ENTER;
+                let sends_enter = |d: &DeviceEntry| d.outgoing_capabilities.contains(enter);
                 let _ = tx.send(KvmEvent::PeerReady {
-                    takes_enter: self.peer_accepts_packet(&meta.id, packet::TYPE_KVM_ENTER),
+                    ways: Ways {
+                        takes_enter: self.peer_accepts_packet(&meta.id, enter),
+                        may_control: self.allows(&meta.id, features::KVM_RECEIVE)
+                            && self.devices.get(&meta.id).is_some_and(sends_enter),
+                    },
                     device_id: meta.id,
                     peer_ip: meta.addr.ip().to_canonical(),
                     lane_keys: meta.lane_keys,
@@ -1333,6 +1348,10 @@ mod tests {
 
     impl Probe {
         fn new(allow: &[&str]) -> Self {
+            Self::that_sends(HashSet::new(), allow)
+        }
+
+        fn that_sends(outgoing_capabilities: HashSet<String>, allow: &[&str]) -> Self {
             let tmp = tempfile::tempdir().expect("tempdir");
             let ours = identity::load_or_create(&tmp.path().join("a"), &tmp.path().join("b"));
             let ours = ours.expect("identity");
@@ -1362,7 +1381,7 @@ mod tests {
                 addr: "127.0.0.1:1716".parse().expect("address"),
                 ours: HERE,
                 incoming_capabilities: types.map(|t| (*t).to_owned()).collect(),
-                outgoing_capabilities: HashSet::new(),
+                outgoing_capabilities,
                 listed: registry.capabilities_for(&[]),
                 lane_keys: None,
             };
@@ -1626,6 +1645,26 @@ mod tests {
             let ready = probe.kvm.try_recv();
             let is_ready = matches!(ready, Ok(KvmEvent::PeerReady { .. }));
             assert_eq!(is_ready, has_lane, "{allow:?}");
+        }
+    }
+
+    /// The desktop is asked only for somebody who can use the answer.
+    #[cfg(feature = "kvm")]
+    #[test]
+    fn only_a_device_with_the_right_and_the_means_may_control_this_computer() {
+        for (allow, speaks_it, may) in [
+            (&["kvm-receive", "kvm-send"][..], true, true),
+            (&["kvm-receive"], true, true),
+            (&["kvm-send"], true, false),
+            // A phone.
+            (&["kvm-receive"], false, false),
+        ] {
+            let sends = speaks_it.then(|| packet::TYPE_KVM_ENTER.to_owned());
+            let mut probe = Probe::that_sends(sends.into_iter().collect(), allow);
+            let Ok(KvmEvent::PeerReady { ways, .. }) = probe.kvm.try_recv() else {
+                panic!("not ready")
+            };
+            assert_eq!(ways.may_control, may, "{allow:?} {speaks_it}");
         }
     }
 
