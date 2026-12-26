@@ -12,9 +12,9 @@ import gi
 from gi.repository import Gio, GLib
 
 from desktop_test import (BIN, DIR, Daemon, FarMouse, check, comes, driving, far_screen, lines, log, pair, run, start,
-                          failed, takes_back, wait)
+                          takes_back, wait)
 
-LEFT, RIGHT_ALT, KEY_A = 0x110, 100, 30
+LEFT, RIGHT_ALT, LEFT_SHIFT, KEY_A = 0x110, 100, 42, 30
 WIDTH, HEIGHT = 1280, 720
 SHELL, REMOTE = "org.gnome.Shell", "org.gnome.Mutter.RemoteDesktop"
 
@@ -275,7 +275,11 @@ def both_mice(far):
     typed = lines("window", "typed")
     far.key(KEY_A)
     check("its keyboard types here", comes(lambda: lines("window", "typed") > typed, 3))
+    far.key(LEFT_SHIFT, 1)
+    check("and a key that it holds is held", comes(lambda: js("global.get_pointer()")[2] & 1, 3))
     far.push(20, lambda: not driving("B"))
+    check("until it leaves", comes(lambda: not js("global.get_pointer()")[2] & 1, 3))
+    far.key(LEFT_SHIFT, 0)
     check("its own mouse leads it back", lines("A", "went back through the edge") > backs and not driving())
     check("and that is no push of a hand here", lines("A", "pushed against the edge") == hands)
 
@@ -289,6 +293,10 @@ def both_mice(far):
     took = time.monotonic() - since
     check("a hand here leads the pointer away", crossed and comes(lambda: not driving("B"), 5), f"after {took:.2f} s")
     go_home()
+
+    entered = lines("A", "kvm: entered route")
+    visit()
+    takes_back(far, mouse.by)
 
     if VERSION >= 51:
         return  # see `main`
@@ -304,10 +312,6 @@ def both_mice(far):
     check("a window stays here meanwhile", not crossed and driving("B"))
     check("and is let go", not still_held())
     far.push(20, lambda: not driving("B"))
-
-    entered = lines("A", "kvm: entered route")
-    visit()
-    takes_back(far, mouse.by)
 
 
 def height(far, y, down):
@@ -422,7 +426,10 @@ def main():
         files_cross(files)
     held = ("a window", hold_window), ("marked text", hold_text), ("a scroll bar", hold_scroll_bar), ("dragged text", hold_dragged_text)
     # GNOME 51 lets a pointer over that holds something else than a file: there is no strip (plan 04e, part 3).
-    for name, hold in held if VERSION < 51 else ():
+    if VERSION >= 51:
+        log("left out: " + ", ".join(name for name, _ in held) + ", and a held button while the other computer comes in")
+        held = ()
+    for name, hold in held:
         for _ in range(ROUNDS):
             hold()
             mouse.push()

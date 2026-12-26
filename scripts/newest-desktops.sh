@@ -21,6 +21,7 @@ if [[ $2 == gnome ]]; then
   mkdir -p -m 1777 /tmp/.X11-unix
   dbus-daemon --system --fork
   python3 -m dbusmock --system --template logind > /tmp/logind.log 2>&1 &
+  gdbus wait --system --timeout 20 org.freedesktop.login1
   exec runuser -u tester -- /scripts/gnome-desktop-test.sh /weave
 fi
 install sway wl-clipboard dbus-daemon xorg-x11-server-Xvfb xclip xdotool setxkbmap xrandr xsetroot xprop xwininfo xterm procps-ng findutils util-linux \
