@@ -331,6 +331,11 @@ def typed(far, away):
     return came and alone and comes(lambda: not far.holds(A), 3)
 
 
+def has_keyboard():
+    """Whether the program here has it. KWin gives it back up to 1 ms after the pointer, and what is typed until then is lost."""
+    return lines("wev", "wl_keyboard] enter") > lines("wev", "wl_keyboard] leave")
+
+
 def clicked():
     before = lines("wev", "wl_pointer] button")
     hand.button(1)
@@ -354,6 +359,7 @@ def strips(a, id_b, linked, far):
         check("what is typed goes there", typed(far, True))
         time.sleep(0.6)
         check("it comes home", hand.push(-4, lambda: not driving(), 5))
+        check("with the keyboard", comes(has_keyboard, 3))
         check("what is typed stays here", typed(far, False))
     # KDE has no protocol for a mouse of ours. So the first click only opens the strip, and the next one gets through.
     hand.to(1279, 300)
@@ -380,7 +386,8 @@ def strips(a, id_b, linked, far):
     check("and the pointer crosses", cross(far, 300) is not None)
     a.process.kill()
     a.process.wait()
-    check("Weave is killed: what is typed stays here", typed(far, False))
+    check("Weave is killed: the keyboard is here", comes(has_keyboard, 3))
+    check("and what is typed stays here", typed(far, False))
 
 
 def main():
