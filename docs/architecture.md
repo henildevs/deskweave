@@ -485,8 +485,8 @@ holds changed copies of other people's packages, each with its licence and the r
     control this computer** (`be-controlled`). Without one, what is let go at the edge can hang on
     the pointer until the next click. If XWayland does not answer within 50 ms, the pointer stays
     here at this push, and for the next 5 seconds it crosses without asking.
-  - On KDE Plasma 6 a held button is not noticed, by our own capture as little as by the library before: the pointer crosses with it, and what is held hangs at
-    home until the next click, text or a file that is dragged even longer (tried on 6.6 to 6.8). On sway, labwc and KDE 5.27 the desktop keeps the pointer while a button is held, so it does not cross.
+  - On KDE Plasma 6 a held button is not noticed: the pointer crosses with it. When it is let go, the pointer comes home, and the same repair as on GNOME lets it
+    go there, too. Without the right to inject, what is held hangs at home until the next click, text or a file until Escape. On sway, labwc and KDE 5.27 the desktop keeps the pointer while a button is held, so it does not cross.
   - On X11 a pointer that reports places instead of motion (a tablet, the mouse of a virtual
     machine) never crosses.
   - On X11 the pointer comes home when the screen locks, and the lock screen gets the grab. X11 has no message for this, so Weave goes
