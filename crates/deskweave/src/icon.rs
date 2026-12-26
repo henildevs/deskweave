@@ -257,8 +257,9 @@ struct PopUp {
     shown: Option<(u32, String)>,
     /// That program is the notification service.
     is_sure: bool,
-    /// See [`News::job`]. 0: none that can go on.
+    /// See [`News::job`] and [`News::device`].
     job: u64,
+    device: String,
     /// What its button shows, and what lets the file manager come to the front.
     files: Vec<PathBuf>,
     token: String,
@@ -363,7 +364,7 @@ impl Icon {
             }
             let (kind, files) = match news.files {
                 None => (ARRIVALS, Vec::new()),
-                Some(files) if news.stays => (self.free_or_oldest(), files),
+                Some(files) if news.stays => (self.free_or_oldest(&news.device), files),
                 Some(files) => (CAME, files),
             };
             // A new one, for the reason in `show_note`.
@@ -371,8 +372,7 @@ impl Icon {
             self.notify(kind, news.title, news.body, button(&files), 1);
             if let Some(pop_up) = &mut self.pop_ups[kind] {
                 pop_up.files = files;
-                // One that counts several jobs stays: of the others something is still missing.
-                pop_up.job = if news.is_one { news.job } else { 0 };
+                (pop_up.job, pop_up.device) = (news.job, news.device);
             }
         }
     }
@@ -476,6 +476,7 @@ impl Icon {
             shown: None,
             is_sure,
             job: 0,
+            device: String::new(),
             files: Vec::new(),
             token: String::new(),
         });
@@ -489,11 +490,16 @@ impl Icon {
         self.send(build(call, vec![files.into(), token.into()]));
     }
 
-    /// Whoever was away finds each one that says what is missing, but not without end.
-    fn free_or_oldest(&self) -> usize {
+    /// Whoever was away finds each one that says what is missing, but not without end. If all places are taken, a device
+    /// loses one of its own first, so it cannot push out what is said of the others.
+    fn free_or_oldest(&self, device: &str) -> usize {
         let kinds = MISSING..self.pop_ups.len();
-        let asked = |kind: &usize| self.pop_ups[*kind].as_ref().map(|pop_up| pop_up.asked);
-        kinds.min_by_key(asked).unwrap_or(CAME)
+        let order = |kind: &usize| {
+            let pop_up = self.pop_ups[*kind].as_ref();
+            let is_other = pop_up.is_some_and(|pop_up| pop_up.device != device);
+            (is_other, pop_up.map(|pop_up| pop_up.asked))
+        };
+        kinds.min_by_key(order).unwrap_or(CAME)
     }
 
     fn close_pop_up(&mut self, kind: usize) {

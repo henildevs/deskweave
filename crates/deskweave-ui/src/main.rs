@@ -124,8 +124,8 @@ struct Desk {
     covered: bool,
     /// Whose files did not arrive, and when that was said last.
     failed: HashMap<String, Instant>,
-    /// Who the last files came from, the path of one, and when. Gone after a moment.
-    came: Option<(String, String, Instant)>,
+    /// What has just come, once for each device. Gone after a moment.
+    came: Vec<answers::Came>,
     /// We asked the other computer, not it us.
     asked: bool,
     /// The code that the user said yes to.
@@ -293,7 +293,7 @@ fn open() -> Result<App, slint::PlatformError> {
         match event {
             WindowEvent::Focused(false) => in_window(|desk| {
                 desk.hide();
-                #[cfg(target_os = "linux")]
+                #[cfg(not(target_os = "macos"))]
                 daemon::front(false);
                 #[cfg(target_os = "linux")]
                 if let Some(listener) = &desk.listener {
@@ -302,7 +302,7 @@ fn open() -> Result<App, slint::PlatformError> {
             }),
             // Draws again: "2 minutes ago" may be an hour ago by now.
             WindowEvent::Focused(true) => in_window(|desk| {
-                #[cfg(target_os = "linux")]
+                #[cfg(not(target_os = "macos"))]
                 daemon::front(true);
                 desk.updated = daemon::was_replaced();
                 // The disk with the folder may be there again.
@@ -482,7 +482,7 @@ impl Desk {
             said: None,
             covered: false,
             failed: HashMap::new(),
-            came: None,
+            came: Vec::new(),
             asked: false,
             yes: String::new(),
             turned: Instant::now(),
@@ -615,7 +615,7 @@ impl Desk {
             .map(|it| (it.id, it.name))
             .collect();
         let not_got = answers::not_got(&self.all);
-        let newest = answers::newest(&self.all);
+        let old_came = answers::came(&self.all);
         for (command, answer) in answers {
             let is_old = asked < self.since
                 && ["devices", "kvm", "notifications"].contains(&command)
@@ -661,15 +661,20 @@ impl Desk {
             if let Some(failed) = new.into_iter().find(is_new) {
                 self.not_got(failed);
             }
-            let now = answers::newest(&self.all).filter(|now| Some(now) != newest.as_ref());
-            if let Some((_, from, path)) = now {
-                let came = Some((from, path, Instant::now()));
-                self.came.clone_from(&came);
-                later(ARRIVED, move |desk| {
-                    if desk.came == came {
-                        desk.came = None;
-                    }
-                });
+            // The newest last: its path counts.
+            for mut came in answers::came(&self.all).into_iter().rev() {
+                if old_came.iter().any(|old| old.id == came.id) {
+                    continue;
+                }
+                // Many small ones after each other are one.
+                if let Some(at) = self.came.iter().position(|old| old.from == came.from) {
+                    let old = self.came.remove(at);
+                    came.files += old.files;
+                    came.folders += old.folders;
+                }
+                came.at = Some(Instant::now());
+                self.came.push(came.clone());
+                later(ARRIVED, move |desk| desk.came.retain(|it| *it != came));
             }
         }
         // Without the switch the daemon forgets the messages, and so does this window.

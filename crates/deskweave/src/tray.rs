@@ -165,12 +165,12 @@ fn look_who_is_here(app: &AppState, view: Option<&mut icon::View>, away: Duratio
     let have_failed = |_: &str, _| false;
     let arrivals = arrivals.get_or_insert_with(|| Arrivals::new(away, lost.1));
     let now = arrivals.now();
-    #[cfg(all(target_os = "linux", feature = "files"))]
+    #[cfg(feature = "files")]
     let is_next = arrivals.is_next(now);
-    #[cfg(all(target_os = "linux", feature = "files"))]
+    #[cfg(feature = "files")]
     let mut may_be_more = is_next;
     // Before a computer that goes: that is why its files did not come, and then nobody has to say it twice.
-    #[cfg(all(target_os = "linux", feature = "files"))]
+    #[cfg(feature = "files")]
     {
         // The pop-up about the pointer waits for nobody.
         if !arrivals.is_lost(&lost) && !is_next {
@@ -199,7 +199,7 @@ fn look_who_is_here(app: &AppState, view: Option<&mut icon::View>, away: Duratio
     arrivals.look(now, &mut computers, &lost, &have_failed);
     view.arrivals = arrivals.news.clone();
     view.again = view.again.into_iter().chain(arrivals.next()).min();
-    #[cfg(all(target_os = "linux", feature = "files"))]
+    #[cfg(feature = "files")]
     if may_be_more {
         // Another device can have files that nobody has told yet.
         let files = arrivals.at(arrivals.free_at());

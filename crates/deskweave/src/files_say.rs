@@ -44,15 +44,20 @@ pub fn news(
         true => ended(name, &files),
         false => sent(name, &files),
     };
+    #[cfg(target_os = "linux")]
     let stays = files.error.is_some() || files.done < files.files;
     Ok(Some(News {
         number: 0,
         title,
         body,
+        #[cfg(target_os = "linux")]
         files: Some(files.paths),
+        #[cfg(target_os = "linux")]
         stays,
+        #[cfg(target_os = "linux")]
         job: files.id,
-        is_one: files.is_one,
+        #[cfg(target_os = "linux")]
+        device,
     }))
 }
 
@@ -181,7 +186,6 @@ pub mod tests {
         let path = |n: u64| PathBuf::from(format!("/home/me/Down loads/{n}"));
         Dropped {
             id: 1,
-            is_one: true,
             progress,
             error: None,
             files,

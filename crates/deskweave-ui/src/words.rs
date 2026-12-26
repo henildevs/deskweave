@@ -440,6 +440,16 @@ pub fn not_sent(files: usize) -> String {
         _ => format!("{files} were not sent"),
     }
 }
+/// `folders`: how many of them are folders.
+pub fn arrived(files: u64, folders: u64) -> String {
+    match (files, folders) {
+        (1, 0) => "1 file arrived".into(),
+        (1, _) => "1 folder arrived".into(),
+        (n, 0) => format!("{n} files arrived"),
+        (n, folders) if n == folders => format!("{n} folders arrived"),
+        (n, _) => format!("{n} arrived"),
+    }
+}
 /// `missing`: so many more were to come.
 pub fn came(is_folder: bool, files: u64, missing: u64, size: &str, when: &str) -> String {
     let more = files.max(1) - 1;

@@ -470,12 +470,32 @@ pub fn not_got(all: &Value) -> Option<Vec<Value>> {
     Some(transfers.iter().filter(failed).cloned().collect())
 }
 
-/// The number of the last files that came, who they came from, and the path of one.
-pub fn newest(all: &Value) -> Option<(Value, String, String)> {
+/// `files`: with the folders. `folders`: of many only those that are listed.
+#[derive(Clone, PartialEq)]
+pub struct Came {
+    pub id: Value,
+    pub from: String,
+    pub path: String,
+    pub files: u64,
+    pub folders: u64,
+    pub at: Option<std::time::Instant>,
+}
+
+/// The files that came and are all here, the newest first.
+pub fn came(all: &Value) -> Vec<Came> {
     let came = |t: &&Value| t["direction"] == "in" && t["kind"] == "file" && t["state"] == "done";
-    let newest = list(&all["files"]["transfers"]).find(came)?;
-    let path = text(&newest["received"][0]["path"]);
-    Some((newest["id"].clone(), text(&newest["device"]), path))
+    let it = |t: &Value| Came {
+        id: t["id"].clone(),
+        from: text(&t["device"]),
+        path: text(&t["received"][0]["path"]),
+        files: t["filesDone"].as_u64().unwrap_or(1),
+        folders: list(&t["received"])
+            .filter(|file| file["isFolder"] == true)
+            .count() as u64,
+        at: None,
+    };
+    let all = list(&all["files"]["transfers"]);
+    all.filter(came).map(it).collect()
 }
 
 /// The last files that came from a device, the newest first.
@@ -633,6 +653,7 @@ pub fn known(all: &Value, now: u64) -> Known {
             },
             received: received(all, &id, when),
             arrived: Vec::new(),
+            came: String::new(),
             id,
         }
     });

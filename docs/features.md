@@ -346,11 +346,14 @@ your hand is shown even when a program fills the screen, when "Do Not Disturb" i
 longer than about ten seconds, how it ended may come later in those cases. Wayland lets no program draw at the pointer, so the words are where all pop-ups are. GNOME has no
 switch for these pop-ups alone: if you do not want them, turn the icon off.
 
+Files that come or go in another way have such a message, too, on Linux and Windows, once all is quiet. Not while the app is in front: then it says so itself.
+On Windows a press on the message opens the app.
+
 On a Mac, the folder for received files jumps once in the Dock when files are there, if it stands in the Dock, as Downloads does on
 a new Mac. More than that would need another permission. What was sent from a Mac, and why something did not cross, only the app
 shows there.
 
-With the app open, what has just come stands for ten seconds where its progress was, on the page of the device, with "Show". Then it
+With the app open, what has just come stands for ten seconds where its progress was: on the map as "3 files arrived", and on the page of the device with "Show". Then it
 is the first one in the list below. The list of all is in the app and in `deskweave files`.
 
 - Let go before the pointer is over there: that is an ordinary drop at home, or nothing happens.

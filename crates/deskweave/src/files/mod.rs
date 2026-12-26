@@ -170,12 +170,11 @@ struct Received {
 }
 
 /// What became of files, for the words of a pop-up.
-#[cfg(all(target_os = "linux", feature = "icon"))]
+#[cfg(all(not(target_os = "macos"), feature = "icon"))]
 #[cfg_attr(test, derive(Clone))]
 pub struct Dropped {
     /// The number of the transfer: the first one, if others are counted with it.
     pub id: u64,
-    pub is_one: bool,
     pub progress: Progress,
     pub error: Option<Reason>,
     /// How many the sender has said, and how many are here.
@@ -189,7 +188,7 @@ pub struct Dropped {
     pub folders: u64,
 }
 
-#[cfg(all(target_os = "linux", feature = "icon"))]
+#[cfg(all(not(target_os = "macos"), feature = "icon"))]
 impl Dropped {
     fn of(t: &Transfer) -> Option<Self> {
         let What::Files(batch) = &t.what else {
@@ -197,7 +196,6 @@ impl Dropped {
         };
         Some(Self {
             id: t.id,
-            is_one: true,
             progress: t.progress,
             error: t.error.clone(),
             files: batch.files,
@@ -214,7 +212,6 @@ impl Dropped {
 
     /// Together with these. `is_rest`: they are counted already.
     fn add(&mut self, next: Self, is_rest: bool) {
-        self.is_one = false;
         self.files += if is_rest { 0 } else { next.files };
         self.done += next.done;
         self.bytes_done += next.bytes_done;
@@ -364,7 +361,7 @@ struct State {
     /// The last one of each device, until its next job.
     stopped: HashMap<String, Stopped>,
     /// What left the list before anybody was told, for each device and direction, and when its last job began.
-    #[cfg(all(target_os = "linux", feature = "icon"))]
+    #[cfg(all(not(target_os = "macos"), feature = "icon"))]
     forgotten: Vec<(String, Direction, Instant, Dropped)>,
     changes: Changes,
 }
@@ -395,13 +392,13 @@ impl State {
         for _ in MAX_FINISHED..count {
             if let Some(oldest) = self.transfers.iter().position(finished) {
                 let _old = self.transfers.remove(oldest);
-                #[cfg(all(target_os = "linux", feature = "icon"))]
+                #[cfg(all(not(target_os = "macos"), feature = "icon"))]
                 self.keep_for_later(_old);
             }
         }
     }
 
-    #[cfg(all(target_os = "linux", feature = "icon"))]
+    #[cfg(all(not(target_os = "macos"), feature = "icon"))]
     fn keep_for_later(&mut self, old: Option<Transfer>) {
         let Some(t) = old.filter(|t| !t.is_told) else {
             return;
@@ -639,7 +636,7 @@ impl State {
     /// many jobs after each other is waited for until it has been quiet for `quiet`.
     /// `Err`: when it can be told. That is not before `from`. `None`: there is nothing, or something still goes on.
     /// `waits`: nothing yet about what comes from this device, or (`false`) goes there.
-    #[cfg(all(target_os = "linux", feature = "icon"))]
+    #[cfg(all(not(target_os = "macos"), feature = "icon"))]
     fn untold(
         &mut self,
         waits: &dyn Fn(&str, bool) -> bool,
@@ -954,7 +951,7 @@ impl Files {
             let mut state = self.state.borrow_mut();
             state.transfers.retain(|t| t.direction != direction);
             state.transfers.shrink_to_fit();
-            #[cfg(all(target_os = "linux", feature = "icon"))]
+            #[cfg(all(not(target_os = "macos"), feature = "icon"))]
             state.forgotten.retain(|old| old.1 != direction);
             if direction == In {
                 state.devices = HashMap::new();
@@ -1533,7 +1530,7 @@ impl Files {
     }
 
     /// See [`State::untold`].
-    #[cfg(all(target_os = "linux", feature = "icon"))]
+    #[cfg(all(not(target_os = "macos"), feature = "icon"))]
     pub fn untold(
         &self,
         waits: &dyn Fn(&str, bool) -> bool,
@@ -1547,14 +1544,19 @@ impl Files {
     /// failed. `None`: that of all that have ended.
     pub fn told(&self, id: Option<u64>) {
         let mut state = self.state.borrow_mut();
-        #[cfg(all(target_os = "linux", feature = "icon"))]
+        #[cfg(all(not(target_os = "macos"), feature = "icon"))]
         if id.is_none() {
             state.forgotten = Vec::new();
         }
         let it = state.transfers.iter().find(|t| Some(t.id) == id);
-        let begin = it.map(|t| t.begin);
+        let job = it.map(|t| (t.begin, t.device.clone(), t.direction));
         for t in &mut state.transfers {
-            t.is_told |= id.map_or(!t.progress.is_active(), |_| Some(t.begin) == begin);
+            t.is_told |= match &job {
+                Some((begin, device, direction)) => {
+                    t.begin == *begin && t.is_with(device, *direction)
+                }
+                None => id.is_none() && !t.progress.is_active(),
+            };
         }
     }
 
@@ -1968,7 +1970,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(target_os = "linux", feature = "icon"))]
+    #[cfg(all(not(target_os = "macos"), feature = "icon"))]
     fn each_end_is_told_once_and_a_job_as_a_whole() {
         let received = |name: &str| Received {
             path: name.into(),

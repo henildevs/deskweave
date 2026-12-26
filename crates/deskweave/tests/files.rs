@@ -829,7 +829,8 @@ fn a_sender_that_stops_has_not_sent_everything() {
         assert_eq!(part["why"], why, "{case}");
         let counts = (&part["filesDone"], &part["files"]);
         assert_eq!(counts, (&json!(2), &json!(5)), "{case}");
-        assert_eq!(computer.names(), ["1", "2"], "{case}");
+        // What came of the third is deleted a moment after it is said.
+        wait_until(case, || computer.names() == ["1", "2"]);
     }
     // One that never says how many there are: each is all that is known.
     let computer = Computer::start(&[]);
