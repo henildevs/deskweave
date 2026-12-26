@@ -891,7 +891,7 @@ fn watch_sending(sock_path: &Path, id: u64, what: &str) -> Result<(), Stop> {
     let show = std::io::stdout().is_terminal();
     println!("transfer {id} started. Ctrl-C ends only this display. To stop it, type:");
     println!("  deskweave files cancel {id}");
-    let mut pause = PROGRESS_FIRST;
+    let (mut pause, mut waits) = (PROGRESS_FIRST, false);
     loop {
         let result = call_daemon(sock_path, "files", &json!({}))?;
         let transfers = result["transfers"].as_array().into_iter().flatten();
@@ -906,6 +906,16 @@ fn watch_sending(sock_path: &Path, id: u64, what: &str) -> Result<(), Stop> {
         if show {
             print!("\r\x1b[K{state}: {}", files_done(t));
             let _ = std::io::stdout().flush();
+        }
+        // A script would wait without a word, for up to a day.
+        if waits != (t["why"] == "away") {
+            waits = !waits;
+            if waits {
+                println!(
+                    "{}it waits for the device",
+                    if show { "\r\x1b[K" } else { "" }
+                );
+            }
         }
         if !matches!(state, "waiting" | "running") {
             if show {

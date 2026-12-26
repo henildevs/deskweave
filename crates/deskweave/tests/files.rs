@@ -473,7 +473,8 @@ impl Device<'_> {
         let id = self.computer.send(&self.peer.id, files);
         assert!(self.fetch(&self.share_number(0)).rest().1);
         wait_until("the second", || self.shares().len() > 1);
-        drop(self.fetch(&self.shares()[1]));
+        // A part of it has left.
+        self.fetch(&self.shares()[1]).read(1);
         id
     }
 
@@ -5032,6 +5033,10 @@ fn a_folder_that_changes_while_a_question_waits_is_not_sent() {
     assert!(!ended && content.is_empty(), "{content:?}");
     let error = computer.wait_for_failure(id);
     assert!(error.contains("it has changed"), "{error}");
+    wait_until("nothing more comes", || {
+        let packets = other.peer.packets.lock().expect("lock");
+        packets.iter().any(|p| p.packet_type == packet::TYPE_REST)
+    });
 }
 
 /// The next question comes soon on the new link, and not after the long pause that the old one had by then.
@@ -5085,6 +5090,110 @@ fn who_never_answers_is_asked_more_and_more_rarely() {
     let error = computer.wait_for_failure(id);
     assert!(error.contains("it has changed"), "{error}");
     assert!(start.elapsed() < seconds(5), "{:?}", start.elapsed());
+}
+
+/// For tests that need many questions.
+const SHORT_PAUSE: (&str, &str) = ("DESKWEAVE_FILES_REST_PAUSE_MS", "10");
+
+/// A firewall here, as today. The device lists that we may ask.
+#[test]
+fn a_first_file_that_nobody_fetches_does_not_wait() {
+    let computer = Computer::sending(&[SHORT_LIMIT]);
+    let other = computer.one_that_asks(0);
+    let id = computer.send(&other.peer.id, &three_files(&computer));
+    let error = computer.wait_for_failure(id);
+    assert!(error.contains("did not fetch"), "{error}");
+    assert_eq!(other.shares().len(), 1);
+}
+
+#[test]
+fn only_a_file_that_breaks_off_counts_as_a_break() {
+    let computer = Computer::sending(&[SHORT_PAUSE]);
+    let other = computer.one_that_asks(0);
+    let files = three_files(&computer);
+    let id = other.breaks_off_after_one(&files);
+    // More questions without an answer than it may break off.
+    for n in 0..12 {
+        drop(other.fetch(&other.question(n)));
+    }
+    // And more breaks than that, but with a file that arrives in between.
+    let mut n = 12;
+    for _ in 0..8 {
+        drop(other.says(&other.question(n), 1));
+        n += 1;
+    }
+    assert!(other.says(&other.question(n), 1).rest().1);
+    let third =
+        |p: &Packet| p.body_str("filename") == Some("c") && p.body_i64("numberOfFiles") == Some(2);
+    wait_until("the third", || other.shares().iter().any(third));
+    drop(other.fetch(&other.shares().into_iter().find(third).expect("it")));
+    for _ in 0..8 {
+        n += 1;
+        drop(other.says(&other.question(n), 1));
+    }
+    assert!(other.says(&other.question(n + 1), 1).rest().1);
+    computer.wait_for_the_end(id);
+    let done = computer.transfer(id);
+    assert_eq!(
+        (&done["filesDone"], &done["bytesDone"]),
+        (&json!(3), &done["bytes"])
+    );
+}
+
+/// Questions without an answer do not make it longer.
+#[test]
+fn the_time_to_wait_begins_with_the_break() {
+    let limit = ("DESKWEAVE_FILES_REST_WAIT_MS", "1500");
+    let computer = Computer::sending(&[SHORT_PAUSE, limit]);
+    let other = computer.one_that_asks(0);
+    let id = other.breaks_off_after_one(&three_files(&computer));
+    let (start, mut n) = (Instant::now(), 0);
+    while computer.transfer(id)["state"] != "failed" {
+        let asks = |p: &Packet| p.body_bool("rest") == Some(true);
+        if let Some(question) = other.shares().into_iter().filter(asks).nth(n) {
+            drop(other.fetch(&question));
+            n += 1;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "after {n} questions"
+        );
+    }
+    assert_eq!(computer.transfer(id)["why"], "stayed_away");
+    assert!(n > 2, "{n}");
+}
+
+/// All of the file has left, and the device says nothing any more, on a link that is gone.
+#[test]
+fn a_lost_answer_is_asked_for() {
+    let computer = Computer::sending(&[SHORT_LIMIT, SHORT_PAUSE]);
+    let mut other = computer.one_that_asks(0);
+    let id = computer.send(&other.peer.id, &three_files(&computer)[..1]);
+    let mut stream = other.fetch(&other.share_number(0));
+    stream.0.read_to_end(&mut Vec::new()).expect("the end");
+    other.peer.connect_again(&computer.daemon);
+    let question = other.question(0);
+    // Nobody knows before the answer, so who stops it now hears that.
+    computer.cancel(id);
+    assert_eq!(computer.transfer(id)["why"], "unanswered");
+    drop((stream, question));
+}
+
+/// It was changed for an older version meanwhile, and that one cannot say whether somebody stopped the job.
+#[test]
+fn a_device_that_cannot_be_asked_any_more_ends_the_job() {
+    let computer = Computer::sending(&[]);
+    let mut other = computer.one_that_asks(0);
+    let id = other.breaks_off_after_one(&three_files(&computer));
+    other.hang_up();
+    other
+        .peer
+        .lists
+        .incoming
+        .retain(|t| *t != packet::TYPE_REST);
+    other.peer.connect_again(&computer.daemon);
+    computer.wait_for_failure(id);
+    assert_eq!(other.shares().len(), 0);
 }
 
 /// Each time it takes the file again, and none arrives.

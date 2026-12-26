@@ -16,9 +16,8 @@ use super::{Files, Progress, Reason};
 use crate::devices::LinkMsg;
 use crate::packet::{self, Packet};
 
-const PAUSE: Duration = Duration::from_secs(2);
-/// It grows up to this while the device is there and does not answer.
-const LONG_PAUSE: Duration = Duration::from_secs(60);
+/// So many times as long the pause gets while the device is there and does not answer: up to a minute.
+const LONGER: u32 = 30;
 /// In a row, without one more file that arrived.
 const MAX_BREAKS: u32 = 10;
 pub(super) const IS_HERE: &str = "is_here";
@@ -107,11 +106,11 @@ impl Files {
             info!("files: transfer {id} to {device} broke off: {}", e.text);
             self.set_away(id, true);
             // At once after the first one, as somebody may have stopped it there.
-            (job.pause, job.counts) = (PAUSE * (job.breaks - 1).min(1), true);
+            (job.pause, job.counts) = (self.pause * (job.breaks - 1).min(1), true);
         }
         let since = *job.since.get_or_insert_with(Instant::now);
         let link = job.link.take();
-        let longer = job.pause.saturating_sub(PAUSE);
+        let longer = job.pause.saturating_sub(self.pause);
         tokio::time::sleep(job.pause - longer).await;
         let link_ends = async {
             if let Some(link) = link {
@@ -120,8 +119,8 @@ impl Files {
         };
         // With a new link it begins again.
         match tokio::time::timeout(longer, link_ends).await {
-            Ok(()) => (job.pause, job.counts) = (PAUSE, true),
-            Err(_) => job.pause = (job.pause * 2).clamp(PAUSE, LONG_PAUSE),
+            Ok(()) => (job.pause, job.counts) = (self.pause, true),
+            Err(_) => job.pause = (job.pause * 2).clamp(self.pause, self.pause * LONGER),
         }
         let left = self.rest_wait.saturating_sub(since.elapsed());
         self.wait_for_link(device, left).await;
@@ -145,6 +144,8 @@ impl Files {
         }
         let answer = self.answer(stream, link).await?;
         job.since = None;
+        // Only now somebody knows whether it had arrived.
+        self.set_unanswered(id, false);
         self.set_away(id, false);
         match answer {
             Some(GO_ON) => Ok(()),

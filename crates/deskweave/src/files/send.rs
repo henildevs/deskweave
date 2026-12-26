@@ -472,7 +472,6 @@ impl Files {
     fn begin_after(&self, id: u64, there: &[Item]) {
         if let Some(batch) = self.state.borrow_mut().batch(id) {
             batch.bytes_done = disk::bytes_of(there);
-            batch.is_unanswered = false;
         }
     }
 
@@ -483,7 +482,7 @@ impl Files {
         }
     }
 
-    fn set_unanswered(&self, id: u64, is_unanswered: bool) {
+    pub(super) fn set_unanswered(&self, id: u64, is_unanswered: bool) {
         if let Some(batch) = self.state.borrow_mut().batch(id) {
             batch.is_unanswered = is_unanswered;
         }

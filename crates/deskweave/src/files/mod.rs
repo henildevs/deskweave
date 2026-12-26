@@ -56,6 +56,8 @@ use rest::{LastJob, Place};
 const BUSY: u8 = 0;
 /// So long the rest of a job waits for a device that is away.
 const REST_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
+/// The shortest one between two questions whether that rest may come.
+const PAUSE: Duration = Duration::from_secs(2);
 const BUFFER_BYTES: usize = 256 * 1024;
 /// TwinDesk's `FILE_MAX_BYTES`.
 const MAX_FILE_BYTES: u64 = 16 << 40;
@@ -878,6 +880,7 @@ pub struct Files {
     folder_wait: Duration,
     link_wait: Duration,
     rest_wait: Duration,
+    pause: Duration,
     folder: RefCell<String>,
     state: RefCell<State>,
     /// So that a watcher hears of a batch that ends because its next file does not come.
@@ -893,7 +896,7 @@ pub struct Files {
 impl Files {
     pub fn start(cfg: FilesConfig, limits: PayloadLimits, ctx: &Rc<LinkContext>) -> Rc<Self> {
         let (mut batch_gap, mut folder_wait) = (BATCH_GAP, FOLDER_WAIT);
-        let (mut link_wait, mut rest_wait) = (LINK_WAIT, REST_WAIT);
+        let (mut link_wait, mut rest_wait, mut pause) = (LINK_WAIT, REST_WAIT, PAUSE);
         if ctx.test_mode {
             disk::Fake::install_from_env();
             for (name, time) in [
@@ -901,6 +904,7 @@ impl Files {
                 ("DESKWEAVE_FILES_FOLDER_WAIT_MS", &mut folder_wait),
                 ("DESKWEAVE_FILES_LINK_WAIT_MS", &mut link_wait),
                 ("DESKWEAVE_FILES_REST_WAIT_MS", &mut rest_wait),
+                ("DESKWEAVE_FILES_REST_PAUSE_MS", &mut pause),
             ] {
                 let ms = std::env::var(name).ok().and_then(|ms| ms.parse().ok());
                 *time = ms.map_or(*time, Duration::from_millis);
@@ -914,6 +918,7 @@ impl Files {
             folder_wait,
             link_wait,
             rest_wait,
+            pause,
             folder: RefCell::new(cfg.folder),
             state: RefCell::new(State {
                 changes: ctx.registry.borrow().changes.clone(),
