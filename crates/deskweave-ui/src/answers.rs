@@ -1288,7 +1288,8 @@ mod tests {
     #[test]
     fn who_is_in_control_is_not_only_ready() {
         let mut all = all();
-        all["kvm"]["ready"] = json!(["mac"]);
+        let id = "mac";
+        all["kvm"]["ready"] = json!([id]);
         let about = |all: &Value| {
             let said = view(&known(all, NOW), &Open::Settings).right.said;
             (said.text.to_string(), said.problem.title.to_string())
@@ -1308,7 +1309,8 @@ mod tests {
     fn who_sees_the_sign_of_the_desktop_finds_out_why() {
         let mut all = all();
         assert_eq!(known(&all, 0).ready, None);
-        all["kvm"]["ready"] = json!(["mac"]);
+        let id = "mac";
+        all["kvm"]["ready"] = json!([id]);
         let names = known(&all, 0).ready.expect("ready");
         assert_eq!(names, [name(entry(&all, "mac"))]);
         all["devices"]["paused"] = json!(true);
