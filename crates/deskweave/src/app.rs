@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::net::{IpAddr, SocketAddr, SocketAddrV4};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
@@ -34,6 +34,7 @@ use crate::notify;
 use crate::packet;
 #[cfg(feature = "notifications")]
 use crate::payload::PayloadLimits;
+use crate::saving::{self, Saving, Turn};
 use crate::trust::TrustStore;
 
 pub struct AppState {
@@ -43,6 +44,8 @@ pub struct AppState {
     pub features: Rc<Features>,
     /// Held while something is being changed: one change at a time.
     pub changing: tokio::sync::Mutex<()>,
+    /// The end of a pause waits for the disk. A new pause sets it back.
+    pub unpausing: Cell<bool>,
     /// Each watcher has a copy.
     pub watchers: Rc<()>,
     /// Tells the watcher that is a window to come to the front. Gone with that watcher.
@@ -87,23 +90,41 @@ pub fn current_targets(app: &AppState) -> Vec<SocketAddr> {
         .collect()
 }
 
+/// Each section is a write of its own: it reads the file, and leaves the others as they are.
+fn save_section(config_dir: &Path, config: &Config, section: &'static str) -> Saving {
+    let (folder, config) = (config_dir.to_owned(), config.clone());
+    let place = config_dir.join("config.json").join(section);
+    saving::save(&place, Turn::First, move || {
+        identity::save_section(&folder, &config, section).map_err(|e| std::io::Error::other(e.0))
+    })
+}
+
 /// Changes the settings of one section, saves them, and turns its features on or off. When that
 /// cannot be saved, turning on fails, but turning off works and returns a warning.
 pub async fn change_section(
     app: &AppState,
-    section: &str,
+    section: &'static str,
     turns_on: bool,
     edit: &dyn Fn(&mut Config) -> Result<(), Refusal>,
 ) -> Result<Option<Reason>, Refusal> {
-    let _one_at_a_time = app.changing.lock().await;
+    let one_at_a_time = app.changing.lock().await;
     let mut config = app.features.stored();
     edit(&mut config)?;
-    let mut warning = None;
-    if let Err(e) = identity::save_section(&app.config_dir, &config, section) {
-        warning = Some(not_saved(turns_on, &e.0)?);
+    let mut saving = Some(save_section(&app.config_dir, &config, section));
+    if turns_on && let Some(saving) = saving.take() {
+        saving.await.or_else(|e| not_saved(true, &e).map(drop))?;
+        // A pause does not wait for this lock.
+        config = app.features.stored();
+        edit(&mut config)?;
     }
     app.features.store(config);
     let slow = apply_settings(app, &[section], turns_on).await;
+    drop(one_at_a_time);
+    let warning = match saving {
+        Some(saving) => saving.await.err(),
+        None => None,
+    };
+    let warning = warning.map(|e| not_saved(false, &e)).transpose()?;
     Ok(warning.or(slow))
 }
 
@@ -112,22 +133,20 @@ pub async fn change_section(
 pub async fn change_colour(app: &AppState, picked: Option<&'static str>) -> Result<(), Refusal> {
     let _one_at_a_time = app.changing.lock().await;
     let mut config = app.features.stored();
-    let registry = app.link_ctx.registry.borrow();
     let picked = picked.map(|name| Colour { name, picked: true });
-    let Some(colour) = picked.or_else(|| registry.other_colour(config.colour)) else {
+    let other = || app.link_ctx.registry.borrow().other_colour(config.colour);
+    let Some(colour) = picked.or_else(other) else {
         return Ok(());
     };
     config.colour = colour;
-    if let Err(e) = identity::save_section(&app.config_dir, &config, "colour") {
-        if picked.is_some() {
-            return not_saved(true, &e.0).map(drop);
-        }
-        warn!(
-            "cannot save the new colour; the colour before comes back after a restart: {}",
-            e.0
-        );
+    let saving = save_section(&app.config_dir, &config, "colour");
+    if picked.is_some() {
+        saving.await.or_else(|e| not_saved(true, &e).map(drop))?;
+        config = app.features.stored();
+        config.colour = colour;
     }
     app.features.store(config);
+    let registry = app.link_ctx.registry.borrow();
     registry.changes.mark(changes::SETTINGS);
     registry.send_to_capable_peers(&colour.packet());
     // What the user picked can be the picked one of a stronger computer, too.
@@ -211,20 +230,44 @@ pub async fn set_allowed(
     ids: &[&'static str],
     on: bool,
 ) -> Result<Option<Reason>, Refusal> {
-    let change = |registry: &mut Registry| {
-        let mut notes = Vec::new();
+    let gone = || Refusal(ErrorCode::NotFound, "device is not paired".to_owned(), None);
+    if on {
+        let mut savings = Vec::new();
         for device in devices {
-            if let Err(e) = registry.trust.set_allowed(device, ids, on) {
-                notes.push(not_saved(on, &e.to_string())?);
+            let saving = app.link_ctx.registry.borrow_mut().trust.ask(device, ids);
+            savings.push(saving.ok_or_else(gone));
+        }
+        let mut result = Ok(());
+        for saving in savings {
+            let saved = match saving {
+                Ok(saving) => saving.await.or_else(|e| not_saved(true, &e).map(drop)),
+                Err(gone) => Err(gone),
+            };
+            result = result.and(saved);
+        }
+        if let Err(refusal) = result {
+            let trust = &mut app.link_ctx.registry.borrow_mut().trust;
+            devices.iter().for_each(|d| trust.answer(d, ids, false));
+            return Err(refusal);
+        }
+    }
+    let change = |registry: &mut Registry| {
+        let mut savings = Vec::new();
+        for device in devices {
+            if on {
+                registry.trust.answer(device, ids, true);
+            } else {
+                savings.extend(registry.trust.deny(device, ids));
             }
         }
-        if on && app.features.is_paused() {
-            let text = "everything is off for now; it works after:  deskweave pause off";
-            notes.push(Reason::new("paused", text));
-        }
-        Ok(notes)
+        savings
     };
-    change_rights(app, devices, ids, on, &change).await
+    let mut notes = Vec::new();
+    if on && app.features.is_paused() {
+        let text = "everything is off for now; it works after:  deskweave pause off";
+        notes.push(Reason::new("paused", text));
+    }
+    change_rights(app, devices, ids, on, notes, &change).await
 }
 
 /// Turns everything off for now, or on again: for all devices what [`set_allowed`] does for one.
@@ -234,13 +277,25 @@ pub async fn set_paused(app: &Rc<AppState>, paused: bool) -> Result<Option<Reaso
         registry.trust.iter().map(|d| d.device_id.clone()).collect()
     };
     let ids: Vec<&'static str> = features::FEATURES.iter().map(|f| f.id).collect();
-    let change = |_registry: &mut Registry| {
+    let store = || {
         let mut config = app.features.stored();
         config.paused = paused;
-        let mut notes = Vec::new();
-        if let Err(e) = identity::save_section(&app.config_dir, &config, "paused") {
-            notes.push(not_saved(!paused, &e.0)?);
+        config
+    };
+    if paused {
+        app.unpausing.set(false);
+    } else {
+        app.unpausing.set(true);
+        let saving = save_section(&app.config_dir, &store(), "paused");
+        saving.await.or_else(|e| not_saved(true, &e).map(drop))?;
+        if !app.unpausing.get() {
+            // Somebody paused it again while the disk was slow.
+            return Ok(None);
         }
+    }
+    let change = |_registry: &mut Registry| {
+        let config = store();
+        let saving = paused.then(|| save_section(&app.config_dir, &config, "paused"));
         app.features.store(config);
         // If it is on again before the modules hear of it, what was copied meanwhile must not go out.
         #[cfg(feature = "clipboard")]
@@ -248,13 +303,13 @@ pub async fn set_paused(app: &Rc<AppState>, paused: bool) -> Result<Option<Reaso
             app.clipboard.forget();
             _registry.changes.mark(changes::CLIPBOARD);
         }
-        Ok(notes)
+        saving.into_iter().collect()
     };
-    change_rights(app, &devices, &ids, !paused, &change).await
+    change_rights(app, &devices, &ids, !paused, Vec::new(), &change).await
 }
 
 /// What cannot be saved is not turned on. Turning off works, with a warning.
-fn not_saved(turns_on: bool, error: &str) -> Result<Reason, Refusal> {
+fn not_saved(turns_on: bool, error: &std::io::Error) -> Result<Reason, Refusal> {
     if turns_on {
         let msg = format!("cannot save it: {error}");
         return Err(Refusal(ErrorCode::BadState, msg, Some("not_saved")));
@@ -264,19 +319,20 @@ fn not_saved(turns_on: bool, error: &str) -> Result<Reason, Refusal> {
 }
 
 /// The one way in which rights change: `change` closes or opens the gate, and what follows from it
-/// is done here.
+/// is done here. It gives back what still has to be saved, and only the answer waits for that.
 async fn change_rights(
     app: &Rc<AppState>,
     devices: &[String],
     ids: &[&'static str],
     on: bool,
-    change: &dyn Fn(&mut Registry) -> Result<Vec<Reason>, Refusal>,
+    mut notes: Vec<Reason>,
+    change: &dyn Fn(&mut Registry) -> Vec<Saving>,
 ) -> Result<Option<Reason>, Refusal> {
     #[cfg(feature = "clipboard")]
     let mut lost_images = false;
     let mut closed = Vec::new();
     let mut broken_off = false;
-    let mut notes = {
+    let savings = {
         let mut reg = app.link_ctx.registry.borrow_mut();
         let had = |reg: &Registry, device: &String| {
             let had = ids.iter().filter(|id| reg.allows(device, id));
@@ -284,7 +340,7 @@ async fn change_rights(
         };
         let before: Vec<_> = devices.iter().map(|device| had(&reg, device)).collect();
         // From here on the gate is closed, or open.
-        let notes = change(&mut reg)?;
+        let savings = change(&mut reg);
         for (device, before) in devices.iter().zip(before) {
             #[cfg(feature = "files")]
             let is_busy = app.files.as_ref().is_ok_and(|files| files.is_busy(device));
@@ -302,7 +358,7 @@ async fn change_rights(
             closed.push((device.clone(), address));
         }
         reg.changes.mark(changes::DEVICES);
-        notes
+        savings
     };
     let closed_at = Instant::now();
     if broken_off {
@@ -328,6 +384,11 @@ async fn change_rights(
     for (device, address) in closed {
         let wait = CALL_AGAIN_AFTER.saturating_sub(closed_at.elapsed());
         tokio::task::spawn_local(link_again(Rc::clone(app), device, address, wait));
+    }
+    for saving in savings {
+        if let Err(e) = saving.await {
+            notes.push(not_saved(false, &e)?);
+        }
     }
     let why = notes.iter().find_map(|note| note.why);
     let texts: Vec<String> = notes.into_iter().map(|note| note.text).collect();
@@ -433,7 +494,7 @@ pub fn take_over_switches(config_dir: &Path, features: &Features, trust: &mut Tr
         device.allow = Some(fits.map(|f| f.id.to_owned()).collect());
         let id = device.device_id.clone();
         info!("{id} may use what was on: {:?}", device.allow);
-        if let Err(e) = trust.keep(device) {
+        if let Err(e) = trust.keep(device).wait() {
             warn!("cannot save what {id} may use; the next start tries again: {e}");
             all_saved = false;
         }
@@ -445,8 +506,8 @@ pub fn take_over_switches(config_dir: &Path, features: &Features, trust: &mut Tr
     sections.dedup();
     for section in sections {
         info!("the switches of '{section}' are off now: each device has its own choice");
-        if let Err(e) = identity::save_section(config_dir, &config, section) {
-            warn!("cannot save that the old switches are off: {}", e.0);
+        if let Err(e) = save_section(config_dir, &config, section).wait() {
+            warn!("cannot save that the old switches are off: {e}");
         }
     }
     features.store(config);
@@ -498,13 +559,19 @@ pub async fn follow_changes(app: Rc<AppState>) {
     let coloured = Rc::clone(&app.link_ctx.registry.borrow().coloured);
     let (ended_tx, mut ended) = tokio::sync::mpsc::unbounded_channel();
     app.link_ctx.registry.borrow_mut().set_ended_tx(ended_tx);
-    let emergency = async || {
-        #[cfg(feature = "kvm")]
-        if let Ok(kvm) = &app.kvm {
-            return kvm.emergency().await;
-        }
-        std::future::pending().await
-    };
+    // On its own: a change that waits for a slow disk may not hold it up.
+    #[cfg(feature = "kvm")]
+    {
+        let app = Rc::clone(&app);
+        tokio::task::spawn_local(async move {
+            let Ok(kvm) = &app.kvm else { return };
+            loop {
+                kvm.emergency().await;
+                let app = Rc::clone(&app);
+                tokio::task::spawn_local(async move { after_emergency(&app).await });
+            }
+        });
+    }
     // It may have ended before it gave way.
     give_way(&app).await;
     loop {
@@ -520,10 +587,6 @@ pub async fn follow_changes(app: Rc<AppState>) {
             }
             Some((device, address)) = ended.recv() => {
                 tokio::task::spawn_local(call_lost_device(Rc::clone(&app), device, address));
-            }
-            () = emergency() => {
-                #[cfg(feature = "kvm")]
-                after_emergency(&app).await;
             }
         }
     }

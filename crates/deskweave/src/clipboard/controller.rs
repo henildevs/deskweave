@@ -778,7 +778,7 @@ mod tests {
             let id = n.to_string().repeat(32);
             let mut registry = ctx.registry.borrow_mut();
             let device = device(&id, &[features::CLIPBOARD, features::CLIPBOARD_IMAGES]);
-            registry.trust.keep(device).expect("save");
+            registry.trust.keep(device).wait().expect("save");
             let (tx, link) = mpsc::unbounded_channel();
             let types = [packet::TYPE_CLIPBOARD, packet::TYPE_CLIPBOARD_FILE];
             let meta = crate::devices::LinkMeta {
@@ -860,7 +860,12 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let ctx = context(tmp.path());
         let device = device(ID, &["clipboard"]);
-        ctx.registry.borrow_mut().trust.keep(device).expect("save");
+        ctx.registry
+            .borrow_mut()
+            .trust
+            .keep(device)
+            .wait()
+            .expect("save");
         let cfg = identity::ClipboardConfig {
             sync: true,
             images: true,

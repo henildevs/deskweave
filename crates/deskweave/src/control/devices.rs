@@ -14,10 +14,11 @@ use crate::colour::{self, COLOURS};
 use crate::devices::{DeviceEntry, LinkMsg, Registry};
 #[cfg(all(feature = "kvm", target_os = "macos"))]
 use crate::features;
-use crate::features::{Refusal, WORDS};
+use crate::features::{Reason, Refusal, WORDS};
 use crate::link;
 use crate::packet::{self, Packet};
 use crate::pairing::PairState;
+use crate::saving::Saving;
 use crate::tls;
 
 /// The command `connect` waits this long for the device, and then ends the attempt.
@@ -74,9 +75,25 @@ pub fn pair_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal
 }
 
 /// The commands `accept` and `reject`, which answer the pairing request of a device, and `unpair`.
-pub fn pairing_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal> {
-    let mut registry = app.link_ctx.registry.borrow_mut();
-    let entry = device_of(req, &mut registry, req.cmd != "unpair")?;
+pub async fn pairing_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal> {
+    let (state, saving) = change_pairing(req, &mut app.link_ctx.registry.borrow_mut())?;
+    let mut warning = None;
+    // The log has it, too, if it was not a pairing that ended: that can do no harm.
+    if let Some(saving) = saving
+        && let Err(e) = saving.await
+        && req.cmd != "accept"
+    {
+        let text = format!("the pairing may be back after a restart: {e}");
+        warning = Some(Reason::new("not_saved", text));
+    }
+    Ok(with_warning(json!({ "pair_state": state }), warning))
+}
+
+fn change_pairing(
+    req: &ipc::Request,
+    registry: &mut Registry,
+) -> Result<(&'static str, Option<Saving>), Refusal> {
+    let entry = device_of(req, registry, req.cmd != "unpair")?;
     let (name, id) = (&entry.name, entry.id.clone());
     let effects = match req.cmd.as_str() {
         "accept" => entry.pairing.cmd_accept(name, &id),
@@ -85,8 +102,7 @@ pub fn pairing_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refu
     };
     let effects = effects.map_err(|e| refuse(ErrorCode::BadState, e.0))?;
     let state = entry.pairing.state().as_str();
-    registry.apply_effects(&id, effects);
-    Ok(json!({ "pair_state": state }))
+    Ok((state, registry.apply_effects(&id, effects)))
 }
 
 /// The `ping` command.
@@ -161,13 +177,14 @@ pub async fn choice_command(
 
 /// The `device` command: how the user calls a paired device, and its colour here, which counts only if
 /// it tells none itself. Returns its entry.
-pub fn device_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal> {
+pub async fn device_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal> {
     let bad_args = |msg: String| Refusal(ErrorCode::BadArgs, msg, None);
     let id = req.args.get("id").and_then(Value::as_str);
     let id = id.ok_or_else(|| bad_args(missing("id")))?;
     let not_paired = || Refusal(ErrorCode::NotFound, "device is not paired".to_owned(), None);
-    let mut registry = app.link_ctx.registry.borrow_mut();
-    let mut device = registry.trust.get(id).cloned().ok_or_else(not_paired)?;
+    let registry = &app.link_ctx.registry;
+    let before = registry.borrow().trust.get(id).cloned();
+    let mut device = before.clone().ok_or_else(not_paired)?;
     if let Some(label) = req.args.get("label") {
         let label = label.as_str().ok_or_else(|| bad_args(missing("label")))?;
         let clean = packet::sanitize_name(label);
@@ -181,10 +198,17 @@ pub fn device_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refus
         let msg = || format!("'colour' must be one of: {}", COLOURS.join(", "));
         device.colour = Some(colour::named(colour).ok_or_else(|| bad_args(msg()))?);
     }
-    registry.trust.save(device).map_err(|e| {
+    let saving = registry.borrow_mut().trust.keep(device);
+    if let Err(e) = saving.await {
+        let trust = &mut registry.borrow_mut().trust;
+        if let (Some(before), Some(mut now)) = (before, trust.get(id).cloned()) {
+            (now.label, now.colour) = (before.label, before.colour);
+            drop(trust.keep(now));
+        }
         let msg = format!("cannot save it: {e}");
-        Refusal(ErrorCode::BadState, msg, Some("not_saved"))
-    })?;
+        return Err(Refusal(ErrorCode::BadState, msg, Some("not_saved")));
+    }
+    let registry = registry.borrow();
     registry.changes.mark(changes::DEVICES);
     registry.renamed();
     // It may be the colour of this computer.

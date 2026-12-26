@@ -163,7 +163,7 @@ fn network_change_linux_announces_on_new_dummy_interface() {
             own_colour: None,
             last_seen: None,
         };
-        trust.save(phone).expect("save");
+        trust.keep(phone).wait().expect("save");
     }
 
     let mdns_port = free_udp_port();

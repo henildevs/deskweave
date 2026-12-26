@@ -337,6 +337,14 @@ impl DaemonGuard {
 
     /// `args`: an object, as `json!` or as a map.
     pub fn ipc_call(&self, cmd: &str, args: impl Into<Value>) -> Response {
+        let mut reader = BufReader::new(self.ipc_ask(cmd, args));
+        let mut line = Vec::new();
+        reader.read_until(b'\n', &mut line).expect("read ipc resp");
+        ipc::decode_response(&line).expect("decode ipc resp")
+    }
+
+    /// The answer comes on what this gives back.
+    pub fn ipc_ask(&self, cmd: &str, args: impl Into<Value>) -> UnixStream {
         let Value::Object(args) = args.into() else {
             panic!("{cmd}: the arguments are no object");
         };
@@ -353,11 +361,7 @@ impl DaemonGuard {
             .write_all(&ipc::encode_request(&req))
             .expect("write ipc req");
         stream.flush().expect("flush ipc req");
-
-        let mut reader = BufReader::new(stream);
-        let mut line = Vec::new();
-        reader.read_until(b'\n', &mut line).expect("read ipc resp");
-        ipc::decode_response(&line).expect("decode ipc resp")
+        stream
     }
 
     /// What was copied last, and the picture that the window can show of it.

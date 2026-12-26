@@ -13,6 +13,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::colour::{self, Colour};
+use crate::saving::{self, Saving, Turn};
 use crate::{fsutil, packet, tls};
 
 #[derive(Debug, Clone)]
@@ -79,6 +80,8 @@ struct TrustRecord<'a> {
 pub struct TrustStore {
     dir: PathBuf,
     devices: BTreeMap<String, TrustedDevice>,
+    /// What each may use as soon as it is saved, and not before.
+    asked: BTreeMap<String, Vec<String>>,
     /// A `last_seen` from then on is not on the disk yet.
     loaded_at: i64,
 }
@@ -200,6 +203,7 @@ impl TrustStore {
         Ok(Self {
             dir,
             devices,
+            asked: BTreeMap::new(),
             loaded_at: packet::now_secs(),
         })
     }
@@ -212,19 +216,53 @@ impl TrustStore {
         self.devices.values()
     }
 
-    /// Lets a device use features, or takes them away. Allowing changes nothing if it cannot be
-    /// saved. Denying works even then, until the program starts again.
-    pub fn set_allowed(&mut self, device_id: &str, ids: &[&str], on: bool) -> io::Result<()> {
-        let Some(mut dev) = self.devices.get(device_id).cloned() else {
-            return Err(io::ErrorKind::NotFound.into());
+    /// Writes that a device may use these, too. It may not before [`Self::answer`]: what cannot be saved is not promised.
+    /// `None`: it is not paired.
+    pub fn ask(&mut self, device_id: &str, ids: &[&str]) -> Option<Saving> {
+        let device = self.devices.get(device_id)?;
+        let asked = self.asked.entry(device_id.to_owned()).or_default();
+        asked.retain(|id| !ids.contains(&id.as_str()));
+        asked.extend(ids.iter().map(|id| (*id).to_owned()));
+        Some(self.write(device, Turn::First))
+    }
+
+    /// The end of [`Self::ask`]. What was taken away meanwhile stays away.
+    pub fn answer(&mut self, device_id: &str, ids: &[&str], is_saved: bool) {
+        let Some(asked) = self.asked.get_mut(device_id) else {
+            return;
         };
-        let allow = dev.allow.get_or_insert_default();
-        allow.retain(|id| !ids.contains(&id.as_str()));
-        if on {
-            allow.extend(ids.iter().map(|id| (*id).to_owned()));
-            return self.save(dev);
+        let (now, later) = std::mem::take(asked)
+            .into_iter()
+            .partition(|id| ids.contains(&id.as_str()));
+        *asked = later;
+        let now: Vec<String> = now;
+        if asked.is_empty() {
+            self.asked.remove(device_id);
         }
-        self.keep(dev)
+        let Some(device) = self.devices.get_mut(device_id) else {
+            return;
+        };
+        if is_saved {
+            let allow = device.allow.get_or_insert_default();
+            allow.retain(|id| !now.contains(id));
+            allow.extend(now);
+        } else if let Some(device) = self.devices.get(device_id) {
+            // Another save may have written it after all.
+            drop(self.write(device, Turn::First));
+        }
+    }
+
+    /// Takes features away from a device, at once and also if that cannot be saved: then it has them again after a restart.
+    /// `None`: it is not paired.
+    pub fn deny(&mut self, device_id: &str, ids: &[&str]) -> Option<Saving> {
+        let device = self.devices.get_mut(device_id)?;
+        let stays = |id: &String| !ids.contains(&id.as_str());
+        device.allow.get_or_insert_default().retain(stays);
+        if let Some(asked) = self.asked.get_mut(device_id) {
+            asked.retain(stays);
+        }
+        let device = self.devices.get(device_id)?;
+        Some(self.write(device, Turn::First))
     }
 
     /// It was here until now. Only in memory: a device that leaves must not wait for the disk.
@@ -237,25 +275,54 @@ impl TrustStore {
     /// When the daemon stops.
     pub fn save_seen(&mut self) {
         let is_new = |d: &&TrustedDevice| d.last_seen >= Some(self.loaded_at);
-        let new: Vec<TrustedDevice> = self.devices.values().filter(is_new).cloned().collect();
-        for device in new {
-            // A file that somebody took away to end the trust must not come back.
-            if self.device_path(&device.device_id).exists()
-                && let Err(e) = self.save(device)
-            {
-                warn!("failed to save when a device was here: {e}");
+        for device in self.devices.values().filter(is_new) {
+            let path = self.device_path(&device.device_id);
+            if saving::waits(&path) {
+                drop(self.write(device, Turn::Later));
+                continue;
             }
+            let bytes = self.encoded(device);
+            // A file that somebody took away to end the trust must not come back.
+            drop(saving::save(&path.clone(), Turn::Later, move || {
+                if path.exists() {
+                    fsutil::write_private(&path, &bytes?)?;
+                }
+                Ok(())
+            }));
         }
     }
 
-    /// Like [`Self::save`], but the change counts until the next start also if it cannot be saved.
-    pub fn keep(&mut self, dev: TrustedDevice) -> io::Result<()> {
-        self.devices.insert(dev.device_id.clone(), dev.clone());
-        self.save(dev)
+    /// Counts at once, and until the next start also if it cannot be saved.
+    pub fn keep(&mut self, dev: TrustedDevice) -> Saving {
+        let saving = self.write(&dev, Turn::First);
+        self.devices.insert(dev.device_id.clone(), dev);
+        saving
     }
 
-    pub fn save(&mut self, dev: TrustedDevice) -> io::Result<()> {
+    /// Like [`Self::keep`], for what nobody waits for.
+    pub fn remember(&mut self, dev: TrustedDevice) {
+        drop(self.write(&dev, Turn::Later));
+        self.devices.insert(dev.device_id.clone(), dev);
+    }
+
+    /// Every write has all that is known, so the newest one can stand for those before it.
+    fn write(&self, dev: &TrustedDevice, turn: Turn) -> Saving {
         let path = self.device_path(&dev.device_id);
+        let bytes = self.encoded(dev);
+        saving::save(&path.clone(), turn, move || {
+            fsutil::write_private(&path, &bytes?)
+        })
+    }
+
+    fn encoded(&self, dev: &TrustedDevice) -> io::Result<Vec<u8>> {
+        // Always there, so that the old switches count only once.
+        let mut allow = dev.allow.clone().unwrap_or_default();
+        let asked = self.asked.get(&dev.device_id).into_iter().flatten();
+        for id in asked {
+            if !allow.contains(id) {
+                allow.push(id.clone());
+            }
+        }
         let rec = TrustRecord {
             device_id: &dev.device_id,
             device_name: &dev.device_name,
@@ -264,28 +331,27 @@ impl TrustStore {
             certificate: &dev.cert_pem,
             paired_at: dev.paired_at,
             last_address: dev.last_address.map(|a| a.to_string()),
-            // Always there, so that the old switches count only once.
-            allow: dev.allow.as_deref().unwrap_or_default(),
+            allow: &allow,
             label: dev.label.as_deref(),
             colour: dev.colour,
             own_colour: dev.own_colour.map(Colour::json),
             last_seen: dev.last_seen,
         };
-        let bytes = serde_json::to_vec_pretty(&rec)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        fsutil::write_private(&path, &bytes)?;
-        self.devices.insert(dev.device_id.clone(), dev);
-        Ok(())
+        serde_json::to_vec_pretty(&rec).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }
 
-    pub fn remove(&mut self, device_id: &str) -> io::Result<()> {
+    /// Ends the trust at once, and also if the file stays: then it is back after a restart. What still waited to be written
+    /// about this device is not written any more.
+    pub fn remove(&mut self, device_id: &str) -> Saving {
         self.devices.remove(device_id);
+        self.asked.remove(device_id);
         let path = self.device_path(device_id);
-        match fs::remove_file(&path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e),
-        }
+        saving::save(&path.clone(), Turn::First, move || {
+            match fs::remove_file(&path) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                removed => removed,
+            }
+        })
     }
 
     fn device_path(&self, device_id: &str) -> PathBuf {
@@ -361,6 +427,22 @@ pub(crate) mod tests {
         }
     }
 
+    impl TrustStore {
+        /// As `allow` and `deny` do it.
+        pub(crate) fn set_allowed(&mut self, id: &str, ids: &[&str], on: bool) -> io::Result<()> {
+            let saving = if on {
+                self.ask(id, ids)
+            } else {
+                self.deny(id, ids)
+            };
+            let saved = saving.expect("paired").wait();
+            if on {
+                self.answer(id, ids, saved.is_ok());
+            }
+            saved
+        }
+    }
+
     #[test]
     fn save_load_remove_and_permissions() {
         let tmp = tempfile::Builder::new()
@@ -377,7 +459,7 @@ pub(crate) mod tests {
 
         let mut store = TrustStore::load(tmp.path()).expect("load empty");
         store
-            .save(TrustedDevice {
+            .keep(TrustedDevice {
                 device_id: id.clone(),
                 device_name: "Phone".to_owned(),
                 device_type: "phone".to_owned(),
@@ -394,6 +476,7 @@ pub(crate) mod tests {
                 ),
                 last_seen: Some(1797865999),
             })
+            .wait()
             .expect("save");
 
         let file_path = tmp.path().join("trusted").join(format!("{id}.json"));
@@ -488,7 +571,7 @@ pub(crate) mod tests {
         assert_eq!(choice(&store), None, "of an older version");
 
         let mut store = reloaded;
-        store.remove(&id).expect("remove");
+        store.remove(&id).wait().expect("remove");
         assert!(!file_path.exists());
         assert!(store.get(&id).is_none());
     }
@@ -498,10 +581,10 @@ pub(crate) mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let (id, _, cert_pem, _) = identity::generate_self_signed().expect("gen");
         let mut store = TrustStore::load(tmp.path()).expect("load");
-        assert!(store.set_allowed(&id, &["a"], true).is_err(), "not paired");
+        assert!(store.ask(&id, &["a"]).is_none(), "not paired");
         let mut dev = device(&id, &[]);
         (dev.cert_pem, dev.allow) = (cert_pem, None);
-        store.save(dev).expect("save");
+        store.keep(dev).wait().expect("save");
         let choice = |store: &TrustStore| store.get(&id).and_then(|d| d.allow.clone());
         let list = |ids: &[&str]| Some(ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>());
         let reload = || choice(&TrustStore::load(tmp.path()).expect("reload"));
@@ -524,6 +607,50 @@ pub(crate) mod tests {
             .set_allowed(&id, &["a"], false)
             .expect_err("no folder");
         assert_eq!(choice(&store), list(&["c"]));
+    }
+
+    /// The disk is slow, and the user is not.
+    #[test]
+    fn what_was_taken_away_meanwhile_does_not_come() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (id, _, cert_pem, _) = identity::generate_self_signed().expect("gen");
+        let mut store = TrustStore::load(tmp.path()).expect("load");
+        let mut dev = device(&id, &[]);
+        dev.cert_pem = cert_pem;
+        drop(store.keep(dev.clone()));
+        let choice = |store: &TrustStore| store.get(&id).and_then(|d| d.allow.clone());
+        let reload = || TrustStore::load(tmp.path()).expect("reload");
+
+        let asked = store.ask(&id, &["a", "b"]).expect("paired");
+        assert_eq!(choice(&store), Some(vec![]), "not saved yet");
+        // Another save in between has them, too.
+        store.remember(store.get(&id).expect("paired").clone());
+        let denied = store.deny(&id, &["a"]).expect("paired");
+        asked.wait().expect("saved");
+        store.answer(&id, &["a", "b"], true);
+        denied.wait().expect("saved");
+        let b = Some(vec!["b".to_owned()]);
+        assert_eq!((choice(&store), choice(&reload())), (b.clone(), b));
+
+        // What waits does not bring it back.
+        store.seen(&id);
+        store.remember(store.get(&id).expect("paired").clone());
+        let asked = store.ask(&id, &["a"]).expect("paired");
+        let removed = store.remove(&id);
+        store.save_seen();
+        asked.wait().expect("the newest one counts");
+        store.answer(&id, &["a"], true);
+        removed.wait().expect("removed");
+        saving::all_until(Turn::Later).wait().expect("all");
+        assert!(store.get(&id).is_none() && reload().get(&id).is_none());
+
+        // A new pairing right before the end.
+        drop(store.keep(dev));
+        store.seen(&id);
+        store.save_seen();
+        saving::all_until(Turn::Later).wait().expect("all");
+        let saved = reload();
+        assert!(saved.get(&id).expect("paired").last_seen.is_some());
     }
 
     #[test]

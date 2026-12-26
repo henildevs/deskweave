@@ -146,7 +146,7 @@ From TwinDesk `SECURITY.md` and KDE Connect `core/backends/lan/lanlinkprovider.c
   we send on this one goes out. A single packet that is longer than that is dropped: an honest one has at most about 44 KB.
   Steps of the mouse over UDP (4.5) have neither this limit nor an age: what the system kept of them is done, however late.
 - At most four copied pictures are offered at a time. A fifth device waits for a place, unless something newer is copied.
-- From a paired device, at most 30 new colours in 60 s count (`deskweave.colour`), also over several links. Each is a write to the disk.
+- From a paired device, at most 30 new colours in 60 s count (`deskweave.colour`), also over several links. Each may be a write to the disk.
 
 ### 4.5 Fast input lane (computer to computer)
 
@@ -183,6 +183,11 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   5. Windows, from plan 19 on: `windows` (a hidden window for the icon and the end of the session), `clipboard` (a window that only
      gets messages: it hears of changes, reads, writes and makes pictures, while a paired device may use the clipboard) and `input` (it hears the mouse
      here while this computer is driven or a neighbour is open; the keyboard, too, while it is driven; and it has the hooks while the pointer is away). All sleep, and the daemon never waits for one without a limit; why they are three stands in plan 19, part 4.
+  6. While something waits to be saved (settings, paired devices, what the desktop allowed, icons of notifications): one thread, `disk`, in
+     `saving.rs`. It writes one file after the other and ends with the last one. For each file the newest state replaces what still waits, a deletion
+     too; what the user did goes before what is only remembered. Only the request that needs a file on the disk waits for it: a right counts when it is
+     saved, and our yes to a pairing goes out then. Taking a right away counts at once, and the answer says if it could not be saved. At its end the
+     daemon waits up to 3 s for the rest. In a debug build a write of these on the daemon's own thread is an error.
   Nothing else may add a thread.
 - **Async:** `tokio` with the `current_thread` runtime only. Enable only the tokio features a
   plan lists. Do no blocking work on the runtime thread. The blocking

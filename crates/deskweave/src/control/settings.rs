@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::path::Path;
 use std::rc::Rc;
 
 use deskweave_core::ipc::{self, ErrorCode, Response};
@@ -18,6 +19,7 @@ use crate::icon_view::Seen;
 use crate::identity;
 use crate::netif;
 use crate::packet;
+use crate::saving::{self, Turn};
 
 /// The `status` command: this computer, its addresses, and what runs.
 pub fn status_command(req: &ipc::Request, app: &AppState) -> Response {
@@ -109,8 +111,13 @@ pub async fn settings_command(req: &ipc::Request, app: &AppState) -> Result<Valu
     } else if let Some(on) = req.args.get("startAtLogin") {
         let on = on.as_bool();
         let on = on.ok_or_else(|| bad_args(missing("startAtLogin")))?;
-        let refused = |e| Refusal(ErrorCode::BadState, e, Some(app.login.why()));
-        app.login.set(on).map_err(refused)?;
+        let refused =
+            |e: std::io::Error| Refusal(ErrorCode::BadState, e.to_string(), Some(app.login.why()));
+        let login = app.login.clone();
+        let place = Path::new("start at login");
+        let set = move || login.set(on).map_err(std::io::Error::other);
+        let saving = saving::save(place, Turn::First, set);
+        saving.await.map_err(refused)?;
         app.link_ctx
             .registry
             .borrow()

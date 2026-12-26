@@ -28,6 +28,7 @@ use super::receiver::{InjectOp, ScreenRect};
 use crate::dbus;
 use crate::features::Reason;
 use crate::fsutil;
+use crate::saving::{self, Turn};
 
 const REMOTE: &str = "org.freedesktop.portal.RemoteDesktop";
 pub(super) const SESSION_ENDED: &str = "the desktop ended the session";
@@ -35,6 +36,7 @@ pub(super) const SESSION_ENDED: &str = "the desktop ended the session";
 const SOON: Duration = Duration::from_millis(250);
 
 /// What the desktop gave the last time, so that it does not ask the user again. By its documents each is good for one start.
+#[derive(Clone)]
 pub struct Token {
     pub(super) ours: PathBuf,
     /// Up to 0.1 a library kept it, in a file that a real Lan Mouse uses, too.
@@ -62,17 +64,37 @@ impl Token {
     }
 
     /// Nobody may use it any more: the next time the desktop asks. An empty file, as without one the old one would count.
-    pub fn forget(&self) {
-        if !self.is_empty()
-            && let Err(e) = fsutil::write_private(&self.ours, b"")
-        {
-            log::warn!("kvm: the permission of the desktop stays: {e}");
+    /// `only_ours`: without a file of ours there is nothing to forget, and an empty one would be a "no" of the user.
+    pub fn forget(&self, only_ours: bool) {
+        let is_over = move |token: &Self| {
+            if only_ours {
+                !token.is_saved()
+            } else {
+                token.is_empty()
+            }
+        };
+        if saving::rests() && is_over(self) {
+            return;
         }
+        let token = self.clone();
+        // It looks again in its turn: a new one may still be on its way to the disk.
+        drop(saving::save(&self.ours, Turn::First, move || {
+            if !is_over(&token) {
+                fsutil::write_private(&token.ours, b"")?;
+            }
+            Ok(())
+        }));
     }
 
     /// Somebody said no. Where an old one could count, also: it is not to be saved.
     pub(super) fn is_empty(&self) -> bool {
         std::fs::metadata(&self.ours).is_ok_and(|file| file.len() == 0)
+    }
+
+    /// For a start: also what was forgotten a moment ago counts.
+    pub(super) async fn for_a_start(&self) -> Option<(String, bool)> {
+        let _ = saving::all_until(Turn::First).await;
+        self.read()
     }
 
     /// And whether it is the old one.
@@ -91,25 +113,38 @@ impl Token {
         self.read().is_some()
     }
 
-    /// Saves what a start has brought, in place of the one that it was given.
-    pub(super) fn renew(&self, used: Option<(String, bool)>, started: &mut Results) {
-        match take::<String>(started, "restore_token") {
-            Some(new) => self.save(&new, used.is_some_and(|(_, is_old)| is_old)),
+    /// Saves what a start has brought, in place of the one that it was given. That one is used up. So if this is lost in a
+    /// crash, the desktop asks once more, and nothing worse.
+    pub(super) async fn renew(&self, used: Option<(String, bool)>, started: &mut Results) {
+        let new = take::<String>(started, "restore_token");
+        match new {
+            Some(new) => self.save(new, used.is_some_and(|(_, is_old)| is_old)).await,
             // With the one that it was given the next start might ask, by itself.
-            None if self.old.is_some() => self.save("", false),
+            None if self.old.is_some() => self.save(String::new(), false).await,
             // Nobody said no: see `is_empty`.
             None => {
-                let _ = std::fs::remove_file(&self.ours);
+                let ours = self.ours.clone();
+                let remove = move || {
+                    let _ = std::fs::remove_file(ours);
+                    Ok(())
+                };
+                let _ = saving::save(&self.ours, Turn::First, remove).await;
             }
         }
     }
 
-    pub(super) fn save(&self, token: &str, was_old: bool) {
-        if let Err(e) = fsutil::write_private(&self.ours, token.as_bytes()) {
+    pub(super) async fn save(&self, token: String, was_old: bool) {
+        let to = self.clone();
+        let write = move || {
+            fsutil::write_private(&to.ours, token.as_bytes())?;
+            if let Some(old) = to.old.filter(|_| was_old) {
+                // Only the file: the folder may belong to Lan Mouse.
+                let _ = std::fs::remove_file(old);
+            }
+            Ok(())
+        };
+        if let Err(e) = saving::save(&self.ours, Turn::First, write).await {
             log::warn!("kvm: the desktop will ask again at the next start: {e}");
-        } else if let Some(old) = self.old.as_ref().filter(|_| was_old) {
-            // Only the file: the folder may belong to Lan Mouse.
-            let _ = std::fs::remove_file(old);
         }
     }
 }
@@ -220,7 +255,7 @@ impl RemoteDesktop {
         session: &OwnedObjectPath,
         token: &Token,
     ) -> Result<(), Reason> {
-        let saved = token.read();
+        let saved = token.for_a_start().await;
         let mut options = Options::from([
             ("handle_token", "select".into()),
             ("types", 3_u32.into()),        // keyboard and pointer
@@ -236,7 +271,7 @@ impl RemoteDesktop {
         let start = call(portal, PATH, REMOTE, "Start", &(session, "", options));
         ask(bus, &start, CALL).await?;
         let mut started = answer(bus, portal, "/start", None).await?;
-        token.renew(saved, &mut started);
+        token.renew(saved, &mut started).await;
         Ok(())
     }
 
@@ -930,7 +965,7 @@ pub(super) mod tests {
             let token = tokens(&dir);
             let old = token.old.as_ref().expect("old");
             std::fs::write(old, "theirs").expect("write");
-            token.forget();
+            token.forget(false);
             let (desk, remote) = open(&token, false, |w| w.code = 1).await;
             assert_eq!(remote.err().expect("no").why, Some("portal_refused"));
             assert_eq!(desk.world.borrow().came, None);

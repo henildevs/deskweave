@@ -136,10 +136,9 @@ impl Desktop {
         if config.receive || config.paused {
             return;
         }
-        self.token.forget();
-        // An empty file would be a "no" of the user.
-        if !config.send && self.capture.is_saved() {
-            self.capture.forget();
+        self.token.forget(false);
+        if !config.send {
+            self.capture.forget(true);
         }
     }
 
@@ -780,7 +779,11 @@ mod tests {
         try_all(async {
             let (mut home, all) = with_capture(true, |_| ()).await;
             let desktop = home.rig.mgr.desktop().expect("a desktop");
-            let saved = || (desktop.token.is_saved(), desktop.capture.is_saved());
+            let saved = || {
+                let all = crate::saving::all_until(crate::saving::Turn::First);
+                all.wait().expect("all");
+                (desktop.token.is_saved(), desktop.capture.is_saved())
+            };
             let save = || {
                 std::fs::write(&desktop.token.ours, "saved").expect("write");
                 std::fs::write(&desktop.capture.ours, "saved").expect("write");
@@ -820,7 +823,7 @@ mod tests {
                 let mut home = Home::new(|_| ()).await;
                 let desktop = home.rig.mgr.desktop().expect("a desktop");
                 if said_no {
-                    desktop.capture.save("", false);
+                    desktop.capture.save(String::new(), false).await;
                 }
                 home.rig.mgr.sending.failed = true;
                 home.ends(true, PORTAL_GONE).await;

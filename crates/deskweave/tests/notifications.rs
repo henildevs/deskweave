@@ -1575,7 +1575,9 @@ mod pop_ups {
         // The last one.
         other.deny();
         wait_until("it is closed", || desktop.closed().contains(&3));
-        assert!(!daemon.runtime_dir.join("icons").exists());
+        wait_until("the icons are gone", || {
+            !daemon.runtime_dir.join("icons").exists()
+        });
         wait_until("D-Bus is closed", || !desktop.is_connected());
         wait_until("one thread", || threads(&daemon) == 1);
 
@@ -1597,7 +1599,7 @@ mod pop_ups {
         fs::create_dir_all(&icons).expect("the folder");
         fs::write(icons.join("7.png"), TINY_PNG).expect("an icon");
         let _receiving_is_off = DaemonGuard::start_in(tmp, DaemonOptions::default());
-        assert!(!icons.exists());
+        wait_until("they are gone", || !icons.exists());
     }
 
     #[test]

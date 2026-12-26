@@ -95,6 +95,12 @@ pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = path.parent().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "path has no parent directory")
     })?;
+    // Before it serves anybody it may.
+    debug_assert!(
+        std::thread::current().name() != Some("main")
+            || tokio::runtime::Handle::try_current().is_err(),
+        "a file is written on the thread that moves the pointer"
+    );
     let tmp_path = temp_path(path);
     let write_res = (|| -> io::Result<()> {
         let mut options = OpenOptions::new();
@@ -105,6 +111,8 @@ pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
         #[cfg(unix)]
         file.set_permissions(Permissions::from_mode(0o600))?;
         file.write_all(bytes)?;
+        #[cfg(debug_assertions)]
+        slow_disk();
         file.sync_all()?;
         Ok(())
     })();
@@ -129,8 +137,21 @@ pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
         parent
     };
     #[cfg(unix)]
-    File::open(dir_path)?.sync_all()?;
+    {
+        #[cfg(debug_assertions)]
+        slow_disk();
+        File::open(dir_path)?.sync_all()?;
+    }
     Ok(())
+}
+
+/// For tests: a disk that needs so long for each sync. Never in the released program.
+#[cfg(debug_assertions)]
+fn slow_disk() {
+    let ms = std::env::var("DESKWEAVE_TEST_SYNC_MS");
+    if let Some(ms) = ms.ok().and_then(|ms| ms.parse().ok()) {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
 }
 
 #[cfg(not(windows))]
