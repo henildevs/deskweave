@@ -964,7 +964,8 @@ impl Files {
         };
         if let Some(stopped) = state.stopped.get_mut(device).filter(goes_on) {
             debug!("files: {device} goes on with what was cancelled here");
-            stopped.until = stopped.until.min(self.heard());
+            // So the sender hears of it. After this moment nothing of that job is on the way any more.
+            stopped.until = stopped.until.min(Instant::now() + self.batch_gap / 5);
             offer.refuse(peer_ip);
             state.last_offers.retain(|last| last.device != device);
             state.last_offers.push(offer);
@@ -1306,11 +1307,6 @@ impl Files {
         matches!(said, Ok(Ok(())))
     }
 
-    /// The sender hears now that its job was cancelled. After this moment nothing of it is on the way any more.
-    fn heard(&self) -> Instant {
-        Instant::now() + self.batch_gap / 5
-    }
-
     /// Stops a transfer that has not ended. If it comes from a device, all else that the device
     /// sends us now is stopped too.
     pub fn cancel(&self, id: u64) -> Result<(), Refusal> {
@@ -1330,11 +1326,10 @@ impl Files {
                 if let Some((_, batch)) = open
                     && let Some(job) = batch.job.take()
                 {
-                    let until = match batch.rest > 0 {
-                        // Its connection closes, and that ends the job there.
-                        true => self.heard(),
-                        false => Instant::now() + self.limits.timeout * SLOW_FILE,
-                    };
+                    // A connection that closes ends the job there, but not surely: all of a small file can be
+                    // on its way already, and the network gone for a moment.
+                    let times = if batch.rest > 0 { 1 } else { SLOW_FILE };
+                    let until = Instant::now() + self.limits.timeout * times;
                     state.stopped.insert(device.clone(), Stopped { job, until });
                 }
                 // While something waits or moves, the last file is not here yet.

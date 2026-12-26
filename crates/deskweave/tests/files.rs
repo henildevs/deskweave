@@ -2021,7 +2021,7 @@ fn what_is_cancelled_during_a_break_does_not_go_on_after_it() {
 
 #[test]
 fn another_transfer_is_welcome_after_a_cancel() {
-    let computer = Computer::start(&[]);
+    let computer = Computer::start(&[SHORT_LIMIT]);
     let phone = computer.device(0);
     let arrives = |name: &str, files: u64, bytes: u64| {
         let body = json!({ "filename": name, "numberOfFiles": files, "totalPayloadSize": bytes });
@@ -2030,6 +2030,14 @@ fn another_transfer_is_welcome_after_a_cancel() {
         wait_until("the file", || computer.has(name));
     };
     let cancel = || computer.cancel(&computer.transfers()[0]["id"]);
+    // The same bytes and number of files, after a file was cut off and the short limit (30 s) has passed.
+    phone.offer_as(1, 1, one_of(2, "cut off"));
+    let call = phone.accept();
+    cancel();
+    drop(call);
+    thread::sleep(Duration::from_millis(1600));
+    arrives("later", 2, 2);
+    cancel();
     // Other bytes, and another number of files.
     for (n, files, bytes) in [(0, 3, 4), (1, 4, 3)] {
         arrives(&format!("first {n}"), 3, 3);
@@ -2065,13 +2073,16 @@ fn the_same_files_in_another_order_are_welcome_after_a_cancel() {
     wait_until("the end", || computer.transfers()[0]["state"] == "done");
     assert_eq!(computer.names(), ["a", "a 2", "b", "c"]);
 
-    // Also when nothing was refused.
+    // The network was gone at that moment. All of a small file can be on its way by then, and the sender goes on.
     offer(7, "a");
     let call = phone.accept();
     cancel();
     drop(call);
     thread::sleep(on_the_way);
     offer(8, "c");
+    assert!(phone.is_refused());
+    thread::sleep(on_the_way);
+    offer(9, "c");
     let mut call = phone.accept();
     // All of this one is here, so its sender hears nothing. It does when the next one is refused.
     call.write_all(b"1").expect("write");
@@ -2079,10 +2090,10 @@ fn the_same_files_in_another_order_are_welcome_after_a_cancel() {
     wait_until("its content", || computer.transfers()[0]["bytesDone"] == 1);
     cancel();
     thread::sleep(on_the_way);
-    offer(9, "b");
+    offer(10, "b");
     assert!(phone.is_refused());
     thread::sleep(on_the_way);
-    offer(10, "b");
+    offer(11, "b");
     finish(phone.accept(), b"1");
     wait_until("the file", || computer.has("b 2"));
 }
