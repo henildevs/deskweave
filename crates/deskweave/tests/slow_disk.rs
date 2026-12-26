@@ -237,12 +237,13 @@ fn a_pause_during_another_change_stays() {
 #[test]
 fn a_right_that_could_not_be_saved_does_not_come_later() {
     let d = with_a_device(json!([]));
-    let trusted = d.data_dir.join("trusted");
-    break_trust(&d);
+    // A folder where the new record is written first.
+    let mut in_the_way = d.trusted_path(ID).into_os_string();
+    in_the_way.push(".tmp");
+    fs::create_dir(&in_the_way).expect("mkdir");
     let answer = d.ipc_call("allow", json!({ "id": ID, "features": ["files"] }));
     assert!(answer.result.is_none(), "{:?}", answer.result);
-    fs::remove_file(&trusted).expect("remove");
-    fs::rename(d.data_dir.join("away"), &trusted).expect("the folder is back");
+    fs::remove_dir(&in_the_way).expect("remove");
     call(&d, "device", json!({ "id": ID, "label": "Mine" }));
     assert_eq!(saved(&d, ID)["label"], "Mine");
     assert_eq!(d.saved_choice(ID), json!([]));
