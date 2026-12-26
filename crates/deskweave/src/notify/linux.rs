@@ -52,7 +52,7 @@ pub async fn run(registry: Rc<RefCell<Registry>>, wake: Rc<Notify>, path: PathBu
                 () = wake.notified() => Ok(()),
                 () = tokio::time::sleep_until(turn.unwrap_or_else(Instant::now).into()),
                     if turn.is_some() => Ok(()),
-                event = bus.event() => event.map(&mut on_event),
+                event = bus.event() => event.map(on_event),
             },
             (Job::Close(_), None) => Ok(()),
             (Job::Close(id), Some(bus)) => bus.close(id).await,
