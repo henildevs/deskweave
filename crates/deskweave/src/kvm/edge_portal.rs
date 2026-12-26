@@ -1087,11 +1087,12 @@ pub(super) mod tests {
     use reis::handshake::EisHandshaker;
     use reis::request::{self, EisRequest, EisRequestConverter};
     use tokio::net::UnixListener;
-    use tokio::task::{LocalSet, spawn_local};
+    use tokio::task::LocalSet;
     use zbus::connection::Builder;
     use zbus::zvariant::ObjectPath;
 
     use super::*;
+    use crate::task::spawn;
 
     const LEFT: u32 = 0x110;
     const SESSION: &str = "/org/freedesktop/portal/desktop/session/1/weave";
@@ -1230,7 +1231,7 @@ pub(super) mod tests {
                 world: Rc::clone(world),
             };
             let us = desk.clone();
-            spawn_local(async move {
+            spawn(async move {
                 while let Ok(call) = dbus::next(&mut calls).await {
                     us.answer(&call).await;
                 }
@@ -1409,7 +1410,7 @@ pub(super) mod tests {
                     let mut world = self.world.borrow_mut();
                     if world.forgets {
                         let token = world.token();
-                        spawn_local(async move {
+                        spawn(async move {
                             tokio::time::sleep(ms(5)).await;
                             token.forget(true);
                         });
@@ -1428,7 +1429,7 @@ pub(super) mod tests {
                 }
                 "ConnectToEIS" => {
                     let (here, there) = UnixStream::pair().expect("pair");
-                    spawn_local(self.clone().input(here));
+                    spawn(self.clone().input(here));
                     let there = zvariant::Fd::from(OwnedFd::from(there));
                     reply(&|m| m.build(&there))
                 }
@@ -1705,12 +1706,11 @@ pub(super) mod tests {
         };
         change(&mut world);
         let token = world.token();
-        let portal =
-            spawn_local(async move { Portal::open(&path, &token, version == PLASMA).await });
+        let portal = spawn(async move { Portal::open(&path, &token, version == PLASMA).await });
         let world = Rc::new(RefCell::new(world));
         let desk = Desk::accept(&socket, &world).await;
         // It may ask about a lock once more.
-        spawn_local(async move {
+        spawn(async move {
             loop {
                 Desk::accept(&socket, &world).await;
             }

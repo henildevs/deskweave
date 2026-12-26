@@ -13,7 +13,7 @@ pub fn boxed<T>(task: impl Future<Output = T> + 'static) -> Boxed<T> {
     Box::pin(task)
 }
 
-/// Like `tokio::task::spawn_local`, which is only for what is in such a box already, and for tests.
+#[expect(clippy::disallowed_methods, reason = "only here, see above")]
 pub fn spawn<T: 'static>(task: impl Future<Output = T> + 'static) -> JoinHandle<T> {
     tokio::task::spawn_local(boxed(task))
 }

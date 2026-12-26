@@ -116,11 +116,11 @@ impl Slow {
         self.0.borrow_mut().push((folder.clone(), now));
         let (tx, rx) = oneshot::channel();
         let waiting = Rc::clone(&self.0);
-        spawn(Box::pin(async move {
+        crate::task::spawn(async move {
             let answer = check.await;
             waiting.borrow_mut().retain(|(f, _)| *f != folder);
             let _ = tx.send(answer);
-        }));
+        });
         match tokio::time::timeout(ASK_WAIT, rx).await {
             Ok(Ok(answer)) => answer,
             _ => Err(too_slow()),
@@ -228,11 +228,6 @@ async fn run(system: &Arc<dyn System>, job: Job) -> Found {
     });
     tokio::task::spawn_blocking(job);
     rx.await.unwrap_or_else(|_| Err("no answer".into()))
-}
-
-/// Boxed as in `task`.
-pub fn spawn(future: Pin<Box<dyn Future<Output = ()>>>) {
-    tokio::task::spawn_local(future);
 }
 
 /// Asks everything that can say no, and then ends the drag here. `files`: or why none may cross at all.

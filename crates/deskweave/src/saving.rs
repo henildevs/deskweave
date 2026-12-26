@@ -55,13 +55,34 @@ fn disk() -> MutexGuard<'static, Disk> {
 }
 
 /// How a write ended. It goes on without this; then only the log hears of an error.
-pub struct Saving(oneshot::Receiver<io::Result<()>>);
+pub struct Saving {
+    told: oneshot::Receiver<io::Result<()>>,
+    file: Option<PathBuf>,
+}
+
+/// An error can come before the one who does not wait for it has dropped this.
+impl Drop for Saving {
+    fn drop(&mut self) {
+        // From now on `work` finds that nobody hears it.
+        self.told.close();
+        if let (Ok(Err(e)), Some(file)) = (self.told.try_recv(), &self.file) {
+            tell_the_log(file, &e);
+        }
+    }
+}
+
+fn tell_the_log(file: &Path, e: &io::Error) {
+    let file = file.display();
+    warn!("cannot change {file}: {e}; after a restart it is as before");
+    #[cfg(test)]
+    tests::LOG.lock().expect("lock").push(file.to_string());
+}
 
 impl Future for Saving {
     type Output = io::Result<()>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let told = Pin::new(&mut self.0).poll(cx);
+        let told = Pin::new(&mut self.told).poll(cx);
         told.map(|told| told.unwrap_or_else(|e| Err(io::Error::other(e))))
     }
 }
@@ -70,7 +91,7 @@ impl Saving {
     /// Only before the daemon serves anybody, and in tests: nothing else goes on meanwhile.
     pub fn wait(mut self) -> io::Result<()> {
         loop {
-            match self.0.try_recv() {
+            match self.told.try_recv() {
                 Ok(told) => return told,
                 Err(oneshot::error::TryRecvError::Empty) => {
                     std::thread::sleep(Duration::from_millis(1));
@@ -84,7 +105,7 @@ impl Saving {
 /// For what ends with a write, but is not over with it.
 pub fn told_later() -> (oneshot::Sender<io::Result<()>>, Saving) {
     let (tell, told) = oneshot::channel();
-    (tell, Saving(told))
+    (tell, Saving { told, file: None })
 }
 
 /// Lets `act` write or remove `file`. It takes the place of what still waits for this file, so what is older can never
@@ -127,6 +148,10 @@ pub async fn finish() {
 
 fn add(file: Option<PathBuf>, turn: Turn, act: Act) -> Saving {
     let (tell, told) = oneshot::channel();
+    let saving = Saving {
+        told,
+        file: file.clone(),
+    };
     let mut disk = disk();
     let same = |job: &&mut Job| file.is_some() && job.file == file;
     if let Some(job) = disk.jobs.iter_mut().find(same) {
@@ -155,11 +180,11 @@ fn add(file: Option<PathBuf>, turn: Turn, act: Act) -> Saving {
     // Many tests turn a clock of their own, which runs on by itself while a task waits for another thread.
     #[cfg(test)]
     if tokio::runtime::Handle::try_current().is_ok() && !IS_SLOW.get() {
-        while told.is_empty() {
+        while saving.told.is_empty() {
             std::thread::sleep(Duration::from_millis(1));
         }
     }
-    Saving(told)
+    saving
 }
 
 #[cfg(test)]
@@ -212,8 +237,7 @@ fn work() {
             heard |= tell.send(result).is_ok();
         }
         if let (Err(e), Some(file), false) = (result, job.file, heard) {
-            let file = file.display();
-            warn!("cannot change {file}: {e}; after a restart it is as before");
+            tell_the_log(&file, &e);
         }
     }
 }
@@ -222,6 +246,9 @@ fn work() {
 mod tests {
     use super::*;
     use std::sync::{Arc, mpsc};
+
+    /// The files of which [`tell_the_log`] was told.
+    pub static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
     /// What is written, in order, while a first job holds the disk until all others wait.
     fn order(add: impl FnOnce(&dyn Fn(&str, Turn, &'static str) -> Saving)) -> Vec<&'static str> {
@@ -275,5 +302,28 @@ mod tests {
                 }
             });
         });
+    }
+
+    #[test]
+    fn an_error_that_nobody_reads_is_in_the_log_once() {
+        for n in 0..600 {
+            let file = format!("unread/{n}");
+            let saving = save(Path::new(&file), Turn::First, || {
+                Err(io::Error::other("no room"))
+            });
+            // It is dropped before, while and after the error comes.
+            std::thread::sleep(Duration::from_micros(n % 300));
+            drop(saving);
+            all_until(Turn::Later).wait().expect("all");
+            let log = LOG.lock().expect("lock");
+            assert_eq!(log.iter().filter(|f| **f == file).count(), 1, "{file}");
+        }
+        // And one that was read is not.
+        let read = save(Path::new("read"), Turn::First, || {
+            Err(io::Error::other("no room"))
+        });
+        read.wait().expect_err("refused");
+        let log = LOG.lock().expect("lock");
+        assert!(!log.contains(&"read".to_owned()));
     }
 }

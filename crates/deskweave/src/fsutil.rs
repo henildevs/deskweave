@@ -147,8 +147,9 @@ pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// For tests: while this folder is there, the disk waits, and puts the file `waits` into it.
 pub fn wait_at(gate: &Path) {
-    let _ = fs::write(gate.join("waits"), "");
     while gate.exists() {
+        // Each time: it may have closed, or opened and closed again, only now.
+        let _ = fs::write(gate.join("waits"), "");
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }

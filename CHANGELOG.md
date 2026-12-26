@@ -40,6 +40,13 @@
 - When you hold AltGr while the pointer goes over the edge, it counts for the next key: AltGr+Q gives @ on a German keyboard. Before, it gave q. With
   GNOME, sway, labwc and KDE Plasma 5.27 you still have to press it again there.
 
+**On Linux with X11**
+
+- A display that stands still holds up Weave for a few seconds only. Then your other devices go on, and this computer can be controlled again when the
+  display is back.
+- A window that you drag from another computer is let go when you let go of the button. With some window managers it was not, because they stop all other
+  programs during a drag.
+
 ## 0.2.3
 
 **The sign for sharing, and the questions of your desktop**
