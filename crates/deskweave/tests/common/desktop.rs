@@ -131,6 +131,16 @@ impl Desktop {
         self.bus = bus(self.dir.path());
     }
 
+    /// The lock screen of KDE says this just before it takes the input.
+    pub fn is_about_to_lock(&self) {
+        runtime().block_on(async {
+            let connection = connect(&self.address()).await.expect("the bus");
+            let (to, from) = (None::<&str>, "org.kde.screensaver");
+            let signal = connection.emit_signal(to, "/ScreenSaver", from, "AboutToLock", &());
+            signal.await.expect("signal");
+        });
+    }
+
     /// How many programs are on the bus.
     pub fn connections(&self) -> usize {
         runtime().block_on(async {

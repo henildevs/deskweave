@@ -478,8 +478,20 @@ holds changed copies of other people's packages, each with its licence and the r
     home until the next click, text or a file that is dragged even longer (tried on 6.6 to 6.8). On sway, labwc and KDE 5.27 the desktop keeps the pointer while a button is held, so it does not cross.
   - On X11 a pointer that reports places instead of motion (a tablet, the mouse of a virtual
     machine) never crosses.
-  - On X11 the screen cannot lock while the computer drives another one, because it has the grab
-    that the lock screen needs. The other computer can.
+  - On X11 the pointer comes home when the screen locks, and the lock screen gets the grab. X11 has no message for this, so Weave goes
+    by three signs, and only while this computer drives another one: KDE says on the session bus that it is about to lock
+    (needs `kvm-portal`); a program makes or shows a window over a whole screen without the window manager (i3lock, slock, xsecurelock);
+    or it takes the focus from every window (xscreensaver and the lock screens of Cinnamon, MATE and Xfce, after 1 to 8 s). Then the
+    pointer stays at home for 2 s, and as long as such a window is there.
+    - GNOME on X11 gives no sign in time, and does not lock while the pointer is at another computer. Nor does xtrlock. Bring the pointer
+      home before you leave.
+    - KDE tries for less than 0.1 s, so on a very busy computer it may be too late. A window that opens and closes several times a second can
+      keep the lock screens that take the focus from being noticed.
+    - Other programs can look like a lock screen: those that choose a part of the screen for a picture (flameshot, maim, xfce4-screenshooter),
+      gromit-mpx, a game or a wallpaper that opens over the whole screen without the window manager, or a new window manager. Then the pointer
+      comes home, and cannot leave as long as the window is there.
+    - While driving, none of this waits for an answer of the X server, as any program can hold it. Going over and coming home does wait, and
+      so does Weave when a screen or a mouse is plugged in.
   - On GNOME and KDE every change of the screens, and every change of the edge a driven computer is
     entered through, can bring the permission dialog again, as it needs a new portal session. Not
     on GNOME 50 and 51.2 and on KDE Plasma 6, where the edges can be set again (`docs/plan/04e-own-capture.md`). While the library asks,
