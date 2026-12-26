@@ -95,6 +95,24 @@ orange on the other one.
   This computer never takes a colour that you gave to one of them, unless you pick it.
 - A colour that you chose earlier for a computer counts until that computer has this version, too.
 
+## What the map tells you
+
+The first page of the app shows your devices where they stand. A green dot says that a device is connected. If something is not as you
+expect then, a few words stand below its name, and its page says more:
+
+| It says | Meaning |
+|---|---|
+| nothing | all is well |
+| "Used by MacBook", below this computer | the MacBook controls this computer now |
+| "Go left to come back", below this computer | your pointer is on another computer |
+| "Scroll Lock is on" | the pointer stays here until you press Scroll Lock again |
+| "Pointer stayed here", "Pointer came back" | something was in the way, for example a program that covers the whole screen. It goes away after ten minutes, or with "OK" on its page |
+| "Nothing is on" | it is connected, but you allow it nothing yet |
+| "Waits for its yes" | you allow it something, the other side does not yet |
+| words in red, such as "Desktop asks you" | something has to be done here |
+
+To move a computer to another side, drag it on the map, or choose under "Stands" on its page. "Forget this device" is at the end of the page.
+
 ## Everything off for now
 
 `deskweave pause on` turns everything off for all devices, also what is on its way. They stay paired

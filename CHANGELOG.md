@@ -2,6 +2,17 @@
 
 ## Next
 
+**What the app tells you**
+
+- The map says in a few words why something does not work although the dot is green: "Scroll Lock is on", "Desktop asks you", "Nothing is on". Before, that
+  stood only on the page of the device.
+- While another computer controls this one, its name stands below this computer: "Used by MacBook".
+- The last page of connecting says that you can close the app and Weave goes on, and offers to start it when you log in.
+- Where a computer stands, and "Forget this device", are now on the page of the device. Before, both were behind the pen "Name and colour".
+- When nothing is found, the app also shows the address of this computer, to type on the other one. On Linux it names the firewall as a possible reason.
+- The page with the code shows how much time is left.
+- "Quit Weave" says that this computer cannot be reached then.
+
 **When you send files**
 
 - When you cancel files that come in while the connection is away for a moment, the sender hears of it as soon as it is back. Before, it waited for

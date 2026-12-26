@@ -579,6 +579,38 @@ fn the_map_keeps_its_distances() {
     });
 }
 
+/// Whatever is wrong with a device: the map says it in the narrowest window, with five computers and in thick letters.
+#[test]
+fn every_problem_has_room_on_the_map() {
+    let words = "portal_asks portal_refused no_permission not_possible after_lock portal_gone stopped_here control_stopped \
+        desktop_ended mouse_hung policy_locked policy_unreadable image_failed disk_full folder_missing cannot_write password_field \
+        covered too_many is_folder cannot_read peer_refused drag_keys drag_cross_key drag_no_file drag_no_end drag_slow \
+        drag_needs_control drag_off raised locked remote not_now raised_here remote_here raised_home locked_home remote_home \
+        asleep_home places_home";
+    let titles = words
+        .split_whitespace()
+        .map(|word| words::why(word).expect(word).0);
+    let ours = [
+        words::DID_NOT_WORK,
+        words::LOCKED,
+        words::NO_MOUSE,
+        words::CAME_BACK,
+        words::EMERGENCY,
+    ];
+    for title in titles.chain(ours) {
+        let (mut known, on) = made_up::situation("notes").unwrap();
+        for device in &mut known.devices {
+            let problem = device.problem.get_or_insert_default();
+            problem.title = title.into();
+            problem.press.act = Act::Choice;
+        }
+        let c = open_this("notes", &known, &on, Theme::Light, (380, 480));
+        c.texts_are_whole(|_| false);
+        let says = |t: &(String, _)| t.0 == words::short(title);
+        assert!(c.texts().iter().filter(|t| says(t)).count() >= 4, "{title}");
+    }
+}
+
 #[test]
 fn every_text_can_be_read_in_light() {
     every_text_can_be_read(Theme::Light);
@@ -937,7 +969,7 @@ fn a_press_answers_only_what_was_asked() {
             ("add", "looking", "Computer", "Look "),
             ("phone-steps", "add", "Back", "Add "),
             ("add", "phone-steps", "Phone", "Phone "),
-            ("edit", "forget", "Forget this device", "Forget mac"),
+            ("not-here", "forget", "Forget this device", "Forget kitchen"),
             ("forget", "map-5", "Forget", "ForgetNow mac"),
             ("settings", "keys", "Keys and help", "Keys "),
         ] {
@@ -1000,8 +1032,8 @@ fn a_press_answers_only_what_was_asked() {
             up();
             assert_eq!(heard.take(), [first], "{what}: pressed in time");
 
-            // In these two the keys would open a list on the way.
-            if ["edit", "settings"].contains(&from) {
+            // Here the keys would open a list on the way.
+            if from == "settings" {
                 continue;
             }
             for held in [Key::Return, Key::Space] {
@@ -1026,7 +1058,7 @@ fn a_press_answers_only_what_was_asked() {
                 key(held);
                 let next = heard.take();
                 let first_one = if to == "map-5" { "Add " } else { "Cancel " };
-                if to != "device" {
+                if !["device", "forget"].contains(&to) {
                     assert_eq!(next, [first_one], "{what}: Tab begins again");
                 }
                 turn(&c.app, from);
@@ -1034,7 +1066,7 @@ fn a_press_answers_only_what_was_asked() {
                 key(Key::Escape);
                 let away = match to {
                     "map-5" => vec![],
-                    "device" => vec!["Map "],
+                    "device" | "forget" => vec!["Map "],
                     _ => vec!["Cancel "],
                 };
                 assert_eq!(heard.take(), away, "{what}: Escape leads away");
@@ -1124,11 +1156,13 @@ fn with_names_that_hurt(sizes: &[(u32, u32)]) {
                     made_up::picture(&c.app, file.to_str().unwrap()).unwrap();
                 }
                 c.nothing_leaves();
-                // Only where a name stands alone in one line, on the map or a button, it may end in dots.
+                // Only where a name stands at the end of one line, on the map or a button, it may end in dots.
                 let page = c.app.get_page();
                 c.texts_are_whole(|text| {
+                    let used_by = words::used_by(name);
                     page != Page::Pair
-                        && [words::shown(name), words::stranger(name)].contains(&text.to_owned())
+                        && [words::shown(name), words::stranger(name), used_by]
+                            .contains(&text.to_owned())
                 });
                 if *situation == "code" {
                     for (half, id) in [("9B4F", "Pair::left-art"), ("21C7", "Pair::right-art")] {
@@ -1323,7 +1357,7 @@ fn who_goes_away_is_let_go() {
 
 #[test]
 fn arrows_choose_nothing_before_enter() {
-    let c = open("edit", Theme::Light, (1060, 640));
+    let c = open("device", Theme::Light, (1060, 1000));
     let heard = c.heard();
     let choice = Rect::of(&c.some("Choice")[0]);
     let at = choice.middle();

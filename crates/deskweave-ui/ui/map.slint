@@ -153,9 +153,9 @@ component Standing inherits Rectangle {
     property <bool> beside: device.place == Place.left || device.place == Place.right;
     // While it is pulled it lies over other screens. On this ground its words can be read there, too.
     if held: Rectangle {
-        x: name.x - 20px;
+        x: name.x - 21px;
         y: name.y - 3px;
-        width: name.width + 27px;
+        width: name.width + 28px;
         height: name.height + 6px;
         border-radius: 7px;
         background: Look.plain.surface;
@@ -228,16 +228,17 @@ export component Map inherits Rectangle {
     in property <length> m;
     in property <bool> narrow;
 
-    // Every size hangs on this one, so the map fits any window.
+    // Every size hangs on this one, so the map fits any window: three screens, each with its name and a line below it.
     property <length> room: root.height - below.height;
     property <length> wide: root.width - 2 * m;
     property <length> loose: narrow ? 14px : m < 28px ? 22px : 30px;
-    property <float> u: Math.max(0.3, Math.min(wide / (504px + 2 * loose), (room - (narrow ? 152px : 138px)) / 330px, narrow ? 9 : 1.4));
+    property <float> u: Math.max(0.3, Math.min(wide / (504px + 2 * loose), (room - 3 * words - 9px) / 315px, narrow ? 9 : 1.4));
     property <length> screen: 168px * u;
+    property <length> words: narrow ? 48px : 52px;
     // If the row almost fills the width, it ends exactly on the margins. In a low narrow window the names need room.
     property <length> full: (wide - 3 * screen) / 2;
     property <length> gap: full < 48px ? full : narrow ? 40px : loose * u;
-    property <length> tall: screen * 0.625 + 52px;
+    property <length> tall: screen * 0.625 + words;
     property <length> gap-y: Math.max(0px, (room - 8px - 3 * tall) / 4);
 
     // While a computer is held, the free places show themselves.
@@ -382,7 +383,7 @@ export component Map inherits Rectangle {
                                 }
                                 VerticalLayout {
                                     alignment: center;
-                                    Words { text: device.name; max-width: root.narrow ? 104px : 180px; font-size: root.narrow ? 12px : 13px; line-height-factor: 0.957; font-weight: device.here ? 600 : 500; ink: device.here ? Look.plain.text : Look.plain.second; }
+                                    Words { text: device.name; max-width: root.narrow ? 120px : 180px; font-size: root.narrow ? 12px : 13px; line-height-factor: 0.957; font-weight: device.here ? 600 : 500; ink: device.here ? Look.plain.text : Look.plain.second; }
                                     // No "Let go to send" here: it is longer, and all behind it would move away.
                                     Words { text: device.moving ? Now.left : device.line; font-size: root.narrow ? 12px : 13px; line-height-factor: 0.957; font-weight: device.needs-you ? 600 : 400; ink: device.needs-you ? Look.plain.main : Look.plain.second; }
                                 }

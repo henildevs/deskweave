@@ -530,6 +530,10 @@ pub fn known(all: &Value, now: u64) -> Known {
             Some("driving") => text(&kvm["device"]),
             _ => String::new(),
         },
+        driven: match kvm["state"].as_str() {
+            Some("driven") => text(&kvm["device"]),
+            _ => String::new(),
+        },
         devices: devices.collect(),
         sending: transfer(all).map(|t| {
             let [bytes, there, files, done] = ["bytes", "bytesDone", "files", "filesDone"]
@@ -625,6 +629,12 @@ mod tests {
 
     fn side(all: &Value, id: &str) -> Part {
         view(&known(all, NOW), &Open::Device(id.into())).right
+    }
+
+    /// The lines on the map: of this computer, then of the laptop.
+    fn map(all: &Value) -> Vec<String> {
+        let map = view(&known(all, NOW), &Open::Map).devices;
+        map.iter().map(|d| d.line.to_string()).collect()
     }
 
     /// What stands in the frame for problems, and its button.
@@ -766,6 +776,7 @@ mod tests {
         let mut all = all();
         mac(&mut all)["features"] = json!({ "clipboard": "off", "kvm-send": "off" });
         assert_eq!(side(&all, "mac").said.text, w::NOTHING_ON);
+        assert_eq!(map(&all)[1], w::ALL_IS_OFF);
     }
 
     #[test]
@@ -871,13 +882,18 @@ mod tests {
         assert_eq!(known(&all, NOW).pointer, "");
         assert_eq!(wrong(&all).0, w::DRIVEN);
         assert!(known(&all, NOW).devices[1].problem.is_none());
+        assert_eq!(map(&all)[0], w::used_by("MacBook"));
+        all["kvm"]["state"] = json!("driving");
+        assert_eq!(known(&all, NOW).driven, "");
     }
 
     #[test]
     fn kept_by_scroll_lock() {
         let mut all = all();
+        assert_eq!(map(&all)[1], "");
         all["kvm"]["locked"] = json!(true);
         assert_eq!(wrong(&all).0, w::LOCKED);
+        assert_eq!(map(&all)[1], "Scroll Lock is on");
     }
 
     #[test]

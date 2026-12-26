@@ -320,7 +320,6 @@ fn one() {
         press(Act::Open, &id);
 
         // Moving, and back.
-        press(Act::Edit, "");
         press(Act::Place, "2");
         until("above", |d| {
             answers::place(&d.all, &opened(&d.open)) == Place::Above && d.undo.is_some()
@@ -331,6 +330,7 @@ fn one() {
         });
 
         // Its name. Its colour is its own.
+        press(Act::Edit, "");
         press(Act::Name, "Studio 1");
         until("a new name", |d| {
             let ours = d.known().tone;
@@ -357,7 +357,6 @@ fn one() {
         press(Act::Undo, "");
         until("taken back", |d| d.it().is_some());
         press(Act::Open, &id);
-        press(Act::Edit, "");
         press(Act::Place, "2");
         until("moved once more", |d| d.undo.is_some());
         sleep(TAKE_BACK + Duration::from_millis(500));

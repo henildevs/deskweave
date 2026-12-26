@@ -19,7 +19,7 @@ use slint::{
 use std::{cell::RefCell, collections::HashSet, rc::Rc, time::Duration};
 
 /// High enough that no side has to scroll.
-const HIGH: (u32, u32) = (1060, 860);
+const HIGH: (u32, u32) = (1060, 1000);
 
 fn each(sizes: &[(u32, u32)], check: impl Fn(&Case)) {
     for name in made_up::NAMES {
@@ -55,7 +55,7 @@ impl Case {
     }
     /// What lies below such a window is not found.
     fn scrolls(&self) -> bool {
-        self.h < 860.0 && self.view.page == Page::Side
+        self.h < HIGH.1 as f32 && self.view.page == Page::Side
     }
 }
 
@@ -147,14 +147,23 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ("moved", &[("Undo", "Undo ")]),
     ("forgotten", &[("Undo", "Undo ")]),
     ("pointer-there", &[]),
+    ("driven", &[]),
+    ("scroll-lock", &[]),
+    ("desktop-asks", &[]),
+    ("notes", &[]),
     ("nobody", &[]),
     ("paused", &[("Turn on again", "Resume ")]),
-    ("device", &[ALL, SEND, FOLDER]),
-    ("device-left", &[ALL, SEND, FOLDER]),
-    ("phone", &[ALL, SEND]),
+    ("device", &[ALL, SEND, FOLDER, FORGET]),
+    ("device-left", &[ALL, SEND, FOLDER, FORGET_IMAC]),
+    ("phone", &[ALL, SEND, FORGET_PHONE]),
     (
         "messages",
-        &[ALL, SEND, ("Open", "Message 9f3c2a7b1d5e6f80")],
+        &[
+            ALL,
+            SEND,
+            ("Open", "Message 9f3c2a7b1d5e6f80"),
+            FORGET_PHONE,
+        ],
     ),
     (
         "message",
@@ -178,24 +187,27 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
             ("Back", "Open phone"),
         ],
     ),
-    ("working", &[ALL, SEND, FOLDER]),
-    ("half", &[ALL, SEND, FOLDER]),
-    ("over-there", &[ALL, SEND, FOLDER]),
-    ("sending", &[ALL, ("Stop", "Stop ")]),
-    ("counting", &[ALL, ("Stop", "Stop ")]),
-    ("saving", &[ALL, ("Stop", "Stop ")]),
-    ("empty-files", &[ALL, ("Stop", "Stop ")]),
-    ("left-out", &[ALL, SEND, FOLDER]),
+    ("working", &[ALL, SEND, FOLDER, FORGET]),
+    ("half", &[ALL, SEND, FOLDER, FORGET]),
+    ("over-there", &[ALL, SEND, FOLDER, FORGET]),
+    ("sending", &[ALL, ("Stop", "Stop "), FORGET]),
+    ("counting", &[ALL, ("Stop", "Stop "), FORGET]),
+    ("saving", &[ALL, ("Stop", "Stop "), FORGET]),
+    ("empty-files", &[ALL, ("Stop", "Stop "), FORGET]),
+    ("left-out", &[ALL, SEND, FOLDER, FORGET]),
     (
         "folder-not-sent",
-        &[ALL, ("Send the rest", "Rest "), SEND, FOLDER],
+        &[ALL, ("Send the rest", "Rest "), SEND, FOLDER, FORGET],
     ),
     ("drag", &[]),
     ("drag-to-nobody", &[]),
-    ("drag-side", &[ALL, SEND, FOLDER]),
-    ("no-folders", &[ALL, SEND]),
-    ("coming", &[ALL, ("Stop", "Stop ")]),
-    ("not-sent", &[ALL, ("Send the rest", "Rest "), SEND, FOLDER]),
+    ("drag-side", &[ALL, SEND, FOLDER, FORGET]),
+    ("no-folders", &[ALL, SEND, FORGET_PHONE]),
+    ("coming", &[ALL, ("Stop", "Stop "), FORGET]),
+    (
+        "not-sent",
+        &[ALL, ("Send the rest", "Rest "), SEND, FOLDER, FORGET],
+    ),
     (
         "arrived",
         &[
@@ -205,6 +217,7 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
             FOLDER,
             ("Show", "Reveal site.old"),
             ("Show", "Reveal IMG_2041.jpg"),
+            FORGET,
         ],
     ),
     (
@@ -216,18 +229,19 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
             ("Show", "Reveal Invoice March.pdf"),
             ("Show", "Reveal site.old"),
             ("Show", "Reveal IMG_2041.jpg"),
+            FORGET,
         ],
     ),
-    ("copied", &[ALL, SEND, FOLDER, ("Hide", "Copied ")]),
-    ("picture", &[ALL, SEND, FOLDER]),
-    ("picture-tall", &[ALL, SEND, FOLDER]),
-    ("picture-tiny", &[ALL, SEND, FOLDER]),
-    ("picture-unseen", &[ALL, SEND, FOLDER]),
+    ("copied", &[ALL, SEND, FOLDER, ("Hide", "Copied "), FORGET]),
+    ("picture", &[ALL, SEND, FOLDER, FORGET]),
+    ("picture-tall", &[ALL, SEND, FOLDER, FORGET]),
+    ("picture-tiny", &[ALL, SEND, FOLDER, FORGET]),
+    ("picture-unseen", &[ALL, SEND, FOLDER, FORGET]),
     (
         "problem",
-        &[ALL, ("Turn on", "Choice control on"), SEND, FOLDER],
+        &[ALL, ("Turn on", "Choice control on"), SEND, FOLDER, FORGET],
     ),
-    ("nothing-on", &[ALL]),
+    ("nothing-on", &[ALL, FORGET]),
     ("not-here", &[ALL, ("Forget this device", "Forget kitchen")]),
     (
         "gone",
@@ -270,11 +284,10 @@ const SETTINGS: &[(&str, &str)] = &[
     ("Done", "Map "),
     ("Keys and help", "Keys "),
 ];
-const EDIT: &[(&str, &str)] = &[
-    ALL,
-    ("Done", "Open mac"),
-    ("Forget this device", "Forget mac"),
-];
+const EDIT: &[(&str, &str)] = &[ALL, ("Done", "Open mac")];
+const FORGET: (&str, &str) = ("Forget this device", "Forget mac");
+const FORGET_IMAC: (&str, &str) = ("Forget this device", "Forget imac");
+const FORGET_PHONE: (&str, &str) = ("Forget this device", "Forget phone");
 const A_PHONE: (&str, &str) = ("Connect a phone instead", "Phone ");
 const SEND: (&str, &str) = ("Send files", "Send ");
 const FOLDER: (&str, &str) = ("Send a folder", "SendFolder ");
@@ -316,7 +329,7 @@ fn every_button_says_what_it_does() {
                     assert_eq!(c.press(r.middle()), [*says], "{}: {text}", c.what);
                 } else {
                     assert!(
-                        size.1 < 860 && c.app.get_page() == Page::Side,
+                        size.1 < HIGH.1 && c.app.get_page() == Page::Side,
                         "{}: {text} is not in sight",
                         c.what
                     );
@@ -328,13 +341,13 @@ fn every_button_says_what_it_does() {
 
 #[test]
 fn every_switch_and_icon_says_what_it_does() {
-    each(&[HIGH, (600, 860)], |c| {
+    each(&[HIGH, (600, HIGH.1)], |c| {
         let press_all = |kind: &str| -> Vec<String> {
             let mut all: Vec<_> = c.any(kind).iter().map(Rect::of).collect();
             all.sort_by(|a, b| (a.y, a.x).partial_cmp(&(b.y, b.x)).unwrap());
             all.iter().flat_map(|r| c.press(r.middle())).collect()
         };
-        let lines = c.view.right.lines.iter();
+        let lines = c.view.left.lines.iter().chain(&c.view.right.lines);
         let states: Vec<_> = lines
             .filter(|l| l.kind == LineKind::Switch)
             .map(|l| l.state)
@@ -350,6 +363,8 @@ fn every_switch_and_icon_says_what_it_does() {
                 .into_iter()
                 .map(String::from)
                 .collect(),
+            // Asked on the last page of connecting.
+            "worked" | "back" => vec!["AtLogin ".into()],
             _ if states.is_empty() => vec![],
             _ => {
                 assert_eq!(states.len(), words.len(), "{}", c.what);
@@ -481,10 +496,10 @@ fn a_list_is_chosen_from() {
         assert_eq!(c.heard.take(), [format!("{act} {next}")], "{}", c.what);
     };
     for (at, (place, word)) in words.into_iter().enumerate() {
-        let (mut known, open) = made_up::situation("edit").unwrap();
+        let (mut known, open) = made_up::situation("device").unwrap();
         known.devices[0].place = place;
         check(
-            &open_this("edit", &known, &open, Theme::Light, HIGH),
+            &open_this("device", &known, &open, Theme::Light, HIGH),
             "Place",
             at,
             5,
@@ -1273,7 +1288,7 @@ fn every_part_is_found() {
             })
             .collect();
         // What lies below the visible part of the side is not in the search.
-        if v.page == Page::Side && c.h < 860.0 {
+        if v.page == Page::Side && c.h < HIGH.1 as f32 {
             return;
         }
         let alone = v.page == Page::Pair && c.w <= 640.0 && v.left.said.only_name;

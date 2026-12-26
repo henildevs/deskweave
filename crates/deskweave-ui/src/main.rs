@@ -1563,7 +1563,7 @@ mod tests {
         let unknown = |desk: &mut Desk| {
             // They differ, and the daemon ends before it has said that it refused.
             desk.open = Open::Pair(Step::Differs(other_one(), false));
-            let was = Open::Pair(Step::Code(other_one(), "9B4F".into(), "21C7".into()));
+            let was = Open::Pair(Step::Code(other_one(), "9B4F".into(), "21C7".into(), 1.0));
             desk.entered(&was);
             answer(desk, no("gone"));
         };

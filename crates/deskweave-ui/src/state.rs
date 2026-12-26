@@ -63,6 +63,8 @@ pub struct Known {
     pub picture: slint::Image,
     /// The device that has the pointer. Empty: it is here.
     pub pointer: String,
+    /// The device that controls this computer. Empty: none does.
+    pub driven: String,
     pub sending: Option<Sending>,
     /// Files hang over the window. They go to this one if they are let go beside all devices. Empty: to none.
     pub drag: Option<String>,
@@ -187,13 +189,13 @@ pub enum Step {
     PhoneSteps,
     Looking,
     Found(Other),
-    /// The two halves of the code.
-    Code(Other, String, String),
+    /// The two halves of the code, and how much of the time for the answer is left, from 0 to 1.
+    Code(Other, String, String, f32),
     /// The codes were not the same, and whether it is certain that nothing is connected.
     Differs(Other, bool),
     /// It did not work: what, and why. With an address: nothing was found, so one can be typed.
     Stopped(Other, String, String, Option<String>),
-    /// How much of the time for the answer is left, from 0 to 1.
+    /// The same time.
     Waiting(Other, f32),
     What(Other),
     There(Other),
@@ -208,7 +210,7 @@ pub fn still_asked(open: &Open, act: Act, of: &str) -> bool {
     match (open, act) {
         (Open::Pair(Step::Found(it)), Act::Connect)
         | (Open::Pair(Step::What(it)), Act::All | Act::Choose) => it.id == of,
-        (Open::Pair(Step::Code(it, one, two)), Act::Same) => same(it, one, two) == of,
+        (Open::Pair(Step::Code(it, one, two, _)), Act::Same) => same(it, one, two) == of,
         _ => !matches!(act, Act::Connect | Act::Same | Act::All | Act::Choose),
     }
 }
@@ -306,13 +308,18 @@ fn page(known: &Known, open: &Open) -> View {
         },
         ..View::default()
     };
+    let driver = known.device(&known.driven).filter(|_| !known.paused);
+    let way_back = known
+        .device(&known.pointer)
+        .filter(|_| opened.is_none() && !known.paused)
+        .and_then(|there| back(there.place));
     view.devices.push(Screen {
         name: w::shown(&known.name).into(),
-        line: known
-            .device(&known.pointer)
-            .filter(|_| opened.is_none() && !known.paused)
-            .and_then(|there| back(there.place))
-            .map_or_else(|| this_one(known).into(), |edge| w::come_back(edge).into()),
+        line: match (driver, way_back) {
+            (Some(it), _) => w::used_by(&it.name).into(),
+            (_, Some(edge)) => w::come_back(edge).into(),
+            _ => this_one(known).into(),
+        },
         tone: known.tone,
         place: Place::Middle,
         here: true,
@@ -353,7 +360,7 @@ fn page(known: &Known, open: &Open) -> View {
     view.right = match (open, opened) {
         (Open::Settings, _) => settings(known),
         (Open::Keys, _) => keys(known),
-        (Open::Edit(_), Some(device)) => edit(known, device),
+        (Open::Edit(_), Some(device)) => edit(device),
         (Open::Forget(_), Some(device)) => forget(device),
         (Open::Message(message), Some(device)) => answer(message, device),
         (_, Some(device)) => {
@@ -487,19 +494,39 @@ fn line(name: &str, text: impl Into<slint::SharedString>, kind: LineKind) -> Lin
     }
 }
 
+/// What is not as the green dot promises, in a few words. The most important wins, and all is well without any.
+fn note(device: &Device) -> Option<&str> {
+    let is = |states: &[Switch]| {
+        let has_any = !device.choices.is_empty();
+        has_any && device.choices.iter().all(|c| states.contains(&c.1))
+    };
+    match &device.problem {
+        _ if device.emergency => Some(w::short(w::EMERGENCY)),
+        Some(problem) => Some(w::short(&problem.title)),
+        None if is(&[Switch::Off]) => Some(w::ALL_IS_OFF),
+        None if is(&[Switch::Off, Switch::Half]) => Some(w::WAITS_THERE),
+        None => None,
+    }
+}
+
 fn screen(known: &Known, device: &Device, open: bool) -> Screen {
     let here = known.is_here(device);
     let place = known.place(device);
     let sending = known.sending.as_ref().filter(|s| s.to == device.id && here);
-    let asks = |p: &Problem| p.press.act != Act::None;
-    let needs_you = here && (device.emergency || device.problem.as_ref().is_some_and(asks));
-    let line = match sending {
-        Some(_) => String::new(),
+    // That it controls this computer is said below this one, where the pointer is.
+    let told = here && known.driven != device.id;
+    let asks = |p: &Problem| {
+        p.press.act != Act::None || w::why("portal_asks").is_some_and(|why| p.title == why.0)
+    };
+    let needs_you = told && (device.emergency || device.problem.as_ref().is_some_and(asks));
+    let line = match note(device).filter(|_| told) {
+        _ if sending.is_some() => "",
+        Some(note) => note,
         // On the map the dot says it.
-        None if place != Place::Nowhere => String::new(),
-        None if !here => w::NOT_HERE.into(),
-        None if device.kind == Kind::Phone || !known.controls => w::CONNECTED.into(),
-        None => w::NO_PLACE.into(),
+        None if place != Place::Nowhere => "",
+        None if !here => w::NOT_HERE,
+        None if device.kind == Kind::Phone || !known.controls => w::CONNECTED,
+        None => w::NO_PLACE,
     };
     Screen {
         id: device.id.as_str().into(),
@@ -653,6 +680,7 @@ fn one(known: &Known, device: &Device) -> Part {
             part.said.stop = press(w::SEND_REST, Act::Rest);
         }
     }
+    part.presses = vec![on(&device.id, press(w::FORGET_DEVICE, Act::Forget))];
     part.lines = device
         .choices
         .iter()
@@ -667,7 +695,21 @@ fn one(known: &Known, device: &Device) -> Part {
             switch(device, word, state, shown, edge)
         })
         .collect();
+    if device.kind != Kind::Phone && known.controls {
+        part.lines.push(Line {
+            icon: "place".into(),
+            ..stands(place)
+        });
+    }
     part
+}
+
+/// Where a computer stands, to choose from.
+fn stands(place: Place) -> Line {
+    Line {
+        index: index(&PLACES, place),
+        ..line(w::STANDS, "", LineKind::Place)
+    }
 }
 
 /// The row of a choice. `shown`: which words of ours it has.
@@ -706,8 +748,8 @@ fn also(known: &Known, id: &str) -> Vec<Line> {
     rows.collect()
 }
 
-fn edit(known: &Known, device: &Device) -> Part {
-    let mut lines = vec![
+fn edit(device: &Device) -> Part {
+    let lines = vec![
         Line {
             value: device.name.as_str().into(),
             ..line(w::NAME, w::ONLY_YOU, LineKind::Name)
@@ -720,20 +762,9 @@ fn edit(known: &Known, device: &Device) -> Part {
             },
         },
     ];
-    if device.kind != Kind::Phone && known.controls {
-        lines.push(Line {
-            index: index(&PLACES, known.place(device)),
-            ..line(w::STANDS, "", LineKind::Place)
-        });
-    }
-    let id = device.id.as_str();
-    let presses = vec![
-        on(id, main(w::DONE, Act::Open)),
-        on(id, press(w::FORGET_DEVICE, Act::Forget)),
-    ];
     Part {
         lines,
-        presses,
+        presses: vec![on(&device.id, main(w::DONE, Act::Open))],
         ..said(w::shown(&device.name), w::added(&device.added))
     }
 }
@@ -750,17 +781,20 @@ fn forget(device: &Device) -> Part {
     }
 }
 
+/// A switch of this computer. `None`: this Weave does not have it.
+fn own_switch(name: &str, text: &str, on: Option<bool>, act: Act) -> Option<Line> {
+    on.map(|on| Line {
+        state: if on { Switch::On } else { Switch::Off },
+        press: press("", act),
+        ..line(name, text, LineKind::Switch)
+    })
+}
+
+fn at_login(known: &Known) -> Option<Line> {
+    own_switch(w::BY_ITSELF, w::AT_LOGIN, known.at_login, Act::AtLogin)
+}
+
 fn settings(known: &Known) -> Part {
-    let switch = |name, text, on: Option<bool>, act| {
-        on.map(|on| Line {
-            state: if on { Switch::On } else { Switch::Off },
-            press: Press {
-                act,
-                ..Press::default()
-            },
-            ..line(name, text, LineKind::Switch)
-        })
-    };
     let mut lines = vec![
         Line {
             value: known.new_name.as_ref().unwrap_or(&known.name).into(),
@@ -789,12 +823,7 @@ fn settings(known: &Known) -> Part {
         },
     ];
     lines.retain(|l| !(known.no_files && l.press.act == Act::Folder));
-    lines.extend(switch(
-        w::BY_ITSELF,
-        w::AT_LOGIN,
-        known.at_login,
-        Act::AtLogin,
-    ));
+    lines.extend(at_login(known));
     let shows = if known.icon_broke {
         w::ICON_BROKE
     } else if known.no_panel {
@@ -802,8 +831,8 @@ fn settings(known: &Known) -> Part {
     } else {
         w::ICON_SHOWS
     };
-    lines.extend(switch(w::ICON, shows, known.icon, Act::Icon));
-    lines.extend(switch(
+    lines.extend(own_switch(w::ICON, shows, known.icon, Act::Icon));
+    lines.extend(own_switch(
         w::SWAP_CONTROL,
         w::FROM_OTHERS,
         known.swap_control,
@@ -919,7 +948,7 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
                 },
             )
         }
-        Step::Code(it, one, two) => {
+        Step::Code(it, one, two, time) => {
             other = it;
             let presses = vec![
                 on(&same(it, one, two), main(w::YES_SAME, Act::Same)),
@@ -933,6 +962,7 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
             left.said.only_name = true;
             left.said.code = one.into();
             right.said.code = two.into();
+            right.said.time = *time;
             (left, right)
         }
         Step::Differs(it, sure) => (
@@ -950,10 +980,15 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
             },
         ),
         Step::Stopped(it, what, why, address) => {
-            let lines = address.iter().map(|typed| Line {
+            let field = address.iter().map(|typed| Line {
                 value: typed.into(),
                 ..line(w::ITS_ADDRESS, w::TYPE_IT, LineKind::Address)
             });
+            // It can be typed on either side. With a line on top somebody was found, and a low window has no room for both.
+            let ours = (address
+                .iter()
+                .filter(|_| !known.address.is_empty() && known.bar.is_none()))
+            .map(|_| line(w::OUR_ADDRESS, &known.address, LineKind::Text));
             let mut presses = vec![main(w::TRY_AGAIN, Act::Look)];
             if address.is_none() {
                 presses.push(press(w::BACK_ONE, Act::Cancel));
@@ -965,7 +1000,7 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
             (
                 said(w::TWO, w::OPEN_THERE),
                 Part {
-                    lines: lines.collect(),
+                    lines: field.chain(ours).collect(),
                     presses,
                     ..said(what, why)
                 },
@@ -1022,17 +1057,13 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
                 (_, Some(back)) => w::push_from_there(&it.name, back),
                 _ => w::PLACE_FIRST.into(),
             };
-            let stands = Line {
-                index: index(&PLACES, place),
-                ..line(w::STANDS, "", LineKind::Place)
-            };
             (
                 Part {
                     presses: vec![press(w::SKIP, Act::Done)],
                     ..said(w::TRY, how)
                 },
                 Part {
-                    lines: vec![stands],
+                    lines: vec![stands(place)],
                     ..said(w::shown(&it.name), "")
                 },
             )
@@ -1047,7 +1078,10 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
                 (w::you_are_on(&it.name), w::SAME_WAY)
             };
             (
-                said(w::TWO, ""),
+                Part {
+                    lines: at_login(known).into_iter().collect(),
+                    ..said(w::TWO, w::GOES_ON)
+                },
                 Part {
                     presses: vec![main(w::DONE, Act::Done)],
                     ..said(is, way)
@@ -1145,9 +1179,13 @@ mod tests {
         }
         let seen = |known: &Known| {
             let map = view(known, &Open::Map);
-            let edit = view(known, &Open::Edit("mac".into())).right.lines;
-            let text = view(known, &Open::Device("mac".into())).right.said.text;
-            let places = edit.iter().filter(|l| l.kind == LineKind::Place).count();
+            let page = view(known, &Open::Device("mac".into())).right;
+            let text = page.said.text;
+            let places = page
+                .lines
+                .iter()
+                .filter(|l| l.kind == LineKind::Place)
+                .count();
             (
                 map.can_place,
                 map.shelf[0].line.to_string(),
@@ -1197,6 +1235,167 @@ mod tests {
             assert_eq!(view.devices[0].line, w::come_back(back));
             assert!(!view.devices[0].pointer && view.devices[1].pointer);
         }
+    }
+
+    fn wrong(title: &str, act: Act) -> Option<Problem> {
+        Some(problem(title, "", press("", act)))
+    }
+
+    #[test]
+    fn the_map_says_what_is_not_as_the_dot_promises() {
+        use Switch::{Half, Off, On, Working};
+        // What is wrong, the choices, and whether files are on their way; then the line, and whether it needs us.
+        let asks = w::why("portal_asks").expect("known").0;
+        for (problem, choices, sends, line, needs) in [
+            (None, [On, On], false, "", false),
+            (None, [On, Off], false, "", false),
+            (None, [Off, Half], false, w::WAITS_THERE, false),
+            (None, [Half, On], false, "", false),
+            (None, [Off, Off], false, w::ALL_IS_OFF, false),
+            (None, [Off, Working], false, "", false),
+            (
+                wrong(w::LOCKED, Act::None),
+                [On, On],
+                false,
+                "Scroll Lock is on",
+                false,
+            ),
+            (wrong(w::LOCKED, Act::None), [On, On], true, "", false),
+            (
+                wrong(asks, Act::None),
+                [On, On],
+                false,
+                w::short(asks),
+                true,
+            ),
+            (
+                wrong(w::DID_NOT_WORK, Act::Choice),
+                [Off, Off],
+                false,
+                w::DID_NOT_WORK,
+                true,
+            ),
+        ] {
+            let mut known = known();
+            known.devices[0].problem = problem;
+            for (choice, state) in known.devices[0].choices.iter_mut().zip(choices) {
+                choice.1 = state;
+            }
+            known.sending = sends.then(|| Sending {
+                to: "mac".into(),
+                ..Sending::default()
+            });
+            // In the shelf the same stands before "No place yet".
+            for place in [Place::Right, Place::Nowhere] {
+                known.devices[0].place = place;
+                let view = view(&known, &Open::Map);
+                let mac = view
+                    .devices
+                    .iter()
+                    .chain(&view.shelf)
+                    .find(|d| d.id == "mac");
+                let mac = mac.expect("it is shown");
+                assert_eq!(mac.needs_you, needs, "{line}");
+                if place == Place::Right || !line.is_empty() || sends {
+                    assert_eq!(mac.line, line);
+                } else {
+                    assert_eq!(mac.line, w::CONNECTED);
+                }
+            }
+            // Not here, or all is off: the sign or the line on top says it.
+            known.devices[0].place = Place::Right;
+            known.paused = true;
+            let screen = |known: &Known| view(known, &Open::Map).devices.remove(1);
+            assert!(screen(&known).line.is_empty() && !screen(&known).needs_you);
+            (known.paused, known.devices[0].here) = (false, false);
+            assert!(screen(&known).line.is_empty() && !screen(&known).needs_you);
+        }
+    }
+
+    #[test]
+    fn after_the_emergency_keys_the_map_says_what_is_off() {
+        let mut known = known();
+        known.devices[0].emergency = true;
+        known.devices[0].problem = wrong(w::LOCKED, Act::None);
+        let mac = &view(&known, &Open::Map).devices[1];
+        assert_eq!((&*mac.line, mac.needs_you), (w::short(w::EMERGENCY), true));
+    }
+
+    #[test]
+    fn who_controls_this_computer_is_named_below_it() {
+        let mut known = known();
+        known.driven = "mac".into();
+        // With or without a button: nothing is wrong with it.
+        for act in [Act::None, Act::Pause] {
+            known.devices[0].problem = wrong(w::DRIVEN, act);
+            for open in [Open::Map, Open::Device("phone".into()), Open::Settings] {
+                let view = view(&known, &open);
+                assert_eq!(view.devices[0].line, w::used_by("mac"));
+                assert!(view.devices[0].pointer, "it is drawn where it is");
+                assert!(view.devices[1].line.is_empty() && !view.devices[1].needs_you);
+            }
+        }
+        known.paused = true;
+        assert_eq!(view(&known, &Open::Map).devices[0].line, w::THIS_COMPUTER);
+        (known.paused, known.driven) = (false, String::new());
+        assert_eq!(view(&known, &Open::Map).devices[0].line, w::THIS_COMPUTER);
+    }
+
+    #[test]
+    fn the_last_page_of_connecting_asks_and_turns_nothing_on() {
+        let mut known = known();
+        let mac = Other {
+            id: "mac".into(),
+            ..Other::default()
+        };
+        let open = Open::Pair(Step::Worked(mac));
+        for (is, state) in [
+            (None, None),
+            (Some(false), Some(Switch::Off)),
+            (Some(true), Some(Switch::On)),
+        ] {
+            known.at_login = is;
+            let left = view(&known, &open).left;
+            assert_eq!(left.said.text, w::GOES_ON);
+            let row = left.lines.first();
+            assert_eq!(row.map(|l| l.state), state);
+            assert!(row.is_none_or(|l| l.press.act == Act::AtLogin));
+            // It is the row of the settings.
+            let settings = view(&known, &Open::Settings).right.lines;
+            assert_eq!(settings.iter().find(|l| l.press.act == Act::AtLogin), row);
+        }
+    }
+
+    #[test]
+    fn place_and_forget_are_on_the_page_of_the_device() {
+        let mut known = known();
+        known.controls = true;
+        known.devices[2].kind = Kind::Phone;
+        for (id, has_place) in [("mac", true), ("phone", false)] {
+            let page = view(&known, &Open::Device(id.into())).right;
+            let place = page.lines.iter().position(|l| l.kind == LineKind::Place);
+            assert_eq!(place, has_place.then_some(2), "the last row");
+            let last = page.presses.last().expect("a button");
+            assert_eq!((last.act, &*last.of), (Act::Forget, id));
+            let edit = view(&known, &Open::Edit(id.into())).right;
+            assert_eq!((edit.lines.len(), edit.presses.len()), (2, 1));
+        }
+    }
+
+    #[test]
+    fn who_finds_nothing_sees_the_address_to_type_over_there() {
+        let mut known = known();
+        let page = |known: &Known, typed: Option<String>| {
+            let stopped = Step::Stopped(Other::default(), w::NOTHING.into(), "".into(), typed);
+            view(known, &Open::Pair(stopped)).right.lines
+        };
+        let empty = || Some(String::new());
+        assert_eq!(page(&known, empty()).len(), 1, "there is no address");
+        known.address = "192.168.1.14".into();
+        assert_eq!(page(&known, empty())[1].text, known.address);
+        assert!(page(&known, None).is_empty(), "nothing is to be typed");
+        known.bar = wrong(w::NOTHING, Act::Look);
+        assert_eq!(page(&known, empty()).len(), 1, "somebody is there");
     }
 
     #[test]
@@ -1384,7 +1583,7 @@ mod tests {
             id: "mac".into(),
             ..Other::default()
         };
-        let code = |two: &str| Open::Pair(Step::Code(it.clone(), "9B4F".into(), two.into()));
+        let code = |two: &str| Open::Pair(Step::Code(it.clone(), "9B4F".into(), two.into(), 1.0));
         let (found, what) = (Step::Found(it.clone()), Step::What(it.clone()));
         for open in [code("21C7"), Open::Pair(found), Open::Pair(what)] {
             for press in view(&known(), &open).right.presses {
