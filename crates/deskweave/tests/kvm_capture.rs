@@ -45,6 +45,7 @@ const KEY_A: u16 = 30;
 const KEY_SHIFT: u16 = 42;
 const KEY_ALT: u16 = 56;
 const KEY_CAPS_LOCK: u16 = 58;
+const KEY_RIGHT_ALT: u16 = 100;
 const KEY_SUPER: u16 = 125;
 
 fn mode_is(test: &str, mode: &str) -> bool {
@@ -191,6 +192,26 @@ impl Screen {
         self.conn.sync().expect("sync");
         let taken = GrabStatus::ALREADY_GRABBED;
         (pointer.status == taken, keyboard.status == taken)
+    }
+
+    fn layout(&self, layout: &[&str]) {
+        let mut set = Command::new("setxkbmap");
+        set.args(["-display", &self.display]).args(layout);
+        assert!(set.status().expect("setxkbmap").success());
+    }
+
+    /// The keys that were pressed in the window since the last call, each with whether Shift or AltGr was held.
+    fn typed(&self) -> Vec<(u16, bool)> {
+        self.conn.sync().expect("sync");
+        let mut typed = Vec::new();
+        while let Some(event) = self.conn.poll_for_event().expect("connection") {
+            if let Event::KeyPress(key) = event {
+                let held = xproto::KeyButMask::SHIFT | xproto::KeyButMask::MOD5;
+                let is_held = u16::from(key.state) & u16::from(held) != 0;
+                typed.push((u16::from(key.detail) - 8, is_held));
+            }
+        }
+        typed
     }
 
     /// Clicks and key presses that the window got since the last call.
@@ -1223,6 +1244,69 @@ fn capture_9_caps_lock_agrees() {
         assert_eq!(states(), (!home, !home), "coming home changes nothing");
         assert_eq!((a.grabbed(), a.presses().1), (FREE, 1), "only Shift");
         // The arrival guard.
+        sleep(ms(600));
+    }
+}
+
+/// Right Alt is AltGr in the first layout and Compose in the second.
+#[test]
+fn right_alt_does_there_what_the_layout_there_says() {
+    if !mode_is("right_alt_does_there_what_the_layout_there_says", "x11") {
+        return;
+    }
+    let desk = Desk::new();
+    let (a, b) = (&desk.a, &desk.b);
+    let (at_sign, quote) = (16, 40);
+    let compose = ["us", "-option", "compose:ralt"];
+    for (layout, alt_gr) in [(&["de"][..], true), (&compose[..], false)] {
+        a.layout(layout);
+        b.layout(layout);
+        desk.drive();
+        b.typed();
+        a.key(KEY_RIGHT_ALT, true);
+        a.tap(at_sign);
+        a.key(KEY_RIGHT_ALT, false);
+        sleep(ms(600));
+        let sign = vec![(KEY_RIGHT_ALT, false), (at_sign, alt_gr)];
+        assert_eq!(b.typed(), sign, "{layout:?}");
+
+        // Alone, and the next key much later.
+        a.tap(KEY_RIGHT_ALT);
+        sleep(ms(600));
+        assert_eq!(b.typed(), [(KEY_RIGHT_ALT, false)], "{layout:?}");
+        // Alone, and the next key soon.
+        a.tap(KEY_RIGHT_ALT);
+        a.tap(quote);
+        a.tap(KEY_A);
+        sleep(ms(600));
+        let accent = [(KEY_RIGHT_ALT, false), (quote, false), (KEY_A, false)];
+        assert_eq!(b.typed(), accent, "{layout:?}");
+        assert_eq!((b.keys_held(), desk.state()), (vec![], "driving".into()));
+
+        // With Shift, which is let go last.
+        a.key(KEY_SHIFT, true);
+        a.tap(KEY_RIGHT_ALT);
+        a.key(KEY_SHIFT, false);
+        sleep(ms(600));
+        assert_eq!(b.typed(), [(KEY_SHIFT, false), (KEY_RIGHT_ALT, true)]);
+
+        a.tap(KEY_RIGHT_ALT);
+        a.tap(KEY_RIGHT_ALT);
+        desk.wait_home(ms(1000));
+        sleep(ms(600));
+        assert_eq!(b.typed(), [], "twice is for Weave");
+
+        // Held from before the crossing. Compose has done its work at home then.
+        a.key(KEY_RIGHT_ALT, true);
+        desk.drive();
+        assert_eq!(b.typed(), [], "nothing was typed yet");
+        a.tap(at_sign);
+        a.key(KEY_RIGHT_ALT, false);
+        sleep(ms(600));
+        let first = usize::from(!alt_gr);
+        assert_eq!(b.typed(), sign[first..], "{layout:?}, held while crossing");
+        assert_eq!((b.keys_held(), desk.state()), (vec![], "driving".into()));
+        desk.push_back();
         sleep(ms(600));
     }
 }

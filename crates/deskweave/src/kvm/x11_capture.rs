@@ -43,6 +43,7 @@ const FOCUS_MOVES: Duration = Duration::from_millis(100);
 const MAKES_WAY: Duration = Duration::from_secs(2);
 /// evdev code + 8.
 const SCROLL_LOCK: u8 = 78;
+const RIGHT_ALT: usize = 108;
 const X11_KEYCODE_OFFSET: u32 = 8;
 const ALL_DEVICES: u16 = 0;
 const ALL_MASTERS: u16 = 1;
@@ -803,6 +804,11 @@ impl X11Capture {
         let reply = self.conn.query_pointer(self.root).map_err(text)?;
         let reply = reply.reply().map_err(text)?;
         let has = |mask: KeyButMask| reply.mask.contains(mask);
+        // AltGr is one of the two, as the layout has it.
+        let right_alt = (has(KeyButMask::MOD1) || has(KeyButMask::MOD5)) && {
+            let keys = self.conn.query_keymap().map_err(text)?;
+            keys.reply().map_err(text)?.keys[RIGHT_ALT / 8] & 1 << (RIGHT_ALT % 8) != 0
+        };
         Ok(Pointer {
             x: i32::from(reply.root_x),
             y: i32::from(reply.root_y),
@@ -810,6 +816,7 @@ impl X11Capture {
                 button: u16::from(reply.mask) & 0x1f00 != 0,
                 control: has(KeyButMask::CONTROL),
                 alt: has(KeyButMask::MOD1),
+                right_alt,
                 shift: has(KeyButMask::SHIFT),
                 super_key: has(KeyButMask::MOD4),
                 scroll_lock: false,
@@ -826,7 +833,7 @@ impl X11Capture {
         }
         let _ = self.watch(&Watch::default());
         if self.grab.is_some() {
-            tokio::task::spawn_local(async move {
+            crate::task::spawn(async move {
                 while self.grab.is_some() && self.step().await.is_ok() {}
                 self.sync();
             });

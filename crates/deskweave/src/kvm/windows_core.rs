@@ -705,6 +705,36 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_letter_with_alt_gr_that_was_held_while_crossing_has_it_there_too() {
+        let mut core = driving_with(&[CTRL, ALT_GR]);
+        let mut keys = Keys::new(Held {
+            control: true,
+            alt: true,
+            right_alt: true,
+            ..Held::default()
+        });
+        // Windows repeats it as long as it is held.
+        for it in [MADE_UP_CTRL, ALT_GR] {
+            assert_eq!(sends(&mut core, &mut keys, key(it, true)), (vec![], None));
+        }
+        let there = sends(&mut core, &mut keys, key(LETTER, true));
+        let with_alt_gr = vec![(100, true), (30, true), (100, false)];
+        assert_eq!(there, (with_alt_gr, None));
+        sends(&mut core, &mut keys, key(LETTER, false));
+        let mut sent = Vec::new();
+        for it in [MADE_UP_CTRL, ALT_GR] {
+            assert!(core.event(key(it, false), 0, Instant::now()).pass);
+        }
+        for told in std::iter::from_fn(|| core.pop()) {
+            let Captured::Event(EventKind::Key { code, pressed }) = told else {
+                panic!("{told:?}")
+            };
+            sent.extend(keys.key(code, pressed, Instant::now()).0);
+        }
+        assert!(sent.iter().all(|(_, pressed)| !pressed), "{sent:?}");
+    }
+
     /// Else a character of AltGr would be lost.
     #[test]
     fn no_hot_key_is_ctrl_and_alt_and_a_key() {

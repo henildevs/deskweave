@@ -279,7 +279,7 @@ impl KvmManager {
     fn ask_desktop(&self, desktop: Rc<Desktop>, ended: Option<End>) {
         let ctl_tx = self.ctl_tx.clone();
         let rests = self.again.rests;
-        tokio::task::spawn_local(async move {
+        crate::task::spawn(async move {
             let _ = ctl_tx.send(match ended {
                 Some(end) => KvmCtl::DesktopEnded(end, desktop.was_locked(end).await),
                 None => {
@@ -317,7 +317,7 @@ impl KvmManager {
             return;
         };
         let ctl_tx = self.ctl_tx.clone();
-        tokio::task::spawn_local(async move {
+        crate::task::spawn(async move {
             let was_locked = !has_ended || desktop.was_locked(End::Session).await == Some(true);
             if was_locked && desktop.unlocked().await.is_ok() {
                 let _ = ctl_tx.send(KvmCtl::CaptureMayBegin);
@@ -340,7 +340,7 @@ impl KvmManager {
         }
         self.again.portal_ends = Some((tries + 1, now));
         let ctl_tx = self.ctl_tx.clone();
-        tokio::task::spawn_local(async move {
+        crate::task::spawn(async move {
             sleep(Duration::from_secs(1 << tries)).await;
             if desktop.capture.for_a_start().await.is_some() {
                 let _ = ctl_tx.send(KvmCtl::CaptureAgain);

@@ -758,7 +758,7 @@ impl KvmManager {
         }
         self.opening = true;
         let ctl_tx = self.ctl_tx.clone();
-        tokio::task::spawn_local(async move {
+        crate::task::spawn(async move {
             let _ = ctl_tx.send(KvmCtl::BackendOpened(Backend::open().await));
         });
     }

@@ -48,6 +48,8 @@ pub struct Held {
     pub button: bool,
     pub control: bool,
     pub alt: bool,
+    /// Right Alt, or AltGr, where the system tells the side. GNOME tells neither.
+    pub right_alt: bool,
     pub shift: bool,
     pub super_key: bool,
     /// Scroll Lock is on: the cursor lock.
@@ -385,6 +387,7 @@ mod tests {
         button: false,
         control: false,
         alt: false,
+        right_alt: false,
         shift: false,
         super_key: false,
         scroll_lock: false,

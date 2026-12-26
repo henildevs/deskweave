@@ -11,11 +11,12 @@ use common::peer::{RawLinkPeer, write_trusted};
 use common::{DaemonGuard, DaemonOptions, Gate, break_trust, wait_until};
 use deskweave::colour::{COLOURS, Colour};
 use serde_json::{Value, json};
+use tempfile::TempDir;
 
 const ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 /// Of one sync. A save has two, but only one on Windows.
 const SLOW: Duration = Duration::from_millis(500);
-/// Far below one sync. Without a load it is a few ms.
+/// Without a load it is a few ms.
 const AT_ONCE: Duration = Duration::from_millis(250);
 
 fn slow() -> DaemonOptions {
@@ -56,63 +57,97 @@ fn call(d: &DaemonGuard, cmd: &str, args: Value) -> Value {
         .unwrap_or_else(|| panic!("{cmd}: {:?}", answer.error))
 }
 
+/// While the disk stands still, however long that takes. A busy Mac lets the daemon stand for 500 ms at times, without any
+/// disk. But a wait of its own would come with each change.
 #[test]
 fn others_get_their_answer_while_the_disk_is_slow() {
-    let mut d = DaemonGuard::start(slow());
+    let (disk, mut d) = at_a_gate(DaemonOptions::default(), DaemonGuard::new_temp());
     let peer = RawLinkPeer::connect_and_pair(&d, ID, "Peer");
-    std::thread::scope(|scope| {
-        // One change after the other, each with a disk that is busy.
-        let changes = scope.spawn(|| {
-            colours(&peer);
-            let start = Instant::now();
-            call(&d, "settings", json!({ "name": "Slow" }));
-            assert!(start.elapsed() >= SLOW, "answered before it was saved");
-            call(&d, "device", json!({ "id": ID, "label": "Mine" }));
+    // Then what pairing has written is there, too.
+    call(&d, "settings", json!({ "name": "Before" }));
+    let name = |n| call(&d, "settings", json!({ "name": format!("Name {n}") }));
+    let label = |n| {
+        call(
+            &d,
+            "device",
+            json!({ "id": ID, "label": format!("Label {n}") }),
+        )
+    };
+    let changes: [(&str, &(dyn Fn(usize) -> Value + Sync)); 2] =
+        [("name", &name), ("label", &label)];
+    for (what, change) in changes {
+        let longest = (0..5).map(|n| {
+            disk.close();
+            std::thread::scope(|scope| {
+                let change = scope.spawn(move || change(n));
+                disk.wait();
+                let longest = others_are_answered(&d);
+                assert!(
+                    !change.is_finished(),
+                    "{what}: answered before it was saved"
+                );
+                disk.open();
+                change.join().expect("saved");
+                longest
+            })
         });
-        let mut longest = Duration::ZERO;
-        while !changes.is_finished() {
-            let start = Instant::now();
-            call(&d, "status", json!({}));
-            longest = longest.max(start.elapsed());
-        }
-        println!("the longest answer took {longest:?}");
-        assert!(longest < AT_ONCE, "{longest:?}");
+        is_at_once(what, longest.min());
+    }
+    let colour = |name| peer.send(&Colour { name, picked: true }.packet());
+    let has = |name| d.find_device(ID).expect("listed")["colour"] == name;
+    let longest = (1..6).map(|n| {
+        disk.close();
+        colour(COLOURS[n]);
+        disk.wait();
+        let longest = others_are_answered(&d);
+        disk.open();
+        // Nobody waits for a colour. The next change of the user comes after it.
+        name(n);
+        longest
     });
-    // Nobody waits for a colour. It is there all the same, also if this is the end.
-    let (name, picked) = (COLOURS[2], true);
-    peer.send(&Colour { name, picked }.packet());
-    wait_until("the last colour", || {
-        d.find_device(ID).expect("listed")["colour"] == name
+    is_at_once("colour", longest.min());
+
+    // It is there all the same, also if this is the end.
+    disk.close();
+    colour(COLOURS[0]);
+    wait_until("the last colour", || has(COLOURS[0]));
+    disk.wait();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(SLOW);
+            disk.open();
+        });
+        assert_eq!(d.stop().code(), Some(0));
     });
-    assert_eq!(d.stop().code(), Some(0));
     let saved = saved(&d, ID);
-    assert_eq!(saved["ownColour"]["colour"], name);
-    assert_eq!(saved["label"], "Mine");
+    assert_eq!(saved["ownColour"]["colour"], COLOURS[0]);
+    assert_eq!(saved["label"], "Label 4");
 }
 
 #[cfg(feature = "files")]
 #[test]
 fn a_right_comes_when_it_is_saved_and_goes_at_once() {
-    let d = with_a_device(json!([]));
+    let (disk, d) = with_a_gate();
     let may = || {
         let device = d.find_device(ID).expect("listed");
         device["features"]["files-receive"] == "on"
     };
     let choose = |verb| call(&d, verb, json!({ "id": ID, "features": ["files"] }));
     std::thread::scope(|scope| {
-        let start = Instant::now();
+        disk.close();
         let given = scope.spawn(|| choose("allow"));
-        std::thread::sleep(SLOW / 5);
+        disk.wait();
         assert!(!may(), "it is not saved yet");
+        disk.open();
         given.join().expect("allowed");
-        assert!(start.elapsed() >= SLOW && may());
+        assert!(may());
 
-        let start = Instant::now();
+        disk.close();
         let taken = scope.spawn(|| choose("deny"));
-        while may() {}
-        assert!(start.elapsed() < AT_ONCE, "{:?}", start.elapsed());
+        wait_until("it is gone before that is saved", || !may());
+        assert!(!taken.is_finished(), "answered before it was saved");
+        disk.open();
         taken.join().expect("taken away");
-        assert!(start.elapsed() >= SLOW, "answered before it was saved");
     });
     assert_eq!(d.saved_choice(ID), json!([]));
 }
@@ -175,25 +210,39 @@ fn a_pairing_that_cannot_be_deleted_ends_and_the_user_hears_of_it() {
     assert!(device.is_none_or(|d| d["paired"] == false));
 }
 
-/// The disk stands still while the gate is closed, and one device is paired already.
-fn with_a_gate() -> (Gate, DaemonGuard) {
-    let (disk, tmp) = (Gate::new(), DaemonGuard::new_temp());
-    write_trusted(&tmp.path().join("data"), ID, "laptop", Some(json!([])));
+/// The disk stands still while the gate is closed.
+fn at_a_gate(mut options: DaemonOptions, tmp: TempDir) -> (Gate, DaemonGuard) {
+    let disk = Gate::new();
     let gate = disk.path().to_string_lossy().into_owned();
-    let options = DaemonOptions {
-        env: vec![("DESKWEAVE_TEST_SYNC_GATE", gate)],
-        ..DaemonOptions::default()
-    };
+    options.env.push(("DESKWEAVE_TEST_SYNC_GATE", gate));
     (disk, DaemonGuard::start_in(tmp, options))
+}
+
+/// The same, and one device is paired already.
+fn with_a_gate() -> (Gate, DaemonGuard) {
+    let tmp = DaemonGuard::new_temp();
+    write_trusted(&tmp.path().join("data"), ID, "laptop", Some(json!([])));
+    at_a_gate(DaemonOptions::default(), tmp)
 }
 
 fn is_paused(d: &DaemonGuard) -> bool {
     call(d, "settings", json!({}))["paused"] == true
 }
 
-/// What was asked before these has reached the daemon.
-fn is_taken(d: &DaemonGuard) {
-    (0..5).for_each(|_| drop(call(d, "status", json!({}))));
+/// Also: what was asked before these has reached the daemon. Returns the longest time that one took.
+fn others_are_answered(d: &DaemonGuard) -> Duration {
+    let ask = |_| {
+        let start = Instant::now();
+        call(d, "status", json!({}));
+        start.elapsed()
+    };
+    (0..5).map(ask).max().expect("five")
+}
+
+/// `quickest`: of several tries.
+fn is_at_once(what: &str, quickest: Option<Duration>) {
+    println!("{what}: the longest answer took {quickest:?}");
+    assert!(quickest < Some(AT_ONCE), "{what}: {quickest:?}");
 }
 
 /// Whatever else waits for the disk: a pause counts at once, and stays.
@@ -217,7 +266,7 @@ fn a_pause_during_another_change_stays() {
         let ended = scope.spawn(|| pause(false));
         disk.wait();
         let paused = scope.spawn(|| pause(true));
-        is_taken(&d);
+        others_are_answered(&d);
         disk.open();
         ended.join().expect("an answer");
         paused.join().expect("an answer");
@@ -263,9 +312,9 @@ fn two_names_that_cannot_be_saved_leave_the_old_one() {
         disk.wait();
         break_trust(&d);
         let first = scope.spawn(|| label("First"));
-        is_taken(&d);
+        others_are_answered(&d);
         let second = scope.spawn(|| label("Second"));
-        is_taken(&d);
+        others_are_answered(&d);
         disk.open();
         name.join().expect("a new name");
         first.join().expect("no");

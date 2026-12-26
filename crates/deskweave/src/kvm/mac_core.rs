@@ -205,6 +205,7 @@ impl Core {
             shift: has(0x2_0000),
             control: has(0x4_0000),
             alt: has(0x8_0000),
+            right_alt: has(0x40),
             super_key: has(0x10_0000),
             scroll_lock: false,
             caps_lock: Some(has(0x1_0000)),
@@ -434,7 +435,15 @@ mod tests {
             panic!("{told:?}")
         };
         assert!(held.shift && held.control && held.alt && held.super_key && !held.button);
+        assert!(!held.right_alt);
         assert_eq!(held.caps_lock, Some(false));
+        let with_right_option = Input {
+            flags: 0x8_0140,
+            ..moved(999.0, 250.0, (30, 0))
+        };
+        assert!(
+            matches!(go(with_right_option)[..], [Captured::Push { held, .. }] if held.right_alt && held.alt)
+        );
         let with_caps_lock = Input {
             flags: 0x1_0000,
             ..moved(999.0, 250.0, (30, 0))

@@ -60,7 +60,7 @@ the icon off for the whole computer, `deskweave feature on icon` on again.
 What `arrivals` says: `“<name>” is not here any more`, when a computer was away for 15 seconds, and `“<name>” is connected`, when that one is back. If files
 did not arrive, it says that too. If your pointer was there, you hear at once that it is back here. About the same computer there is one message a minute
 at most. Phones are never named. What shows the icon also shows this, so without `icon` there
-is none of it. The icon need not be seen for that: it works on GNOME without the extension for icons, too.
+is none of it. Without `arrivals` the messages about files still come: they go with `files`. The icon need not be seen for that: it works on GNOME without the extension for icons, too.
 
 A feature that no paired device may use opens no connection, uses no processor time, does not touch
 your clipboard, mouse or keyboard, and gives its memory back. One exception: if you take away only
@@ -386,6 +386,15 @@ KDE Plasma 5, it always arrives in the middle for now. From one with GNOME 45 or
 The first time after each start, a pop-up on Linux says where the pointer is and how it comes back.
 
 On Wayland, Scroll Lock works only while the pointer is on the other computer.
+
+Keys go by their place on the keyboard, and the layout of the computer that is controlled says what they write. So choose the same layout on both.
+A Mac has some characters at other places than a PC: in the German layout, for instance, @ lies on L there, so press AltGr+L for it on the keyboard of the PC.
+On sway (tried on 1.9), what another computer types follows the first layout if you have set up several. And when you change the layout there with a
+command, the old one counts until a key is pressed on the keyboard of that computer.
+
+Right Alt works over there, too, as AltGr or for instance as Compose key. Pressed alone, it arrives with the next key or after 0.4 seconds, as Weave first
+waits whether you press it twice. AltGr that you hold while the pointer goes over counts there for the next key; for more, press it
+again. GNOME does not tell Weave that it is held: press it again there.
 
 How you take back a computer that another one controls:
 
