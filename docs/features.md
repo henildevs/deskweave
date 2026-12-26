@@ -223,8 +223,8 @@ deskweave send "My phone" photo.jpg notes.pdf https://example.org/
   connected, and allowed to use `files`.
 - What starts with `http://` or `https://` is a link. After `--`, nothing is a link.
 - If one file is missing, nothing at all is sent.
-- **"Sent" means that all bytes left this computer.** The other device does not confirm that it has
-  saved them. Only a folder is confirmed: "sent" means that it is saved there.
+- **"Arrived" means that the other computer has saved them.** **"Sent" means only that all bytes left this
+  computer**: a phone, and Weave up to 0.2.2, do not say whether they saved a file.
 - Ctrl-C ends only the display. `deskweave files` shows what is going on, and
   `deskweave files cancel <number>` stops it. With `--no-wait`, the command returns at once.
 - One selection after the other goes to a device; up to 16 more wait. If a file fails, those behind
@@ -399,7 +399,7 @@ command, the old one counts until a key is pressed on the keyboard of that compu
 
 Right Alt works over there, too, as AltGr or for instance as Compose key. Pressed alone, it arrives with the next key or after 0.4 seconds, as Weave first
 waits whether you press it twice. AltGr that you hold while the pointer goes over counts there for the next key; for more, press it
-again. GNOME does not tell Weave that it is held: press it again there.
+again. On GNOME, sway, labwc and KDE Plasma 5.27 Weave does not learn that it is held already: press it again there.
 
 How you take back a computer that another one controls:
 

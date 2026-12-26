@@ -31,6 +31,8 @@ pub const TYPE_NOTIFICATION_REQUEST: &str = "kdeconnect.notification.request";
 pub const TYPE_NOTIFICATION_REPLY: &str = "kdeconnect.notification.reply";
 pub const TYPE_NOTIFICATION_ACTION: &str = "kdeconnect.notification.action";
 pub const TYPE_FOLDER: &str = "deskweave.files.folder";
+/// Only in the lists, never sent. Incoming: "I close properly when your file is saved." Outgoing: "I wait for that."
+pub const TYPE_SAVED: &str = "deskweave.files.saved";
 pub const KVM_PREFIX: &str = "deskweave.kvm.";
 pub const TYPE_KVM_ENTER: &str = "deskweave.kvm.enter";
 pub const TYPE_KVM_LEAVE: &str = "deskweave.kvm.leave";

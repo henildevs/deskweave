@@ -27,7 +27,7 @@ One app that does what TwinDesk does for computers and Android phones (see
 | 2 (later) | Browser page for iPhone and others | Late milestone |
 | Not planned | Native iOS app | |
 
-Minimum toolchain: Rust 1.100.1, pinned in `rust-toolchain.toml`.
+Minimum toolchain: Rust 1.101.0, pinned in `rust-toolchain.toml`.
 
 ## 3. Processes
 

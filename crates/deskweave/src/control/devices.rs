@@ -148,10 +148,12 @@ pub async fn choice_command(
     })?;
     let mut ids = Vec::new();
     for word in words {
-        ids.extend(app.features.choose(word, on)?);
+        for id in app.features.choose(word, on)? {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
     }
-    ids.sort_unstable();
-    ids.dedup();
     // Known only until the link closes.
     let not_there = registry.borrow().not_there(device, &ids);
     let warning = set_allowed(app, &[device.to_owned()], &ids, on).await?;

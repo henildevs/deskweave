@@ -9,7 +9,7 @@ default-members = ["crates/deskweave-core", "crates/deskweave"]
 version = "0.2.3"
 edition = "2024"
 license = "GPL-3.0-only"
-rust-version = "1.100"
+rust-version = "1.101"
 repository = "https://github.com/henildevs/deskweave"
 
 # Our own code: small instead of fast saves 900 KB, with no difference in the processor time of
@@ -21,6 +21,8 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = "symbols"
+# No folder of the computer that built it is named in a program.
+trim-paths = "object"
 
 # The libraries: small, too, which saves 650 KB. Only the one that encrypts is fast. Measured: files, pictures and
 # the mouse need no more processor time than with all of them fast.

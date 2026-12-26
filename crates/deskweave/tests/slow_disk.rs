@@ -16,8 +16,8 @@ use tempfile::TempDir;
 const ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 /// Of one sync. A save has two, but only one on Windows.
 const SLOW: Duration = Duration::from_millis(500);
-/// Without a load it is a few ms.
-const AT_ONCE: Duration = Duration::from_millis(250);
+/// The quickest of several tries. It is less than 1 ms, and was at most 7 ms on a Mac that had much else to do.
+const AT_ONCE: Duration = Duration::from_millis(100);
 
 fn slow() -> DaemonOptions {
     DaemonOptions {
@@ -122,6 +122,27 @@ fn others_get_their_answer_while_the_disk_is_slow() {
     let saved = saved(&d, ID);
     assert_eq!(saved["ownColour"]["colour"], COLOURS[0]);
     assert_eq!(saved["label"], "Label 4");
+}
+
+/// At the gate only the first sync of a save stands still. Here they get their answer until all of it is over.
+#[test]
+fn others_get_their_answer_until_a_save_is_over() {
+    // A busy Mac lets the daemon stand for half a second at times, so one sync is twice as long.
+    let sync = 2 * SLOW;
+    let d = DaemonGuard::start(DaemonOptions {
+        env: vec![("DESKWEAVE_TEST_SYNC_MS", sync.as_millis().to_string())],
+        ..DaemonOptions::default()
+    });
+    std::thread::scope(|scope| {
+        let change = scope.spawn(|| call(&d, "settings", json!({ "name": "Slow" })));
+        let mut longest = Duration::ZERO;
+        while !change.is_finished() {
+            longest = longest.max(others_are_answered(&d));
+        }
+        change.join().expect("saved");
+        println!("the longest answer took {longest:?}");
+        assert!(longest < sync * 9 / 10, "{longest:?}");
+    });
 }
 
 #[cfg(feature = "files")]
@@ -241,8 +262,9 @@ fn others_are_answered(d: &DaemonGuard) -> Duration {
 
 /// `quickest`: of several tries.
 fn is_at_once(what: &str, quickest: Option<Duration>) {
+    let quickest = quickest.expect("at least one try");
     println!("{what}: the longest answer took {quickest:?}");
-    assert!(quickest < Some(AT_ONCE), "{what}: {quickest:?}");
+    assert!(quickest < AT_ONCE, "{what}: {quickest:?}");
 }
 
 /// Whatever else waits for the disk: a pause counts at once, and stays.
