@@ -1077,8 +1077,8 @@ impl KvmManager {
     pub(super) async fn on_driven(&mut self, device: &str, edge: Edge, now: Instant) {
         let mut crossing = Crossing::new(CrossModifier::None);
         crossing.arrived(Some(edge), now);
-        // Leaving and entering again and again must not make this computer forget its own mouse
-        // and keys.
+        // Leaving and entering again and again must not make this computer forget its own mouse and keys, whoever
+        // comes: two that take turns could keep it else.
         let ended = self.sending.ended.take();
         let ended = ended.filter(|(_, at)| now.saturating_duration_since(*at) < TAKEN_BACK);
         let before = self
@@ -1086,8 +1086,7 @@ impl KvmManager {
             .driven
             .take()
             .or(ended.map(|(driven, _)| driven));
-        let same = before.filter(|d| d.device == device);
-        let (mouse, keys) = same.map_or_else(
+        let (mouse, keys) = before.map_or_else(
             || (LocalMouse::new(now), Keys::default()),
             |d| (d.mouse, d.keys),
         );
@@ -2776,6 +2775,23 @@ mod tests {
             }
             wait.expect("an end")
         }
+    }
+
+    #[tokio::test]
+    async fn guests_who_take_turns_do_not_keep_it_from_the_hand() {
+        let mut h = Home::new().await;
+        let mut lost = 0;
+        // One minute. The next one comes in after 200 ms, while the hand here moves.
+        for turn in 0..300 {
+            let (guest, now) = ([PEER, "another"][turn % 2], h.now);
+            if h.rig.mgr.sending.refuses(guest, now).is_none() {
+                h.rig.mgr.on_driven(guest, Edge::Left, now).await;
+            }
+            lost += u32::from(h.state() == "driven");
+            h.now += Duration::from_millis(200);
+            h.captured(Captured::Motion { dx: 9.0, dy: 0.0 }).await;
+        }
+        assert!((5..30).contains(&lost), "{lost} of 300");
     }
 
     // Else it would have the pointer for a third of a second each time, without an end.
