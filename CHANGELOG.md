@@ -15,6 +15,12 @@
 
 **Mouse and keyboard**
 
+- With GNOME and KDE, Weave uses the permission for the mouse and the keyboard only while a computer is connected that may need it. So the orange sign for sharing
+  in GNOME goes away a minute after the last one has gone, or ten minutes where the desktop would ask again. As long as the permission is in use, the menu
+  of the icon and the app say for whom Weave is ready, and that nobody controls this computer.
+- GNOME and KDE ask whether Weave may capture the input only when a computer is connected that stands at an edge. After a lock with GNOME up to 51.1 the
+  question comes when the screen is unlocked again.
+- A computer that is not paired any more is at no edge, also for the command `deskweave kvm`. Another one can take its place.
 - With GNOME, KDE, sway and similar desktops you can take your computer back from another one: push your own mouse to the edge, also while the other mouse
   never rests, a key is held there, or Scroll Lock is on there. Before, the push did not count then.
   It does not help while the other mouse makes wide jumps or keeps pulling the pointer away from the edge. For that, let your desktop start `deskweave pause on` for a

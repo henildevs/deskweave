@@ -430,11 +430,12 @@ fn the_places_change_together_or_not_at_all() {
         place(wrong.clone()).expect_err(&wrong.to_string());
         assert_eq!(now(), moved, "{wrong}");
     }
-    // One that is no longer paired stays where it is while another one moves, and goes nowhere else.
+    // One that is no longer paired is at no edge, and another one can go there.
     assert!(daemon.run_cli(&["unpair", two]).status.success());
-    let moved = json!({ "left": one, "right": two });
+    assert_eq!(now(), json!({ "top": one }));
+    place(json!({ "left": one, "right": two })).expect_err("not paired");
+    let moved = json!({ "right": one });
     assert_eq!(place(moved.clone()).expect("moved")["neighbours"], moved);
-    place(json!({ "left": one, "top": two })).expect_err("not paired");
     let args = json!({ "places": {}, "unplace": one });
     call(&daemon, "kvm", args).expect_err("two changes at once");
     assert_eq!(now(), moved);

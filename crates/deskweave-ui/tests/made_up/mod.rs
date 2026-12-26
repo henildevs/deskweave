@@ -141,6 +141,9 @@ pub const NAMES: &[&str] = &[
     "map-5",
     "moved",
     "pointer-there",
+    "ready",
+    "ready-about",
+    "ready-nobody",
     "nobody",
     "device",
     "device-left",
@@ -280,6 +283,17 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             Open::Map
         }
         "map-5" => Open::Map,
+        "ready" | "ready-about" => {
+            known.ready = Some(vec![it.into()]);
+            match name {
+                "ready" => Open::Map,
+                _ => Open::Settings,
+            }
+        }
+        "ready-nobody" => {
+            known.ready = Some(Vec::new());
+            Open::Settings
+        }
         "moved" => {
             let was = known.devices.clone();
             known.devices[0].place = Place::Left;

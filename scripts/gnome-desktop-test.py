@@ -142,17 +142,18 @@ class Mouse:
             self.pushing = None
 
 
-def allow(daemon, *args):
+def allow(daemon, linked, *args):
+    """GNOME asks only while the other computer is there, and each change of what is allowed makes a new link."""
     env = {k: v for k, v in {**os.environ, **daemon.env}.items() if v is not None}
-    say_yes(lambda: subprocess.Popen([BIN + "/deskweave", *args], stdout=subprocess.DEVNULL, env=env)).wait(30)
+    say_yes(lambda: subprocess.Popen([BIN + "/deskweave", *args], stdout=subprocess.DEVNULL, env=env), linked).wait(30)
 
 
-def say_yes(act):
+def say_yes(act, meanwhile=lambda: None):
     """Does what GNOME asks about."""
     known = {w[0] for w in windows()}
     done = act()
     asks = lambda: next((w for w in windows() if w[0] not in known and w[3] > 100), None)
-    wait("question of GNOME", asks)
+    wait("question of GNOME", lambda: (meanwhile(), asks())[1])
     time.sleep(1)  # it is drawn, and takes clicks
     title, x, y, w, _h = asks()
     # The switch "Allow", then the button "Share" at the top.
@@ -404,8 +405,8 @@ def main():
     a.cli("allow", id_b, "drag")
     b.cli("kvm", "place", id_a, "left")
     a.cli("kvm", "place", id_b, "right")
-    allow(a, "allow", id_b, "be-controlled")
-    allow(a, "allow", id_b, "control")
+    allow(a, linked, "allow", id_b, "be-controlled")
+    allow(a, linked, "allow", id_b, "control")
     wait("second link", linked)
 
     for _ in range(ROUNDS):
@@ -439,6 +440,7 @@ def main():
     a.process.terminate()
     a.process.wait(10)
     a.start()
+    wait("link after the start", linked)
     allowed = lambda: "backend libei" in a.cli("kvm")
     check("GNOME does not ask again who may control this computer", comes(allowed, 10))
     check("the strip was not given up", not lines("A", "does not say whether a window"))

@@ -376,11 +376,16 @@ After that your pointer comes back, so that nothing lands in another program lat
 when it works. It may also be lost if another computer that controlled this one before goes away during the hang.
 
 When a computer with GNOME is locked, nobody can control it from another one. After you have unlocked it, go over the edge again: it works by itself.
-If you stop the control in the bar at the top of GNOME, it stays off until you turn it on again in Weave on that computer, or Weave starts there again. `pause on` and then `pause off` turns it on again, too. Only if you lock the screen in the same second, it can come back after the unlock: GNOME does not tell the two apart. After each lock GNOME
-up to 51.1 asks again whether Weave may capture the input, as it does at each start. From 51.2 on it asks once, if you leave "Remember this selection" ticked: after that Weave
+If you stop the control in the bar at the top of GNOME, it stays off until you turn it on again in Weave on that computer, or Weave starts there again. `pause on` and then `pause off` turns it on again, too. Only if you lock the screen in the same second, it can come back after the unlock: GNOME does not tell the two apart. 
+GNOME up to 51.1 asks again whether Weave may capture the input after each lock and each start, but only when a computer is connected that you placed at an edge.
+From 51.2 on it asks once, if you leave "Remember this selection" ticked: after that Weave
 starts, and comes back after a lock, without a question. When nobody may control this computer any more, Weave forgets that permission, on KDE as well: GNOME or KDE asks again when you allow it the next time. KDE and sway let a computer be controlled while it is locked, too.
-KDE Plasma asks at each start, too. A new one (tried on 6.8.4) does not ask again if you tick "Allow the application to do this without asking next time" in the question.
+KDE Plasma asks after each start, too. A new one (tried on 6.8.4) does not ask again if you tick "Allow the application to do this without asking next time" in the question.
 When GNOME or KDE Plasma 6 locks the screen, also by itself, the pointer comes home. It goes over the edge again after the unlock.
+
+In its bar at the top, GNOME shows an orange sign for sharing as long as Weave may use the mouse and the keyboard of this computer: while another computer is connected that may control it,
+or that stands at one of its edges. It does not mean that somebody uses this computer, or sees the screen: Weave never shows the screen to anybody. The stop button of the sign ends it until you allow it again in Weave.
+The sign goes away a minute after the last such computer has gone. Where the desktop would ask again, it is ten minutes. The menu of Weave's icon and the app say who is ready.
 
 GNOME and KDE ask you once whether Weave may control the computer. sway, labwc, Hyprland and the like never ask: there `be-controlled` in Weave is the only lock on that door. It is off
 for each new device. Give it only to a computer that you trust: with it, whoever sits there can type here whatever you could.

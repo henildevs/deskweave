@@ -82,7 +82,7 @@ pub async fn kvm_command(req: &ipc::Request, app: &AppState) -> Result<Value, Re
         }
         warning = change_section(app, "kvm", adds, &|config| {
             let registry = app.link_ctx.registry.borrow();
-            config.kvm.neighbours = checked_places(places, &config.kvm.neighbours, &registry)?;
+            config.kvm.neighbours = checked_places(places, &registry)?;
             Ok(())
         })
         .await?;
@@ -103,17 +103,37 @@ pub async fn kvm_command(req: &ipc::Request, app: &AppState) -> Result<Value, Re
     let mut status = kvm.status().await.ok_or_else(stopping)?;
     // Also the places of computers that we may not control now.
     let stored = app.features.stored().kvm;
-    status["neighbours"] = json!(stored.neighbours);
+    let mut places = stored.neighbours;
+    // One that is not paired any more keeps its edge only for being paired again, and only until another one is moved.
+    places.retain(|_, id| app.link_ctx.registry.borrow().paired(id).is_some());
+    status["neighbours"] = json!(places);
+    status["ready"] = json!(ready(app));
     // Null: nobody can control this computer, so there is nothing to choose.
     let may_receive = app.features.check(features::KVM_RECEIVE).is_ok();
     status["swapControl"] = json!(may_receive.then_some(stored.swap_control));
     Ok(with_warning(status, warning))
 }
 
+/// While a permission of the desktop is in use, and nobody uses it: the computers that may, and are here.
+pub fn ready(app: &AppState) -> Option<Vec<String>> {
+    let kvm = app.kvm.as_ref().ok()?;
+    if !kvm.holds.get() || kvm.pointer.borrow().0 != "home" {
+        return None;
+    }
+    let registry = app.link_ctx.registry.borrow();
+    let config = app.applied.borrow();
+    let ids = registry.trust.iter().map(|device| &device.device_id);
+    let ready = ids.filter(|id| {
+        let is_here = registry.devices.get(*id).is_some_and(|d| d.is_connected());
+        let is_placed = config.kvm.neighbours.values().any(|placed| placed == *id);
+        is_here && (is_placed || registry.allows(id, features::KVM_RECEIVE))
+    });
+    Some(ready.cloned().collect())
+}
+
 /// The whole map of edges and computers, or what is wrong with it.
 fn checked_places(
     places: &Value,
-    stored: &BTreeMap<String, String>,
     registry: &Registry,
 ) -> Result<BTreeMap<String, String>, Refusal> {
     let refuse = |code, msg: &str| Err(Refusal(code, msg.to_owned(), None));
@@ -127,10 +147,6 @@ fn checked_places(
         }
         if places.values().filter(|other| *other == device).count() > 1 {
             return refuse(ErrorCode::BadArgs, "a device can be at one edge only");
-        }
-        // Whoever moves another device sends this one back as it was, even if it is no longer paired.
-        if stored.get(edge) == Some(device) {
-            continue;
         }
         let Some(entry) = registry.devices.get(device).filter(|d| d.paired) else {
             return refuse(ErrorCode::NotFound, "device is not paired");

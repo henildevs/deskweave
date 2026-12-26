@@ -200,7 +200,7 @@ def start_kwin():
     return kwin
 
 
-def kwin_again(a, far, kwin):
+def kwin_again(a, far, kwin, linked):
     """KWin starts anew, as after a crash, and KDE is locked after that."""
     kwin.kill()
     kwin.wait()
@@ -219,6 +219,7 @@ def kwin_again(a, far, kwin):
     kwin.kill()
     kwin.wait()
     a.start()
+    wait("link after another start", linked)
     time.sleep(3)
     start_kwin()
     check("Weave starts before KWin: it captures", comes(lambda: capture(a).startswith("wayland"), 20), capture(a))
@@ -229,9 +230,9 @@ def not_saved(a, id_b, far, linked):
     """A yes that KDE does not keep is no no: after the end of the portal it asks again, and there is a way back."""
     a.cli("deny", id_b, "control")
     a.cli("allow", id_b, "control")
+    wait("link: KDE asks only while somebody is there", linked)
     answers([ENTER], lambda: capture(a).startswith("wayland"))
     check("a yes without the tick is not saved", not saved(a))
-    wait("link after another yes", linked)
     subprocess.run(["pkill", "-9", "-f", PORTAL], check=True)
     check("the portal ends: no capture", comes(lambda: not capture(a).startswith("wayland"), 5), capture(a))
     enter(far)
@@ -252,20 +253,20 @@ def main():
     far = FarMouse(":77")
 
     a.cli("allow", id_b, "control")
-    answers([ESCAPE], lambda: "(" in capture(a))
     wait("link after pairing", linked)
+    answers([ESCAPE], lambda: "said no" in capture(a))
     check("a no is a no", "said no" in capture(a), capture(a))
     check("and nothing else is tried", cross(far, 300) is None)
     # The keys tick "without asking next time", if the question is there from the first one on.
     for _ in range(5):
         a.cli("deny", id_b, "control")
         a.cli("allow", id_b, "control")
+        wait("link after the rights", linked)
+        time.sleep(2)
         answers([TAB, SPACE, ENTER], lambda: capture(a).startswith("wayland"))
         if saved(a):
             break
     check("the permission is saved", saved(a))
-    # Each change of what is allowed makes a new link, a moment later.
-    wait("link after the rights", linked)
 
     for _ in range(int(sys.argv[2])):
         for y, down in (90, 200), (650, -200):
@@ -286,8 +287,8 @@ def main():
     a.process.terminate()
     a.process.wait()
     a.start()
-    check("Weave starts again: it captures", comes(lambda: capture(a).startswith("wayland"), 20), capture(a))
     wait("link after the start", linked)
+    check("Weave starts again: it captures", comes(lambda: capture(a).startswith("wayland"), 20), capture(a))
     for what, end in (
         ("KDE's part of the portal ends", lambda: subprocess.run(["pkill", "-9", "-f", BACKEND], check=True)),
         ("Meta+Shift+Escape", lambda: hand.keys(META, SHIFT, ESCAPE)),
@@ -297,8 +298,7 @@ def main():
         check(f"{what}: it is home", comes(lambda: not driving(), 5))
         check("and crosses again", comes(lambda: cross(far, 300) is not None, 40))
         check("and comes home", hand.push(-4, lambda: not driving(), 5) or not driving())
-    kwin_again(a, far, kwin)
-    wait("link after another start", linked)
+    kwin_again(a, far, kwin, linked)
     check("the pointer crosses", cross(far, 300) is not None)
     subprocess.run(["pkill", "-9", "-f", PORTAL], check=True)
     check("the portal ends: it is home", comes(lambda: not driving(), 5))

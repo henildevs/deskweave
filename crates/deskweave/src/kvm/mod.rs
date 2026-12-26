@@ -59,6 +59,7 @@ pub mod x11_capture;
 #[cfg(all(feature = "drag", target_os = "linux"))]
 mod x_drag;
 
+use std::cell::Cell;
 #[cfg(feature = "drag")]
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -526,6 +527,8 @@ pub struct KvmManager {
     changes: Changes,
     /// Told whether another computer drives this one.
     pub driven: watch::Sender<bool>,
+    /// A permission of the desktop is in use, and the desktop may show that (GNOME, KDE).
+    pub holds: Rc<Cell<bool>>,
     /// Told when the emergency keys have turned sending off, so that this can be saved.
     pub emergency: Rc<Notify>,
     /// Called once, with the ID of the first device that lets this computer drive it.
@@ -553,6 +556,7 @@ impl KvmManager {
             sending: Sending::new(),
             changes,
             driven: watch::Sender::default(),
+            holds: Rc::default(),
             emergency: Rc::new(Notify::new()),
             on_first_crossing: None,
             #[cfg(feature = "drag")]
@@ -617,13 +621,18 @@ impl KvmManager {
                 again,
                 reply,
             } => {
-                if again.receive && self.receive && config.receive {
-                    self.start_receiving();
-                }
                 if again.capture {
                     self.sending.stopped = false;
                 }
                 self.apply_config(config).await;
+                #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+                let again = Allowed {
+                    receive: again.receive && self.may_ask_now(),
+                    ..again
+                };
+                if again.receive && self.receive {
+                    self.start_receiving();
+                }
                 self.waiting.push(reply);
             }
             KvmCtl::GoHome => self.go_home("the user asked for it", None).await,
@@ -673,11 +682,21 @@ impl KvmManager {
         if !config.receive {
             self.stop_receiving().await;
         } else if !self.receive {
-            self.start_receiving();
+            self.receive = true;
+            #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+            let waits = self.waits_for_somebody();
+            #[cfg(not(all(target_os = "linux", feature = "kvm-portal")))]
+            let waits = false;
+            if !waits {
+                self.start_receiving();
+            }
         }
         self.configure_sending(config).await;
         #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
-        self.forget_permissions();
+        {
+            self.forget_permissions();
+            self.hold_control();
+        }
     }
 
     /// Turns receiving on. The backend opens in its own task: on GNOME and KDE that waits for the
@@ -828,6 +847,8 @@ impl KvmManager {
         };
         self.peers.insert(device_id, peer);
         self.update_capture().await;
+        #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+        self.hold_control();
         // Without a window nobody asks.
         #[cfg(target_os = "macos")]
         self.look_for_permission().await;
@@ -853,6 +874,8 @@ impl KvmManager {
         }
         self.check_driven().await;
         self.update_capture().await;
+        #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+        self.hold_control();
     }
 
     /// `at`: when it came.
@@ -1086,7 +1109,10 @@ impl KvmManager {
             .collect::<Vec<_>>();
         self.apply_ops(&ops).await;
         #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
-        self.knock_tick(now);
+        {
+            self.knock_tick(now);
+            self.hold_tick(now).await;
+        }
         self.drive_tick(now).await;
         #[cfg(any(windows, test))]
         self.try_hung_capture(now).await;
@@ -1209,7 +1235,7 @@ impl KvmManager {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use std::cell::{Cell, RefCell};
+    use std::cell::RefCell;
 
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 

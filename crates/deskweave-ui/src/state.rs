@@ -52,6 +52,8 @@ pub struct Known {
     /// Or the program that shows it on a Mac is not there, or broke.
     pub icon_broke: bool,
     pub paused: bool,
+    /// The desktop may show that something is shared, but nobody uses it now. Those who may, and are here.
+    pub ready: Option<Vec<String>>,
     /// This computer has no address in a local network, and nobody is connected.
     pub no_network: bool,
     /// Deskweave does not run, or does not answer.
@@ -312,7 +314,13 @@ fn page(known: &Known, open: &Open) -> View {
             .device(&known.pointer)
             .filter(|_| opened.is_none() && !known.paused)
             .and_then(|there| back(there.place))
-            .map_or_else(|| this_one(known).into(), |edge| w::come_back(edge).into()),
+            .map_or_else(
+                || match known.ready {
+                    Some(_) => w::NOBODY_CONTROLS.into(),
+                    None => this_one(known).into(),
+                },
+                |edge| w::come_back(edge).into(),
+            ),
         tone: known.tone,
         place: Place::Middle,
         here: true,
@@ -820,7 +828,11 @@ fn settings(known: &Known) -> Part {
         ..line(w::QUIT_ALL, w::QUIT_STOPS, LineKind::Button)
     });
     let presses = vec![main(w::DONE, Act::Map), press(help(known), Act::Keys)];
-    let mut part = said(w::shown(&known.name), this_one(known));
+    let below = match &known.ready {
+        Some(names) => w::why_ready(names),
+        None => this_one(known).to_owned(),
+    };
+    let mut part = said(w::shown(&known.name), below);
     part.said.fixed = true;
     Part {
         lines,
@@ -1552,6 +1564,17 @@ mod tests {
         known.paused = true;
         known.pointer = "mac".into();
         assert_eq!(view(&known, &Open::Map).devices[0].line, w::THIS_COMPUTER);
+        known.ready = Some(vec!["MacBook".into()]);
+        let ready = view(&known, &Open::Map);
+        assert_eq!(ready.devices[0].line, w::NOBODY_CONTROLS);
+        assert!(
+            view(&known, &Open::Settings)
+                .right
+                .said
+                .text
+                .contains("Nobody controls this")
+        );
+        known.ready = None;
         let gone = known.devices.pop().unwrap();
         known.undo = Some(Undo::Forgot(Box::new(gone)));
         assert_eq!(view(&known, &Open::Map).bar.press.act, Act::Undo);

@@ -39,7 +39,7 @@ fn starting() -> Reason {
 }
 
 fn stopped() -> Reason {
-    let text = "the desktop ended it, or somebody stopped it here; after a lock it comes back by itself if the desktop has saved the permission; else allow control again";
+    let text = "the desktop ended it, or somebody stopped it here; after a lock it comes back by itself; else allow control again";
     Reason::new("control_stopped", text)
 }
 
@@ -236,6 +236,10 @@ impl KvmManager {
         let free_to_ask = self.sending.driving.is_none();
         let free = free_to_ask && self.sending.driven.is_none();
         let open: Vec<Edge> = placed.iter().copied().filter(connected).collect();
+        #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+        let is_here = !open.is_empty()
+            || self.sending.back.is_some()
+                && self.peers.values().any(|peer| peer.may.strong_count() > 0);
         let hand = open.iter().copied().chain(self.sending.back);
         let hand = hand.filter(|_| self.sending.driven.is_some()).collect();
         let open: Vec<Edge> = open.into_iter().filter(|_| free).collect();
@@ -264,6 +268,10 @@ impl KvmManager {
                 false => "send off".into(),
             };
             self.close_capture(reason).await;
+            return;
+        }
+        #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+        if !self.holds_capture(is_here).await {
             return;
         }
         if !self.sending.capture.is_open() {

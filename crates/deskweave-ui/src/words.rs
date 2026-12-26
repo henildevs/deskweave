@@ -785,6 +785,19 @@ pub fn size(bytes: u64) -> String {
 
 // This computer
 pub const THIS_COMPUTER: &str = "This computer";
+/// As long as the desktop may show a sign for sharing.
+pub const NOBODY_CONTROLS: &str = "Nobody controls it";
+pub fn why_ready(names: &[String]) -> String {
+    let nobody = "Nobody controls this computer or sees your screen.";
+    if names.is_empty() {
+        return format!("{nobody} A sign for sharing goes away in a few minutes.");
+    }
+    let names = names.iter().map(|n| the(n)).collect::<Vec<_>>().join(", ");
+    format!(
+        "{nobody} Your desktop may show a sign for sharing, as {} is ready for {names}.",
+        name!()
+    )
+}
 pub const NAME: &str = "Name";
 pub const OTHERS_SEE: &str = "Others see this name";
 pub const ONE_COLOUR: &str = "All your computers show this one in it";

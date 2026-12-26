@@ -204,14 +204,20 @@ fn problem(all: &Value, device: &Value, now: u64) -> Option<Problem> {
     if is_on(device, "control") {
         // Without a place there is nothing to go to yet, and the daemon says only that.
         let has_place = place(all, &text(id)) != Place::Nowhere;
-        if is_text(&kvm["captureWhy"]) || has_place && is_text(&kvm["captureReason"]) {
+        // Another computer that is placed is away, and this one has no place.
+        let waits = kvm["captureWhy"] == "nobody_here";
+        let is_off = is_text(&kvm["captureWhy"]) || has_place && is_text(&kvm["captureReason"]);
+        if is_off && !waits {
             return Some(ask("control", &kvm["captureWhy"], &kvm["captureReason"]));
         }
         if kvm["locked"] == true {
             return Some(say(w::LOCKED, w::LOCKED_WHY));
         }
     }
-    if is_on(device, "be-controlled") && (is_text(&kvm["why"]) || is_text(&kvm["reason"])) {
+    // It opens for the first one that may, and this one may only now.
+    let waits = kvm["why"] == "nobody_here";
+    let is_off = !waits && (is_text(&kvm["why"]) || is_text(&kvm["reason"]));
+    if is_on(device, "be-controlled") && is_off {
         return Some(ask("be-controlled", &kvm["why"], &kvm["reason"]));
     }
     let copies = &all["clipboard"];
@@ -531,6 +537,10 @@ pub fn known(all: &Value, now: u64) -> Known {
         no_panel: settings["iconShown"] == false,
         icon_broke: settings["iconBroken"] == true,
         paused: is_paused,
+        ready: kvm["ready"].as_array().filter(|_| !is_paused).map(|ids| {
+            let names = ids.iter().map(|id| name(entry(all, &text(id))));
+            names.collect()
+        }),
         no_network: no_network && !paired.is_empty(),
         pointer: match kvm["state"].as_str() {
             Some("driving") => text(&kvm["device"]),
@@ -1083,6 +1093,28 @@ mod tests {
         assert_eq!(wrong(&all).0, "");
         all["kvm"]["captureWhy"] = json!("no_permission");
         assert_ne!(wrong(&all).0, "");
+    }
+
+    #[test]
+    fn what_is_closed_until_somebody_comes_is_not_a_problem() {
+        let mut all = all();
+        for (word, reason) in [("captureWhy", "captureReason"), ("why", "reason")] {
+            mac(&mut all)["features"]["kvm-receive"] = json!("on");
+            all["kvm"][word] = json!("nobody_here");
+            all["kvm"][reason] = json!("closed");
+            assert_eq!(wrong(&all).0, "");
+        }
+    }
+
+    #[test]
+    fn who_sees_the_sign_of_the_desktop_finds_out_why() {
+        let mut all = all();
+        assert_eq!(known(&all, 0).ready, None);
+        all["kvm"]["ready"] = json!(["mac"]);
+        let names = known(&all, 0).ready.expect("ready");
+        assert_eq!(names, [name(entry(&all, "mac"))]);
+        all["devices"]["paused"] = json!(true);
+        assert_eq!(known(&all, 0).ready, None);
     }
 
     #[test]
