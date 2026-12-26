@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! The icon beside the clock of Windows, its menu, and two pop-ups: when somebody wants to connect, and when a
-//! computer goes or is back. This side decides, on the thread of the daemon. The calls of Windows are in `windows_thread.rs`: they can
-//! take long, and nothing here ever waits for them without a limit.
+//! computer went or is back. This side decides, on the thread of the daemon. The calls of Windows are in
+//! `windows_thread.rs`: they can take long, and nothing here ever waits for them without a limit.
 
 use std::future::pending;
 use std::time::{Duration, Instant};
@@ -50,16 +50,11 @@ pub async fn show(
             window.show(icon.look.clone());
             (is_asked, late) = (true, Some(Instant::now() + limit));
         }
-        let until = icon.until;
         let look = async {
             tokio::time::sleep_until(next_look.into()).await;
-            let change = changed.changed();
-            match until {
-                Some(at) => _ = tokio::time::timeout_at(at.into(), change).await,
-                None => _ = change.await,
-            }
+            _ = changed.changed().await;
         };
-        let turn = [late, again, icon.next_request()];
+        let turn = [late, again, icon.next_pop_up(), icon.look_again];
         let turn = turn.into_iter().flatten().min();
         let turn = async {
             match turn {
@@ -107,8 +102,12 @@ pub async fn show(
                 if is_due(again) {
                     (icon.is_new, again) = (true, None);
                 }
-                if is_due(icon.next_request()) {
-                    icon.show_request();
+                if is_due(icon.look_again) {
+                    let Some(view) = view() else { break };
+                    icon.update(view);
+                }
+                if is_due(icon.next_pop_up()) {
+                    icon.show_pop_up();
                 }
             }
         }
@@ -129,12 +128,15 @@ struct Icon {
     /// Who wants to connect: the key, the name, and the kind of device.
     requests: Vec<icon_view::Request>,
     told: Told,
+    /// Which computer went or is back, and the number of the last news that was shown.
+    arrivals: crate::arrivals::News,
+    told_arrivals: u64,
+    /// When there can be more of that, if nothing changes before.
+    look_again: Option<Instant>,
+    /// Until when the last pop-up has the screen: there is room for one.
+    busy: Option<Instant>,
     /// How many there were.
     pop_ups: u64,
-    /// The number of the last news about who went or is back.
-    told_arrivals: u64,
-    /// When to look again, if nothing changes before.
-    until: Option<Instant>,
 }
 
 impl Icon {
@@ -143,48 +145,50 @@ impl Icon {
         self.is_new |= state != self.look.state || items != self.look.items;
         (self.look.state, self.look.items) = (state, items);
         (self.has_window, self.requests) = (view.window, view.requests);
-        self.until = view.again;
-        let is_over = self.told.is_over(&self.requests);
-        if is_over && self.look.pop_up.as_ref().is_some_and(|p| !p.is_quiet) {
+        (self.arrivals, self.look_again) = (view.arrivals, view.again);
+        let is_request = (self.look.pop_up.as_ref()).is_some_and(|p| !p.title.is_empty());
+        if self.told.is_over(&self.requests) && is_request {
             (self.look.pop_up, self.is_new) = (None, true);
         }
-        // There is room for one. Who wants to connect waits for an answer, so that one stays.
-        let news = view.arrivals;
-        if news.number > self.told_arrivals && is_over {
-            self.told_arrivals = news.number;
+    }
+
+    fn next_pop_up(&self) -> Option<Instant> {
+        let news = self.arrivals.is_new(self.told_arrivals);
+        let news = news.then(Instant::now);
+        let next = news.or_else(|| self.told.next_at(&self.requests))?;
+        Some(next).max(self.busy)
+    }
+
+    /// First who went or is back: whoever asks again and again to connect does not keep that away.
+    /// On Linux a name is in the title, but here a title has only 63 characters.
+    fn show_pop_up(&mut self) {
+        if self.arrivals.is_new(self.told_arrivals) {
+            self.told_arrivals = self.arrivals.number;
             debug!("a pop-up: a computer went or is back");
-            self.pop_up(news.title, news.body, true);
+            let body = [&*self.arrivals.title, self.arrivals.body].join("\n");
+            return self.pop_up("", body);
         }
-    }
-
-    fn next_request(&self) -> Option<Instant> {
-        self.told.next_at(&self.requests)
-    }
-
-    /// On Linux the name is in the title, but here a title has only 63 characters.
-    fn show_request(&mut self) {
         let Some(request) = self.told.next(&self.requests) else {
             return;
         };
         let title = match request.is_phone {
             true => "A phone wants to connect",
             false => "A computer wants to connect",
-        }
-        .to_owned();
+        };
         let what = advice(self.has_window);
         let body = format!("It calls itself \u{201c}{}\u{201d}. {what}", request.name);
         debug!("a pop-up: somebody wants to connect");
-        self.pop_up(title, body, false);
+        self.pop_up(title, body);
     }
 
-    fn pop_up(&mut self, title: String, body: String, is_quiet: bool) {
+    fn pop_up(&mut self, title: &'static str, body: String) {
+        self.busy = Some(Instant::now() + self.told.pause);
         self.pop_ups += 1;
         let number = self.pop_ups;
         self.look.pop_up = Some(PopUp {
             number,
             title,
             body,
-            is_quiet,
         });
         self.is_new = true;
     }
@@ -215,20 +219,20 @@ mod tests {
         };
         icon.update(view(&["a", "phone"]));
         assert!(icon.is_new);
-        assert!(icon.next_request().expect("a request") <= Instant::now());
-        icon.show_request();
+        assert!(icon.next_pop_up().expect("a request") <= Instant::now());
+        icon.show_pop_up();
         let first = icon.look.pop_up.clone().expect("a pop-up");
         assert_eq!(first.title, "A computer wants to connect");
         let body =
             "It calls itself \u{201c}Name of a\u{201d}. To see the code, type:  deskweave devices";
         assert_eq!(first.body, body);
         // The second one waits.
-        let next = icon.next_request().expect("the other one");
+        let next = icon.next_pop_up().expect("the other one");
         assert!(next > Instant::now() + icon.told.pause / 2);
         let mut with_window = view(&["a", "phone"]);
         with_window.window = true;
         icon.update(with_window);
-        icon.show_request();
+        icon.show_pop_up();
         let second = icon.look.pop_up.clone().expect("a pop-up");
         assert_eq!(second.title, "A phone wants to connect");
         assert!(
@@ -237,7 +241,7 @@ mod tests {
                 .ends_with("Compare the code in Weave before you accept.")
         );
         assert_ne!(first.number, second.number);
-        assert_eq!(icon.next_request(), None);
+        assert_eq!(icon.next_pop_up(), None);
         // It goes with its own request, not with another one.
         icon.is_new = false;
         icon.update(view(&["phone"]));
@@ -245,5 +249,47 @@ mod tests {
         icon.is_new = false;
         icon.update(view(&[]));
         assert!(icon.look.pop_up.is_none() && icon.is_new);
+    }
+
+    #[test]
+    fn who_went_is_told_also_while_somebody_asks_to_connect() {
+        let mut icon = Icon {
+            told: Told::new(None),
+            ..Icon::default()
+        };
+        let news = |ids: &[&str], number, title: &str| {
+            let mut view = view(ids);
+            (view.arrivals.number, view.arrivals.body) = (number, "Some files did not arrive.");
+            view.arrivals.title = title.to_owned();
+            view
+        };
+        let gone = "\u{201c}Mac\u{201d} is not here any more";
+        icon.update(news(&[], 1, gone));
+        assert!(icon.next_pop_up().expect("news") <= Instant::now());
+        icon.show_pop_up();
+        let first = icon.look.pop_up.clone().expect("a pop-up");
+        assert_eq!(first.title, "", "quiet");
+        assert_eq!(first.body, format!("{gone}\nSome files did not arrive."));
+        assert_eq!(icon.next_pop_up(), None, "once");
+        // It has the screen for a moment, and then comes who asks.
+        icon.update(news(&["a", "b"], 1, gone));
+        assert!(icon.next_pop_up().expect("a request") > Instant::now());
+        assert_eq!(icon.look.pop_up.as_ref().map(|p| p.number), Some(1));
+        icon.busy = None;
+        icon.show_pop_up();
+        let title = |icon: &Icon| icon.look.pop_up.as_ref().expect("a pop-up").title;
+        assert_eq!(title(&icon), "A computer wants to connect");
+        // The news waits, but not until nobody asks any more. What is not true any more goes.
+        icon.update(news(&["a", "b"], 2, gone));
+        assert!(icon.next_pop_up().expect("news") > Instant::now());
+        assert_eq!(title(&icon), "A computer wants to connect");
+        icon.update(news(&["a"], 2, ""));
+        assert_eq!(icon.next_pop_up(), None);
+        icon.update(news(&["a", "b"], 3, gone));
+        icon.busy = None;
+        icon.show_pop_up();
+        assert_eq!(title(&icon), "", "before the next one who asks");
+        icon.update(news(&[], 3, gone));
+        assert!(icon.look.pop_up.is_some(), "only a request goes by itself");
     }
 }

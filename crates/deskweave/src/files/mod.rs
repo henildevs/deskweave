@@ -421,6 +421,14 @@ impl State {
         })
     }
 
+    #[cfg(all(feature = "icon", not(target_os = "macos")))]
+    fn have_failed(&self, device: &str, since: Instant) -> bool {
+        self.transfers.iter().any(|t| {
+            let ended = matches!(&t.what, What::Files(batch) if batch.last_end >= since);
+            ended && t.progress == Progress::Failed && t.device == device
+        })
+    }
+
     fn end(&mut self, id: u64, progress: Progress, error: Option<Reason>) {
         self.changes.mark(changes::FILES);
         let at = self.transfers.iter().position(|t| t.id == id);
@@ -1360,16 +1368,10 @@ impl Files {
         active.map(about).collect()
     }
 
-    /// The number and the device of all that are on their way (`true`), or broke off.
+    /// Whether files from or to this device did not arrive since then.
     #[cfg(all(feature = "icon", not(target_os = "macos")))]
-    pub fn unfinished(&self) -> Vec<(u64, String, bool)> {
-        let state = self.state.borrow();
-        let transfers = state.transfers.iter();
-        let transfers = transfers.map(|t| (t, t.progress.is_active()));
-        let transfers = transfers.filter(|(t, goes_on)| *goes_on || t.progress == Progress::Failed);
-        transfers
-            .map(|(t, goes_on)| (t.id, t.device.clone(), goes_on))
-            .collect()
+    pub fn have_failed(&self, device: &str, since: Instant) -> bool {
+        self.state.borrow().have_failed(device, since)
     }
 
     /// The files that were let go at `let_go`, here if they come `from_there`, or else on this device: what began
@@ -1741,6 +1743,27 @@ mod tests {
         state.end_stopped("a", BATCH_GAP);
         let open = state.open_batch("a").expect("it goes on");
         assert!(open.1.job.is_some());
+    }
+
+    #[test]
+    #[cfg(all(feature = "icon", not(target_os = "macos")))]
+    fn only_files_that_failed_since_then_and_of_this_device_are_missing() {
+        let start = Instant::now();
+        let mut state = State::default();
+        for (device, progress) in [
+            ("a", None),
+            ("b", Some(Progress::Done)),
+            ("c", Some(Progress::Failed)),
+        ] {
+            let batch = What::Files(new_batch(2, None));
+            let id = state.add(device, In, Progress::Running, batch);
+            if let Some(progress) = progress {
+                state.end(id, progress, None);
+            }
+        }
+        let missing = |since| ["a", "b", "c"].map(|device| state.have_failed(device, since));
+        assert_eq!(missing(start), [false, false, true]);
+        assert_eq!(missing(start + Duration::from_secs(60)), [false; 3]);
     }
 
     #[test]

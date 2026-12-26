@@ -79,10 +79,9 @@ pub struct Look {
 pub struct PopUp {
     /// Each one has its own, from 1 on.
     pub number: u64,
-    pub title: String,
+    /// Without one there is no sound.
+    pub title: &'static str,
     pub body: String,
-    /// Without a sound.
-    pub is_quiet: bool,
 }
 
 /// What happens there.
@@ -333,15 +332,10 @@ impl Here {
         // Without a text it takes the last one away.
         data.uFlags = NIF_INFO;
         if let Some(pop_up) = &look.pop_up {
-            // Without a text there is no pop-up, but without a title there is.
-            let (title, body) = match (&*pop_up.title, &*pop_up.body) {
-                (title, "") => ("", title),
-                both => both,
-            };
-            fill(&mut data.szInfoTitle, title);
-            fill(&mut data.szInfo, body);
+            fill(&mut data.szInfoTitle, pop_up.title);
+            fill(&mut data.szInfo, &pop_up.body);
             data.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON;
-            if pop_up.is_quiet {
+            if pop_up.title.is_empty() {
                 data.dwInfoFlags |= NIIF_NOSOUND;
             }
             data.hBalloonIcon = picture(window, look.state, SM_CXICON, self.colours.get());

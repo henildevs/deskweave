@@ -57,8 +57,9 @@ example `deskweave deny "My phone" clipboard-images`:
 `mdns`, `icon` and `arrivals` belong to no device and are on from the start. `deskweave feature off icon` turns
 the icon off for the whole computer, `deskweave feature on icon` on again.
 
-What `arrivals` says: `<name> is not here any more`, when a computer was away for 15 seconds, and `<name> is connected`, when that one is back. If your
-pointer was there, or files were on their way, you hear of it at once. Phones are never named. What shows the icon also shows this, so without `icon` there
+What `arrivals` says: `“<name>” is not here any more`, when a computer was away for 15 seconds, and `“<name>” is connected`, when that one is back. If files
+did not arrive, it says that too. If your pointer was there, you hear at once that it is back here. About the same computer there is one message a minute
+at most. Phones are never named. What shows the icon also shows this, so without `icon` there
 is none of it. The icon need not be seen for that: it works on GNOME without the extension for icons, too.
 
 A feature that no paired device may use opens no connection, uses no processor time, does not touch

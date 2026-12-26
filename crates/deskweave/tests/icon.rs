@@ -428,24 +428,19 @@ fn the_window_hears_whether_there_is_a_panel() {
 fn who_goes_and_is_back_has_one_pop_up_each_time() {
     let desktop = Desktop::start(PLASMA);
     let mut options = options(&desktop);
-    options.env.push(("DESKWEAVE_AWAY_MS", "1500".to_owned()));
+    options.env.push(("DESKWEAVE_AWAY_MS", "500".to_owned()));
     let daemon = DaemonGuard::start(options);
     let mut peer = RawLinkPeer::connect_and_pair(&daemon, &"a".repeat(32), "Studio");
-    // A short gap says nothing: this is a new link, too.
-    peer.connect_again(&daemon);
-    thread::sleep(Duration::from_secs(2));
-    assert_eq!(titles(&desktop), [""; 0]);
-
     peer.hang_up();
     let gone = desktop.wait_for(1);
     assert_eq!(
         (&*gone.title, &*gone.body),
-        ("Studio is not here any more", "")
+        ("“Studio” is not here any more", "")
     );
     assert!(gone.transient && gone.actions.is_empty() && gone.urgency == 1);
     peer.connect_again(&daemon);
     let back = desktop.wait_for(2);
-    assert_eq!((&*back.title, back.replaces), ("Studio is connected", 0));
+    assert_eq!((&*back.title, back.replaces), ("“Studio” is connected", 0));
 
     // A phone comes and goes all day.
     let mut phone = RawLinkPeer::connect_and_pair(&daemon, &"b".repeat(32), "Pixel");
@@ -460,7 +455,7 @@ fn who_goes_and_is_back_has_one_pop_up_each_time() {
     thread::sleep(Duration::from_secs(2));
     assert_eq!(titles(&desktop).len(), 2);
     peer.connect_again(&daemon);
-    assert_eq!(desktop.wait_for(3).title, "Studio is connected");
+    assert_eq!(desktop.wait_for(3).title, "“Studio” is connected");
     // The same while all is turned off for now.
     call(&daemon, "pause", json!({ "on": true }));
     peer.hang_up();

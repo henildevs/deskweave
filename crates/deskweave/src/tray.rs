@@ -140,20 +140,17 @@ fn look_who_is_here(app: &AppState, view: Option<&mut icon::View>, away: Duratio
         *arrivals = None; // when it is on again, what was before is no news
         return;
     };
-    // Without these features nobody is lost there, and no files are on their way.
+    // Without these features nobody is lost there, and no files fail.
     let lost = <(String, u64)>::default();
-    let files: Vec<(u64, String, bool)> = Vec::new();
     #[cfg(feature = "kvm")]
     let lost = (app.kvm.as_ref()).map_or(lost, |kvm| kvm.lost.borrow().clone());
     #[cfg(feature = "files")]
-    let files = app.files.as_ref().map_or(files, |all| all.unfinished());
-    // What became of dragged files has a pop-up of its own.
-    #[cfg(all(feature = "drag", target_os = "linux"))]
-    let files = if view.notes.is_empty() {
-        files
-    } else {
-        Vec::new()
+    let have_failed = |device: &str, since| {
+        let files = app.files.as_ref();
+        files.is_ok_and(|files| files.have_failed(device, since))
     };
+    #[cfg(not(feature = "files"))]
+    let have_failed = |_: &str, _| false;
     let registry = app.link_ctx.registry.borrow();
     let devices = registry.trust.iter().filter_map(|trusted| {
         let device = registry.devices.get(&trusted.device_id)?;
@@ -167,7 +164,7 @@ fn look_who_is_here(app: &AppState, view: Option<&mut icon::View>, away: Duratio
     });
     let now = std::time::Instant::now();
     let arrivals = arrivals.get_or_insert_with(|| Arrivals::new(away, lost.1));
-    arrivals.look(now, &devices.collect::<Vec<_>>(), &lost, &files);
+    arrivals.look(now, &devices.collect::<Vec<_>>(), &lost, &have_failed);
     view.arrivals = arrivals.news().clone();
     view.again = view.again.into_iter().chain(arrivals.next()).min();
 }

@@ -318,12 +318,12 @@ impl Icon {
             let news = self.view.arrivals.clone();
             // A new one, for the reason in `show_note`.
             self.close_pop_up(ARRIVALS);
-            self.notify(ARRIVALS, news.title, news.body, Vec::new(), 1);
+            self.notify(ARRIVALS, news.title, news.body.to_owned(), Vec::new(), 1);
         }
     }
 
     fn next_arrivals(&self) -> Option<Instant> {
-        let is_new = self.view.arrivals.number > self.told_arrivals;
+        let is_new = self.view.arrivals.is_new(self.told_arrivals);
         (is_new && self.late.len() < MAX_LATE).then(Instant::now)
     }
 
