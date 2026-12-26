@@ -277,7 +277,8 @@ impl Files {
             let is_new = job.breaks == 0;
             // All of them before the first packet: it needs the sum, and a long pause between two items
             // ends the batch on the other side.
-            for item in &mut items[done..] {
+            let counts = std::mem::take(&mut job.counts) || is_new;
+            for item in items[done..].iter_mut().filter(|_| counts) {
                 let Some(before) = item.folder else {
                     continue;
                 };

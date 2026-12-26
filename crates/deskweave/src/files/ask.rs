@@ -17,6 +17,8 @@ use crate::devices::LinkMsg;
 use crate::packet::{self, Packet};
 
 const PAUSE: Duration = Duration::from_secs(2);
+/// It grows up to this while the device is there and does not answer.
+const LONG_PAUSE: Duration = Duration::from_secs(60);
 /// In a row, without one more file that arrived.
 const MAX_BREAKS: u32 = 10;
 pub(super) const IS_HERE: &str = "is_here";
@@ -31,6 +33,11 @@ pub(super) struct Going {
     done: usize,
     /// When it broke off. Until the device has said that it may go on, the next packet is a question.
     pub(super) since: Option<Instant>,
+    /// Before the next question.
+    pause: Duration,
+    /// The folders have to be counted again: after a break, and with each new link. Not before each question, as that can
+    /// be a million files.
+    pub(super) counts: bool,
 }
 
 /// Anything else would be the same a moment later.
@@ -85,7 +92,6 @@ impl Files {
         if job.number.is_none() || !is_break(&e) || !has_begun {
             return Err(e);
         }
-        let mut pause = PAUSE;
         // A question that nobody has answered costs nothing, and is no break.
         if job.since.is_none() {
             if done > job.done {
@@ -99,10 +105,23 @@ impl Files {
             info!("files: transfer {id} to {device} broke off: {}", e.text);
             self.set_away(id, true);
             // At once after the first one, as somebody may have stopped it there.
-            pause *= (job.breaks - 1).min(1);
+            (job.pause, job.counts) = (PAUSE * (job.breaks - 1).min(1), true);
         }
         let since = *job.since.get_or_insert_with(Instant::now);
-        tokio::time::sleep(pause).await;
+        // The link that nobody has answered on, if there is still one.
+        let link = self.target(device, packet::TYPE_REST).ok().map(|to| to.tx);
+        let longer = job.pause.saturating_sub(PAUSE);
+        tokio::time::sleep(job.pause - longer).await;
+        let link_ends = async {
+            if let Some(link) = link {
+                link.closed().await;
+            }
+        };
+        // With a new link it begins again.
+        match tokio::time::timeout(longer, link_ends).await {
+            Ok(()) => (job.pause, job.counts) = (PAUSE, true),
+            Err(_) => job.pause = (job.pause * 2).clamp(PAUSE, LONG_PAUSE),
+        }
         let left = self.rest_wait.saturating_sub(since.elapsed());
         self.wait_for_link(device, left).await;
         if since.elapsed() < self.rest_wait {

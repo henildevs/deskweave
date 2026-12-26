@@ -5018,6 +5018,36 @@ fn a_job_does_not_wait_for_ever() {
     assert!(error.contains("did not come back"), "{error}");
 }
 
+/// It is there, and takes each question, but says nothing.
+#[test]
+fn who_never_answers_is_asked_more_and_more_rarely() {
+    let computer = Computer::sending(&[]);
+    let mut other = computer.one_that_asks(0);
+    let folder = computer.folder("photos", 2);
+    let id = computer.send(&other.peer.id, &[&folder]);
+    drop(other.fetch(&other.share_number(0)));
+    let pause_before = |other: &Device, n: usize| {
+        let start = Instant::now();
+        drop(other.fetch(&other.question(n)));
+        start.elapsed()
+    };
+    let first = pause_before(&other, 0);
+    // It is not counted again before the next questions, or this would end it here.
+    let new = Path::new(&folder).join("one more");
+    fs::write(&new, b"1").expect("write");
+    let next = [1, 2].map(|n| pause_before(&other, n));
+    let seconds = Duration::from_secs;
+    assert!(first < seconds(2), "at once: {first:?}");
+    assert!((seconds(1)..seconds(3)).contains(&next[0]), "{next:?}");
+    assert!((seconds(3)..seconds(6)).contains(&next[1]), "{next:?}");
+    // With a new link it does not wait for the rest of the long pause, and it is counted.
+    let start = Instant::now();
+    other.peer.connect_again(&computer.daemon);
+    let error = computer.wait_for_failure(id);
+    assert!(error.contains("it has changed"), "{error}");
+    assert!(start.elapsed() < seconds(5), "{:?}", start.elapsed());
+}
+
 /// Each time it takes the file again, and none arrives.
 #[test]
 fn a_device_that_breaks_off_again_and_again_gets_nothing_more() {
