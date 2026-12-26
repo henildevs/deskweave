@@ -2011,16 +2011,24 @@ fn each_answer_belongs_to_its_own_copy() {
         ("x-kde-passwordManagerHint", "refuses"),
         ("x-kde-passwordManagerHint", "gives it"),
     ];
+    // Without any program the X server would start anew after each case.
+    let (first, second) = (X11SlowOwner::start(), X11SlowOwner::start());
     for (asked, case) in cases {
         for waits_for in ["the types", "the text"] {
-            reads_the_second_copy(asked, case, waits_for);
+            reads_the_second_copy(&first, &second, asked, case, waits_for);
         }
     }
 }
 
 /// `waits_for`: what the new program still has to say when the old one answers.
 #[cfg(target_os = "linux")]
-fn reads_the_second_copy(asked: &str, case: &str, waits_for: &str) {
+fn reads_the_second_copy(
+    first: &X11SlowOwner,
+    second: &X11SlowOwner,
+    asked: &str,
+    case: &str,
+    waits_for: &str,
+) {
     let about = format!("{asked}, {case}, {waits_for}");
     let (rt, mut backend) = open_backend();
     let mut run = || {
@@ -2028,7 +2036,6 @@ fn reads_the_second_copy(asked: &str, case: &str, waits_for: &str) {
         let next = async { tokio::time::timeout(soon, backend.next_change()).await };
         rt.block_on(next).ok()
     };
-    let (first, second) = (X11SlowOwner::start(), X11SlowOwner::start());
     let [targets, text, mark, incr] = [
         "TARGETS",
         "UTF8_STRING",
@@ -2037,17 +2044,18 @@ fn reads_the_second_copy(asked: &str, case: &str, waits_for: &str) {
     ]
     .map(|name| first.atom(name));
     let mut question = |owner: &X11SlowOwner, target| {
-        common::until_some(&about, || {
+        common::until_some(&format!("{about}: question {target}"), || {
             assert!(run().is_none(), "{about}: too early");
             owner.question().filter(|e| e.target == target)
         })
     };
 
+    while first.question().or_else(|| second.question()).is_some() {}
     first.own();
-    let mut old = question(&first, targets);
+    let mut old = question(first, targets);
     if asked != "TARGETS" {
         first.give_types(old, &[text, mark]);
-        old = question(&first, first.atom(asked));
+        old = question(first, first.atom(asked));
     }
     let mut pieces = vec![];
     if case == "has begun with pieces" {
@@ -2055,7 +2063,7 @@ fn reads_the_second_copy(asked: &str, case: &str, waits_for: &str) {
         pieces = vec![&b""[..], b"old", b"old"];
     }
     second.own();
-    let types = question(&second, targets);
+    let types = question(second, targets);
     let mut old_answers = || match (case, asked) {
         ("refuses", _) => first.answer(old, x11rb::NONE),
         ("gives it", "TARGETS") => first.give_types(old, &[text]),
@@ -2071,14 +2079,14 @@ fn reads_the_second_copy(asked: &str, case: &str, waits_for: &str) {
     }
     second.give_types(types, &[text, mark]);
     // This question comes first.
-    let is_secret = question(&second, mark);
-    let new = common::until_some(&about, || second.question());
+    let is_secret = question(second, mark);
+    let new = common::until_some("the question for the text", || second.question());
     if waits_for == "the text" {
         old_answers();
     }
     // The next piece, when the one before has been taken.
     while let Some(piece) = pieces.pop() {
-        common::until_some(&about, || {
+        common::until_some(&format!("{about}: the piece is taken"), || {
             assert!(run().is_none(), "{about}: too early");
             (!first.has_answer(old.requestor)).then_some(())
         });
