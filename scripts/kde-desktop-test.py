@@ -7,7 +7,7 @@ import subprocess
 import sys
 import time
 
-from desktop_test import Daemon, FarMouse, check, comes, driving, far_screen, lines, pair, run, start, wait
+from desktop_test import Daemon, FarMouse, check, comes, driving, far_screen, lines, pair, run, start, takes_back, wait
 
 HEIGHT = 720
 ENTER, ESCAPE, TAB, SPACE, SHIFT, META = 28, 1, 15, 57, 42, 125
@@ -275,6 +275,8 @@ def main():
     wait("third link", linked)
     for _ in range(int(sys.argv[2])):
         visitor(far)
+    enter(far)
+    takes_back(far, hand.by)
     locked_screen(far)
 
     # Again without a question: from here on nobody presses Enter.

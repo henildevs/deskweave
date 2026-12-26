@@ -359,15 +359,14 @@ How you take back a computer that another one controls:
 - X11, Windows and a Mac: move its own mouse, or press Ctrl+Alt+Super+Esc there.
 - Wayland (GNOME, KDE, sway and the like): push its own mouse to an edge that leads to a computer. Or choose "Turn off for now" in the menu of
   Weave's icon or in the app, or type `deskweave pause on`. On GNOME you can also stop it in the bar at the top. Weave does not get the keys that
-  are typed there.
+  are typed there, but you can let your desktop start `deskweave pause on` for a shortcut of your own.
 
 While another computer controls this one, its own mouse still works. On X11, Windows and a Mac, using it ends
 the control at once. On Wayland, Weave sees that mouse only at an edge that leads to a computer: push it
 there as always. That ends the control, and the pointer goes over. If `control` is not allowed for the
-computer there, only the control ends. Such a push does not count while the other computer holds a
-key or a button or has Scroll Lock on, or within a quarter of a second after its mouse or keyboard was used.
-So a mouse over there that trembles on its table keeps the pointer here, too. Files that you drag
-stay here then. This was tried on GNOME, KDE and sway.
+computer there, only the control ends, and also while the other computer is in use at that moment, holds a key or a button, or has Scroll Lock on:
+then push for about half a second, and once more to go over. Both mice move the same pointer, so if the other one keeps pulling it away from the
+edge, turn Weave off for now instead. Files that you drag stay here. This was tried on GNOME, KDE and sway.
 On sway, the first key that the other computer sends during such a push can get lost, and one that it
 lets go can stay pressed here until it is pressed again. On GNOME and KDE neither happens.
 

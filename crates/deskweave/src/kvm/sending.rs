@@ -400,6 +400,7 @@ impl KvmManager {
                     && driven.mouse.moved(dx, dy, now)
                 {
                     self.take_back("the mouse here was moved", now).await;
+                    self.sending.capture.let_go().await;
                 }
             }
             Captured::Event(kind) => self.on_input(kind, now).await,
@@ -594,17 +595,24 @@ impl KvmManager {
         edge: Edge,
         outward: f64,
         position: Option<f64>,
-        mut held: Held,
+        held: Held,
         now: Instant,
     ) {
-        let Some(driven) = &self.sending.driven else {
+        let Some(driven) = &mut self.sending.driven else {
             return;
         };
-        held.scroll_lock = driven.locked;
-        // A key or a button of the other computer must reach its release at home.
+        // A key or a button of the other computer must reach its release at home, so the pointer does not go over then. But the hand
+        // here has this computer back.
         let peer = self.peers.get(&driven.device);
         let is_held = peer.is_some_and(|peer| peer.receiver.has_pressed());
-        held.button |= is_held || !self.sending.waiting.is_empty();
+        if is_held || driven.locked || !self.sending.waiting.is_empty() {
+            if driven.mouse.moved(outward, 0.0, now) {
+                self.take_back("the mouse here was pushed against the edge", now)
+                    .await;
+                self.sending.capture.let_go().await;
+            }
+            return;
+        }
         match self.sending.crossing.motion(edge, outward, held, now) {
             Step::Pushing => {}
             Step::Idle => self.sending.capture.let_go().await,
@@ -2314,30 +2322,27 @@ mod tests {
             ("driven", vec!["let go".to_owned(); 4])
         );
 
-        // Scroll Lock over there.
-        let lock = |on| json!({"route": 1, "on": on});
-        h.rig.packet(packet::TYPE_KVM_LOCK, lock(true)).await;
-        h.hand_pushes(Edge::Left, free).await;
-        assert_eq!(h.state(), "driven");
-        h.rig.packet(packet::TYPE_KVM_LOCK, lock(false)).await;
-
-        // Its key goes to the program here, and must be let go there, too.
-        h.peer_key(3, true).await;
-        h.capture.take();
-        h.hand_pushes(Edge::Left, free).await;
-        assert_eq!(
-            (h.state().as_str(), h.capture.take()),
-            ("driven", vec!["let go".to_owned(); 4])
-        );
-        h.peer_key(4, false).await;
-        assert_eq!(
-            h.capture.injected.get(),
-            4,
-            "each time, so that nothing gets lost"
-        );
+        for holds_key in [false, true] {
+            let mut h = Home::driven_from("left").await;
+            if holds_key {
+                // Its key goes to the program here, and must be let go there, too.
+                h.peer_key(3, true).await;
+            } else {
+                // Scroll Lock over there.
+                let lock = json!({"route": 1, "on": true});
+                h.rig.packet(packet::TYPE_KVM_LOCK, lock).await;
+            }
+            h.capture.take();
+            h.rig.sent();
+            h.hand_pushes(Edge::Left, free).await;
+            let ended = ("home", vec!["return".to_owned()]);
+            assert_eq!((h.state().as_str(), h.sent_types()), ended);
+            assert_eq!(h.capture.take(), ["let go"], "it does not go over");
+        }
         h.rig.sent();
 
         // What it sends may come back late, in between, and must not add up to a push.
+        let before = h.capture.injected.get();
         for n in 1..20 {
             let outward = 50.0;
             h.captured(Captured::Push {
@@ -2353,7 +2358,7 @@ mod tests {
             }
             assert_eq!(
                 h.capture.injected.get(),
-                4 + n,
+                before + n,
                 "a packet that comes twice is nothing new"
             );
             h.now += Duration::from_millis(50);
@@ -2393,6 +2398,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_hand_that_was_seen_at_the_edge_has_its_pointer_at_once() {
+        let mut h = Home::driven_from("left").await;
+        h.now += Duration::from_secs(1);
+        h.capture.take();
+        h.captured(Captured::Motion { dx: 9.0, dy: 0.0 }).await;
+        assert_eq!(
+            (h.state().as_str(), h.capture.take()),
+            ("home", vec!["let go".to_owned()])
+        );
+    }
+
+    #[tokio::test]
     async fn what_the_other_computer_sends_waits_until_home_has_the_input() {
         let press = |pressed| InjectOp::Key { code: 30, pressed };
         let mut h = Home::driven_from("left").await;
@@ -2401,10 +2418,8 @@ mod tests {
         h.peer_key(4, false).await;
         assert_eq!(h.rig.rec.take(), [], "we would get it ourselves");
         assert_eq!(h.capture.injected.get(), 4, "the push here ends");
-        // The hand pushes on.
         h.captured(Captured::Home).await;
-        h.hand_pushes(Edge::Left, Held::default()).await;
-        assert_eq!((h.state().as_str(), h.rig.rec.take()), ("driven", vec![]));
+        assert_eq!(h.rig.rec.take(), [], "the hand pushes on");
         // What comes now is behind it.
         h.capture.is_away.set(false);
         h.peer_key(5, true).await;
@@ -2431,6 +2446,17 @@ mod tests {
         assert_eq!(h.rig.rec.take(), []);
         h.rig.mgr.close_capture("test".into()).await;
         assert_eq!(h.rig.rec.take(), [press(false)]);
+
+        // The hand takes the computer back before that, and does not go over.
+        let mut h = Home::driven_from("left").await;
+        h.capture.is_away.set(true);
+        h.peer_key(3, true).await;
+        h.peer_key(4, false).await;
+        h.hand_pushes(Edge::Left, Held::default()).await;
+        assert_eq!((h.state().as_str(), h.rig.rec.take()), ("home", vec![]));
+        h.capture.is_away.set(false);
+        h.captured(Captured::Home).await;
+        assert_eq!(h.rig.rec.take(), [press(true), press(false)]);
     }
 
     #[tokio::test]
