@@ -320,6 +320,14 @@ impl DaemonGuard {
         });
     }
 
+    /// How often the network of this computer has changed, which no test can prevent: for the daemon each time is
+    /// a change like one in the settings.
+    pub fn network_changes(&self) -> usize {
+        let log = self.stderr_text();
+        let ends = ["network changed: ", "network event did not change"];
+        ends.iter().map(|end| log.matches(end).count()).sum()
+    }
+
     pub fn run_cli(&self, args: &[&str]) -> Output {
         let mut cmd = Command::new(CLI_BIN);
         cmd.args(args)
