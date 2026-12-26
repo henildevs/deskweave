@@ -390,6 +390,7 @@ pub fn explain(why: &str, said: &str) -> Problem {
         .iter()
         .any(|no| said.contains(no));
     let text = match text {
+        _ if said.starts_with("GNOME ") => said, // It names the version.
         "" if is_plain => said,
         _ if text == said && !is_plain => "",
         _ => text,
@@ -1138,6 +1139,12 @@ mod tests {
             mac(&mut emulate)["features"]["kvm-receive"] = json!("on");
             assert_eq!(wrong(&emulate), (title.into(), button.into()));
         }
+        let old = "GNOME 47 cannot do this. 46, 48 and newer ones can.";
+        assert_eq!(explain("not_possible", old).text, old);
+        assert_ne!(
+            explain("not_possible", "no such device").text,
+            "no such device"
+        );
     }
 
     #[test]
@@ -1249,8 +1256,8 @@ mod tests {
             kinds.push(("kvm", json!({ "why": why }), true));
         }
         for why in ["not_possible", "disk_full", "image_failed"] {
-            let its = why != "image_failed";
-            let copies = json!({ "why": why, "notesOf": ["mac"] });
+            let (its, id) = (why != "image_failed", "mac");
+            let copies = json!({ "why": why, "notesOf": [id] });
             kinds.push(("clipboard", copies, its));
         }
         for why in ["folder_missing", "cannot_write", "disk_full"] {

@@ -79,7 +79,8 @@ component Grab inherits Rectangle {
     property <int> under: in-sight && Drag.over && device.place != Place.middle && Drag.x >= self.absolute-position.x && Drag.y >= self.absolute-position.y
         && Drag.x < self.absolute-position.x + self.width && Drag.y < self.absolute-position.y + self.height ? Drag.turn : -1;
     changed under => { if (under >= 0) { Drag.on = device.id; } else if (Drag.on == device.id) { Drag.on = ""; } }
-    out property <bool> aimed: Drag.over && Drag.to == device.id && device.gets;
+    // Where they are over nothing, the side of the open one shows it.
+    out property <bool> aimed: Drag.over && Drag.to == device.id && device.gets && (Drag.on == device.id || !device.open);
     property <bool> pulled;
     // `first`: it was not pulled before.
     callback pull(first: bool, x: length, y: length);
@@ -110,6 +111,15 @@ component Grab inherits Rectangle {
     }
 }
 
+// Behind the name of the device whose page is open, and weaker behind the one below the pointer. The frame of
+// a screen says who uses it, and nothing else.
+component Ground inherits Rectangle {
+    in property <Device> device;
+    in property <bool> hover;
+    border-radius: 7px;
+    background: device.open ? Look.open : hover ? Look.plain.hover : transparent;
+}
+
 // A computer on the map with its name.
 component Standing inherits Rectangle {
     in property <Device> device;
@@ -125,25 +135,15 @@ component Standing inherits Rectangle {
     in property <length> free;
     property <length> screen: root.width * 0.625;
     glass := Glass { x: 0; y: 0; height: root.screen; device: root.device; across: root.across; down: root.down; }
-    // Only one has a ring while files are held over one.
-    if ((device.open && (Drag.on == "" || Drag.on == device.id)) || hover || aimed) && !held: ring := Rectangle {
+    // Only for what has to be seen from afar: where files go, and where the keyboard is.
+    if (aimed || focused) && !held: ring := Rectangle {
         x: -5px;
         y: -5px;
         width: root.width + 10px;
         height: root.screen + 10px;
         border-radius: 12px;
         border-width: 2px;
-        border-color: root.device.open || root.aimed ? Look.plain.main : Look.plain.main.with-alpha(45%);
-    }
-    // Another look than the open one has: another colour, and further out.
-    if focused && !held: Rectangle {
-        x: -9px;
-        y: -9px;
-        width: root.width + 18px;
-        height: root.screen + 18px;
-        border-radius: 16px;
-        border-width: 2px;
-        border-color: Look.plain.text;
+        border-color: root.aimed ? Look.plain.main : Look.plain.text;
     }
     if device.kind == Kind.laptop: Rectangle {
         y: root.screen + 1px;
@@ -153,19 +153,21 @@ component Standing inherits Rectangle {
     }
     property <length> small: narrow ? 12px : 13px;
     property <bool> beside: device.place == Place.left || device.place == Place.right;
-    // While it is pulled it lies over other screens. On this ground its words can be read there, too.
-    if held: Rectangle {
-        x: name.x - 21px;
-        y: name.y - 3px;
-        width: name.width + 28px;
-        height: name.height + 6px;
-        border-radius: 7px;
-        background: Look.plain.surface;
+    ground := Ground {
+        property <length> dot: root.device.place == Place.middle ? 0px : 13px;
+        x: name.x - 8px - self.dot;
+        y: name.y - 2px;
+        width: name.width + 16px + self.dot;
+        height: name.height + 3px;
+        device: root.device;
+        hover: root.hover;
+        // While it is pulled it lies over other screens. On this ground its words can be read there, too.
+        states [ held when root.held: { background: Look.plain.surface; y: name.y - 3px; height: name.height + 6px; } ]
     }
     name := Words {
         // The dot before it stays inside the margin.
         x: Math.max((root.width - self.width) / 2, beside ? 14px - root.free : -root.width);
-        y: root.screen + 11px;
+        y: root.screen + 10px;
         width: Math.min(self.preferred-width, root.width + (beside ? Math.min(root.gap - 28px, 2 * root.free - 14px) : root.gap));
         text: root.device.name;
         font-size: root.small;
@@ -173,10 +175,8 @@ component Standing inherits Rectangle {
         ink: root.device.here ? Look.plain.text : Look.plain.second;
     }
     if device.place != Place.middle: Dot { x: name.x - 14px; y: name.y + (name.height - self.height) / 2; device: root.device; }
-    // The side of the open one says it itself.
-    property <bool> tells: aimed && (Drag.on == device.id || !device.open);
-    if device.moving || device.line != "" || tells: Rectangle {
-        y: name.y + name.height - 0.9px; // a line is higher than its letters
+    if device.moving || device.line != "" || aimed: Rectangle {
+        y: name.y + name.height; // its letters begin lower, below the ground
         width: line.width + 14px;
         height: line.height + 3px;
         border-radius: 7px;
@@ -184,7 +184,7 @@ component Standing inherits Rectangle {
         line := Words {
             y: 0;
             width: Math.min(self.preferred-width, root.width + root.gap);
-            text: root.tells ? Say.let-go : root.device.moving ? Now.left : root.device.line;
+            text: root.aimed ? Say.let-go : root.device.moving ? Now.left : root.device.line;
             font-size: root.small;
             font-weight: root.device.needs-you || root.device.used ? 600 : 400;
             ink: root.device.needs-you ? Look.plain.main : root.device.used ? Look.plain.text : Look.plain.second;
@@ -350,13 +350,21 @@ export component Map inherits Rectangle {
                             device: device;
                             in-sight: Drag.y >= pile.absolute-position.y && Drag.y < pile.absolute-position.y + pile.height;
                             border-radius: 10px;
-                            background: device.open ? Look.plain.button : self.hover ? Look.plain.hover : transparent;
                             border-width: self.focused || self.aimed ? 2px : 0px;
-                            border-color: Look.plain.main;
+                            border-color: self.aimed ? Look.plain.main : Look.plain.text;
                             pull(first, x, y) => {
                                 root.grab(first, device, self.absolute-position.x - root.absolute-position.x + x, self.absolute-position.y - root.absolute-position.y + y);
                             }
                             let-go(aimed) => { root.drop(aimed); }
+                            Ground {
+                                x: called.absolute-position.x - lying.absolute-position.x - 6px;
+                                y: called.absolute-position.y - lying.absolute-position.y - 1px;
+                                width: Math.min(called.preferred-width, called.width) + 12px;
+                                height: called.height + 2px;
+                                border-radius: 6px;
+                                device: device;
+                                hover: lying.hover;
+                            }
                             HorizontalLayout {
                                 padding: 8px;
                                 padding-left: 10px;
@@ -374,7 +382,8 @@ export component Map inherits Rectangle {
                                 }
                                 VerticalLayout {
                                     alignment: center;
-                                    Words { text: device.name; max-width: root.narrow ? 120px : 180px; font-size: root.narrow ? 12px : 13px; line-height-factor: 0.957; font-weight: device.here ? 600 : 500; ink: device.here ? Look.plain.text : Look.plain.second; }
+                                    spacing: 1px;
+                                    called := Words { text: device.name; max-width: root.narrow ? 120px : 180px; font-size: root.narrow ? 12px : 13px; line-height-factor: 0.957; font-weight: device.here ? 600 : 500; ink: device.here ? Look.plain.text : Look.plain.second; }
                                     // No "Let go to send" here: it is longer, and all behind it would move away.
                                     Words { text: device.moving ? Now.left : device.line; font-size: root.narrow ? 12px : 13px; line-height-factor: 0.957; font-weight: device.needs-you ? 600 : 400; ink: device.needs-you ? Look.plain.main : Look.plain.second; }
                                 }

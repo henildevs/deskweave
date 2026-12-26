@@ -144,6 +144,8 @@ export global Look {
     out property <color> metal: dark ? #74787d : #c3c6c9;
     out property <color> metal-dark: dark ? #585c61 : #a5a9ad;
     out property <color> glass-off: dark ? #2e3033 : #dcdcd9;
+    // Behind the name of what is open. Every text of `plain` can be read on it.
+    out property <color> open: plain.text.with-alpha(14%);
     out property <color> here: dark ? #7dbb86 : #4b8a57;
     out property <Ink> plain: dark
         ? { surface: #232527, text: #f0f0ee, second: #afb2b7, line: #37393d, card: #27292c, button: #ffffff1a, hover: #ffffff0f, main: #ea8064, on-main: #2a0f07, note: #ea806426 }

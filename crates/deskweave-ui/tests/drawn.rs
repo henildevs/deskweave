@@ -667,8 +667,10 @@ fn every_text_can_be_read(theme: Theme) {
                     }
                 }
             }
-            // Of its letters only the tips are above the end of the window.
-            if end - r.y < 4.0 {
+            // What scrolls can end inside a line. With less than half of it nobody reads it, and what is drawn there
+            // are only the tips of letters, if anything. How high that is depends on the fonts of the system.
+            let line = (Rect::of(&e).bottom - r.y).min(18.0);
+            if end - r.y < line / 2.0 {
                 continue;
             }
             // What lies below the visible part of the side.
@@ -845,7 +847,7 @@ fn nothing_moves_when_files_come() {
     }
 }
 
-/// One ring and one invitation, at the device that gets them. None where nothing can go.
+/// One ring and one invitation, where the files go: at the device, or at its open side. None where nothing can go.
 #[test]
 fn only_who_gets_the_files_invites() {
     // The situation, if Deskweave is paused, over which screen of the map; then the rings on the map, the
@@ -855,12 +857,12 @@ fn only_who_gets_the_files_invites() {
         ("drag", false, Some(2), (1, 0, 1)),
         ("drag", true, None, (0, 0, 0)),
         ("drag", true, Some(2), (0, 0, 0)),
-        ("drag-side", false, None, (1, 1, 1)),
+        ("drag-side", false, None, (0, 1, 1)),
         ("drag-side", false, Some(1), (1, 0, 1)),
         ("drag-side", false, Some(2), (1, 0, 1)),
         ("drag-side", false, Some(4), (0, 0, 0)),
-        ("drag-side", true, None, (1, 0, 0)), // it is the open one
-        ("nothing-on", false, None, (1, 0, 0)),
+        ("drag-side", true, None, (0, 0, 0)),
+        ("nothing-on", false, None, (0, 0, 0)),
         ("nothing-on", false, Some(2), (1, 0, 1)),
     ] {
         let (mut known, on) = made_up::situation(name).unwrap();

@@ -8,6 +8,7 @@
   "Scroll Lock is on", "Your desktop asks". Before, that stood only on the page of the device.
 - While another computer controls this one, its name stands below this computer, "Used by MacBook", and the frame of its screen has the colour of the
   MacBook. A press on it shows how to take it back.
+- The name of the device whose page is open stands on a filled ground. Before, a red ring stood around its screen.
 - A device that is connected while nothing of it is turned on has a green ring instead of a green dot, and "Nothing is on" below its name.
 - The last page of connecting says that you can close the app and Weave goes on, and offers to start it when you log in.
 - Where a computer stands, and "Forget this device", are now on the page of the device. Before, both were behind the pen "Name and colour".
@@ -26,6 +27,19 @@
 - When you are over there for the first time, the app says how you come back, on every system.
 - A computer that calls itself "nobody" or "This computer" is shown as "Computer nobody", so that the map cannot say something wrong. Letters with
   a pile of accents no longer draw over the line above.
+
+**When your mouse is at a computer with GNOME or KDE**
+
+- When your mouse is at a computer with GNOME 51.0 or 51.1:
+  - The pointer comes back at the height where it left the other computer. Before, it always arrived in the middle.
+  - GNOME asks only once whether Weave may capture the mouse and the keyboard, if "Remember this selection" stays ticked. Before, it asked at each start. GNOME
+    51.2 and later did that already.
+  - GNOME no longer asks again when another computer comes in through a new edge, and you can go over the edge right after it. Before, that did not work until Weave
+    started again.
+- When the part of GNOME 51 or KDE that lets Weave in ends by itself, you can go over the edge again a few seconds later, if you had said yes for good. If it
+  ends again and again, Weave tries four times; then "Try again" in the app brings it back. Before, that did not work until another computer came in, or you
+  allowed it again.
+- With GNOME 45 and 47 you cannot go over the edge to another computer any more, and Weave says so. Another computer can still control them.
 
 ## 0.2.2
 

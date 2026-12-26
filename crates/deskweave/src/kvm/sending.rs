@@ -87,6 +87,8 @@ pub(super) struct Sending {
     /// What waits until home has the input: see [`Capture::is_away`].
     pub(super) waiting: Vec<InjectOp>,
     pub(super) opening: bool,
+    /// The next one is not opened before this.
+    pub(super) open_at: Option<Instant>,
     /// It could not be opened, or stopped working. Only new settings try again: on GNOME and KDE
     /// each try asks the user.
     pub(super) failed: bool,
@@ -127,6 +129,7 @@ impl Sending {
             pressed: None,
             waiting: Vec::new(),
             opening: false,
+            open_at: None,
             failed: false,
             follows: false,
             stopped: false,
@@ -147,6 +150,13 @@ impl Sending {
             #[cfg(feature = "drag")]
             carry: Carry::default(),
         }
+    }
+
+    /// When to open. A desktop that changes all the time gets one opening in this time.
+    fn next_opening(&mut self, now: Instant) -> Instant {
+        let at = self.open_at.map_or(now, |at| at.max(now));
+        self.open_at = Some(at + Duration::from_secs(1));
+        at
     }
 
     /// A capture that failed is tried again, at most once in this time.
@@ -243,8 +253,12 @@ impl KvmManager {
             CrossModifier::None
         });
         // Turned on again: that the keys once ended it is over.
-        if config.send && !self.sending.config.send && self.sending.last_end["why"] == "emergency" {
-            self.sending.last_end = Value::Null;
+        if config.send && !self.sending.config.send {
+            if self.sending.last_end["why"] == "emergency" {
+                self.sending.last_end = Value::Null;
+            }
+            #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+            self.again.counts_anew();
         }
         if config != self.sending.config {
             self.sending.crossing = Crossing::new(modifier);
@@ -270,8 +284,7 @@ impl KvmManager {
             peer.is_some_and(|peer| peer.takes_enter)
         };
         // While driving, somebody may need the capture to come home.
-        let free_to_ask = self.sending.driving.is_none();
-        let free = free_to_ask && self.sending.driven.is_none();
+        let free = self.sending.driving.is_none() && self.sending.driven.is_none();
         let open: Vec<Edge> = placed.iter().copied().filter(connected).collect();
         let hand = open.iter().copied().chain(self.sending.back);
         let hand = hand.filter(|_| self.sending.driven.is_some()).collect();
@@ -309,40 +322,21 @@ impl KvmManager {
                 self.sending.capture = Capture::none(starting());
                 self.mark();
                 let ctl_tx = self.ctl_tx.clone();
+                let at = self.sending.next_opening(Instant::now());
                 tokio::task::spawn_local(async move {
+                    tokio::time::sleep_until(at.into()).await;
                     let _ = ctl_tx.send(KvmCtl::CaptureOpened(Capture::open().await));
                 });
             }
             return;
         }
         if watch != self.sending.watch {
-            if free_to_ask && self.sending.capture.may_ask(&watch) {
-                self.ask_for_edges(watch);
-                return;
-            }
             let result = self.sending.capture.watch(&watch).await;
             self.sending.watch = watch;
             if let Err(e) = result {
                 let _ = self.ctl_tx.send(KvmCtl::CaptureFailed(e));
             }
         }
-    }
-
-    /// The desktop may ask somebody before it takes these edges. All else goes on meanwhile.
-    fn ask_for_edges(&mut self, watch: Watch) {
-        self.sending.opening = true;
-        let before = Capture::none(starting());
-        let mut capture = std::mem::replace(&mut self.sending.capture, before);
-        self.mark();
-        let ctl_tx = self.ctl_tx.clone();
-        tokio::task::spawn_local(async move {
-            if let Err(e) = capture.watch(&watch).await {
-                log::warn!("kvm: no input capture: {}", e.text);
-                capture.close().await;
-                capture = Capture::none(e);
-            }
-            let _ = ctl_tx.send(KvmCtl::CaptureOpened(capture));
-        });
     }
 
     pub(super) async fn on_capture_opened(&mut self, capture: Capture) {
@@ -354,6 +348,10 @@ impl KvmManager {
             .is_some_and(|r| r.why == Some(super::again::LOCKED))
         {
             self.wait_for_capture(false);
+        }
+        #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+        if let Some(reason) = capture.reason().cloned() {
+            self.capture_again(&reason, Instant::now());
         }
         self.sending.capture = capture;
         self.mark();
@@ -387,6 +385,8 @@ impl KvmManager {
         self.sending.failed = true;
         self.remember_end("lost");
         self.go_home("the input capture ended", None).await;
+        #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+        self.capture_again(&reason, Instant::now());
         self.close_capture(reason).await;
     }
 
@@ -2951,6 +2951,18 @@ mod tests {
         assert_eq!(h.capture.take(), ["let go"]);
     }
 
+    #[tokio::test]
+    async fn only_a_second_opening_in_a_second_waits() {
+        let mut h = Home::driven().await;
+        let sending = &mut h.rig.mgr.sending;
+        sending.open_at = None;
+        let start = Instant::now();
+        for (after, at) in [(0, 0), (10, 1000), (1500, 2000), (3500, 3500), (3999, 4500)] {
+            let ms = |ms| start + Duration::from_millis(ms);
+            assert_eq!(sending.next_opening(ms(after)), ms(at), "{after} ms");
+        }
+    }
+
     // Each try can be a question to the user, who has just said no.
     #[tokio::test]
     async fn a_mac_tries_a_failed_capture_again_every_two_seconds() {
@@ -3210,75 +3222,12 @@ mod tests {
         assert_eq!(h.state(), "home");
     }
 
-    /// The library waits until the user has answered.
-    #[tokio::test]
-    async fn a_question_about_new_edges_does_not_hold_the_rest_up() {
-        let test = async {
-            let mut h = Home::new().await;
-            let (ctl_tx, mut ctl) = mpsc::unbounded_channel();
-            h.rig.mgr.ctl_tx = ctl_tx;
-            for refuses in [false, true] {
-                let edge = if refuses { "top" } else { "left" };
-                h.capture.asks.set(true);
-                *h.capture.refuses.borrow_mut() = refuses.then(|| "no".into());
-                h.rig.mgr.apply_config(settings(edge)).await;
-                assert!(h.capture.asks.get(), "it was asked in the same turn");
-                let why = |h: &Home| h.rig.mgr.status_json()["captureWhy"].clone();
-                assert_eq!(why(&h), "portal_asks");
-                h.rig
-                    .mgr
-                    .handle_ctl(ctl.recv().await.expect("an answer"))
-                    .await;
-                assert_eq!(why(&h), Value::Null);
-                assert_eq!(h.rig.mgr.sending.failed, refuses);
-            }
-            assert_eq!(h.rig.mgr.status_json()["captureReason"], "no");
-            assert_eq!(h.capture.take(), ["close"]);
-            // One that begins may ask as well, and only once.
-            h.rig.mgr.sending.opening = false;
-            h.rig.mgr.apply_config(settings("right")).await;
-            assert!(h.rig.mgr.sending.opening);
-            // It is needed to come home.
-            let mut h = Home::driving().await;
-            h.capture.asks.set(true);
-            let mut more = settings("right");
-            more.neighbours.insert("left".into(), "another".into());
-            h.rig.mgr.apply_config(more).await;
-            assert!(!h.capture.asks.get() && h.rig.mgr.sending.capture.is_open());
-        };
-        tokio::task::LocalSet::new().run_until(test).await;
-    }
-
     #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
     #[tokio::test]
     async fn the_pointer_is_home_when_the_desktop_ends_the_capture() {
         let mut h = Home::driving().await;
         h.captured(Captured::Ended).await;
         assert_eq!(h.state(), "home");
-    }
-
-    #[tokio::test]
-    async fn a_question_while_somebody_is_here_holds_nothing_up() {
-        let test = async {
-            let mut h = Home::driven().await;
-            let (ctl_tx, mut ctl) = mpsc::unbounded_channel();
-            h.rig.mgr.ctl_tx = ctl_tx;
-            h.rig.mgr.sending.opening = false;
-            h.capture.asks.set(true);
-            let mut more = settings("right");
-            more.neighbours.insert("top".into(), "another".into());
-            h.rig.mgr.apply_config(more.clone()).await;
-            assert!(h.capture.asks.get() && h.rig.mgr.sending.opening);
-            // No second question before the first one is answered, and none for a right that is gone.
-            more.send = false;
-            h.rig.mgr.apply_config(more).await;
-            h.rig
-                .mgr
-                .handle_ctl(ctl.recv().await.expect("an answer"))
-                .await;
-            assert!(!h.rig.mgr.sending.opening);
-        };
-        tokio::task::LocalSet::new().run_until(test).await;
     }
 
     #[tokio::test]

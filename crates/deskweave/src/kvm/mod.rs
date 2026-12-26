@@ -151,6 +151,9 @@ pub enum KvmCtl {
     /// The screen is unlocked.
     #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
     CaptureMayBegin,
+    /// The portal had ended it. Nobody stopped it.
+    #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+    CaptureAgain,
     CaptureFailed(Reason),
     /// What became of the drag that pushed at an edge.
     #[cfg(feature = "drag")]
@@ -647,6 +650,8 @@ impl KvmManager {
                 }
                 if again.capture {
                     self.sending.stopped = false;
+                    #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+                    self.again.counts_anew();
                 }
                 self.sending.follows = again.follows;
                 self.apply_config(config).await;
@@ -672,6 +677,12 @@ impl KvmManager {
             #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
             KvmCtl::CaptureMayBegin => {
                 (self.sending.stopped, self.sending.failed) = (false, false);
+                self.update_capture().await;
+            }
+            #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+            KvmCtl::CaptureAgain => {
+                // `stopped` says that a person did not want it any more in the meantime.
+                self.sending.failed = false;
                 self.update_capture().await;
             }
             KvmCtl::CaptureFailed(reason) => self.capture_failed(reason).await,
