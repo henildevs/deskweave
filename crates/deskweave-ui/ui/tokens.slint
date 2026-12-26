@@ -35,6 +35,8 @@ export struct Device {
     used: bool, by: Tone,
     // Files can be sent to it now.
     gets: bool,
+    // `line` says what has just come from it.
+    news: bool,
 }
 export struct Line { name: string, text: string, kind: LineKind, icon: string, value: string, index: int, state: Switch, press: Press,
     // Of the colours: bit 0 is for the first one. A paired computer has it.

@@ -120,6 +120,8 @@ pub struct Device {
     pub received: Vec<Line>,
     /// What has just come. It is not in `received` yet.
     pub arrived: Vec<Line>,
+    /// The same in a few words, for the map.
+    pub came: String,
     pub message: Option<Message>,
     /// What was copied last, if it came from there.
     pub copied: Vec<Line>,
@@ -584,8 +586,12 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
     let theirs = device.problem.as_ref().filter(|p| !p.ours);
     let needs_you = told && (device.emergency || theirs.is_some_and(asks));
     let note = note(device).filter(|_| told);
+    // What somebody has to do comes first.
+    let news = !device.came.is_empty() && !needs_you && sending.is_none();
     let line = match note {
         _ if sending.is_some() => "",
+        // Where its progress was.
+        _ if news => &device.came,
         Some(note) => note,
         // On the map the dot says it.
         None if place != Place::Nowhere => "",
@@ -613,6 +619,7 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
         pointer: known.pointer == device.id && !known.paused,
         moving: sending.is_some(),
         gets: !known.paused && device.gets(),
+        news,
         ..Screen::default()
     }
 }
@@ -1471,6 +1478,12 @@ mod tests {
                     .find(|d| d.id == "mac");
                 let mac = mac.expect("it is shown");
                 assert_eq!(mac.needs_you, needs, "{line}");
+                if !sends {
+                    let mut known = known.clone();
+                    known.devices[0].came = w::arrived(1, 0);
+                    let says = &screen(&known, &known.devices[0], false).line;
+                    assert_eq!(says == "1 file arrived", !needs, "{line}: {says}");
+                }
                 assert_eq!(mac.idle, [w::ALL_IS_OFF, w::WAITS_THERE].contains(&line));
                 if place == Place::Right || !line.is_empty() || sends {
                     assert_eq!(mac.line, line);

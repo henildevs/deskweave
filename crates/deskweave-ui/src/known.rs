@@ -76,11 +76,12 @@ impl Desk {
         let now = UNIX_EPOCH.elapsed().map_or(0, |t| t.as_secs());
         let mut known = answers::known(&all, now);
         known.devices.retain(|d| !self.hidden.contains(&d.id));
-        if let Some((from, path, _)) = &self.came {
-            for device in known.devices.iter_mut().filter(|d| d.id == *from) {
+        for came in &self.came {
+            for device in known.devices.iter_mut().filter(|d| d.id == came.from) {
                 // Not always the first one: of the next files some can be here already.
-                let is_it = |line: &mut Line| line.press.of == path.as_str();
+                let is_it = |line: &mut Line| line.press.of == came.path.as_str();
                 device.arrived = device.received.extract_if(.., is_it).collect();
+                device.came = w::arrived(came.files, came.folders);
             }
         }
         for busy in self.busy.iter().filter(|b| b.until.is_none()) {
