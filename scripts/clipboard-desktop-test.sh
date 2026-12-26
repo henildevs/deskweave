@@ -58,32 +58,20 @@ start_daemon() {
   chmod 700 "$rt"
   printf '{"mdns":false,"icon":false}\n' > "$cfg/config.json"
 
+  local desktop=(-u DISPLAY XDG_RUNTIME_DIR="$xdg_dir" WAYLAND_DISPLAY="$env_val")
   if [[ "$env_kind" == "x11" ]]; then
-    env -u WAYLAND_DISPLAY \
-      DISPLAY="$env_val" \
-      DESKWEAVE_CONFIG_DIR="$cfg" \
-      DESKWEAVE_DATA_DIR="$data" \
-      DESKWEAVE_RUNTIME_DIR="$rt" \
-      DESKWEAVE_TCP_PORT=0 \
-      DESKWEAVE_UDP_PORT=0 \
-      DESKWEAVE_DISCOVERY_TARGETS="" \
-      DESKWEAVE_TEST_MODE=1 \
-      DESKWEAVE_LOG=debug \
-      "$DAEMON_BIN" >"$log" 2>&1 &
-  else
-    env -u DISPLAY \
-      XDG_RUNTIME_DIR="$xdg_dir" \
-      WAYLAND_DISPLAY="$env_val" \
-      DESKWEAVE_CONFIG_DIR="$cfg" \
-      DESKWEAVE_DATA_DIR="$data" \
-      DESKWEAVE_RUNTIME_DIR="$rt" \
-      DESKWEAVE_TCP_PORT=0 \
-      DESKWEAVE_UDP_PORT=0 \
-      DESKWEAVE_DISCOVERY_TARGETS="" \
-      DESKWEAVE_TEST_MODE=1 \
-      DESKWEAVE_LOG=debug \
-      "$DAEMON_BIN" >"$log" 2>&1 &
+    desktop=(-u WAYLAND_DISPLAY DISPLAY="$env_val")
   fi
+  env "${desktop[@]}" \
+    DESKWEAVE_CONFIG_DIR="$cfg" \
+    DESKWEAVE_DATA_DIR="$data" \
+    DESKWEAVE_RUNTIME_DIR="$rt" \
+    DESKWEAVE_TCP_PORT=0 \
+    DESKWEAVE_UDP_PORT=0 \
+    DESKWEAVE_DISCOVERY_TARGETS="" \
+    DESKWEAVE_TEST_MODE=1 \
+    DESKWEAVE_LOG=debug \
+    "$DAEMON_BIN" >"$log" 2>&1 &
   local pid=$!
   PIDS+=("$pid")
 
@@ -157,6 +145,20 @@ count_clip_logs() {
   grep -cE "clipboard: (sent|received)" "$log" 2>/dev/null || true
 }
 
+# Ensure no echo loop for 2 s.
+no_echo() {
+  local ca cb ca2 cb2
+  ca="$(count_clip_logs "$LOG_A")"
+  cb="$(count_clip_logs "$LOG_B")"
+  sleep 2
+  ca2="$(count_clip_logs "$LOG_A")"
+  cb2="$(count_clip_logs "$LOG_B")"
+  if [[ "$ca" != "$ca2" || "$cb" != "$cb2" ]]; then
+    echo "error: echo loop detected after $1: A $ca->$ca2, B $cb->$cb2" >&2
+    exit 1
+  fi
+}
+
 run_pair_test() {
   local mode="$1" disp_a="$2" xdg_a="$3" disp_b="$4" xdg_b="$5"
   local base="${TMP_ROOT}/${mode}"
@@ -218,17 +220,7 @@ run_pair_test() {
   }
   wait_for "B receives A's copy ($mode)" 3 b_has_ab
 
-  # Ensure no echo loop for 2 s.
-  local ca cb ca2 cb2
-  ca="$(count_clip_logs "$LOG_A")"
-  cb="$(count_clip_logs "$LOG_B")"
-  sleep 2
-  ca2="$(count_clip_logs "$LOG_A")"
-  cb2="$(count_clip_logs "$LOG_B")"
-  if [[ "$ca" != "$ca2" || "$cb" != "$cb2" ]]; then
-    echo "error: echo loop detected after A->B ($mode): A $ca->$ca2, B $cb->$cb2" >&2
-    exit 1
-  fi
+  no_echo "A->B ($mode)"
   [[ "$(clip_get "$mode" "$disp_a" "$xdg_a")" == "$msg_ab" ]]
   [[ "$(clip_get "$mode" "$disp_b" "$xdg_b")" == "$msg_ab" ]]
 
@@ -239,15 +231,7 @@ run_pair_test() {
   }
   wait_for "A receives B's copy ($mode)" 3 a_has_ba
 
-  ca="$(count_clip_logs "$LOG_A")"
-  cb="$(count_clip_logs "$LOG_B")"
-  sleep 2
-  ca2="$(count_clip_logs "$LOG_A")"
-  cb2="$(count_clip_logs "$LOG_B")"
-  if [[ "$ca" != "$ca2" || "$cb" != "$cb2" ]]; then
-    echo "error: echo loop detected after B->A ($mode): A $ca->$ca2, B $cb->$cb2" >&2
-    exit 1
-  fi
+  no_echo "B->A ($mode)"
   [[ "$(clip_get "$mode" "$disp_a" "$xdg_a")" == "$msg_ba" ]]
   [[ "$(clip_get "$mode" "$disp_b" "$xdg_b")" == "$msg_ba" ]]
 
@@ -268,15 +252,7 @@ run_pair_test() {
   }
   wait_for "B receives A's PNG ($mode)" 5 b_has_png
 
-  ca="$(count_clip_logs "$LOG_A")"
-  cb="$(count_clip_logs "$LOG_B")"
-  sleep 2
-  ca2="$(count_clip_logs "$LOG_A")"
-  cb2="$(count_clip_logs "$LOG_B")"
-  if [[ "$ca" != "$ca2" || "$cb" != "$cb2" ]]; then
-    echo "error: image echo loop detected after A->B ($mode): A $ca->$ca2, B $cb->$cb2" >&2
-    exit 1
-  fi
+  no_echo "the image A->B ($mode)"
 
   # B -> A with a slightly modified PNG so the SHA-256 guard allows it.
   local fixture_b="${base}/tiny-b.png"
@@ -290,15 +266,7 @@ run_pair_test() {
   }
   wait_for "A receives B's PNG ($mode)" 5 a_has_png_b
 
-  ca="$(count_clip_logs "$LOG_A")"
-  cb="$(count_clip_logs "$LOG_B")"
-  sleep 2
-  ca2="$(count_clip_logs "$LOG_A")"
-  cb2="$(count_clip_logs "$LOG_B")"
-  if [[ "$ca" != "$ca2" || "$cb" != "$cb2" ]]; then
-    echo "error: image echo loop detected after B->A ($mode): A $ca->$ca2, B $cb->$cb2" >&2
-    exit 1
-  fi
+  no_echo "the image B->A ($mode)"
 
   # Never log filenames (.png) in daemon logs.
   if grep -qE "\.png|\.PNG" "$LOG_A" "$LOG_B"; then
@@ -319,11 +287,10 @@ find_wayland_sock() {
 }
 
 # --- X11 test (two Xvfb servers) ---
-mkdir -p "${TMP_ROOT}/x11-a" "${TMP_ROOT}/x11-b"
-Xvfb :91 -screen 0 640x480x24 -nolisten tcp >"${TMP_ROOT}/xvfb-91.log" 2>&1 &
-PIDS+=($!)
-Xvfb :92 -screen 0 640x480x24 -nolisten tcp >"${TMP_ROOT}/xvfb-92.log" 2>&1 &
-PIDS+=($!)
+for n in 91 92; do
+  Xvfb ":$n" -screen 0 640x480x24 -nolisten tcp >"${TMP_ROOT}/xvfb-$n.log" 2>&1 &
+  PIDS+=($!)
+done
 x_ready() {
   [[ -S /tmp/.X11-unix/X91 && -S /tmp/.X11-unix/X92 ]]
 }
@@ -339,18 +306,14 @@ if command -v sway >/dev/null 2>&1 && command -v wl-copy >/dev/null 2>&1 && comm
   SWAY_CFG="${TMP_ROOT}/sway.conf"
   printf 'xwayland disable\noutput * resolution 640x480\n' > "$SWAY_CFG"
 
-  env -u DISPLAY -u WAYLAND_DISPLAY \
-    XDG_RUNTIME_DIR="$XDG_WL_A" \
-    WLR_BACKENDS=headless \
-    WLR_LIBINPUT_NO_DEVICES=1 \
-    sway -c "$SWAY_CFG" >"${TMP_ROOT}/sway-a.log" 2>&1 &
-  PIDS+=($!)
-  env -u DISPLAY -u WAYLAND_DISPLAY \
-    XDG_RUNTIME_DIR="$XDG_WL_B" \
-    WLR_BACKENDS=headless \
-    WLR_LIBINPUT_NO_DEVICES=1 \
-    sway -c "$SWAY_CFG" >"${TMP_ROOT}/sway-b.log" 2>&1 &
-  PIDS+=($!)
+  for side in a b; do
+    env -u DISPLAY -u WAYLAND_DISPLAY \
+      XDG_RUNTIME_DIR="${TMP_ROOT}/wl-${side}" \
+      WLR_BACKENDS=headless \
+      WLR_LIBINPUT_NO_DEVICES=1 \
+      sway -c "$SWAY_CFG" >"${TMP_ROOT}/sway-${side}.log" 2>&1 &
+    PIDS+=($!)
+  done
 
   wl_ready() {
     [[ -n "$(find_wayland_sock "$XDG_WL_A")" && -n "$(find_wayland_sock "$XDG_WL_B")" ]]
