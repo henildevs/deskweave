@@ -69,6 +69,15 @@ impl WaylandBackend {
         }
     }
 
+    /// Whether this ended because the portal went.
+    #[cfg(feature = "kvm-portal")]
+    pub async fn has_portal_ended(&mut self, e: &str) -> bool {
+        match self {
+            Self::Virtual(_) => false,
+            Self::Portal(remote) => remote.has_portal_ended(e).await,
+        }
+    }
+
     pub fn apply(&mut self, op: InjectOp) -> Result<(), String> {
         with!(self, one => one.apply(op))
     }

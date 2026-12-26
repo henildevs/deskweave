@@ -77,6 +77,8 @@ pub(super) struct Sending {
     /// What waits until home has the input: see [`Capture::is_away`].
     pub(super) waiting: Vec<InjectOp>,
     pub(super) opening: bool,
+    /// The next one is not opened before this.
+    open_at: Option<Instant>,
     /// It could not be opened, or stopped working. Only new settings try again: on GNOME and KDE
     /// each try asks the user.
     pub(super) failed: bool,
@@ -113,6 +115,7 @@ impl Sending {
             pressed: None,
             waiting: Vec::new(),
             opening: false,
+            open_at: None,
             failed: false,
             stopped: false,
             #[cfg(any(target_os = "macos", windows, test))]
@@ -131,6 +134,13 @@ impl Sending {
             #[cfg(feature = "drag")]
             carry: Carry::default(),
         }
+    }
+
+    /// When to open. A desktop that changes all the time gets one opening in this time.
+    fn next_opening(&mut self, now: Instant) -> Instant {
+        let at = self.open_at.map_or(now, |at| at.max(now));
+        self.open_at = Some(at + Duration::from_secs(1));
+        at
     }
 
     /// A capture that failed is tried again, at most once in this time.
@@ -264,7 +274,9 @@ impl KvmManager {
                 self.sending.capture = Capture::none(starting());
                 self.mark();
                 let ctl_tx = self.ctl_tx.clone();
+                let at = self.sending.next_opening(Instant::now());
                 tokio::task::spawn_local(async move {
+                    tokio::time::sleep_until(at.into()).await;
                     let _ = ctl_tx.send(KvmCtl::CaptureOpened(Capture::open().await));
                 });
             }
@@ -2610,6 +2622,18 @@ mod tests {
         h.push_by(Edge::Right, 100.0).await;
         assert_eq!((h.state().as_str(), h.rig.sent()), ("home", vec![]));
         assert_eq!(h.capture.take(), ["let go"]);
+    }
+
+    #[tokio::test]
+    async fn only_a_second_opening_in_a_second_waits() {
+        let mut h = Home::driven().await;
+        let sending = &mut h.rig.mgr.sending;
+        sending.open_at = None;
+        let start = Instant::now();
+        for (after, at) in [(0, 0), (10, 1000), (1500, 2000), (3000, 3000), (3999, 4000)] {
+            let ms = |ms| start + Duration::from_millis(ms);
+            assert_eq!(sending.next_opening(ms(after)), ms(at), "{after} ms");
+        }
     }
 
     // Each try can be a question to the user, who has just said no.

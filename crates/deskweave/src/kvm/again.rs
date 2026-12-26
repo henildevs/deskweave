@@ -205,8 +205,11 @@ impl Again {
 
 impl KvmManager {
     pub(super) async fn portal_ended(&mut self, e: &str) {
+        let is_portal = match &mut self.backend {
+            Backend::Wayland(backend) => backend.has_portal_ended(e).await,
+            _ => e == PORTAL_ENDED,
+        };
         self.backend_gone(because("desktop_ended")).await;
-        let is_portal = e == PORTAL_ENDED;
         self.find_out(if is_portal { End::Portal } else { End::Session });
     }
 

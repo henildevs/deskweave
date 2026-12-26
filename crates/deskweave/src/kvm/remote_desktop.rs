@@ -19,8 +19,8 @@ use zbus::zvariant::OwnedObjectPath;
 
 use super::crossing::landing_point;
 use super::edge_portal::{
-    CALL, GNOME, KDE, Options, PATH, RELEASE, Results, START, answer, ask, call, connect_input,
-    find_portal, is_from, portal_version, read, session_in, take, text, watch_name,
+    CALL, GNOME, KDE, Options, PATH, PORTAL_ENDED, RELEASE, Results, START, answer, ask, call,
+    connect_input, find_portal, is_from, portal_version, read, session_in, take, text, watch_name,
 };
 use super::lane::ScrollAxis;
 use super::late::{Late, Reader};
@@ -119,6 +119,8 @@ impl Token {
         }
     }
 }
+
+const CLOSED: &str = "the desktop ended the session";
 
 pub struct RemoteDesktop {
     bus: MessageStream,
@@ -360,6 +362,22 @@ impl RemoteDesktop {
         })
     }
 
+    /// Whether it has ended because the portal went, or its part that is the desktop's own. The input can say first that it
+    /// ended, and does not say why. The bus tells of the portal before it tells that the session is closed.
+    pub async fn has_portal_ended(&mut self, e: &str) -> bool {
+        if e == PORTAL_ENDED || e == CLOSED {
+            return e == PORTAL_ENDED;
+        }
+        let why = async {
+            loop {
+                if let Err(e) = hear(&mut self.bus, &self.portal, &self.session).await {
+                    return e == PORTAL_ENDED;
+                }
+            }
+        };
+        timeout(RELEASE, why).await.unwrap_or(false)
+    }
+
     /// The desktop lets go of all that is held when the socket is closed, also if it reads that only later.
     pub async fn close(self) {
         let Self {
@@ -378,6 +396,18 @@ impl RemoteDesktop {
         if let Err(e) = ask(&mut bus, &close, RELEASE).await {
             log::debug!("kvm: Wayland: {e}");
         }
+    }
+}
+
+/// The next message on the bus. `Err` when it says that all has ended.
+async fn hear(bus: &mut MessageStream, portal: &str, session: &str) -> Result<(), String> {
+    let message = read(bus).await?;
+    let header = message.header();
+    let ours = header.path().is_some_and(|p| p.as_str() == session);
+    let is_end = header.member().is_some_and(|m| m == "Closed");
+    match ours && is_end && is_from(&message, portal) {
+        true => Err(CLOSED.into()),
+        false => Ok(()),
     }
 }
 
@@ -413,17 +443,7 @@ impl Reader for RemoteDesktop {
     async fn step(&mut self) -> Result<(), String> {
         let Self { bus, input, .. } = self;
         tokio::select! {
-            biased; // It says why the input ends.
-            message = read(bus) => {
-                let message = message?;
-                let header = message.header();
-                let ours = header.path().is_some_and(|p| *p == *self.session);
-                let is_end = header.member().is_some_and(|m| m == "Closed");
-                match ours && is_end && is_from(&message, &self.portal) {
-                    true => Err("the desktop ended the session".into()),
-                    false => Ok(()),
-                }
-            }
+            said = hear(bus, &self.portal, &self.session) => said,
             event = std::future::poll_fn(|cx| Pin::new(&mut *input).poll_next(cx)) => match event {
                 Some(Ok(event)) => self.event(event),
                 Some(Err(e)) => Err(text(e)),
@@ -456,8 +476,8 @@ pub(super) mod tests {
     use super::super::Backend;
     use super::super::LONGEST;
     use super::super::capture::Captured;
+    use super::super::edge_portal::Results;
     use super::super::edge_portal::tests::{ms, soon, try_all, until};
-    use super::super::edge_portal::{PORTAL_ENDED, Results};
     use super::super::receiver::Edge;
     use super::super::tests::{PEER, Rig};
     use super::super::wayland::WaylandBackend;
@@ -1264,7 +1284,7 @@ pub(super) mod tests {
                 socket.shutdown(std::net::Shutdown::Both).expect("shutdown");
             };
             // The part that is the desktop's own begins and ends. Then the session and the input end, too.
-            // Several times, as either may be read first.
+            // Several times, as the input may say so before the bus does.
             for (is_gnome, name) in [(true, GNOME), (false, KDE)].repeat(5) {
                 let (desk, mut remote) = ready(is_gnome, |_| ()).await;
                 assert!(
@@ -1280,9 +1300,26 @@ pub(super) mod tests {
                 desk.signal(bus, owner, &(name, ":1.7", "")).await;
                 desk.signal(SESSION, session, &(Options::new(),)).await;
                 close_input(&desk);
-                let end = soon(remote.next()).await;
-                assert_eq!(end.err().as_deref(), Some(PORTAL_ENDED));
+                let end = soon(remote.next()).await.expect_err("the end");
+                assert!(remote.has_portal_ended(&end).await, "{end}");
             }
+            // Only the session, and nothing at all. That one takes the whole time.
+            for says in [true, false] {
+                let (desk, mut remote) = ready(true, |_| ()).await;
+                if says {
+                    desk.signal(SESSION, session, &(Options::new(),)).await;
+                }
+                close_input(&desk);
+                let end = soon(remote.next()).await.expect_err("the end");
+                assert!(!remote.has_portal_ended(&end).await, "{end}");
+            }
+            // The reason comes after the end of the input.
+            let (desk, mut remote) = ready(true, |_| ()).await;
+            close_input(&desk);
+            let end = soon(remote.next()).await.expect_err("the end");
+            let bus = "/org/freedesktop/DBus";
+            desk.signal(bus, owner, &(GNOME, ":1.7", "")).await;
+            assert!(remote.has_portal_ended(&end).await, "{end}");
 
             let (desk, mut remote) = ready(true, |_| ()).await;
             close_input(&desk);
