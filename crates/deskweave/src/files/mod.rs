@@ -467,8 +467,17 @@ impl State {
             && batch.last_end.elapsed() > Duration::from_secs(1)
             && let Some(over) = batch.last_end.checked_sub(gap)
         {
-            (batch.last_end, batch.job) = (over, None);
+            batch.last_end = over;
             self.end_overdue(gap);
+        }
+        // What comes now is no late file of a job that has ended, whenever that was.
+        for t in &mut self.transfers {
+            if let What::Files(batch) = &mut t.what
+                && t.device == device
+                && !t.progress.is_active()
+            {
+                batch.job = None;
+            }
         }
     }
 
@@ -1688,6 +1697,25 @@ mod tests {
             let dropped = state.dropped("a", In, let_go, 0).ok();
             assert_eq!(dropped.map(|dropped| dropped.files), Some(1));
         }
+    }
+
+    #[test]
+    #[cfg(feature = "drag")]
+    fn a_drop_does_not_join_a_job_that_ended_before() {
+        let mut state = State::default();
+        for device in ["a", "b"] {
+            let mut batch = new_batch(3, None);
+            batch.job = Some(Job {
+                files: 3,
+                bytes: None,
+                first: String::new(),
+            });
+            let id = state.add(device, In, Progress::Running, What::Files(batch));
+            state.end(id, Progress::Done, None);
+        }
+        state.end_stopped("a", BATCH_GAP);
+        let late = ["a", "b"].map(|device| state.late_batch(device, |_, _| true));
+        assert_eq!(late, [None, Some(2)], "only that of the device");
     }
 
     #[test]
