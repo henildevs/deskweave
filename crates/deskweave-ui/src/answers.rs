@@ -67,8 +67,24 @@ fn first_of(values: [&Value; 2]) -> String {
     found.unwrap_or_default()
 }
 
+/// One of our own words would say something else on the map, as in "Used by nobody".
 fn name(device: &Value) -> String {
-    first_of([&device["label"], &device["name"]])
+    let name = first_of([&device["label"], &device["name"]]);
+    // Without what nobody sees, else one such sign would make it another name that looks the same.
+    let seen = |name: &str| {
+        let name = name.chars().filter(|c| !w::draws_nothing(*c));
+        name.collect::<String>().to_lowercase()
+    };
+    let shown = seen(&w::shown(&name));
+    let is_ours = |ours: &str| shown == seen(ours);
+    match ["nobody", w::THIS_COMPUTER, w::PROGRAM]
+        .iter()
+        .any(|ours| is_ours(ours))
+    {
+        true if is_phone(device) => format!("{} {name}", w::PHONE),
+        true => format!("{} {name}", w::COMPUTER),
+        false => name,
+    }
 }
 
 pub fn is_phone(device: &Value) -> bool {
@@ -165,12 +181,49 @@ pub fn place(all: &Value, id: &str) -> Place {
 
 /// The one thing to say about a device, the most important first.
 fn problem(all: &Value, device: &Value, now: u64) -> Option<Problem> {
-    let (kvm, id) = (&all["kvm"], &device["id"]);
-    let say = |title: &str, text: &str| Problem {
+    let id = &device["id"];
+    if list(&device["offers"]).next().is_none() {
+        let mut whys = list(&all["features"]["features"]).map(|f| &f["why"]);
+        return whys
+            .find(|why| text(why).starts_with("policy"))
+            .map(|why| lies_here(explain(&text(why), "")));
+    }
+    if let Some(stops) = stops(all, device) {
+        return Some(stops);
+    }
+    let copies = &all["clipboard"];
+    // An image that did not arrive is said only of the device where it was lost.
+    let is_its = copies["why"] != "image_failed" || list(&copies["notesOf"]).any(|of| of == id);
+    if is_on(device, "clipboard") && copies["why"].is_string() && is_its {
+        return Some(Problem {
+            ours: copies["why"] != "image_failed",
+            ..explain(&text(&copies["why"]), "")
+        });
+    }
+    if is_on(device, "files") && all["files"]["why"].is_string() {
+        return Some(lies_here(explain(&text(&all["files"]["why"]), "")));
+    }
+    differs(all, device).or_else(|| interrupted(all, device, now))
+}
+
+fn say(title: &str, text: &str) -> Problem {
+    Problem {
         title: title.into(),
         text: text.into(),
         ..Problem::default()
-    };
+    }
+}
+
+fn lies_here(problem: Problem) -> Problem {
+    Problem {
+        ours: true,
+        ..problem
+    }
+}
+
+/// Why no mouse goes over now, in the one direction or the other.
+fn stops(all: &Value, device: &Value) -> Option<Problem> {
+    let (kvm, id) = (&all["kvm"], &device["id"]);
     // Who got a no can ask again, by turning it off and on.
     let ask = |word: &str, reason: &Value, text_of: &Value| {
         let mut problem = explain(&text(reason), &text(text_of));
@@ -182,17 +235,7 @@ fn problem(all: &Value, device: &Value, now: u64) -> Option<Problem> {
         problem.press = press(button, Act::Choice, &format!("{word} again"));
         problem
     };
-    let ours = |problem| Problem {
-        ours: true,
-        ..problem
-    };
     let is_text = |v: &Value| v.is_string();
-    if list(&device["offers"]).next().is_none() {
-        let mut whys = list(&all["features"]["features"]).map(|f| &f["why"]);
-        return whys
-            .find(|why| text(why).starts_with("policy"))
-            .map(|why| ours(explain(&text(why), "")));
-    }
     if kvm["state"] == "driven" && kvm["device"] == *id {
         return Some(match kvm["backend"].as_str() {
             Some("libei" | "wlroots") => Problem {
@@ -210,29 +253,57 @@ fn problem(all: &Value, device: &Value, now: u64) -> Option<Problem> {
         let has_place = place(all, &text(id)) != Place::Nowhere;
         if is_text(&kvm["captureWhy"]) || has_place && is_text(&kvm["captureReason"]) {
             let asked = ask("control", &kvm["captureWhy"], &kvm["captureReason"]);
-            return Some(ours(asked));
+            return Some(lies_here(asked));
         }
         if kvm["locked"] == true {
-            return Some(ours(say(w::LOCKED, w::LOCKED_WHY)));
+            return Some(lies_here(say(w::LOCKED, w::LOCKED_WHY)));
         }
     }
     if is_on(device, "be-controlled") && (is_text(&kvm["why"]) || is_text(&kvm["reason"])) {
         let asked = ask("be-controlled", &kvm["why"], &kvm["reason"]);
-        return Some(ours(asked));
+        return Some(lies_here(asked));
     }
-    let copies = &all["clipboard"];
-    // An image that did not arrive is said only of the device where it was lost.
-    let is_its = copies["why"] != "image_failed" || list(&copies["notesOf"]).any(|of| of == id);
-    if is_on(device, "clipboard") && is_text(&copies["why"]) && is_its {
-        return Some(Problem {
-            ours: copies["why"] != "image_failed",
-            ..explain(&text(&copies["why"]), "")
-        });
+    None
+}
+
+/// Somebody chose another place for it on the other side. While a pointer is away, a new place only waits.
+fn differs(all: &Value, device: &Value) -> Option<Problem> {
+    let (here, there) = (place(all, &text(&device["id"])), told(all, device));
+    let is_away = ["driving", "driven"]
+        .iter()
+        .any(|state| all["kvm"]["state"] == *state);
+    if is_away || here == there || here == Place::Nowhere || there == Place::Nowhere {
+        return None;
     }
-    if is_on(device, "files") && is_text(&all["files"]["why"]) {
-        return Some(ours(explain(&text(&all["files"]["why"]), "")));
-    }
-    interrupted(all, device, now)
+    let at = |place| PLACES.iter().position(|p| *p == place).unwrap_or(4);
+    let words = |place| w::PLACES[at(place)];
+    let why = w::differ_why(&name(device), words(there), words(here));
+    Some(Problem {
+        press: press(&w::put_it(words(there)), Act::Place, &at(there).to_string()),
+        ..say(w::BOTH_DIFFER, &why)
+    })
+}
+
+/// Where somebody chose on the other side that it stands, seen from here.
+fn told(all: &Value, device: &Value) -> Place {
+    let told = &all["kvm"]["told"][text(&device["id"])];
+    let is_it = |place: &Place| edge(*place).is_some_and(|edge| told == edge);
+    let place = PLACES.into_iter().find(is_it);
+    place.unwrap_or(Place::Nowhere)
+}
+
+/// It takes a mouse, or gives its own, but cannot be told where it stands.
+fn is_older(all: &Value, device: &Value) -> bool {
+    let has_both = |word: &&str| is_on(device, word) && they_allow(device, word) == Some(true);
+    let has_mouse = ["control", "be-controlled"].iter().any(has_both);
+    let told = all["kvm"]["told"].as_object();
+    let knows = told.is_none_or(|told| told.contains_key(&text(&device["id"])));
+    is_here(device) && has_mouse && !knows
+}
+
+/// Whether it can say no more about where it stands than it has said.
+pub fn has_told(all: &Value, device: &Value) -> bool {
+    all["kvm"]["told"][text(&device["id"])].is_string() || is_older(all, device)
 }
 
 /// What ended it, or why it did not even begin, or the files stayed here. And whether that lies with this computer.
@@ -523,6 +594,14 @@ pub fn known(all: &Value, now: u64) -> Known {
                 false if no_network => None,
                 false => interrupted(all, device, now),
             },
+            stops: Some(device).filter(|d| is_here(d)).and_then(|device| {
+                let ended = || interrupted(all, device, now);
+                stops(all, device)
+                    .or_else(|| differs(all, device))
+                    .or_else(ended)
+            }),
+            told: told(all, device),
+            older: is_older(all, device),
             message: message(all, |m| m["device"] == id),
             // Without the switch the daemon does not say it either.
             copied: if is_paused || !is_on(device, "clipboard") {
@@ -544,6 +623,12 @@ pub fn known(all: &Value, now: u64) -> Known {
                 .contains(&f["state"]);
             f["id"] == "kvm-send" && !is_off
         }),
+        locked: kvm["locked"] == true,
+        asks: match kvm["asks"] == true {
+            true => Asks::Desktop,
+            false if cfg!(target_os = "macos") => Asks::Macos,
+            false => Asks::Nobody,
+        },
         name: match first_of([&settings["name"], &status["device_name"]]) {
             unknown if unknown.is_empty() => w::THIS_COMPUTER.into(), // no daemon has answered yet
             name => name,
@@ -563,6 +648,8 @@ pub fn known(all: &Value, now: u64) -> Known {
             .map_or(Theme::System, |i| THEMES[i]),
         at_login: settings["startAtLogin"].as_bool(),
         icon: settings["icon"].as_bool(),
+        // It comes from the icon, so without that there is nothing to choose.
+        arrivals: (settings["arrivals"].as_bool()).filter(|_| settings["icon"] == true),
         // It is about the keys of a computer that controls this one.
         swap_control: (kvm["swapControl"].as_bool()).filter(|_| kvm["receive"] == true),
         no_panel: settings["iconShown"] == false,
@@ -684,6 +771,33 @@ mod tests {
     fn wrong(all: &Value) -> (String, String) {
         let problem = side(all, "mac").said.problem;
         (problem.title.into(), problem.press.text.into())
+    }
+
+    #[test]
+    fn a_name_that_is_our_own_word_says_what_it_is() {
+        for (called, shown) in [
+            ("nobody", "Computer nobody"),
+            ("\u{200E}This Computer ", "Computer \u{200E}This Computer "),
+            ("weave", "Computer weave"),
+            ("no\u{34F}body", "Computer no\u{34F}body"),
+            ("nobody\u{200C}", "Computer nobody\u{200C}"),
+            (
+                "This\u{A0}\u{2060}computer",
+                "Computer This\u{A0}\u{2060}computer",
+            ),
+            ("Weaver", "Weaver"),
+            ("", ""),
+        ] {
+            assert_eq!(name(&json!({ "name": called })), shown);
+        }
+        assert_eq!(
+            name(&json!({ "name": "Nobody", "type": "phone" })),
+            "Phone Nobody"
+        );
+        assert_eq!(
+            name(&json!({ "name": "nobody", "label": "Studio" })),
+            "Studio"
+        );
     }
 
     #[test]

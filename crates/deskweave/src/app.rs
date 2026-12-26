@@ -22,6 +22,8 @@ use crate::features::{self, Feature, Features, Reason, Refusal};
 use crate::files::Files;
 use crate::identity::{self, Config};
 #[cfg(feature = "kvm")]
+use crate::kvm::FOLLOWS;
+#[cfg(feature = "kvm")]
 use crate::kvm::service::KvmService;
 use crate::link::{CALL_AGAIN_AFTER, LinkContext};
 use crate::login::Login;
@@ -34,6 +36,8 @@ use crate::notify;
 use crate::packet;
 #[cfg(feature = "notifications")]
 use crate::payload::PayloadLimits;
+#[cfg(feature = "kvm")]
+use crate::place::Move;
 use crate::saving::{self, Saving, Turn};
 use crate::trust::TrustStore;
 
@@ -107,18 +111,41 @@ pub async fn change_section(
     turns_on: bool,
     edit: &dyn Fn(&mut Config) -> Result<(), Refusal>,
 ) -> Result<Option<Reason>, Refusal> {
+    change_section_as(app, section, section, turns_on, edit).await
+}
+
+/// `also`: for [`apply_settings`].
+async fn change_section_as(
+    app: &AppState,
+    section: &'static str,
+    also: &str,
+    turns_on: bool,
+    edit: &dyn Fn(&mut Config) -> Result<(), Refusal>,
+) -> Result<Option<Reason>, Refusal> {
     let one_at_a_time = app.changing.lock().await;
     let mut config = app.features.stored();
+    let places = config.kvm.neighbours.clone();
     edit(&mut config)?;
     let mut saving = Some(save_section(&app.config_dir, &config, section));
     if turns_on && let Some(saving) = saving.take() {
         saving.await.or_else(|e| not_saved(true, &e).map(drop))?;
         // A pause does not wait for this lock.
         config = app.features.stored();
-        edit(&mut config)?;
+        if let Err(no) = edit(&mut config) {
+            // It is on the disk already, and must not come with the next start.
+            drop(save_section(
+                &app.config_dir,
+                &app.features.stored(),
+                section,
+            ));
+            return Err(no);
+        }
     }
     app.features.store(config);
-    let slow = apply_settings(app, &[section], turns_on).await;
+    if also == "kvm" {
+        app.link_ctx.registry.borrow_mut().places_chosen(&places);
+    }
+    let slow = apply_settings(app, &[also], turns_on).await;
     drop(one_at_a_time);
     let warning = match saving {
         Some(saving) => saving.await.err(),
@@ -552,6 +579,52 @@ async fn after_emergency(app: &Rc<AppState>) {
     }
 }
 
+/// The place of a computer follows what somebody chose there. Not while a pointer is away or a guest is here. Returns
+/// when to look again.
+#[cfg(feature = "kvm")]
+async fn follow_places(app: &AppState) -> Option<Instant> {
+    let registry = &app.link_ctx.registry;
+    let asks = crate::kvm::desktop_asks();
+    let next = || {
+        let is_home = app
+            .kvm
+            .as_ref()
+            .is_ok_and(|kvm| kvm.pointer.borrow().0 == "home");
+        if !is_home {
+            return Err(None);
+        }
+        registry.borrow().next_move(asks, Instant::now())
+    };
+    loop {
+        let to = match next() {
+            Ok(to) => to,
+            Err(later) => return later,
+        };
+        let Move { device, edge } = &to;
+        let place = |config: &mut Config| {
+            // Somebody here may have been faster.
+            if next().as_ref() != Ok(&to) {
+                return Err(Refusal(
+                    ErrorCode::BadState,
+                    "it has changed".to_owned(),
+                    None,
+                ));
+            }
+            let places = &mut config.kvm.neighbours;
+            places.retain(|_, placed| placed != device);
+            if let Some(edge) = edge {
+                places.insert((*edge).to_owned(), device.clone());
+            }
+            Ok(())
+        };
+        let moved = change_section_as(app, "kvm", FOLLOWS, edge.is_some(), &place).await;
+        if let Err(e) = moved {
+            warn!("kvm: the place of {device} does not follow: {}", e.1);
+        }
+        registry.borrow_mut().has_followed(device, asks);
+    }
+}
+
 /// What a device may do can also change by itself: the emergency keys, or a device is unpaired. Or it
 /// changes on the other side, and that ends the link. A link can also be lost.
 pub async fn follow_changes(app: Rc<AppState>) {
@@ -559,7 +632,7 @@ pub async fn follow_changes(app: Rc<AppState>) {
     let coloured = Rc::clone(&app.link_ctx.registry.borrow().coloured);
     let (ended_tx, mut ended) = tokio::sync::mpsc::unbounded_channel();
     app.link_ctx.registry.borrow_mut().set_ended_tx(ended_tx);
-    // On its own: a change that waits for a slow disk may not hold it up.
+    // Both on their own: a change that waits for a slow disk may not hold up the rest.
     #[cfg(feature = "kvm")]
     {
         let app = Rc::clone(&app);
@@ -569,6 +642,22 @@ pub async fn follow_changes(app: Rc<AppState>) {
                 kvm.emergency().await;
                 let app = Rc::clone(&app);
                 tokio::task::spawn_local(async move { after_emergency(&app).await });
+            }
+        });
+    }
+    #[cfg(feature = "kvm")]
+    {
+        let app = Rc::clone(&app);
+        tokio::task::spawn_local(async move {
+            let placed = Rc::clone(&app.link_ctx.registry.borrow().placed);
+            let mut look_again = None;
+            loop {
+                // Somebody chose a place there, everybody is home again, or it is time for the next one.
+                tokio::select! {
+                    () = placed.notified() => {}
+                    () = crate::kvm::service::wait_deadline(look_again) => {}
+                }
+                look_again = follow_places(&app).await;
             }
         });
     }

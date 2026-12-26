@@ -97,7 +97,7 @@ to notice its end. Topics: `devices`, `files`, `clipboard`, `kvm`, `notification
 | Showing it | `{"cmd": "clipboard", "args": {"show": true}}`: at most 500 characters of the text that came from a device, while it is still the last thing copied. |
 | How the mouse is | `kvm` status gets `"locked": true` (Scroll Lock) and `"lastEnd": {"why": "lost" / "emergency" / "password_field" / why dragged files stayed here (07c) / what sent it home on Windows (19h3), "device", "at"}`. |
 | Pause | `{"cmd": "pause", "args": {"on": true}}`, in the CLI `deskweave pause on` and `off`. See below. |
-| This computer | `settings` answers and takes `name`, `colour` (counts at once), `look` (`system`, `light`, `dark`), `folder`, and from 06d on `startAtLogin` and `icon`. Where there is no icon to turn on (on a Mac, in a build without it, or when the administrator forbids it), the answer leaves `icon` out. While the icon is on, the answer on Linux has `iconShown`: `false` if this desktop has no panel that shows icons, or no session bus. On a Mac `iconBroken`: `true` comes with it if the program of the icon broke or is not there (plan 18b). A change of it is told as `settings`. A new `name` is saved and counts from the next start of Deskweave; the answer has both names while they differ. |
+| This computer | `settings` answers and takes `name`, `colour` (counts at once), `look` (`system`, `light`, `dark`), `folder`, and from 06d on `startAtLogin` and `icon`. Where there is no icon to turn on (on a Mac, in a build without it, or when the administrator forbids it), the answer leaves `icon` out. While the icon is on, the answer on Linux has `iconShown`: `false` if this desktop has no panel that shows icons, or no session bus. On a Mac `iconBroken`: `true` comes with it if the program of the icon broke or is not there (plan 18b). A change of it is told as `settings`. `arrivals` is the switch of plan 18c, there under the same conditions as `icon`, and not on a Mac. A new `name` is saved and counts from the next start of Deskweave; the answer has both names while they differ. |
 | Messages | `notifications` takes `"peek": true`: the list without moving the mark "since your last list", and with a `version` for each message. `reply`, `action` and `dismiss` take this `version` and are refused if the message has changed since. The window always does it this way; the rule for the CLI stays. |
 
 `IPC_VERSION` becomes 3, and 4 with `confirm`: an older daemon ignores that word and pairs without our yes, so the
@@ -201,17 +201,17 @@ crates/deskweave-ui/
 
 ### Look
 
-**One grid.** `--m` = 28 (window wider than 860), 22 (over 640), 18 (else). Every title, heading, text, field, list
+**One grid.** `--m` = 28 (window wider than 860), 22 (over 740), 18 (else). Every title, heading, text, field, list
 and button starts on the left margin of its area and ends on its right margin. No own indents. A test measures it.
 
 | Part | Rule |
 |---|---|
 | Window | 1060 by 640 at first, at least 380 by 480. The size is not remembered. |
 | Header | 56 high. Left the title, right the buttons 32 by 32, the last one with its drawn edge on the margin. |
-| Map | A neutral surface. Up to five screens: left, this one, right, above, below. **All in one size**, 16:10, so that edges and names form lines. What is there stands in the middle, also two computers; while one is held, the map makes room for all five places. Below each its name in the middle, with a dot: filled = connected, ring = not here, accent = needs you. A few words below the name say what is not as the dot promises (21a). The name of the open device stands on a filled ground, that below the pointer on a weaker one, also in the row of phones. A ring stands only where files would go, or where the keyboard is. The screen of one that is not here is dark, with a crossed-out Wi-Fi sign; not if everything is turned off. |
+| Map | A neutral surface. Up to five screens: left, this one, right, above, below. **All in one size**, 16:10, so that edges and names form lines. What is there stands in the middle, also two computers; while one is held, the map makes room for all five places. Below each its name in the middle, with a dot: filled = connected, ring = not here, accent = needs you. A few words below the name say what is not as the dot promises (21a). The name of the open device stands on a filled ground, that below the pointer on a weaker one, also in the row of phones. A ring stands only where files would go, or where the keyboard is. The page of who gets the files has a frame meanwhile, as in a narrow window it covers the map. The screen of one that is not here is dark, with a crossed-out Wi-Fi sign; not if everything is turned off. |
 | Shelf | Under a line at the bottom of the map: phones and computers without a place. |
 | Side | 380 wide (340 under 860), in the colour of the open device, grey if it is not here. |
-| Under 640 | One thing at a time: the map, or the side over the whole window, with "All devices" to go back. |
+| Up to 740 | One thing at a time: the map, or the side over the whole window, with "All devices" to go back. |
 | Connecting | Two equal halves. In both the picture ends, the heading starts and the buttons stand at the same height. |
 
 **One ribbon** of five bands runs through all screens, on a ground that gets darker. It is one world, in which this
@@ -271,7 +271,7 @@ the main button is filled with it. No text stands on 20 %, also not on a pressed
 side is not paler than the first. Every text has a contrast of at least 4.5, measured in a test.
 
 **Type.** Mona Sans (OFL), cut to what the window uses and with a name of its own, in the program: 13 small, 14 text,
-28 name of the open device (weight 750; 25 if longer than 34 characters, 23 under 640). Corners: 9 for what can be
+28 name of the open device (weight 750; 25 if longer than 34 characters, 23 up to 740). Corners: 9 for what can be
 pressed, 12 for groups and the window.
 
 **What can be pressed looks like it.** A button has a surface. No underlined words in place of buttons, no icon

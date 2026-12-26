@@ -41,6 +41,8 @@ pub struct Shown {
     pub icon: Option<Vec<u8>>,
     pub source_device: String,
     pub resident: bool,
+    /// It does not stay in the list of the desktop.
+    pub transient: bool,
     /// 1: like most. 2: whatever else is on the screen.
     pub urgency: u8,
 }
@@ -399,6 +401,11 @@ async fn handle(
                     .and_then(|v| v.downcast_ref::<String>().ok())
             };
             let source = hint("x-kdeconnect-source-device").unwrap_or_default();
+            let is_set = |name| {
+                hints
+                    .get(name)
+                    .is_some_and(|h| h.downcast_ref() == Ok(true))
+            };
             let urgency = hints.get("urgency").map(|u| u.downcast_ref::<u8>());
             let urgency = urgency.expect("how urgent it is").expect("a byte");
             assert!(
@@ -422,9 +429,8 @@ async fn handle(
                     icon: hint("image-path").map(|path| fs::read(path).expect("the icon")),
                     source_device: source,
                     urgency,
-                    resident: hints
-                        .get("resident")
-                        .is_some_and(|r| r.downcast_ref() == Ok(true)),
+                    resident: is_set("resident"),
+                    transient: is_set("transient"),
                 });
                 let during = log.during.take();
                 if let Some(During::RefuseChanges) = during {

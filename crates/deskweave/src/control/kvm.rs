@@ -104,6 +104,9 @@ pub async fn kvm_command(req: &ipc::Request, app: &AppState) -> Result<Value, Re
     // Also the places of computers that we may not control now.
     let stored = app.features.stored().kvm;
     status["neighbours"] = json!(stored.neighbours);
+    status["told"] = app.link_ctx.registry.borrow().told();
+    // The app says so before it turns something on.
+    status["asks"] = json!(crate::kvm::desktop_asks());
     // Null: nobody can control this computer, so there is nothing to choose.
     let may_receive = app.features.check(features::KVM_RECEIVE).is_ok();
     status["swapControl"] = json!(may_receive.then_some(stored.swap_control));

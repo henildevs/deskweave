@@ -18,6 +18,25 @@
 - The page with the code shows how much time is left.
 - "Quit Weave" says that this computer cannot be reached then.
 
+**Connecting, to its end**
+
+- Connecting asks where the other computer stands, with a picture: left, right, above or below. Before, the side was guessed without a word.
+- You answer once. The other computer takes the opposite side by itself, and follows when you move one of them later. If somebody chose a side on
+  both and they do not fit, both say so, with a button. For this, both computers need this version.
+- With GNOME, KDE and on a Mac, connecting goes on to "Try it". Before, it ended as soon as the desktop or macOS asked for its permission. The app says before
+  that the desktop is going to ask, and how often. If you said no, "Ask again" is right there.
+- If you leave connecting in the middle, a press on that computer on the map goes on there. Later its page has "Set it up" for that.
+- When you are over there for the first time, the app says how you come back, on every system.
+- In a small app, the page of a device now has a frame while you hold files over it, also with "Name and colour" or a message open: that is where they go.
+- A computer that calls itself "nobody" or "This computer" is shown as "Computer nobody", so that the map cannot say something wrong. Letters with
+  a pile of accents no longer draw over the line above.
+
+**Which computer went, and which is back**
+
+- On Linux and Windows a short message now says when one of your computers has gone ("MacBook is not here any more"), and when it is back. A gap of less
+  than 15 seconds says nothing, and phones never do. If your pointer was over there, you hear at once that it is back here. To turn it off: "Say who goes and
+  comes back" in the settings, or `deskweave feature off arrivals`.
+
 **When your mouse is at a computer with GNOME or KDE**
 
 - When your mouse is at a computer with GNOME 51.0 or 51.1:

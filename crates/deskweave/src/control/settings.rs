@@ -105,9 +105,10 @@ pub async fn settings_command(req: &ipc::Request, app: &AppState) -> Result<Valu
         return Err(bad_args("change one setting per request".to_owned()));
     }
     let mut warning = None;
-    if let Some(on) = req.args.get("icon") {
-        let on = on.as_bool().ok_or_else(|| bad_args(missing("icon")))?;
-        warning = switch_global(app, features::find(features::ICON)?, on).await?;
+    let mut switches = [features::ICON, features::ARRIVALS].into_iter();
+    if let Some((id, on)) = switches.find_map(|id| Some((id, req.args.get(id)?))) {
+        let on = on.as_bool().ok_or_else(|| bad_args(missing(id)))?;
+        warning = switch_global(app, features::find(id)?, on).await?;
     } else if let Some(on) = req.args.get("startAtLogin") {
         let on = on.as_bool();
         let on = on.ok_or_else(|| bad_args(missing("startAtLogin")))?;
@@ -178,6 +179,9 @@ pub async fn settings_command(req: &ipc::Request, app: &AppState) -> Result<Valu
     // Without it there is nothing to turn on: another system, a smaller build, or a rule against it.
     if app.features.usable(features::ICON).is_ok() {
         settings["icon"] = json!(config.icon);
+        if app.features.usable(features::ARRIVALS).is_ok() {
+            settings["arrivals"] = json!(config.arrivals);
+        }
     }
     #[cfg(feature = "icon")]
     if let Some(shown) = app.tray.shown.get().filter(|_| app.applied.borrow().icon) {

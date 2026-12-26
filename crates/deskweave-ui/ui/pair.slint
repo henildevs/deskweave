@@ -50,7 +50,7 @@ export component Pair inherits Rectangle {
     property <length> above: alone ? 0px : left-text.min-height;
     property <length> art: narrow
         // In the lowest window a row needs the place of the picture.
-        ? Math.clamp(root.height - above - right-text.min-height, left.lines.length + right.lines.length > 0 ? 0px : 96px, 150px)
+        ? Math.clamp(root.height - above - right-text.min-height, left.lines.length + right.lines.length + right.spots.length > 0 ? 0px : 96px, 150px)
         // However long the texts are, the code stays in sight.
         : Math.max(left.code == "" ? 0px : root.code-size + 30px, root.height - Math.max(left-text.min-height, right-text.min-height, Math.min(356px, root.height - 110px)));
 
@@ -78,7 +78,8 @@ export component Pair inherits Rectangle {
         padding: root.m;
         padding-top: root.narrow ? 18px : 26px;
         gap: root.narrow ? 14px : 20px;
-        part: root.right;
+        part: root.narrow && root.right.only-name ? { title: "" } : root.right;
+        ours: root.left.tone;
         ink: root.ink;
         narrow: root.narrow;
         title-size: root.narrow ? 17px : 28px;

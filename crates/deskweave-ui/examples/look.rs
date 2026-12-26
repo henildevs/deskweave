@@ -182,6 +182,7 @@ fn act_on(world: &Shared, act: Act, on: &str) {
             ))
         }
         Act::Same => w.open = Open::Pair(Step::Waiting(made_up::other(), 1.0)),
+        Act::Guide => w.open = Open::Pair(Step::What(made_up::other())),
         Act::Differ => w.open = Open::Pair(Step::Differs(made_up::other(), true)),
         Act::All | Act::Choose => {
             // The one that was just connected, in case it was forgotten before.
@@ -260,6 +261,7 @@ fn act_on(world: &Shared, act: Act, on: &str) {
         Act::Theme => w.known.theme = THEMES[index],
         Act::AtLogin => w.known.at_login = w.known.at_login.map(|on| !on),
         Act::Icon => w.known.icon = w.known.icon.map(|on| !on),
+        Act::Arrivals => w.known.arrivals = w.known.arrivals.map(|on| !on),
         Act::SwapControl => w.known.swap_control = w.known.swap_control.map(|on| !on),
     }
     let moved_on = w.open != was;

@@ -136,6 +136,9 @@ struct Desk {
     ends: Option<Instant>,
     /// Found, but not the one that was looked for.
     skip: Vec<String>,
+    /// Connecting with this one was left before the last answer. Only the last one, and only while the app runs: on the
+    /// page of any other a button leads there.
+    unfinished: Option<String>,
     /// It was found, but the user looks for another one.
     other_than: Option<String>,
     /// It asks soon whether macOS allows it by now.
@@ -418,6 +421,7 @@ fn opened(open: &Open) -> String {
             | Stopped(it, ..)
             | Waiting(it, _)
             | What(it)
+            | Where(it)
             | There(it)
             | Try(it)
             | Worked(it),
@@ -480,6 +484,7 @@ impl Desk {
             turned: Instant::now(),
             ends: None,
             skip: Vec::new(),
+            unfinished: None,
             other_than: None,
             asks_again: false,
             speed: None,
@@ -870,8 +875,13 @@ impl Desk {
             Act::None if of == "lost" => self.lost = self.all["kvm"]["lastEnd"].clone(),
             Act::None => {}
             Act::Close => quit(),
-            Act::Map | Act::Cancel | Act::Done => self.open = Open::Map,
-            Act::Open => self.open = Open::Device(of.into()),
+            Act::Map | Act::Cancel => self.open = Open::Map,
+            Act::Done => {
+                self.unfinished = None;
+                self.open = Open::Map;
+            }
+            Act::Open => self.open_device(of.into()),
+            Act::Guide => self.guide(of.into()),
             Act::Settings => self.open = Open::Settings,
             Act::Keys => self.open = Open::Keys,
             Act::Edit => self.open = Open::Edit(id),
@@ -1054,6 +1064,10 @@ impl Desk {
             Act::Icon => {
                 let on = self.known().icon != Some(true);
                 self.set("settings", json!({ "icon": on }));
+            }
+            Act::Arrivals => {
+                let on = self.known().arrivals != Some(true);
+                self.set("settings", json!({ "arrivals": on }));
             }
             Act::SwapControl => {
                 let on = self.known().swap_control != Some(true);
@@ -1346,6 +1360,13 @@ mod tests {
             ),
             (
                 &Open::Settings,
+                Act::Arrivals,
+                "",
+                "settings",
+                json!({ "arrivals": false }),
+            ),
+            (
+                &Open::Settings,
                 Act::SwapControl,
                 "",
                 "kvm",
@@ -1363,7 +1384,7 @@ mod tests {
             let mut desk = beside();
             (desk.start, desk.open) = (start, page.clone());
             desk.turned -= READ;
-            desk.all["settings"] = json!({ "startAtLogin": false, "icon": true });
+            desk.all["settings"] = json!({ "startAtLogin": false, "icon": true, "arrivals": true });
             desk.all["files"] = json!({ "transfers": [
                 { "id": 7, "direction": "out", "state": "running", "kind": "file" }
             ] });

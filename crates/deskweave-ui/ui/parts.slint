@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // What the screens are put together from.
-import { Look, Drag, Course, Ink, Press, Act, Line, LineKind, File, Problem, Shades, Switch, Tone, Do, Say } from "tokens.slint";
+import { Look, Drag, Course, Ink, Press, Act, Line, LineKind, File, Problem, Place, Spot, Shades, Switch, Tone, Do, Say } from "tokens.slint";
 
 // Every text. The description is for the tests: the colour, and whether something is missing.
 export component Words inherits Text {
@@ -545,6 +545,71 @@ export component FileView inherits Rectangle {
         spacing: 11px;
         Words { horizontal-stretch: 1; text: root.file.name; ink: root.ink.text; font-weight: 550; vertical-alignment: center; wrap: word-wrap; }
         Words { text: root.file.size; ink: root.ink.second; font-size: 13px; vertical-alignment: center; }
+    }
+}
+
+// The frame of a place where nobody stands. Slint has no broken border, so it is drawn as a path.
+export component Free inherits Path {
+    in property <color> ink: Look.metal-dark;
+    x: 0;
+    y: 0;
+    viewbox-width: self.width / 1px;
+    viewbox-height: self.height / 1px;
+    commands: "M9 1H\{self.width / 1px - 9}a8 8 0 0 1 8 8V\{self.height / 1px - 9}a8 8 0 0 1-8 8H9a8 8 0 0 1-8-8V9a8 8 0 0 1 8-8z";
+    stroke: root.ink;
+    stroke-width: 1.5px;
+    stroke-dash-array: [5px, 4px];
+}
+
+// This computer and the four sides of it: one is pressed. Who stands there already is named, and stays.
+export component SpotsView inherits Rectangle {
+    in property <[Spot]> spots;
+    in property <Ink> ink;
+    in property <length> wide;
+    in property <Tone> tone;
+    property <length> high: Math.round(wide * 0.625 / 1px) * 1px;
+    property <length> gap: 8px;
+    preferred-width: 3 * wide + 2 * gap;
+    preferred-height: 3 * high + 2 * gap;
+    min-height: self.preferred-height;
+    pure function across(place: Place) -> int { return place == Place.left ? 0 : place == Place.right ? 2 : 1; }
+    pure function down(place: Place) -> int { return place == Place.above ? 0 : place == Place.below ? 2 : 1; }
+    Rectangle {
+        x: root.wide + root.gap;
+        y: root.high + root.gap;
+        width: root.wide;
+        height: root.high;
+        border-radius: 9px;
+        background: Look.shades(root.tone).darkest;
+        Words { text: Say.this-one; ink: white; font-size: 13px; font-weight: 600; width: Math.min(self.preferred-width, parent.width - 8px); }
+    }
+    for spot in root.spots: Rectangle {
+        x: root.across(spot.place) * (root.wide + root.gap);
+        y: root.down(spot.place) * (root.high + root.gap);
+        width: root.wide;
+        height: root.high;
+        if spot.name != "": Rectangle {
+            border-radius: 9px;
+            background: root.ink.card;
+            Words {
+                text: spot.name;
+                ink: root.ink.second;
+                font-size: 13px;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+                width: parent.width - 8px;
+                height: Math.min(self.preferred-height, parent.height - 8px);
+                low: self.preferred-height > self.height + 0.5px;
+            }
+        }
+        if spot.name == "": free := Pressable {
+            press: spot.press;
+            ring: root.ink.main;
+            background: self.hover ? root.ink.button : transparent;
+            clicked => { Do.go(spot.press.act, spot.press.of); }
+            Free { width: 100%; height: 100%; ink: root.ink.main; }
+            Words { text: spot.press.text; ink: root.ink.text; font-size: 13px; font-weight: 600; }
+        }
     }
 }
 

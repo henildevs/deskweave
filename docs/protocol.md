@@ -70,8 +70,8 @@ Sent by both sides immediately after the TLS handshake completes.
 | `deviceName` | string | Must be non-empty after sanitizing |
 | `deviceType` | string | Always `"desktop"` from Weave in this milestone |
 | `protocolVersion` | integer | Must match any pre-TLS `protocolVersion` |
-| `incomingCapabilities` | array of string | `["kdeconnect.ping", "deskweave.colour", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "kdeconnect.share.request", "kdeconnect.share.request.update", "deskweave.files.folder", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "kdeconnect.notification"]` |
-| `outgoingCapabilities` | array of string | `["kdeconnect.ping", "deskweave.colour", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "kdeconnect.share.request", "deskweave.files.folder", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "kdeconnect.notification.request", "kdeconnect.notification.reply", "kdeconnect.notification.action"]` |
+| `incomingCapabilities` | array of string | `["kdeconnect.ping", "deskweave.colour", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "kdeconnect.share.request", "kdeconnect.share.request.update", "deskweave.files.folder", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "deskweave.kvm.place", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "kdeconnect.notification"]` |
+| `outgoingCapabilities` | array of string | `["kdeconnect.ping", "deskweave.colour", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "kdeconnect.share.request", "deskweave.files.folder", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "deskweave.kvm.place", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "kdeconnect.notification.request", "kdeconnect.notification.reply", "kdeconnect.notification.action"]` |
 
 #### Capability lists
 
@@ -512,7 +512,43 @@ that may not are dropped with a `debug` log. Unpaired devices are always ignored
 the edge to a receiver only if that one lists `deskweave.kvm.enter` in `incomingCapabilities`.
 
 The feature `kvm-receive` takes `enter`, `leave`, `events`, `move`, `lock` and `ping`, and sends
-`lane`, `return` and `pong`. The feature `kvm-send` is the other way round. See "Capability lists".
+`lane`, `return` and `pong`. The feature `kvm-send` is the other way round. Whoever may use one of the two sends and takes
+`place`. See "Capability lists".
+
+### Place packet (`deskweave.kvm.place`)
+
+`{"edge": "left", "chosen": true}`: "I stand at the left edge of your screen". So two computers stand opposite each other after one answer.
+
+| Body field | Type | Notes |
+|---|---|---|
+| `edge` | string | `left`, `right`, `top`, `bottom`, or `none`: I stand nowhere. The sender turns its own edge round. The packet is ignored if it is anything else. |
+| `chosen` | boolean | Whether somebody chose it at the sender since both agreed last. Missing or anything else: `false` |
+
+- **It is about the sender and the receiver only.** It names nobody, and no third computer ever moves. If another one stands at that
+  edge, nothing happens until the edge is free.
+- **It gives no right.** It is sent and taken only while the other one may use `kvm-send` or `kvm-receive`. Without that, and with a
+  lock of the administrator on both features, it is not listed and is dropped. An older version does not list it: it is told nothing.
+- **When:** at the start of a link, and when the place of the receiver changes at the sender. There is no answer to it as such.
+- **Who follows whom:** each side keeps one mark for the other one, `placeFollows` in its trust file. Only a packet with
+  `chosen` moves anybody, and only at a side that follows.
+
+  | What happens | The mark here | The mark there |
+  |---|---|---|
+  | They are paired | follows | follows |
+  | Somebody chooses a place here, or takes it away | chosen, and it is told with `"chosen": true`, also if it fits what the other side told last: that may be old by now | follows: it takes the opposite, and tells that with `"chosen": false` |
+  | A side hears the edge where the other one stands already, or chooses it | follows | follows, as it hears the same |
+  | Both choose at the same moment, and it does not fit | chosen: nothing moves | chosen: nothing moves |
+  | Then somebody chooses here what was told | follows | follows, as it hears that it fits |
+  | Both choose what the other one had told, at the same moment | follows, and it does not fit: nothing moves | the same |
+
+  So once both agree, the next choice counts, on whichever side it is made. An app can say that two choices differ: the
+  service gives it what was told, in `told` of the command `kvm`.
+- **`none` with `chosen`** takes the place away at a side that follows. That is no choice there, so it follows the next one, too.
+- **Paired with an older version:** its trust files have no mark. That counts as chosen, so no old place moves by itself. An older version ignores the field.
+- **Not now:** while a pointer is away or a guest is here, a place waits until everybody is home. The place of one device follows at most 6 times in a minute, and
+  3 times in 10 minutes where the desktop can ask somebody for it (GNOME and KDE). Then it waits, and the last word counts. After a no the desktop
+  is not asked again for it.
+- **At most 30 new places of one device in 60 s** count, the rest is ignored. A new link does not start the time again.
 
 ### Session packets (TLS)
 

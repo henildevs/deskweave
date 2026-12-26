@@ -57,6 +57,7 @@ Commands:
   feature off <word>                Take a feature away from all devices
   feature on|off mdns               Turn finding devices by mDNS on or off
   feature on|off icon               Turn the icon in the panel or menu bar on or off
+  feature on|off arrivals           Turn the pop-ups about computers that go or are back on or off
   login [on|off]                    Show or choose whether deskweaved starts when you log in
   pause on|off                      Turn everything off for now, or on again
 With a phone:
@@ -1493,6 +1494,7 @@ mod tests {
              be-controlled (off)\n\
              mdns          (on)\n\
              icon          (on)\n\
+             arrivals      (on)\n\
              Fits none of your devices: notifications"
         );
         // An administrator looks here whether a lock works.
@@ -1508,11 +1510,11 @@ mod tests {
              be-controlled (not built in)\n\
              notifications (locked off)\n\
              mdns          (on)\n\
-             icon          (on)"
+             icon          (on)\n\
+             arrivals      (on)"
         );
         let nobody = who_may(&list(&[]), &devices[2..]).expect("lines");
-        let lines =
-            "mdns          (on)\nicon          (on)\nNo device is paired yet for: clipboard, files";
+        let lines = "mdns          (on)\nicon          (on)\narrivals      (on)\nNo device is paired yet for: clipboard, files";
         assert!(nobody.starts_with(lines), "{nobody}");
 
         // A name cannot look like a state, and devices with one name can be told apart.
