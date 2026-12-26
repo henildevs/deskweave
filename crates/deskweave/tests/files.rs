@@ -4127,7 +4127,7 @@ fn a_file_that_is_stopped_while_it_is_saved_is_whole() {
         (
             &json!("cancelled"),
             &json!("unanswered"),
-            &json!("it was stopped, but the last file may have arrived")
+            &json!("it was stopped, but one file may have arrived")
         )
     );
     wait_until("it is saved", || newest(&b)["state"] == "done");
@@ -4344,7 +4344,8 @@ fn end_like(sender: &Device, content: &[u8], end: End) -> Option<Tls> {
     wait_until("all is read", || {
         let newest = &sender.computer.transfers()[0];
         let is_folder = newest["bytes"].is_null();
-        is_folder || newest["bytesDone"] == content.len() || newest["state"] != "running"
+        let is_over = ["done", "failed"].map(|state| newest["state"] == state);
+        is_folder || newest["bytesDone"] == content.len() || is_over.contains(&true)
     });
     if end == End::Half {
         let half = stream.sock.shutdown(std::net::Shutdown::Write);
