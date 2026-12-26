@@ -309,10 +309,14 @@ impl KvmManager {
         let Some(desktop) = self.desktop().filter(|d| d.token.is_saved()) else {
             return;
         };
+        let mut packet = packet.clone();
+        // What `handle_packet` reads of it. The rest can be long.
+        let read = ["route", "edge", "position", "files", "capsLock"];
+        packet.body.retain(|key, _| read.contains(&key.as_str()));
         let knock = Knock {
             device: device.to_owned(),
             route,
-            packet: packet.clone(),
+            packet,
             until: now + KEEP,
         };
         let before = self.again.knock.replace(knock);
@@ -1007,6 +1011,21 @@ mod tests {
             home.rig.mgr.handle_ctl(opened).await;
             assert!(home.rig.mgr.is_active());
             assert_eq!(home.rig.sent(), [back(1, "not_now")]);
+        });
+    }
+
+    #[test]
+    fn of_who_waits_only_what_is_read_is_kept() {
+        try_all(async {
+            let mut home = Home::new(|_| ()).await;
+            home.ends(true, PORTAL_GONE).await;
+            let mut body = enter(1);
+            (body["files"], body["capsLock"]) = (json!(2), json!(true));
+            let kept = body.clone();
+            body["other"] = json!("long");
+            home.rig.packet(ENTER, body).await;
+            let knock = home.rig.mgr.again.knock.as_ref().expect("it waits");
+            assert_eq!(Json::Object(knock.packet.body.clone()), kept);
         });
     }
 
