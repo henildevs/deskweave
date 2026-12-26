@@ -5,7 +5,7 @@ mod made_up;
 mod measure;
 
 use deskweave_ui::state::{COLOURS, Known, Open, Other, Step, Theme, Undo, view};
-use deskweave_ui::{Act, App, Do, Drag, Page, Place, Switch, show, words};
+use deskweave_ui::{Act, App, Do, Drag, Look, Page, Place, Switch, show, words};
 use i_slint_backend_testing::{ElementHandle, mock_elapsed_time};
 use measure::{Case, Rect, SIZES, contrast, near, open, open_this, words_in};
 use slint::platform::{Key, WindowEvent};
@@ -843,7 +843,8 @@ fn nothing_moves_when_files_come() {
     }
 }
 
-/// One ring and one invitation, where the files go: at the device, or at its open side. None where nothing can go.
+/// One ring on the map and one invitation there, at the device that gets the files. Its open side says it, too. None where
+/// nothing can go.
 #[test]
 fn only_who_gets_the_files_invites() {
     // The situation, if Deskweave is paused, over which screen of the map; then the rings on the map, the
@@ -853,7 +854,7 @@ fn only_who_gets_the_files_invites() {
         ("drag", false, Some(2), (1, 0, 1)),
         ("drag", true, None, (0, 0, 0)),
         ("drag", true, Some(2), (0, 0, 0)),
-        ("drag-side", false, None, (0, 1, 1)),
+        ("drag-side", false, None, (1, 1, 2)),
         ("drag-side", false, Some(1), (1, 0, 1)),
         ("drag-side", false, Some(2), (1, 0, 1)),
         ("drag-side", false, Some(4), (0, 0, 0)),
@@ -874,6 +875,69 @@ fn only_who_gets_the_files_invites() {
             expected,
             "{name}, paused: {paused}, over {over:?}"
         );
+    }
+}
+
+/// Whatever page of a device is open: what falls beside all devices goes to it, and exactly one ring says so, for a
+/// phone in the row below. The keyboard has none meanwhile.
+#[test]
+fn where_files_go_there_is_one_ring() {
+    for theme in [Theme::Light, Theme::Dark] {
+        for (name, to) in [
+            ("drag", "mac"),
+            ("drag", "phone"),
+            ("device", "mac"),
+            ("edit", "mac"),
+            ("forget", "mac"),
+            ("message", "phone"),
+            ("phone", "phone"),
+        ] {
+            let (mut known, on) = made_up::situation(name).unwrap();
+            known.drag = Some(to.into());
+            let c = open_this(name, &known, &on, theme, (1060, 640));
+            let drag = c.app.global::<Drag>();
+            c.drag(LogicalPosition::new(-1.0, -1.0));
+            let main = c.app.global::<Look>().get_plain().main;
+            let main = [main.red(), main.green(), main.blue()];
+            // The ring of a screen, and which one of the row has one, with its colour.
+            let rings = || {
+                let shot = c.app.window().take_snapshot().unwrap();
+                let at = |r: &Rect| {
+                    let (x, y) = (r.x + 1.0, r.middle().y);
+                    let p = shot.as_slice()[y as usize * shot.width() as usize + x as usize];
+                    [p.r, p.g, p.b]
+                };
+                let map = c.by_id("Standing::ring");
+                let row = c.by_id("Map::lying");
+                let map: Vec<_> = map.iter().map(|e| at(&Rect::of(e))).collect();
+                let surface = c.app.global::<Look>().get_plain().surface;
+                let surface = [surface.red(), surface.green(), surface.blue()];
+                let row = row.iter().map(|e| at(&Rect::of(e)));
+                (
+                    map,
+                    row.map(|p| Some(p).filter(|p| *p != surface))
+                        .collect::<Vec<_>>(),
+                )
+            };
+            let expected = match to {
+                "mac" => (vec![main], vec![None, None]),
+                _ => (vec![], vec![Some(main), None]),
+            };
+            assert_eq!(rings(), expected, "{} to {to}", c.what);
+            // The keyboard is at another device: in the row if the files go to the map, and the other way round.
+            drag.set_over(false);
+            let is_at_another = (0..20).any(|_| {
+                c.key(Key::Tab);
+                let (map, row) = rings();
+                match to {
+                    "mac" => row.iter().any(Option::is_some),
+                    _ => !map.is_empty(),
+                }
+            });
+            assert!(is_at_another, "{}", c.what);
+            drag.set_over(true);
+            assert_eq!(rings(), expected, "{} to {to}, with the keyboard", c.what);
+        }
     }
 }
 
