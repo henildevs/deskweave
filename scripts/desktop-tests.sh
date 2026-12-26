@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the clipboard and input tests on private displays: X11 (Xvfb) and Wayland (headless sway).
+# Runs the clipboard and input tests on private displays: X11 (Xvfb) and Wayland (headless sway and labwc).
 # The groups run side by side; each one's output is printed when all are done.
 set -euo pipefail
 
@@ -43,6 +43,12 @@ fi
 # Else the first displays all try to make it at once, and one of them may end up without its socket.
 mkdir -p -m 1777 /tmp/.X11-unix
 
+# The tests that need no swaymsg run on labwc, too, which has the name of sway for them.
+command -v labwc > /dev/null || { echo "error: labwc is missing" >&2; exit 1; }
+mkdir -p "${OUT}/labwc/config"
+printf '#!/bin/sh\n[ "$1" = --version ] && exec labwc --version\nexec labwc -C %s\n' "${OUT}/labwc/config" > "${OUT}/labwc/sway"
+chmod 755 "${OUT}/labwc/sway"
+
 pids=()
 names=()
 group() {  # group <name> <command...>
@@ -64,6 +70,8 @@ group kvm-capture-x11 env DESKWEAVE_TEST_KVM=x11 \
 group wayland env XDG_RUNTIME_DIR="$OUT" WAYLAND_DISPLAY="$WL_SOCK" SWAYSOCK="$SWAY_SOCK" \
   DESKWEAVE_TEST_CLIPBOARD=wayland DESKWEAVE_TEST_KVM=wayland \
   "${desktop_test[@]}" --test clipboard --test kvm --test kvm_capture "${one_at_a_time[@]}"
+group kvm-labwc env PATH="${OUT}/labwc:$PATH" DESKWEAVE_TEST_KVM=wayland \
+  "${desktop_test[@]}" --test kvm sway_ "${one_at_a_time[@]}" --skip two_screens --skip the_right_screen
 
 failed=0
 for i in "${!pids[@]}"; do

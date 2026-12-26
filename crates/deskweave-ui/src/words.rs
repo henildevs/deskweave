@@ -595,6 +595,10 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             "Another app covers the whole screen",
             "It may be a lock screen, so the pointer stays here. Close that app, then go over the edge again.",
         ),
+        "no_keyboard" => (
+            "Another app keeps the keyboard",
+            "It may be an open menu. Close it, then go over the edge again.",
+        ),
         "not_possible" => (
             "Not possible on this desktop",
             concat!(
@@ -861,6 +865,7 @@ const SHORT: &[(&[&str], &str)] = &[
     ),
     (
         &[
+            "no_keyboard",
             "raised",
             "locked",
             "remote",

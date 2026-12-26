@@ -1711,7 +1711,7 @@ impl Hands {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl PairedPeer {
     fn say(&mut self, packet_type: &str, body: Value) {
         let Value::Object(body) = body else {
@@ -1722,7 +1722,9 @@ impl PairedPeer {
 
     /// The next packet about control. Answers what only asks whether we are there.
     fn next_kvm(&mut self) -> Packet {
+        let end = Instant::now() + Duration::from_secs(10);
         loop {
+            assert!(Instant::now() < end, "only questions whether it is there");
             let packet = self.read_packet();
             if packet.packet_type == packet::TYPE_KVM_PING {
                 let route = packet.body["route"].clone();

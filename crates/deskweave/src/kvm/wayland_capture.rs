@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Derived from TwinDesk (GPL-3.0-only) @ 1004343: linux-helper/src/capture.c
 
-//! Input capture on Wayland: with `edge_portal.rs` on GNOME and KDE, and else with Lan Mouse's
-//! `input-capture` through layer-shell (Hyprland, sway and other wlroots, KDE 5.27). The pointer is taken as soon as it touches an edge, so until a push has crossed,
-//! everything here must be ready to give it back.
+//! Input capture on Wayland: with `edge_portal.rs` on GNOME and KDE, with `edge_strips.rs` on sway and others with a layer shell,
+//! and else with Lan Mouse's `input-capture` (KDE 5.27). The pointer is taken as soon as it touches an edge, so until a push has
+//! crossed, everything here must be ready to give it back.
 
 use std::mem::ManuallyDrop;
 use std::pin::Pin;
@@ -27,6 +27,7 @@ use super::carry::{Files, Taking};
 use super::crossing::{Held, PUSH_GAP, outward};
 #[cfg(feature = "kvm-portal")]
 use super::edge_portal::Portal;
+use super::edge_strips::Strips;
 #[cfg(feature = "drag")]
 use super::keys::KEY_ESC;
 use super::keys::repeats;
@@ -255,6 +256,7 @@ pub enum Told {
 enum Inner {
     #[cfg(feature = "kvm-portal")]
     Portal(Box<Portal>),
+    Strips(Box<Strips>),
     Library(Box<Library>),
 }
 
@@ -366,6 +368,12 @@ impl WaylandCapture {
         {
             return Ok(Self::on(&desktop, Inner::Portal(Box::new(portal))));
         }
+        if !is_on(&desktop, "GNOME") && !is_on(&desktop, "KDE") {
+            let strips = Strips::open().await;
+            if let Some(strips) = strips.map_err(|e| Reason::new("not_possible", e))? {
+                return Ok(Self::on(&desktop, Inner::Strips(Box::new(strips))));
+            }
+        }
         // Layer-shell, which asks nobody.
         let inner = InputCapture::new(None).await.map_err(|e| {
             let text = if cfg!(feature = "kvm-portal") {
@@ -381,7 +389,7 @@ impl WaylandCapture {
 
     fn on(desktop: &str, inner: Inner) -> Self {
         let ask = match inner {
-            Inner::Library(_) => None,
+            Inner::Strips(_) | Inner::Library(_) => None,
             #[cfg(feature = "kvm-portal")]
             Inner::Portal(_) => asks_home(desktop),
         };
@@ -425,6 +433,10 @@ impl WaylandCapture {
         }
     }
 
+    pub fn has_portal(&self) -> bool {
+        !matches!(self.inner, Inner::Strips(_))
+    }
+
     pub async fn watch(&mut self, watch: &Watch) -> Result<(), String> {
         self.watch = watch.clone();
         let edges = edges(watch);
@@ -432,6 +444,10 @@ impl WaylandCapture {
             #[cfg(feature = "kvm-portal")]
             Inner::Portal(portal) => {
                 portal.watch(edges);
+                Ok(())
+            }
+            Inner::Strips(strips) => {
+                strips.watch(edges, watch.needs_key);
                 Ok(())
             }
             Inner::Library(library) => library.watch(&edges).await,
@@ -445,6 +461,11 @@ impl WaylandCapture {
         }
         if self.asking.is_some() {
             return Err("the desktop has not said whether something is dragged".to_owned());
+        }
+        if let Inner::Strips(strips) = &mut self.inner
+            && !strips.cross()
+        {
+            return Err("the pointer has left the edge".to_owned());
         }
         self.mode = Mode::Driving;
         if self.held.button {
@@ -472,7 +493,7 @@ impl WaylandCapture {
         match &mut self.inner {
             #[cfg(feature = "kvm-portal")]
             Inner::Portal(portal) => portal.come_home_at(self.edge, position),
-            Inner::Library(_) => _ = position,
+            Inner::Strips(_) | Inner::Library(_) => _ = position,
         }
         self.release().await;
     }
@@ -482,6 +503,7 @@ impl WaylandCapture {
         match &self.inner {
             #[cfg(feature = "kvm-portal")]
             Inner::Portal(portal) => portal.place(),
+            Inner::Strips(strips) => strips.place(),
             Inner::Library(_) => None,
         }
     }
@@ -491,6 +513,7 @@ impl WaylandCapture {
         match &self.inner {
             #[cfg(feature = "kvm-portal")]
             Inner::Portal(portal) => portal.is_locked(),
+            Inner::Strips(_) => false,
             Inner::Library(_) => false,
         }
     }
@@ -499,12 +522,13 @@ impl WaylandCapture {
         match &self.inner {
             #[cfg(feature = "kvm-portal")]
             Inner::Portal(portal) => portal.is_away(),
+            Inner::Strips(strips) => strips.is_away() || matches!(self.mode, Mode::Looking(..)),
             Inner::Library(_) => matches!(self.mode, Mode::Looking(..)),
         }
     }
 
-    /// The computer that drives this one is about to send something, so a push here ends. With the portal it waits until home
-    /// has the input. With the library, on sway and its like, its first motion or key can get lost, and a key can hang.
+    /// The computer that drives this one is about to send something, so a push here ends. With our own code it waits until home
+    /// has the input. With the library its first motion or key can get lost, and a key can hang.
     pub async fn injected(&mut self) {
         if matches!(self.mode, Mode::Looking(..)) {
             return; // It waits.
@@ -539,6 +563,7 @@ impl WaylandCapture {
         match &mut self.inner {
             #[cfg(feature = "kvm-portal")]
             Inner::Portal(portal) => portal.release(inside),
+            Inner::Strips(strips) => strips.release(),
             Inner::Library(library) => library.release().await,
         }
     }
@@ -677,6 +702,7 @@ impl WaylandCapture {
                 match &mut self.inner {
                     #[cfg(feature = "kvm-portal")]
                     Inner::Portal(portal) => portal.next().await,
+                    Inner::Strips(strips) => strips.next().await,
                     Inner::Library(library) => library.next().await,
                 }
             };
@@ -766,7 +792,11 @@ impl WaylandCapture {
                 #[cfg(feature = "drag")]
                 Ok(Told::Home) if self.drag.ending.is_some() => self.drag(DragSeen::Home).await,
                 Ok(Told::Lost) if self.mode == Mode::Driving => {
-                    Some(Captured::Lost("the desktop took the input back".into()))
+                    let is_refused = matches!(&self.inner, Inner::Strips(s) if s.is_refused());
+                    Some(Captured::Lost(match is_refused {
+                        true => Reason::new("no_keyboard", "another program has the keyboard"),
+                        false => "the desktop took the input back".into(),
+                    }))
                 }
                 Ok(Told::Lost) => {
                     self.release().await;
@@ -922,6 +952,11 @@ impl WaylandCapture {
         };
         if may_push && !self.is_locked() {
             self.mode = Mode::Pushing(edge, now + PUSH_GAP);
+            if self.watch.needs_key
+                && let Inner::Strips(strips) = &mut self.inner
+            {
+                strips.take_keys();
+            }
             match &mut self.strip {
                 Some((at, _, until)) if *at == edge => {
                     if self.trust.proven {
@@ -1023,6 +1058,8 @@ impl WaylandCapture {
         match self.inner {
             #[cfg(feature = "kvm-portal")]
             Inner::Portal(portal) => portal.close().await,
+            // The desktop gives all of it back when the connection ends.
+            Inner::Strips(_) => {}
             Inner::Library(library) => library.close(self.ended).await,
         }
     }
@@ -1754,6 +1791,16 @@ mod tests {
                 assert_eq!(desk.given_back(), Some(home));
             }
         });
+    }
+
+    /// It goes another way to the desktop than what the strip gives back, so it could be there first.
+    #[tokio::test]
+    async fn what_the_other_computer_sends_waits_until_the_strip_has_given_all_back() {
+        let strips = crate::kvm::edge_strips::tests::that_gave_back().await;
+        let mut c = WaylandCapture::with(Inner::Strips(Box::new(strips)), None);
+        assert!(c.is_away());
+        assert_eq!(c.next().await, Captured::Home);
+        assert!(!c.is_away());
     }
 
     #[cfg(feature = "kvm-portal")]

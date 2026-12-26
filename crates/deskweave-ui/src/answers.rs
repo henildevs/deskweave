@@ -307,9 +307,10 @@ pub fn has_told(all: &Value, device: &Value) -> bool {
 }
 
 /// What ended it, or why it did not even begin, or the files stayed here. And whether that lies with this computer.
-const ENDS: [(&str, bool); 24] = [
+const ENDS: [(&str, bool); 25] = [
     ("password_field", true),
     ("covered", true),
+    ("no_keyboard", true),
     ("too_many", false),
     ("is_folder", false),
     ("cannot_read", false),
@@ -1281,7 +1282,7 @@ mod tests {
             let is_here = ["_here", "_home"].iter().any(|end| why.ends_with(end));
             assert_eq!(
                 ours,
-                is_here || ["password_field", "covered"].contains(&why),
+                is_here || ["password_field", "covered", "no_keyboard"].contains(&why),
                 "{why}"
             );
             kinds.push(("kvm", end(why), ours));
@@ -1376,6 +1377,7 @@ mod tests {
         for why in [
             "password_field",
             "covered",
+            "no_keyboard",
             "peer_refused",
             "drag_no_file",
             "drag_cross_key",

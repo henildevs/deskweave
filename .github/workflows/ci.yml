@@ -317,12 +317,12 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: /tmp/apt-cache-linux
-          key: ubuntu-24.04-apt-v2-xvfb-xclip-sway-wl-clipboard-xdotool-x11utils-xserverutils-xterm-dbus
+          key: ubuntu-24.04-apt-v2-xvfb-xclip-sway-labwc-wl-clipboard-xdotool-x11utils-xserverutils-xterm-dbus
       - name: Install clipboard and KVM test packages
         run: |
           sudo rm -f /var/lib/man-db/auto-update
           mkdir -p /tmp/apt-cache-linux/partial
-          PKGS="xvfb xclip sway wl-clipboard xdotool x11-utils x11-xserver-utils xterm dbus-daemon"
+          PKGS="xvfb xclip sway labwc wl-clipboard xdotool x11-utils x11-xserver-utils xterm dbus-daemon"
           if [[ "${{ steps.apt-cache.outputs.cache-hit }}" != "true" ]]; then
             sudo apt-get update -o Acquire::Retries=3
             sudo apt-get install -y --download-only --no-install-recommends \
@@ -376,12 +376,12 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: /tmp/apt-cache-linux
-          key: ubuntu-24.04-apt-v2-xvfb-xclip-sway-wl-clipboard-xdotool-x11utils-xserverutils-xterm-dbus
+          key: ubuntu-24.04-apt-v2-xvfb-xclip-sway-labwc-wl-clipboard-xdotool-x11utils-xserverutils-xterm-dbus
       - name: Install clipboard and KVM test packages
         run: |
           sudo rm -f /var/lib/man-db/auto-update
           mkdir -p /tmp/apt-cache-linux/partial
-          PKGS="xvfb xclip sway wl-clipboard xdotool x11-utils x11-xserver-utils xterm dbus-daemon"
+          PKGS="xvfb xclip sway labwc wl-clipboard xdotool x11-utils x11-xserver-utils xterm dbus-daemon"
           if [[ "${{ steps.apt-cache.outputs.cache-hit }}" != "true" ]]; then
             sudo apt-get update -o Acquire::Retries=3
             sudo apt-get install -y --download-only --no-install-recommends \

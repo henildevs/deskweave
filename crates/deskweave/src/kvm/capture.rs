@@ -81,6 +81,8 @@ pub struct Watch {
     pub driven: bool,
     /// Meanwhile: where a hand here can end that, on Wayland, which shows it only at an edge.
     pub hand: Vec<Edge>,
+    /// A key has to be held to cross.
+    pub needs_key: bool,
 }
 
 pub enum Capture {
@@ -177,9 +179,18 @@ impl Capture {
         self.reason().is_none()
     }
 
-    /// Whether the edge back must stay watched after the pointer went home: on Wayland each new
-    /// one can bring another question to the user.
+    /// Whether the edge back must stay watched after the pointer went home: a portal can ask the user about each new
+    /// one. A strip there would take the clicks on the last pixel.
     pub fn keeps_back_edge(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if let Self::Wayland(c) = self {
+            return c.has_portal();
+        }
+        self.is_wayland()
+    }
+
+    /// Whether a push while this computer is controlled is one of the hand here.
+    pub fn is_wayland(&self) -> bool {
         #[cfg(test)]
         if let Self::Recording(r) = self {
             return r.is_wayland.get();

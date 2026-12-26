@@ -32,9 +32,9 @@ if [[ $2 == gnome ]]; then
     --method org.freedesktop.DBus.Mock.AddProperty "$gdm.Manager" Version "<'51.0'>"
   exec runuser -u tester -- /scripts/gnome-desktop-test.sh /weave
 fi
-install sway wl-clipboard dbus-daemon xorg-x11-server-Xvfb xclip xdotool setxkbmap xrandr xsetroot xprop xwininfo xterm procps-ng findutils util-linux \
+install sway labwc wl-clipboard dbus-daemon xorg-x11-server-Xvfb xclip xdotool setxkbmap xrandr xsetroot xprop xwininfo xterm procps-ng findutils util-linux \
   shadow-utils mesa-dri-drivers xkeyboard-config
-rpm -q sway wl-clipboard
+rpm -q sway labwc wl-clipboard
 useradd -m tester
 # The tests are built already, and there is no cargo here.
 cat > /usr/local/bin/cargo <<'X'

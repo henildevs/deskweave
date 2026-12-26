@@ -1260,28 +1260,22 @@ fn capture_8_wayland_layer_shell() {
     let (mut a, b) = pair(DaemonOptions::default(), DaemonOptions::default());
     let sent = status(&a);
     assert_eq!(sent["capture"], "wayland", "{sent}");
-    wait_until("a surface at the edge", || {
-        a.stderr_text()
-            .contains("adding capture for position right")
+    wait_until("a strip at the edge", || {
+        a.stderr_text().contains("a strip at the right edge")
     });
     let threads = || {
         let pid = a.pid().expect("pid");
         let tasks = std::fs::read_dir(format!("/proc/{pid}/task")).expect("tasks");
         tasks.count()
     };
-    // Looking for the portal, zbus lets tokio start one that ends after 10 s without work.
-    let start = Instant::now();
-    while threads() > 1 {
-        assert!(start.elapsed() < ms(12_000), "{} threads", threads());
-        sleep(ms(100));
-    }
+    assert_eq!(threads(), 1);
     assert!(a.ipc_call("status", Map::new()).ok);
     a.choose("deny", &b.device_id, &["control"]);
     assert_eq!(status(&a)["capture"], "none");
     assert!(a.stop().success());
 }
 
-/// `input-capture` reads the socket in a loop of its own, which must end with the compositor.
+/// The capture ends with the compositor, and the app goes on.
 #[test]
 fn capture_the_compositor_ends() {
     if !mode_is("capture_the_compositor_ends", "wayland") {
@@ -1436,9 +1430,8 @@ fn wayland_cross_and_come_home() {
     let (a, b) = pair(DaemonOptions::default(), DaemonOptions::default());
     assert_eq!(status(&a)["capture"], "wayland");
     b.signal("-STOP");
-    wait_until("a surface at the edge", || {
-        a.stderr_text()
-            .contains("adding capture for position right")
+    wait_until("a strip at the edge", || {
+        a.stderr_text().contains("a strip at the right edge")
     });
     sleep(ms(300));
     for round in 0..2 {
