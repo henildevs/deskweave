@@ -796,10 +796,7 @@ pub fn why_ready(names: &[String]) -> String {
         return format!("{nobody} A sign for sharing goes away in a few minutes.");
     }
     let names = names.iter().map(|n| the(n)).collect::<Vec<_>>().join(", ");
-    format!(
-        "{nobody} Your desktop may show a sign for sharing, as {} is ready for {names}.",
-        name!()
-    )
+    format!("{nobody} A sign for sharing means that it is ready for {names}.")
 }
 pub const NAME: &str = "Name";
 pub const OTHERS_SEE: &str = "Others see this name";
