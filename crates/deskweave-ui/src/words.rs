@@ -114,9 +114,9 @@ pub const OLDER: &str = concat!(
     name!(),
     " is older there and does not hear it from here."
 );
-pub const BOTH_DIFFER: &str = "Both sides differ";
-pub fn differ_why(there: &str, here: &str) -> String {
-    format!("There, somebody chose that it stands {there}. Here it stands {here}.")
+pub const BOTH_DIFFER: &str = "They do not agree";
+pub fn differ_why(it: &str, there: &str, here: &str) -> String {
+    format!("{} says it is {there}. Here it is {here}.", apart(it))
 }
 pub fn put_it(place: &str) -> String {
     format!("Put it {place}")
@@ -828,6 +828,7 @@ pub fn short(title: &str) -> &str {
     };
     match title {
         LOCKED => "Scroll Lock is on",
+        BOTH_DIFFER => "Place differs there",
         EMERGENCY => "Mouse is off",
         NO_MOUSE => "No mouse there",
         CAME_BACK => POINTER_BACK,

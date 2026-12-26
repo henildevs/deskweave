@@ -1007,9 +1007,45 @@ mod tests {
         // The map says it, too. Not while a pointer is away: then the place there only waits.
         desk.all["kvm"]["neighbours"] = json!({ "right": "b" });
         let line = |desk: &Desk| view(&desk.known(), &Open::Map).devices[1].line.to_string();
-        assert_eq!(line(&desk), w::BOTH_DIFFER);
+        assert_eq!(line(&desk), w::short(w::BOTH_DIFFER));
         (desk.all["kvm"]["state"], desk.all["kvm"]["device"]) = (json!("driving"), json!("b"));
         assert_eq!(line(&desk), "");
+    }
+
+    /// Whoever reads it knows at once who says what, and the button says what it does.
+    #[test]
+    fn who_says_what_is_clear_in_all_directions() {
+        let turned = ["right", "left", "bottom", "top"];
+        for (i, (there, here)) in ["left", "right", "top", "bottom"]
+            .into_iter()
+            .zip(turned)
+            .enumerate()
+        {
+            let mut desk = beside_with(json!({ "kvm-send": "on" }));
+            desk.first()["name"] = json!("MacBook");
+            desk.first()["offers"] = json!(["control"]);
+            desk.first()["theyAllow"] = json!(["kvm-send"]);
+            let mut kvm = json!({ "neighbours": {}, "told": { "b": there } });
+            kvm["neighbours"][here] = json!("b");
+            desk.all["kvm"] = kvm;
+            let known = desk.known();
+            let problem = known
+                .device("b")
+                .and_then(|d| d.problem.clone())
+                .expect("they differ");
+            let words = [
+                ("on the left", "on the right"),
+                ("on the right", "on the left"),
+                ("above", "below"),
+                ("below", "above"),
+            ][i];
+            let says = format!(
+                "\u{2068}MacBook\u{2069} says it is {}. Here it is {}.",
+                words.0, words.1
+            );
+            assert_eq!(problem.text, says);
+            assert_eq!(problem.press.text, format!("Put it {}", words.0));
+        }
     }
 
     /// The other one may come over first. Then this page says how to get this computer back, and goes on after it.

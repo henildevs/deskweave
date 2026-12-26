@@ -46,7 +46,7 @@ export struct Problem { title: string, text: string, press: Press,
 // A side of this computer, while somebody is asked where the other one stands. `name`: who is there already.
 export struct Spot { place: Place, name: string, press: Press }
 export struct Part {
-    // `only-name`: this half has nothing to say, it is there for the picture.
+    // `only-name`: this half has nothing to say, it is there for the picture. In a narrow window its name is left out.
     from: string, title: string, only-name: bool, text: string, tone: Tone, code: string, pointer: bool, time: float,
     // What was copied last there, if it can be seen.
     picture: image,

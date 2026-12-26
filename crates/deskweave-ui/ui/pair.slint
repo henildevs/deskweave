@@ -78,7 +78,7 @@ export component Pair inherits Rectangle {
         padding: root.m;
         padding-top: root.narrow ? 18px : 26px;
         gap: root.narrow ? 14px : 20px;
-        part: root.right;
+        part: root.narrow && root.right.only-name ? { title: "" } : root.right;
         ours: root.left.tone;
         ink: root.ink;
         narrow: root.narrow;

@@ -1229,6 +1229,8 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
             ..said(&*stops.title, &*stops.text)
         };
         right = said(w::shown(&other.name), "");
+        // Its sentence begins with the name.
+        right.said.only_name = stops.press.act == Act::Place;
     }
     right.said.tone = match step {
         Step::Looking | Step::Differs(..) | Step::Stopped(..) => Tone::None,

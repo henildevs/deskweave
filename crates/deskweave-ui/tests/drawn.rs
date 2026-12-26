@@ -597,6 +597,7 @@ fn every_problem_has_room_on_the_map() {
         words::NO_MOUSE,
         words::CAME_BACK,
         words::EMERGENCY,
+        words::BOTH_DIFFER,
     ];
     // The smallest window, and the lowest ones on both sides of each width where the map changes.
     let low = [380, 659, 660, 740, 741, 860, 861].map(|w| (w, 480));

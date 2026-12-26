@@ -344,7 +344,7 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
         "try-differ" | "both-differ" => {
             let place = w::PLACES[0];
             let mut problem = wrong(w::BOTH_DIFFER, &w::put_it(place))?;
-            problem.text = w::differ_why(place, w::PLACES[1]).into();
+            problem.text = w::differ_why(it, place, w::PLACES[1]).into();
             (problem.press.act, problem.press.of) = (Act::Place, "0".into());
             known.devices[0].problem = Some(problem.clone());
             known.devices[0].stops = Some(problem);
