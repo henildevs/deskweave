@@ -309,6 +309,21 @@ Added later (issue 119). While driven, `Begin` gave the input back at once, so t
 - When it crosses, the session ends first (`return`), and only then `enter` goes out, if the edge leads to a computer that may be
   controlled. Both packets are old, so the other computer needs no new version. For a second it cannot come in again.
 - A window or a file in the hand stays here, as the desktop is asked the same as at home. Files do not cross then.
+- **Added in December 2026: the look.** By the rules above a mouse over there that trembles kept this computer: the push of a hand ended it in 0 of 10
+  tries on GNOME, KDE and sway. Now, when `Begin` comes within those 250 ms, the input stays with us for a moment, and all that the other computer sends waits. So its
+  own motion ends at once, and what still moves after 250 ms is a hand: that ends the control, and the pointer stays here. If nothing moves for 40 ms there is
+  no hand, and the other computer goes on; the next look comes 300 ms after this one began at the earliest. No pixels are compared, so scaling and
+  acceleration do not matter.
+- With a key or a button held over there, or Scroll Lock on, a push now ends the control, too, but does not go over: what is held must be let go here.
+
+| Tried on GNOME 46 and 51.2, KDE 6.8, sway 1.9 (each of them) | Before | Now |
+|---|---|---|
+| The other mouse is still | 10 of 10, 0.28 s | 10 of 10, 0.28 s |
+| It trembles, 3 px every 4 ms | 0 of 10 | 10 of 10, 0.34 to 0.41 s |
+| It makes large moves | 10 of 10, 0.5 to 2.2 s, as it runs out by itself | 10 of 10, 0.39 s |
+| It comes in again as soon as it may | not tried | 10 of 10, 0.6 s at most, and 0.3 s the second time |
+| Nobody here, the other one alone, 4 times 5 minutes | | ended as by a hand: 0 |
+| It goes over and home by itself | | 100 of 100 |
 
 ## Feature switch
 
