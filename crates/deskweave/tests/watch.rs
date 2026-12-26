@@ -183,11 +183,13 @@ fn a_watcher_hears_of_a_batch_whose_next_file_never_came() {
         watcher.hears("files");
         let status = call(&daemon, "files", json!({})).expect("files");
         let batch = &status["transfers"][0];
-        if batch["state"] == "done" {
-            assert_eq!(
-                (&batch["files"], &batch["filesDone"]),
-                (&json!(2), &json!(1))
-            );
+        if !["waiting", "running"]
+            .iter()
+            .any(|state| batch["state"] == *state)
+        {
+            let how = ["state", "why", "files", "filesDone"].map(|key| &batch[key]);
+            let [failed, incomplete] = ["failed", "incomplete"].map(|word| json!(word));
+            assert_eq!(how, [&failed, &incomplete, &json!(2), &json!(1)]);
             break;
         }
     }

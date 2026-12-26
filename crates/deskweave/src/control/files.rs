@@ -2,6 +2,8 @@
 
 use std::io::ErrorKind;
 use std::path::Path;
+#[cfg(all(target_os = "linux", feature = "icon"))]
+use std::path::PathBuf;
 
 use deskweave_core::ipc::{self, ErrorCode};
 use serde_json::{Value, json};
@@ -53,8 +55,39 @@ pub async fn change_folder(app: &AppState, folder: &Value) -> Result<(), Refusal
     Ok(())
 }
 
-/// The `send` command: sends files, folders and links to one device.
+/// The `send` command: sends files, folders and links to one device. `wait`: who asks says how it ends, or
+/// (`false`) hears nothing of it, not even that it cannot be sent.
 pub async fn send_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal> {
+    let sent = send(req, app).await;
+    let wait = req.args.get("wait").and_then(Value::as_bool);
+    let Ok(files) = &app.files else { return sent };
+    match (&sent, wait) {
+        (Ok(sent), Some(true)) => {
+            if let Some(id) = sent["transfer"].as_u64() {
+                files.told(Some(id));
+            }
+        }
+        #[cfg(all(target_os = "linux", feature = "icon"))]
+        (Err(why), Some(false)) => {
+            let device = req.args.get("id").and_then(Value::as_str);
+            let paths = req.args.get("paths").and_then(Value::as_array);
+            let paths = paths.into_iter().flatten().filter_map(Value::as_str);
+            let paths: Vec<PathBuf> = paths.map(PathBuf::from).collect();
+            let count = paths.len() as u64;
+            // The disk may sleep.
+            let folders = move || paths.iter().filter(|path| path.is_dir()).count() as u64;
+            let folders = tokio::task::spawn_blocking(folders).await.unwrap_or(0);
+            let is_known = |id: &&str| app.link_ctx.registry.borrow().trust.get(id).is_some();
+            if let Some(device) = device.filter(is_known).filter(|_| count > 0) {
+                files.refused(device, (count, folders), why.clone());
+            }
+        }
+        _ => {}
+    }
+    sent
+}
+
+async fn send(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal> {
     app.features.check(features::FILES_SEND)?;
     let files = app.files.as_ref().map_err(Clone::clone)?;
     let bad_args = |name| Refusal(ErrorCode::BadArgs, missing(name), None);

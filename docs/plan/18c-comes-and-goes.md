@@ -17,7 +17,7 @@ calm: who only lost the network for a moment, or uses a phone, hears nothing.
 | Mac is shut down, restarted for long, or Weave is quit there | after 15 seconds "“Mac” is not here any more", and later "“Mac” is connected" |
 | Mac falls asleep, its lid is closed, or its network is gone | the same. If it could not say goodbye, it takes about a minute more until Weave knows |
 | Your pointer was on Mac when that happened | at once "Your pointer is back here from “Mac”. The connection was interrupted.", at most once a minute. Then only "“Mac” is connected" |
-| Files from or to it failed since the last message, at most a minute before it went | the next message has one line more: "Some files did not arrive." |
+| Files from or to it failed since the last message, at most a minute before it went | the next message has one line more: "Some files did not arrive." On Linux a message of its own has said it before (21d) |
 | It comes and goes again and again | about each computer one message a minute, with what is true at that moment |
 | Mac restarts Weave after an update | nothing: that takes a few seconds |
 | Weave restarts here | nothing. Who comes more than 15 seconds later is "connected" |
