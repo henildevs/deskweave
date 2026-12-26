@@ -66,6 +66,14 @@ fn follows(d: &DaemonGuard, id: &str) -> Value {
     serde_json::from_str::<Value>(&record).expect("JSON")["placeFollows"].clone()
 }
 
+/// It stands at this edge here, and has said the same, so the next choice counts, whoever makes it. The record alone does
+/// not show that: it can still be the one from before the choice.
+fn agrees(d: &DaemonGuard, id: &str, edge: &str) -> bool {
+    let now = kvm(d, json!({}));
+    let is_here = now["neighbours"] == json!({ edge: id });
+    is_here && now["told"][id] == edge && follows(d, id) == true
+}
+
 fn connect(a: &DaemonGuard, b: &DaemonGuard) {
     let address = format!("127.0.0.1:{}", b.tcp_port);
     let here = |x: &DaemonGuard, y: &DaemonGuard| {
@@ -111,10 +119,10 @@ fn the_other_one_takes_the_opposite_place_and_the_last_choice_counts() {
     place(&a, &idb, "right");
     wait_until("the opposite", || places(&b) == json!({ "left": ida }));
     // Both agree, so it does not matter who chooses the next time.
-    wait_until("agreed", || follows(&a, &idb) == true);
+    wait_until("agreed", || agrees(&a, &idb, "right"));
     place(&b, &ida, "top");
     wait_until("the way back", || places(&a) == json!({ "bottom": idb }));
-    wait_until("agreed again", || follows(&b, &ida) == true);
+    wait_until("agreed again", || agrees(&b, &ida, "top"));
     // Taken away: there, too.
     kvm(&a, json!({ "unplace": idb }));
     wait_until("nowhere", || places(&b) == json!({}));
@@ -161,7 +169,7 @@ fn a_place_that_is_taken_back_at_once_is_a_choice_too() {
     let peer = RawLinkPeer::connect_and_pair(&d, ID, "Laptop");
     place(&d, ID, "right");
     peer.send(&says("right", false));
-    wait_until("agreed", || follows(&d, ID) == true);
+    wait_until("agreed", || agrees(&d, ID, "right"));
     place(&d, ID, "top");
     place(&d, ID, "right");
     let choice = |edge: &str| json!({ "edge": edge, "chosen": true });
@@ -186,10 +194,7 @@ fn two_real_ones_agree_however_fast_somebody_chooses() {
     let fits = |edge: &str| {
         let across = if edge == "right" { "left" } else { "right" };
         wait_until("both agree", || {
-            places(&a) == json!({ edge: idb }) && places(&b) == json!({ across: ida })
-        });
-        wait_until("both follow", || {
-            follows(&a, &idb) == true && follows(&b, &ida) == true
+            agrees(&a, &idb, edge) && agrees(&b, &ida, across)
         });
     };
     place(&a, &idb, "right");
@@ -211,7 +216,7 @@ fn two_that_choose_at_once_do_not_chase_each_other() {
     let (ida, idb) = (a.device_id.clone(), b.device_id.clone());
     place(&a, &idb, "right");
     wait_until("agreed", || {
-        places(&b) == json!({ "left": ida }) && follows(&a, &idb) == true
+        places(&b) == json!({ "left": ida }) && agrees(&a, &idb, "right")
     });
     thread::scope(|both| {
         both.spawn(|| ["top", "right"].map(|edge| place(&a, &idb, edge)));
@@ -238,7 +243,7 @@ fn two_that_give_in_at_once_say_that_they_differ() {
     let peer = RawLinkPeer::connect_and_pair(&d, ID, "Laptop");
     place(&d, ID, "right");
     peer.send(&says("right", false));
-    wait_until("agreed", || follows(&d, ID) == true);
+    wait_until("agreed", || agrees(&d, ID, "right"));
     peer.send(&says("top", false));
     is_read(&d, &peer);
     assert_eq!(
@@ -254,9 +259,9 @@ fn two_that_give_in_at_once_say_that_they_differ() {
         told(&a, &idb) == none && told(&b, &ida) == none
     });
     place(&a, &idb, "right");
-    let agree = || places(&a) == json!({ "right": idb }) && places(&b) == json!({ "left": ida });
-    wait_until("agreed", || agree() && follows(&a, &idb) == true);
-    assert_eq!(told(&a, &idb), "right", "as it stands here");
+    wait_until("agreed", || {
+        places(&b) == json!({ "left": ida }) && agrees(&a, &idb, "right")
+    });
     for edge in ["top", "bottom"] {
         thread::scope(|both| {
             both.spawn(|| place(&a, &idb, edge));
@@ -324,13 +329,15 @@ fn a_flood_of_places_moves_it_a_few_times() {
     let d = start();
     let peer = RawLinkPeer::connect_and_pair(&d, ID, "Laptop");
     peer.send(&says("left", true));
-    wait_until("it follows", || places(&d) == json!({ "left": ID }));
+    let moves = || d.stderr_text().matches("follows what it told").count();
+    wait_until("it follows", || moves() == 1);
+    assert_eq!(places(&d), json!({ "left": ID }));
     let many: Vec<_> = (0..200)
         .map(|i| says(["top", "none", "right"][i % 3], true))
         .collect();
     peer.send_together(&many);
     is_read(&d, &peer);
-    let moved = d.stderr_text().matches("follows what it told").count();
+    let moved = moves();
     assert!((1..=6).contains(&moved), "{moved}");
     // The first one and 29 of these counted.
     assert_eq!(kvm(&d, json!({}))["told"][ID], "none");
