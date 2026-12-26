@@ -275,6 +275,8 @@ struct Batch {
     bytes_done: u64,
     /// The file that moves now.
     name: Option<String>,
+    /// How much of it is not here yet. More than that of a folder, whose sender waits until it is saved.
+    rest: u64,
     received: VecDeque<Received>,
     /// Files that found no room in the queue.
     left_out: u64,
@@ -519,7 +521,7 @@ impl State {
         let Some(batch) = self.batch(id) else {
             return;
         };
-        batch.name = None;
+        (batch.name, batch.rest) = (None, 0);
         batch.last_end = Instant::now();
         match result {
             Ok(received) => {
@@ -568,6 +570,7 @@ fn new_batch(files: u64, bytes: Option<u64>) -> Batch {
         bytes,
         bytes_done: 0,
         name: None,
+        rest: 0,
         received: VecDeque::new(),
         left_out: 0,
         skipped: 0,
@@ -927,10 +930,12 @@ impl Files {
         let name = name.map(|name| name::clean_name(name, false));
         let name = name.unwrap_or_else(|| packet::now_millis().to_string());
         let (files, bytes) = (number_of_files(packet), total_bytes(packet));
-        let goes_on = |s: &Stopped| s.job.goes_on(files, bytes, &name) && Instant::now() < s.until;
-        if state.stopped.get(device).is_some_and(goes_on) {
+        let goes_on =
+            |s: &&mut Stopped| s.job.goes_on(files, bytes, &name) && Instant::now() < s.until;
+        if let Some(stopped) = state.stopped.get_mut(device).filter(goes_on) {
             debug!("files: {device} goes on with what was cancelled here");
             if size != Some(0) {
+                stopped.until = stopped.until.min(self.heard());
                 offer.refuse(peer_ip);
                 state.last_offers.retain(|last| last.device != device);
                 state.last_offers.push(offer);
@@ -1061,6 +1066,7 @@ impl Files {
         if let Some(batch) = state.batch(entry.transfer) {
             batch.waiting = batch.waiting.saturating_sub(1);
             batch.name = Some(entry.name.clone());
+            batch.rest = entry.size.unwrap_or(u64::MAX);
         }
         Some(entry)
     }
@@ -1204,6 +1210,7 @@ impl Files {
             bytes += n;
             if let Some(batch) = self.state.borrow_mut().batch(transfer) {
                 batch.bytes_done += n;
+                batch.rest = batch.rest.saturating_sub(n);
             }
         };
         loop {
@@ -1264,6 +1271,11 @@ impl Files {
         matches!(said, Ok(Ok(())))
     }
 
+    /// The sender hears now that its job was cancelled. After this moment nothing of it is on the way any more.
+    fn heard(&self) -> Instant {
+        Instant::now() + self.batch_gap / 5
+    }
+
     /// Stops a transfer that has not ended. If it comes from a device, all else that the device
     /// sends us now is stopped too.
     pub fn cancel(&self, id: u64) -> Result<(), Refusal> {
@@ -1283,11 +1295,11 @@ impl Files {
                 if let Some((_, batch)) = open
                     && let Some(job) = batch.job.take()
                 {
-                    let mut wait = self.limits.timeout;
-                    if batch.is_idle() {
-                        wait *= SLOW_FILE; // Nobody hears that it was cancelled.
-                    }
-                    let until = Instant::now() + wait;
+                    let until = match batch.rest > 0 {
+                        // Its connection closes, and that ends the job there.
+                        true => self.heard(),
+                        false => Instant::now() + self.limits.timeout * SLOW_FILE,
+                    };
                     state.stopped.insert(device.clone(), Stopped { job, until });
                 }
                 // While something waits or moves, the last file is not here yet.

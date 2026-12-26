@@ -2040,6 +2040,54 @@ fn another_transfer_is_welcome_after_a_cancel() {
     }
 }
 
+/// Those files have the same two totals as what was cancelled, so it could be going on.
+#[test]
+fn the_same_files_in_another_order_are_welcome_after_a_cancel() {
+    let computer = Computer::start(&[]);
+    let phone = computer.device(0);
+    let offer = |id, name| phone.offer_as(id, 1, one_of(3, name));
+    let on_the_way = Duration::from_millis(2100);
+    let cancel = || computer.cancel(&computer.transfers()[0]["id"]);
+    offer(1, "a");
+    finish(phone.accept(), b"1");
+    wait_until("the first file", || computer.names() == ["a"]);
+    offer(2, "b");
+    let call = phone.accept_tcp();
+    cancel();
+    assert!(is_closed(&mut { call }));
+    offer(3, "c");
+    assert!(phone.is_refused());
+    // So the sender knows it, and this is new.
+    thread::sleep(on_the_way);
+    for (id, name) in [(4, "b"), (5, "c"), (6, "a")] {
+        offer(id, name);
+        finish(phone.accept(), b"1");
+    }
+    wait_until("the end", || computer.transfers()[0]["state"] == "done");
+    assert_eq!(computer.names(), ["a", "a 2", "b", "c"]);
+
+    // Also when nothing was refused.
+    offer(7, "a");
+    let call = phone.accept();
+    cancel();
+    drop(call);
+    thread::sleep(on_the_way);
+    offer(8, "c");
+    let mut call = phone.accept();
+    // All of this one is here, so its sender hears nothing. It does when the next one is refused.
+    call.write_all(b"1").expect("write");
+    call.flush().expect("flush");
+    wait_until("its content", || computer.transfers()[0]["bytesDone"] == 1);
+    cancel();
+    thread::sleep(on_the_way);
+    offer(9, "b");
+    assert!(phone.is_refused());
+    thread::sleep(on_the_way);
+    offer(10, "b");
+    finish(phone.accept(), b"1");
+    wait_until("the file", || computer.has("b 2"));
+}
+
 /// The sender still fetches the next file from a cloud drive, for longer than it may be silent.
 #[test]
 fn a_slow_file_does_not_come_after_a_cancel() {

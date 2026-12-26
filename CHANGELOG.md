@@ -8,6 +8,7 @@
   half a minute and then blamed a firewall.
 - When you add files on the phone while others are on their way, and then cancel on the computer, the added ones stay away, too.
 - Cancel now also stops a file that the other computer still fetches from a cloud drive. Before, it came after all if that took longer than half a minute.
+- When you have cancelled files and then send the same ones again in another order, they arrive. Before, they were refused for half a minute.
 
 ## 0.2.1
 
