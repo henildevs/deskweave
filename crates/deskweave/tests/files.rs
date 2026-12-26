@@ -4464,6 +4464,88 @@ fn a_break_between_two_files_ends_what_was_there() {
     assert_eq!(states(), ["done", "failed"]);
 }
 
+/// This computer was restarted between two files, and the sender did not hear of it.
+#[test]
+fn a_file_before_the_first_one_that_was_seen_is_not_here() {
+    let computer = Computer::start(&[]);
+    let mut other = computer.one_that_asks(0);
+    other.offer_place((7, 2), 3, "c");
+    arrives(other.accept());
+    assert_eq!(answer_to(&mut other.asks((7, 1), 2, "b")), Answer::No);
+    // The same when the right was gone for a moment.
+    breaks_off(&computer, &other, 8);
+    other.choose("deny", &["files"]);
+    other.choose("allow", &["files"]);
+    other.offer_place((8, 2), 3, "c");
+    arrives(other.accept());
+    assert_eq!(answer_to(&mut other.asks((8, 1), 2, "b")), Answer::No);
+}
+
+#[test]
+fn a_new_job_with_the_number_of_the_last_one_begins_from_nothing() {
+    let computer = Computer::start(&[]);
+    let other = computer.one_that_asks(0);
+    for (place, name) in [(0, "a"), (1, "b")] {
+        other.offer_place((7, place), 2, name);
+        arrives(other.accept());
+    }
+    other.offer_place((7, 0), 2, "c");
+    arrives(other.accept());
+    assert_eq!(answer_to(&mut other.asks((7, 1), 1, "d")), Answer::GoOn);
+}
+
+#[test]
+fn receiving_that_was_off_forgets_the_job() {
+    let computer = Computer::start(&[]);
+    let mut other = computer.one_that_asks(0);
+    breaks_off(&computer, &other, 7);
+    for on in ["off", "on"] {
+        computer.cli(&["feature", on, "files-receive"]);
+    }
+    other.peer.connect_again(&computer.daemon);
+    assert_eq!(answer_to(&mut other.asks((7, 1), 2, "b")), Answer::No);
+}
+
+/// They become a transfer of their own.
+#[test]
+fn what_waits_behind_a_file_that_breaks_off_may_still_come() {
+    let computer = Computer::start(&[]);
+    let mut other = computer.one_that_asks(0);
+    other.offer_place((7, 0), 2, "a");
+    let first = other.accept();
+    other.offer_place((7, 1), 2, "b");
+    other.sync();
+    drop(first);
+    drop(other.accept());
+    wait_until("both have failed", || {
+        let all = computer.transfers();
+        all.iter().filter(|t| t["state"] == "failed").count() == 2
+    });
+    let newest = computer.wait_for("failed");
+    assert_eq!(newest["restMayCome"], true);
+    // Nobody listens there: that is no stop.
+    let port = std::mem::replace(&mut other.port, free_ports(1));
+    other.offer_place((7, 0), 2, "a");
+    wait_until("it could not be fetched", || {
+        computer.transfers().iter().any(|t| t["why"] == "no_answer")
+    });
+    other.port = port;
+    assert_eq!(answer_to(&mut other.asks((7, 0), 2, "a")), Answer::GoOn);
+}
+
+#[test]
+fn a_new_job_is_welcome_after_a_cancel_also_if_it_looks_like_the_old_one() {
+    let computer = Computer::start(&[]);
+    let other = computer.one_that_asks(0);
+    other.offer_place((7, 0), 2, "a");
+    let mut stream = other.accept();
+    computer.cancel(&computer.wait_for("running")["id"]);
+    assert_eq!(answer_to(&mut stream), Answer::Nothing);
+    other.offer_place((8, 0), 2, "b");
+    arrives(other.accept());
+    assert_eq!(computer.names(), ["b"]);
+}
+
 /// A sender that does not wait for the answer.
 #[test]
 fn a_file_right_behind_a_question_belongs_to_the_rest() {

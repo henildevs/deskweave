@@ -342,6 +342,8 @@ After an answer without "go on" the sender closes the connection. The receiver w
   if it was stopped there.
 - Weave asks for 24 hours after a break, at most once in 2 s, and gives up after 10 breaks in a row without one more file that arrived. A file whose size or time has changed since
   it was chosen, or a folder with other sums, is not sent any more.
+- "Saved already" is said only of a file that this very run of Weave has saved as this place of this job, and only if it has saved all before it. A job whose
+  first file it has not seen is not known.
 - For each device only its last job is remembered, in memory, until its right to send files is taken away. `place` and `job` are compared with that
   one and with nothing else.
 - A file of a job that was stopped here is refused also without a question: the receiver connects and closes at once.
