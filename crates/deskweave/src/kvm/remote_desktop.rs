@@ -67,7 +67,7 @@ impl Token {
         }
     }
 
-    /// Somebody said no, or does not want it to be saved.
+    /// Somebody said no. Where an old one could count, also: it is not to be saved.
     pub(super) fn is_empty(&self) -> bool {
         std::fs::metadata(&self.ours).is_ok_and(|file| file.len() == 0)
     }
@@ -102,7 +102,11 @@ impl Token {
         match take::<String>(started, "restore_token") {
             Some(new) => self.save(&new, used.is_some_and(|(_, is_old)| is_old)),
             // With the one that it was given the next start might ask, by itself.
-            None => self.save("", false),
+            None if self.old.is_some() => self.save("", false),
+            // Nobody said no: see `is_empty`.
+            None => {
+                let _ = std::fs::remove_file(&self.ours);
+            }
         }
     }
 

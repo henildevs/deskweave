@@ -477,6 +477,9 @@ holds changed copies of other people's packages, each with its licence and the r
     Only a KDE whose portal has no such part at all (5.27) is left to the library, which lays strips along the edges there and asks nobody. After a no, or when the portal is silent or gone, nothing else is tried.
     Weave listens to `org.freedesktop.ScreenSaver`: when KDE locks, also by itself, the input goes home, and pushes count again after the unlock. The state is asked for when all else is open, and when that name gets a new owner (KWin has started anew), all is opened again. Who controls the locked computer from another one gets back through the edge as always.
   - On GNOME up to 51.1 and on KDE with version 1 of the InputCapture portal the permission is asked again each time sending is turned on or Weave
-    starts. From GNOME 51.2 on, and on KDE with version 2 of the portal, it is saved (plan 04e, part 3). On KDE (tried on 6.8.4) only if the user ticks the box in the question, which starts without a tick.
+    starts. From GNOME 51.2 on, and on KDE with version 2 of the portal, it is saved (plan 04e, part 3). On KDE (tried on 6.8.4) only if the user ticks the box in the question, which starts without a tick. A yes without
+    the tick is not kept as a no: another computer that controls this one still gets a way home, after the desktop has asked again.
+  - On KDE a no is the answer 1 (tried on 6.7.4 and 6.8.4). The answer 2 means that KWin or KDE's part of the portal has ended. It costs no permission, and with one the opening is tried again up to five times, two seconds
+    apart. Without one it is not, as each try would ask the user.
   - Touchpad gestures with three and four fingers stay on the computer with the touchpad: the
     InputCapture portal has no gestures (plan 04d).

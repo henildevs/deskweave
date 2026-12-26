@@ -332,19 +332,27 @@ fn edges(watch: &Watch) -> Vec<Edge> {
     watch.placed.iter().copied().chain(back).collect()
 }
 
+/// By `XDG_CURRENT_DESKTOP`, for example "ubuntu:GNOME".
+fn is_on(desktop: &str, wanted: &str) -> bool {
+    desktop.split(':').any(|name| name == wanted)
+}
+
+/// See [`WaylandCapture::ask`].
+fn asks_home(desktop: &str) -> Option<Ask> {
+    let ask: Ask = |edge| Box::pin(held_at_home(None, edge, LIMIT));
+    is_on(desktop, "GNOME").then_some(ask)
+}
+
 impl WaylandCapture {
     pub async fn open() -> Result<Self, Reason> {
         info!("kvm: on GNOME and KDE the desktop may ask now whether it may capture the input");
         let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-        let is = |wanted: &str| desktop.split(':').any(|name| name == wanted);
-        let gnome = is("GNOME");
-        let ask: Ask = |edge| Box::pin(held_at_home(None, edge, LIMIT));
-        let ask = gnome.then_some(ask);
+        let ask = asks_home(&desktop);
         #[cfg(feature = "kvm-portal")]
-        if (gnome || is("KDE"))
+        if (is_on(&desktop, "GNOME") || is_on(&desktop, "KDE"))
             && let Ok(bus) = crate::dbus::bus_path()
             && let token = super::remote_desktop::Token::of_capture()?
-            && let Some(portal) = Portal::open(&bus, &token, !gnome).await?
+            && let Some(portal) = Portal::open(&bus, &token, !is_on(&desktop, "GNOME")).await?
         {
             return Ok(Self::with(Inner::Portal(Box::new(portal)), ask));
         }
@@ -1546,9 +1554,10 @@ mod tests {
     #[test]
     fn on_kde_nobody_is_asked_about_a_button_and_no_file_crosses() {
         use crate::kvm::edge_portal::tests::{motion, ready, soon, try_all};
+        assert!(asks_home("ubuntu:GNOME").is_some());
         try_all(async {
             let (desk, portal) = ready("KDE").await;
-            let mut c = WaylandCapture::with(Inner::Portal(Box::new(portal)), None);
+            let mut c = WaylandCapture::with(Inner::Portal(Box::new(portal)), asks_home("KDE"));
             c.watch.open.push(Edge::Right);
             desk.says("Activated", 1, (1920.0, 300.0)).await;
             desk.sends(Some(1), &[motion(4.0)]);

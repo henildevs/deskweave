@@ -91,7 +91,10 @@ def capture(daemon):
 
 
 def saved(daemon):
-    with open(daemon.env["DESKWEAVE_DATA_DIR"] + "/capture.token") as f:
+    path = daemon.env["DESKWEAVE_DATA_DIR"] + "/capture.token"
+    if not os.path.exists(path):
+        return ""
+    with open(path) as f:
         return f.read()
 
 
@@ -198,7 +201,7 @@ def kwin_again(a, far, kwin):
     """KWin starts anew, as after a crash, and KDE is locked after that."""
     kwin.kill()
     kwin.wait()
-    start_kwin()
+    kwin = start_kwin()
     check("KWin starts again: it captures", comes(lambda: capture(a).startswith("wayland") and cross(far, 300) is not None, 40), capture(a))
     lock(True)
     check("KDE is locked: it is home", comes(lambda: not driving(), 5))
@@ -207,6 +210,30 @@ def kwin_again(a, far, kwin):
     check("it is unlocked: the pointer crosses", cross(far, 300) is not None)
     time.sleep(0.6)
     check("and comes home", hand.push(-4, lambda: not driving(), 5))
+    before = saved(a)
+    a.process.terminate()
+    a.process.wait()
+    kwin.kill()
+    kwin.wait()
+    a.start()
+    time.sleep(3)
+    start_kwin()
+    check("Weave starts before KWin: it captures", comes(lambda: capture(a).startswith("wayland"), 20), capture(a))
+    check("with the same permission", before and saved(a) == before)
+
+
+def not_saved(a, id_b, far, linked):
+    """A yes that KDE does not keep is no no: after the end of the portal it asks again, and there is a way back."""
+    a.cli("deny", id_b, "control")
+    a.cli("allow", id_b, "control")
+    answers([ENTER], lambda: capture(a).startswith("wayland"))
+    check("a yes without the tick is not saved", not saved(a))
+    wait("link after another yes", linked)
+    subprocess.run(["pkill", "-9", "-f", PORTAL], check=True)
+    check("the portal ends: no capture", comes(lambda: not capture(a).startswith("wayland"), 5), capture(a))
+    enter(far)
+    answers([ENTER], lambda: capture(a).startswith("wayland"))
+    check("the other computer gets back over the edge", far.push(20, lambda: not driving("B")) or not driving("B"))
 
 
 def main():
@@ -266,6 +293,7 @@ def main():
         check("and crosses again", comes(lambda: cross(far, 300) is not None, 40))
         check("and comes home", hand.push(-4, lambda: not driving(), 5) or not driving())
     kwin_again(a, far, kwin)
+    wait("link after another start", linked)
     check("the pointer crosses", cross(far, 300) is not None)
     subprocess.run(["pkill", "-9", "-f", PORTAL], check=True)
     check("the portal ends: it is home", comes(lambda: not driving(), 5))
@@ -273,6 +301,9 @@ def main():
     a.cli("deny", id_b, "control")
     a.cli("deny", id_b, "be-controlled")
     check("nobody controls anybody: the permission is gone", comes(lambda: not saved(a), 5))
+    a.cli("allow", id_b, "be-controlled")
+    answers([ENTER], lambda: "backend libei" in a.cli("kvm"))
+    not_saved(a, id_b, far, linked)
 
 
 run(main)

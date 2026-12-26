@@ -37,6 +37,9 @@ pub(super) const CALL: Duration = Duration::from_secs(10);
 /// For all that the pointer waits for: giving the input back, and what the portal says about a
 /// capture that has begun already. After that the socket is dropped, and home has the input again.
 pub(super) const RELEASE: Duration = Duration::from_secs(1);
+/// Where an opening on KDE fails, but the permission is there: so often again, and after this time.
+const TRIES: u32 = 5;
+const AGAIN: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 2000 });
 /// So long the desktop's own part of the portal may take to start. If it has not, the portal says why.
 pub(super) const START: Duration = Duration::from_secs(2);
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
@@ -47,6 +50,7 @@ const GNOME: &str = "org.freedesktop.impl.portal.desktop.gnome";
 const KDE: &str = "org.freedesktop.impl.portal.desktop.kde";
 
 pub(super) const PORTAL_ENDED: &str = "the portal of the desktop ended";
+const BROKEN_OFF: &str = "the desktop has not let it, or broke off its question";
 pub(super) const SILENT: &str = "the desktop does not answer";
 /// On GNOME 46 to 48 the input does not come back if GNOME's part of the portal hangs.
 pub const STUCK: &str = "the desktop does not take the mouse back; if it does not come back by itself, press Super+Shift+Escape";
@@ -189,15 +193,15 @@ pub(super) async fn ask(
     timeout(limit, reply).await.unwrap_or(Err(SILENT.into()))
 }
 
-/// What a request has brought, if this is the answer to it. `Err`: somebody or something said no.
-fn response(message: &Message, request: &str) -> Option<Result<Results, ()>> {
+/// What a request has brought, if this is the answer to it. `Err`: 1 when the user said no, 2 when it ended in another way.
+fn response(message: &Message, request: &str) -> Option<Result<Results, u32>> {
     let header = message.header();
     let ours = header.path().is_some_and(|p| p.ends_with(request));
     if !ours || header.member().is_none_or(|m| m != "Response") {
         return None;
     }
     let (code, results) = message.body().deserialize::<(u32, Results)>().ok()?;
-    Some(if code == 0 { Ok(results) } else { Err(()) })
+    Some(if code == 0 { Ok(results) } else { Err(code) })
 }
 
 pub(super) fn take<T: TryFrom<Value<'static>>>(results: &mut Results, name: &str) -> Option<T> {
@@ -294,7 +298,10 @@ pub(super) async fn answer(
             if is_from(&message, portal)
                 && let Some(answer) = response(&message, request)
             {
-                let refused = |()| Reason::new("portal_refused", "the desktop or the user said no");
+                let refused = |code| match code {
+                    2 => Reason::new("portal_refused", BROKEN_OFF),
+                    _ => Reason::new("portal_refused", "the desktop or the user said no"),
+                };
                 return answer.map_err(refused);
             }
         }
@@ -349,13 +356,27 @@ pub(super) async fn connect_input(
     Ok((context, connection, input))
 }
 
+/// Without another reason it is not possible.
+fn possible(e: Reason) -> Reason {
+    let why = e.why.or(Some("not_possible"));
+    Reason { why, ..e }
+}
+
 impl Portal {
     /// Waits as long as the user takes to answer. `None`: not a desktop for this, and nobody was asked.
     pub async fn open(bus: &Path, token: &Token, is_kde: bool) -> Result<Option<Self>, Reason> {
-        Self::connect(bus, token, is_kde).await.map_err(|e| Reason {
-            why: e.why.or(Some("not_possible")),
-            ..e
-        })
+        // KWin or the portal may just be starting again. With a permission nobody is asked, and a no has no permission left.
+        for _ in 0..TRIES {
+            match Self::connect(bus, token, is_kde).await {
+                // One that is silent has had its time.
+                Err(e) if is_kde && e.why.is_none() && e.text != SILENT && token.is_saved() => {
+                    log::debug!("kvm: it is tried again: {}", e.text);
+                }
+                opened => return opened.map_err(possible),
+            }
+            tokio::time::sleep(AGAIN).await;
+        }
+        Self::connect(bus, token, is_kde).await.map_err(possible)
     }
 
     async fn connect(path: &Path, token: &Token, is_kde: bool) -> Result<Option<Self>, Reason> {
@@ -410,6 +431,11 @@ impl Portal {
             Ok(Some((session, input)))
         };
         let opened: Result<_, Reason> = opened.await;
+        let opened = match opened {
+            // On KDE a no is always 1, and this means that KWin or KDE's part of the portal has ended.
+            Err(e) if is_kde && e.text == BROKEN_OFF => Err(BROKEN_OFF.into()),
+            opened => opened,
+        };
         let opened = match opened {
             Err(e) if is_kept => return Err(Self::why_not(path, token, e, is_kde).await),
             opened => opened?,
@@ -984,6 +1010,8 @@ pub(super) mod tests {
         error: &'static str,
         /// What it says to each request. 0 is yes.
         code: u32,
+        /// After so many of them it says yes.
+        soon: usize,
         zones: Vec<(u32, u32, i32, i32)>,
         barriers: Vec<(u32, Line)>,
         given_back: Vec<(u32, (f64, f64))>,
@@ -1004,6 +1032,12 @@ pub(super) mod tests {
         locked: Option<bool>,
         /// The lock changes to this when it gets this call, or this rule.
         meanwhile: Option<(&'static str, bool)>,
+        /// What it is to tell of.
+        rules: Vec<String>,
+        /// The lock screen comes right after it was asked for in vain.
+        comes: bool,
+        /// The portal ends instead of not answering.
+        ends: bool,
         /// The answer about the lock from which on it is locked. 0: none.
         locks_at: usize,
         /// The token that it was given, and the one that it gives.
@@ -1017,6 +1051,11 @@ pub(super) mod tests {
         fn token(&self) -> Token {
             let ours = self.dir.path().join("token");
             Token { ours, old: None }
+        }
+
+        fn is_to_tell(&self, signal: &str, of: &str) -> bool {
+            let is_it = |rule: &String| rule.contains(signal) && rule.contains(of);
+            self.rules.iter().any(is_it)
         }
     }
 
@@ -1119,9 +1158,23 @@ pub(super) mod tests {
 
         /// The screen is locked, or not any more, as this one on the bus says.
         pub async fn locks(&self, who: &'static str, is_locked: bool) {
+            if !self.world.borrow().is_to_tell("ActiveChanged", SAVER) {
+                return;
+            }
             let signal = Message::signal(SAVER_PATH, SAVER, "ActiveChanged").expect("signal");
             let signal = signal.sender(who).expect("sender").build(&is_locked);
             self.bus.send(&signal.expect("signal")).await.expect("send");
+        }
+
+        /// A name on the bus gets or loses its owner, as this one says.
+        async fn owner(&self, who: &'static str, name: &str, old: &str, new: &str) {
+            if !self.world.borrow().is_to_tell("NameOwnerChanged", name) {
+                return;
+            }
+            let signal = Message::signal("/org/freedesktop/DBus", BUS_NAME, "NameOwnerChanged");
+            let signal = signal.expect("signal").sender(who).expect("sender");
+            let signal = signal.build(&(name, old, new)).expect("signal");
+            self.bus.send(&signal).await.expect("send");
         }
 
         async fn answer(&self, call: &Message) {
@@ -1150,9 +1203,14 @@ pub(super) mod tests {
                 let refuses = world.refuses == name
                     || name == "Get" && own.is_empty() && world.portal == 0
                     || early && (!own.is_empty() && name == "Get" || name == "CreateSession");
-                (world.silent == name, refuses, world.error, world.code)
+                let times = world.asked.iter().filter(|a| *a == "Start").count();
+                let code = if times > world.soon { 0 } else { world.code };
+                (world.silent == name, refuses, world.error, code)
             };
             let what = body.deserialize::<&str>().unwrap_or_default();
+            if name == "AddMatch" {
+                self.world.borrow_mut().rules.push(what.into());
+            }
             let meanwhile = self.world.borrow().meanwhile;
             if let Some((_, is_locked)) =
                 meanwhile.filter(|(when, _)| name == *when || what.contains(when))
@@ -1169,6 +1227,9 @@ pub(super) mod tests {
             };
             let refuses = refuses || dead || name == "GetActive" && locked.is_none();
             if silent {
+                if self.world.borrow().ends {
+                    self.owner(BUS_NAME, PORTAL, THEM, "").await;
+                }
                 return;
             }
             if self.world.borrow().stranger && to.as_deref() == Some(THEM) {
@@ -1275,6 +1336,9 @@ pub(super) mod tests {
                 _ => reply(&|m| m.build(&())),
             };
             self.bus.send(&reply).await.expect("send");
+            if name == "GetActive" && self.world.borrow().comes {
+                self.owner(BUS_NAME, SAVER, "", ":1.4").await;
+            }
             if self.world.borrow().stranger && name == "CreateSession" {
                 let path = format!("{REQUEST}weave");
                 let no = Message::signal(path, "org.freedesktop.portal.Request", "Response");
@@ -1459,6 +1523,10 @@ pub(super) mod tests {
             portal: 2,
             locked: Some(false),
             meanwhile: None,
+            rules: Vec::new(),
+            soon: usize::MAX,
+            comes: false,
+            ends: false,
             locks_at: 0,
             came: None,
             gives: Some("new"),
@@ -1548,10 +1616,14 @@ pub(super) mod tests {
                     assert!(!world.asked.contains(&"CreateSession".into()));
                     let file = world.token().ours;
                     let now = std::fs::read_to_string(&file).ok();
-                    let is_new = gives.filter(|_| code == 0);
-                    assert_eq!(now.as_deref(), Some(is_new.unwrap_or("")));
-                    let mode = std::fs::metadata(file).expect("a file").permissions();
-                    assert_eq!(mode.mode() & 0o777, 0o600);
+                    // Only a no leaves an empty file.
+                    let left = if code == 0 { gives } else { Some("") };
+                    assert_eq!(now.as_deref(), left);
+                    assert_eq!(world.token().is_empty(), code != 0);
+                    if left.is_some() {
+                        let mode = std::fs::metadata(file).expect("a file").permissions();
+                        assert_eq!(mode.mode() & 0o777, 0o600);
+                    }
                     saved = now;
                 }
             }
@@ -1594,13 +1666,15 @@ pub(super) mod tests {
                 ("51.2", 0, "ConnectToEIS", Some(false), 0, broken, "new"),
                 ("51.2", 0, "Start", Some(false), 0, broken, "one"),
                 ("51.2", 0, "", None, 0, None, "new"),
+                (PLASMA, 0, "ConnectToEIS", Some(false), 0, broken, "new"),
+                (PLASMA, 0, "Start", Some(false), 0, broken, "one"),
                 // It has no permission that could be kept.
                 ("50.1", 1, "", Some(true), 0, refused, "no file"),
             ] {
                 let (desk, portal) = desk(gnome, |w| {
                     (w.code, w.refuses, w.locked) = (code, refuses, locked);
                     w.locks_at = locks_at;
-                    if gnome == "51.2" {
+                    if gnome != "50.1" {
                         std::fs::write(w.token().ours, "one").expect("write");
                     }
                 })
@@ -1665,6 +1739,54 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn what_ends_kdes_question_is_no_no() {
+        try_all(async {
+            let refused = Some("portal_refused");
+            let broken = Some("not_possible");
+            for (desktop, code, soon, saved, why, asked, left) in [
+                // KWin is there again after a moment.
+                (PLASMA, 2, 3, "one", None, 4, "new"),
+                (PLASMA, 2, 99, "one", broken, 6, "one"),
+                // Without a permission each try would ask the user.
+                (PLASMA, 2, 99, "", broken, 1, ""),
+                (PLASMA, 1, 99, "one", refused, 1, ""),
+                (PLASMA, 1, 99, "", refused, 1, ""),
+                // GNOME may mean a no with each of them.
+                ("51.2", 2, 99, "one", refused, 1, ""),
+            ] {
+                let (desk, portal) = desk(desktop, |w| {
+                    (w.code, w.soon) = (code, soon);
+                    std::fs::write(w.token().ours, saved).expect("write");
+                })
+                .await;
+                let case = format!("{desktop} {code} {soon} {saved}");
+                assert_eq!(portal.err().and_then(|e| e.why), why, "{case}");
+                let world = desk.world.borrow();
+                let starts = world.asked.iter().filter(|a| *a == "Start").count();
+                assert_eq!(starts, asked, "{case}");
+                let now = std::fs::read_to_string(world.token().ours).expect("a file");
+                assert_eq!(now, left, "{case}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_portal_of_kde_that_is_silent_or_ends_is_not_left_to_others() {
+        try_all(async {
+            for (ends, text) in [(false, SILENT), (true, PORTAL_ENDED)] {
+                for (version, call) in [(0, "CreateSession"), (2, "CreateSession2")] {
+                    let (_desk, portal) = desk(PLASMA, |w| {
+                        (w.portal, w.silent, w.ends) = (version, call, ends);
+                    })
+                    .await;
+                    let e = portal.err().expect("an error");
+                    assert_eq!((e.text.as_str(), e.why), (text, Some("not_possible")));
+                }
+            }
+        });
+    }
+
+    #[test]
     fn on_kde_new_edges_are_set_without_another_question() {
         try_all(async {
             let (desk, mut portal) = ready(PLASMA).await;
@@ -1725,18 +1847,20 @@ pub(super) mod tests {
                 let (desk, portal) = desk(PLASMA, none).await;
                 let mut portal = portal.expect("a session").expect("KDE");
                 assert!(!portal.is_locked());
-                let owner = async |from: &'static str, name: &str, new: &str| {
-                    let signal =
-                        Message::signal("/org/freedesktop/DBus", BUS_NAME, "NameOwnerChanged");
-                    let signal = signal.expect("signal").sender(from).expect("sender");
-                    let signal = signal.build(&(name, "", new)).expect("signal");
-                    desk.bus.send(&signal).await.expect("send");
-                };
-                owner(":1.9", SAVER, ":1.4").await;
-                owner(BUS_NAME, SAVER, "").await;
-                owner(BUS_NAME, "org.example.Other", ":1.4").await;
+                desk.owner(":1.9", SAVER, "", ":1.4").await;
+                desk.owner(BUS_NAME, SAVER, ":1.4", "").await;
+                desk.owner(BUS_NAME, PORTAL, "", THEM).await;
                 assert!(timeout(ms(20), portal.next()).await.is_err());
-                owner(BUS_NAME, SAVER, ":1.4").await;
+                desk.owner(BUS_NAME, SAVER, "", ":1.4").await;
+                assert_eq!(soon(portal.next()).await, Ok(Told::Anew));
+
+                // Right after the question.
+                let comes = |w: &mut World| {
+                    none(w);
+                    w.comes = true;
+                };
+                let (_desk, portal) = self::desk(PLASMA, comes).await;
+                let mut portal = portal.expect("a session").expect("KDE");
                 assert_eq!(soon(portal.next()).await, Ok(Told::Anew));
             }
         });
