@@ -712,17 +712,16 @@ impl Registry {
                 && let Some(ref tx) = self.kvm_tx
             {
                 let enter = packet::TYPE_KVM_ENTER;
-                let sends_enter = |d: &DeviceEntry| d.outgoing_capabilities.contains(enter);
-                let is_scaled = |d: &DeviceEntry| {
-                    let lists = [&d.incoming_capabilities, &d.outgoing_capabilities];
-                    lists.iter().any(|l| l.contains(packet::TYPE_KVM_SCALED))
+                let sends = |what: &str| {
+                    let device = self.devices.get(&meta.id);
+                    device.is_some_and(|d| d.outgoing_capabilities.contains(what))
                 };
                 let _ = tx.send(KvmEvent::PeerReady {
                     ways: Ways {
                         takes_enter: self.peer_accepts_packet(&meta.id, enter),
-                        may_control: self.allows(&meta.id, features::KVM_RECEIVE)
-                            && self.devices.get(&meta.id).is_some_and(sends_enter),
-                        is_scaled: self.devices.get(&meta.id).is_some_and(is_scaled),
+                        may_control: self.allows(&meta.id, features::KVM_RECEIVE) && sends(enter),
+                        // Who has it has it in both lists.
+                        is_scaled: sends(packet::TYPE_KVM_SCALED),
                     },
                     device_id: meta.id,
                     peer_ip: meta.addr.ip().to_canonical(),
@@ -1676,6 +1675,24 @@ mod tests {
                 panic!("not ready")
             };
             assert_eq!(ways.may_control, may, "{allow:?} {speaks_it}");
+        }
+    }
+
+    /// An older Weave does not name it.
+    #[cfg(feature = "kvm")]
+    #[test]
+    fn steps_count_scaled_pixels_only_with_a_device_that_says_so() {
+        for allow in ["kvm-receive", "kvm-send"] {
+            for (name, is_scaled) in [
+                (packet::TYPE_KVM_SCALED, true),
+                (packet::TYPE_KVM_ENTER, false),
+            ] {
+                let mut probe = Probe::that_sends([name.to_owned()].into(), &[allow]);
+                let Ok(KvmEvent::PeerReady { ways, .. }) = probe.kvm.try_recv() else {
+                    panic!("not ready")
+                };
+                assert_eq!(ways.is_scaled, is_scaled, "{allow} {name}");
+            }
         }
     }
 

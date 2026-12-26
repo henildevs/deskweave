@@ -20,7 +20,7 @@ use common::peer::RawLinkPeer;
 use common::{DaemonGuard, DaemonOptions, wait_until};
 use deskweave::kvm::receiver::Edge;
 use deskweave::kvm::wayland_held::{self, Home};
-use deskweave::packet::Packet;
+use deskweave::packet::{self, Packet};
 use serde_json::{Map, Value, json};
 use x11rb::connection::{Connection, RequestConnection as _};
 use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
@@ -1227,8 +1227,63 @@ fn the_pointer_goes_as_far_at_another_scale() {
             "{here} to {there}: {start:?} to {:?}",
             desk.b.at()
         );
-        desk.push_back();
+
+        // The way home is 60 pixels of the hand at each scale. First to the edge, and a pause, so that nothing counts yet.
+        while desk.b.at().0 > 0 {
+            desk.a.move_by(-4, 0);
+            sleep(ms(8));
+        }
+        sleep(ms(700));
+        let push = |steps| {
+            for _ in 0..steps {
+                desk.a.move_by(-3, 0);
+                sleep(ms(15));
+            }
+        };
+        push(17);
+        sleep(ms(100));
+        assert_eq!(desk.state(), "driving", "{here} to {there}: home too early");
+        push(6);
+        sleep(ms(100));
+        assert_eq!(
+            desk.state(),
+            "home",
+            "{here} to {there}: the way home got longer"
+        );
         sleep(ms(600));
+    }
+}
+
+/// It counts real pixels, also right after a newer one, which does not.
+#[test]
+fn an_older_weave_moves_the_pointer_as_always() {
+    if !mode_is("an older one", "x11") {
+        return;
+    }
+    let screen = Screen::new();
+    screen.letters(192);
+    let daemon = DaemonGuard::start(DaemonOptions {
+        x_display: Some(screen.display.clone()),
+        allow: &["be-controlled"],
+        ..DaemonOptions::default()
+    });
+    let mut old = common::capabilities();
+    for list in [&mut old.incoming, &mut old.outgoing] {
+        list.retain(|name| *name != packet::TYPE_KVM_SCALED);
+    }
+    for (id, lists, want) in [("1", common::capabilities(), 200), ("2", old, 100)] {
+        let peer = RawLinkPeer::connect_and_pair_as(&daemon, &id.repeat(32), "Drives", lists);
+        wait_until("it can be driven", || status(&daemon)["backend"] == "x11");
+        let enter = json!({"edge": "left", "position": 0.5});
+        peer.send(&Packet::kvm(packet::TYPE_KVM_ENTER, 1, enter));
+        wait_until("it is driven", || status(&daemon)["state"] == "driven");
+        let start = screen.at();
+        let go = json!({"moveSeq": 1, "dx": 100.0, "dy": 0.0});
+        peer.send(&Packet::kvm(packet::TYPE_KVM_MOVE, 1, go));
+        let end = (start.0 + want, start.1);
+        wait_until(&format!("{want} pixels"), || near(screen.at(), end));
+        peer.send(&Packet::kvm(packet::TYPE_KVM_LEAVE, 1, json!({})));
+        wait_until("it is home", || status(&daemon)["state"] == "home");
     }
 }
 

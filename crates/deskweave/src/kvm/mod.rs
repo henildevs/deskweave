@@ -1054,6 +1054,7 @@ impl KvmManager {
                 self.apply_ops(&ops).await;
                 self.sending.capture.comes_in(edge, position);
                 self.on_driven(device_id, edge, now).await;
+                self.set_hand(pkt.body.get("scale").and_then(Value::as_f64));
                 // The backend may have failed.
                 self.check_driven().await;
                 return;

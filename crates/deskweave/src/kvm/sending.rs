@@ -76,6 +76,9 @@ struct Driven {
     place: Option<f64>,
     /// Its user pressed Scroll Lock: the pointer stays here.
     locked: bool,
+    /// By how much it has divided its steps. The way home is counted without that: it is as long for the hand as with a
+    /// Weave that does not divide.
+    hand: f64,
     mouse: LocalMouse,
     keys: Keys,
 }
@@ -459,7 +462,7 @@ impl KvmManager {
                 if self.sending.driven.is_some() && self.sending.capture.is_wayland() {
                     self.on_hand_push(edge, outward, position, held, now).await;
                 } else if self.sending.driven.is_some() {
-                    // The push of a hand is as long as at a scale of 1.
+                    // As it came in.
                     let outward = outward / self.backend.scale();
                     self.on_push_back(edge, outward, position, held, now).await;
                 } else if self.sending.driving.is_none() {
@@ -954,8 +957,15 @@ impl KvmManager {
         // Nothing has changed, but the clipboard of Windows looks again when it is told: what was copied a moment ago has
         // to be there, too.
         self.driven.send_modify(|_| {});
+        let scale = match is_scaled {
+            true => self.sending.capture.scale(),
+            false => 1.0,
+        };
         let port = self.lane_port;
         let mut body = json!({ "edge": edge.opposite(), "position": position, "lanePort": port });
+        if scale > 1.0 {
+            body["scale"] = json!(scale);
+        }
         if let Some(on) = self.sending.caps_lock {
             body["capsLock"] = json!(on);
         }
@@ -973,11 +983,7 @@ impl KvmManager {
             position,
             lane_addr: None,
             no_mouse: false,
-            scale: if is_scaled {
-                self.sending.capture.scale()
-            } else {
-                1.0
-            },
+            scale,
             drive: Drive::new(route, held, now),
         });
         self.sending.last_end = Value::Null;
@@ -1176,6 +1182,7 @@ impl KvmManager {
             from_edge: None,
             place: None,
             locked: false,
+            hand: 1.0,
             mouse,
             keys,
         });
@@ -1188,6 +1195,13 @@ impl KvmManager {
         }
         self.mark();
         self.update_capture().await;
+    }
+
+    /// What the other computer said about its hand with `enter`.
+    pub(super) fn set_hand(&mut self, scale: Option<f64>) {
+        if let Some(driven) = &mut self.sending.driven {
+            driven.hand = scale.map_or(1.0, |scale| scale.clamp(1.0, 5.0));
+        }
     }
 
     pub(super) fn set_locked(&mut self, device: &str, on: bool) {
@@ -1228,6 +1242,7 @@ impl KvmManager {
         let peer = self.peers.get(&driven.device);
         held.button |= peer.is_some_and(|peer| peer.receiver.holds_button());
         held.scroll_lock = driven.locked;
+        let outward = outward * driven.hand;
         if driven.crossing.motion(edge, outward, held, now) == Step::Cross {
             let body = position.map_or(json!({}), |position| json!({ "position": position }));
             self.give_back("the pointer went back through the edge", body)
@@ -2330,7 +2345,8 @@ mod tests {
             h.capture.scale.set(Some(2.0));
             h.push(Edge::Right).await;
             assert_eq!(h.state(), "driving");
-            h.rig.sent();
+            let told = &h.rig.sent()[0].1["scale"];
+            assert_eq!(*told, if is_scaled { json!(2.0) } else { Value::Null });
             // It counts from the crossing on.
             h.capture.scale.set(Some(3.0));
             for sum in sums {
@@ -2346,27 +2362,55 @@ mod tests {
         }
     }
 
+    /// 60 pixels of the hand, as always, whatever the two scales are, and also with an older Weave.
     #[tokio::test]
-    async fn a_step_that_comes_in_counts_scaled_pixels_if_both_do() {
-        for is_scaled in [true, false, true] {
-            let mut h = Home::new().await;
-            h.rig.rec.scale.set(2.0);
-            links(&mut h, is_scaled).await;
-            h.rig.hold_key(1).await;
-            assert_eq!(h.rig.rec.is_scaled.get(), is_scaled);
-            // On X11 the edge sees the larger steps. The hand pushes as far as always.
-            let push = async |h: &mut Home, seen: f64| {
-                h.now += Duration::from_secs(1);
-                for _ in 0..6 {
-                    h.push_by(Edge::Left, seen).await;
-                    h.now += Duration::from_millis(50);
+    async fn the_way_home_is_as_long_for_the_hand_at_each_scale() {
+        let display = ScreenRect {
+            x: 0,
+            y: 0,
+            width: 1000,
+            height: 600,
+        };
+        let scales = [1.0, 1.5, 2.0];
+        for theirs in scales {
+            for ours in scales {
+                for (is_scaled, is_seen) in
+                    [(true, true), (true, false), (false, true), (false, false)]
+                {
+                    let mut h = Home::new().await;
+                    h.rig.rec.scale.set(ours);
+                    // The pointer is at the edge.
+                    *h.rig.rec.place.borrow_mut() = Some((vec![display], 0.0, 300.0));
+                    links(&mut h, is_scaled).await;
+                    let mut enter = json!({"route": 1, "edge": "left", "position": 0.5});
+                    if is_scaled {
+                        enter["scale"] = json!(theirs);
+                    }
+                    h.rig.packet(packet::TYPE_KVM_ENTER, enter).await;
+                    assert_eq!(h.rig.rec.is_scaled.get(), is_scaled);
+                    h.now = Instant::now() + Duration::from_secs(1);
+                    let mut hand = 0.0;
+                    while h.state() == "driven" && hand < 300.0 {
+                        hand += 3.0;
+                        let comes_in = if is_scaled { 3.0 / theirs } else { 3.0 };
+                        if is_seen {
+                            // X11: the edge sees what was injected.
+                            let seen = if is_scaled { comes_in * ours } else { comes_in };
+                            h.push_by(Edge::Left, seen).await;
+                        } else {
+                            let ops = [InjectOp::Move {
+                                dx: -comes_in,
+                                dy: 0.0,
+                            }];
+                            h.rig.mgr.on_injected(&ops, h.now).await;
+                        }
+                        h.now += Duration::from_millis(20);
+                    }
+                    // Dividing may lose the last bit.
+                    let case = format!("{theirs} to {ours}, {is_scaled} {is_seen}: {hand}");
+                    assert!((60.0..=63.0).contains(&hand), "{case}");
                 }
-            };
-            push(&mut h, 18.0).await;
-            let is_enough = if is_scaled { "driven" } else { "home" };
-            assert_eq!(h.state(), is_enough, "{is_scaled}");
-            push(&mut h, 36.0).await;
-            assert_eq!(h.state(), "home");
+            }
         }
     }
 

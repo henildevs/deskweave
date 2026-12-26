@@ -1847,7 +1847,13 @@ pub(super) mod tests {
 
     /// With an edge at the right.
     pub async fn ready(version: &'static str) -> (Desk, Portal) {
-        let (desk, portal) = desk(version, |_| ()).await;
+        ready_at(version, None).await
+    }
+
+    /// The same, on a desktop of real pixels with this scale.
+    pub async fn ready_at(version: &'static str, scale: Option<f64>) -> (Desk, Portal) {
+        let layout = scale.map(|scale| (2, vec![(0, 0, scale)]));
+        let (desk, portal) = desk(version, |world| world.layout = layout).await;
         let mut portal = portal.expect("a session").expect("GNOME");
         portal.watch(vec![Edge::Right]);
         desk.settles(&mut portal).await;
@@ -3017,6 +3023,28 @@ pub(super) mod tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn a_scale_that_changes_counts_from_the_next_crossing_on() {
+        try_all(async {
+            let (desk, mut portal) = ready_at("50.1", Some(2.0)).await;
+            for (id, scale) in [(1, 2.0), (2, 3.0)] {
+                takes(&desk, &mut portal, id).await;
+                assert_eq!(portal.scale().to_bits(), f64::to_bits(scale), "{id}");
+                portal.release(1.0);
+                desk.settles(&mut portal).await;
+                desk.world.borrow_mut().layout = Some((2, vec![(0, 0, 3.0)]));
+                desk.says("ZonesChanged", 0, (0.0, 0.0)).await;
+                let heard = async {
+                    while !portal.stale && portal.step.is_none() {
+                        assert!(timeout(ms(1), portal.next()).await.is_err());
+                    }
+                };
+                soon(heard).await;
+                desk.settles(&mut portal).await;
+            }
+        });
     }
 
     #[test]

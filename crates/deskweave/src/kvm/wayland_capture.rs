@@ -1713,6 +1713,24 @@ mod tests {
 
     #[cfg(feature = "kvm-portal")]
     #[test]
+    fn the_scale_of_gnome_gets_to_who_sends() {
+        use crate::kvm::capture::Capture;
+        use crate::kvm::edge_portal::tests::{motion, ready_at, soon, try_all};
+        try_all(async {
+            let (desk, portal) = ready_at("46.0", Some(2.0)).await;
+            let mut c = WaylandCapture::with(Inner::Portal(Box::new(portal)), None);
+            c.watch.open.push(Edge::Right);
+            c.is_pushed();
+            desk.says("Activated", 1, (1920.0, 300.0)).await;
+            desk.sends(Some(1), &[motion(4.0)]);
+            assert!(matches!(soon(c.next()).await, Captured::Push { .. }));
+            let scale = Capture::Wayland(Box::new(c)).scale();
+            assert_eq!(scale.to_bits(), 2_f64.to_bits());
+        });
+    }
+
+    #[cfg(feature = "kvm-portal")]
+    #[test]
     fn who_only_touches_the_edge_has_the_input_back_at_once() {
         use crate::kvm::edge_portal::tests::{motion, ready, soon, try_all};
         try_all(async {
