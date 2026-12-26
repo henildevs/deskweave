@@ -152,10 +152,12 @@ impl Computer {
         self.device_that_lists(n, common::capabilities())
     }
 
-    /// One that does not know folders.
+    /// One that does not know folders, and gives no answer for a file.
     fn phone(&self, n: u16) -> Device<'_> {
         let mut lists = common::capabilities();
-        lists.incoming.retain(|t| *t != packet::TYPE_FOLDER);
+        let own = [packet::TYPE_FOLDER, packet::TYPE_SAVED];
+        lists.incoming.retain(|t| !own.contains(t));
+        lists.outgoing.retain(|t| !own.contains(t));
         self.device_that_lists(n, lists)
     }
 
@@ -225,6 +227,7 @@ fn why(error: &str) -> Option<&'static str> {
     let words = [
         ("may block deskweaved", "no_answer"),
         ("does not answer", "timeout"),
+        (NOT_SAID, "unanswered"),
         ("). Look there for the reason.", "broken_off"),
         ("device is not connected", "broken_off"),
         ("device not found", "broken_off"),
@@ -252,6 +255,9 @@ fn why(error: &str) -> Option<&'static str> {
     let known = words.iter().find(|(text, _)| error.contains(text));
     known.map(|(_, why)| *why)
 }
+
+/// Nobody knows then whether the last file is there.
+const NOT_SAID: &str = "the device did not say whether it has saved it";
 
 /// What the system says about a file that is not there.
 const NO_FILE: &str = match cfg!(windows) {
@@ -607,7 +613,7 @@ fn many_small_files_arrive_and_the_list_stays_short() {
 #[test]
 fn only_complete_files_are_kept() {
     let computer = Computer::start(&[SHORT_LIMIT]);
-    let phone = computer.device(0);
+    let phone = computer.phone(0);
     let content = some_bytes(5000);
 
     phone.announce("short", 5001);
@@ -1539,7 +1545,7 @@ fn empty_files_without_end_stop_at_the_limit() {
 #[test]
 fn a_batch_is_sent_one_file_at_a_time() {
     let mut computer = Computer::sending(&[]);
-    let phone = computer.device(0);
+    let phone = computer.phone(0);
     // From the folder that the command runs in, which is not that of the daemon.
     let first = fs::read("Cargo.toml").expect("read");
     let last = some_bytes(700_000);
@@ -1935,7 +1941,7 @@ fn a_folder_that_is_announced_again_arrives_once() {
 #[test]
 fn an_empty_file_that_may_be_lost_is_not_called_sent() {
     let computer = Computer::sending(&[SHORT_LIMIT]);
-    let mut phone = computer.device(0);
+    let mut phone = computer.phone(0);
     let paths = [("a", "a"), ("empty", ""), ("b", "b")];
     let paths = paths.map(|(name, content)| computer.file(name, content.as_bytes()));
     let transfer = computer.send(&phone.peer.id, &paths);
@@ -2615,7 +2621,7 @@ fn two_computers_send_to_each_other() {
 #[test]
 fn a_link_that_is_replaced_between_two_empty_files_ends_the_transfer() {
     let computer = Computer::sending(&[("DESKWEAVE_DISK_DELAY_MS", "1500")]);
-    let mut phone = computer.device(0);
+    let mut phone = computer.phone(0);
     let paths = ["e", "f", "g"].map(|name| computer.file(name, b""));
     let transfer = computer.send(&phone.peer.id, &paths);
     phone.share_number(0);
@@ -3389,7 +3395,7 @@ fn a_blocked_folder_may_take_longer_than_a_file() {
     stream.0.read_to_end(&mut rest).expect("the end");
     drop(stream);
     let error = computer.wait_for_failure(id);
-    assert!(error.contains("(the folder was not saved)"), "{error}");
+    assert!(error.contains("(it was not saved)"), "{error}");
 
     // But not for ever.
     let id = computer.send(&other.peer.id, &[&photos]);
@@ -3440,17 +3446,17 @@ fn a_device_that_is_still_busy_gets_more_time() {
     is_busy(&mut stream);
     drop(stream);
     let error = computer.wait_for_failure(id);
-    assert!(error.contains("(the folder was not saved)"), "{error}");
+    assert!(error.contains("(it was not saved)"), "{error}");
     let (id, mut stream) = start();
     is_busy(&mut stream);
     let error = computer.wait_for_failure(id);
-    assert!(error.ends_with("the device does not answer"), "{error}");
+    assert!(error.ends_with(NOT_SAID), "{error}");
     // Nobody is busy for ever: it stops while more still comes.
     let (id, mut stream) = start();
     let is_stopped = (0..1000).any(|_| stream.0.write_all(&[0; 1 << 16]).is_err());
     assert!(is_stopped, "it reads all of 64 MiB");
     let error = computer.wait_for_failure(id);
-    assert!(error.ends_with("the device does not answer"), "{error}");
+    assert!(error.ends_with(NOT_SAID), "{error}");
 
     // Of two folders each has its own size, not the sum so far.
     let more = computer.folder("more", 2);
@@ -3744,7 +3750,7 @@ fn files_and_folders_between_two_computers() {
         text.lines().last().map(str::to_owned).unwrap_or_default()
     };
     let last = send(&[&one, &photos, &nothing, &two, &more]);
-    assert_eq!(last, "sent 5 items, 2 items were not sent");
+    assert_eq!(last, "arrived 5 items, 2 items were not sent");
     wait_until("all of it", || newest(&b)["state"] == "done");
     let done = newest(&b);
     assert_eq!((&done["files"], &done["filesDone"]), (&json!(5), &json!(5)));
@@ -3758,7 +3764,7 @@ fn files_and_folders_between_two_computers() {
         let file = format!("Photos/{}/{n}", n / 100);
         assert!(fs::read(downloads.join(file)).expect("read") == some_bytes(4096));
     }
-    assert_eq!(send(&[&photos]), "sent Photos, 1 item was not sent");
+    assert_eq!(send(&[&photos]), "arrived Photos, 1 item was not sent");
     wait_until("the second one", || {
         names_in(&downloads).contains(&"Photos 2".into())
     });
@@ -3847,8 +3853,7 @@ fn a_file_that_was_cancelled_does_not_appear_later() {
     let part = computer.downloads().join(&computer.names()[0]);
     // Others may read and write it meanwhile, but not rename or delete it.
     let held = fs::File::options().read(true).share_mode(1 | 2).open(part);
-    stream.write_all(b"345").expect("send");
-    drop(stream);
+    finish(stream, b"345");
     // Time to begin with the end. If that was too short, this test only sees less.
     thread::sleep(Duration::from_millis(300));
     computer.cancel(&computer.transfers()[0]["id"]);
@@ -3972,4 +3977,464 @@ fn a_real_disk_that_is_small_and_goes_away() {
     phone.send_file("after", b"1");
     wait_until("the next file", || computer.names() == ["after"]);
     assert_eq!(computer.files(json!({}))["why"], "folder_missing");
+}
+
+/// The next file goes out before the answer to this one, but never the one after that.
+#[test]
+fn a_sent_file_counts_when_the_other_side_has_saved_it() {
+    let computer = Computer::sending(&[]);
+    let other = computer.device(0);
+    let files = ["a", "b", "c"].map(|name| computer.file(name, b"1"));
+    let id = computer.send(&other.peer.id, &[&files[0], &files[1], &files[2]]);
+    let mut open: Vec<Incoming> = Vec::new();
+    for n in 0..2 {
+        let mut stream = other.fetch(&other.share_number(n));
+        stream.read(1); // the end of the second one waits for the first answer
+        open.push(stream);
+    }
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(other.shares().len(), 2);
+    let transfer = computer.transfer(id);
+    assert_eq!(
+        (&transfer["filesDone"], &transfer["name"]),
+        (&json!(0), &json!("b"))
+    );
+    assert!(open[0].rest().1);
+    let mut last = other.fetch(&other.share_number(2));
+    assert_eq!(computer.transfer(id)["filesDone"], 1);
+    assert!(open[1].rest().1);
+    last.0.read_to_end(&mut Vec::new()).expect("the end");
+    wait_until("only the last one is missing", || {
+        let transfer = computer.transfer(id);
+        transfer["filesDone"] == 2 && transfer["saving"] == true
+    });
+    assert_eq!(computer.transfer(id)["state"], "running");
+    assert!(last.rest().1);
+    computer.wait_for_the_end(id);
+    let transfer = computer.transfer(id);
+    let shown = (
+        &transfer["filesDone"],
+        &transfer["confirmed"],
+        &transfer["saving"],
+    );
+    assert_eq!(shown, (&json!(3), &json!(true), &json!(false)));
+}
+
+#[test]
+fn a_sent_file_without_an_answer_has_not_arrived() {
+    let computer = Computer::sending(&[SHORT_LIMIT, ("DESKWEAVE_FILES_FOLDER_WAIT_MS", "3000")]);
+    let other = computer.device(0);
+    let [a, b] = ["a", "b"].map(|name| computer.file(name, b"1"));
+    // It ends without "saved", while the next one waits already.
+    let id = computer.send(&other.peer.id, &[&a, &b]);
+    let mut stream = other.fetch(&other.share_number(0));
+    stream.0.read_to_end(&mut Vec::new()).expect("the end");
+    other.share_number(1);
+    drop(stream);
+    let error = computer.wait_for_failure(id);
+    assert!(
+        error.starts_with("'a': ") && error.contains("(it was not saved)"),
+        "{error}"
+    );
+    assert_eq!(computer.transfer(id)["filesDone"], 0);
+
+    // It says nothing at all. It has as long as for a folder.
+    let start = Instant::now();
+    let id = computer.send(&other.peer.id, &[&a]);
+    let mut stream = other.fetch(&other.share_number(2));
+    stream.0.read_to_end(&mut Vec::new()).expect("the end");
+    let error = computer.wait_for_failure(id);
+    assert!(error.ends_with(NOT_SAID), "{error}");
+    assert!(start.elapsed() > Duration::from_millis(2500), "too short");
+
+    // What fails behind a file does not take that one away.
+    let id = computer.send(&other.peer.id, &[&a, &b]);
+    let mut stream = other.fetch(&other.share_number(3));
+    stream.0.read_to_end(&mut Vec::new()).expect("the end");
+    drop(other.fetch(&other.share_number(4)));
+    thread::sleep(Duration::from_millis(300));
+    assert!(stream.rest().1);
+    let error = computer.wait_for_failure(id);
+    assert!(error.starts_with("'b': "), "{error}");
+    assert_eq!(computer.transfer(id)["filesDone"], 1);
+
+    // Both fail: the one that broke off first is named.
+    let id = computer.send(&other.peer.id, &[&a, &b]);
+    let mut stream = other.fetch(&other.share_number(5));
+    stream.0.read_to_end(&mut Vec::new()).expect("the end");
+    drop(other.fetch(&other.share_number(6)));
+    thread::sleep(Duration::from_millis(300));
+    drop(stream);
+    let error = computer.wait_for_failure(id);
+    assert!(error.starts_with("'b': "), "{error}");
+    assert_eq!(computer.transfer(id)["filesDone"], 0);
+}
+
+/// A connection for a file outlives a short break of the link. But if nothing comes after it, nobody waits for long, and
+/// the next job goes on.
+#[test]
+fn a_lost_link_shortens_the_wait_for_the_answer() {
+    let computer = Computer::sending(&[SHORT_LIMIT]);
+    let mut other = computer.device(0);
+    let file = computer.file("a", b"1");
+    let sent = |other: &Device| {
+        let before = other.shares().len();
+        let id = computer.send(&other.peer.id, &[&file]);
+        let mut stream = other.fetch(&other.share_number(before));
+        stream.0.read_to_end(&mut Vec::new()).expect("the end");
+        (id, stream)
+    };
+    let (id, mut stream) = sent(&other);
+    other.peer.connect_again(&computer.daemon);
+    assert!(stream.rest().1);
+    computer.wait_for_the_end(id);
+
+    for comes_back in [true, false] {
+        let (id, _stream) = sent(&other);
+        let next = computer.send(&other.peer.id, &[&file]);
+        let start = Instant::now();
+        if comes_back {
+            other.peer.connect_again(&computer.daemon);
+        } else {
+            other.hang_up();
+        }
+        let error = computer.wait_for_failure(id);
+        assert!(error.ends_with(NOT_SAID), "{error}");
+        assert!(start.elapsed() < Duration::from_secs(5), "too long");
+        if comes_back {
+            assert!(other.fetch(&other.share_number(0)).rest().1);
+            computer.wait_for_the_end(next);
+        }
+    }
+}
+
+/// All of it is there. To throw it away would also throw away files whose sender is only gone.
+#[test]
+fn a_file_that_is_stopped_while_it_is_saved_is_whole() {
+    let [a, b] = two_different_computers(&[], &[("DESKWEAVE_DISK_DELAY_MS", "500")]);
+    let path = a.tmp.path().join("1");
+    fs::write(&path, b"1").expect("write");
+    let args = json!({ "id": b.device_id, "paths": [path.display().to_string()] });
+    a.ipc_call("send", args).result.expect("a transfer");
+    wait_until("only the answer is missing", || {
+        newest(&a)["saving"] == true
+    });
+    let id = newest(&a)["id"].to_string();
+    assert!(a.run_cli(&["files", "cancel", &id]).status.success());
+    let stopped = newest(&a);
+    assert_eq!(
+        (&stopped["state"], &stopped["why"], &stopped["error"]),
+        (
+            &json!("cancelled"),
+            &json!("unanswered"),
+            &json!("it was stopped, but the last file may have arrived")
+        )
+    );
+    wait_until("it is saved", || newest(&b)["state"] == "done");
+    let downloads = b.tmp.path().join("Downloads");
+    assert_eq!(fs::read(downloads.join("1")).expect("the file"), b"1");
+}
+
+/// The other side needs longer for the first one than a silent connection may last.
+#[test]
+fn a_file_before_one_that_cannot_be_read_counts() {
+    let slow = [("DESKWEAVE_DISK_DELAY_MS", "1200")];
+    let [a, b] = two_different_computers(&[SHORT_LIMIT], &slow);
+    let paths = ["1", "2"].map(|name| {
+        let path = a.tmp.path().join(name);
+        fs::write(&path, b"1").expect("write");
+        path.display().to_string()
+    });
+    let args = json!({ "id": b.device_id, "paths": paths });
+    a.ipc_call("send", args).result.expect("a transfer");
+    fs::remove_file(&paths[1]).expect("remove");
+    wait_until("it fails", || newest(&a)["state"] == "failed");
+    let failed = newest(&a);
+    assert_eq!(
+        (&failed["filesDone"], &failed["why"]),
+        (&json!(1), &json!("cannot_read"))
+    );
+}
+
+/// A folder had an answer before a file had one.
+#[test]
+fn an_older_version_confirms_only_folders() {
+    let computer = Computer::sending(&[]);
+    let mut lists = common::capabilities();
+    lists.incoming.retain(|t| *t != packet::TYPE_SAVED);
+    let other = computer.device_that_lists(0, lists);
+    let (photos, file) = (computer.folder("photos", 1), computer.file("a", b"1"));
+    for (n, (path, is_confirmed)) in [(&photos, true), (&file, false)].into_iter().enumerate() {
+        let id = computer.send(&other.peer.id, &[path]);
+        assert!(other.fetch(&other.share_number(n)).rest().1);
+        computer.wait_for_the_end(id);
+        assert_eq!(computer.transfer(id)["confirmed"], is_confirmed, "{path}");
+    }
+}
+
+/// It has a connection, so its sender hears of it.
+#[test]
+fn an_empty_file_of_a_stopped_job_is_refused() {
+    let computer = Computer::start(&[]);
+    let other = computer.device(0);
+    let body = |name: &str| json!({ "filename": name, "numberOfFiles": 3, "totalPayloadSize": 1 });
+    other.send(packet::TYPE_SHARE, body("one"), Some(1));
+    finish(other.accept(), b"1");
+    wait_until("the first file", || computer.names() == ["one"]);
+    computer.cancel(&computer.transfers()[0]["id"]);
+    other.send(packet::TYPE_SHARE, body("empty"), Some(0));
+    assert!(other.is_refused());
+    assert_eq!(computer.names(), ["one"]);
+}
+
+#[test]
+fn an_empty_file_has_an_answer_too() {
+    let computer = Computer::sending(&[]);
+    let other = computer.device(0);
+    let (one, empty) = (computer.file("one", b"1"), computer.file("empty", b""));
+    let id = computer.send(&other.peer.id, &[&empty, &one, &empty]);
+    for n in 0..3 {
+        let share = other.share_number(n);
+        assert_eq!(share.payload_size, Some(i64::from(n == 1)));
+        let transfer = computer.transfer(id);
+        assert_ne!(transfer["state"], "done");
+        assert!(n > 0 || transfer["confirmed"] == false, "nothing is there");
+        assert!(other.fetch(&share).rest().1);
+    }
+    computer.wait_for_the_end(id);
+    let transfer = computer.transfer(id);
+    assert_eq!(
+        (&transfer["filesDone"], &transfer["confirmed"]),
+        (&json!(3), &json!(true))
+    );
+    // A phone gets no port for it, and has no answer.
+    let phone = computer.phone(1);
+    let id = computer.send(&phone.peer.id, &[&empty]);
+    assert_eq!(phone.share_number(0).payload_port(), None);
+    computer.wait_for_the_end(id);
+    assert_eq!(computer.transfer(id)["confirmed"], false);
+    let list = computer.cli(&["files"]);
+    assert!(
+        list.contains("out sent ") && list.contains("out arrived "),
+        "{list}"
+    );
+}
+
+/// `true`: the computer has closed properly.
+fn is_confirmed(stream: &mut Tls) -> bool {
+    stream.read_to_end(&mut Vec::new()).is_ok()
+}
+
+#[test]
+fn only_who_waits_for_it_hears_that_a_file_is_saved() {
+    let computer = Computer::start(&[("DESKWEAVE_FILES_FOLDER_WAIT_MS", "30")]);
+    let (other, phone) = (computer.device(0), computer.phone(1));
+    let end = |stream: &mut Tls| {
+        stream.conn.send_close_notify();
+        stream.flush().expect("send the end");
+    };
+    // It says that it is busy, too.
+    let content = some_bytes(8 << 20);
+    other.announce("large", content.len() as i64);
+    let mut stream = other.accept();
+    stream.write_all(&content).expect("send content");
+    end(&mut stream);
+    let mut busy = Vec::new();
+    stream.read_to_end(&mut busy).expect("saved");
+    assert!(!busy.is_empty() && busy.iter().all(|b| *b == 0));
+    assert_eq!(computer.names(), ["large"]);
+
+    // An empty one, with a connection.
+    let body = json!({ "filename": "empty", "numberOfFiles": 1 });
+    other.send(packet::TYPE_SHARE, body, Some(0));
+    let mut stream = other.accept();
+    end(&mut stream);
+    assert!(is_confirmed(&mut stream));
+    assert_eq!(computer.names(), ["empty", "large"]);
+
+    // All bytes, but not the end. That is enough.
+    other.announce("no end", 1);
+    other.accept().write_all(b"1").expect("send content");
+    phone.announce("phone", 1);
+    let mut stream = phone.accept();
+    stream.write_all(b"1").expect("send content");
+    end(&mut stream);
+    assert!(!is_confirmed(&mut stream), "as before");
+    phone.announce("short", 1);
+    phone.accept().write_all(b"1").expect("send content");
+    let all = ["empty", "large", "no end", "phone", "short"];
+    wait_until("these, too", || computer.names() == all);
+
+    // Stopped here before it had its name.
+    other.announce("cancelled", 1);
+    let mut stream = other.accept();
+    stream.write_all(b"1").expect("send content");
+    let is_running = |t: &Value| t["state"] == "running" && t["bytesDone"] == 1;
+    wait_until("all is here", || {
+        computer.transfers().iter().any(is_running)
+    });
+    let running = computer.transfers().into_iter().find(is_running);
+    computer.cancel(&running.expect("it runs")["id"]);
+    assert!(!is_confirmed(&mut stream));
+    wait_until("nothing is left of it", || computer.names() == all);
+}
+
+/// All of the second file is on its way, but it has no name there yet. So it has not arrived.
+#[test]
+fn a_receiver_that_ends_before_the_name_has_not_got_the_file() {
+    let slow = [("DESKWEAVE_DISK_DELAY_MS", "700")];
+    let [a, mut b] = two_different_computers(&[], &slow);
+    let paths = ["1", "2"].map(|name| {
+        let path = a.tmp.path().join(name);
+        fs::write(&path, b"1").expect("write");
+        path.display().to_string()
+    });
+    let args = json!({ "id": b.device_id, "paths": paths });
+    a.ipc_call("send", args).result.expect("a transfer");
+    wait_until("only the last answer is missing", || {
+        let t = newest(&a);
+        t["saving"] == true && t["filesDone"] == 1
+    });
+    b.stop();
+    wait_until("it fails", || newest(&a)["state"] == "failed");
+    let there = names_in(&b.tmp.path().join("Downloads"));
+    let there = there.iter().filter(|name| !name.starts_with('.')).count();
+    assert_eq!((&newest(&a)["filesDone"], there), (&json!(1), 1));
+}
+
+/// How a sender ends the connection after the last byte.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum End {
+    /// It says goodbye, and reads until the other side does.
+    Goodbye,
+    /// It says goodbye and closes, with something unread. The system makes a reset of that.
+    HangsUp,
+    /// Without the goodbye of TLS, as a program that is ended.
+    Close,
+    /// It still listens.
+    Half,
+    Reset,
+}
+const ENDS: [End; 5] = [
+    End::Goodbye,
+    End::HangsUp,
+    End::Close,
+    End::Half,
+    End::Reset,
+];
+
+/// Sends the content and ends like this. Returns what is still open.
+fn end_like(sender: &Device, content: &[u8], end: End) -> Option<Tls> {
+    let mut stream = sender.accept();
+    // So slowly that who waits for the answer hears that the other side is busy.
+    let (first, rest) = content.split_at(content.len() / 2);
+    stream.write_all(first).expect("send content");
+    stream.flush().expect("flush");
+    thread::sleep(Duration::from_millis(50));
+    stream.write_all(rest).expect("send content");
+    if [End::Goodbye, End::HangsUp].contains(&end) {
+        stream.conn.send_close_notify();
+    }
+    stream.flush().expect("flush");
+    if end == End::Goodbye {
+        let _ = stream.read_to_end(&mut Vec::new());
+        return None;
+    }
+    // What nobody has read yet goes with a reset, whoever sends it.
+    wait_until("all is read", || {
+        let newest = &sender.computer.transfers()[0];
+        let is_folder = newest["bytes"].is_null();
+        is_folder || newest["bytesDone"] == content.len() || newest["state"] != "running"
+    });
+    if end == End::Half {
+        let half = stream.sock.shutdown(std::net::Shutdown::Write);
+        half.expect("half closed");
+        return Some(stream);
+    }
+    if end == End::Reset {
+        let socket = socket2::SockRef::from(&stream.sock);
+        socket.set_linger(Some(Duration::ZERO)).expect("a reset");
+    }
+    None
+}
+
+/// A Weave that lists no answer for a file, as before 0.2.4.
+fn older(computer: &Computer, n: u16) -> Device<'_> {
+    let mut lists = common::capabilities();
+    lists.outgoing.retain(|t| *t != packet::TYPE_SAVED);
+    computer.device_that_lists(n, lists)
+}
+
+/// All bytes are here, so the file is, too: of a phone and KDE Connect, of an older Weave, and of one that waits for
+/// the answer, also if it does not.
+#[test]
+fn a_file_arrives_however_its_sender_ends() {
+    for who in ["phone", "older", "weave"] {
+        let computer = Computer::start(&[("DESKWEAVE_FILES_FOLDER_WAIT_MS", "30")]);
+        let sender = match who {
+            "phone" => computer.phone(0),
+            "older" => older(&computer, 0),
+            _ => computer.device(0),
+        };
+        let mut expected = Vec::new();
+        let mut arrives = |name: String, content: &[u8]| {
+            wait_until(&format!("{who}: {name}"), || computer.has(&name));
+            assert_eq!(computer.wait_for("done")["filesDone"], 1, "{who}: {name}");
+            assert_eq!(computer.content(&name), content, "{who}: {name}");
+            expected.push(name);
+        };
+        for end in ENDS {
+            let name = format!("{end:?}");
+            sender.announce(&name, 5);
+            let _open = end_like(&sender, b"hello", end);
+            arrives(name, b"hello");
+        }
+        // Without a port it needs no connection at all.
+        sender.announce("empty", 0);
+        arrives("empty".to_owned(), b"");
+        for end in ENDS.into_iter().filter(|_| who == "weave") {
+            let name = format!("empty {end:?}");
+            let body = json!({ "filename": &name, "numberOfFiles": 1 });
+            sender.send(packet::TYPE_SHARE, body, Some(0));
+            let _open = end_like(&sender, b"", end);
+            arrives(name, b"");
+        }
+        expected.sort();
+        assert_eq!(computer.names(), expected, "{who}");
+    }
+}
+
+/// One byte is missing.
+#[test]
+fn a_part_of_a_file_does_not_arrive_however_its_sender_ends() {
+    let computer = Computer::start(&[("DESKWEAVE_FILES_FOLDER_WAIT_MS", "30")]);
+    let (phone, weave) = (computer.phone(0), computer.device(1));
+    for (who, sender) in [("phone", &phone), ("weave", &weave)] {
+        for end in ENDS {
+            let name = format!("{who} {end:?}");
+            sender.announce(&name, 5);
+            let _open = end_like(sender, b"hell", end);
+            wait_until(&name, || computer.transfers()[0]["state"] == "failed");
+            assert!(computer.names().is_empty(), "{name}");
+        }
+    }
+}
+
+/// Nobody has said how large it is, so its goodbye counts, and a reset stops it. That was so before a file had an answer.
+#[test]
+fn a_folder_needs_the_goodbye_of_its_sender() {
+    let computer = Computer::start(&[]);
+    let (weave, older) = (computer.device(0), older(&computer, 1));
+    let all = [file("x", b"1", 0), b"E".to_vec()].concat();
+    for (who, sender) in [("older", &older), ("weave", &weave)] {
+        for end in [End::Goodbye, End::Close, End::Half, End::Reset] {
+            let name = format!("{who} {end:?}");
+            sender.announce_folder(&name, json!({ "entries": 1, "bytes": 1 }), -1);
+            let _open = end_like(sender, &all, end);
+            let is_kept = end == End::Goodbye;
+            let state = if is_kept { "done" } else { "failed" };
+            wait_until(&name, || computer.transfers()[0]["state"] == state);
+            assert_eq!(computer.has(&name), is_kept, "{name}");
+        }
+    }
 }

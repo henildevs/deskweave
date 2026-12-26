@@ -1189,7 +1189,7 @@ mod tests {
                 .map(|list| identity.body_string_list(list));
             let always = [packet::TYPE_PING, packet::TYPE_COLOUR];
             assert_eq!(incoming, always);
-            let files = [packet::TYPE_SHARE, packet::TYPE_FOLDER];
+            let files = [packet::TYPE_SHARE, packet::TYPE_FOLDER, packet::TYPE_SAVED];
             let files = match cfg!(feature = "files") {
                 false => &files[..0],
                 true => &files[..],

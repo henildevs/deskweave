@@ -193,6 +193,8 @@ struct Sent {
     files: Vec<Chosen>,
     /// The user stopped it.
     stopped: bool,
+    /// Nobody knows whether the first of `files` arrived.
+    unsure: bool,
 }
 
 impl Sent {
@@ -201,6 +203,7 @@ impl Sent {
         let there = transfer["filesDone"].as_u64().unwrap_or(0) as usize;
         self.files.drain(..there.min(self.files.len()));
         self.number = None;
+        self.unsure = transfer["why"] == "unanswered";
         (!self.files.is_empty()).then_some(self)
     }
 }
