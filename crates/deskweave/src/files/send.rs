@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::runtime::Handle;
+use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{Mutex, mpsc};
 use tokio_rustls::server::TlsStream;
 
@@ -35,7 +36,7 @@ const _: () = assert!(crate::payload::DEFAULT_PAYLOAD_TIMEOUT.as_secs() / (ENDS_
 const MAX_FILES: usize = 10_000;
 /// For one device, besides the one that runs.
 const MAX_WAITING: usize = 16;
-/// A device may say this often that it is still busy with a folder, or it could keep a transfer for ever: that is more than a day.
+/// A device may say this often that it is still busy, or it could keep a transfer for ever: that is more than a day.
 const MAX_BUSY: u32 = 10_000;
 
 /// What is read from the disk while it is sent.
@@ -43,6 +44,16 @@ enum Content {
     File(Source),
     Folder(Walk),
 }
+
+/// A file whose end is sent, but the device has not said yet that it is saved.
+struct Unsaved {
+    name: String,
+    stream: TlsStream<TcpStream>,
+    link: Link,
+}
+
+/// The link that was there when the device fetched it, if there was still one.
+type Link = Option<UnboundedSender<LinkMsg>>;
 
 /// A batch that is being sent, or waits.
 pub(super) struct Sending {
@@ -179,6 +190,7 @@ impl Files {
             return Err(refusal(ErrorCode::BadState, &msg));
         }
         if entry.link.is_none() {
+            registry.want(|missing| missing.device_id == *device);
             return Err(not_connected());
         }
         let Some(link) = registry.link_for(device, packet_type) else {
@@ -212,7 +224,17 @@ impl Files {
                 t.progress = Progress::Running;
             }
         }
-        let result = self.send_files(id, &device, items, bytes, &guard).await;
+        let mut unsaved = None;
+        let sending = self.send_files(id, &device, items, bytes, &mut unsaved, &guard);
+        let result = sending.await;
+        if result.is_err() {
+            // The one before it may still arrive. Then it counts. The error stays that of this one.
+            let name = self.state.borrow_mut().batch(id).map(|b| b.name.clone());
+            let _ = self.is_answered(id, &mut unsaved).await;
+            if let (Some(name), Some(batch)) = (name, self.state.borrow_mut().batch(id)) {
+                batch.name = name;
+            }
+        }
         let mut state = self.state.borrow_mut();
         match result {
             Ok(()) => {
@@ -239,6 +261,7 @@ impl Files {
         device: &str,
         mut items: Vec<Item>,
         mut bytes: u64,
+        unsaved: &mut Option<Unsaved>,
         guard: &mpsc::Sender<()>,
     ) -> Result<(), Reason> {
         let files = items.len();
@@ -275,27 +298,14 @@ impl Files {
             if !std::mem::take(&mut is_first) && may_repeat {
                 self.wait_for_link(device).await;
             }
-            let mut packet = match item.folder {
-                None => share_packet(json!({ "filename": item.name() })),
-                Some((entries, bytes)) => {
-                    let body = json!({ "name": item.name(), "entries": entries, "bytes": bytes });
-                    let body = body.as_object().cloned().unwrap_or_default();
-                    Packet::new(packet::TYPE_FOLDER, body)
-                }
+            let packet = offer(&item, &content, (files, bytes));
+            let is_folder = item.folder.is_some();
+            let is_awaited = !is_folder && self.target(device, packet::TYPE_SAVED).is_ok();
+            let is_empty = !is_awaited && matches!(&content, Content::File(f) if f.size == 0);
+            let wait = match is_folder {
+                true => self.folder_wait,
+                false => self.limits.timeout,
             };
-            let mut say = |key: &str, value| packet.body.insert(key.to_owned(), value);
-            say("numberOfFiles", json!(files));
-            say("totalPayloadSize", json!(bytes));
-            let (mut is_empty, mut wait) = (false, self.limits.timeout);
-            match &content {
-                Content::File(file) => {
-                    is_empty = file.size == 0;
-                    if let Some(ms) = file.modified {
-                        say("lastModified", json!(ms));
-                    }
-                }
-                Content::Folder(_) => wait = self.folder_wait,
-            }
             // The phone waits only 1 s for the next file, but longer for the end of this one. So
             // the next one is open before this one ends.
             let following = items.as_slice().first().map(Item::name);
@@ -314,38 +324,72 @@ impl Files {
                 empty_link = None;
                 let to = (device, may_repeat);
                 let content = self.send_content(id, to, packet, content, buffer, wait, guard);
-                let mut stream;
-                (stream, buffer) = content.await?;
+                // The answer to the one before it comes meanwhile: to wait for it first would cost a way
+                // there and back for each file. But never are two of them open.
+                let before = self.is_answered(id, unsaved);
+                let (mut stream, link);
+                ((), (stream, buffer, link)) = tokio::try_join!(before, content)?;
+                self.set_unanswered(id, !is_folder);
                 // But a file from a cloud drive can need minutes. Then this one ends first.
                 let soon = self.limits.timeout / ENDS_FIRST;
                 opened = tokio::time::timeout(soon, opening.as_mut()).await;
-                // Whether a file was saved, nobody says: KDE Connect has no answer for that. How the
-                // device closes tells nothing either. A desktop that saved the file may close with
-                // a reset, because it has not read our end yet.
-                if item.folder.is_none() {
+                // KDE Connect has no answer for a file. How such a device closes tells nothing either. A
+                // desktop that saved the file may close with a reset, because it has not read our end yet.
+                if !is_folder && !is_awaited {
                     in_time(wait, stream.shutdown()).await?;
                 } else {
-                    // A folder is of our own: the other side closes properly when it is saved under its
-                    // name. So nothing behind it has to wait for that disk.
+                    // Another Weave closes properly when it is saved under its name.
                     // Only the end of TLS, and not that of the connection: with that, Windows would not hear
-                    // any more that the folder was stopped after all.
+                    // any more that it was stopped after all.
                     stream.get_mut().1.send_close_notify();
                     in_time(wait, stream.flush()).await?;
-                    self.set_saving(id, true);
-                    is_saved(&mut stream, wait).await?;
-                    self.set_saving(id, false);
+                    if is_awaited {
+                        #[cfg(target_os = "linux")]
+                        only_our_limit(&socket2::SockRef::from(stream.get_ref().0));
+                        let name = item.name();
+                        *unsaved = Some(Unsaved { name, stream, link });
+                    } else {
+                        // Nothing behind a folder has to wait for that disk.
+                        self.set_saving(id, true);
+                        self.is_saved(&mut stream, &link).await?;
+                        self.set_saving(id, false);
+                    }
                 }
             }
-            if let Some(batch) = self.state.borrow_mut().batch(id) {
+            if let (false, Some(batch)) = (is_awaited, self.state.borrow_mut().batch(id)) {
                 batch.files_done += 1;
+                batch.is_confirmed &= is_folder;
+                batch.is_unanswered = false;
             }
             next = match opened {
                 Ok(next) => next,
                 Err(_) => {
                     self.now_at(id, following.unwrap_or_default());
-                    opening.await
+                    let before = self.is_answered(id, unsaved);
+                    tokio::try_join!(before, async { Ok(opening.await) })?.1
                 }
             };
+        }
+        self.set_saving(id, unsaved.is_some());
+        let last = self.is_answered(id, unsaved).await;
+        self.set_saving(id, false);
+        last
+    }
+
+    /// Waits until the device has said that this file is saved, if there is one, and counts it. An error is about this
+    /// file, and not about the one that moves now.
+    async fn is_answered(&self, id: u64, unsaved: &mut Option<Unsaved>) -> Result<(), Reason> {
+        let Some(file) = unsaved.as_mut() else {
+            return Ok(());
+        };
+        let answer = self.is_saved(&mut file.stream, &file.link).await;
+        self.set_unanswered(id, false);
+        if let (Err(_), Some(file)) = (&answer, unsaved.take()) {
+            self.now_at(id, file.name);
+        }
+        answer?;
+        if let Some(batch) = self.state.borrow_mut().batch(id) {
+            batch.files_done += 1;
         }
         Ok(())
     }
@@ -354,6 +398,12 @@ impl Files {
     fn now_at(&self, id: u64, name: String) {
         if let Some(batch) = self.state.borrow_mut().batch(id) {
             batch.name = Some(name);
+        }
+    }
+
+    fn set_unanswered(&self, id: u64, is_unanswered: bool) {
+        if let Some(batch) = self.state.borrow_mut().batch(id) {
+            batch.is_unanswered = is_unanswered;
         }
     }
 
@@ -405,7 +455,7 @@ impl Files {
         mut buffer: Vec<u8>,
         wait: Duration,
         guard: &mpsc::Sender<()>,
-    ) -> Result<(TlsStream<TcpStream>, Vec<u8>), Reason> {
+    ) -> Result<(TlsStream<TcpStream>, Vec<u8>, Link), Reason> {
         let packet_type = packet.packet_type.clone();
         let target = || self.target(device, &packet_type);
         let to = target().map_err(gone)?;
@@ -440,15 +490,9 @@ impl Files {
             }
             (e, _) => Reason::new("broken_off", e.to_string()),
         })?;
+        let link = target().ok().map(|to| to.tx);
         if matches!(content, Content::Folder(_)) {
-            let socket = socket2::SockRef::from(stream.get_ref().0);
-            #[cfg(target_os = "linux")]
-            only_our_limit(&socket);
-            // A folder that is stopped here must not be saved there, also when its end is on the way
-            // already. So this connection closes with a reset, which throws away what is not read yet.
-            if let Err(e) = socket.set_linger(Some(Duration::ZERO)) {
-                warn!("files: a stopped folder may still be saved there: {e}");
-            }
+            may_take_long(&stream);
         }
         loop {
             let result;
@@ -481,7 +525,49 @@ impl Files {
         {
             batch.skipped += walk.skipped;
         }
-        Ok((stream, buffer))
+        Ok((stream, buffer, link))
+    }
+
+    /// Waits until the device closes properly, which means: saved. Each byte before that means that it is
+    /// still busy, so the time begins again.
+    async fn is_saved(&self, stream: &mut TlsStream<TcpStream>, link: &Link) -> Result<(), Reason> {
+        let mut busy = [0; 64];
+        for _ in 0..MAX_BUSY {
+            // This connection can outlive a short break of the link. But then a sign of life comes soon.
+            let is_gone = async {
+                if let Some(link) = link {
+                    link.closed().await;
+                }
+                tokio::time::sleep(self.limits.timeout / 2).await;
+            };
+            let read = tokio::select! {
+                read = stream.read(&mut busy) => read,
+                _ = tokio::time::timeout(self.folder_wait, is_gone) => break,
+            };
+            match read {
+                Ok(0) => return Ok(()),
+                Ok(_) => {}
+                Err(_) => {
+                    let text =
+                        "the device stopped it (it was not saved). Look there for the reason.";
+                    return Err(Reason::new("broken_off", text));
+                }
+            }
+        }
+        let text = "the device did not say whether it has saved it";
+        Err(Reason::new("unanswered", text))
+    }
+}
+
+/// The device waits for its disk now, and may take nothing for longer than a minute. A folder that is stopped here
+/// meanwhile must not be saved there, also when its end is on the way already. So this connection closes with a reset,
+/// which throws away what is not read yet. Not so for a file: a reset could take away one that is whole.
+fn may_take_long(stream: &TlsStream<TcpStream>) {
+    let socket = socket2::SockRef::from(stream.get_ref().0);
+    #[cfg(target_os = "linux")]
+    only_our_limit(&socket);
+    if let Err(e) = socket.set_linger(Some(Duration::ZERO)) {
+        warn!("files: what is stopped may still be saved there: {e}");
     }
 }
 
@@ -492,22 +578,6 @@ fn only_our_limit(socket: &socket2::SockRef<'_>) {
     if let Err(e) = socket.set_tcp_user_timeout(None) {
         warn!("files: the limit of the system stays: {e}");
     }
-}
-
-/// Waits until the device closes properly, which means: saved. Each byte before that means that it is
-/// still busy, so the time begins again.
-async fn is_saved(stream: &mut TlsStream<TcpStream>, wait: Duration) -> Result<(), Reason> {
-    let mut busy = [0; 64];
-    for _ in 0..MAX_BUSY {
-        let read = async {
-            let read = stream.read(&mut busy).await;
-            read.map_err(|_| io::Error::other("the folder was not saved"))
-        };
-        if in_time(wait, read).await? == 0 {
-            return Ok(());
-        }
-    }
-    Err(Reason::new("timeout", "the device does not answer"))
 }
 
 /// Fails if the device takes nothing for too long.
@@ -553,6 +623,28 @@ fn cannot_read(e: io::Error) -> Reason {
         "cannot_read"
     };
     Reason::new(why, e.to_string())
+}
+
+/// What announces it, as one of so many files with so many bytes.
+fn offer(item: &Item, content: &Content, (files, bytes): (usize, u64)) -> Packet {
+    let mut packet = match item.folder {
+        None => share_packet(json!({ "filename": item.name() })),
+        Some((entries, bytes)) => {
+            let body = json!({ "name": item.name(), "entries": entries, "bytes": bytes });
+            let body = body.as_object().cloned().unwrap_or_default();
+            Packet::new(packet::TYPE_FOLDER, body)
+        }
+    };
+    let mut say = |key: &str, value| packet.body.insert(key.to_owned(), value);
+    say("numberOfFiles", json!(files));
+    say("totalPayloadSize", json!(bytes));
+    if let Content::File(Source {
+        modified: Some(ms), ..
+    }) = content
+    {
+        say("lastModified", json!(ms));
+    }
+    packet
 }
 
 fn share_packet(body: Value) -> Packet {

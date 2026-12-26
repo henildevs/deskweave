@@ -9,8 +9,8 @@
 mod common;
 
 use std::fs;
-use std::io::{ErrorKind, Write as _};
-use std::net::UdpSocket;
+use std::io::{BufRead as _, ErrorKind, Write as _};
+use std::net::{TcpListener, UdpSocket};
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -101,10 +101,11 @@ fn each_device_sees_only_what_it_may_use() {
     );
     other.connect_again(&d);
     let (share, folder) = (packet::TYPE_SHARE, packet::TYPE_FOLDER);
-    let incoming = [share, packet::TYPE_SHARE_UPDATE, folder]
+    let saved = packet::TYPE_SAVED;
+    let incoming = [share, packet::TYPE_SHARE_UPDATE, folder, saved]
         .map(str::to_owned)
         .to_vec();
-    let outgoing = [share, folder].map(str::to_owned).to_vec();
+    let outgoing = [share, folder, saved].map(str::to_owned).to_vec();
     assert_eq!(lists(&other.listed), (incoming, outgoing));
 
     // A device keeps its link while another one changes, and when nothing changes for it.
@@ -350,10 +351,66 @@ fn the_device_is_called_once_after_a_change() {
 #[test]
 fn a_lost_device_is_called_more_than_once() {
     let (d, mut peer, ear) = lost_device();
+    // Each connection to it needs seconds until it fails, and the calls come at their times all the same.
+    let address = ear.local_addr().expect("address");
+    let _silent = TcpListener::bind(address).expect("listen");
     // It is back and lost again: this loss has its own calls, and those for the first one end.
     peer.connect_again(&d);
+    thread::sleep(Duration::from_millis(2500));
     lose(&peer);
-    assert_eq!(calls_within(20, &ear), 2);
+    // The third is due after 14.5 s. If the second connection held it up, it would come after 19.
+    assert_eq!(calls_within(17, &ear), 3);
+}
+
+/// It may have closed it for new lists, and calls by itself then.
+#[test]
+fn a_device_that_closed_its_link_goes_first() {
+    let (d, mut peer, ear) = lost_device();
+    peer.connect_again(&d);
+    thread::sleep(Duration::from_millis(2500));
+    let start = Instant::now();
+    peer.hang_up();
+    ear.recv(&mut [0; 8192]).expect("a call");
+    assert!(start.elapsed() > Duration::from_millis(1500));
+}
+
+/// Each call to it comes after the usual pause of 2 s.
+#[test]
+fn a_device_that_drops_each_link_is_not_called_in_a_storm() {
+    let (d, mut peer, ear) = lost_device();
+    let start = Instant::now();
+    let mut calls = 0;
+    while start.elapsed() < Duration::from_secs(10) {
+        peer.connect_again(&d);
+        lose(&peer);
+        ear.recv(&mut [0; 8192]).expect("a call");
+        calls += 1;
+    }
+    assert!(calls <= 5, "{calls} calls");
+}
+
+/// In another network a stranger can have the last address.
+#[test]
+fn a_call_to_the_last_address_does_not_say_whom_it_is_for() {
+    let (d, mut peer, ear) = lost_device();
+    let address = ear.local_addr().expect("address");
+    let there = TcpListener::bind(address).expect("listen");
+    there.set_nonblocking(true).expect("nonblocking");
+    peer.connect_again(&d);
+    lose(&peer);
+    let mut call = None;
+    common::wait_for("a call", Duration::from_secs(20), || {
+        call = there.accept().ok();
+        call.is_some()
+    });
+    let (stream, _) = call.expect("a call");
+    stream.set_nonblocking(false).expect("blocking");
+    let mut said = String::new();
+    std::io::BufReader::new(stream)
+        .read_line(&mut said)
+        .expect("its identity");
+    assert!(said.contains(&d.device_id), "{said}");
+    assert!(!said.contains("target") && !said.contains(ID), "{said}");
 }
 
 #[test]
@@ -532,7 +589,7 @@ fn a_phone_and_a_computer_are_offered_what_fits() {
 fn allow_says_if_the_other_side_does_not_allow_it_yet() {
     let d = DaemonGuard::start(DaemonOptions::default());
     let mut lists = capabilities();
-    let files = [packet::TYPE_SHARE, packet::TYPE_FOLDER];
+    let files = [packet::TYPE_SHARE, packet::TYPE_FOLDER, packet::TYPE_SAVED];
     lists.incoming.retain(|t| !files.contains(t));
     let mut peer = RawLinkPeer::connect_and_pair_as(&d, ID, "One", lists);
     let hint =

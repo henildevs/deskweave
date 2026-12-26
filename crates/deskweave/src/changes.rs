@@ -2,6 +2,9 @@
 
 //! Tells a watcher which parts of the state have changed. Never what: it asks for that.
 
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::rc::Rc;
 use std::time::Duration;
 
 use serde_json::json;
@@ -26,21 +29,31 @@ pub const SETTINGS: usize = 5;
 /// So a transfer costs at most four lines a second.
 const PAUSE: Duration = Duration::from_millis(250);
 
+/// Devices without a link that should get something now, by [`crate::devices::Registry::want`].
+#[derive(Debug, Default)]
+pub struct Wanted {
+    pub devices: RefCell<HashSet<String>>,
+    pub news: Notify,
+}
+
 /// A counter for each topic. All clones are the same one.
 #[derive(Debug, Clone, Default)]
-pub struct Changes(watch::Sender<[u64; TOPICS.len()]>);
+pub struct Changes {
+    counts: watch::Sender<[u64; TOPICS.len()]>,
+    pub wanted: Rc<Wanted>,
+}
 
 impl Changes {
     pub fn mark(&self, topic: usize) {
         // A new watcher asks for everything first.
-        if self.0.receiver_count() == 0 {
+        if self.counts.receiver_count() == 0 {
             return;
         }
-        self.0.send_modify(|counts| counts[topic] += 1);
+        self.counts.send_modify(|counts| counts[topic] += 1);
     }
 
     pub fn subscribe(&self) -> watch::Receiver<[u64; TOPICS.len()]> {
-        self.0.subscribe()
+        self.counts.subscribe()
     }
 
     /// Writes to a watcher until it hangs up. The first line names every topic. While a write waits

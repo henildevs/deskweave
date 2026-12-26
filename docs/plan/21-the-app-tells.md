@@ -14,6 +14,7 @@ as a new user (26 December 2026). The look stays as it is (plan 06); what change
 | **21d** | A word when files have arrived, and when some did not, also with the app closed |
 | **21e** | The pointer does not go over by accident, above all not in a game |
 | **21f** | Small things |
+| **21g** | A file that is on its way waits for a computer that is away for a while, and goes on |
 
 The order follows what people complain about most with programs of this kind. At the top, by far: "it says connected, but the pointer does not go
 over, and nothing says why", mostly because Scroll Lock was on. That is 21a. Each later part gets its details here before its code.
@@ -122,6 +123,10 @@ What a person sees: open the lid, and the other computer is there before the han
   side, or the desktop stopped telling us of copies; then the line on the map says "The clipboard is stuck". First find out whether it can happen.
 - **Measured:** seconds until the first crossing works again, a table of system, direction and cause, before and after. By a script where that can be
   done in a container or on GitHub's machines, by hand where a real lid is needed.
+- **Decided:** a missing computer is called when the network changes, when the app opens, when something is copied that is shared, and when a file is to
+  go. Not when the pointer pushes at the edge: for that Weave would have to watch the pointer while nobody is there.
+- **What remains:** a break somewhere in the middle of the network, that neither computer notices. If it lasts longer than about two minutes, they find
+  each other within 2 minutes after it, and after half an hour within 10: only for this a missing computer hears from us on a clock.
 
 ## 21d: files say when they are there
 
@@ -137,8 +142,8 @@ What a person sees: open the lid, and the other computer is there before the han
   If the others still come, they join it. A phone or an older Weave that never says how many there are can only be told about what came.
 - "Sent" means today that the bytes have left. The other side confirms only a folder, so a receiver that is killed in the middle of a small file still
   counts as one that got it. That needs a change of the protocol, later, and until then no message outside the app claims that ordinary files were sent.
-- It shares one row with the messages about who comes and goes (18c): 10 seconds between two, and the files first, as they say why something is missing. What
-  is told there is not told again as "Some files did not arrive.", and that line stays for the systems without this step.
+- It shares one row with the messages about who comes and goes (18c): 10 seconds between two, and the files first, as they say why something is missing. A file in
+  the middle fails only 30 seconds after its computer has gone, so "is not here any more" waits for it, at most a minute.
 - The next message about files takes the place of the one before, but not of one that says what is missing: of those the last four stay, until the same
   job goes on. They are in the list of the desktop, as they are still true later.
 - Of the messages in this row, one about files never follows another one while a computer waits for its turn: else a device that sends all the time would
@@ -178,6 +183,10 @@ Smallest first. **Measured** by the drawn tests, each with a situation of its ow
 - The help says where new versions are, without asking anybody by itself.
 - What an absent computer may do, and its name, can be changed before it is back.
 - The text size of the system counts.
+
+## 21g: a file waits for the computer
+
+Moved to plan 22 (`22-files-arrive.md`).
 
 ## Tests
 

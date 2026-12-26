@@ -207,7 +207,7 @@ fn one() {
         choose(&["a b.txt"]);
         press(Act::Send, "");
         until("it arrived", move |d| {
-            let bar = |bar: &Problem| bar.text.starts_with("Sent to ");
+            let bar = |bar: &Problem| bar.text.starts_with("Arrived on ");
             let is_done = d.all["files"]["transfers"][0]["state"] == "done";
             d.bar.as_ref().is_some_and(bar) && is_done && files(d).is_empty()
         });

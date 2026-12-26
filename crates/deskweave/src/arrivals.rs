@@ -110,13 +110,14 @@ impl Arrivals {
     }
 
     /// `lost`: the device from which the pointer came home last because the connection broke, and how often that
-    /// was. `have_failed`: whether files from or to this device did not arrive in this last time.
+    /// was. `files_first`: files from or to this device still go on, or nobody has said yet how they ended. That says why
+    /// something is missing, so it comes before the device is said to be gone.
     pub fn look(
         &mut self,
         now: Time,
         computers: &mut dyn Iterator<Item = Computer>,
         lost: &(String, u64),
-        have_failed: &dyn Fn(&str, Duration) -> bool,
+        files_first: &dyn Fn(&str) -> bool,
     ) {
         // Between two pop-ups about the same computer: one that comes and goes all the time does not fill the
         // screen. And so long each pop-up has the screen for itself.
@@ -163,21 +164,17 @@ impl Arrivals {
                     next = next.min(due);
                     continue;
                 }
+                // They end by themselves. If not, it is said all the same.
+                let end = known.since + pause;
+                if !is_here && now < end && files_first(id) {
+                    next = next.min(end);
+                    continue;
+                }
                 known.seems_here = is_here;
                 if !known.was_here {
                     continue;
                 }
                 what = Some(is_here);
-                // It can take a minute until we notice that a computer is gone.
-                let before = known.since - pause;
-                let from = if is_here && known.told > 0 {
-                    known.told
-                } else {
-                    before.max(known.told)
-                };
-                if have_failed(id, Duration::from_millis(now - from)) {
-                    body = "Some files did not arrive.";
-                }
             }
             known.told = now;
             several = !names.is_empty();
@@ -253,8 +250,8 @@ mod tests {
         /// The name, whether it is here, and what is known.
         computers: Vec<(&'static str, bool, Option<Known>)>,
         lost: (String, u64),
-        /// Whose files did not arrive, and when that was.
-        failed: Vec<(&'static str, Time)>,
+        /// Whose files still go on.
+        busy: Vec<&'static str>,
         number: u64,
     }
 
@@ -267,7 +264,7 @@ mod tests {
                 now: START,
                 computers: computers.iter().map(computer).collect(),
                 lost: ("Mac".into(), 7),
-                failed: Vec::new(),
+                busy: Vec::new(),
                 number: 0,
             };
             assert_eq!(desk.after(0), None, "no news at the start");
@@ -277,14 +274,11 @@ mod tests {
         /// The news after so many seconds, if there are new ones.
         fn after(&mut self, seconds: u64) -> Option<String> {
             self.now += seconds * 1000;
-            let (now, lost, failed) = (self.now, &self.lost, &self.failed);
-            let failed = |id: &str, ago: Duration| {
-                let ago = ago.as_millis() as Time;
-                failed.iter().any(|f| f.0 == id && f.1 + ago >= now)
-            };
+            let (now, lost, busy) = (self.now, &self.lost, &self.busy);
+            let files_first = |id: &str| busy.contains(&id);
             let computers = self.computers.iter_mut();
             let mut computers = computers.map(|c| (c.0, c.0, c.1, &mut c.2));
-            (self.arrivals).look(now, &mut computers, lost, &failed);
+            (self.arrivals).look(now, &mut computers, lost, &files_first);
             let news = &self.arrivals.news;
             let is_new = std::mem::replace(&mut self.number, news.number) != news.number;
             is_new.then(|| format!("{}|{}", news.title, news.body))
@@ -353,10 +347,9 @@ mod tests {
         let mut desk = Desk::new(&[("Mac", true), ("Tower", true)]);
         assert_eq!(desk.is(0, false), None);
         assert_eq!(desk.after(15), says(GONE));
-        // Ten minutes, every second another state, and files that fail.
+        // Ten minutes, every second another state.
         let mut told = Vec::new();
         for second in 1..=600 {
-            desk.failed.push(("Mac", desk.now));
             desk.lost.1 += 1;
             desk.computers[0].1 = second % 2 == 1;
             told.extend(desk.after(1).map(|_| second));
@@ -495,30 +488,25 @@ mod tests {
     }
 
     #[test]
-    fn files_that_did_not_arrive_are_in_the_next_message() {
-        let failed = "Some files did not arrive.";
-        let mut desk = Desk::new(&[("Mac", true)]);
-        // Long before, and on the way to somebody else.
-        desk.failed = vec![("Mac", desk.now), ("Tower", desk.now + 90_000)];
+    fn files_are_told_before_their_computer_has_gone() {
+        let mut desk = Desk::new(&[("Mac", true), ("Studio", true)]);
+        desk.busy = vec!["Mac"];
+        assert_eq!((desk.is(0, false), desk.is(1, false)), (None, None));
+        assert_eq!(
+            desk.after(15).as_deref(),
+            Some("\u{201c}Studio\u{201d} is not here any more|")
+        );
+        assert_eq!(desk.after(20), None);
+        desk.busy.clear();
+        assert_eq!(desk.after(0), says(GONE));
+        // Whoever comes back is told at once, and no file holds that up for ever.
         assert_eq!(desk.after(90), None);
-        assert_eq!(desk.is(0, false), None);
-        assert_eq!(desk.after(15), says(GONE));
-        // After it, while the computer was away. That is told once.
-        desk.failed.push(("Mac", desk.now + 15_000));
-        assert_eq!(desk.after(600), None);
-        assert_eq!(desk.is(0, true), says(&format!("{BACK}{failed}")));
-        assert_eq!(desk.after(90), None);
-        // Silence in the middle of a file: it fails half a minute before the connection does.
-        desk.failed.push(("Mac", desk.now));
-        assert_eq!(desk.after(31), None);
-        assert_eq!(desk.is(0, false), None);
-        assert_eq!(desk.after(15), says(&format!("{GONE}{failed}")));
-        assert_eq!(desk.after(90), None);
+        desk.busy = vec!["Mac"];
         assert_eq!(desk.is(0, true), says(BACK));
-        // A short gap in the middle of a file that goes on.
-        assert_eq!(desk.is(0, false), None);
-        assert_eq!(desk.after(2), None);
-        assert_eq!(desk.is(0, true), None);
         assert_eq!(desk.after(90), None);
+        assert_eq!(desk.is(0, false), None);
+        assert_eq!(desk.after(15), None);
+        assert_eq!(desk.next(), Some(45));
+        assert_eq!(desk.after(45), says(GONE));
     }
 }
