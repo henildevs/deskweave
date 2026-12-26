@@ -8,7 +8,8 @@ import subprocess
 import sys
 import time
 
-from desktop_test import FAR_HEIGHT, Daemon, FarMouse, check, comes, driving, far_screen, lines, pair, run, start, takes_back, wait
+from desktop_test import (FAR_HEIGHT, Daemon, FarMouse, check, comes, driving, far_screen, lines, pair, run, start, takes_back,
+                          used_at_the_edge, wait)
 
 HEIGHT = 720
 ENTER, ESCAPE, TAB, SPACE, SHIFT, META = 28, 1, 15, 57, 42, 125
@@ -74,6 +75,14 @@ class Hand:
 
     def button(self, down):
         self.send(self.fake, 2, struct.pack("=II", 272, down))
+        self.settle()
+
+    def wheel(self):
+        self.send(self.fake, 3, struct.pack("=Ii", 0, 15 * 256))
+        self.settle()
+
+    def key(self, code, down):
+        self.send(self.fake, 10, struct.pack("=II", code, down))
         self.settle()
 
     def keys(self, *codes):
@@ -330,6 +339,7 @@ def main():
     for _ in range(int(sys.argv[2])):
         for y, down in (90, 200), (650, -200):
             heights(far, y, down)
+    used_at_the_edge(hand, 1280, 12, **env, GDK_BACKEND="wayland")
 
     a.cli("allow", id_b, "be-controlled")
     answers([ENTER], lambda: "backend libei" in a.cli("kvm"))

@@ -22,6 +22,7 @@ const SWITCHES: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Star
 /// Windows starts nothing with a longer line.
 const MAX_LINE: usize = 260;
 
+#[derive(Clone)]
 pub struct Login {
     /// Below which key all this is: "", except in tests.
     root: String,
