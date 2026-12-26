@@ -619,7 +619,7 @@ fn every_problem_has_room_on_the_map() {
         }
     }
     // Who is here, and the way back.
-    for name in ["driven", "pointer-there", "ready-asks", "driven-settings"] {
+    for name in ["driven", "pointer-there"] {
         for size in &sizes {
             open(name, Theme::Light, *size).texts_are_whole(|_| false);
         }

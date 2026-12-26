@@ -319,7 +319,10 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
         // One may control it, and the desktop asks whether it may control another one.
         "ready-asks" => {
             known.ready = Some(vec![it.into()]);
-            known.devices[0].problem = ours(wrong(w::why("portal_asks")?.0, "")?);
+            let (title, text) = w::why("portal_asks")?;
+            let mut problem = wrong(title, "")?;
+            problem.text = text.into();
+            known.devices[0].problem = ours(problem);
             Open::Settings
         }
         "ready-nobody" => {
