@@ -1419,10 +1419,10 @@ fn every_part_is_found() {
         if v.page == Page::Side && c.h < HIGH.1 as f32 {
             return;
         }
-        let alone = v.page == Page::Pair && c.w <= 740.0 && v.left.said.only_name;
         for part in [&v.left, &v.right] {
             let s = &part.said;
-            let title = if alone && std::ptr::eq(part, &v.left) {
+            // In a narrow window a half without words of its own is only a picture. Its name stands in the other one.
+            let title = if s.only_name && c.w <= 740.0 && v.page == Page::Pair {
                 ""
             } else {
                 s.title.as_str()
