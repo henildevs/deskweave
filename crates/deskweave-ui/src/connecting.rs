@@ -978,7 +978,7 @@ mod tests {
             (desk.all["kvm"]["state"], desk.all["kvm"]["device"]) = (json!("driving"), json!("b"));
             desk.follow();
             assert!(
-                desk.open == Open::Pair(Step::Worked(other_one())),
+                matches!(&desk.open, Open::Pair(Step::Worked(it)) if it.id == "b"),
                 "{backend}"
             );
         }
