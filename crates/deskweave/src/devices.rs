@@ -188,6 +188,7 @@ pub struct LinkMeta {
 /// See [`end_pairings`].
 struct NewPairing {
     device_id: String,
+    number: u64,
     our_yes: Option<Packet>,
     saving: Saving,
     done: oneshot::Sender<io::Result<()>>,
@@ -201,7 +202,8 @@ pub async fn end_pairings(registry: Rc<RefCell<Registry>>) {
     while let Some(pairing) = new.recv().await {
         let saved = pairing.saving.await;
         let mut registry = registry.borrow_mut();
-        registry.is_saved(&pairing.device_id, pairing.our_yes, saved.is_ok());
+        let number = pairing.number;
+        registry.is_saved(&pairing.device_id, number, pairing.our_yes, saved.is_ok());
         let _ = pairing.done.send(saved);
     }
 }
@@ -221,6 +223,8 @@ pub struct Registry {
     pub pair_timer: Rc<Notify>,
     /// New pairings on their way to the disk, for [`end_pairings`].
     paired_tx: Option<UnboundedSender<NewPairing>>,
+    /// The number of each of them that still counts: a device can be unpaired and paired again meanwhile.
+    new_pairings: HashMap<String, u64>,
     /// Gets each paired device that has ended its link, and where it was.
     ended_tx: Option<UnboundedSender<(String, SocketAddr)>>,
     pub udp_ip_limiter: RateLimiter<IpAddr>,
@@ -299,6 +303,7 @@ impl Registry {
             coloured: Rc::default(),
             pair_timer: Rc::default(),
             paired_tx: None,
+            new_pairings: HashMap::new(),
             ended_tx: None,
             udp_ip_limiter: RateLimiter::new(),
             tcp_ip_limiter: RateLimiter::new(),
@@ -832,10 +837,14 @@ impl Registry {
                             own_colour: None,
                             last_seen: None,
                         };
+                        let number = self.next_link_id; // each is used once
+                        self.next_link_id += 1;
+                        self.new_pairings.insert(device_id.to_owned(), number);
                         let (done, told) = saving::told_later();
                         saving = Some(told);
                         let pairing = NewPairing {
                             device_id: device_id.to_owned(),
+                            number,
                             our_yes: our_yes.take(),
                             saving: self.trust.keep(dev),
                             done,
@@ -853,6 +862,7 @@ impl Registry {
                             link.may_drive = None;
                         }
                     }
+                    self.new_pairings.remove(device_id);
                     saving = Some(self.trust.remove(device_id));
                     self.unpaired.notify_one();
                     self.take_away(
@@ -1109,11 +1119,12 @@ impl Registry {
 
     /// A new pairing is on the disk. If it is not, it ends on both sides: we would not know it after a restart, and the other
     /// computer would still believe in it.
-    fn is_saved(&mut self, device_id: &str, our_yes: Option<Packet>, is_saved: bool) {
-        // It was unpaired meanwhile.
-        if self.trust.get(device_id).is_none() {
+    fn is_saved(&mut self, device_id: &str, number: u64, our_yes: Option<Packet>, is_saved: bool) {
+        // Else it was unpaired meanwhile.
+        if self.new_pairings.get(device_id) != Some(&number) {
             return;
         }
+        self.new_pairings.remove(device_id);
         if !is_saved && let Some(entry) = self.devices.get_mut(device_id) {
             warn!("the pairing with {device_id} could not be saved, so it ends");
             entry.no_pairing = Some("not_saved");
@@ -1353,6 +1364,32 @@ mod tests {
             self.registry.handle_packet(ID, link_id, packet, None);
             self.heard() > 0
         }
+    }
+
+    #[test]
+    fn only_the_newest_pairing_hears_of_its_save() {
+        let mut probe = Probe::new(&[]);
+        let registry = &mut probe.registry;
+        let (tx, mut new) = unbounded_channel();
+        registry.paired_tx = Some(tx);
+        let mut pair = |registry: &mut Registry| {
+            let yes = PairEffect::Send(Packet::pair_accept());
+            drop(registry.apply_effects(ID, vec![yes, PairEffect::SaveTrust]));
+            let pairing: NewPairing = new.try_recv().expect("a pairing");
+            (pairing.number, pairing.our_yes)
+        };
+        let (first, first_yes) = pair(registry);
+        drop(registry.apply_effects(ID, vec![PairEffect::RemoveTrust]));
+        let (second, second_yes) = pair(registry);
+        while probe.link.try_recv().is_ok() {}
+
+        // The first could not be saved, and has been over for long.
+        registry.is_saved(ID, first, first_yes, false);
+        assert!(registry.trust.get(ID).is_some() && registry.devices[ID].paired);
+        assert!(probe.link.try_recv().is_err(), "a yes or no too early");
+        registry.is_saved(ID, second, second_yes, true);
+        let sent = probe.link.try_recv().expect("our yes");
+        assert!(matches!(sent, LinkMsg::Send(p) if p.packet_type == packet::TYPE_PAIR));
     }
 
     #[test]

@@ -60,7 +60,7 @@ const MAX_ICON_PIXELS: u32 = 1024;
 const MAX_HASH_BYTES: usize = 64;
 /// All icons of one device together.
 const MAX_ICONS_BYTES: usize = 4 * 1024 * 1024;
-/// A pop-up waits this long for its icon.
+/// A pop-up waits this long for its icon, also for the disk.
 const ICON_WAIT: Duration = Duration::from_secs(3);
 /// Each device can show this many pop-ups at once, and then one more for each second.
 const MAX_BURST: u32 = 5;
@@ -422,17 +422,14 @@ impl Store {
     }
 
     /// Writes an icon, for [`Self::icon_is_there`]. `None`: nobody waits for it any more, or it cannot be used.
-    fn write_icon(&self, number: u64, bytes: &[u8], folder: &Path) -> Option<(IconFile, Saving)> {
+    fn write_icon(&self, number: u64, bytes: Vec<u8>, folder: &Path) -> Option<(IconFile, Saving)> {
         // Without an entry, the phone took the notification back meanwhile.
-        self.waits_for(number)?;
+        self.waits_for(number).filter(|_| is_small_png(&bytes))?;
         let file = IconFile {
             path: folder.join(format!("{number}.png")),
             size: bytes.len(),
         };
-        let (path, bytes) = (
-            file.path.clone(),
-            is_small_png(bytes).then(|| bytes.to_vec())?,
-        );
+        let path = file.path.clone();
         let write = move || fsutil::write_private(&path, &bytes);
         let saving = saving::save(&file.path, Turn::Later, write);
         Some((file, saving))
@@ -703,27 +700,29 @@ impl Notifications {
         // slow, we call once and hang up.
         let icon = async move {
             if let Some(number) = number {
-                let bytes = async {
+                let mut has_come = false;
+                // It has its place until it is written, so a slow disk does not fill the memory.
+                let file = async {
                     let _call = calls.acquire().await;
-                    payload::fetch(cfg, ip, &cert, &packet, MAX_ICON_BYTES, &limits).await
+                    let bytes = payload::fetch(cfg, ip, &cert, &packet, MAX_ICON_BYTES, &limits);
+                    let bytes = bytes.await.ok()?;
+                    has_come = true;
+                    let (file, saving) = {
+                        let registry = registry.upgrade()?;
+                        let all = &registry.borrow().notifications;
+                        let icons = &all.running.as_ref()?.icons;
+                        all.store.write_icon(number, bytes, icons)?
+                    };
+                    // The registry must be free meanwhile. If the time is over, the file goes, and what still waits with it.
+                    saving.await.ok()?;
+                    Some(file)
                 };
-                let bytes = tokio::time::timeout(ICON_WAIT, bytes).await;
-                let bytes = bytes.ok().and_then(Result::ok);
-                let written = registry.upgrade().and_then(|registry| {
-                    let all = &registry.borrow().notifications;
-                    let icons = &all.running.as_ref()?.icons;
-                    all.store.write_icon(number, bytes.as_deref()?, icons)
-                });
-                // The registry must be free meanwhile.
-                let file = match written {
-                    Some((file, saving)) => saving.await.map(|()| file).ok(),
-                    None => None,
-                };
+                let file = tokio::time::timeout(ICON_WAIT, file).await.ok().flatten();
                 if let Some(registry) = registry.upgrade() {
                     let all = &mut registry.borrow_mut().notifications;
                     all.store.icon_is_there(number, file);
                 }
-                if bytes.is_some() {
+                if has_come {
                     return;
                 }
             }
@@ -1555,7 +1554,7 @@ mod tests {
 
     impl Store {
         fn icon_arrived(&mut self, number: u64, bytes: Option<&[u8]>, folder: &Path) {
-            let written = bytes.and_then(|bytes| self.write_icon(number, bytes, folder));
+            let written = bytes.and_then(|bytes| self.write_icon(number, bytes.to_vec(), folder));
             let file = written.and_then(|(file, saving)| saving.wait().map(|()| file).ok());
             self.icon_is_there(number, file);
         }

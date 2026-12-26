@@ -31,6 +31,7 @@ use super::folder::{self, MAX_BYTES, MAX_DEPTH, MAX_ENTRIES, MAX_RECORD, Reader,
 use super::name::{clean_name, numbered};
 #[cfg(windows)]
 use super::windows;
+use crate::fsutil::wait_at;
 #[cfg(windows)]
 use crate::fsutil::when_free;
 use crate::memory::release_memory;
@@ -74,7 +75,7 @@ pub struct Fake {
     pub free_files: Option<AtomicU64>,
     /// Until a file is there that has "cloud" in its name.
     pub fetching: Duration,
-    /// While this folder is there, the disk waits, and puts the file `waits` into it.
+    /// See [`wait_at`].
     pub gate: Option<PathBuf>,
 }
 
@@ -103,10 +104,7 @@ pub(super) fn enter() {
     debug_assert!(!on_daemon_thread(), "disk work on the daemon's thread");
     if let Some(fake) = FAKE.get() {
         if let Some(gate) = &fake.gate {
-            let _ = fs::write(gate.join("waits"), "");
-            while gate.exists() {
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            wait_at(gate);
         }
         std::thread::sleep(fake.delay);
     }

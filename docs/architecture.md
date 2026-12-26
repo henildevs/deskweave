@@ -135,7 +135,7 @@ From TwinDesk `SECURITY.md` and KDE Connect `core/backends/lan/lanlinkprovider.c
 - A packet that offers a picture or an icon can wait until that is fetched. Of it only the size and the port are kept.
 - These limits are for one device or one link, and there is none for all together. So what can be held grows with the number of paired
   devices. The most for each: about 7 MB for the 64 KiB of input below, 1 MiB of a line that has not ended, a copied picture up to the
-  size that is set (10 MB at first), 4 MiB that wait to be written, and four icons of 256 KB. A device that is not paired can hold 8 KiB of a
+  size that is set (10 MB at first), 4 MiB that wait to be written, and four icons of 256 KB, or five while the disk hangs. A device that is not paired can hold 8 KiB of a
   line, and its certificate: with certificates of 60 KB, the 42 that there can be (`MAX_UNPAIRED_LINKS`) took 13 MB when measured, more than
   the certificates alone. Calls that come in and are not done with their TLS handshake
   have no common limit either, only the time they may take.

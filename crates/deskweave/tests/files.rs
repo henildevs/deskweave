@@ -23,7 +23,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use common::peer::*;
-use common::{DaemonGuard, DaemonOptions, free_ports, output, spawn, wait_until};
+use common::{DaemonGuard, DaemonOptions, Gate, free_ports, output, spawn, wait_until};
 use deskweave::packet::{self, Capabilities, Packet};
 use deskweave_core::ipc::ErrorCode;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -2409,34 +2409,6 @@ fn the_next_file_is_ready_before_one_ends() {
         }
     }
     computer.wait_for("done");
-}
-
-/// The disk of a [`Computer`] stands still from `close` to `open`, however long that takes.
-struct Gate(tempfile::TempDir);
-
-impl Gate {
-    fn new() -> Self {
-        Self(DaemonGuard::new_temp())
-    }
-
-    fn path(&self) -> PathBuf {
-        self.0.path().join("gate")
-    }
-
-    fn close(&self) {
-        fs::create_dir(self.path()).expect("mkdir");
-    }
-
-    fn wait(&self) {
-        wait_until("the disk", || self.path().join("waits").exists());
-    }
-
-    fn open(&self) {
-        wait_until("an open gate", || {
-            let _ = fs::remove_dir_all(self.path());
-            !self.path().exists()
-        });
-    }
 }
 
 /// Two programs of our own that may send files to each other.

@@ -471,6 +471,34 @@ pub fn break_trust(daemon: &DaemonGuard) {
     fs::write(&path, "").expect("a file in its place");
 }
 
+/// The disk of a daemon that has this path as `DESKWEAVE_DISK_GATE` or `DESKWEAVE_TEST_SYNC_GATE` stands still from `close` to `open`, however long that takes.
+pub struct Gate(tempfile::TempDir);
+
+impl Gate {
+    pub fn new() -> Self {
+        Self(DaemonGuard::new_temp())
+    }
+
+    pub fn path(&self) -> PathBuf {
+        self.0.path().join("gate")
+    }
+
+    pub fn close(&self) {
+        fs::create_dir(self.path()).expect("mkdir");
+    }
+
+    pub fn wait(&self) {
+        wait_until("the disk", || self.path().join("waits").exists());
+    }
+
+    pub fn open(&self) {
+        wait_until("an open gate", || {
+            let _ = fs::remove_dir_all(self.path());
+            !self.path().exists()
+        });
+    }
+}
+
 /// Replaces `config.json` by a folder, so that no setting can be saved.
 pub fn break_config(daemon: &DaemonGuard) {
     let path = daemon.config_dir.join("config.json");

@@ -145,9 +145,20 @@ pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// For tests: a disk that needs so long for each sync. Never in the released program.
+/// For tests: while this folder is there, the disk waits, and puts the file `waits` into it.
+pub fn wait_at(gate: &Path) {
+    let _ = fs::write(gate.join("waits"), "");
+    while gate.exists() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// For tests: a disk that needs so long for each sync, or waits at a gate. Never in the released program.
 #[cfg(debug_assertions)]
 fn slow_disk() {
+    if let Some(gate) = std::env::var_os("DESKWEAVE_TEST_SYNC_GATE") {
+        wait_at(Path::new(&gate));
+    }
     let ms = std::env::var("DESKWEAVE_TEST_SYNC_MS");
     if let Some(ms) = ms.ok().and_then(|ms| ms.parse().ok()) {
         std::thread::sleep(std::time::Duration::from_millis(ms));
