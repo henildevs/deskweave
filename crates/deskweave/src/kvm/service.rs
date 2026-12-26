@@ -2,7 +2,7 @@
 
 //! The task that owns the [`KvmManager`], and the daemon's handle to it.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::rc::Rc;
@@ -37,8 +37,8 @@ pub struct KvmService {
     task: RefCell<Option<(oneshot::Sender<()>, JoinHandle<()>)>>,
     emergency: Rc<Notify>,
     pub pointer: Pointer,
-    /// See [`KvmManager::holds`].
-    pub holds: Rc<Cell<bool>>,
+    /// See [`KvmManager::ready`].
+    pub ready: Rc<RefCell<Option<Vec<String>>>>,
     #[cfg(feature = "drag")]
     pub news: Rc<RefCell<super::news::News>>,
 }
@@ -75,7 +75,7 @@ impl KvmService {
         let news = Rc::clone(&mgr.news);
         let pointer = Rc::new(RefCell::new(("home", None)));
         let show = Rc::clone(&pointer);
-        let holds = Rc::clone(&mgr.holds);
+        let ready = Rc::clone(&mgr.ready);
         let task = tokio::task::spawn_local(async move {
             mgr.apply_config(config).await;
             run(mgr, event_rx, ctl_rx, stop_rx, show).await;
@@ -85,7 +85,7 @@ impl KvmService {
             task: RefCell::new(Some((stop_tx, task))),
             emergency,
             pointer,
-            holds,
+            ready,
             #[cfg(feature = "drag")]
             news,
         }
@@ -165,7 +165,7 @@ pub(super) async fn run(
             () = wait_deadline(deadline) => mgr.on_tick().await,
         }
         #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
-        mgr.say_whether_it_holds();
+        mgr.say_who_is_ready();
         let (state, device) = mgr.pointer();
         // The icon looks here when it is told.
         let mut shown = pointer.borrow_mut();

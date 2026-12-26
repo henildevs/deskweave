@@ -59,8 +59,6 @@ pub mod x11_capture;
 #[cfg(all(feature = "drag", target_os = "linux"))]
 mod x_drag;
 
-use std::cell::Cell;
-#[cfg(feature = "drag")]
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
@@ -142,6 +140,9 @@ pub enum KvmCtl {
     /// The screen is unlocked.
     #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
     CaptureMayBegin,
+    /// The portal had ended it. Nobody stopped it.
+    #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+    CaptureAgain,
     CaptureFailed(Reason),
     /// What became of the drag that pushed at an edge.
     #[cfg(feature = "drag")]
@@ -527,8 +528,9 @@ pub struct KvmManager {
     changes: Changes,
     /// Told whether another computer drives this one.
     pub driven: watch::Sender<bool>,
-    /// A permission of the desktop is in use, and the desktop may show that (GNOME, KDE).
-    pub holds: Rc<Cell<bool>>,
+    /// While a permission of the desktop is in use, which the desktop may show (GNOME, KDE), and nobody uses it: the
+    /// computers that may, and are here.
+    pub ready: Rc<RefCell<Option<Vec<String>>>>,
     /// Told when the emergency keys have turned sending off, so that this can be saved.
     pub emergency: Rc<Notify>,
     /// Called once, with the ID of the first device that lets this computer drive it.
@@ -556,7 +558,7 @@ impl KvmManager {
             sending: Sending::new(),
             changes,
             driven: watch::Sender::default(),
-            holds: Rc::default(),
+            ready: Rc::default(),
             emergency: Rc::new(Notify::new()),
             on_first_crossing: None,
             #[cfg(feature = "drag")]
@@ -623,6 +625,8 @@ impl KvmManager {
             } => {
                 if again.capture {
                     self.sending.stopped = false;
+                    #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+                    self.again.counts_anew();
                 }
                 self.apply_config(config).await;
                 #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
@@ -654,6 +658,12 @@ impl KvmManager {
             #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
             KvmCtl::CaptureMayBegin => {
                 (self.sending.stopped, self.sending.failed) = (false, false);
+                self.update_capture().await;
+            }
+            #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+            KvmCtl::CaptureAgain => {
+                // `stopped` says that a person did not want it any more in the meantime.
+                self.sending.failed = false;
                 self.update_capture().await;
             }
             KvmCtl::CaptureFailed(reason) => self.capture_failed(reason).await,
@@ -1343,6 +1353,14 @@ pub(crate) mod tests {
             let may = Rc::downgrade(&self.may);
             self.mgr
                 .on_peer_ready(device.to_owned(), LOCALHOST, keys, tx, may, takes_enter)
+                .await;
+        }
+
+        /// It may not control this computer, and does not let this one in.
+        pub async fn link_without_rights(&mut self, device: &str) {
+            let tx = self.link_tx.downgrade();
+            self.mgr
+                .on_peer_ready(device.to_owned(), LOCALHOST, None, tx, Weak::new(), false)
                 .await;
         }
 

@@ -114,21 +114,9 @@ pub async fn kvm_command(req: &ipc::Request, app: &AppState) -> Result<Value, Re
     Ok(with_warning(status, warning))
 }
 
-/// While a permission of the desktop is in use, and nobody uses it: the computers that may, and are here.
+/// See [`crate::kvm::KvmManager::ready`].
 pub fn ready(app: &AppState) -> Option<Vec<String>> {
-    let kvm = app.kvm.as_ref().ok()?;
-    if !kvm.holds.get() || kvm.pointer.borrow().0 != "home" {
-        return None;
-    }
-    let registry = app.link_ctx.registry.borrow();
-    let config = app.applied.borrow();
-    let ids = registry.trust.iter().map(|device| &device.device_id);
-    let ready = ids.filter(|id| {
-        let is_here = registry.devices.get(*id).is_some_and(|d| d.is_connected());
-        let is_placed = config.kvm.neighbours.values().any(|placed| placed == *id);
-        is_here && (is_placed || registry.allows(id, features::KVM_RECEIVE))
-    });
-    Some(ready.cloned().collect())
+    app.kvm.as_ref().ok()?.ready.borrow().clone()
 }
 
 /// The whole map of edges and computers, or what is wrong with it.

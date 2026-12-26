@@ -282,11 +282,17 @@ def main():
     takes_back(far, hand.by)
     locked_screen(far)
 
-    # Again without a question: from here on nobody presses Enter.
+    # Again without a question: from here on nobody presses Enter. KDE is locked when the other computer comes: it gets in.
     a.process.terminate()
     a.process.wait()
+    lock(True)
     a.start()
+    check("nobody is there: nothing is in use", "it opens when a computer is here" in a.cli("kvm"))
     wait("link after the start", linked)
+    enter(far)
+    far.push(20, lambda: not driving("B"))
+    check("KDE is locked: who comes gets in", not driving("B"))
+    lock(False)
     check("Weave starts again: it captures", comes(lambda: capture(a).startswith("wayland"), 20), capture(a))
     for what, end in (
         ("KDE's part of the portal ends", lambda: subprocess.run(["pkill", "-9", "-f", BACKEND], check=True)),
@@ -297,7 +303,11 @@ def main():
         check(f"{what}: it is home", comes(lambda: not driving(), 5))
         check("and crosses again", comes(lambda: cross(far, 300) is not None, 40))
         check("and comes home", hand.push(-4, lambda: not driving(), 5) or not driving())
+    enter(far)
+    far.push(20, lambda: not driving("B"))
+    check("the other computer controls this one again, too", not driving("B"))
     kwin_again(a, far, kwin, linked)
+    wait("link after another start", linked)
     check("the pointer crosses", cross(far, 300) is not None)
     subprocess.run(["pkill", "-9", "-f", PORTAL], check=True)
     check("the portal ends: it is home", comes(lambda: not driving(), 5))
