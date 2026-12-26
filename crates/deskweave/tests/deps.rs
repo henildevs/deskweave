@@ -11,7 +11,6 @@ const ALLOWED: &[&str] = &[
     "serde",
     "serde_json",
     "log",
-    "env_logger",
     "rustls",
     "tokio-rustls",
     "x509-cert",
