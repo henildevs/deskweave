@@ -487,6 +487,9 @@ pub const NO_NETWORK: &str = "This computer is not in a local network. Once it i
                               by themselves.";
 pub const DRIVEN: &str = "It uses this computer now";
 pub const DRIVEN_WHY: &str = "Move your own mouse to take it back.";
+/// With Wayland the daemon sees that mouse only at an edge.
+pub const DRIVEN_WAYLAND: &str =
+    "To take it back, push your own mouse to the edge that leads there, or turn it off for now.";
 pub const NO_MOUSE: &str = "Its pointer may be invisible";
 pub const NO_MOUSE_WHY: &str =
     "It has no mouse. Plug one in there, or turn on Mouse Keys: Settings, Accessibility, Mouse.";
