@@ -11,6 +11,42 @@
 - After a break that neither computer noticed, they find each other within 2 minutes, or within 10 if it took longer than half an hour. Before, they
   mostly stayed apart.
 
+**Files say when they are there**
+
+- On Linux and Windows a short message says when files have come, from a computer or a phone: "3 files are in Downloads". On Linux it has "Show in folder",
+  on Windows a press on it opens the app. Before, only files that you dragged over the edge of a Linux computer had one. It also comes when files did not arrive or were not sent, with the reason, also for those from the menu of the file
+  manager. While the app is in front it stays away, and it never names a file, as it can stand on a locked screen.
+- The map says it, too, on every system: "3 files arrived" stands for ten seconds below the computer they came from, where their progress was. Before,
+  only the page of that device showed them.
+- A sender that stops in the middle no longer counts as if all had arrived. On every system the app says it, and on Linux and Windows the message, too: "2 of 5 files
+  arrived", how many have not come, and why.
+- A program that sends fifty files one after the other gives one message at the end, not fifty.
+- If that folder is not there any more, "Show in folder" says so.
+
+**When your mouse is at a computer with sway, labwc, KDE Plasma 5.27 or a similar desktop**
+
+- The pointer goes over the edge at the height where you push it. Before, it always arrived in the middle.
+- On older versions of sway (1.9, as in Ubuntu 24.04) the pointer comes home every time. Before, it often did not, and what you typed for the
+  other computer went to the program here.
+- When the screen is locked while your pointer is at the other computer, the mouse and the keyboard are here again, and the other computer knows it.
+- What you move while you hold a mouse button stays here.
+- You can click, scroll and drag at an edge that leads to another computer, such as a scroll bar there. Before, nothing of that arrived.
+- When another app keeps the keyboard for itself, such as an open menu, the pointer comes back, and Weave says why.
+- On KDE Plasma 5.27, what you type reaches your program again after a click at such an edge, and after you unlock the screen. Before, it was lost until you
+  clicked into the program.
+
+**When your mouse is at a computer with GNOME**
+
+- With GNOME, the pointer now nearly always goes over the right edge beside the top bar, too. Before, it stopped there in about
+  half of the cases, until another computer connected again.
+
+**When you type on another computer**
+
+- Right Alt pressed alone arrives there, so it works as Compose key, or to change the layout. It arrives with the next key, or after 0.4 seconds. Twice
+  quickly still brings the pointer back. Before, it never arrived alone.
+- When you hold AltGr while the pointer goes over the edge, it counts for the next key: AltGr+Q gives @ on a German keyboard. Before, it gave q. With
+  GNOME you still have to press it again there.
+
 ## 0.2.3
 
 **The sign for sharing, and the questions of your desktop**

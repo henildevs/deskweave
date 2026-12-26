@@ -30,7 +30,7 @@ pub fn text(v: &Value) -> String {
     v.as_str().unwrap_or_default().into()
 }
 
-fn list(v: &Value) -> impl Iterator<Item = &Value> {
+pub fn list(v: &Value) -> impl Iterator<Item = &Value> {
     v.as_array().into_iter().flatten()
 }
 
@@ -318,9 +318,10 @@ pub fn has_told(all: &Value, device: &Value) -> bool {
 }
 
 /// What ended it, or why it did not even begin, or the files stayed here. And whether that lies with this computer.
-const ENDS: [(&str, bool); 24] = [
+const ENDS: [(&str, bool); 25] = [
     ("password_field", true),
     ("covered", true),
+    ("no_keyboard", true),
     ("too_many", false),
     ("is_folder", false),
     ("cannot_read", false),
@@ -469,12 +470,32 @@ pub fn not_got(all: &Value) -> Option<Vec<Value>> {
     Some(transfers.iter().filter(failed).cloned().collect())
 }
 
-/// The number of the last files that came, who they came from, and the path of one.
-pub fn newest(all: &Value) -> Option<(Value, String, String)> {
+/// `files`: with the folders. `folders`: of many only those that are listed.
+#[derive(Clone, PartialEq)]
+pub struct Came {
+    pub id: Value,
+    pub from: String,
+    pub path: String,
+    pub files: u64,
+    pub folders: u64,
+    pub at: Option<std::time::Instant>,
+}
+
+/// The files that came and are all here, the newest first.
+pub fn came(all: &Value) -> Vec<Came> {
     let came = |t: &&Value| t["direction"] == "in" && t["kind"] == "file" && t["state"] == "done";
-    let newest = list(&all["files"]["transfers"]).find(came)?;
-    let path = text(&newest["received"][0]["path"]);
-    Some((newest["id"].clone(), text(&newest["device"]), path))
+    let it = |t: &Value| Came {
+        id: t["id"].clone(),
+        from: text(&t["device"]),
+        path: text(&t["received"][0]["path"]),
+        files: t["filesDone"].as_u64().unwrap_or(1),
+        folders: list(&t["received"])
+            .filter(|file| file["isFolder"] == true)
+            .count() as u64,
+        at: None,
+    };
+    let all = list(&all["files"]["transfers"]);
+    all.filter(came).map(it).collect()
 }
 
 /// The last files that came from a device, the newest first.
@@ -484,6 +505,8 @@ fn received(all: &Value, id: &str, when: impl Fn(&Value) -> String) -> Vec<Line>
         let name = Path::new(path).file_name()?.to_str()?;
         let size = w::size(t["bytesDone"].as_u64().unwrap_or(0));
         let files = t["filesDone"].as_u64().unwrap_or(1);
+        let is_part = t["why"] == "incomplete";
+        let all = t["files"].as_u64().filter(|_| is_part).unwrap_or(files);
         // The only time that the daemon tells in milliseconds.
         let at = (t["at"].as_u64().unwrap_or(0) / 1000).into();
         let is_folder = t["received"][0]["isFolder"].as_bool();
@@ -493,7 +516,14 @@ fn received(all: &Value, id: &str, when: impl Fn(&Value) -> String) -> Vec<Line>
                 .map_or("", |yes| if yes { "folder" } else { "files" })
                 .into(),
             name: w::file(name).into(),
-            text: w::came(is_folder == Some(true), files, &size, &when(&at)).into(),
+            text: w::came(
+                is_folder == Some(true),
+                files,
+                all.saturating_sub(files),
+                &size,
+                &when(&at),
+            )
+            .into(),
             kind: LineKind::Button,
             press: Press {
                 main: false,
@@ -623,6 +653,7 @@ pub fn known(all: &Value, now: u64) -> Known {
             },
             received: received(all, &id, when),
             arrived: Vec::new(),
+            came: String::new(),
             id,
         }
     });
@@ -1229,7 +1260,7 @@ mod tests {
         assert_eq!(mac.received.len(), 1);
         let line = &mac.received[0];
         assert_eq!((&*line.name, &*line.press.of), ("a b.txt", "/d/a b.txt"));
-        assert_eq!(line.text, w::came(false, 2, "5 KB", "2 minutes ago"));
+        assert_eq!(line.text, w::came(false, 2, 0, "5 KB", "2 minutes ago"));
         assert_eq!(line.icon, "", "an older daemon does not say what it is");
         assert!(known.device("phone").expect("there").received.is_empty());
         let coming = known.sending.expect("something moves");
@@ -1298,7 +1329,7 @@ mod tests {
             let is_here = ["_here", "_home"].iter().any(|end| why.ends_with(end));
             assert_eq!(
                 ours,
-                is_here || ["password_field", "covered"].contains(&why),
+                is_here || ["password_field", "covered", "no_keyboard"].contains(&why),
                 "{why}"
             );
             kinds.push(("kvm", end(why), ours));
@@ -1507,6 +1538,7 @@ mod tests {
         for why in [
             "password_field",
             "covered",
+            "no_keyboard",
             "peer_refused",
             "drag_no_file",
             "drag_cross_key",

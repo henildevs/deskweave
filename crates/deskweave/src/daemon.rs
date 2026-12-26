@@ -418,7 +418,7 @@ async fn serve(
         test_mode: cfg.test_mode,
     });
 
-    tokio::task::spawn_local(end_pairings(Rc::clone(&link_ctx.registry)));
+    crate::task::spawn(end_pairings(Rc::clone(&link_ctx.registry)));
     // Before anything that can make a link: a link announces itself to them once.
     #[cfg(feature = "clipboard")]
     let clipboard = ClipboardController::start(user_cfg.clipboard, cfg.payload_limits, &link_ctx);
@@ -506,7 +506,7 @@ async fn serve(
     }
 
     if udp_listen {
-        tokio::task::spawn_local(discovery::listen_loop(
+        crate::task::spawn(discovery::listen_loop(
             Rc::clone(&udp_socket),
             Rc::clone(&link_ctx),
             tcp_port,
@@ -520,7 +520,7 @@ async fn serve(
     if !is_deaf {
         let app_watch = Rc::clone(&app);
         let looks = Rc::new(RefCell::new(None::<tokio::task::JoinHandle<()>>));
-        tokio::task::spawn_local(netwatch::watch(
+        crate::task::spawn(netwatch::watch(
             initial_key_set,
             move |adapters, slept, is_ours| {
                 let (app_inner, last_look) = (Rc::clone(&app_watch), Rc::clone(&looks));
@@ -540,7 +540,7 @@ async fn serve(
                     let is_looking =
                         (last_look.borrow().as_ref()).is_some_and(|look| !look.is_finished());
                     if (asks || !is_looking)
-                        && let Some(last) = last_look.replace(Some(tokio::task::spawn_local(look)))
+                        && let Some(last) = last_look.replace(Some(crate::task::spawn(look)))
                     {
                         last.abort();
                     }
@@ -573,7 +573,7 @@ async fn serve(
         ));
     }
 
-    tokio::task::spawn_local(follow_changes(Rc::clone(&app)));
+    crate::task::spawn(follow_changes(Rc::clone(&app)));
 
     let shutdown = Rc::<Notify>::default();
     #[cfg(feature = "icon")]
@@ -602,7 +602,7 @@ async fn serve(
                     Ok((stream, _addr)) => {
                         let sd = shutdown.clone();
                         let app_clone = Rc::clone(&app);
-                        tokio::task::spawn_local(handle_connection(stream, app_clone, sd));
+                        crate::task::spawn(handle_connection(stream, app_clone, sd));
                     }
                     Err(e) => {
                         error!("accept failed: {e}");
@@ -626,7 +626,7 @@ async fn serve(
                         }
                         let one_ended = unfinished.start(known, Instant::now(), |place| {
                             let call = link::handle_incoming(ctx, stream, addr, place);
-                            tokio::task::spawn_local(call).abort_handle()
+                            crate::task::spawn(call).abort_handle()
                         });
                         if one_ended {
                             // It gives its file back before the next one is let in.

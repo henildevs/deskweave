@@ -81,6 +81,8 @@ pub struct Watch {
     pub driven: bool,
     /// Meanwhile: where a hand here can end that, on Wayland, which shows it only at an edge.
     pub hand: Vec<Edge>,
+    /// A key has to be held to cross.
+    pub needs_key: bool,
 }
 
 pub enum Capture {
@@ -177,9 +179,18 @@ impl Capture {
         self.reason().is_none()
     }
 
-    /// Whether the edge back must stay watched after the pointer went home: on Wayland each new
-    /// one can bring another question to the user.
+    /// Whether the edge back must stay watched after the pointer went home: a portal can ask the user about each new
+    /// one. A strip there would take the clicks on the last pixel.
     pub fn keeps_back_edge(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if let Self::Wayland(c) = self {
+            return c.has_portal();
+        }
+        self.is_wayland()
+    }
+
+    /// Whether a push while this computer is controlled is one of the hand here.
+    pub fn is_wayland(&self) -> bool {
         #[cfg(test)]
         if let Self::Recording(r) = self {
             return r.is_wayland.get();
@@ -197,6 +208,17 @@ impl Capture {
             Self::Wayland(capture) => capture.stays(),
             #[cfg(test)]
             Self::Recording(r) => r.stays.get(),
+            _ => false,
+        }
+    }
+
+    /// Whether a permission of the desktop is in use, which may show a sign for sharing.
+    #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+    pub fn shows_sign(&self) -> bool {
+        match self {
+            Self::Wayland(capture) => capture.shows_sign(),
+            #[cfg(test)]
+            Self::Recording(r) => !r.stays.get(),
             _ => false,
         }
     }
@@ -222,12 +244,15 @@ impl Capture {
     }
 
     /// Watches these edges from now on. An error means that the capture no longer works.
-    pub async fn watch(&mut self, watch: &Watch) -> Result<(), Reason> {
+    pub fn watch(&mut self, watch: &Watch) -> Result<(), Reason> {
         match self {
             #[cfg(target_os = "linux")]
             Self::X11(c) => c.watch(watch).map_err(Reason::from),
             #[cfg(target_os = "linux")]
-            Self::Wayland(c) => c.watch(watch).await.map_err(Reason::from),
+            Self::Wayland(c) => {
+                c.watch(watch);
+                Ok(())
+            }
             #[cfg(target_os = "macos")]
             Self::MacOs(c) => c.watch(watch),
             #[cfg(windows)]
@@ -259,10 +284,10 @@ impl Capture {
     }
 
     /// The push does not count: the pointer moves freely again.
-    pub async fn let_go(&mut self) {
+    pub fn let_go(&mut self) {
         match self {
             #[cfg(target_os = "linux")]
-            Self::Wayland(c) => c.release().await,
+            Self::Wayland(c) => c.release(),
             #[cfg(test)]
             Self::Recording(r) => r.log("let go"),
             _ => {}
@@ -270,10 +295,10 @@ impl Capture {
     }
 
     /// What the other computer sent was injected just now.
-    pub async fn injected(&mut self) {
+    pub fn injected(&mut self) {
         match self {
             #[cfg(target_os = "linux")]
-            Self::Wayland(c) => c.injected().await,
+            Self::Wayland(c) => c.injected(),
             #[cfg(test)]
             Self::Recording(r) => r.injected.set(r.injected.get() + 1),
             _ => {}
@@ -304,10 +329,10 @@ impl Capture {
     }
 
     /// The answer to [`Captured::MissedRelease`] if nothing can be injected.
-    pub async fn cannot_repair(&mut self) {
+    pub fn cannot_repair(&mut self) {
         match self {
             #[cfg(target_os = "linux")]
-            Self::Wayland(c) => c.cannot_repair().await,
+            Self::Wayland(c) => c.cannot_repair(),
             #[cfg(test)]
             Self::Recording(r) => r.log("cannot repair"),
             _ => {}
@@ -315,12 +340,12 @@ impl Capture {
     }
 
     /// Gives all input back, with the pointer at `position` of `edge` where the system allows it.
-    pub async fn stop(&mut self, edge: Edge, position: f64) {
+    pub fn stop(&mut self, edge: Edge, position: f64) {
         match self {
             #[cfg(target_os = "linux")]
             Self::X11(c) => c.stop(edge, position),
             #[cfg(target_os = "linux")]
-            Self::Wayland(c) => c.stop(position).await,
+            Self::Wayland(c) => c.stop(position),
             #[cfg(target_os = "macos")]
             Self::MacOs(c) => c.stop(edge, position),
             #[cfg(windows)]

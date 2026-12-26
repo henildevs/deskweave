@@ -417,7 +417,7 @@ async fn change_rights(
     drop(one_at_a_time);
     for (device, address) in closed {
         let wait = CALL_AGAIN_AFTER.saturating_sub(closed_at.elapsed());
-        tokio::task::spawn_local(link_again(Rc::clone(app), device, address, wait));
+        crate::task::spawn(link_again(Rc::clone(app), device, address, wait));
     }
     for saving in savings {
         if let Err(e) = saving.await {
@@ -483,7 +483,7 @@ pub fn call_missing(app: &Rc<AppState>, who: impl Fn(&str) -> bool) {
     {
         if who(device) && !registry.has_link(device) && is_near(app, ip) {
             let address = SocketAddr::new(ip, packet::UDP_PORT);
-            tokio::task::spawn_local(call_device(Rc::clone(app), device.to_owned(), address));
+            crate::task::spawn(call_device(Rc::clone(app), device.to_owned(), address));
         }
     }
 }
@@ -746,19 +746,19 @@ pub async fn follow_changes(app: Rc<AppState>) {
     #[cfg(feature = "kvm")]
     {
         let app = Rc::clone(&app);
-        tokio::task::spawn_local(async move {
+        crate::task::spawn(async move {
             let Ok(kvm) = &app.kvm else { return };
             loop {
                 kvm.emergency().await;
                 let app = Rc::clone(&app);
-                tokio::task::spawn_local(async move { after_emergency(&app).await });
+                crate::task::spawn(async move { after_emergency(&app).await });
             }
         });
     }
     #[cfg(feature = "kvm")]
     {
         let app = Rc::clone(&app);
-        tokio::task::spawn_local(async move {
+        crate::task::spawn(async move {
             let placed = Rc::clone(&app.link_ctx.registry.borrow().placed);
             let mut look_again = None;
             loop {
@@ -797,7 +797,7 @@ pub async fn follow_changes(app: Rc<AppState>) {
             () = wanted.news.notified() => call_wanted(&app, &mut last_calls),
             Some((device, address, is_broken)) = ended.recv() => {
                 let (app, missing_tx) = (Rc::clone(&app), missing_tx.clone());
-                tokio::task::spawn_local(async move {
+                crate::task::spawn(async move {
                     if call_lost_device(app, device.clone(), address, is_broken).await {
                         let _ = missing_tx.send(device);
                     }

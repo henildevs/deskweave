@@ -118,8 +118,23 @@ impl Desk {
         if is_wrong || is_forgotten || last.is_some_and(|at| at.elapsed() < WARNED) {
             return;
         }
-        let mut text = w::not_all_from(&answers::other(&self.all, &from).name);
-        if why != "broken_off" {
+        // After one that failed, the others go on in a transfer of their own.
+        let is_active = |t: &Value| {
+            ["waiting", "running"]
+                .iter()
+                .any(|state| t["state"] == *state)
+        };
+        let more = answers::list(&self.all["files"]["transfers"])
+            .any(|t| t["direction"] == "in" && t["device"] == failed["device"] && is_active(t));
+        let [done, files] = ["filesDone", "files"].map(|key| failed[key].as_u64());
+        let is_over = why == "incomplete"
+            || super::entry(&self.all, &from)["connected"] != true
+            || done
+                .zip(files)
+                .is_some_and(|(done, files)| done + 1 >= files);
+        let known = done.zip(files).filter(|_| is_over && !more);
+        let mut text = w::not_all_from(&answers::other(&self.all, &from).name, known);
+        if !["broken_off", "incomplete"].contains(&&*why) {
             let why = if why == "no_answer" { "not_got" } else { &why };
             let problem = answers::explain(why, &said);
             text = format!("{text} {}. {}", problem.title, problem.text);
@@ -265,15 +280,15 @@ mod tests {
             })
         };
         let first = file(1, "b", "done");
-        hear(&[&first]);
+        // From another one, with a name that comes again, and moved away since.
+        let mut same = file(7, "c", "done");
+        same["received"] = file(2, "b", "done")["received"].clone();
+        hear(&[&same, &first]);
         assert_eq!(page("b"), ["", "1"], "not new");
-        hear(&[&file(2, "b", "running"), &first]);
+        hear(&[&file(2, "b", "running"), &same, &first]);
         assert_eq!(page("b"), ["", "2 1"], "it is on its way");
         // Of the next ones the first is here already, and that one stays below.
         let second = file(2, "b", "done");
-        // From another one, with the same name, and moved away since.
-        let mut same = file(7, "c", "done");
-        same["received"] = second["received"].clone();
         for state in ["running", "failed"] {
             hear(&[&file(3, "b", state), &second, &same, &first]);
             assert_eq!(page("b"), ["2", "3 1"], "{state}");
@@ -289,8 +304,13 @@ mod tests {
         after(6);
         let next = file(6, "c", "done");
         hear(&[&next, &second, &first]);
-        assert_eq!([page("b"), page("c")], [["", "2 1"], ["6", ""]]);
+        assert_eq!(
+            [page("b"), page("c")],
+            [["2", "1"], ["6", ""]],
+            "each its own"
+        );
         after(6);
+        assert_eq!(page("b"), ["", "2 1"]);
         assert_eq!(
             page("c"),
             ["6", ""],
@@ -301,6 +321,46 @@ mod tests {
         with(|desk| desk.all["files"] = Value::Null);
         hear(&[&first]);
         assert_eq!(page("b"), ["", "1"], "after a new start");
+    }
+
+    #[test]
+    fn the_map_says_what_has_just_come() {
+        let mut desk = beside();
+        desk.open = Open::Map;
+        on_the_clock(desk);
+        let file = |id: u64, state: &str, files: u64, folder: bool| {
+            json!({ "id": id, "direction": "in", "device": "b", "kind": "file", "files": files,
+                "filesDone": files, "state": state, "name": "a",
+                "received": [{ "path": format!("/x/{id}"), "isFolder": folder }] })
+        };
+        let hear = |all: &[&Value]| {
+            let files = json!({ "transfers": all });
+            with(|desk| desk.hears("files", files));
+            let view = view(&ask(Desk::known), &Open::Map);
+            let mut all = view.devices.iter().chain(&view.shelf);
+            let it = all.find(|d| d.id == "b").expect("shown");
+            (it.moving, it.line.to_string())
+        };
+        let says = |text: &str| (false, text.to_owned());
+        let old = file(1, "done", 9, false);
+        assert_eq!(hear(&[&old]), says(w::CONNECTED), "not new");
+        assert!(hear(&[&file(2, "running", 3, false), &old]).0);
+        let three = file(2, "done", 3, false);
+        assert_eq!(hear(&[&three, &old]), says("3 files arrived"));
+        // Two more jobs in one answer, and only then the time begins again.
+        after(6);
+        let [four, five] = [4, 5].map(|id| file(id, "done", 1, false));
+        assert_eq!(hear(&[&five, &four, &three, &old]), says("5 files arrived"));
+        after(6);
+        assert_eq!(hear(&[&five, &four, &three]), says("5 files arrived"));
+        after(5);
+        assert_eq!(hear(&[&five, &four, &three]), says(w::CONNECTED));
+        assert_eq!(hear(&[&file(6, "done", 1, true)]), says("1 folder arrived"));
+        assert_eq!(hear(&[&file(7, "done", 1, false)]), says("2 arrived"));
+        // One that failed is no success.
+        after(11);
+        assert_eq!(hear(&[&file(8, "failed", 2, false)]), says(w::CONNECTED));
+        assert_eq!(w::arrived(2, 2), "2 folders arrived");
     }
 
     /// From the button to its end, with what is in it.
@@ -433,6 +493,69 @@ mod tests {
             for _ in 0..2 {
                 assert!(go("failed", "disk_full").is_none() && go("running", "").is_none());
             }
+        }
+    }
+
+    /// A number is said only when no more can come.
+    #[test]
+    fn it_says_how_many_are_here_when_the_sender_stopped() {
+        for (why, connected, done, more, begins) in [
+            (
+                "incomplete",
+                true,
+                2,
+                None,
+                "2 of 5 files from the laptop arrived, 3 did not.",
+            ),
+            (
+                "incomplete",
+                true,
+                0,
+                None,
+                "5 files from the laptop did not arrive.",
+            ),
+            (
+                "broken_off",
+                false,
+                2,
+                None,
+                "2 of 5 files from the laptop arrived, 3 did not.",
+            ),
+            (
+                "disk_full",
+                true,
+                4,
+                None,
+                "4 of 5 files from the laptop arrived, 1 did not.",
+            ),
+            (
+                "disk_full",
+                true,
+                2,
+                None,
+                "Not everything from the laptop has arrived.",
+            ),
+            (
+                "disk_full",
+                true,
+                4,
+                Some("running"),
+                "Not everything from the laptop has arrived.",
+            ),
+        ] {
+            let mut desk = beside();
+            desk.first()["connected"] = json!(connected);
+            desk.hears("files", json!({ "transfers": [] }));
+            let transfer = |id, state: &str| {
+                json!({ "id": id, "direction": "in", "device": "b", "kind": "file", "state": state,
+                    "why": why, "error": "", "files": 5, "filesDone": done })
+            };
+            let rest = more.map(|state| transfer(8, state));
+            let all: Vec<_> = rest.into_iter().chain([transfer(7, "failed")]).collect();
+            desk.hears("files", json!({ "transfers": all }));
+            let says = desk.bar.take().expect("it says so").text;
+            let says = says.replace(['\u{2068}', '\u{2069}'], "");
+            assert!(says.starts_with(begins), "{why} {connected}: {says}");
         }
     }
 

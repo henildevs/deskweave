@@ -23,7 +23,8 @@ use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, GetLastInputInfo, LASTINPUTINFO, VK_CAPITAL, VK_CONTROL, VK_LBUTTON, VK_LWIN,
-    VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RWIN, VK_SCROLL, VK_SHIFT, VK_XBUTTON1, VK_XBUTTON2,
+    VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RMENU, VK_RWIN, VK_SCROLL, VK_SHIFT, VK_XBUTTON1,
+    VK_XBUTTON2,
 };
 use windows_sys::Win32::UI::Input::{MOUSE_MOVE_ABSOLUTE, RAWINPUT, RIM_TYPEMOUSE};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -764,6 +765,7 @@ fn held() -> Held {
         button: any(&[VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2]),
         control: any(&[VK_CONTROL]),
         alt: any(&[VK_MENU]),
+        right_alt: any(&[VK_RMENU]),
         shift: any(&[VK_SHIFT]),
         super_key: any(&[VK_LWIN, VK_RWIN]),
         scroll_lock: is_scroll_lock_on(),
