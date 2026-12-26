@@ -39,6 +39,8 @@
 - On a Mac, the pointer comes home sooner when the screen locks.
 - When you use your own mouse while another computer controls yours, you have it back in peace. If the other one comes in against your hand again and again, it has to
   wait longer each time, up to 30 seconds. Before, it could come back every second.
+- After you turn off sending of passwords, the last copied one is forgotten, too, and pictures on their way stop at once. A password that its password
+  manager clears from the clipboard is also forgotten.
 
 ## 0.2.1
 

@@ -368,7 +368,8 @@ computer there, only the control ends, and also while the other computer is in u
 then push for about half a second, and once more to go over. Both mice move the same pointer, so if the other one keeps pulling it away from the
 edge or makes wide jumps, turn Weave off for now instead: with a shortcut for `deskweave pause on`, or in the menu if you can reach it. Files that you drag stay here. This was tried on GNOME, KDE and sway.
 On sway, the first key that the other computer sends during such a push can get lost, and one that it
-lets go can stay pressed here until it is pressed again. On GNOME and KDE neither happens.
+lets go can stay pressed here until it is pressed again. On GNOME and KDE neither happens. But if somebody over there types very fast (20 keys a second) while their pointer trembles at such an
+edge of a computer with GNOME, about 1 key in 100 gets lost, and 3 clicks in 100.
 
 After you have used your own mouse or the emergency keys, the other computer cannot come in for a second. If it comes in again soon after, against
 your hand, so that you take yours back again at once, it has to wait for 2 seconds, then 4, 8, 16, and at most 30. Its pointer stays there meanwhile,
