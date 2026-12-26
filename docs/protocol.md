@@ -312,7 +312,8 @@ its own and goes on. For what comes behind it:
 - If the link is replaced while nobody has fetched the announced file, the sender sends the packet once more on the new
   link: the same `id` and port, and `again`. The port stays open all the time, for 30 s in all. The next file gets another port.
 - The receiver ignores a packet with `again` if the last file that this device announced has the same `id` and port. If it could not
-  connect for that one, or has taken the permission away since then, the packet is a new try. It is ignored, too, while the first try still runs. An older receiver
+  connect for that one, or has taken the permission away since then, the packet is a new try. It is ignored, too, while the first try still runs.
+  If that file was cancelled here before it had arrived, it is refused, as below. An older receiver
   takes it for another file and may report a failure, although the file is there: nobody listens on that port any more.
 - Nobody says that an empty file has arrived. When the file behind it is fetched, that shows it, if both were announced on the same
   link. So the sender does not wait before that file

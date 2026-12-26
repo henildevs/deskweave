@@ -384,8 +384,9 @@ impl Device<'_> {
     fn offer_as(&self, id: i64, size: i64, body: Value) {
         let mut packet = Packet::new(packet::TYPE_SHARE, body.as_object().cloned().expect("map"));
         packet.id = id;
-        if size > 0 {
-            packet.with_payload_info(Some(size.unsigned_abs()), self.port);
+        // -1: not known.
+        if size != 0 {
+            packet.with_payload_info(u64::try_from(size).ok(), self.port);
         }
         self.peer.send(&packet);
     }
@@ -393,6 +394,12 @@ impl Device<'_> {
     fn is_not_called(&self) -> bool {
         thread::sleep(Duration::from_millis(300));
         matches!(self.listener.accept(), Err(e) if e.kind() == ErrorKind::WouldBlock)
+    }
+
+    /// The computer calls and says nothing: it does not want the file.
+    fn is_refused(&self) -> bool {
+        let call = std::io::copy(&mut self.accept_tcp(), &mut std::io::sink());
+        call.is_ok_and(|bytes| bytes == 0)
     }
 
     fn send_file(&self, name: &str, content: &[u8]) {
@@ -457,6 +464,11 @@ impl Incoming {
         let (content, ended) = self.rest();
         !ended && (content.len() as u64) < LONG
     }
+}
+
+/// What is said of one of `files` files, of one byte each, that are sent together.
+fn one_of(files: u64, name: &str) -> Value {
+    json!({ "filename": name, "numberOfFiles": files, "totalPayloadSize": files })
 }
 
 /// Sends the content and ends the stream properly.
@@ -1900,13 +1912,13 @@ fn a_repeated_offer_can_be_a_new_try() {
     finish(phone.accept(), b"1");
     wait_until("the file", || computer.names() == ["a"]);
 
-    // What was cancelled stays cancelled.
+    // What was cancelled stays cancelled, and the sender hears of it.
     phone.offer(2, "b", 1, false);
     let call = phone.accept_tcp();
     computer.cancel(&computer.transfers()[0]["id"]);
     assert!(is_closed(&mut { call }));
     phone.offer(2, "b", 1, true);
-    assert!(phone.is_not_called());
+    assert!(phone.is_refused());
 
     // An empty file and the one behind it are sent at once, so they can have the same number.
     phone.offer(3, "empty", 0, false);
@@ -1979,12 +1991,15 @@ fn what_is_cancelled_during_a_break_does_not_go_on_after_it() {
     let stopped = computer.transfers()[0]["id"].clone();
     computer.cancel(stopped);
     phone.peer.connect_again(&computer.daemon);
+    // This one is here, and "refused" would be wrong.
+    offer(&phone, 1, "a", 1, true);
+    assert!(phone.is_not_called());
+    offer(&phone, 2, "empty", 0, false);
     // The news of the next one was not sent before, or was lost with the link. It is told at once each time.
     for again in [false, true] {
-        offer(&phone, 2, "b", 1, again);
-        assert!(is_closed(&mut phone.accept_tcp()));
+        offer(&phone, 3, "b", 1, again);
+        assert!(phone.is_refused());
     }
-    offer(&phone, 3, "empty", 0, false);
     phone.sync();
     assert_eq!(computer.names(), ["a"]);
     let transfers = || {
@@ -2024,6 +2039,27 @@ fn another_transfer_is_welcome_after_a_cancel() {
         arrives(&format!("next {n}"), files, bytes);
         cancel();
     }
+}
+
+/// Or it waits for half a minute, and then blames a firewall.
+#[test]
+fn a_sender_hears_after_a_break_that_its_file_was_cancelled() {
+    let computer = Computer::start(&[]);
+    let mut phone = computer.device(0);
+    // The last file, and one with others behind it.
+    for (id, files) in [(1, 1), (2, 3)] {
+        phone.offer_as(id, 1, one_of(files, "a"));
+        let call = phone.accept_tcp();
+        phone.hang_up();
+        computer.cancel(&computer.transfers()[0]["id"]);
+        assert!(is_closed(&mut { call }));
+        phone.peer.connect_again(&computer.daemon);
+        let mut again = one_of(files, "a");
+        again["again"] = json!(true);
+        phone.offer_as(id, 1, again);
+        assert!(phone.is_refused());
+    }
+    assert!(computer.names().is_empty());
 }
 
 /// A computer that does not want a file calls and hangs up.

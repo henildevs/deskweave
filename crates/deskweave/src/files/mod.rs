@@ -231,8 +231,25 @@ struct Job {
 struct Stopped {
     job: Job,
     at: Instant,
+}
+
+/// The last file that a device announced.
+struct Offer {
+    device: String,
+    /// The number of its packet, and the port, as an empty one can have the same number.
+    id: (i64, Option<u16>),
+    /// It was cancelled here. The sender may not have heard of that.
+    is_cancelled: bool,
     /// Tells the sender. One at a time.
     _refusal: Option<Task<()>>,
+}
+
+impl Offer {
+    fn refuse(&mut self, ip: IpAddr) {
+        self.is_cancelled = true;
+        let port = self.id.1;
+        self._refusal = port.map(|port| Task::spawn(payload::refuse(ip, port)));
+    }
 }
 
 /// Files that are sent together.
@@ -310,9 +327,8 @@ struct State {
     transfers: VecDeque<Transfer>,
     /// Those that send to us now.
     devices: HashMap<String, Device>,
-    /// The last file that each device announced, unless we could not fetch it: the number of its packet, and the
-    /// port, as an empty one can have the same number. It may be announced again.
-    last_offers: Vec<(String, i64, Option<u16>)>,
+    /// The one of each device, unless we could not fetch it. It may be announced again.
+    last_offers: Vec<Offer>,
     /// The last one of each device, until its next job.
     stopped: HashMap<String, Stopped>,
     changes: Changes,
@@ -780,7 +796,7 @@ impl Files {
                 state.end_device(&device_id, direction, Progress::Failed, why);
                 if direction == In {
                     // Allowed again, it may come again. Not so after a cancel.
-                    state.last_offers.retain(|(from, ..)| *from != device_id);
+                    state.last_offers.retain(|last| last.device != device_id);
                 }
                 self.update_menus();
             }
@@ -849,6 +865,28 @@ impl Files {
         }
     }
 
+    /// The link was replaced, and the sender cannot know that we have this one, or that it was cancelled.
+    fn is_known(&self, state: &mut State, offer: &Offer, peer_ip: IpAddr) -> bool {
+        let device = &offer.device;
+        let is_it = |last: &&mut Offer| last.device == *device && last.id == offer.id;
+        let Some(last) = state.last_offers.iter_mut().find(is_it) else {
+            return false;
+        };
+        debug!("files: {device} announced a file again");
+        if last.is_cancelled {
+            last.refuse(peer_ip);
+        }
+        // It still waits its turn, and the first call was in vain.
+        if let Some(device_state) = state.devices.get_mut(device)
+            && let Some(entry) = device_state.waiting.back_mut()
+            && entry.has_failed.take()
+        {
+            (entry.peer_ip, entry.connection) = (peer_ip, None);
+            self.connect_first(device, device_state);
+        }
+        true
+    }
+
     fn add_file(self: &Rc<Self>, device: &str, peer_ip: IpAddr, packet: &Packet, at: Instant) {
         let Some(guard) = self.guard(In) else {
             return;
@@ -856,19 +894,13 @@ impl Files {
         let port = payload::port_in_range(packet, &self.limits).ok();
         let mut state = self.state.borrow_mut();
         let state = &mut *state;
-        // The link was replaced, and the sender cannot know that we have it.
-        let offer = (device.to_owned(), packet.id, port);
-        let is_known = state.last_offers.contains(&offer);
-        if is_known && packet.body_bool("again") == Some(true) {
-            debug!("files: {device} announced a file again");
-            // It still waits its turn, and the first call was in vain.
-            if let Some(device_state) = state.devices.get_mut(device)
-                && let Some(entry) = device_state.waiting.back_mut()
-                && entry.has_failed.take()
-            {
-                (entry.peer_ip, entry.connection) = (peer_ip, None);
-                self.connect_first(device, device_state);
-            }
+        let mut offer = Offer {
+            device: device.to_owned(),
+            id: (packet.id, port),
+            is_cancelled: false,
+            _refusal: None,
+        };
+        if packet.body_bool("again") == Some(true) && self.is_known(state, &offer, peer_ip) {
             return;
         }
         let is_folder = packet.packet_type == packet::TYPE_FOLDER;
@@ -877,15 +909,18 @@ impl Files {
         let name = name.map(|name| name::clean_name(name, false));
         let name = name.unwrap_or_else(|| packet::now_millis().to_string());
         let (files, bytes) = (number_of_files(packet), total_bytes(packet));
-        let goes_on = |s: &&mut Stopped| {
+        let goes_on = |s: &Stopped| {
             let is_later =
                 (s.job.files, Some(s.job.bytes)) == (files, bytes) && s.job.first != name;
             is_later && s.at.elapsed() < self.limits.timeout
         };
-        if let Some(stopped) = state.stopped.get_mut(device).filter(goes_on) {
+        if state.stopped.get(device).is_some_and(goes_on) {
             debug!("files: {device} goes on with what was cancelled here");
-            let port = port.filter(|_| size != Some(0));
-            stopped._refusal = port.map(|port| Task::spawn(payload::refuse(peer_ip, port)));
+            if size != Some(0) {
+                offer.refuse(peer_ip);
+                state.last_offers.retain(|last| last.device != device);
+                state.last_offers.push(offer);
+            }
             return;
         }
         let waiting = state.devices.get(device).map_or(0, |d| d.waiting.len());
@@ -919,7 +954,7 @@ impl Files {
         if let Some(batch) = state.batch(transfer) {
             batch.waiting += 1;
         }
-        state.last_offers.retain(|(from, ..)| from != device);
+        state.last_offers.retain(|last| last.device != device);
         state.last_offers.push(offer);
         let entry = Entry {
             id: packet.id,
@@ -1074,9 +1109,8 @@ impl Files {
         let connected = self.connect(device, &mut entry).await;
         if connected.is_err() {
             // If it is announced again, that is a new try.
-            let offer = (device.to_owned(), entry.id, entry.port);
             let offers = &mut self.state.borrow_mut().last_offers;
-            offers.retain(|last| *last != offer);
+            offers.retain(|last| last.device != device || last.id != (entry.id, entry.port));
         }
         let stream = connected?;
         let (name, modified) = (entry.name, entry.modified);
@@ -1237,9 +1271,15 @@ impl Files {
                     let stopped = Stopped {
                         job,
                         at: Instant::now(),
-                        _refusal: None,
                     };
                     state.stopped.insert(device.clone(), stopped);
+                }
+                // While something waits or moves, the last file is not here yet.
+                if state.devices.contains_key(&device) {
+                    let mut last = state.last_offers.iter_mut();
+                    if let Some(last) = last.find(|last| last.device == device) {
+                        last.is_cancelled = true;
+                    }
                 }
                 state.end_device(&device, In, Progress::Cancelled, None);
             }

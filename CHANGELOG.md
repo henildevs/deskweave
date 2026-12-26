@@ -1,5 +1,12 @@
 # What is new in Weave
 
+## Next
+
+**When you send files**
+
+- When you cancel files that come in while the connection is away for a moment, the sender hears of it as soon as it is back. Before, it waited for
+  half a minute and then blamed a firewall.
+
 ## 0.2.1
 
 **When you control a computer with Linux**
