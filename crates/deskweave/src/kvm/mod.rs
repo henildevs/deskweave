@@ -741,8 +741,9 @@ impl KvmManager {
         self.receive = false;
         #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
         self.not_again();
-        // What waits for a desktop that hangs is not typed after the right was taken away.
+        // What waits, here or for a desktop that hangs, is not typed after the right was taken away.
         self.backend.forget_waiting();
+        self.sending.forget_waiting();
         let ops = self.end_sessions();
         self.apply_ops(&ops).await;
         self.give_release().await;
@@ -845,6 +846,7 @@ impl KvmManager {
             // nothing may arrive from a computer that was just refused.
             if peer.receiver.has_come_in() {
                 self.backend.forget_waiting();
+                self.sending.forget_waiting();
             }
             self.backend.clear_scroll();
             self.apply_ops(&ops).await;
