@@ -899,6 +899,10 @@ impl Portal {
         if self.own == GNOME {
             let mut right = self.barriers.clone();
             right.retain(|barrier| barrier.0 == Edge::Right);
+            // Not where another screen goes further: who comes in there from another computer passes this edge, and would
+            // stay at the second line.
+            let last = right.iter().map(|barrier| barrier.1.0).max();
+            right.retain(|barrier| Some(barrier.1.0) == last);
             for _ in 1..COPIES {
                 self.barriers.extend_from_slice(&right);
             }
@@ -1101,8 +1105,8 @@ pub(super) mod tests {
         soon: usize,
         zones: Vec<(u32, u32, i32, i32)>,
         barriers: Vec<(u32, Line)>,
-        /// So many more were set where one of these is already.
-        copies: usize,
+        /// These were set where one of them is already.
+        copies: Vec<Line>,
         given_back: Vec<(u32, (f64, f64))>,
         pointer: Option<(eis::Context, request::Device)>,
         /// The other end of the input has been closed.
@@ -1430,11 +1434,11 @@ pub(super) mod tests {
                             let id = take(&mut b, "barrier_id").expect("id");
                             (id, take(&mut b, "position").expect("position"))
                         });
-                        let mut barriers: Vec<(u32, Line)> = barriers.collect();
-                        let (all, mut seen) = (barriers.len(), std::collections::HashSet::new());
-                        barriers.retain(|barrier| seen.insert(barrier.1));
+                        let mut seen = std::collections::HashSet::new();
+                        let (barriers, copies): (Vec<(u32, Line)>, Vec<_>) =
+                            barriers.partition(|barrier| seen.insert(barrier.1));
                         let mut world = self.world.borrow_mut();
-                        world.copies = all - barriers.len();
+                        world.copies = copies.into_iter().map(|copy| copy.1).collect();
                         world.barriers = barriers;
                         assert!(matches!(fields[3], Value::U32(5)), "the set of zones");
                     }
@@ -1636,7 +1640,7 @@ pub(super) mod tests {
             code: 0,
             zones: vec![(1920, 1080, 0, 0)],
             barriers: Vec::new(),
-            copies: 0,
+            copies: Vec::new(),
             given_back: Vec::new(),
             pointer: None,
             let_go: false,
@@ -2122,16 +2126,28 @@ pub(super) mod tests {
     fn at_the_right_edge_of_gnome_many_lines_lie_at_one_place() {
         try_all(async {
             let edges = [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom];
-            for (version, copies) in [("46.0", 63), (PLASMA, 0)] {
-                let (desk, portal) = desk(version, |_| ()).await;
+            // The right edge of the first screen goes on above the second one, where the pointer passes that comes in there.
+            let one = vec![(1920, 1080, 0, 0)];
+            let two = vec![(1920, 1080, 0, 0), (1280, 1080, 1920, 100)];
+            let below = vec![(1920, 1080, 0, 0), (1920, 1080, 0, 1080)];
+            for (version, zones, lines, outer) in [
+                ("46.0", one.clone(), 4, vec![1920]),
+                ("46.0", two, 8, vec![3200]),
+                ("46.0", below, 6, vec![1920, 1920]),
+                (PLASMA, one, 4, vec![]),
+            ] {
+                let (desk, portal) = desk(version, |world| world.zones = zones).await;
                 let mut portal = portal.expect("a session").expect("a desktop");
                 portal.watch(edges.to_vec());
                 desk.settles(&mut portal).await;
-                assert_eq!(desk.world.borrow().barriers.len(), 4);
-                assert_eq!(desk.world.borrow().copies, copies);
-                if copies > 0 {
-                    desk.world.borrow_mut().barrier = 5; // the first copy
-                    desk.says("Activated", 1, (1920.0, 5.0)).await;
+                assert_eq!(desk.world.borrow().barriers.len(), lines);
+                let copies = desk.world.borrow().copies.clone();
+                assert_eq!(copies.len(), 63 * outer.len());
+                assert!(copies.iter().all(|line| outer.contains(&line.0)));
+                if let Some(x) = outer.first() {
+                    // The first copy.
+                    desk.world.borrow_mut().barrier = u32::try_from(lines + 1).expect("few");
+                    desk.says("Activated", 1, (f64::from(*x), 5.0)).await;
                     let begins = Ok(Told::Begin(Edge::Right));
                     assert_eq!(soon(portal.next()).await, begins);
                 }
