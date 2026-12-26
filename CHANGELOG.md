@@ -16,6 +16,8 @@
   Both computers need this version for that. Weave says "Arrived" only then, and "Sent" to a phone or an older version, which do not say whether they
   saved a file.
 - If that folder is not there any more, "Show in folder" says so.
+- When a computer goes in the middle of a file, you hear first that the file did not arrive, and then that the computer is not here any more. Before, it was
+  often the other way round.
 
 **When your mouse is at a computer with sway, labwc, KDE Plasma 5.27 or a similar desktop**
 

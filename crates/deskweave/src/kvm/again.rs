@@ -1223,7 +1223,7 @@ mod tests {
                 let is_here = home.rig.mgr.peers.contains_key(PEER);
                 let mut computers = [(PEER, "Mac", is_here, &mut known)].into_iter();
                 let lost = <(String, u64)>::default();
-                arrivals.look(start + second * 1000, &mut computers, &lost, &|_, _| false);
+                arrivals.look(start + second * 1000, &mut computers, &lost, &|_| false);
                 !arrivals.news.title.is_empty()
             };
             let both = Some(vec![OTHER.to_owned(), PEER.to_owned()]);
