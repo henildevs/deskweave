@@ -51,7 +51,7 @@ if [[ "$OS" == "Linux" ]]; then
     MAX_ANON_KIB=512
   fi
 elif [[ "$OS" == "Darwin" ]]; then
-  MAX_DAEMON_BYTES=2883584
+  MAX_DAEMON_BYTES=2670592
   MAX_RSS_KIB=8192
   # The icon in the menu bar needs the part of macOS for menus: 4.5 to 5 MB of its own (footprint), the rest is shared.
   MAX_ICON_BYTES=360448
