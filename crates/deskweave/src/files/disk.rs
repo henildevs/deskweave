@@ -31,6 +31,7 @@ use super::folder::{self, MAX_BYTES, MAX_DEPTH, MAX_ENTRIES, MAX_RECORD, Reader,
 use super::name::{clean_name, numbered};
 #[cfg(windows)]
 use super::windows;
+use crate::fsutil::wait_at;
 #[cfg(windows)]
 use crate::fsutil::when_free;
 use crate::memory::release_memory;
@@ -74,6 +75,8 @@ pub struct Fake {
     pub free_files: Option<AtomicU64>,
     /// Until a file is there that has "cloud" in its name.
     pub fetching: Duration,
+    /// See [`wait_at`].
+    pub gate: Option<PathBuf>,
 }
 
 static FAKE: OnceLock<Fake> = OnceLock::new();
@@ -87,6 +90,7 @@ impl Fake {
             free_bytes: number("DESKWEAVE_DISK_FREE_BYTES").map(AtomicU64::new),
             free_files: number("DESKWEAVE_DISK_FREE_FILES").map(AtomicU64::new),
             fetching: Duration::from_millis(number("DESKWEAVE_DISK_CLOUD_MS").unwrap_or(0)),
+            gate: std::env::var_os("DESKWEAVE_DISK_GATE").map(PathBuf::from),
         });
     }
 }
@@ -99,6 +103,9 @@ fn on_daemon_thread() -> bool {
 pub(super) fn enter() {
     debug_assert!(!on_daemon_thread(), "disk work on the daemon's thread");
     if let Some(fake) = FAKE.get() {
+        if let Some(gate) = &fake.gate {
+            wait_at(gate);
+        }
         std::thread::sleep(fake.delay);
     }
 }

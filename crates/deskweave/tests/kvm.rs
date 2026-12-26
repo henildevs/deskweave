@@ -415,7 +415,10 @@ fn kvm_x11_warp_move_button_and_key() {
     assert_eq!(status["backend"], "x11", "expected x11 backend: {status}");
     let daemon_port = u16::try_from(status["lanePort"].as_u64().expect("lanePort")).expect("u16");
     assert!(daemon_port > 0);
-    assert_eq!(read_thread_count(daemon.pid().expect("pid")), 1);
+    // One more is there while something is written.
+    wait_until("one thread", || {
+        read_thread_count(daemon.pid().expect("pid")) == 1
+    });
 
     let (_w, h) = x11_screen_size();
     let expected_y = ((h - 1) as f64 * 0.5).round() as i32;
@@ -555,7 +558,10 @@ fn kvm_x11_warp_move_button_and_key() {
         std::thread::sleep(Duration::from_millis(10));
     }
 
-    assert_eq!(read_thread_count(daemon.pid().expect("pid")), 1);
+    // One more is there while something is written.
+    wait_until("one thread", || {
+        read_thread_count(daemon.pid().expect("pid")) == 1
+    });
     let _ = daemon.stop();
 }
 
@@ -691,6 +697,71 @@ fn kvm_x11_denying_works_even_if_it_cannot_be_saved() {
     let warning = answer.result.expect("a result")["warning"].clone();
     assert!(warning.is_string(), "the problem is reported");
     assert_eq!(get_kvm_status(&daemon)["receive"], false);
+    let _ = daemon.stop();
+}
+
+/// The longest time that the pointer stood still, while the other computer moved it all the time and the disk needed half a
+/// second for each sync.
+#[cfg(target_os = "linux")]
+#[test]
+fn kvm_x11_a_slow_disk_does_not_stop_the_pointer() {
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::xproto::ConnectionExt as _;
+    if !require_specific("kvm_x11_slow_disk", "x11") {
+        return;
+    }
+    let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut daemon = DaemonGuard::start(DaemonOptions {
+        allow: &["be-controlled"],
+        env: vec![("DESKWEAVE_TEST_SYNC_MS", "500".to_owned())],
+        ..DaemonOptions::default()
+    });
+    let mut peer = PairedPeer::connect_and_pair(&daemon, "5323456789abcdef0123456789abcdef");
+    let lane_port = peer.enter_and_get_lane_port(1, "left", 0.5);
+    let (conn, screen) = x11rb::rust_connection::RustConnection::connect(None).expect("x11");
+    let root = conn.setup().roots[screen].root;
+    let place = || {
+        let asked = conn.query_pointer(root).expect("ask");
+        asked.reply().expect("the pointer").root_x
+    };
+    let (mut last, mut moved) = (place(), Instant::now());
+    let (start, mut longest) = (Instant::now(), Duration::ZERO);
+    let mut asked = None;
+    let mut dx = 0.0;
+    for move_seq in 1.. {
+        // To and fro in the middle of the screen: `dx` is all since the pointer came.
+        dx = if move_seq % 200 < 100 {
+            dx + 2.0
+        } else {
+            dx - 2.0
+        };
+        peer.send_lane(
+            lane_port,
+            &LaneBody::Move {
+                route: 1,
+                move_seq,
+                event_seq: 0,
+                dx: 100.0 + dx,
+                dy: 0.0,
+            },
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        let now = place();
+        longest = longest.max(moved.elapsed());
+        if now != last {
+            (last, moved) = (now, Instant::now());
+        }
+        if start.elapsed() > Duration::from_secs(1) && asked.is_none() {
+            asked = Some(daemon.ipc_ask("settings", json!({ "name": "Slow" })));
+        }
+        if start.elapsed() > Duration::from_secs(4) {
+            break;
+        }
+    }
+    let saved = fs::read_to_string(daemon.config_dir.join("config.json")).expect("read");
+    assert!(saved.contains("Slow"), "it was saved meanwhile");
+    println!("the pointer stood still for {longest:?}");
+    assert!(longest < Duration::from_millis(250), "{longest:?}");
     let _ = daemon.stop();
 }
 
@@ -979,7 +1050,9 @@ fn who_allows_control_already_keeps_the_permission_of_before() {
     let mut daemon = start();
     get_kvm_status(&daemon);
     // From now on only this file counts.
-    assert_eq!(fs::read(&token).expect("a file"), b"");
+    wait_until("an empty file", || {
+        fs::read(&token).is_ok_and(|saved| saved.is_empty())
+    });
     drop(PairedPeer::connect_and_pair(
         &daemon,
         "7423456789abcdef0123456789abcdef",
