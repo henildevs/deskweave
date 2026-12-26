@@ -54,7 +54,9 @@ pub fn news(
         files: Some(files.paths),
         #[cfg(target_os = "linux")]
         stays,
+        #[cfg(target_os = "linux")]
         job: files.id,
+        #[cfg(target_os = "linux")]
         is_one: files.is_one,
     }))
 }
@@ -184,6 +186,7 @@ pub mod tests {
         let path = |n: u64| PathBuf::from(format!("/home/me/Down loads/{n}"));
         Dropped {
             id: 1,
+            #[cfg(target_os = "linux")]
             is_one: true,
             progress,
             error: None,

@@ -178,6 +178,7 @@ struct Received {
 pub struct Dropped {
     /// The number of the transfer: the first one, if others are counted with it.
     pub id: u64,
+    #[cfg(target_os = "linux")]
     pub is_one: bool,
     pub progress: Progress,
     pub error: Option<Reason>,
@@ -200,6 +201,7 @@ impl Dropped {
         };
         Some(Self {
             id: t.id,
+            #[cfg(target_os = "linux")]
             is_one: true,
             progress: t.progress,
             error: t.error.clone(),
@@ -217,7 +219,10 @@ impl Dropped {
 
     /// Together with these. `is_rest`: they are counted already.
     fn add(&mut self, next: Self, is_rest: bool) {
-        self.is_one = false;
+        #[cfg(target_os = "linux")]
+        {
+            self.is_one = false;
+        }
         self.files += if is_rest { 0 } else { next.files };
         self.done += next.done;
         self.bytes_done += next.bytes_done;
