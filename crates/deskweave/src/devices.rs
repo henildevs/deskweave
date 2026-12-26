@@ -158,7 +158,7 @@ pub struct DeviceEntry {
     /// in it, or a device could make its request last for ever.
     request_ends: Option<Instant>,
     /// Its last request was refused for this.
-    clocks_differ: bool,
+    no_pairing: Option<&'static str>,
     /// Since when its new colours are counted, and how many came. A new link does not start it again.
     colours: Option<(Instant, u8)>,
 }
@@ -280,7 +280,7 @@ impl Registry {
                     incoming_capabilities: HashSet::new(),
                     outgoing_capabilities: HashSet::new(),
                     request_ends: None,
-                    clocks_differ: false,
+                    no_pairing: None,
                     colours: None,
                 },
             );
@@ -573,7 +573,7 @@ impl Registry {
                 incoming_capabilities: HashSet::new(),
                 outgoing_capabilities: HashSet::new(),
                 request_ends: None,
-                clocks_differ: false,
+                no_pairing: None,
                 colours: None,
             });
 
@@ -747,7 +747,7 @@ impl Registry {
     /// The user tries again, maybe with the clock put right.
     pub fn forget_clocks(&mut self) {
         for device in self.devices.values_mut() {
-            device.clocks_differ = false;
+            device.no_pairing = None;
         }
         self.changes.mark(changes::DEVICES);
     }
@@ -804,7 +804,7 @@ impl Registry {
                 }
                 PairEffect::StartTimer => {
                     if let Some(entry) = self.devices.get_mut(device_id) {
-                        entry.clocks_differ = false;
+                        entry.no_pairing = None;
                         entry.request_ends = None;
                         // Whoever is asked anew, or asks, must not hear the old no later.
                         let is_it =
@@ -893,7 +893,7 @@ impl Registry {
                 }
                 PairEffect::ClocksDiffer => {
                     if let Some(entry) = self.devices.get_mut(device_id) {
-                        entry.clocks_differ = true;
+                        entry.no_pairing = Some("clock");
                     }
                 }
                 PairEffect::LogInfo(msg) => info!("{msg}"),
@@ -1107,15 +1107,19 @@ impl Registry {
         self.tell_colour(device_id);
     }
 
-    /// A new pairing is on the disk. If it is not, the other computer hears our yes all the same, but it may do nothing.
+    /// A new pairing is on the disk. If it is not, it ends on both sides: we would not know it after a restart, and the other
+    /// computer would still believe in it.
     fn is_saved(&mut self, device_id: &str, our_yes: Option<Packet>, is_saved: bool) {
         // It was unpaired meanwhile.
         if self.trust.get(device_id).is_none() {
             return;
         }
-        if !is_saved {
-            warn!("the pairing with {device_id} could not be saved");
-            drop(self.trust.remove(device_id));
+        if !is_saved && let Some(entry) = self.devices.get_mut(device_id) {
+            warn!("the pairing with {device_id} could not be saved, so it ends");
+            entry.no_pairing = Some("not_saved");
+            let no = entry.pairing.cmd_unpair(&entry.name, device_id);
+            drop(self.apply_effects(device_id, no.unwrap_or_default()));
+            return;
         }
         let link = self.devices.get(device_id).and_then(|d| d.link.as_ref());
         if let (Some(yes), Some(link)) = (our_yes, link) {
@@ -1214,8 +1218,8 @@ impl Registry {
         if let Some(ends) = waits {
             entry["expiresIn"] = json!(ends.duration_since(Instant::now()).as_secs());
         }
-        if d.clocks_differ {
-            entry["why"] = json!("clock");
+        if let Some(why) = d.no_pairing {
+            entry["why"] = json!(why);
         }
         if let Some(device) = self.trust.get(&d.id) {
             entry["features"] = self.features.of_device(device);

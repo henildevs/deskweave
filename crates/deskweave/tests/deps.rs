@@ -14,7 +14,6 @@ const ALLOWED: &[&str] = &[
     "env_logger",
     "rustls",
     "tokio-rustls",
-    "rcgen",
     "x509-cert",
     "socket2",
     "ring",

@@ -1333,3 +1333,47 @@ fn the_colour_is_only_for_paired_devices_that_know_it() {
         assert_eq!(refused, Err(ErrorCode::BadArgs));
     }
 }
+
+/// Many phones have such a key. Ours is another one.
+#[test]
+fn a_device_with_an_rsa_key_can_be_paired() {
+    const RSA: &str = include_str!("fixtures/rsa.pem");
+    let daemon = DaemonGuard::start(DaemonOptions::default());
+    let id = "55555555555555555555555555555555";
+    let cert = deskweave::identity::parse_cert_pem(RSA).expect("a certificate");
+    let key = deskweave::identity::parse_key_pem(RSA).expect("a key");
+    let lists = common::capabilities();
+    let mut phone = RawLinkPeer::connect(&daemon, id, "Phone", lists, (cert, key));
+    phone.pair(&daemon);
+    phone.connect_again(&daemon);
+    daemon.wait_for_link(id);
+}
+
+/// Else the other computer believes in a pairing that this one does not know after a restart.
+#[test]
+fn a_pairing_that_cannot_be_saved_ends_on_both_sides() {
+    let d = DaemonGuard::start(DaemonOptions::default());
+    common::break_trust(&d);
+    let peer = stranger(&d);
+    let ended = || {
+        let device = d.find_device(&peer.id).expect("listed");
+        device["paired"] == false && device["why"] == "not_saved"
+    };
+    peer.send(&Packet::pair_request(packet::now_secs()));
+    wait_until("the question", || {
+        state(&d, &peer.id) == "requested_by_peer"
+    });
+    let args = json!({ "id": peer.id });
+    let args = args.as_object().expect("args").clone();
+    let error = d.ipc_call("accept", args).error.expect("refused");
+    assert_eq!(error.why.as_deref(), Some("not_saved"));
+    assert!(ended());
+    wait_until("our no", || heard(&peer) == [false]);
+
+    // Now we ask, and it says yes.
+    assert!(d.run_cli(&["pair", &peer.id]).status.success());
+    assert!(!ended(), "a new try");
+    peer.send(&Packet::pair_accept());
+    wait_until("the end", ended);
+    wait_until("our no again", || heard(&peer) == [false, true, false]);
+}

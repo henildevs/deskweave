@@ -29,7 +29,7 @@ kvm = [
     "windows-sys/Win32_UI_Input", "windows-sys/Win32_UI_Input_KeyboardAndMouse",
 ]
 # GNOME and KDE on Wayland. Does nothing on macOS.
-kvm-portal = ["kvm", "input-capture/libei", "dep:reis", "dep:zbus"]
+kvm-portal = ["kvm", "dep:reis", "dep:zbus"]
 # Files over the edge, out of macOS and GNOME. On Linux it needs kvm-portal.
 drag = ["files", "kvm", "dep:objc2-foundation", "dep:objc2-app-kit", "objc2-foundation/NSURL", "objc2-app-kit/NSPasteboardItem", "core-graphics/elcapitan"]
 notifications = ["dep:zbus"]
@@ -47,7 +47,7 @@ icon = [
 ]
 
 [dependencies]
-deskweave-core = { path = "../deskweave-core", version = "0.2.1" }
+deskweave-core = { path = "../deskweave-core", version = "0.2.2" }
 tokio = { version = "=1.55.0", default-features = false, features = ["rt", "net", "io-util", "signal", "time", "macros", "sync"] }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
@@ -55,7 +55,6 @@ log = "=0.4.35"
 env_logger = { version = "=0.11.13", default-features = false }
 rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
-rcgen = { version = "=0.14.12", default-features = false, features = ["crypto", "pem", "ring"] }
 x509-cert = { version = "=0.3.2", default-features = false, features = ["std"] }
 socket2 = { version = "=0.6.7", features = ["all"] }
 ring = "=0.17.14"
@@ -66,6 +65,7 @@ simple-dns = { version = "=0.13.1", optional = true, default-features = false, f
 libc = "=0.2.192"
 
 [dev-dependencies]
+rcgen = { version = "=0.14.12", default-features = false, features = ["crypto", "pem", "ring"] }  # certificates of other devices
 png = "=0.18.1"  # `clipboard/dib.rs` is only for Windows, but tested everywhere
 tempfile = "=3.27.0"
 tokio = { version = "=1.55.0", default-features = false, features = ["test-util"] }  # a clock for tests
@@ -87,7 +87,7 @@ futures-core = { version = "=0.3.34", optional = true, default-features = false 
 
 # Already in the tree. One version for both, or two D-Bus stacks are linked.
 zbus = { version = "=5.19.0", optional = true, default-features = false, features = ["tokio"] }
-# Already in the tree, through `input-capture`.
+# The portals of GNOME and KDE give the input through libei.
 reis = { version = "=0.7.1", optional = true, default-features = false, features = ["tokio"] }
 
 [target.'cfg(windows)'.dependencies]

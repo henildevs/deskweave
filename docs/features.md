@@ -95,6 +95,24 @@ orange on the other one.
   This computer never takes a colour that you gave to one of them, unless you pick it.
 - A colour that you chose earlier for a computer counts until that computer has this version, too.
 
+## What the map tells you
+
+The first page of the app shows your devices where they stand. A green dot says that a device is connected and something is turned on for it, a green
+ring that nothing is. If something is not as you expect, a few words stand below the computer where the cause lies, and its page says more:
+
+| It says | Meaning |
+|---|---|
+| nothing | all is well |
+| "Used by MacBook", below this computer | the MacBook controls this computer now. The frame of its screen has the colour of the MacBook. Press it to see how to take it back |
+| "Go left to come back", below this computer | your pointer is on another computer |
+| "Scroll Lock is on", below this computer | the pointer stays here until you press Scroll Lock again |
+| "Pointer stayed here", "Pointer came back" | something was in the way, for example a program that covers the whole screen. It goes away after ten minutes, or with "OK" on its page |
+| "Nothing is on", with a green ring | it is connected, but you allow it nothing yet |
+| "Waits for its yes", with a green ring | you allow it something, the other side does not yet |
+| words in red, such as "Your desktop asks" | something has to be done here |
+
+To move a computer to another side, drag it on the map, or choose under "Stands" on its page. "Forget this device" is at the end of the page.
+
 ## Everything off for now
 
 `deskweave pause on` turns everything off for all devices, also what is on its way. They stay paired
@@ -295,7 +313,7 @@ about a second at the edge, because the drag has to end there first.
 On GNOME, Weave ends the drag by pressing Esc, with what lets another computer control this one. So
 `be-controlled` must be allowed there, too, for at least one device; else the window says so. The pointer may
 flicker at the edge, that belongs to it. It does not work with files out of a program that runs under XWayland. XWayland itself has to run:
-GNOME starts it for the first program that needs it, and Weave does not. On other Linux desktops and on GNOME 47, dragged files stay
+GNOME starts it for the first program that needs it, and Weave does not. On other Linux desktops and other versions of GNOME, dragged files stay
 where they are.
 
 On Linux a pop-up tells you each step, as long as the [icon](#the-icon-in-the-panel) is on:
@@ -342,7 +360,7 @@ is the first one in the list below. The list of all is in the app and in `deskwe
 An edge opens only when both computers allow it, so the pointer never gets stuck there.
 
 Push the pointer against that edge for a moment, and it goes over, at the height where you push. From a computer with sway or a similar desktop, or with
-GNOME 47, 51.0 or 51.1 or KDE Plasma 5, it always arrives in the middle for now. Push it back the same way, or:
+KDE Plasma 5, it always arrives in the middle for now. From one with GNOME 45 or 47 it does not go over, as these desktops cannot do that. Push it back the same way, or:
 
 | Keys | What they do |
 |---|---|
@@ -383,7 +401,7 @@ when it works. It may also be lost if another computer that controlled this one 
 
 When a computer with GNOME is locked, nobody can control it from another one. After you have unlocked it, go over the edge again: it works by itself.
 If you stop the control in the bar at the top of GNOME, it stays off until you turn it on again in Weave on that computer, or Weave starts there again. `pause on` and then `pause off` turns it on again, too. Only if you lock the screen in the same second, it can come back after the unlock: GNOME does not tell the two apart. After each lock GNOME
-up to 51.1 asks again whether Weave may capture the input, as it does at each start. From 51.2 on it asks once, if you leave "Remember this selection" ticked: after that Weave
+up to 50 asks again whether Weave may capture the input, as it does at each start. From 51 on it asks once, if you leave "Remember this selection" ticked: after that Weave
 starts, and comes back after a lock, without a question. When nobody may control this computer any more, Weave forgets that permission, on KDE as well: GNOME or KDE asks again when you allow it the next time. KDE and sway let a computer be controlled while it is locked, too.
 KDE Plasma asks at each start, too. A new one (tried on 6.8.4) does not ask again if you tick "Allow the application to do this without asking next time" in the question.
 When GNOME or KDE Plasma 6 locks the screen, also by itself, the pointer comes home. It goes over the edge again after the unlock.
@@ -416,7 +434,10 @@ when the first device gets it, and when Weave starts.
 On GNOME, a text or a window that you drag against the edge stays on this computer, and a file does
 unless you [allowed that](#dragging-files-over-the-edge). The pointer may cross for a moment, and comes back when you let go. For that, allow `be-controlled` too,
 for at least one device: without it, what you let go at the edge can hang on the pointer until the
-next click. On other Wayland desktops this can happen in any case.
+next click.
+
+On KDE Plasma 6 the pointer goes over the edge with a file, a text or a window. When you let go, it comes back, and what you dragged is let go at the edge of this
+computer. That needs `be-controlled` as well, for at least one device. Without it a file or a text stays on the pointer: Escape frees it.
 
 To cross only while a key is held, set `"crossModifier"` in the `kvm` part of `config.json` to
 `control`, `alt`, `shift` or `super`, and restart Weave.

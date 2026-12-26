@@ -78,11 +78,13 @@ pub fn pair_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal
 pub async fn pairing_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal> {
     let (state, saving) = change_pairing(req, &mut app.link_ctx.registry.borrow_mut())?;
     let mut warning = None;
-    // The log has it, too, if it was not a pairing that ended: that can do no harm.
     if let Some(saving) = saving
         && let Err(e) = saving.await
-        && req.cmd != "accept"
     {
+        if req.cmd == "accept" {
+            let text = format!("the pairing could not be saved, so it ended: {e}");
+            return Err(Refusal(ErrorCode::BadState, text, Some("not_saved")));
+        }
         let text = format!("the pairing may be back after a restart: {e}");
         warning = Some(Reason::new("not_saved", text));
     }
@@ -133,11 +135,6 @@ pub async fn choice_command(
         let entry = entry.ok_or_else(|| refuse(ErrorCode::NotFound, "device not found"))?;
         if !entry.paired {
             return Err(refuse(ErrorCode::BadState, "not paired"));
-        }
-        if reg.trust.get(device).is_none() {
-            let msg = "the pairing with this device could not be saved, so it may do nothing. \
-                       Look at the log, then unpair it and pair again";
-            return Err(refuse(ErrorCode::BadState, msg));
         }
     }
     let words = req.args.get("features").and_then(Value::as_array);

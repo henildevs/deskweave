@@ -31,7 +31,8 @@ What nobody has tried by hand yet says so: *(not tried)*. If something is differ
   openSUSE asks "Abort, retry, ignore?": "i" goes on. [How to check a file yourself](#is-the-file-the-right-one)
 - On Ubuntu some programs open a `.deb` as an archive, or do not replace or remove it. Then use the command.
 
-**Start:** "Weave" is in your list of programs. For a start with the computer, turn on "When you log in" in its settings.
+**Start:** "Weave" is in your list of programs. For a start with the computer, turn on "Start by itself, when you log in": on the last
+page of connecting, or later in its settings.
 
 **Update:** close the window, and install the new file over the old one. The part without a window goes on meanwhile, so that
 nothing on its way breaks off. When you open Weave again, it says "Another version of Weave still runs." Press "Start again".
@@ -111,7 +112,7 @@ you eject the disk. *(not tried)*
 2. Press "Install". It is only for you and needs no administrator. Weave opens when it is ready. After that it is in the start menu.
 3. Windows asks whether Weave may be reached over the network. Allow it for **private** networks.
 
-For a start with the computer, turn on "When you log in" in the settings of Weave.
+For a start with the computer, turn on "Start by itself, when you log in": on the last page of connecting, or later in the settings of Weave.
 
 GitHub's machines have tried installing, updating and removing, on Intel, and once on ARM. What Windows itself warns of and asks has not been
 seen there. *(not tried)* Windows 10 should work, but nobody tests it.

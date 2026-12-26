@@ -538,7 +538,7 @@ fn short_id<'a>(devices: &[Value], id: &'a str) -> &'a str {
     if means(devices, start, id) { start } else { id }
 }
 
-/// Empty if we do not know: the daemon is an older one, or the pairing could not be saved.
+/// Empty if we do not know: the daemon is an older one.
 fn may_line(dev: &Value) -> String {
     match may_use(dev) {
         _ if !dev["features"].is_object() => String::new(),
@@ -1064,7 +1064,7 @@ fn who_may(result: &Value, devices: &[Value]) -> Option<String> {
         let mut states = ids.map(|id| feature_state(entry(id)));
         Some((id, states.find(|s| !matches!(*s, "on" | "off" | "needs"))?))
     };
-    // Without a pairing that could not be saved.
+    // Only what is paired has offers.
     let paired: Vec<&Value> = devices.iter().filter(|d| d["offers"].is_array()).collect();
     let name = |dev: &Value| {
         let name = shown_name(dev);
