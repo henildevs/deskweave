@@ -159,7 +159,11 @@ goes through all.
 ```
 crates/deskweave-ui/
   Cargo.toml, build.rs
-  src/main.rs        start, one window, the event loop
+  src/main.rs        start, one window, the event loop, what a press does
+  src/connecting.rs, src/sending.rs, src/dropping.rs, src/answering.rs, src/picture.rs
+                     what a press does there, one file for each
+  src/known.rs       what the daemon said, and over it what only the app knows
+  src/answers.rs     answers of the daemon -> what is known
   src/daemon.rs      one connection that listens, a short one for each command
   src/state.rs       answers of the daemon -> what a view shows (no Slint, plain data)
   src/words.rs       every sentence
@@ -392,8 +396,8 @@ Everything can be reached with Tab in the order of reading; Escape goes back; th
 
 | | Limit | Today, measured with a test window of this design on X11 |
 |---|---|---|
-| Size of `deskweave-ui` | 9.5 MiB | 10.3 MB |
-| Memory (PSS) with the map open | 20 MiB | 12.7 MB |
+| Size of `deskweave-ui` | 9.5 MiB, on a Mac 6.25 MiB | 10.3 MB |
+| Memory (PSS) with the map open | 16 MiB | 12.7 MB |
 | The same on GitHub's Mac at twice the scale (footprint) | 18 MiB | 15.8 MiB; 24.3 before the memory of old frames was given back. A Retina display needs more: not measured yet |
 | Time until it is drawn first | 700 ms, of which up to 500 ms are the desktop's answer about light or dark | 100 ms of CPU |
 | CPU at rest, 10 s | 20 ms | 0 ms |
@@ -425,6 +429,9 @@ size: `lib.rs` works out each point from how far it is from the middle of the ri
 **Connected**, measured with the real window beside a daemon on Linux: 9.2 MiB, 14.4 MiB of memory, nothing at rest.
 The limits stay.
 
+**Lower since 0.2.1**, each about 10 % above what CI measures: 6.25 MiB for the size on a Mac (measured: 5,951,592 bytes) and 16 MiB of memory on
+Linux (measured: 14,404 to 14,551 KiB). The size on Linux is 9,595,448 bytes, so its limit stays.
+
 **CI.** One new job, `app`, on Linux and on the Intel Mac: format, clippy, tests, size. It runs when
 `crates/deskweave-ui`, `vendor`, `crates/deskweave-core`, `crates/deskweave/src` or `Cargo.lock` changes, because it
 also tests the window with a real daemon. Its artifact is the folder to try: the window, the daemon and the CLI. `ci_plan.py` gets this row, and `crates/deskweave-ui/` runs no other job. The
@@ -432,7 +439,7 @@ other jobs never build Slint, so they stay as fast as they are.
 
 ## Tests
 
-- **`state.rs`, `answers.rs`, `main.rs`:** one test for each situation in the table, from the JSON that the daemon
+- **`state.rs`, `answers.rs`, `main.rs` and the files beside it (`connecting.rs`, `sending.rs` and so on):** one test for each situation in the table, from the JSON that the daemon
   sends, and what each press sends. The test with a real daemon below keeps the two from drifting apart.
 - **Drawn** (`tests/drawn.rs`, the testing backend and the software renderer, no display): each situation in light and
   dark at 1400, 1060, 760, 600 and 380 wide. Checked: nothing leaves the window or its area; no text is cut that

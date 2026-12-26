@@ -576,6 +576,16 @@ mod tests {
 
     const NOW: u64 = 1_766_100_000;
 
+    #[test]
+    fn a_device_is_found_at_each_edge() {
+        for place in [Place::Left, Place::Right, Place::Above, Place::Below] {
+            let at = edge(place).expect("an edge");
+            let all = json!({ "kvm": { "neighbours": { at: "mac" } } });
+            assert_eq!(super::place(&all, "mac"), place);
+            assert_eq!(super::place(&all, "pc"), Place::Nowhere);
+        }
+    }
+
     /// A laptop on the right with everything on, a phone, and a computer that is away.
     fn all() -> Value {
         let on = json!({ "clipboard": "on", "clipboard-images": "on", "files-receive": "on",

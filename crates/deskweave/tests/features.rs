@@ -234,6 +234,7 @@ fn a_start_without_the_right_forgets_the_permissions_of_the_desktop() {
         (false, false, was, [no, no]),
         (false, true, was, [no, no]),
         (true, false, was, [was, was]),
+        (true, true, was, [was, was]),
         (false, false, None, [None, no]),
         (true, false, None, [None, None]),
     ] {
