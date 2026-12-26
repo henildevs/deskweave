@@ -125,6 +125,16 @@ pub async fn show(
     icon.send(to_bus("NameHasOwner", &WATCHER));
     let mut next_look = Instant::now() + PAUSE;
     loop {
+        if let Some((files, token)) = icon.shows.take() {
+            // The file manager would say nothing, or something of its own.
+            if is_there(&files).await {
+                icon.show_files(&files, token);
+            } else {
+                let title = "The folder is not there any more".to_owned();
+                let body = "It was moved or deleted, or its disk is not connected.".to_owned();
+                icon.notify(CAME, title, body, Vec::new(), 1);
+            }
+        }
         for message in std::mem::take(&mut icon.out) {
             dbus::send(&stream, &message).await?;
         }
@@ -154,7 +164,7 @@ pub async fn show(
         }
     }
     // A pop-up would stay with a button that does nothing.
-    for kind in [REQUEST, FILES, ARRIVALS] {
+    for kind in [REQUEST, FILES, ARRIVALS, CAME] {
         icon.close_pop_up(kind);
     }
     let leave = async {
@@ -172,6 +182,17 @@ pub async fn show(
     left.unwrap_or(Ok(()))
 }
 
+/// Whether the folder of these files is there. A disk that does not answer counts as there.
+async fn is_there(files: &[PathBuf]) -> bool {
+    let folder = files.last().and_then(|file| file.parent());
+    let Some(folder) = folder.map(Path::to_owned) else {
+        return false;
+    };
+    let look = tokio::task::spawn_blocking(move || folder.is_dir());
+    let there = tokio::time::timeout(TIMEOUT, look).await;
+    there.is_ok_and(|there| there.unwrap_or(true)) || files.is_empty()
+}
+
 #[derive(Default)]
 struct Icon {
     /// Of our connection.
@@ -180,14 +201,16 @@ struct Icon {
     out: Vec<Message>,
     /// What the user has clicked.
     wishes: Vec<Press>,
+    /// The files that the user wants to see, and what lets the file manager come to the front.
+    shows: Option<(Vec<PathBuf>, String)>,
     /// `None`: the bus has not answered yet.
     has_panel: Option<bool>,
     view: View,
     items: Vec<Item>,
     /// Of the menu.
     revision: u32,
-    /// One [`REQUEST`], one about [`FILES`], and one about [`ARRIVALS`].
-    pop_ups: [Option<PopUp>; 3],
+    /// One [`REQUEST`], one about dragged [`FILES`], one about [`ARRIVALS`], and one about files that [`CAME`] or not.
+    pop_ups: [Option<PopUp>; 4],
     /// The number of the last news about those.
     told_arrivals: u64,
     told: Told,
@@ -210,6 +233,15 @@ struct Icon {
 const REQUEST: usize = 0;
 const FILES: usize = 1;
 const ARRIVALS: usize = 2;
+const CAME: usize = 3;
+
+/// The button of a pop-up about these files.
+fn button(files: &[PathBuf]) -> Vec<&'static str> {
+    match files.is_empty() {
+        true => Vec::new(),
+        false => vec!["show", "Show in folder"],
+    }
+}
 
 /// One on the screen.
 struct PopUp {
@@ -316,9 +348,16 @@ impl Icon {
         if self.next_arrivals().is_some_and(is_due) {
             self.told_arrivals = self.view.arrivals.number;
             let news = self.view.arrivals.clone();
+            let (kind, files) = match news.files {
+                None => (ARRIVALS, Vec::new()),
+                Some(files) => (CAME, files),
+            };
             // A new one, for the reason in `show_note`.
-            self.close_pop_up(ARRIVALS);
-            self.notify(ARRIVALS, news.title, news.body.to_owned(), Vec::new(), 1);
+            self.close_pop_up(kind);
+            self.notify(kind, news.title, news.body, button(&files), 1);
+            if let Some(pop_up) = &mut self.pop_ups[kind] {
+                pop_up.files = files;
+            }
         }
     }
 
@@ -354,12 +393,8 @@ impl Icon {
             true => (note.number, Stage::Held, 0),
             false => (note.number, note.stage, note.step),
         });
-        let actions = match note.files.is_empty() {
-            true => Vec::new(),
-            false => vec!["show", "Show in folder"],
-        };
         let urgency = if is_urgent { 2 } else { 1 };
-        self.notify(FILES, note.title, note.body, actions, urgency);
+        self.notify(FILES, note.title, note.body, button(&note.files), urgency);
         if let Some(pop_up) = &mut self.pop_ups[FILES] {
             pop_up.files = note.files;
         }
@@ -565,7 +600,7 @@ impl Icon {
                         let (files, token) = (std::mem::take(files), std::mem::take(token));
                         if !files.is_empty() {
                             self.close_pop_up(kind);
-                            self.show_files(&files, token);
+                            self.shows = Some((files, token));
                         }
                     }
                     // It comes before the press.

@@ -18,6 +18,13 @@
 - The page with the code shows how much time is left.
 - "Quit Weave" says that this computer cannot be reached then.
 
+**Files say when they are there**
+
+- On Linux a short message says when files have come, from a computer or a phone: "3 files are in Downloads", with "Show in folder". Before, only files that
+  you dragged over the edge had one. It also comes when files did not arrive or were not sent, with the reason, also for those from the menu of the file
+  manager. While the app is in front it stays away, and it never names a file, as it can stand on a locked screen.
+- If that folder is not there any more, "Show in folder" says so.
+
 **Connecting, to its end**
 
 - Connecting asks where the other computer stands, with a picture: left, right, above or below. Before, the side was guessed without a word.

@@ -37,6 +37,8 @@ pub struct Tray {
     /// `None` while nobody wants to hear of it.
     #[cfg(not(target_os = "macos"))]
     arrivals: std::cell::RefCell<Option<Arrivals>>,
+    /// The app says that it is in front. True only while there is one.
+    pub is_in_front: Cell<bool>,
 }
 
 /// `None`: the icon is not possible here. `shutdown` ends the daemon.
@@ -137,9 +139,15 @@ fn look_who_is_here(app: &AppState, view: Option<&mut icon::View>, away: Duratio
     let registry = &mut *app.link_ctx.registry.borrow_mut();
     // Off, too, while everything is. When it is on again, what was before is no news.
     let is_on = app.applied.borrow().arrivals;
-    let Some(view) = view.filter(|_| is_on) else {
-        *arrivals = None;
+    if view.is_none() || !is_on {
         (registry.devices.values_mut()).for_each(|device| device.arrival = None);
+    }
+    let Some(view) = view else {
+        *arrivals = None;
+        #[cfg(feature = "files")]
+        if let Ok(files) = &app.files {
+            files.told(None);
+        }
         return;
     };
     // Without these features nobody is lost there, and no files fail.
@@ -153,7 +161,23 @@ fn look_who_is_here(app: &AppState, view: Option<&mut icon::View>, away: Duratio
     };
     #[cfg(not(feature = "files"))]
     let have_failed = |_: &str, _| false;
-    let mut computers = registry.devices.values_mut().filter_map(|device| {
+    let arrivals = arrivals.get_or_insert_with(|| Arrivals::new(away, lost.1));
+    let now = arrivals.now();
+    // Before a computer that goes: that is why its files did not come, and then nobody has to say it twice.
+    #[cfg(all(target_os = "linux", feature = "files"))]
+    {
+        let free = arrivals.free_at();
+        // The pop-up about the pointer waits for nobody.
+        let is_free = now >= free && !arrivals.is_lost(&lost);
+        if let Some(news) = crate::files_say::news(app, registry, is_free) {
+            match is_free {
+                true => arrivals.say(now, news),
+                false => view.again = view.again.into_iter().chain(arrivals.at(free)).min(),
+            }
+        }
+    }
+    let computers = registry.devices.values_mut().filter(|_| is_on);
+    let mut computers = computers.filter_map(|device| {
         let Some(trusted) = registry.trust.get(&device.id) else {
             device.arrival = None;
             return None;
@@ -163,8 +187,7 @@ fn look_who_is_here(app: &AppState, view: Option<&mut icon::View>, away: Duratio
         let (name, is_here) = (trusted.shown_name(), device.is_connected());
         is_computer.then_some((&*device.id, name, is_here, &mut device.arrival))
     });
-    let arrivals = arrivals.get_or_insert_with(|| Arrivals::new(away, lost.1));
-    arrivals.look(arrivals.now(), &mut computers, &lost, &have_failed);
+    arrivals.look(now, &mut computers, &lost, &have_failed);
     view.arrivals = arrivals.news.clone();
     view.again = view.again.into_iter().chain(arrivals.next()).min();
 }

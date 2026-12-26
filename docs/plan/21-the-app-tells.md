@@ -125,6 +125,21 @@ What a person sees: open the lid, and the other computer is there before the han
   what did not arrive, and why, also for files sent from the menu of the file manager.
 - **Measured:** for each way to send and each `why` there is exactly one word at the one who has to know, with the app open and closed.
 
+**First step: Linux, outside the app** (`files_say.rs`).
+
+- One message for each device and direction, for all that ended since the last one. A job of which one file failed is one: its rest is waited for.
+- It shares one row with the messages about who comes and goes (18c): 10 seconds between two, and the files first, as they say why something is missing. What
+  is told there is not told again as "Some files did not arrive.", and that line stays for the systems without this step.
+- The next message about files takes the place of the one before. It stays in the list of the desktop, as it is still true later.
+- Files that came: that they are here, or what is missing and why. Files that were sent: only if they did not get there.
+- The app says with `front` whether it is in front. Then nothing comes up, and what ended meanwhile is not told later.
+- A program that says itself how sending ends says so with `wait`: true. The menu of the file manager says false, and then a message also tells that
+  something could not even begin.
+- Files that are dragged over the edge keep their own message.
+- "Show in folder" looks first whether the folder is there.
+
+Next: the line on the map, then Windows. A Mac gets nothing new outside the app.
+
 ## 21e: no crossing by accident
 
 - While a program fills the screen, as a game does, the pointer stays. In the corners, where people aim at buttons, it stays, too.

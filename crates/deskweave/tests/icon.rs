@@ -606,6 +606,181 @@ fn an_answer_that_is_not_from_the_service_opens_nothing() {
     assert!(!log.exists());
 }
 
+/// The file manager of the test: the files that it is to show, and what lets it come to the front.
+#[cfg(feature = "files")]
+fn shown_files(desktop: &Desktop, press: impl FnOnce()) -> (Vec<String>, String) {
+    let files = shown_files_in(desktop, Duration::from_secs(10), press);
+    files.expect("nobody asked")
+}
+
+/// `None`: it was not asked for so long after `press`.
+#[cfg(feature = "files")]
+fn shown_files_in(
+    desktop: &Desktop,
+    limit: Duration,
+    press: impl FnOnce(),
+) -> Option<(Vec<String>, String)> {
+    use zbus::export::futures_core::Stream;
+    let runtime = runtime();
+    let bus = runtime.block_on(connect(&desktop.address()));
+    let bus = bus.expect("the bus");
+    let mut calls = zbus::MessageStream::from(&bus);
+    let name = bus.request_name("org.freedesktop.FileManager1");
+    runtime.block_on(name).expect("the name");
+    press();
+    let call = async {
+        loop {
+            let next = std::future::poll_fn(|cx| std::pin::Pin::new(&mut calls).poll_next(cx));
+            let message = next.await.expect("open");
+            let message = message.expect("a message");
+            if message.header().member().is_some_and(|m| m == "ShowItems") {
+                return message.body().deserialize().expect("files and a token");
+            }
+        }
+    };
+    let call = async { tokio::time::timeout(limit, call).await };
+    runtime.block_on(call).ok()
+}
+
+/// Empty files, which need no connection.
+#[cfg(feature = "files")]
+fn files_come(peer: &RawLinkPeer, names: &[&str]) {
+    for name in names {
+        let body = json!({ "filename": name, "numberOfFiles": names.len() });
+        let body = body.as_object().cloned().expect("a map");
+        peer.send(&Packet::new(packet::TYPE_SHARE, body));
+    }
+}
+
+/// A computer that is here, and pop-ups that come one third of a second after each other at the earliest.
+#[cfg(feature = "files")]
+fn with_files(desktop: &Desktop) -> (DaemonGuard, RawLinkPeer) {
+    let mut options = options(desktop);
+    options.env.push(("DESKWEAVE_AWAY_MS", "500".to_owned()));
+    let daemon = DaemonGuard::start(options);
+    let peer = RawLinkPeer::connect_and_pair(&daemon, &"a".repeat(32), "Desk");
+    thread::sleep(A_MOMENT);
+    (daemon, peer)
+}
+
+#[test]
+#[cfg(feature = "files")]
+fn files_that_came_have_one_pop_up_that_shows_them() {
+    let desktop = Desktop::start(PLASMA);
+    let (daemon, peer) = with_files(&desktop);
+    files_come(&peer, &["a b.txt", "2", "3"]);
+    let first = desktop.wait_for(1);
+    let say = (&*first.title, &*first.body);
+    assert_eq!(say, ("3 files are in Downloads", "From Desk."));
+    assert_eq!(first.actions, ["show", "Show in folder"]);
+    assert!(
+        !first.transient && first.urgency == 1,
+        "it can be read later"
+    );
+    let press = |id: u32| {
+        wait_until("the press counts", || {
+            desktop.press(id, "show");
+            desktop.closed().last() == Some(&id)
+        });
+    };
+    let folder = daemon.tmp.path().join("Downloads");
+    let (files, _) = shown_files(&desktop, || press(first.id));
+    let at = |name: &str| format!("file://{}/{name}", folder.display());
+    assert_eq!(files, ["a%20b.txt", "2", "3"].map(at));
+
+    // Soon after each other, they share one. And the next one takes its place.
+    thread::sleep(A_MOMENT);
+    files_come(&peer, &["4"]);
+    let second = desktop.wait_for(2);
+    assert_eq!(second.title, "1 file is in Downloads");
+    files_come(&peer, &["5"]);
+    files_come(&peer, &["6", "7"]);
+    let third = desktop.wait_for(3);
+    assert_eq!(third.title, "3 files are in Downloads");
+    wait_until("the one before goes", || {
+        desktop.closed().contains(&second.id)
+    });
+
+    // The folder is gone by now.
+    fs::remove_dir_all(&folder).expect("remove");
+    press(third.id);
+    assert_eq!(
+        desktop.wait_for(4).title,
+        "The folder is not there any more"
+    );
+}
+
+/// The app says it itself then.
+#[test]
+#[cfg(feature = "files")]
+fn while_the_app_is_in_front_no_pop_up_tells_of_files() {
+    let desktop = Desktop::start(PLASMA);
+    let (daemon, peer) = with_files(&desktop);
+    let window = Watcher::start(&daemon, json!({ "window": true }));
+    call(&daemon, "front", json!({ "on": true }));
+    files_come(&peer, &["1"]);
+    thread::sleep(Duration::from_secs(1));
+    assert_eq!(titles(&desktop).len(), 0);
+    call(&daemon, "front", json!({ "on": false }));
+    files_come(&peer, &["2", "3"]);
+    assert_eq!(desktop.wait_for(1).title, "2 files are in Downloads");
+    // It ended while it was in front.
+    call(&daemon, "front", json!({ "on": true }));
+    drop(window);
+    thread::sleep(A_MOMENT);
+    files_come(&peer, &["4"]);
+    assert_eq!(desktop.wait_for(2).title, "1 file is in Downloads");
+}
+
+#[test]
+#[cfg(feature = "files")]
+fn files_that_did_not_get_there_are_told_once() {
+    let desktop = Desktop::start(PLASMA);
+    let (daemon, mut peer) = with_files(&desktop);
+    let file = daemon.tmp.path().join("a.txt");
+    fs::write(&file, "text").expect("write");
+    // Nobody fetches it, and then the computer goes. That is told after it, without the files.
+    call(&daemon, "send", json!({ "id": peer.id, "paths": [file] }));
+    peer.hang_up();
+    let gone = "To Desk. The connection broke off, or it was stopped there.";
+    let first = desktop.wait_for(1);
+    assert_eq!((&*first.title, &*first.body), ("1 file was not sent", gone));
+    let second = desktop.wait_for(2);
+    let say = (&*second.title, &*second.body);
+    assert_eq!(say, ("“Desk” is not here any more", ""));
+
+    // It cannot begin. The menu of the file manager does not hear that, but the terminal and the app do.
+    let send = |wait: serde_json::Value| {
+        let mut args = json!({ "id": peer.id, "paths": [file, file] });
+        if !wait.is_null() {
+            args["wait"] = wait;
+        }
+        let args = args.as_object().cloned().expect("a map");
+        assert!(daemon.ipc_call("send", args).error.is_some());
+    };
+    send(json!(true));
+    send(json!(null));
+    thread::sleep(Duration::from_secs(1));
+    assert_eq!(titles(&desktop).len(), 2);
+    send(json!(false));
+    let third = desktop.wait_for(3);
+    let say = (&*third.title, &*third.body);
+    assert_eq!(
+        say,
+        ("The 2 files were not sent", "To Desk. It is not connected.")
+    );
+
+    // The terminal waits, and says it.
+    peer.connect_again(&daemon);
+    assert_eq!(desktop.wait_for(4).title, "“Desk” is connected");
+    let args = json!({ "id": peer.id, "paths": [file], "wait": true });
+    call(&daemon, "send", args);
+    peer.hang_up();
+    let last = desktop.wait_for(5);
+    let say = (&*last.title, &*last.body);
+    assert_eq!(say, ("“Desk” is not here any more", ""));
+}
+
 /// Files that another computer drags over the edge. These tests need a screen that can be controlled, so
 /// `scripts/desktop-tests.sh` runs them.
 #[cfg(feature = "drag")]
@@ -700,40 +875,6 @@ mod dragged {
         let shown = about_files(desktop);
         let first = shown.iter().find(|s| s.id == it.id).expect("it is there");
         (first.replaces, &first.title) == (0, &it.title)
-    }
-
-    /// The file manager of the test: the files that it is to show, and what lets it come to the front.
-    fn shown_files(desktop: &Desktop, press: impl FnOnce()) -> (Vec<String>, String) {
-        let files = shown_files_in(desktop, Duration::from_secs(10), press);
-        files.expect("nobody asked")
-    }
-
-    /// `None`: it was not asked for so long after `press`.
-    fn shown_files_in(
-        desktop: &Desktop,
-        limit: Duration,
-        press: impl FnOnce(),
-    ) -> Option<(Vec<String>, String)> {
-        use zbus::export::futures_core::Stream;
-        let runtime = runtime();
-        let bus = runtime.block_on(connect(&desktop.address()));
-        let bus = bus.expect("the bus");
-        let mut calls = zbus::MessageStream::from(&bus);
-        let name = bus.request_name("org.freedesktop.FileManager1");
-        runtime.block_on(name).expect("the name");
-        press();
-        let call = async {
-            loop {
-                let next = std::future::poll_fn(|cx| std::pin::Pin::new(&mut calls).poll_next(cx));
-                let message = next.await.expect("open");
-                let message = message.expect("a message");
-                if message.header().member().is_some_and(|m| m == "ShowItems") {
-                    return message.body().deserialize().expect("files and a token");
-                }
-            }
-        };
-        let call = async { tokio::time::timeout(limit, call).await };
-        runtime.block_on(call).ok()
     }
 
     #[test]
@@ -993,8 +1134,10 @@ mod dragged {
         });
         // Longer than a drop may need to begin.
         thread::sleep(Duration::from_secs(11));
-        let shown = about_files(&desktop);
-        assert_eq!(shown.len(), told, "{:?}", shown.last());
+        // Only the others are told, which nobody dragged.
+        for shown in &about_files(&desktop)[told..] {
+            assert!(shown.title.ends_with("in Downloads"), "{shown:?}");
+        }
         enter(&peer, 2, 1);
         let_go(&peer, 2, 1);
         file(&peer, "c", 1);
@@ -1378,12 +1521,14 @@ mod dragged {
         wait_until("the file is here", || {
             call(&daemon, "files", json!({}))["transfers"][0]["state"] == "done"
         });
-        // With both rights the next one is shown, and nothing was before it.
+        // It came like any other file.
+        wait_for(&desktop, "1 file is in Downloads", "From Stbudio.");
+        // With both rights the next one is shown, and nothing else was before it.
         no_mouse.choose(&daemon, "allow", &["be-controlled"]);
         enter(&no_mouse, 1, 7);
         wait_for(&desktop, "7 files from Stbudio", HOVER);
         let shown = about_files(&desktop);
-        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert_eq!(shown.len(), 2, "{shown:?}");
     }
 
     #[test]
@@ -1416,7 +1561,9 @@ mod dragged {
         assert!(shown.len() as u128 <= 4 * drags, "{shown:?}");
         assert!(titles.len() as u128 <= drags, "{titles:?} of {drags}");
         let ids: std::collections::HashSet<_> = shown.iter().map(|s| s.id).collect();
-        assert!(ids.len() as u128 <= drags, "one for each");
+        // And each 10 s one about those of so many that no drag is known for any more.
+        let others = 1 + begin.elapsed().as_millis() / 10_000;
+        assert!(ids.len() as u128 <= drags + others, "one for each");
     }
 
     #[test]

@@ -3,6 +3,7 @@
 //! Which computer went and which is back: when that is worth a pop-up, and what it says. The rules are in
 //! `docs/plan/18c-comes-and-goes.md`.
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
@@ -12,14 +13,16 @@ pub const AWAY: Duration = Duration::from_secs(15);
 /// It goes on when this is turned off and on again: the icon remembers the last one.
 static LAST: AtomicU64 = AtomicU64::new(0);
 
-/// Names are only in the title: some desktops read markup in the body.
+/// Names of computers that go and come are only in the title: some desktops read markup in the body.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct News {
     /// The next ones have a higher one.
     pub number: u64,
     /// Empty if it is not true any more.
     pub title: String,
-    pub body: &'static str,
+    pub body: String,
+    /// It is about files, and these are here. `None`: it is about a computer.
+    pub files: Option<Vec<PathBuf>>,
 }
 
 impl News {
@@ -82,7 +85,12 @@ impl Arrivals {
     }
 
     pub fn next(&self) -> Option<Instant> {
-        let wait = self.next.checked_sub(START)?;
+        self.at(self.next)
+    }
+
+    /// `None`: never.
+    pub fn at(&self, time: Time) -> Option<Instant> {
+        let wait = time.checked_sub(START)?;
         Some(self.start + Duration::from_millis(wait))
     }
 
@@ -178,10 +186,31 @@ impl Arrivals {
             self.news = News {
                 number: 1 + LAST.fetch_add(1, Relaxed),
                 title: [before, &names, after[0], after[1]].concat(),
-                body,
+                body: body.to_owned(),
+                files: None,
             };
         }
         self.next = if next == Time::MAX { 0 } else { next };
+    }
+}
+
+/// The files have their pop-ups in the same row: one for both, and time to read each.
+#[cfg(all(target_os = "linux", feature = "files"))]
+impl Arrivals {
+    /// When the next one may come.
+    pub fn free_at(&self) -> Time {
+        self.last + self.away * 2 / 3
+    }
+
+    /// It comes now.
+    pub fn say(&mut self, now: Time, news: News) {
+        let number = 1 + LAST.fetch_add(1, Relaxed);
+        (self.last, self.news) = (now, News { number, ..news });
+    }
+
+    /// The pointer has just come home from somewhere, which goes first.
+    pub fn is_lost(&self, lost: &(String, u64)) -> bool {
+        self.lost != lost.1
     }
 }
 

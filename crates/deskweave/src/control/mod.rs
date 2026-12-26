@@ -96,6 +96,15 @@ fn missing(name: &str) -> String {
     format!("missing or invalid '{name}'")
 }
 
+/// The `front` command: the app says whether it is in front, and then it says itself what is new.
+#[cfg(feature = "icon")]
+fn front_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal> {
+    let on = req.args.get("on").and_then(Value::as_bool);
+    let on = on.ok_or_else(|| Refusal(ErrorCode::BadArgs, missing("on"), None))?;
+    app.tray.is_in_front.set(on);
+    Ok(json!({}))
+}
+
 /// The `watch` command. The watcher keeps both: the first one counts it, the second one calls it to
 /// the front.
 fn start_watching(req: &ipc::Request, app: &AppState) -> Result<(Rc<()>, Rc<Notify>), Refusal> {
@@ -111,6 +120,8 @@ fn start_watching(req: &ipc::Request, app: &AppState) -> Result<(Rc<()>, Rc<Noti
     let front = Rc::new(Notify::new());
     if is_window {
         *app.window.borrow_mut() = Rc::downgrade(&front);
+        #[cfg(feature = "icon")]
+        app.tray.is_in_front.set(false);
     }
     Ok((Rc::clone(&app.watchers), front))
 }
@@ -136,6 +147,8 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> Response {
         }
         "pair" => answer(req.id, pair_command(req, &app)),
         "accept" | "reject" | "unpair" => answer(req.id, pairing_command(req, &app)),
+        #[cfg(feature = "icon")]
+        "front" => answer(req.id, front_command(req, &app)),
         "ping" => answer(req.id, ping_command(req, &app)),
         "allow" | "deny" => {
             let changed = choice_command(req, &app, req.cmd == "allow").await;

@@ -531,12 +531,13 @@ fn is_off() -> Refusal {
 
 fn not_connected() -> Refusal {
     let msg = "device is not connected".to_owned();
-    Refusal(ErrorCode::NotConnected, msg, None)
+    Refusal(ErrorCode::NotConnected, msg, Some("not_connected"))
 }
 
 /// The device went away, or lost the right, while something was sent to it.
 fn gone(refusal: Refusal) -> Reason {
-    let why = refusal.2.unwrap_or("broken_off");
+    let why = refusal.2.filter(|why| *why != "not_connected");
+    let why = why.unwrap_or("broken_off");
     Reason::new(why, refusal.1)
 }
 
