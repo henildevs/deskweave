@@ -120,6 +120,10 @@ impl Desk {
         let rest = rest.map(|sent| Sending {
             to: sent.to.clone(),
             files: named(&sent.files, &Value::Null),
+            how: match sent.unsure {
+                true => w::may_be_missing(sent.files.len()),
+                false => w::not_sent(sent.files.len()),
+            },
             ..Sending::default()
         });
         known.rest = rest.collect();

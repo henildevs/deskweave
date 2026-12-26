@@ -535,7 +535,19 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             mac()
         }
         "not-sent" => {
-            known.rest = vec![sending(0.0)];
+            known.rest = vec![Sending {
+                how: w::not_sent(3),
+                ..sending(0.0)
+            }];
+            mac()
+        }
+        "not-sure" => {
+            let [title, body] = w::why("unanswered").map_or([""; 2], |why| [why.0, why.1]);
+            known.bar = line_on_top(format!("{title}. {body}"), "", Act::None);
+            known.rest = vec![Sending {
+                how: w::may_be_missing(3),
+                ..sending(0.0)
+            }];
             mac()
         }
         "counting" => {
@@ -564,7 +576,7 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
         }
         "folder-not-sent" => {
             known.bar = line_on_top(w::STOPPED.into(), "", Act::None);
-            known.rest = vec![sending_a_folder(None, "")];
+            known.rest = vec![sending_a_folder(None, &w::not_sent(2))];
             mac()
         }
         "drag" | "drag-side" => {

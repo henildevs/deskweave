@@ -440,6 +440,13 @@ pub fn not_sent(files: usize) -> String {
         _ => format!("{files} were not sent"),
     }
 }
+/// Nobody knows whether the first one of them arrived.
+pub fn may_be_missing(files: usize) -> String {
+    match files {
+        1 => "This may be missing there".into(),
+        _ => format!("{files} may be missing there"),
+    }
+}
 /// `missing`: so many more were to come.
 pub fn came(is_folder: bool, files: u64, missing: u64, size: &str, when: &str) -> String {
     let more = files.max(1) - 1;
