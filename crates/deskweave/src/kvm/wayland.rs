@@ -49,7 +49,7 @@ impl WaylandBackend {
         #[cfg(feature = "kvm-portal")]
         {
             log::debug!("kvm: wlroots backend unavailable ({e}); trying the portal");
-            let opened = async { Desktop::here()?.open().await };
+            let opened = async { Desktop::here()?.open(false).await };
             match opened.await {
                 Ok(portal) => Ok(Self::Portal(Box::new(portal))),
                 Err(Reason { text, why }) => {
@@ -66,6 +66,15 @@ impl WaylandBackend {
             Self::Virtual(_) => "wlroots",
             #[cfg(feature = "kvm-portal")]
             Self::Portal(_) => "libei",
+        }
+    }
+
+    /// Whether this ended because the portal went.
+    #[cfg(feature = "kvm-portal")]
+    pub async fn has_portal_ended(&mut self, e: &str) -> bool {
+        match self {
+            Self::Virtual(_) => false,
+            Self::Portal(remote) => remote.has_portal_ended(e).await,
         }
     }
 

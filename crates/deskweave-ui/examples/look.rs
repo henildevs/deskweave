@@ -174,7 +174,12 @@ fn act_on(world: &Shared, act: Act, on: &str) {
         Act::Look => w.open = Open::Pair(Step::Looking),
         Act::Phone => w.open = Open::Pair(Step::PhoneSteps),
         Act::Connect => {
-            w.open = Open::Pair(Step::Code(made_up::other(), "9B4F".into(), "21C7".into()))
+            w.open = Open::Pair(Step::Code(
+                made_up::other(),
+                "9B4F".into(),
+                "21C7".into(),
+                1.0,
+            ))
         }
         Act::Same => w.open = Open::Pair(Step::Waiting(made_up::other(), 1.0)),
         Act::Differ => w.open = Open::Pair(Step::Differs(made_up::other(), true)),

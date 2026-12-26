@@ -1,5 +1,42 @@
 # What is new in Weave
 
+## Next
+
+**What the app tells you**
+
+- The map says in a few words why something does not work although the devices are connected. What lies with this computer stands once, below it:
+  "Scroll Lock is on", "Your desktop asks". Before, that stood only on the page of the device.
+- While another computer controls this one, its name stands below this computer, "Used by MacBook", and the frame of its screen has the colour of the
+  MacBook. A press on it shows how to take it back.
+- The name of the device whose page is open stands on a filled ground. Before, a red ring stood around its screen.
+- A device that is connected while nothing of it is turned on has a green ring instead of a green dot, and "Nothing is on" below its name.
+- The last page of connecting says that you can close the app and Weave goes on, and offers to start it when you log in.
+- Where a computer stands, and "Forget this device", are now on the page of the device. Before, both were behind the pen "Name and colour".
+- When nothing is found, the app also shows the address of this computer, to type on the other one. On Linux it names the firewall as a possible reason.
+- The page with the code shows how much time is left.
+- "Quit Weave" says that this computer cannot be reached then.
+
+**Which computer went, and which is back**
+
+- On Linux and Windows a short message now says when one of your computers has gone ("MacBook is not here any more"), and when it is back. A gap of less
+  than 15 seconds says nothing, and phones never do. If your pointer was over there, you hear at once that it is back here. To turn it off: "Say who goes and
+  comes back" in the settings, or `deskweave feature off arrivals`.
+
+**When your mouse is at a computer with GNOME or KDE**
+
+- When your mouse is at a computer with GNOME 51.0 or 51.1:
+  - The pointer comes back at the height where it left the other computer. Before, it always arrived in the middle.
+  - GNOME asks only once whether Weave may capture the mouse and the keyboard, if "Remember this selection" stays ticked. Before, it asked at each start. GNOME
+    51.2 and later did that already.
+  - GNOME no longer asks again when another computer comes in through a new edge, and you can go over the edge right after it. Before, that did not work until Weave
+    started again.
+- When the part of GNOME 51 or KDE that lets Weave in ends by itself, you can go over the edge again a few seconds later, if you had said yes for good. If it
+  ends again and again, Weave tries four times; then "Try again" in the app brings it back. Before, that did not work until another computer came in, or you
+  allowed it again.
+- With GNOME 45 and 47 you cannot go over the edge to another computer any more, and Weave says so. Another computer can still control them.
+- When your mouse is at a computer with KDE Plasma 6, a file, a text or a window that you drag over the edge no longer hangs on the pointer after you let go. The
+  pointer comes back, and what you dragged is let go at the edge of your computer. For that, one of your devices must be allowed to control it. Else press Escape.
+
 ## 0.2.2
 
 **Your own computer is yours**
@@ -35,12 +72,6 @@
 - With GNOME and two screens, its pointer comes in at the right height. Before, it could be too low, or on the other screen.
 - GNOME and KDE ask again after a part of the desktop has restarted, if you had said yes without keeping it. Then the other computer gets back over the
   edge, too.
-
-**Which computer went, and which is back**
-
-- On Linux and Windows a short message now says when one of your computers has gone ("MacBook is not here any more"), and when it is back. A gap of less
-  than 15 seconds says nothing, and phones never do. If your pointer was over there, you hear at once that it is back here. To turn it off: "Say who goes and
-  comes back" in the settings, or `deskweave feature off arrivals`.
 
 **When you send files**
 
