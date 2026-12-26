@@ -8,7 +8,7 @@ set -euo pipefail
 # shellcheck source=scripts/fedora.sh
 . "$(dirname "$0")/fedora.sh"
 if [[ $1 != inside ]]; then in_fedora "$1" "${2:-3}"; fi
-install dbus-daemon dbus-tools procps-ng python3 xorg-x11-server-Xvfb libX11 libXtst kwin libglvnd-gles libglvnd-egl mesa-libEGL mesa-libgbm mesa-dri-drivers \
+install dbus-daemon dbus-tools procps-ng python3 xorg-x11-server-Xvfb libX11 libXtst xorg-x11-server-Xwayland kwin libglvnd-gles libglvnd-egl mesa-libEGL mesa-libgbm mesa-dri-drivers \
   qt6-qtwayland xdg-desktop-portal xdg-desktop-portal-kde pipewire dejavu-sans-fonts xkeyboard-config
 rpm -q kwin xdg-desktop-portal xdg-desktop-portal-kde
 export HOME=/tmp/home XDG_RUNTIME_DIR=/tmp/run TRY_DIR=/tmp/try XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=KDE
