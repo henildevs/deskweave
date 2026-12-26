@@ -467,12 +467,11 @@ holds changed copies of other people's packages, each with its licence and the r
     With our own capture on GNOME and KDE the portal tells it, and takes the place to come home to. On sway, labwc, KDE 5.27 and
     the like our strip tells it, too, but the pointer comes home where it left.
     GNOME has a line of its own at the right edge beside its top bar (33 px), which stops the pointer, and where several lines lie at one place it takes any
-    one of them, for as long as they are there. So we lay ours there 128 times, anew each time that Weave begins to use the permission, as when a computer connects. In about 1
-    of 130 cases GNOME's still comes first (9 of 1200 new starts on GNOME 46 and 51; with 64 lines 22 of 1200, with one about half): push a bit lower, and the next time the luck is new.
-    It is only one line where another screen goes further to the right: who comes in there from another computer passes that edge, and would stay at the second line. So if the
-    screen with the top bar has another one further to the right, and its own right edge beside the bar is open all the same, nothing goes over there in about
-    half of the cases. At the left edge the "Hot Corner" of GNOME has such a line, too, and in about half of the cases the pointer does not go over beside the
-    top bar there; often the overview opens. Many lines do not help there: the pointer would not come home. Below the top bar it always goes over, or turn off
+    one of them, for as long as they are there. So in about half of the cases nothing goes over beside the bar, anew each time that Weave begins to use the
+    permission, as when a computer connects: push a bit lower. Do not lay our line there many times to have more luck. With 128 of them it went over in all but 1 of 130 cases, but when a
+    screen goes while the pointer is away, GNOME 51 leaves the pointer where that screen was. On its way back it has to pass our lines, and each one takes it
+    anew: 1285 touches in 2.4 seconds, and it never got through. With one line it is one touch. At the left edge the "Hot Corner" of GNOME has such a line, too, and in about half of the cases the pointer does not go over beside the
+    top bar there; often the overview opens. Below the top bar it always goes over, or turn off
     "Hot Corner" in GNOME's settings (Multitasking).
   - On Wayland, keys that are held when control returns go to the program in front, because input
     cannot be held back after the capture ends.

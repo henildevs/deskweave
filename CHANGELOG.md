@@ -26,11 +26,6 @@
 - On KDE Plasma 5.27, what you type reaches your program again after a click at such an edge, and after you unlock the screen. Before, it was lost until you
   clicked into the program.
 
-**When your mouse is at a computer with GNOME**
-
-- With GNOME, the pointer now nearly always goes over the right edge beside the top bar, too. Before, it stopped there in about
-  half of the cases, until another computer connected again.
-
 **When you type on another computer**
 
 - Right Alt pressed alone arrives there, so it works as Compose key, or to change the layout. It arrives with the next key, or after 0.4 seconds. Twice
