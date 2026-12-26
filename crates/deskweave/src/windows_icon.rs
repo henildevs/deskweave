@@ -164,7 +164,11 @@ impl Icon {
     fn show_pop_up(&mut self) {
         if self.arrivals.is_new(self.told_arrivals) {
             self.told_arrivals = self.arrivals.number;
-            let body = [&*self.arrivals.title, &*self.arrivals.body].join("\n");
+            let mut body = self.arrivals.title.clone();
+            // In one line: `fit` lets no line break through.
+            if !self.arrivals.body.is_empty() {
+                body.extend([". ", &*self.arrivals.body]);
+            }
             return self.pop_up("", body);
         }
         let Some(request) = self.told.next(&self.requests) else {
@@ -269,7 +273,7 @@ mod tests {
         icon.show_pop_up();
         let first = icon.look.pop_up.clone().expect("a pop-up");
         assert_eq!(first.title, "", "quiet");
-        assert_eq!(first.body, format!("{gone}\nSome files did not arrive."));
+        assert_eq!(first.body, format!("{gone}. Some files did not arrive."));
         assert_eq!(icon.next_pop_up(), None, "once");
         // It has the screen for a moment, and then comes who asks.
         icon.update(news(&["a", "b"], 1, gone));
@@ -289,6 +293,11 @@ mod tests {
         icon.busy = None;
         icon.show_pop_up();
         assert_eq!(title(&icon), "", "before the next one who asks");
+        let mut only_gone = news(&[], 4, gone);
+        only_gone.arrivals.body = "";
+        icon.update(only_gone);
+        icon.show_pop_up();
+        assert_eq!(icon.look.pop_up.as_ref().expect("a pop-up").body, gone);
         icon.update(news(&[], 3, gone));
         assert!(icon.look.pop_up.is_some(), "only a request goes by itself");
     }

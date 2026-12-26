@@ -972,7 +972,14 @@ mod tests {
             (
                 "portal",
                 true,
-                &["portal_asks", "portal_refused", "portal_asks"][..],
+                // After a no, "Ask again". After a lock it is off, and some desktops ask once more.
+                &[
+                    "portal_asks",
+                    "portal_refused",
+                    "portal_asks",
+                    "control_stopped",
+                    "portal_asks",
+                ][..],
             ),
             ("macos", false, &["no_permission"][..]),
         ] {
@@ -985,8 +992,8 @@ mod tests {
             kvm["asks"] = json!(asks_first);
             desk.all["kvm"] = kvm;
             let page = |desk: &Desk| view(&desk.known(), &desk.shown());
-            let said = page(&desk).right.said.text.to_string();
-            let warns = said.contains("desktop then asks") || said.contains("macOS may then");
+            let said = page(&desk).left.said.text.to_string();
+            let warns = said.contains("Your desktop asks") || said.contains("macOS may then");
             // What macOS says before is in the program for macOS only.
             let should = asks_first || cfg!(target_os = "macos");
             assert_eq!(warns, should, "{backend}: {said}");
@@ -1000,9 +1007,19 @@ mod tests {
             desk.act(Act::Place, "1");
             answer(&mut desk, Ok(json!({})));
             desk.all["kvm"]["neighbours"] = json!({ "right": "b" });
+            if asks_first {
+                // The desktop does not ask before the other side has said yes, and the page does not wait for it.
+                desk.all["kvm"]["captureWhy"] = json!("nobody_here");
+                desk.follow();
+                assert!(matches!(&desk.open, Open::Pair(Step::There(_))));
+                let left = page(&desk).left.said.title;
+                assert!(w::why("portal_asks").is_some_and(|why| left != why.0));
+            }
             desk.first()["theyAllow"] = json!(["kvm-send"]);
             for why in whys {
                 desk.all["kvm"]["captureWhy"] = json!(why);
+                // The link starts again meanwhile. What the desktop asks is said all the same.
+                desk.first()["connected"] = json!(*why != "portal_asks");
                 desk.follow();
                 assert_eq!(
                     page(&desk).left.said.title,
@@ -1011,6 +1028,7 @@ mod tests {
                 );
             }
             desk.all["kvm"]["captureWhy"] = json!(null);
+            desk.first()["connected"] = json!(true);
             desk.follow();
             assert_eq!(page(&desk).left.said.title, w::TRY, "{backend}");
             (desk.all["kvm"]["state"], desk.all["kvm"]["device"]) = (json!("driving"), json!("b"));

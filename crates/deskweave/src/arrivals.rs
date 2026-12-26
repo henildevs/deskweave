@@ -25,6 +25,9 @@ pub struct News {
     /// It is about files, and these are here. `None`: it is about a computer.
     #[cfg(target_os = "linux")]
     pub files: Option<Vec<PathBuf>>,
+    /// Something is missing: the next one does not take its place.
+    #[cfg(target_os = "linux")]
+    pub stays: bool,
 }
 
 impl News {
@@ -66,6 +69,8 @@ pub struct Arrivals {
     last: Time,
     /// When to look again, if nothing changes before.
     next: Time,
+    /// The last pop-up was about files.
+    was_files: bool,
     pub news: News,
 }
 
@@ -78,6 +83,7 @@ impl Arrivals {
             lost,
             last: 0,
             next: 0,
+            was_files: false,
             news: News::default(),
         }
     }
@@ -183,7 +189,7 @@ impl Arrivals {
                 Some(false) => [is, " not here any more"],
                 Some(true) => [is, " connected"],
             };
-            self.last = now;
+            (self.last, self.was_files) = (now, false);
             next = next.max(now + reading);
             self.news = News {
                 number: 1 + LAST.fetch_add(1, Relaxed),
@@ -191,6 +197,8 @@ impl Arrivals {
                 body: body.to_owned(),
                 #[cfg(target_os = "linux")]
                 files: None,
+                #[cfg(target_os = "linux")]
+                stays: false,
             };
         }
         self.next = if next == Time::MAX { 0 } else { next };
@@ -209,6 +217,12 @@ impl Arrivals {
     pub fn say(&mut self, now: Time, news: News) {
         let number = 1 + LAST.fetch_add(1, Relaxed);
         (self.last, self.news) = (now, News { number, ..news });
+        self.was_files = true;
+    }
+
+    /// The last one was about files, and now a computer has its turn: else who sends all the time keeps that away.
+    pub fn is_next(&self, now: Time) -> bool {
+        self.was_files && (START..=now).contains(&self.next)
     }
 
     /// The pointer has just come home from somewhere, which goes first.
@@ -439,6 +453,34 @@ mod tests {
         // Of a device that is not a computer, or not paired.
         desk.lost = ("Phone".into(), 99);
         assert_eq!(desk.after(60), None);
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", feature = "files"))]
+    fn who_sends_files_all_the_time_does_not_keep_away_who_went() {
+        let mut desk = Desk::new(&[("Mac", true), ("Studio", true)]);
+        let files = |desk: &mut Desk| {
+            let is_free = desk.arrivals.free_at() <= desk.now;
+            let says = is_free && !desk.arrivals.is_next(desk.now);
+            if says {
+                desk.arrivals.say(desk.now, News::default());
+                desk.number = desk.arrivals.news.number;
+            }
+            says
+        };
+        assert!(files(&mut desk));
+        assert_eq!(desk.is(0, false), None);
+        let mut said = Vec::new();
+        for second in 1..=40 {
+            desk.now += 1000;
+            if files(&mut desk) {
+                said.push((second, "files".to_owned()));
+            }
+            said.extend(desk.after(0).map(|says| (second, says)));
+        }
+        let files = |second| (second, "files".to_owned());
+        let gone = (20, GONE.to_owned());
+        assert_eq!(said, [files(10), gone, files(30), files(40)]);
     }
 
     #[test]

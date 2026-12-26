@@ -752,6 +752,49 @@ fn a_sender_that_stops_is_told_with_what_is_here() {
     assert_eq!(shown.actions, ["show", "Show in folder"]);
 }
 
+/// Whoever was away finds what is missing, also when other files came later from elsewhere.
+#[test]
+#[cfg(feature = "files")]
+fn each_device_has_its_own_pop_up_and_one_about_missing_files_stays() {
+    let desktop = Desktop::start(PLASMA);
+    let mut options = options(&desktop);
+    for (name, value) in [("AWAY", "500"), ("FILES_BATCH_GAP", "300")] {
+        let name = format!("DESKWEAVE_{name}_MS");
+        options.env.push((name.leak(), value.to_owned()));
+    }
+    let daemon = DaemonGuard::start(options);
+    let [desk, studio] = [("a", "Desk"), ("b", "Studio")]
+        .map(|(id, name)| RawLinkPeer::connect_and_pair(&daemon, &id.repeat(32), name));
+    let body = json!({ "filename": "1", "numberOfFiles": 3 });
+    let body = body.as_object().cloned().expect("a map");
+    desk.send(&Packet::new(packet::TYPE_SHARE, body));
+    let missing = desktop.wait_for(1);
+    assert_eq!(missing.title, "1 of 3 files arrived");
+    // Both at once: two that came from one, and one from the other.
+    files_come(&desk, &["2", "3"]);
+    files_come(&studio, &["4"]);
+    desktop.wait_for(3);
+    let shown = desktop.shown();
+    let mut says: Vec<_> = shown.iter().map(|p| (&*p.title, &*p.body)).collect();
+    says.remove(0);
+    says.sort_unstable();
+    let one = ("1 file is in Downloads", "From Studio.");
+    let two = ("2 files are in Downloads", "From Desk.");
+    assert_eq!(says, [one, two]);
+    wait_until("the first of the others goes", || {
+        desktop.closed().len() == 1
+    });
+    assert!(!desktop.closed().contains(&missing.id));
+    // They do not become more and more.
+    for n in 0..4 {
+        let body = json!({ "filename": format!("x{n}"), "numberOfFiles": 3 });
+        let body = body.as_object().cloned().expect("a map");
+        studio.send(&Packet::new(packet::TYPE_SHARE, body));
+        desktop.wait_for(4 + n);
+    }
+    wait_until("the oldest goes", || desktop.closed().contains(&missing.id));
+}
+
 /// The app says it itself then.
 #[test]
 #[cfg(feature = "files")]
@@ -793,7 +836,7 @@ fn files_that_did_not_get_there_are_told_once() {
 
     // It cannot begin. The menu of the file manager does not hear that, but the terminal and the app do.
     let send = |wait: serde_json::Value| {
-        let mut args = json!({ "id": peer.id, "paths": [file, file] });
+        let mut args = json!({ "id": peer.id, "paths": [file, daemon.tmp.path()] });
         if !wait.is_null() {
             args["wait"] = wait;
         }
@@ -809,7 +852,10 @@ fn files_that_did_not_get_there_are_told_once() {
     let say = (&*third.title, &*third.body);
     assert_eq!(
         say,
-        ("The 2 files were not sent", "To Desk. It is not connected.")
+        (
+            "The 2 files and folders were not sent",
+            "To Desk. It is not connected."
+        )
     );
 
     // The terminal waits, and says it.

@@ -6,7 +6,7 @@ mod devices;
 #[cfg(feature = "files")]
 mod files;
 #[cfg(feature = "kvm")]
-mod kvm;
+pub mod kvm;
 #[cfg(feature = "notifications")]
 mod notifications;
 mod settings;

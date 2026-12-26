@@ -82,7 +82,7 @@ pub async fn kvm_command(req: &ipc::Request, app: &AppState) -> Result<Value, Re
         }
         warning = change_section(app, "kvm", adds, &|config| {
             let registry = app.link_ctx.registry.borrow();
-            config.kvm.neighbours = checked_places(places, &config.kvm.neighbours, &registry)?;
+            config.kvm.neighbours = checked_places(places, &registry)?;
             Ok(())
         })
         .await?;
@@ -103,7 +103,11 @@ pub async fn kvm_command(req: &ipc::Request, app: &AppState) -> Result<Value, Re
     let mut status = kvm.status().await.ok_or_else(stopping)?;
     // Also the places of computers that we may not control now.
     let stored = app.features.stored().kvm;
-    status["neighbours"] = json!(stored.neighbours);
+    let mut places = stored.neighbours;
+    // One that is not paired any more keeps its edge only for being paired again, and only until another one is moved.
+    places.retain(|_, id| app.link_ctx.registry.borrow().paired(id).is_some());
+    status["neighbours"] = json!(places);
+    status["ready"] = json!(ready(app));
     status["told"] = app.link_ctx.registry.borrow().told();
     // The app says so before it turns something on.
     status["asks"] = json!(crate::kvm::desktop_asks());
@@ -113,10 +117,14 @@ pub async fn kvm_command(req: &ipc::Request, app: &AppState) -> Result<Value, Re
     Ok(with_warning(status, warning))
 }
 
+/// See [`crate::kvm::KvmManager::ready`].
+pub fn ready(app: &AppState) -> Option<Vec<String>> {
+    app.kvm.as_ref().ok()?.ready.borrow().clone()
+}
+
 /// The whole map of edges and computers, or what is wrong with it.
 fn checked_places(
     places: &Value,
-    stored: &BTreeMap<String, String>,
     registry: &Registry,
 ) -> Result<BTreeMap<String, String>, Refusal> {
     let refuse = |code, msg: &str| Err(Refusal(code, msg.to_owned(), None));
@@ -130,10 +138,6 @@ fn checked_places(
         }
         if places.values().filter(|other| *other == device).count() > 1 {
             return refuse(ErrorCode::BadArgs, "a device can be at one edge only");
-        }
-        // Whoever moves another device sends this one back as it was, even if it is no longer paired.
-        if stored.get(edge) == Some(device) {
-            continue;
         }
         let Some(entry) = registry.devices.get(device).filter(|d| d.paired) else {
             return refuse(ErrorCode::NotFound, "device is not paired");

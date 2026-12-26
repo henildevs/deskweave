@@ -154,12 +154,42 @@ fn add(file: Option<PathBuf>, turn: Turn, act: Act) -> Saving {
     }
     // Many tests turn a clock of their own, which runs on by itself while a task waits for another thread.
     #[cfg(test)]
-    if tokio::runtime::Handle::try_current().is_ok() {
+    if tokio::runtime::Handle::try_current().is_ok() && !IS_SLOW.get() {
         while told.is_empty() {
             std::thread::sleep(Duration::from_millis(1));
         }
     }
     Saving(told)
+}
+
+#[cfg(test)]
+thread_local! {
+    static IS_SLOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Until it is dropped, nothing gets to the disk, and this test does not wait for that.
+#[cfg(test)]
+pub struct Slow(
+    #[expect(dead_code, reason = "its end is what counts")] std::sync::mpsc::Sender<()>,
+);
+
+/// `file`: a name of its own, which is not written.
+#[cfg(test)]
+pub fn slow(file: &Path) -> Slow {
+    let (go, wait) = std::sync::mpsc::channel();
+    IS_SLOW.set(true);
+    drop(save(file, Turn::First, move || {
+        let _ = wait.recv();
+        Ok(())
+    }));
+    Slow(go)
+}
+
+#[cfg(test)]
+impl Drop for Slow {
+    fn drop(&mut self) {
+        IS_SLOW.set(false);
+    }
 }
 
 fn next() -> Option<Job> {

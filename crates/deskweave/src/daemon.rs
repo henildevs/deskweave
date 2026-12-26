@@ -39,6 +39,7 @@ use crate::fsutil;
 use crate::identity;
 #[cfg(feature = "kvm")]
 use crate::kvm::service::KvmService;
+use crate::limits::{UnfinishedCalls, next_caller};
 use crate::link::{self, LinkContext};
 use crate::login::Login;
 #[cfg(feature = "mdns")]
@@ -550,6 +551,7 @@ async fn serve(
     );
 
     let pair_timer = Rc::clone(&link_ctx.registry.borrow().pair_timer);
+    let mut unfinished = UnfinishedCalls::default();
     loop {
         let limit = Some(link_ctx.pair_timeout);
         let ends = link_ctx.registry.borrow_mut().end_requests(limit);
@@ -557,7 +559,7 @@ async fn serve(
             () = pair_timer.notified() => {}
             () = tokio::time::sleep_until(ends.unwrap_or_else(Instant::now).into()),
                 if ends.is_some() => {}
-            accepted = listener.accept() => {
+            accepted = next_caller(async || listener.accept().await) => {
                 match accepted {
                     Ok((stream, _addr)) => {
                         let sd = shutdown.clone();
@@ -570,14 +572,32 @@ async fn serve(
                     }
                 }
             }
-            tcp_accepted = tcp_listener.accept() => {
+            tcp_accepted = next_caller(async || tcp_listener.accept().await) => {
                 match tcp_accepted {
                     Ok((stream, addr)) => {
-                        let ctx = Rc::clone(&link_ctx);
-                        tokio::task::spawn_local(link::handle_incoming(ctx, stream, addr));
+                        let (ctx, ip) = (Rc::clone(&link_ctx), addr.ip().to_canonical());
+                        // First, so that one address cannot end the calls of all others.
+                        let (is_limited, known) = {
+                            let mut registry = ctx.registry.borrow_mut();
+                            let known = registry.was_paired_at(ip).then(|| ip.to_string());
+                            (registry.is_call_limited(ip, Instant::now()), known)
+                        };
+                        if is_limited {
+                            debug!("rate-limiting incoming TCP connection from {ip}");
+                            continue;
+                        }
+                        let one_ended = unfinished.start(known, Instant::now(), |place| {
+                            let call = link::handle_incoming(ctx, stream, addr, place);
+                            tokio::task::spawn_local(call).abort_handle()
+                        });
+                        if one_ended {
+                            // It gives its file back before the next one is let in.
+                            tokio::task::yield_now().await;
+                        }
                     }
                     Err(e) => {
-                        debug!("TCP accept error: {e}");
+                        error!("TCP accept failed: {e}");
+                        break;
                     }
                 }
             }

@@ -469,24 +469,23 @@ impl State {
         })
     }
 
-    /// A file of this job failed, and its sender goes on with the next one. How many are still to come, and since when
-    /// the job runs.
+    /// A file of this job failed, and its sender goes on with the next one. How many are still to come, their bytes, since
+    /// when the job runs, and which file was the first of all: with that one the same files come once more.
     fn rest_after_failure(
         &self,
         device: &str,
         slow: Duration,
         goes_on: impl Fn(&Job) -> bool,
-    ) -> Option<(u64, Instant)> {
+    ) -> Option<(u64, Option<u64>, Instant, String)> {
         let mut last = self.transfers.iter().rev();
         let last = last.find(|t| t.is_with(device, In) && matches!(t.what, What::Files(_)))?;
         let What::Files(batch) = &last.what else {
             return None;
         };
-        let is_it = last.progress == Progress::Failed
-            && batch.last_end.elapsed() < slow
-            && batch.job.as_ref().is_some_and(goes_on);
+        let is_it = last.progress == Progress::Failed && batch.last_end.elapsed() < slow;
+        let job = batch.job.as_ref().filter(|job| is_it && goes_on(job))?;
         let rest = batch.files.saturating_sub(batch.files_done + 1);
-        (is_it && rest > 0).then_some((rest, last.begin))
+        (rest > 0).then(|| (rest, None, last.begin, job.first.clone()))
     }
 
     #[cfg(all(feature = "icon", not(target_os = "macos")))]
@@ -1156,15 +1155,14 @@ impl Files {
             Some(id) => id,
             None => {
                 let all = bytes.or(size.filter(|_| files == 1));
-                let (count, all, at) = match state.rest_after_failure(device, slow, is_late) {
-                    Some((rest, begin)) => (rest, None, begin),
-                    None => (files, all, at),
-                };
+                let rest = state.rest_after_failure(device, slow, is_late);
+                let new = (files, all, at, name.clone());
+                let (count, all, at, first) = rest.unwrap_or(new);
                 let mut batch = new_batch(count, all);
                 batch.job = Some(Job {
                     files,
                     bytes,
-                    first: name.clone(),
+                    first,
                 });
                 let id = state.add(device, In, Progress::Waiting, What::Files(batch));
                 if let Some(t) = state.transfers.back_mut() {
@@ -1559,10 +1557,11 @@ impl Files {
 
     /// Nothing of this was sent, and who wanted it does not look: it came from the menu of the file manager.
     #[cfg(all(target_os = "linux", feature = "icon"))]
-    pub fn refused(&self, device: &str, files: u64, why: Refusal) {
+    pub fn refused(&self, device: &str, (files, folders): (u64, u64), why: Refusal) {
         let mut state = self.state.borrow_mut();
-        let what = What::Files(new_batch(files, None));
-        let id = state.add(device, Out, Progress::Failed, what);
+        let mut batch = new_batch(files, None);
+        batch.sent_folders = folders;
+        let id = state.add(device, Out, Progress::Failed, What::Files(batch));
         let is_it = |t: &&mut Transfer| t.id == id;
         if let Some(t) = state.transfers.iter_mut().rev().find(is_it) {
             t.error = Some(Reason {
