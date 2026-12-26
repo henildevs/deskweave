@@ -387,6 +387,15 @@ The first time after each start, a pop-up on Linux says where the pointer is and
 
 On Wayland, Scroll Lock works only while the pointer is on the other computer.
 
+Keys go by their place on the keyboard, and the layout of the computer that is controlled says what they write. So choose the same layout on both.
+A Mac has some characters at other places than a PC: in the German layout, for instance, @ lies on L there, so press AltGr+L for it on the keyboard of the PC.
+On sway (tried on 1.9), what another computer types follows the first layout if you have set up several. And when you change the layout there with a
+command, the old one counts until a key is pressed on the keyboard of that computer.
+
+Right Alt works over there, too, as AltGr or for instance as Compose key. Pressed alone, it arrives with the next key or after 0.4 seconds, as Weave first
+waits whether you press it twice. AltGr that you hold while the pointer goes over counts there as well, but GNOME does not tell Weave that it is held: press
+it again there.
+
 How you take back a computer that another one controls:
 
 - X11, Windows and a Mac: move its own mouse, or press Ctrl+Alt+Super+Esc there.

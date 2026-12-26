@@ -1222,6 +1222,8 @@ fn held_modifiers(bits: u32) -> Held {
         shift: bits & 1 != 0,
         control: bits & 4 != 0,
         alt: bits & 8 != 0,
+        // Only on a layout where it is AltGr.
+        right_alt: bits & 128 != 0,
         super_key: bits & 64 != 0,
         ..Held::default()
     }

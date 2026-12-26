@@ -145,8 +145,10 @@ impl Drive {
 
     pub fn button(&mut self, code: u16, pressed: bool, now: Instant) -> Vec<Out> {
         let mut out = Vec::new();
-        if pressed && let Some((code, pressed)) = self.keys.before_press() {
-            self.send_key(code, pressed, now, &mut out);
+        if pressed {
+            for (code, pressed) in self.keys.before_press() {
+                self.send_key(code, pressed, now, &mut out);
+            }
         }
         self.send_event(EventKind::Button { code, pressed }, now, &mut out);
         out
@@ -261,6 +263,7 @@ impl Drive {
             self.ping_at,
             (!self.lane_up).then_some(self.tls_ping_at),
             self.repeat.map(|(_, at)| at),
+            self.keys.tap_due(),
         ]
         .into_iter()
         .flatten()
@@ -299,6 +302,9 @@ impl Drive {
             self.tls_ping_at = now + TLS_PING_EVERY;
             let ping = Packet::kvm(packet::TYPE_KVM_PING, self.route, json!({}));
             out.push(Out::Tls(ping));
+        }
+        for (code, pressed) in self.keys.late_tap(now) {
+            self.send_key(code, pressed, now, &mut out);
         }
         if let Some((code, at)) = self.repeat
             && now >= at
@@ -671,6 +677,22 @@ mod tests {
         r.log.clear();
         assert_eq!(r.key(1, true), Some(Hotkey::Emergency));
         assert_eq!(r.log, []);
+    }
+
+    /// Compose, another layout: nothing else has to happen for it.
+    #[test]
+    fn right_alt_alone_arrives_by_itself() {
+        let mut r = Rig::driving();
+        r.key(100, true);
+        r.key(100, false);
+        r.until(400);
+        assert_eq!(r.events(false), []);
+        r.until(402);
+        let kinds: Vec<_> = r.events(false).iter().map(|e| e.kind).collect();
+        let key = |pressed| EventKind::Key { code: 100, pressed };
+        assert_eq!(kinds, [key(true), key(false)]);
+        r.until(2000);
+        assert_eq!(r.events(false).len(), 2);
     }
 
     /// Feeds what was sent to a [`Receiver`], losing every `lose`-th datagram, and tells where the

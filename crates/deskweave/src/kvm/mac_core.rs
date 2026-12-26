@@ -205,6 +205,7 @@ impl Core {
             shift: has(0x2_0000),
             control: has(0x4_0000),
             alt: has(0x8_0000),
+            right_alt: has(0x40),
             super_key: has(0x10_0000),
             scroll_lock: false,
             caps_lock: Some(has(0x1_0000)),
