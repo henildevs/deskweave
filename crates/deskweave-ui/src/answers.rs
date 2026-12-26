@@ -1148,8 +1148,8 @@ mod tests {
             kinds.push(("kvm", json!({ "why": why }), true));
         }
         for why in ["not_possible", "disk_full", "image_failed"] {
-            let its = why != "image_failed";
-            let copies = json!({ "why": why, "notesOf": ["mac"] });
+            let (its, id) = (why != "image_failed", "mac");
+            let copies = json!({ "why": why, "notesOf": [id] });
             kinds.push(("clipboard", copies, its));
         }
         for why in ["folder_missing", "cannot_write", "disk_full"] {
