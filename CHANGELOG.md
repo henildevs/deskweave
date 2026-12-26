@@ -1,5 +1,15 @@
 # What is new in Weave
 
+## Next
+
+**When a computer comes back**
+
+- After sleep, a break of the Wi-Fi, another address or a restart of the router, your computers find each other again within a few seconds. Before, it could take
+  more than a minute, and with a new address it always did.
+- When one of your computers is missing, Weave looks for it as soon as you open the app, copy something, or send it a file.
+- After a break that neither computer noticed, they find each other within 2 minutes, or within 10 if it took longer than half an hour. Before, they
+  mostly stayed apart.
+
 ## 0.2.3
 
 **The sign for sharing, and the questions of your desktop**
@@ -45,14 +55,6 @@
 - When nothing is found, the app also shows the address of this computer, to type on the other one. On Linux it names the firewall as a possible reason.
 - The page with the code shows how much time is left.
 - "Quit Weave" says that this computer cannot be reached then.
-
-**When a computer comes back**
-
-- After sleep, a break of the Wi-Fi, another address or a restart of the router, your computers find each other again within a few seconds. Before, it could take
-  more than a minute, and with a new address it always did.
-- When one of your computers is missing, Weave looks for it as soon as you open the app, copy something, or send it a file.
-- After a break that neither computer noticed, they find each other within 2 minutes, or within 10 if it took longer than half an hour. Before, they
-  mostly stayed apart.
 
 **When your mouse is at a computer with GNOME or KDE**
 
