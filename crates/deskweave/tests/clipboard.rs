@@ -1960,9 +1960,6 @@ fn open_backend() -> (tokio::runtime::Runtime, deskweave::clipboard::Backend) {
 #[test]
 #[cfg(target_os = "linux")]
 fn what_is_copied_right_after_something_else_is_read() {
-    use x11rb::protocol::xproto::{AtomEnum, PropMode};
-    use x11rb::wrapper::ConnectionExt as _;
-
     let name = "what_is_copied_right_after_something_else_is_read";
     let Some(_guard) = alone(name).filter(|(mode, _)| mode == "x11") else {
         return;
@@ -1979,97 +1976,104 @@ fn what_is_copied_right_after_something_else_is_read() {
         .iter()
         .flat_map(|case| [(*case, false), (*case, true)])
     {
-        let (rt, mut backend) = open_backend();
-        let mut run = |ms| {
-            let next = async {
-                tokio::time::timeout(Duration::from_millis(ms), backend.next_change()).await
-            };
-            rt.block_on(next).ok()
-        };
-        let first = X11SlowOwner::start();
-        let (conn, mode) = (&first.conn, PropMode::REPLACE);
-        let (targets, utf8) = (first.atom("TARGETS"), first.atom("UTF8_STRING"));
-        first.own();
-        let question = common::until_some("the last question", || {
-            assert!(run(5).is_none());
-            let e = first.question()?;
-            if e.target != targets || case == "tells the types" {
-                return Some(e);
-            }
-            first.answer(e, x11rb::NONE);
-            None
-        });
-        let write = |kind: u32, bytes: &[u8]| {
-            conn.change_property8(mode, question.requestor, question.property, kind, bytes)
-                .expect("write");
-        };
-        if case == "tells the types" {
-            conn.change_property32(
-                mode,
-                question.requestor,
-                question.property,
-                AtomEnum::ATOM,
-                &[utf8],
-            )
-            .expect("types");
-            first.answer(question, question.property);
-        }
-        let mut pieces = vec![];
-        let begin_pieces = || {
-            write(first.atom("INCR"), &[9, 0, 0, 0]);
-            first.answer(question, question.property);
-            vec![&b""[..], b"old", b"old"]
-        };
-        if case == "has begun with pieces" {
-            pieces = begin_pieces();
-            common::until_some("it waits for the first piece", || {
-                assert!(run(5).is_none());
-                (!first.has_answer(question.requestor)).then_some(())
-            });
-        }
-        let _second = match is_secret {
-            true => X11Owner::secret("new"),
-            false => X11Owner::start(&[("image/png", TINY_PNG)]),
-        };
-        match case {
-            "refuses" => first.answer(question, x11rb::NONE),
-            "gives it" => {
-                write(utf8, b"old");
-                first.answer(question, question.property);
-            }
-            "gives pieces" => pieces = begin_pieces(),
-            _ => {}
-        }
-        let start = Instant::now();
-        let change = loop {
-            if let Some(change) = run(5) {
-                break change;
-            }
-            // The next piece, when the one before has been taken.
-            if !first.has_answer(question.requestor)
-                && let Some(piece) = pieces.pop()
-            {
-                write(utf8, piece);
-                conn.sync().expect("sync");
-            }
-            assert!(
-                start.elapsed() < Duration::from_secs(5),
-                "{case}: nothing is read"
-            );
-        };
-        let got = (
-            change.text.as_deref(),
-            change.image_png.as_deref(),
-            change.concealed,
-        );
-        let want = match is_secret {
-            true => (Some("new"), None, true),
-            false => (None, Some(TINY_PNG), false),
-        };
-        assert_eq!(got, want, "{case}, {is_secret}");
-        assert!(pieces.is_empty(), "the first program can end");
-        rt.block_on(backend.close());
+        reads_the_second_copy(case, is_secret);
     }
+}
+
+#[cfg(target_os = "linux")]
+fn reads_the_second_copy(case: &str, is_secret: bool) {
+    use x11rb::protocol::xproto::{AtomEnum, PropMode};
+    use x11rb::wrapper::ConnectionExt as _;
+
+    let (rt, mut backend) = open_backend();
+    let mut run = |ms| {
+        let next =
+            async { tokio::time::timeout(Duration::from_millis(ms), backend.next_change()).await };
+        rt.block_on(next).ok()
+    };
+    let first = X11SlowOwner::start();
+    let (conn, mode) = (&first.conn, PropMode::REPLACE);
+    let (targets, utf8) = (first.atom("TARGETS"), first.atom("UTF8_STRING"));
+    first.own();
+    let question = common::until_some("the last question", || {
+        assert!(run(5).is_none());
+        let e = first.question()?;
+        if e.target != targets || case == "tells the types" {
+            return Some(e);
+        }
+        first.answer(e, x11rb::NONE);
+        None
+    });
+    let write = |kind: u32, bytes: &[u8]| {
+        conn.change_property8(mode, question.requestor, question.property, kind, bytes)
+            .expect("write");
+    };
+    if case == "tells the types" {
+        conn.change_property32(
+            mode,
+            question.requestor,
+            question.property,
+            AtomEnum::ATOM,
+            &[utf8],
+        )
+        .expect("types");
+        first.answer(question, question.property);
+    }
+    let mut pieces = vec![];
+    let begin_pieces = || {
+        write(first.atom("INCR"), &[9, 0, 0, 0]);
+        first.answer(question, question.property);
+        vec![&b""[..], b"old", b"old"]
+    };
+    if case == "has begun with pieces" {
+        pieces = begin_pieces();
+        common::until_some("it waits for the first piece", || {
+            assert!(run(5).is_none());
+            (!first.has_answer(question.requestor)).then_some(())
+        });
+    }
+    let _second = match is_secret {
+        true => X11Owner::secret("new"),
+        false => X11Owner::start(&[("image/png", TINY_PNG)]),
+    };
+    match case {
+        "refuses" => first.answer(question, x11rb::NONE),
+        "gives it" => {
+            write(utf8, b"old");
+            first.answer(question, question.property);
+        }
+        "gives pieces" => pieces = begin_pieces(),
+        _ => {}
+    }
+    let start = Instant::now();
+    let change = loop {
+        if let Some(change) = run(5) {
+            break change;
+        }
+        // The next piece, when the one before has been taken.
+        if !first.has_answer(question.requestor)
+            && let Some(piece) = pieces.pop()
+        {
+            write(utf8, piece);
+            conn.sync().expect("sync");
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{case}: nothing is read"
+        );
+    };
+    let got = (
+        change.text.as_deref(),
+        change.image_png.as_deref(),
+        change.concealed,
+    );
+    let want = match is_secret {
+        true => (Some("new"), None, true),
+        false => (None, Some(TINY_PNG), false),
+    };
+    assert_eq!(got, want, "{case}, {is_secret}");
+    assert!(pieces.is_empty(), "the first program can end");
+    rt.block_on(backend.close());
 }
 
 /// GNOME Shell crashes if it refuses a question of a window that is gone.
