@@ -321,8 +321,8 @@ KDE Connect and Weave up to 0.2.2, all stays as above, and nobody says whether a
 - An empty file has `payloadSize` 0 and a port. The receiver connects, and answers as for any other.
 - "Saved" means: under its final name. It does not say that the disk has written it out.
 
-**The rest after a break (`deskweave.files.rest`).** Of our own, and like the one above only a name in the lists. Incoming: "I remember your last job, and
-whether it was stopped here." Outgoing: "I may ask for its rest." Weave only answers so far, so the name is only in its incoming list. A sender that lists both
+**The rest after a break (`deskweave.files.rest`).** Of our own. In the lists it says, incoming: "I remember your last job, and
+whether it was stopped here." Outgoing: "I may ask for its rest." A sender that lists both
 names gives each file and folder of a job `job`, the `id` of the first packet of that job, and `place`, which of its files this is, from 0.
 
 After a break nobody knows whether the receiver has stopped the job meanwhile. So the sender asks, with the packet of the first file that is not confirmed. It has
@@ -338,6 +338,10 @@ behind an older try that still runs, the receiver answers on that connection:
 
 After an answer without "go on" the sender closes the connection. The receiver waits for that, for 30 s at most: only then the next file of this device has its turn.
 
+- **Nothing more comes:** if the job ends at the sender for another reason, it sends an empty packet `deskweave.files.rest`. Then the last job is over for the receiver, as
+  if it was stopped there.
+- Weave asks for 24 hours after a break, at most once in 2 s, and gives up after 10 breaks in a row without one more file that arrived. A file whose size or time has changed since
+  it was chosen, or a folder with other sums, is not sent any more.
 - **What the receiver remembers** is one job for each device: the last one of which a file came. What a packet gets depends on that:
 
 | The packet | None is remembered, or another one | This one, and its first file was seen | This one, but its first file was not seen | This one, and it was stopped here |

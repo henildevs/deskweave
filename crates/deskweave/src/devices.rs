@@ -1120,7 +1120,10 @@ impl Registry {
                     });
                 }
             }
-            packet::TYPE_SHARE | packet::TYPE_SHARE_UPDATE | packet::TYPE_FOLDER => {
+            packet::TYPE_SHARE
+            | packet::TYPE_SHARE_UPDATE
+            | packet::TYPE_FOLDER
+            | packet::TYPE_REST => {
                 if let (Some(tx), Some(peer_ip)) = (&self.files_tx, peer_ip) {
                     let _ = tx.send(FilesEvent::Packet {
                         device_id: device_id.to_owned(),
@@ -1580,9 +1583,8 @@ mod tests {
                 let kvm = [features::KVM_SEND, features::KVM_RECEIVE];
                 let is_kvm = kvm.contains(&id) && kvm.iter().any(|id| allow.contains(id));
                 let is_place = |t: &str| is_kvm && t == packet::TYPE_KVM_PLACE;
-                // Two are only names in the lists, and nobody hears them.
-                let names = [packet::TYPE_SAVED, packet::TYPE_REST];
-                let heard = |t: &&&str| !names.contains(*t);
+                // One is only a name in the lists, and nobody hears it.
+                let heard = |t: &&&str| **t != packet::TYPE_SAVED;
                 for packet_type in feature.incoming.iter().filter(heard) {
                     let passes = passes || is_place(packet_type);
                     let hears = probe.hears(packet_type);

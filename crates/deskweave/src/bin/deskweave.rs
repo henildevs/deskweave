@@ -806,6 +806,9 @@ fn print_transfer(t: &Value) {
     if let Some(error) = t["error"].as_str() {
         println!("     {}", for_terminal(error));
     }
+    if t["restMayCome"] == true {
+        println!("     The rest may still come. To stop that: deskweave files cancel {id}");
+    }
     for file in t["received"].as_array().into_iter().flatten() {
         let note = if file["isFolder"] == true {
             "  (folder)"

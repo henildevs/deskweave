@@ -11,10 +11,11 @@ use tokio_rustls::client::TlsStream;
 
 use super::{Entry, Files, In, Job, Offer, Progress, Reason, State, Transfer, What};
 use super::{new_batch, number_of_files, total_bytes};
+use crate::changes;
 use crate::packet::{self, Packet};
 
 /// The answers. A proper end without one means: this file is here.
-const GO_ON: u8 = 1;
+pub(super) const GO_ON: u8 = 1;
 const NO: u8 = 2;
 
 /// The last job of a device.
@@ -80,6 +81,14 @@ impl State {
 
     pub(super) fn last_job(&mut self, device: &str) -> Option<&mut LastJob> {
         self.last_jobs.iter_mut().find(|last| last.device == device)
+    }
+
+    /// Its sender says that nothing more comes.
+    pub(super) fn is_over(&mut self, device: &str) {
+        self.changes.mark(changes::FILES);
+        if let Some(last) = self.last_job(device) {
+            last.is_stopped = true;
+        }
     }
 
     /// To a question that has its turn. `None`: this file is here.
