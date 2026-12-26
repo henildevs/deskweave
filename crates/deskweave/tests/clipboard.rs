@@ -502,6 +502,14 @@ fn incoming_and_no_echo() {
     let sample = "héllo";
     peer.send(&Packet::clipboard(sample));
     wait_for_clipboard(&mode, sample, Duration::from_secs(2));
+    #[cfg(target_os = "linux")]
+    if mode == "wayland" {
+        let out = output(Command::new("wl-paste").arg("-l"));
+        let offered = String::from_utf8(out.stdout).expect("text");
+        for mime in deskweave::clipboard::wayland::TEXT_MIME_PRIORITY {
+            assert!(offered.lines().any(|line| line == *mime), "{offered}");
+        }
+    }
 
     // No echo back within 1 s.
     if let Some(pkt) = peer.recv_clipboard(Duration::from_secs(1)) {
