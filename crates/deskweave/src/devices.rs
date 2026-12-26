@@ -1387,7 +1387,12 @@ mod tests {
                 Err(None),
                 "nothing was told"
             );
-            assert!(probe.hears(packet::TYPE_KVM_PLACE));
+            // A build without the mouse neither takes the word nor keeps it.
+            let is_built = cfg!(feature = "kvm");
+            assert_eq!(probe.hears(packet::TYPE_KVM_PLACE), is_built);
+            if !is_built {
+                return;
+            }
             let told = Told {
                 edge: Some("left"),
                 chosen: true,
