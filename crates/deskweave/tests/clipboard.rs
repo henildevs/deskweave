@@ -1971,6 +1971,7 @@ fn what_is_copied_right_after_something_else_is_read() {
         "refuses",
         "gives it",
         "gives pieces",
+        "has begun with pieces",
         "tells the types",
         "is silent",
     ];
@@ -2013,22 +2014,30 @@ fn what_is_copied_right_after_something_else_is_read() {
             .expect("types");
             first.answer(question, question.property);
         }
+        let mut pieces = vec![];
+        let begin_pieces = || {
+            write(first.atom("INCR"), &[9, 0, 0, 0]);
+            first.answer(question, question.property);
+            vec![&b""[..], b"old", b"old"]
+        };
+        if case == "has begun with pieces" {
+            pieces = begin_pieces();
+            common::until_some("it waits for the first piece", || {
+                assert!(run(5).is_none());
+                (!first.has_answer(question.requestor)).then_some(())
+            });
+        }
         let _second = match is_secret {
             true => X11Owner::secret("new"),
             false => X11Owner::start(&[("image/png", TINY_PNG)]),
         };
-        let mut pieces = vec![];
         match case {
             "refuses" => first.answer(question, x11rb::NONE),
             "gives it" => {
                 write(utf8, b"old");
                 first.answer(question, question.property);
             }
-            "gives pieces" => {
-                pieces = vec![&b""[..], b"old", b"old"];
-                write(first.atom("INCR"), &[9, 0, 0, 0]);
-                first.answer(question, question.property);
-            }
+            "gives pieces" => pieces = begin_pieces(),
             _ => {}
         }
         let start = Instant::now();
