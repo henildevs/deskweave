@@ -16,6 +16,9 @@
   Both computers need this version for that. Weave says "Arrived" only then, and "Sent" to a phone or an older version, which do not say whether they
   saved a file.
 - If that folder is not there any more, "Show in folder" says so.
+- When the connection breaks off, for example because a laptop was closed, the missing files go on by themselves once the other computer is back, for up
+  to 24 hours. Before, they had to be sent again. What was stopped on one of the two does not go on, and neither does a file that has changed meanwhile. Both
+  computers need this version, and the sending one must not be restarted.
 
 **When your mouse is at a computer with sway, labwc, KDE Plasma 5.27 or a similar desktop**
 
