@@ -55,7 +55,6 @@ log = "=0.4.35"
 env_logger = { version = "=0.11.13", default-features = false }
 rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
-rcgen = { version = "=0.14.12", default-features = false, features = ["crypto", "pem", "ring"] }
 x509-cert = { version = "=0.3.2", default-features = false, features = ["std"] }
 socket2 = { version = "=0.6.7", features = ["all"] }
 ring = "=0.17.14"
@@ -66,6 +65,7 @@ simple-dns = { version = "=0.13.1", optional = true, default-features = false, f
 libc = "=0.2.192"
 
 [dev-dependencies]
+rcgen = { version = "=0.14.12", default-features = false, features = ["crypto", "pem", "ring"] }  # certificates of other devices
 png = "=0.18.1"  # `clipboard/dib.rs` is only for Windows, but tested everywhere
 tempfile = "=3.27.0"
 tokio = { version = "=1.55.0", default-features = false, features = ["test-util"] }  # a clock for tests

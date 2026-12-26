@@ -96,8 +96,8 @@ Therefore:
 
 - Device ID: 32 lowercase hex characters from a random UUID, also the certificate's Common
   Name, as the spec requires.
-- Own key: **ECDSA P-384** through `rcgen`, the same as KDE Connect's own desktop app
-  (`core/sslhelper.cpp`: `NID_secp384r1`). Certificate subject `CN=<deviceId>, O=KDE,
+- Own key: **ECDSA P-384** through `ring`, the same as KDE Connect's own desktop app
+  (`core/sslhelper.cpp`: `NID_secp384r1`). `identity.rs` builds the certificate: subject `CN=<deviceId>, O=KDE,
   OU=KDE Connect`, valid from one year before creation to ten years after, random 160-bit
   serial. Peers may present RSA or ECDSA certificates; accept both.
 - Trust store: one file per paired device holding its full certificate DER. Pinning compares
@@ -337,7 +337,7 @@ The milestone that first needs a library pins its exact version. These are the d
 
 | Area | Choice | Notes |
 |---|---|---|
-| TLS | `rustls` 0.23 + `ring`, `tokio-rustls`, `rcgen` | Section 4.2 |
+| TLS | `rustls` 0.23 + `ring`, `tokio-rustls`, `x509-cert` | Section 4.2 |
 | mDNS | decided in plan 02b | `mdns-sd` runs its own thread, which breaks the one-thread daemon. UDP broadcast covers discovery until then. |
 | X.509 parsing | `rustls`, `x509-cert` | Public key from what rustls checks the signature with, subject CN with `x509-cert`; for pinning and the verification code |
 | Input capture and emulation | `input-capture` from Lan Mouse (GPL-3.0-or-later) on Wayland, but on KDE Plasma 6 and on GNOME 46, 48 to 50 and 51 from 51.2 on our own; our own emulation everywhere: on Wayland `zbus` and `reis` for GNOME and KDE, `wayland-client` with a virtual pointer and keyboard for sway and the like (plans 04e, 04f, 04g); `x11rb` on X11; `core-graphics` on macOS; `SendInput`, raw input and hooks on Windows, through `windows-sys` (plan 19) | X11 capture is missing upstream, so it is our own, with XFixes barriers and XInput 2 (plan 04b). |
