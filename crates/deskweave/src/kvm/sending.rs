@@ -551,11 +551,7 @@ impl KvmManager {
         if let InjectOp::Key { pressed, .. } | InjectOp::Button { pressed, .. } = &mut first {
             *pressed = !*pressed;
         }
-        let sent = match self.swap_control {
-            true => op.with_swapped_control(),
-            false => op,
-        };
-        if self.peers.values().any(|p| p.receiver.holds(sent)) != op.lets_go() {
+        if self.peers.values().any(|p| p.receiver.holds(op)) != op.lets_go() {
             self.apply_now(&[first]).await;
             self.sending.waiting.push(op);
         }
@@ -2380,6 +2376,12 @@ mod tests {
 
     impl Home {
         /// The same on Wayland, where the peer has let the key go again, and is at `edge`, too.
+        /// Control and Command change places in what the other computer types here.
+        fn swaps(&mut self) {
+            let peer = self.rig.mgr.peers.get_mut(PEER).expect("a peer");
+            peer.receiver.swaps = true;
+        }
+
         async fn driven_from(edge: &str) -> Self {
             let mut h = Self::driven().await;
             h.rig.mgr.apply_config(settings(edge)).await;
@@ -2724,7 +2726,7 @@ mod tests {
     async fn a_key_that_came_to_us_is_sent_home_again() {
         let key = |code, pressed| InjectOp::Key { code, pressed };
         let mut h = Home::driven_from("left").await;
-        h.rig.mgr.swap_control = true;
+        h.swaps();
         // Control over there is Super here.
         let (sent, code) = (29, 125);
         for (seq, pressed) in [(3, true), (4, false)] {
@@ -2745,7 +2747,7 @@ mod tests {
     #[tokio::test]
     async fn what_waits_is_swapped_like_the_rest() {
         let mut h = Home::driven_from("left").await;
-        h.rig.mgr.swap_control = true;
+        h.swaps();
         h.capture.is_away.set(true);
         h.peer_types(3, 29, true).await;
         h.capture.is_away.set(false);

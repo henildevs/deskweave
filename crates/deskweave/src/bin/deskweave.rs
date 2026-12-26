@@ -39,6 +39,7 @@ Commands:
          drag           send it files by dragging them over the edge (from a Mac, or Linux with GNOME)
          control        use this mouse and keyboard on it
          be-controlled  let it control the mouse and keyboard here
+         swap-control   swap Control and Command (Super) in what it types here
   deny <device> <word>...           Take it away
   clipboard                         Show how the clipboard works now
   send <device> <file, folder or link>...  Send them to a paired device
@@ -51,8 +52,6 @@ Commands:
   kvm                               Show how sharing the mouse and keyboard works now
   kvm place <device> <edge>         Say at which edge a computer is: left, right, top or bottom
   kvm unplace <device>              Take a computer away from its edge
-  kvm swap-control on|off           Control and Command (Super) change places in what another
-                                    computer types here
   features [--json]                 Show which devices may use what
   feature off <word>                Take a feature away from all devices
   feature on|off mdns               Turn finding devices by mDNS on or off
@@ -635,6 +634,9 @@ fn cmd_choice(sock_path: &Path, cmd: &str, device: &str, words: &[&str]) -> Resu
         if w.word == "drag" && !allowed(&entry).any(|(w, _)| w.word == "control") {
             println!("    Only a pointer can take them there. Allow control, too.");
         }
+        if w.word == "swap-control" && !allowed(&entry).any(|(w, _)| w.word == "be-controlled") {
+            println!("    It types here only with be-controlled. Allow that, too.");
+        }
         if w.word == "control" {
             let kvm = call_daemon(sock_path, "kvm", &json!({})).unwrap_or_default();
             let mut places = kvm["neighbours"].as_object().into_iter().flatten();
@@ -723,9 +725,6 @@ fn cmd_kvm(sock_path: &Path, args: &Value) -> Result<(), Stop> {
         sessions.len()
     );
     print_kvm_send(&result);
-    if result["swapControl"] == true {
-        println!("Control and Command (Super) change places in what comes from others");
-    }
     Ok(())
 }
 
@@ -1271,9 +1270,7 @@ fn run() -> Result<(), Stop> {
             let id = device_id(&all_devices(&p)?, "unplace", &device.join(" "))?;
             cmd_kvm(&p, &json!({ "unplace": id }))
         }
-        ["kvm", "swap-control", on @ ("on" | "off")] => {
-            cmd_kvm(&sock_path()?, &json!({ "swapControl": *on == "on" }))
-        }
+        ["kvm", "swap-control", on @ ("on" | "off")] => moved(on, "swap-control"),
         ["notifications"] => cmd_notifications(&sock_path()?, &json!({})),
         ["notifications", "dismiss" | "action" | "reply"] | ["notifications", "action", _] => {
             missing_arg()
@@ -1489,7 +1486,14 @@ mod tests {
             all.extend(features::global().map(|id| json!({ "id": id, "state": "on" })));
             json!({ "features": all, "choices": [] })
         };
-        let words = ["clipboard", "files", "drag", "control", "be-controlled"];
+        let words = [
+            "clipboard",
+            "files",
+            "drag",
+            "control",
+            "be-controlled",
+            "swap-control",
+        ];
         let both = ["clipboard", "clipboard-images", "kvm-send"];
         let devices = [
             device("Kitchen laptop", &words, &both[..1]),
@@ -1503,6 +1507,7 @@ mod tests {
              drag          (off)\n\
              control       MacBook\n\
              be-controlled (off)\n\
+             swap-control  (off)\n\
              mdns          (on)\n\
              icon          (on)\n\
              arrivals      (on)\n\
@@ -1519,6 +1524,7 @@ mod tests {
              drag          (off)\n\
              control       (off)\n\
              be-controlled (not built in)\n\
+             swap-control  (off)\n\
              notifications (locked off)\n\
              mdns          (on)\n\
              icon          (on)\n\

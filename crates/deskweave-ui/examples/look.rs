@@ -262,7 +262,6 @@ fn act_on(world: &Shared, act: Act, on: &str) {
         Act::AtLogin => w.known.at_login = w.known.at_login.map(|on| !on),
         Act::Icon => w.known.icon = w.known.icon.map(|on| !on),
         Act::Arrivals => w.known.arrivals = w.known.arrivals.map(|on| !on),
-        Act::SwapControl => w.known.swap_control = w.known.swap_control.map(|on| !on),
     }
     let moved_on = w.open != was;
     if moved_on || act == Act::Undo || act == Act::ForgetNow {

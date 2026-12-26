@@ -47,8 +47,6 @@ pub struct Known {
     pub icon: Option<bool>,
     /// A pop-up when a computer goes or is back.
     pub arrivals: Option<bool>,
-    /// Control and Command (Super) change places in what another computer types here.
-    pub swap_control: Option<bool>,
     /// The icon is on, but nothing on this desktop shows it.
     pub no_panel: bool,
     /// Or the program that shows it on a Mac is not there, or broke.
@@ -121,6 +119,8 @@ pub struct Device {
     pub told: Place,
     /// It cannot be told where it stands.
     pub older: bool,
+    /// One of the two is a Mac, and the other is not. An older version does not say it.
+    pub other_system: bool,
     /// The last files that came from it.
     pub received: Vec<Line>,
     /// What has just come. It is not in `received` yet.
@@ -855,6 +855,17 @@ fn also(known: &Known, id: &str) -> Vec<Line> {
     rows.collect()
 }
 
+/// The keys, for who comes from another system: offered once, at the end of connecting.
+fn same_keys(known: &Known, id: &str) -> Option<Line> {
+    let device = known.device(id).filter(|device| device.other_system)?;
+    let mut choices = device.choices.iter();
+    let &(word, state) = choices.find(|choice| choice.0 == "swap-control")?;
+    Some(Line {
+        icon: Default::default(),
+        ..switch(device, word, state, word, None)
+    })
+}
+
 fn edit(device: &Device) -> Part {
     let lines = vec![
         Line {
@@ -944,12 +955,6 @@ fn settings(known: &Known) -> Part {
         w::ARRIVALS_SHOWS,
         known.arrivals,
         Act::Arrivals,
-    ));
-    lines.extend(own_switch(
-        w::SWAP_CONTROL,
-        w::FROM_OTHERS,
-        known.swap_control,
-        Act::SwapControl,
     ));
     if !known.paused {
         lines.push(Line {
@@ -1257,7 +1262,12 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
         }
         Step::Worked(it) => {
             other = it;
-            let (is, way) = if known.pointer != it.id {
+            // It came over from there: how to take this computer back is what the page of the device says, too.
+            let came = known.device(&it.id).filter(|_| known.driven == it.id);
+            let back = came.and_then(|device| device.stops.as_ref());
+            let (is, way) = if let Some(back) = back {
+                (w::is_here(&it.name), &*back.text)
+            } else if known.pointer != it.id {
                 (w::THAT_WORKS.into(), w::IS_BACK)
             } else if known.controls {
                 (w::you_are_on(&it.name), w::COME_BACK)
@@ -1266,11 +1276,18 @@ fn pair(known: &Known, step: &Step) -> (Part, Part) {
             };
             (
                 Part {
-                    lines: at_login(known).into_iter().collect(),
+                    lines: at_login(known)
+                        .into_iter()
+                        .chain(same_keys(known, &it.id))
+                        .collect(),
                     ..said(w::TWO, w::GOES_ON)
                 },
                 Part {
-                    presses: vec![main(w::DONE, Act::Done)],
+                    presses: [main(w::DONE, Act::Done)]
+                        .into_iter()
+                        .chain(back.map(|back| press(&back.press.text, back.press.act)))
+                        .filter(|press| !press.text.is_empty())
+                        .collect(),
                     ..said(is, way)
                 },
             )
@@ -1663,6 +1680,28 @@ mod tests {
             // It is the row of the settings.
             let settings = view(&known, &Open::Settings).right.lines;
             assert_eq!(settings.iter().find(|l| l.press.act == Act::AtLogin), row);
+        }
+    }
+
+    #[test]
+    fn the_same_keys_are_offered_at_the_end_to_who_has_others() {
+        let mut known = known();
+        let open = Open::Pair(Step::Worked(Other {
+            id: "mac".into(),
+            ..Other::default()
+        }));
+        let mut rows = |other_system, choices: &[(&'static str, Switch)]| {
+            known.devices[0].other_system = other_system;
+            known.devices[0].choices = choices.to_vec();
+            view(&known, &open).left.lines
+        };
+        let (off, on) = (Switch::Off, Switch::On);
+        assert_eq!(rows(true, &[("be-controlled", on)]), []);
+        assert_eq!(rows(false, &[("swap-control", off)]), [], "or not known");
+        for state in [off, on] {
+            let rows = rows(true, &[("swap-control", state)]);
+            let states: Vec<_> = rows.iter().map(|row| row.state).collect();
+            assert_eq!(states, [state]);
         }
     }
 

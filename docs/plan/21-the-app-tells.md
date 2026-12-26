@@ -209,6 +209,19 @@ quarter of a second later, also at the very top.
 beside the push and never waits: without an answer in 50 ms it is as today. It asks for the screen at that edge, not for the active program. A program that keeps the pointer, as many games do, holds
 it for good already (0 of 3 went over with GNOME 46, KDE and X11, 3 of 3 again afterwards).
 
+## 21g: the same keys on a Mac and a PC
+
+Command+C from a Mac arrives on a PC as the Super or Windows key, so nothing is copied. The switch for it counted for all computers, was off, and stood far
+down in the settings of the computer that is typed on.
+
+- **A switch for each computer**, `swap-control`, like the other ones: on its page, with `allow` and `deny`, and an administrator can lock it. It allows nothing: who
+  turns it on does not let that computer type here by it.
+- **Offered once,** on the last page of connecting, in the card with "Start by itself". It is off until somebody wants it, as the two keys change places,
+  also in a terminal. Nothing pops up later.
+- **Only between a Mac and another system.** Each tells the paired ones whether it is a Mac, with its colour, and nobody else. From an older version nobody knows it: the switch is
+  there, the offer is not.
+- **Whoever had the old switch on** has it on for each computer that is paired at the first start.
+
 ## 21f: small things
 
 Smallest first. **Measured** by the drawn tests, each with a situation of its own.

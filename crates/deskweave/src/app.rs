@@ -616,12 +616,15 @@ async fn call_lost_device(
 }
 
 /// Until plan 05c one switch counted for all devices. Once, each device that has no choice of its
-/// own yet gets what is on. So what worked goes on working, and nothing else is turned on.
+/// own yet gets what is on. So what worked goes on working, and nothing else is turned on. The switch that swaps Control
+/// and Command counted for all until later, so each computer gets that one also if it has its choice. Each only once, also if
+/// something else cannot be saved: it may be turned off again before the next start.
 pub fn take_over_switches(config_dir: &Path, features: &Features, trust: &mut TrustStore) {
     let (on, config) = features.old_switches();
+    let swaps = on.iter().any(|f| f.id == features::SWAP_CONTROL);
     let new: Vec<_> = trust
         .iter()
-        .filter(|d| d.allow.is_none())
+        .filter(|d| d.allow.is_none() || (swaps && !d.own_keys))
         .cloned()
         .collect();
     let mut all_saved = true;
@@ -629,7 +632,13 @@ pub fn take_over_switches(config_dir: &Path, features: &Features, trust: &mut Tr
         // They did nothing for a phone until now.
         let is_phone = features::PHONES.contains(&device.device_type.as_str());
         let fits = on.iter().filter(|f| !(is_phone && f.section == "kvm"));
-        device.allow = Some(fits.map(|f| f.id.to_owned()).collect());
+        let fits = fits.map(|f| f.id.to_owned());
+        match &mut device.allow {
+            Some(_) if is_phone => continue,
+            Some(allow) => allow.push(features::SWAP_CONTROL.to_owned()),
+            None => device.allow = Some(fits.collect()),
+        }
+        device.own_keys = true;
         let id = device.device_id.clone();
         info!("{id} may use what was on: {:?}", device.allow);
         if let Err(e) = trust.keep(device).wait() {

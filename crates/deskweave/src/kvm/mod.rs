@@ -536,7 +536,8 @@ type FirstCrossing = Box<dyn FnOnce(&str)>;
 /// backend that injects, and the capture ([`sending`]).
 pub struct KvmManager {
     receive: bool,
-    swap_control: bool,
+    /// See [`KvmConfig::swaps`].
+    swaps: Vec<String>,
     backend: Backend,
     /// A backend is being opened in the background; its result comes as `BackendOpened`.
     opening: bool,
@@ -581,7 +582,7 @@ impl KvmManager {
     pub fn new(ctl_tx: UnboundedSender<KvmCtl>, changes: Changes) -> Self {
         Self {
             receive: false,
-            swap_control: false,
+            swaps: Vec::new(),
             backend: Backend::none("receive off"),
             opening: false,
             #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
@@ -722,13 +723,16 @@ impl KvmManager {
     }
 
     pub async fn apply_config(&mut self, config: KvmConfig) {
-        if config.swap_control != self.swap_control {
-            // What is held was pressed as another key than the one that would be let go.
-            let peers = self.peers.values_mut();
-            let ops: Vec<_> = peers.flat_map(|p| p.receiver.release_all()).collect();
-            self.apply_ops(&ops).await;
-            self.swap_control = config.swap_control;
+        let mut ops = Vec::new();
+        for (id, peer) in &mut self.peers {
+            let swaps = config.swaps.contains(id);
+            if swaps != peer.receiver.swaps {
+                ops.extend(peer.receiver.release_all());
+                peer.receiver.swaps = swaps;
+            }
         }
+        self.apply_ops(&ops).await;
+        self.swaps.clone_from(&config.swaps);
         if !config.receive {
             self.stop_receiving().await;
         } else if !self.receive {
@@ -886,10 +890,12 @@ impl KvmManager {
             self.forget_lost(&device_id);
         }
         self.on_link_lost(&device_id).await;
+        let mut receiver = Receiver::new();
+        receiver.swaps = self.swaps.contains(&device_id);
         let peer = PeerState {
             peer_ip,
             lane: lane_keys.as_ref().map(Lane::new),
-            receiver: Receiver::new(),
+            receiver,
             tx,
             may,
             ways,
@@ -1179,13 +1185,6 @@ impl KvmManager {
 
     /// Injects this, or keeps it until it gets home.
     async fn apply_ops(&mut self, ops: &[InjectOp]) {
-        let swapped: Vec<InjectOp>;
-        let ops = if self.swap_control {
-            swapped = ops.iter().map(|op| op.with_swapped_control()).collect();
-            &swapped
-        } else {
-            ops
-        };
         if self.sending.capture.is_away() {
             self.sending.waiting.extend(ops);
         } else {
@@ -1518,9 +1517,9 @@ pub(crate) mod tests {
                 rig.rec.take()
             }};
         }
-        let set = |swap_control| KvmConfig {
+        let set = |swaps: bool| KvmConfig {
             receive: true,
-            swap_control,
+            swaps: vec![if swaps { PEER } else { "another" }.to_owned()],
             ..KvmConfig::default()
         };
         assert_eq!(types!(29, true), [press(29, true)], "off by default");
@@ -1534,11 +1533,8 @@ pub(crate) mod tests {
                 assert_eq!(types!(there, pressed), [press(here, pressed)]);
             }
         }
-        let repeat = InjectOp::KeyRepeat { code: 125 };
-        let swapped = InjectOp::KeyRepeat { code: 29 };
-        assert_eq!(repeat.with_swapped_control(), swapped);
-
         assert_eq!(types!(125, true), [press(29, true)]);
+        assert_eq!(types!(125, true), [InjectOp::KeyRepeat { code: 29 }]);
         // The same settings again let nothing go.
         rig.mgr.apply_config(set(true)).await;
         assert_eq!(rig.rec.take(), []);

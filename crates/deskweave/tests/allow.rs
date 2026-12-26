@@ -574,8 +574,8 @@ fn a_phone_and_a_computer_are_offered_what_fits() {
     assert_eq!(d.find_device(ID).expect("it")["offers"], offers);
     let list = says(&d, &["features"]);
     let nobody = match cfg!(all(feature = "drag", feature = "kvm-portal")) {
-        true => "\nFits none of your devices: drag, control, be-controlled\n",
-        false => "\nFits none of your devices: control, be-controlled\n",
+        true => "\nFits none of your devices: drag, control, be-controlled, swap-control\n",
+        false => "\nFits none of your devices: control, be-controlled, swap-control\n",
     };
     if cfg!(all(feature = "kvm", target_os = "linux")) {
         assert!(list.ends_with(nobody), "{list}");
@@ -845,6 +845,21 @@ fn what_worked_before_the_choice_still_works() {
     );
     assert!(!old.has_switches());
 
+    // The switch that swaps Control and Command counted for all until later: each computer gets it, but no phone.
+    d.stop();
+    old.device(ID, "laptop", Some(json!(["files-receive"])));
+    old.switch(json!({ "kvm": { "swapControl": true } }));
+    let mut d = old.start(None);
+    let now = ["files-receive", "swap-control"];
+    assert_eq!(d.saved_choice(ID), json!(now));
+    assert_eq!(d.saved_choice(&phone), json!([]));
+    assert!(!old.has_switches());
+    // Taken away, it stays away.
+    choose(&d, "deny", ID, &["swap-control"]);
+    d.stop();
+    let mut d = old.start(None);
+    assert_eq!(d.saved_choice(ID), json!(["files-receive"]));
+
     // It dropped the choice, and all its switches are off.
     d.stop();
     old.device(ID, "laptop", None);
@@ -892,6 +907,35 @@ fn a_device_file_that_cannot_be_saved_leaves_the_old_switches() {
     assert_eq!(d.saved_choice(OTHER), json!([]), "a new choice stays");
     assert!(!old.has_switches());
     d.stop();
+}
+
+/// Each computer gets the old switch for the keys once, whatever cannot be saved.
+#[test]
+#[cfg(feature = "kvm")]
+fn the_old_switch_for_the_keys_does_not_come_back() {
+    let old = Old::new(json!({ "kvm": { "swapControl": true } }));
+    old.device(ID, "laptop", Some(json!([])));
+    old.device(OTHER, "desktop", Some(json!([])));
+    let blocks = [
+        old.path(&format!("data/trusted/{ID}.json.tmp")),
+        old.path("config/config.json.tmp"),
+    ];
+    let swaps = json!(["swap-control"]);
+    for (blocked, had) in [(0, json!([])), (1, swaps.clone())] {
+        fs::create_dir(&blocks[blocked]).expect("mkdir");
+        let mut d = old.start(None);
+        assert_eq!(d.saved_choice(ID), had);
+        if blocked == 0 {
+            assert_eq!(d.saved_choice(OTHER), swaps);
+            choose(&d, "deny", OTHER, &["swap-control"]);
+        }
+        d.stop();
+        fs::remove_dir(&blocks[blocked]).expect("rmdir");
+    }
+    let d = old.start(None);
+    assert_eq!(d.saved_choice(ID), swaps);
+    assert_eq!(d.saved_choice(OTHER), json!([]), "it was turned off");
+    assert!(!old.has_switches());
 }
 
 /// Harmless: all devices have their choice by then.

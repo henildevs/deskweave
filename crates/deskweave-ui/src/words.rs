@@ -266,6 +266,10 @@ pub fn push_from_there(it: &str, edge: &str) -> String {
 pub fn push_past(edge: &str) -> String {
     format!("Push the pointer past the {edge} edge of your screen.")
 }
+/// The mouse of the other computer has come over.
+pub fn is_here(it: &str) -> String {
+    format!("{} is here now", shown(it))
+}
 pub fn you_are_on(it: &str) -> String {
     format!("You are on {}", the(it))
 }
@@ -559,6 +563,10 @@ pub fn choice(
         "drag without control" => ("Files over the edge", "Turn on “Mouse and keyboard” too"),
         "be-controlled" if on => ("Its mouse and keyboard", "It can control this computer"),
         "be-controlled" => ("Its mouse and keyboard", "Let it control this computer"),
+        "swap-control" if cfg!(target_os = "macos") => {
+            ("Ctrl works as Command", "Ctrl+C copies here, too")
+        }
+        "swap-control" => ("Command works as Ctrl", "Command+C copies here, too"),
         // Windows has no pop-ups for these yet (docs/plan/19-windows.md, part 10).
         "notifications" if cfg!(windows) => ("Notifications", "See them in this window"),
         "notifications" => ("Notifications", "See them on this computer"),
@@ -1102,14 +1110,6 @@ pub const NO_PANEL: &str = if cfg!(windows) {
 pub const ICON_BROKE: &str = "It broke. Turn it off and on again.";
 pub const ARRIVALS: &str = "Say who goes and comes back";
 pub const ARRIVALS_SHOWS: &str = "A short message about your computers";
-pub const SWAP_CONTROL: &str = if cfg!(target_os = "macos") {
-    "Swap Control and Command"
-} else if cfg!(windows) {
-    "Swap Ctrl and the Windows key"
-} else {
-    "Swap Ctrl and Super"
-};
-pub const FROM_OTHERS: &str = "When another computer types here";
 pub const KEYS: &str = "Keys and help";
 pub const HELP: &str = "Help";
 #[cfg(not(target_os = "macos"))]

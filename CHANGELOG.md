@@ -59,6 +59,17 @@
 - A window that you drag from another computer is let go when you let go of the button. With some window managers it was not, because they stop all other
   programs during a drag.
 
+**The same keys on a Mac and a PC**
+
+- Command+C copies on a PC, too, when you type there from a Mac, and Ctrl+C on a Mac from a PC. The switch for it is now on the page of each computer, and the
+  app offers it once, at the end of connecting. It is off until you want it. If you had "Swap Ctrl and Super" on, it stays on for each computer that you
+  have now. In a terminal: `deskweave allow <device> swap-control` in place of `deskweave kvm swap-control on`.
+- For this, paired computers tell each other whether they are a Mac. Others in the network do not hear it.
+
+**Connecting two computers**
+
+- Connecting no longer stays at "Waiting for you" when the other computer had answered a moment before.
+
 ## 0.2.3
 
 **The sign for sharing, and the questions of your desktop**

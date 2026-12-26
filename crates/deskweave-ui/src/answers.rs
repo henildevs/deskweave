@@ -7,14 +7,17 @@ use serde_json::Value;
 use std::path::Path;
 
 /// The words of `offers` in the order of the window, and the features that each stands for.
-const WORDS: [(&str, &[&str]); 6] = [
+const WORDS: [(&str, &[&str]); 7] = [
     ("control", &["kvm-send"]),
     ("notifications", &["notifications-receive"]),
     ("clipboard", &["clipboard", "clipboard-images"]),
     ("files", &["files-send", "files-receive"]),
     ("drag", &["files-drag"]),
     ("be-controlled", &["kvm-receive"]),
+    (SWAP_CONTROL, &[SWAP_CONTROL]),
 ];
+/// It is only for who may type here, and needs nothing of the other computer.
+const SWAP_CONTROL: &str = "swap-control";
 /// In the order in which devices get them.
 pub const TONES: [(&str, Tone); 6] = [
     ("coral", Tone::Coral),
@@ -156,7 +159,9 @@ pub fn allowed(device: &Value) -> Vec<String> {
 
 /// Whether the other side allows its half. `None`: not known, as it is not connected.
 pub fn they_allow(device: &Value, word: &str) -> Option<bool> {
-    let theirs = device["theyAllow"].as_array()?;
+    let theirs = device["theyAllow"]
+        .as_array()
+        .filter(|_| word != SWAP_CONTROL)?;
     let ids = WORDS.iter().find(|w| w.0 == word)?.1;
     Some(ids.iter().any(|id| theirs.iter().any(|t| t == id)))
 }
@@ -164,7 +169,8 @@ pub fn they_allow(device: &Value, word: &str) -> Option<bool> {
 fn choices(device: &Value) -> Vec<(&'static str, Switch)> {
     let offered = WORDS
         .iter()
-        .filter(|w| list(&device["offers"]).any(|o| o == w.0));
+        .filter(|w| list(&device["offers"]).any(|o| o == w.0))
+        .filter(|w| w.0 != SWAP_CONTROL || is_on(device, "be-controlled"));
     let choice = |word| match (is_on(device, word), they_allow(device, word)) {
         (false, _) => Switch::Off,
         (true, Some(false)) => Switch::Half,
@@ -644,6 +650,7 @@ pub fn known(all: &Value, now: u64) -> Known {
             },
             told: told(all, device),
             older: is_older(all, device),
+            other_system: device["mac"] == !cfg!(target_os = "macos"),
             message: message(all, |m| m["device"] == id),
             // Without the switch the daemon does not say it either.
             copied: if is_paused || !is_on(device, "clipboard") {
@@ -694,7 +701,6 @@ pub fn known(all: &Value, now: u64) -> Known {
         // It comes from the icon, so without that there is nothing to choose.
         arrivals: (settings["arrivals"].as_bool()).filter(|_| settings["icon"] == true),
         // It is about the keys of a computer that controls this one.
-        swap_control: (kvm["swapControl"].as_bool()).filter(|_| kvm["receive"] == true),
         no_panel: settings["iconShown"] == false,
         icon_broke: settings["iconBroken"] == true,
         paused: is_paused,
@@ -1593,13 +1599,35 @@ mod tests {
         assert_eq!(known(&all, NOW).at_login, None);
         all["settings"]["startAtLogin"] = json!(false);
         assert_eq!(known(&all, NOW).at_login, Some(false));
-        for (said, shown) in [(Value::Null, None), (json!(true), Some(true))] {
-            all["kvm"]["swapControl"] = said;
-            all["kvm"]["receive"] = json!(true);
-            assert_eq!(known(&all, NOW).swap_control, shown);
+    }
+
+    #[test]
+    fn the_keys_are_offered_for_who_may_type_here() {
+        let mut all = all();
+        let row = |all: &Value| {
+            let lines = side(all, "mac").lines;
+            let mut rows = lines
+                .iter()
+                .filter(|l| l.press.of.starts_with(SWAP_CONTROL));
+            rows.next().map(|l| (l.state, l.press.of.to_string()))
+        };
+        let offers = json!(["clipboard", "control", "be-controlled", "swap-control"]);
+        mac(&mut all)["offers"] = offers;
+        assert_eq!(row(&all), None, "it may not type here");
+        mac(&mut all)["features"]["kvm-receive"] = json!("on");
+        assert_eq!(row(&all), Some((Switch::Off, "swap-control on".into())));
+        // It is no matter of the other one, which has no such word.
+        mac(&mut all)["features"][SWAP_CONTROL] = json!("on");
+        assert_eq!(row(&all), Some((Switch::On, "swap-control off".into())));
+        for (said, is_other) in [
+            (Value::Null, false),
+            (json!(cfg!(target_os = "macos")), false),
+            (json!(!cfg!(target_os = "macos")), true),
+        ] {
+            mac(&mut all)["mac"] = said;
+            let known = known(&all, NOW);
+            assert_eq!(known.device("mac").expect("it").other_system, is_other);
         }
-        all["kvm"]["receive"] = json!(false);
-        assert_eq!(known(&all, NOW).swap_control, None, "nobody controls it");
     }
 
     #[test]
