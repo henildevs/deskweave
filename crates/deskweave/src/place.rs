@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use log::{debug, info, warn};
+use log::{debug, info};
 use serde_json::{Map, Value};
 
 use crate::devices::{DeviceEntry, Registry, counts};
@@ -142,9 +142,8 @@ impl Registry {
             return;
         };
         trusted.follows = follows;
-        if let Err(e) = self.trust.keep(trusted) {
-            warn!("failed to save who chose the place of {device}: {e}");
-        }
+        // It belongs to a choice of the user. Only the log hears if it cannot be saved.
+        drop(self.trust.keep(trusted));
     }
 
     /// The next device whose place has to follow what it told, or when to look again.

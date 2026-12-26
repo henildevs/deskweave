@@ -89,6 +89,10 @@ pub struct Portal {
     saver: Option<(String, bool)>,
     /// The edges can be set again on the same session. Before GNOME 50 no motion comes after that.
     again: bool,
+    /// Before GNOME 48. There this session is never closed, see [`Self::close`].
+    is_old: bool,
+    /// GNOME or its portal has ended the session.
+    has_ended: bool,
     /// The permission is saved, so another session begins without a question. Only on GNOME, which ends the session at a
     /// lock, too. When KDE ends it, a part of KDE has ended, and it begins again at once.
     is_kept: bool,
@@ -404,7 +408,7 @@ impl Portal {
             }
             tokio::time::sleep(AGAIN).await;
             // The rights may have gone meanwhile, and the permission with them.
-            if !token.is_saved() {
+            if token.for_a_start().await.is_none() {
                 break;
             }
             opened = Self::connect(bus, token, is_kde, &mut asks).await;
@@ -480,7 +484,7 @@ impl Portal {
                 };
                 let mut created = answer(&mut bus, &portal, "/weave", None).await?;
                 // An earlier no does not count any more.
-                token.renew(None, &mut created);
+                token.renew(None, &mut created).await;
                 session_in(&mut created)?
             };
             let kind = ei::handshake::ContextType::Receiver;
@@ -509,6 +513,8 @@ impl Portal {
             session,
             saver,
             again: major >= 50,
+            is_old: major < 48,
+            has_ended: false,
             is_kept: is_kept && !is_kde,
             context,
             _connection: connection,
@@ -538,7 +544,7 @@ impl Portal {
             return Reason::new(LOCKED, "the screen is locked");
         }
         if e.why == Some("portal_refused") {
-            token.save("", false);
+            token.save(String::new(), false).await;
         }
         e
     }
@@ -558,7 +564,7 @@ impl Portal {
         let create = call(portal, PATH, CAPTURE, "CreateSession2", &(options,));
         let created = ask(bus, &create, CALL).await?.body();
         let session = session_in(&mut created.deserialize().map_err(text)?)?;
-        let saved = token.read();
+        let saved = token.for_a_start().await;
         let mut options = Options::from([
             ("handle_token", "weave".into()),
             ("capabilities", 3_u32.into()), // keyboard and pointer
@@ -570,7 +576,7 @@ impl Portal {
         let start = call(portal, PATH, CAPTURE, "Start", &(&session, "", options));
         ask(bus, &start, CALL).await?;
         let mut started = answer(bus, portal, "/weave", None).await?;
-        token.renew(saved, &mut started);
+        token.renew(saved, &mut started).await;
         Ok(session)
     }
 
@@ -594,6 +600,7 @@ impl Portal {
 
     /// GNOME says no more than that, also when its part of the portal went. The bus says that a moment later.
     fn input_ended(&mut self) {
+        self.has_ended = true;
         if self.is_kept {
             (self.step, self.release, self.silent) = (None, None, None);
             self.stale = false;
@@ -672,6 +679,14 @@ impl Portal {
         let options = Options::from([("activation_id", id.into()), ("cursor_position", at.into())]);
         self.call("Release", &(self.session.clone(), options));
         self.release = Some(Instant::now() + RELEASE);
+    }
+
+    /// What was taken cannot go on, so the input goes home now.
+    fn comes_home(&mut self) {
+        if self.active.is_some() {
+            self.release(1.0);
+            self.ready.push_back(Told::Lost);
+        }
     }
 
     /// From the first sign of a capture, which comes before the portal's, until GNOME has really ended it.
@@ -760,9 +775,8 @@ impl Portal {
             && header.member().is_some_and(|m| m == "ActiveChanged")
         {
             *is_locked = message.body().deserialize().unwrap_or(*is_locked);
-            if *is_locked && self.active.is_some() {
-                self.release(1.0);
-                self.ready.push_back(Told::Lost);
+            if *is_locked {
+                self.comes_home();
             }
             return Ok(());
         }
@@ -850,7 +864,10 @@ impl Portal {
             // We may have caused it ourselves, in the first step.
             "Disabled" if self.step.is_none() => self.set(false),
             // The screen was locked, or the user ended it.
-            "Closed" => self.ready.push_back(self.ended()),
+            "Closed" => {
+                self.has_ended = true;
+                self.ready.push_back(self.ended());
+            }
             _ => {}
         }
         Ok(())
@@ -985,6 +1002,12 @@ impl Portal {
                 };
                 [Some(Event::Keyboard(modifiers)), None]
             }
+            // Another keyboard layout. The same session goes on with the keyboard that comes next, but that one says nothing
+            // before the input is taken again.
+            EiEvent::DeviceRemoved(e) if self.is_old && e.device.keymap().is_some() => {
+                self.comes_home();
+                return Ok(());
+            }
             // GNOME 46 says nothing else when a screen comes or goes. On 50 new barriers do it, too.
             EiEvent::DeviceRemoved(_) if !self.again => {
                 self.set(false);
@@ -1013,8 +1036,29 @@ impl Portal {
         self.sending > self.given_back && self.active.is_none_or(|a| a.0 != self.sending)
     }
 
+    /// Whether it stays open while nobody is there. It shows no sign for sharing then, and another one would ask again.
+    pub fn stays(&self) -> bool {
+        self.is_old
+    }
+
+    /// Gives the input back and takes the edges away, but does not close the session. Whether that is done.
+    async fn turn_off(&mut self) -> bool {
+        // GNOME does not take the input back. Only the end of the session helps then.
+        if self.release.is_some_and(|limit| limit <= Instant::now()) {
+            return false;
+        }
+        self.release(1.0);
+        if let Some(out) = self.out.take() {
+            let _ = timeout(RELEASE, out).await;
+        }
+        let options = (self.session.clone(), Options::new());
+        let disable = call(&self.portal, PATH, CAPTURE, "Disable", &options);
+        !self.enabled || ask(&mut self.bus, &disable, RELEASE).await.is_ok()
+    }
+
     /// The input is home when this is done, also if the portal hangs or has ended.
-    pub async fn close(self) {
+    pub async fn close(mut self) {
+        let is_off = self.is_old && !self.has_ended && self.turn_off().await;
         let Self {
             mut bus,
             out,
@@ -1029,6 +1073,13 @@ impl Portal {
         drop((context, input, _connection));
         if let Some(out) = out {
             let _ = timeout(RELEASE, out).await;
+        }
+        if is_off {
+            // Before GNOME 48 the session stays, turned off, as long as Weave runs, and so its connection: the keyboard layout
+            // can be changed then. Each new one needs a yes of the user, so there are few. Nothing waits in this one: it is
+            // read, and nobody listens.
+            std::mem::forget(zbus::Connection::from(bus));
+            return;
         }
         // On GNOME 46 and KDE 6.7.4 the socket is not enough. If the portal does not end the session, its own part does.
         for (to, interface) in [
@@ -1091,6 +1142,7 @@ pub(super) mod tests {
         barriers: Vec<(u32, Line)>,
         given_back: Vec<(u32, (f64, f64))>,
         pointer: Option<(eis::Context, request::Device)>,
+        seat: Option<request::Seat>,
         /// The other end of the input has been closed.
         let_go: bool,
         /// The input says goodbye when it is let go.
@@ -1382,7 +1434,7 @@ pub(super) mod tests {
                         let token = world.token();
                         spawn_local(async move {
                             tokio::time::sleep(ms(5)).await;
-                            token.forget();
+                            token.forget(true);
                         });
                     }
                     world.came = take(&mut options, "restore_token");
@@ -1489,7 +1541,9 @@ pub(super) mod tests {
                         let can = bind.capabilities;
                         let device = bind.seat.add_device(Some("all"), kind, can, |_| {});
                         device.resumed();
-                        self.world.borrow_mut().pointer = Some((context.clone(), device));
+                        let mut world = self.world.borrow_mut();
+                        world.pointer = Some((context.clone(), device));
+                        world.seat = Some(bind.seat);
                     }
                 }
                 let _ = context.flush();
@@ -1547,6 +1601,31 @@ pub(super) mod tests {
                 }
                 device.frame(0);
             }
+            context.flush().expect("flush");
+        }
+
+        /// A keyboard of its own, with a layout.
+        fn keyboard(&self) -> request::Device {
+            let world = self.world.borrow();
+            let layout = tempfile::tempfile().expect("a file");
+            let (kind, can) = (eis::device::DeviceType::Virtual, DeviceCapability::Keyboard);
+            let seat = world.seat.as_ref().expect("a seat");
+            let keys = seat.add_device(Some("keys"), kind, can.into(), |device| {
+                let keys = device.interface::<eis::Keyboard>().expect("keyboard");
+                keys.keymap(
+                    eis::keyboard::KeymapType::Xkb,
+                    1,
+                    std::os::fd::AsFd::as_fd(&layout),
+                );
+            });
+            keys.resumed();
+            self.flush();
+            keys
+        }
+
+        fn flush(&self) {
+            let world = self.world.borrow();
+            let (context, _) = world.pointer.as_ref().expect("a pointer");
             context.flush().expect("flush");
         }
 
@@ -1619,6 +1698,7 @@ pub(super) mod tests {
             barriers: Vec::new(),
             given_back: Vec::new(),
             pointer: None,
+            seat: None,
             let_go: false,
             says_end: false,
             stuck: false,
@@ -2295,10 +2375,99 @@ pub(super) mod tests {
     #[test]
     fn a_capture_that_ends_well_asks_only_the_portal() {
         try_all(async {
+            for version in ["48.0", "50.1", PLASMA] {
+                let (desk, portal) = ready(version).await;
+                soon(portal.close()).await;
+                desk.asked("Close", 1).await;
+                desk.asked("GNOME: Close", 0).await;
+                desk.asked("Disable", 0).await;
+            }
+        });
+    }
+
+    #[test]
+    fn before_48_a_session_is_turned_off_and_stays_with_its_connection() {
+        try_all(async {
+            for is_away in [false, true] {
+                let (desk, mut portal) = ready("46.0").await;
+                assert!(portal.stays());
+                if is_away {
+                    takes(&desk, &mut portal, 1).await;
+                }
+                soon(portal.close()).await;
+                until("the input is let go", || desk.world.borrow().let_go).await;
+                desk.asked("Release", usize::from(is_away)).await;
+                desk.asked("Disable", 1).await;
+                // It is still there, and what comes is read: 10 MB would not wait anywhere.
+                let news = Message::signal(SESSION, "org.example.News", "News").expect("signal");
+                let news = news
+                    .sender(THEM)
+                    .expect("sender")
+                    .build(&vec![0_u8; 10_000]);
+                let news = news.expect("signal");
+                for _ in 0..1000 {
+                    soon(desk.bus.send(&news)).await.expect("it is there");
+                }
+                desk.asked("Close", 0).await;
+                desk.asked("GNOME: Close", 0).await;
+            }
+        });
+    }
+
+    #[test]
+    fn before_48_a_session_that_cannot_stay_is_closed() {
+        try_all(async {
+            // The edges would still take the pointer.
             let (desk, portal) = ready("46.0").await;
+            desk.world.borrow_mut().refuses = "Disable";
             soon(portal.close()).await;
             desk.asked("Close", 1).await;
-            desk.asked("GNOME: Close", 0).await;
+            // GNOME has ended it already, as at a lock.
+            for by_input in [false, true] {
+                let (desk, mut portal) = ready("46.0").await;
+                if by_input {
+                    let mut world = desk.world.borrow_mut();
+                    (world.let_go, world.pointer) = (true, None);
+                } else {
+                    desk.ends().await;
+                }
+                assert_eq!(soon(portal.next()).await, Ok(Told::Anew));
+                soon(portal.close()).await;
+                desk.asked("Disable", 0).await;
+                desk.asked("Close", 1).await;
+            }
+        });
+    }
+
+    #[test]
+    fn before_48_another_keyboard_layout_ends_nothing_and_a_screen_does() {
+        try_all(async {
+            for version in ["46.0", "49.0"] {
+                let (desk, mut portal) = ready(version).await;
+                let mut keys = desk.keyboard();
+                for _ in 0..3 {
+                    keys.remove();
+                    keys = desk.keyboard();
+                }
+                if version == "46.0" {
+                    assert!(timeout(ms(50), portal.next()).await.is_err());
+                    takes(&desk, &mut portal, 1).await;
+                    // The keyboard that is taken has gone, and with it the keys that bring the pointer home.
+                    keys.remove();
+                    desk.keyboard();
+                    assert_eq!(soon(portal.next()).await, Ok(Told::Lost));
+                    assert_eq!(desk.settles(&mut portal).await, 1);
+                    assert_eq!(desk.given_back(), Some((1919.0, 300.0)));
+                    takes(&desk, &mut portal, 2).await;
+                    portal.release(1.0);
+                    assert_eq!(desk.settles(&mut portal).await, 1);
+                    let world = desk.world.borrow();
+                    world.pointer.as_ref().expect("a pointer").1.remove();
+                    drop(world);
+                    desk.flush();
+                }
+                assert_eq!(soon(portal.next()).await, Ok(Told::Anew));
+            }
         });
     }
 

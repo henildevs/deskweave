@@ -234,6 +234,25 @@ impl Pair {
         self.takes(call, &Packet::connection_identity(&self.id, "Peer", target))
     }
 
+    /// Whether the daemon hangs up when the device has proved who it is, without its own encrypted identity.
+    #[cfg(target_os = "linux")]
+    fn is_refused_after_tls(
+        &self,
+        mut call: TcpStream,
+        (cert, key): (CertificateDer<'static>, PrivateKeyDer<'static>),
+    ) -> bool {
+        let target = Some((self.daemon.device_id.as_str(), 8));
+        let identity = Packet::connection_identity(&self.id, "Peer", target);
+        call.write_all(&packet::encode(&identity))
+            .expect("send identity");
+        let tls =
+            rustls::ServerConnection::new(common::peer::raw_server_cfg(cert, key)).expect("tls");
+        let mut tls = rustls::StreamOwned::new(tls, call);
+        let came = tls.read(&mut [0; 1]);
+        assert!(!tls.conn.is_handshaking(), "{came:?}");
+        came.map_or_else(|e| e.kind() != ErrorKind::WouldBlock, |n| n == 0)
+    }
+
     fn takes(&self, call: &mut TcpStream, identity: &Packet) -> bool {
         call.write_all(&packet::encode(identity))
             .expect("send identity");
@@ -733,9 +752,9 @@ fn a_device_with_two_addresses_gets_one_link() {
     let first = pair.announce();
     let second = pair.announce_from(&UdpSocket::bind(ELSEWHERE).expect("bind"), false);
     let call = Pair::answer(&first);
-    let mut its_call = connect_from_elsewhere(&pair);
-    let _link = link(call, &pair.id, own);
-    assert!(!pair.is_accepted(&mut its_call, true));
+    let its_call = connect_from_elsewhere(&pair);
+    let _link = link(call, &pair.id, (own.0.clone(), own.1.clone_key()));
+    assert!(pair.is_refused_after_tls(its_call, own));
     thread::sleep(Duration::from_millis(1000));
     assert!(second.accept().is_err());
     pair.daemon.wait_for_log("connected \"Peer\"");
@@ -860,7 +879,7 @@ fn a_device_behind_a_router_gets_one_link() {
         .send_to(&answer, ("127.0.0.1", mdns_port))
         .expect("announce");
     let call = Pair::answer(&listener);
-    let mut its_call = pair.connect();
-    let _link = link(call, &pair.id, own);
-    assert!(!pair.is_accepted(&mut its_call, true));
+    let its_call = pair.connect();
+    let _link = link(call, &pair.id, (own.0.clone(), own.1.clone_key()));
+    assert!(pair.is_refused_after_tls(its_call, own));
 }

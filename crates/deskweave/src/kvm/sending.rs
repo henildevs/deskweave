@@ -46,7 +46,7 @@ fn starting() -> Reason {
 }
 
 fn stopped() -> Reason {
-    let text = "the desktop ended it, or somebody stopped it here; after a lock it comes back by itself if the desktop has saved the permission; else allow control again";
+    let text = "the desktop ended it, or somebody stopped it here; after a lock it comes back by itself; else allow control again";
     Reason::new("control_stopped", text)
 }
 
@@ -192,7 +192,7 @@ impl Sending {
         self.failed && self.capture.reason().is_some_and(is_it)
     }
 
-    fn neighbour(&self, edge: Edge) -> Option<&String> {
+    pub(super) fn neighbour(&self, edge: Edge) -> Option<&String> {
         self.config.neighbours.get(edge.name())
     }
 
@@ -229,7 +229,7 @@ impl Sending {
         self.waits.push((guest.clone(), now + wait, wait));
     }
 
-    fn placed(&self) -> impl Iterator<Item = Edge> {
+    pub(super) fn placed(&self) -> impl Iterator<Item = Edge> {
         let send = self.config.send;
         let placed = move |edge: &Edge| send && self.neighbour(*edge).is_some();
         EDGES.into_iter().filter(placed)
@@ -281,11 +281,15 @@ impl KvmManager {
         let connected = |edge: &Edge| {
             let device = self.sending.neighbour(*edge);
             let peer = device.and_then(|device| self.peers.get(device));
-            peer.is_some_and(|peer| peer.takes_enter)
+            peer.is_some_and(|peer| peer.ways.takes_enter)
         };
         // While driving, somebody may need the capture to come home.
         let free = self.sending.driving.is_none() && self.sending.driven.is_none();
         let open: Vec<Edge> = placed.iter().copied().filter(connected).collect();
+        #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+        let is_here = !open.is_empty()
+            || self.sending.back.is_some()
+                && self.peers.values().any(super::PeerState::may_control);
         let hand = open.iter().copied().chain(self.sending.back);
         let hand = hand.filter(|_| self.sending.driven.is_some()).collect();
         let open: Vec<Edge> = open.into_iter().filter(|_| free).collect();
@@ -315,6 +319,10 @@ impl KvmManager {
                 false => "send off".into(),
             };
             self.close_capture(reason).await;
+            return;
+        }
+        #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+        if !self.holds_capture(is_here).await {
             return;
         }
         if !self.sending.capture.is_open() {
@@ -1333,6 +1341,10 @@ impl KvmManager {
         status["locked"] = json!(s.driven.as_ref().map_or_else(is_locked, |d| d.locked));
         status["lastEnd"] = s.last_end.clone();
         status["capture"] = json!(s.capture.name());
+        #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+        if self.sending.capture.stays() {
+            status["captureStays"] = json!(true);
+        }
         if let Some(reason) = s.capture.reason() {
             status["captureReason"] = json!(reason.text);
             status["captureWhy"] = json!(reason.why);

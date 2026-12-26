@@ -251,7 +251,10 @@ fn stops(all: &Value, device: &Value) -> Option<Problem> {
     if is_on(device, "control") {
         // Without a place there is nothing to go to yet, and the daemon says only that.
         let has_place = place(all, &text(id)) != Place::Nowhere;
-        if is_text(&kvm["captureWhy"]) || has_place && is_text(&kvm["captureReason"]) {
+        // Another computer that is placed is away, and this one has no place.
+        let waits = kvm["captureWhy"] == "nobody_here";
+        let is_off = is_text(&kvm["captureWhy"]) || has_place && is_text(&kvm["captureReason"]);
+        if is_off && !waits {
             let asked = ask("control", &kvm["captureWhy"], &kvm["captureReason"]);
             return Some(lies_here(asked));
         }
@@ -259,11 +262,19 @@ fn stops(all: &Value, device: &Value) -> Option<Problem> {
             return Some(lies_here(say(w::LOCKED, w::LOCKED_WHY)));
         }
     }
-    if is_on(device, "be-controlled") && (is_text(&kvm["why"]) || is_text(&kvm["reason"])) {
+    // It opens for the first one that may, and this one may only now.
+    let waits = kvm["why"] == "nobody_here";
+    let is_off = !waits && (is_text(&kvm["why"]) || is_text(&kvm["reason"]));
+    if is_on(device, "be-controlled") && is_off {
         let asked = ask("be-controlled", &kvm["why"], &kvm["reason"]);
         return Some(lies_here(asked));
     }
     None
+}
+
+/// Whether the desktop asks now.
+pub fn is_asking(problem: &Problem) -> bool {
+    w::why("portal_asks").is_some_and(|why| problem.title == why.0)
 }
 
 /// Somebody chose another place for it on the other side. While a pointer is away, a new place only waits.
@@ -595,12 +606,13 @@ pub fn known(all: &Value, now: u64) -> Known {
                 false if no_network => None,
                 false => interrupted(all, device, now),
             },
-            stops: Some(device).filter(|d| is_here(d)).and_then(|device| {
-                let ended = || interrupted(all, device, now);
-                stops(all, device)
+            stops: match is_here(device) {
+                true => stops(all, device)
                     .or_else(|| differs(all, device))
-                    .or_else(ended)
-            }),
+                    .or_else(|| interrupted(all, device, now)),
+                // The link starts again just when the mouse is turned on, and the desktop asks then.
+                false => stops(all, device).filter(is_asking),
+            },
             told: told(all, device),
             older: is_older(all, device),
             message: message(all, |m| m["device"] == id),
@@ -626,7 +638,7 @@ pub fn known(all: &Value, now: u64) -> Known {
         }),
         locked: kvm["locked"] == true,
         asks: match kvm["asks"] == true {
-            true => Asks::Desktop,
+            true => Asks::Desktop(w::yes_here()),
             false if cfg!(target_os = "macos") => Asks::Macos,
             false => Asks::Nobody,
         },
@@ -656,6 +668,11 @@ pub fn known(all: &Value, now: u64) -> Known {
         no_panel: settings["iconShown"] == false,
         icon_broke: settings["iconBroken"] == true,
         paused: is_paused,
+        waits_at_edge: kvm["captureStays"] == true && !is_paused,
+        ready: kvm["ready"].as_array().filter(|_| !is_paused).map(|ids| {
+            let names = ids.iter().map(|id| name(entry(all, &text(id))));
+            names.collect()
+        }),
         no_network: no_network && !paired.is_empty(),
         pointer: match kvm["state"].as_str() {
             Some("driving") => text(&kvm["device"]),
@@ -1327,6 +1344,120 @@ mod tests {
     }
 
     #[test]
+    fn what_is_closed_until_somebody_comes_is_not_a_problem() {
+        let mut all = all();
+        for (word, reason) in [("captureWhy", "captureReason"), ("why", "reason")] {
+            mac(&mut all)["features"]["kvm-receive"] = json!("on");
+            all["kvm"][word] = json!("nobody_here");
+            all["kvm"][reason] = json!("closed");
+            assert_eq!(wrong(&all).0, "");
+        }
+    }
+
+    /// Whether this computer asks for somebody, and all titles of problems: on the map, on the page of the laptop,
+    /// in the settings and on the last page of connecting.
+    fn told(all: &Value) -> (bool, Vec<String>) {
+        let known = known(all, NOW);
+        let map = view(&known, &Open::Map);
+        let last = Step::Worked(other(all, "mac"));
+        let pages = [Open::Device("mac".into()), Open::Settings, Open::Pair(last)];
+        let sides = pages.iter().flat_map(|open| {
+            let view = view(&known, open);
+            [view.left.said.problem, view.right.said.problem]
+        });
+        let titles = sides.map(|p| p.title.to_string());
+        let lines = map.devices.iter().take(2).map(|d| d.line.to_string());
+        let said = lines.chain(titles).filter(|t| !t.is_empty());
+        (map.devices[0].needs_you, said.collect())
+    }
+
+    #[test]
+    fn the_app_asks_for_a_permission_only_when_the_desktop_does() {
+        let mut all = all();
+        for id in ["kvm-send", "kvm-receive"] {
+            mac(&mut all)["features"][id] = json!("on");
+        }
+        let well = told(&all);
+        assert!(!well.0 && !well.1.contains(&w::DID_NOT_WORK.into()));
+        let (waits, asks) = (json!("nobody_here"), json!("portal_asks"));
+        for (why, capture, is_asked) in [
+            (&waits, &waits, false),
+            (&waits, &Value::Null, false),
+            (&Value::Null, &waits, false),
+            // One of them opens now, the other one has nobody.
+            (&asks, &waits, true),
+            (&waits, &asks, true),
+            (&asks, &asks, true),
+        ] {
+            for (word, reason, of) in [
+                ("why", "reason", why),
+                ("captureWhy", "captureReason", capture),
+            ] {
+                all["kvm"][word] = of.clone();
+                all["kvm"][reason] = of.as_str().map_or(Value::Null, |_| json!("closed"));
+            }
+            let said = told(&all);
+            if !is_asked {
+                assert_eq!(said, well, "{why} {capture}");
+                continue;
+            }
+            assert!(said.0, "{why} {capture}");
+            let title = w::why("portal_asks").expect("known").0;
+            assert_eq!(said.1[0], w::short(title));
+            let sides = said.1.iter().filter(|t| *t == title);
+            assert_eq!(sides.count(), 2, "{:?}", said.1);
+        }
+    }
+
+    #[test]
+    fn who_is_in_control_is_not_only_ready() {
+        let mut all = all();
+        let id = "mac";
+        all["kvm"]["ready"] = json!([id]);
+        let about = |all: &Value| {
+            let said = view(&known(all, NOW), &Open::Settings).right.said;
+            (said.text.to_string(), said.problem.title.to_string())
+        };
+        assert_eq!(
+            about(&all),
+            (w::why_ready(&["MacBook".into()]), String::new())
+        );
+        all["kvm"]["state"] = json!("driven");
+        all["kvm"]["device"] = json!("mac");
+        let (text, title) = about(&all);
+        assert_eq!(title, w::used_by("MacBook"));
+        assert!(!text.contains("Nobody"), "{text}");
+    }
+
+    #[test]
+    fn who_sees_the_sign_of_the_desktop_finds_out_why() {
+        let mut all = all();
+        assert_eq!(known(&all, 0).ready, None);
+        let id = "mac";
+        all["kvm"]["ready"] = json!([id]);
+        let names = known(&all, 0).ready.expect("ready");
+        assert_eq!(names, [name(entry(&all, "mac"))]);
+        all["devices"]["paused"] = json!(true);
+        assert_eq!(known(&all, 0).ready, None);
+    }
+
+    #[test]
+    fn what_stays_open_is_said_unless_there_is_more_to_say() {
+        let mut all = all();
+        let about = |all: &Value| {
+            let said = view(&known(all, NOW), &Open::Settings).right.said;
+            said.text.to_string()
+        };
+        all["kvm"]["captureStays"] = json!(true);
+        assert_eq!(about(&all), w::WAITS_AT_EDGE);
+        all["kvm"]["ready"] = json!([]);
+        assert_eq!(about(&all), w::why_ready(&[]));
+        all["kvm"]["ready"] = Value::Null;
+        all["devices"]["paused"] = json!(true);
+        assert_ne!(about(&all), w::WAITS_AT_EDGE);
+    }
+
+    #[test]
     fn what_the_administrator_says() {
         for why in ["policy_locked", "policy_unreadable"] {
             let mut all = all();
@@ -1494,7 +1625,7 @@ mod tests {
             "no_answer clock bad_address no_network portal_asks portal_refused no_permission \
             not_possible after_lock portal_gone stopped_here control_stopped desktop_ended bad_name bad_place login_blocked not_got policy_locked policy_unreadable paused disk_full folder_missing cannot_write is_folder folder_too_big \
             too_many drag_keys drag_cross_key drag_no_file drag_no_end drag_slow drag_needs_control drag_off \
-            cannot_read left_out peer_refused not_taken broken_off timeout image_failed not_saved window_open silent gone"
+            cannot_read left_out peer_refused not_taken too_much_open broken_off timeout image_failed not_saved window_open silent gone"
                 .split_whitespace()
         {
             assert!(w::why(why).is_some(), "{why}");
