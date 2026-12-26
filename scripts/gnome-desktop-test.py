@@ -338,6 +338,52 @@ def height(far, y, down):
     check("and comes home where it left B", not driving() and comes(lambda: abs(here() - left) < 0.01, 2), f"{left:.3f} {here():.3f}")
 
 
+def lock(is_on):
+    # As at a real screen: with only pretended ones GNOME would go on with everything that controls it.
+    js("global.backend.is_headless = () => false; 1")
+    js("Main.screenShield.lock(false); 1" if is_on else "Main.screenShield.deactivate(false); 1")
+    wait("lock" if is_on else "unlock", lambda: js("Main.screenShield.locked") == is_on)
+
+
+def locked_screen(far):
+    """GNOME ends both directions when it locks, and the mouse of this test. Afterwards both work again, and nobody is asked."""
+    global mouse
+    known = {w[0] for w in windows()}
+    entered = lambda: lines("A", "kvm: entered route")
+
+    def comes_in(limit=15):  # who had to go for a hand here waits longer
+        before = entered()
+        for _ in range(40):  # away from the edge first
+            far.by(20, 0)
+        time.sleep(0.6)
+        end = time.monotonic() + limit
+        while entered() == before and time.monotonic() < end:
+            far.by(-20, 0)
+        return entered() > before
+
+    for who in "A", "B":
+        if who == "A":
+            mouse.to(1200, 650)
+            time.sleep(0.6)
+            mouse.push()
+            check("the pointer crosses before the lock", comes(driving, 3))
+        else:
+            check("the other computer is in before the lock", comes_in())
+        lock(True)
+        check("GNOME is locked: the pointer is home", comes(lambda: not driving(who), 2))
+        refused = lines("A", "cannot come in: locked")
+        check("nobody comes in", not comes_in(2))
+        # GNOME alone would refuse it, too, but without the reason.
+        check("and Weave says why", lines("A", "cannot come in: locked") > refused)
+        check("and is sent back", comes(lambda: not driving("B"), 5))
+        lock(False)
+        mouse = Mouse()
+        check("it is unlocked: the pointer crosses", comes(lambda: bare()[0], 10))
+        check("and the other computer comes in", comes_in())
+        far.push(20, lambda: not driving("B"))
+    check("nobody was asked", {w[0] for w in windows()} <= known)
+
+
 def screens(number):
     """With the second one a piece of the right edge of the first is left, above it."""
     to = "org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig", "org.gnome.Mutter.DisplayConfig"
@@ -448,6 +494,9 @@ def main():
         height(far, y, down)
     for _ in range(ROUNDS):
         both_mice(far)
+    if VERSION >= 51:  # only its container has a login manager, without which GNOME does not lock
+        for _ in range(ROUNDS):
+            locked_screen(far)
     crossed, took = bare()
     check("the bare pointer still crosses", crossed, f"after {took:.2f} s")
     two_screens(far)

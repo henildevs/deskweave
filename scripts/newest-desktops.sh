@@ -19,9 +19,17 @@ if [[ $2 == gnome ]]; then
   # GNOME 51 does not start without the bus of the system and its logins.
   mkdir -p /run/dbus /run/systemd/seats
   mkdir -p -m 1777 /tmp/.X11-unix
+  # It has a lock screen only where the login manager answers, so this one is pretended, too.
+  gdm=org.gnome.DisplayManager
+  printf '<busconfig><policy context="default"><allow own="%s"/><allow send_destination="%s"/></policy></busconfig>' "$gdm" "$gdm" \
+    > /etc/dbus-1/system.d/try.conf
   dbus-daemon --system --fork
   python3 -m dbusmock --system --template logind > /tmp/logind.log 2>&1 &
+  python3 -m dbusmock --system "$gdm" /org/gnome/DisplayManager/Manager "$gdm.Manager" > /tmp/gdm.log 2>&1 &
   gdbus wait --system --timeout 20 org.freedesktop.login1
+  gdbus wait --system --timeout 20 "$gdm"
+  gdbus call --system --dest "$gdm" --object-path /org/gnome/DisplayManager/Manager \
+    --method org.freedesktop.DBus.Mock.AddProperty "$gdm.Manager" Version "<'51.0'>"
   exec runuser -u tester -- /scripts/gnome-desktop-test.sh /weave
 fi
 install sway wl-clipboard dbus-daemon xorg-x11-server-Xvfb xclip xdotool setxkbmap xrandr xsetroot xprop xwininfo xterm procps-ng findutils util-linux \

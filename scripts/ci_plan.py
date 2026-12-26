@@ -33,6 +33,7 @@ JOBS = {
     "gnome": [""],
     "gnome-newest": [""],
     "sway-newest": [""],
+    "x11-lockers": [""],
     "interop": [""],
     "android": [""],
     "windows": [""],
@@ -40,7 +41,7 @@ JOBS = {
     "windows-app": [""],
 }
 # They use what another job builds. A pull request has them only when their own scripts have changed.
-NEWEST = {"gnome-newest": "gnome", "sway-newest": "linux-tests"}
+NEWEST = {"gnome-newest": "gnome", "sway-newest": "linux-tests", "x11-lockers": "linux-tests"}
 ALL = set(JOBS) - set(NEWEST)
 WINDOWS = {"windows", "windows-tests", "windows-app"}
 DAEMON = ALL - {"app", "windows-app", "mac-image", "gnome"}  # they need only the program itself
@@ -66,8 +67,9 @@ RULES = [
     (r"scripts/interop-android\.sh$", {"android"}),
     (r"scripts/kde-desktop-test\.(sh|py)$", {"gnome"}),  # this job tries KDE, too
     (r"scripts/(gnome-desktop-test\.(sh|py)|desktop_test\.py)$", {"gnome", "gnome-newest"}),
-    (r"scripts/fedora\.sh$", {"gnome", *NEWEST}),
-    (r"scripts/newest-desktops\.sh$", {*NEWEST}),
+    (r"scripts/fedora\.sh$", {"gnome", "gnome-newest", "sway-newest"}),
+    (r"scripts/newest-desktops\.sh$", {"gnome-newest", "sway-newest"}),
+    (r"scripts/x11-lockers\.sh$", {"x11-lockers"}),
     (r"scripts/budget\.ps1$", {"windows", "windows-app"}),
     (r"scripts/windows-tests\.ps1$", {"windows-tests"}),
     # `windows` looks at their format, too.
@@ -75,7 +77,7 @@ RULES = [
     (r"crates/deskweave/tests/((clipboard|kvm)/)?windows[^/]*\.rs$|crates/deskweave-core/tests/pipe\.rs$", WINDOWS - {"windows-app"}),
     (r"crates/deskweave-ui/src/windows[^/]*\.rs$", {"windows-app"}),
     (r"crates/deskweave/src/clipboard/dib\.rs$", WINDOWS | {"linux-tests"}),  # only Windows uses it
-    (r"crates/deskweave/tests/kvm_capture\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests"}),
+    (r"crates/deskweave/tests/kvm_capture\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests", "x11-lockers"}),
     (r"crates/deskweave/src/mac_(icon|session)\.rs$", {"lint", "features", "linux-tests", "macos-intel", "macos-tests"}),
     # Only the finished image shows whether macOS takes the icon for the app.
     (r"crates/deskweave/src/(mac_panel|bin/deskweave-icon)\.rs$", {"lint", "features", "macos-intel", "macos-tests", "mac-image"}),
@@ -179,6 +181,7 @@ def self_test():
         "scripts/kde-desktop-test.sh": {"gnome"}, "scripts/kde-desktop-test.py": {"gnome"}, "scripts/desktop_test.py": {"gnome", "gnome-newest"},
         "scripts/fedora.sh": {"gnome", "gnome-newest", "linux-tests", "sway-newest"},
         "scripts/newest-desktops.sh": {"gnome", "gnome-newest", "linux-tests", "sway-newest"},
+        "scripts/x11-lockers.sh": {"linux-tests", "x11-lockers"},
         "scripts/budget.ps1": {"windows", "windows-app"}, "scripts/windows-tests.ps1": {"windows-tests"},
         "crates/deskweave/src/windows_pipe.rs": WINDOWS, "crates/deskweave/tests/windows.rs": {"windows", "windows-tests"},
         "crates/deskweave-core/src/pipe.rs": WINDOWS, "crates/deskweave-core/tests/pipe.rs": {"windows", "windows-tests"},
@@ -190,6 +193,7 @@ def self_test():
         "crates/deskweave/src/clipboard/windows.rs": WINDOWS, "crates/deskweave/src/clipboard/dib.rs": WINDOWS | {"linux-tests"},
         "crates/deskweave/tests/clipboard.rs": tests | {"windows", "windows-tests"}, "crates/deskweave/tests/clipboard/windows.rs": {"windows", "windows-tests"},
         "crates/deskweave/tests/kvm.rs": tests | {"windows", "windows-tests"}, "crates/deskweave/tests/files.rs": tests | {"windows", "windows-tests"},
+        "crates/deskweave/tests/kvm_capture.rs": tests | {"x11-lockers"},
         "crates/deskweave/tests/common/put_program.rs": tests | {"app"} | WINDOWS,
         "crates/deskweave/tests/common/mod.rs": tests | {"windows", "windows-tests"}, "crates/deskweave/tests/pairing.rs": tests | {"windows", "windows-tests"},
         "crates/deskweave/src/kvm/macos.rs": {"lint", "features", "macos-intel", "macos-tests"},
