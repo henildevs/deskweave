@@ -330,6 +330,7 @@ mod tests {
         assert_eq!(desk.is(2, false), None);
         assert_eq!(desk.is(3, false), None);
         assert_eq!(desk.after(12), says(GONE));
+        assert_eq!(desk.next(), Some(10), "not before it was read");
         assert_eq!(desk.after(9), None);
         let others = "“Tower”, “Deck”, “Pi” are not here any more|";
         assert_eq!(desk.after(1), says(others));
@@ -345,6 +346,18 @@ mod tests {
         assert_eq!(desk.after(14), None);
         assert_eq!(desk.is(2, true), says("“Deck” is connected|"));
         assert_eq!(desk.after(10), says("“Tower” is not here any more|"));
+    }
+
+    #[test]
+    fn one_pop_up_tells_of_one_kind() {
+        let mut desk = Desk::new(&[("Mac", true), ("Tower", true)]);
+        assert_eq!(desk.is(1, false), None);
+        assert_eq!(desk.after(15), says("“Tower” is not here any more|"));
+        assert_eq!(desk.after(60), None);
+        assert_eq!(desk.is(0, false), None);
+        desk.computers[1].1 = true;
+        assert_eq!(desk.after(15), says(GONE));
+        assert_eq!(desk.after(10), says("“Tower” is connected|"));
     }
 
     #[test]
