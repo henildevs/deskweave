@@ -32,6 +32,43 @@ The PR is marked ready only when all of the following hold:
 - the PR body is complete, as in `.github/pull_request_template.md`: every item of "Done when" in the plan, what was **not** tried, and the numbers of the
   budget if a program changed. If the plan lists test files of TwinDesk, every case is covered or has a reason why not.
 
+### What the author asks before that
+
+Each question has a pull request where it mattered.
+
+**The other side: a device, the desktop, another program**
+
+- **Does every wait have a limit?** The other side can die without a goodbye: a computer that sleeps looks connected for up to a
+  minute (#105).
+- **What if it answers late, twice, never, or with nonsense?** On X11 a late answer to one copy was taken for the answer to the next
+  (#182). One packet of 1 MiB took 104 MB of memory (#160).
+- **Who promised that?** Go by what a desktop, a clock or a device was seen to do, and say with which version. A clock can stand at
+  1970 (#181), and GNOME ends the control at a lock without saying why (#153).
+- **Does it work with old files, and with an older Weave on the other side?** An older one does not know a new field: say what it
+  does then (#116). The first start after an update can come during a pause (#165).
+
+**Our side**
+
+- **Is everything cleaned up at each early end:** cancel, error, lost connection, turned off, quit? A cancel was not told to the sender
+  while the connection was away (#169).
+- **Can anything on the only thread be slow:** a disk, a name lookup, another program? A file in a cloud drive can need longer than 30
+  seconds until it begins (#147). What blocks that thread stops the mouse and all other devices, too.
+- **Are the words true at each moment?** "Sent" stood there for an empty file that was not there (#169). Look at the pictures of the app in
+  every size, light and dark: one text could not be read at one width only (#177).
+
+**Tests**
+
+- **Does each new test fail without the change?** Also put mistakes in on purpose. Three once went through all tests (#170).
+- **Does it wait for what it wants to see,** with a limit? A short fixed sleep and then a check fails on a busy computer (#151). A test
+  that is red by chance is repaired, not run again until it is green (#104).
+- **Did it run?** A test that skips itself has not passed. In CI it fails when something that it needs is missing (#179, #181).
+
+**Before and after**
+
+- **What does it cost?** Size, wake-ups at rest and memory, measured before and after. A limit is never raised so that a change fits:
+  make room first (#181).
+- **How does one go back?** If a step cannot be undone, say so, and try more before it is merged (#176).
+
 ## 2. Independent review, in parallel
 
 **Who reviews.** Take every row that applies and add up the reviewers. If in doubt, all four.
@@ -78,7 +115,7 @@ A finding that its reviewer already reproduced needs no second check, unless:
 ## 4. Fix
 
 - Each confirmed finding gets its own commit with the message prefix `review fix:`.
-- Each fix comes with a test that fails without the fix, where a test can show it.
+- Each fix comes with a test, where a test can show it. It is asked the same as every new test (gate 1).
 - The reviewer who raised a finding re-checks its fix, and reads only the fix.
 - Anything deliberately left unfixed is listed in the PR with the reason, and as a follow-up in
   the next plan.
