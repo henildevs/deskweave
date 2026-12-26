@@ -182,6 +182,7 @@ fn act_on(world: &Shared, act: Act, on: &str) {
             ))
         }
         Act::Same => w.open = Open::Pair(Step::Waiting(made_up::other(), 1.0)),
+        Act::Guide => w.open = Open::Pair(Step::What(made_up::other())),
         Act::Differ => w.open = Open::Pair(Step::Differs(made_up::other(), true)),
         Act::All | Act::Choose => {
             // The one that was just connected, in case it was forgotten before.

@@ -162,6 +162,7 @@ fn network_change_linux_announces_on_new_dummy_interface() {
             colour: None,
             own_colour: None,
             last_seen: None,
+            follows: false,
         };
         trust.save(phone).expect("save");
     }

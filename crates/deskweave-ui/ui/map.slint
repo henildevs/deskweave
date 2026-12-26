@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Where the computers stand, all in one size, and below them what has no place.
 import { Look, Device, Tone, Kind, Place, Course, Act, Do, Say, Now, Drag } from "tokens.slint";
-import { Words, Icon, Icons, Ribbon, Pointer, Pressable, Button } from "parts.slint";
+import { Words, Icon, Icons, Ribbon, Pointer, Pressable, Button, Free } from "parts.slint";
 
 // A drawn screen: a frame, and in it the piece of the picture that belongs to its place.
 component Glass inherits Rectangle {
@@ -291,19 +291,7 @@ export component Map inherits Rectangle {
             background: root.aim == place ? Look.plain.note : transparent;
             border-width: root.aim == place ? 2px : 0px;
             border-color: Look.plain.main;
-            // Slint has no broken border, so it is drawn as a path.
-            if root.aim != place: Path {
-                x: 0;
-                y: 0;
-                width: 100%;
-                height: 100%;
-                viewbox-width: self.width / 1px;
-                viewbox-height: self.height / 1px;
-                commands: "M9 1H\{self.width / 1px - 9}a8 8 0 0 1 8 8V\{self.height / 1px - 9}a8 8 0 0 1-8 8H9a8 8 0 0 1-8-8V9a8 8 0 0 1 8-8z";
-                stroke: Look.metal-dark;
-                stroke-width: 1.5px;
-                stroke-dash-array: [5px, 4px];
-            }
+            if root.aim != place: Free { width: 100%; height: 100%; }
             Words { text: Say.spots[i]; font-size: 13px; ink: root.aim == place ? Look.plain.text : Look.plain.second; }
         }
     }

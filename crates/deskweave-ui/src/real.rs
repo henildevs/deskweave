@@ -138,6 +138,10 @@ fn one() {
             matches!(step(&d.open), Step::What(_))
         });
         press(Act::All, "");
+        until("where it stands", |d| {
+            matches!(step(&d.open), Step::Where(_)) && d.pending == 0
+        });
+        press(Act::Place, "1");
         until("the other one has to allow it too", |d| {
             matches!(step(&d.open), Step::There(_)) && d.pending == 0
         });

@@ -41,6 +41,7 @@ pub const TYPE_KVM_RETURN: &str = "deskweave.kvm.return";
 pub const TYPE_KVM_LOCK: &str = "deskweave.kvm.lock";
 pub const TYPE_KVM_PING: &str = "deskweave.kvm.ping";
 pub const TYPE_KVM_PONG: &str = "deskweave.kvm.pong";
+pub const TYPE_KVM_PLACE: &str = "deskweave.kvm.place";
 
 /// The packet types that we list in our identity packet.
 #[derive(Clone, PartialEq, Eq)]
@@ -365,6 +366,20 @@ pub fn is_harmful(c: char) -> bool {
             | '\u{2066}'..='\u{2069}' | '\u{FEFF}' | '\u{E0000}'..='\u{E007F}')
 }
 
+/// Drops all but two of the marks on one letter: a tall pile of them would be drawn over what stands above.
+/// Two are enough for Vietnamese and Thai.
+pub fn few_marks() -> impl FnMut(&char) -> bool {
+    let mut marks = 0;
+    move |c| {
+        let is_mark = matches!(c, '\u{300}'..='\u{36F}' | '\u{483}'..='\u{489}' | '\u{591}'..='\u{5BD}'
+            | '\u{610}'..='\u{61A}' | '\u{64B}'..='\u{65F}' | '\u{E31}' | '\u{E34}'..='\u{E3A}'
+            | '\u{E47}'..='\u{E4E}' | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}'
+            | '\u{20D0}'..='\u{20FF}' | '\u{FE20}'..='\u{FE2F}');
+        marks = if is_mark { marks + 1 } else { 0 };
+        marks <= 2
+    }
+}
+
 /// Removes forbidden punctuation, control and text direction characters, keeps the first 32 Unicode
 /// scalar values, and trims leading/trailing whitespace. The direction marks go, too: a name often stands
 /// inside a sentence of ours, and nobody sees them.
@@ -373,6 +388,7 @@ pub fn sanitize_name(s: &str) -> String {
         .chars()
         .filter(|&c| !is_harmful(c) && !matches!(c, '\u{61C}' | '\u{200E}' | '\u{200F}'))
         .filter(|c| !FORBIDDEN_NAME_CHARS.contains(c))
+        .filter(few_marks())
         .take(32)
         .collect();
     truncated.trim().to_owned()
@@ -385,6 +401,24 @@ mod tests {
 
     fn body_keys(p: &Packet) -> BTreeSet<String> {
         p.body.keys().cloned().collect()
+    }
+
+    #[test]
+    fn a_letter_has_two_marks_at_most() {
+        let pile = "\u{301}".repeat(40);
+        assert_eq!(
+            sanitize_name(&format!("a{pile}b{pile}")),
+            "a\u{301}\u{301}b\u{301}\u{301}"
+        );
+        let worse = "a\u{301}\u{200B}\u{301}\u{200B}\u{301}";
+        assert_eq!(
+            sanitize_name(worse),
+            "a\u{301}\u{301}",
+            "what is hidden between them does not count"
+        );
+        for whole in ["Vie\u{302}\u{323}t", "ที่นี่", "Mu\u{308}nchen", "חָבֵר"] {
+            assert_eq!(sanitize_name(whole), whole);
+        }
     }
 
     #[test]

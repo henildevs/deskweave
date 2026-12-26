@@ -104,14 +104,24 @@ pub struct Allowed {
     pub receive: bool,
     /// In both directions: a pointer that has come from another computer goes home through it.
     pub capture: bool,
+    /// Nobody did anything here: a place followed the other computer. After a no the desktop is not asked again for it.
+    pub follows: bool,
 }
+
+/// See [`Allowed::follows`].
+pub const FOLLOWS: &str = "follows";
 
 impl Allowed {
     /// Among these features.
     pub fn of(ids: &[&str]) -> Self {
         let receive = ids.contains(&crate::features::KVM_RECEIVE);
         let capture = receive || ids.contains(&crate::features::KVM_SEND);
-        Self { receive, capture }
+        let follows = ids.contains(&FOLLOWS);
+        Self {
+            receive,
+            capture,
+            follows,
+        }
     }
 }
 
@@ -183,6 +193,18 @@ pub enum Backend {
 fn systems_to_try(wayland_set: bool, x11_set: bool, session: Option<&str>) -> (bool, bool) {
     let wayland = wayland_set || session == Some("wayland");
     (wayland, x11_set && (!wayland || session == Some("x11")))
+}
+
+/// Whether the desktop may ask somebody for each other set of edges.
+pub fn desktop_asks() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+        let asks = ["GNOME", "KDE"].iter().any(|name| desktop.contains(name));
+        asks && systems_here().0
+    }
+    #[cfg(not(target_os = "linux"))]
+    false
 }
 
 #[cfg(target_os = "linux")]
@@ -530,6 +552,8 @@ pub struct KvmManager {
     pub driven: watch::Sender<bool>,
     /// Told when the emergency keys have turned sending off, so that this can be saved.
     pub emergency: Rc<Notify>,
+    /// Told when no pointer is away and no guest is here: a place may wait for that.
+    pub placed: Rc<Notify>,
     /// Called once, with the ID of the first device that lets this computer drive it.
     pub on_first_crossing: Option<FirstCrossing>,
     #[cfg(feature = "drag")]
@@ -558,6 +582,7 @@ impl KvmManager {
             changes,
             driven: watch::Sender::default(),
             emergency: Rc::new(Notify::new()),
+            placed: Rc::default(),
             on_first_crossing: None,
             #[cfg(feature = "drag")]
             files: None,
@@ -630,7 +655,9 @@ impl KvmManager {
                     #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
                     self.again.counts_anew();
                 }
+                self.sending.follows = again.follows;
                 self.apply_config(config).await;
+                self.sending.follows = false;
                 self.waiting.push(reply);
             }
             KvmCtl::GoHome => self.go_home("the user asked for it", None).await,
