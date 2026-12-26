@@ -993,37 +993,81 @@ fn a_program_that_holds_the_x_server_stops_nothing() {
     wait_until("free", || desk.a.grabbed() == FREE);
 }
 
+/// `xtest::fake_input` for a motion of one device: x11rb sends only the first half of it.
+fn move_device(conn: &RustConnection, first_event: u8, device: u8, dx: i32) {
+    let xtest = conn.extension_information(xtest::X11_EXTENSION_NAME);
+    let mut request = [0; 68];
+    request[0] = xtest.expect("query").expect("XTest").major_opcode;
+    request[1] = xtest::FAKE_INPUT_REQUEST;
+    request[2..4].copy_from_slice(&17_u16.to_ne_bytes()); // its length, in units of 4 bytes
+    request[4] = first_event + xinput::DEVICE_MOTION_NOTIFY_EVENT;
+    request[5] = 1; // by so much, not to a place
+    request[35] = device;
+    // The values: two axes, from the first one on.
+    request[36..38].copy_from_slice(&[first_event + xinput::DEVICE_VALUATOR_EVENT, device]);
+    request[42] = 2;
+    request[44..48].copy_from_slice(&dx.to_ne_bytes());
+    let request = std::io::IoSlice::new(&request);
+    let sent = conn.send_request_without_reply(&[request], Vec::new());
+    sent.expect("move a device");
+}
+
+/// Also while the mouse of the other computer never rests.
 #[test]
-fn capture_a_click_on_the_driven_computer_takes_it_back() {
-    if !mode_is(
-        "capture_a_click_on_the_driven_computer_takes_it_back",
-        "x11",
-    ) {
+fn capture_a_hand_on_the_driven_computer_takes_it_back() {
+    if !mode_is("capture_a_hand_on_the_driven_computer_takes_it_back", "x11") {
         return;
     }
     let desk = Desk::new();
-    desk.drive();
-    desk.a.move_by(100, 0);
-    sleep(ms(100));
     let conn = &desk.b.conn;
     let version = conn.xinput_xi_query_version(2, 3).expect("query xi");
     version.reply().expect("xi version");
     let devices = conn.xinput_xi_query_device(0u16).expect("query devices");
     let devices = devices.reply().expect("devices").infos;
-    let mouse = devices.iter().find(|d| d.name == b"Xvfb mouse");
-    let mouse = mouse.expect("Xvfb's own mouse").deviceid as u8;
+    let device = |name: &[u8]| {
+        let device = devices.iter().find(|d| d.name == name);
+        device.expect("a device of Xvfb").deviceid as u8
+    };
+    let (mouse, keyboard) = (device(b"Xvfb mouse"), device(b"Xvfb keyboard"));
     let xi = conn.extension_information(xinput::X11_EXTENSION_NAME);
     let first = xi.expect("query").expect("XInput").first_event;
-    for event in [
-        xinput::DEVICE_BUTTON_PRESS_EVENT,
-        xinput::DEVICE_BUTTON_RELEASE_EVENT,
-    ] {
-        xtest::fake_input(conn, first + event, 1, 0, desk.b.root, 0, 0, mouse).expect("click");
+    let fake = |event, detail, device| {
+        xtest::fake_input(conn, first + event, detail, 0, desk.b.root, 0, 0, device).expect("fake");
+    };
+    let keys = [KEY_CTRL, KEY_ALT, KEY_SUPER, KEY_ESC].map(|key| key as u8 + 8);
+    let hands: [(&str, &dyn Fn()); 3] = [
+        ("a move", &|| move_device(conn, first, mouse, -20)),
+        ("a click", &|| {
+            fake(xinput::DEVICE_BUTTON_PRESS_EVENT, 1, mouse);
+            fake(xinput::DEVICE_BUTTON_RELEASE_EVENT, 1, mouse);
+        }),
+        ("the emergency keys", &|| {
+            for event in [
+                xinput::DEVICE_KEY_PRESS_EVENT,
+                xinput::DEVICE_KEY_RELEASE_EVENT,
+            ] {
+                keys.iter().for_each(|key| fake(event, *key, keyboard));
+            }
+        }),
+    ];
+    for (hand, uses) in hands {
+        println!("{hand}");
+        desk.drive();
+        desk.a.move_by(100, 0);
+        for step in [3, -3].repeat(50) {
+            desk.a.move_by(step, 0);
+            sleep(ms(4));
+        }
+        assert_eq!(status(&desk.driven)["state"], "driven");
+        uses();
+        conn.sync().expect("sync");
+        desk.a.move_by(3, 0);
+        desk.wait_home(ms(500));
+        assert_eq!(status(&desk.driven)["state"], "home");
+        assert_eq!(desk.a.grabbed(), FREE);
+        // It cannot come back at once.
+        sleep(ms(1100));
     }
-    conn.sync().expect("sync");
-    desk.wait_home(ms(500));
-    assert_eq!(status(&desk.driven)["state"], "home");
-    assert_eq!(desk.a.grabbed(), FREE);
 }
 
 #[test]

@@ -1154,7 +1154,10 @@ fn a_hand_here_takes_over() {
         mouse(MOUSEEVENTF_MOVE, 1);
         by_place(0x64, 0);
         by_place(0x64, KEYEVENTF_KEYUP);
-        driver.step(1.0, 0.0);
+        // Also while the mouse of the other computer never rests.
+        for step in [3.0, -3.0].repeat(50) {
+            driver.step(step, 0.0);
+        }
         driver.done();
         println!("{hand}");
         uses();
