@@ -1,5 +1,20 @@
 # What is new in Weave
 
+## Next
+
+**What the app tells you**
+
+- The map says in a few words why something does not work although the devices are connected. What lies with this computer stands once, below it:
+  "Scroll Lock is on", "Your desktop asks". Before, that stood only on the page of the device.
+- While another computer controls this one, its name stands below this computer, "Used by MacBook", and the frame of its screen has the colour of the
+  MacBook. A press on it shows how to take it back.
+- A device that is connected while nothing of it is turned on has a green ring instead of a green dot, and "Nothing is on" below its name.
+- The last page of connecting says that you can close the app and Weave goes on, and offers to start it when you log in.
+- Where a computer stands, and "Forget this device", are now on the page of the device. Before, both were behind the pen "Name and colour".
+- When nothing is found, the app also shows the address of this computer, to type on the other one. On Linux it names the firewall as a possible reason.
+- The page with the code shows how much time is left.
+- "Quit Weave" says that this computer cannot be reached then.
+
 ## 0.2.2
 
 **Your own computer is yours**
@@ -35,19 +50,6 @@
 - With GNOME and two screens, its pointer comes in at the right height. Before, it could be too low, or on the other screen.
 - GNOME and KDE ask again after a part of the desktop has restarted, if you had said yes without keeping it. Then the other computer gets back over the
   edge, too.
-
-**What the app tells you**
-
-- The map says in a few words why something does not work although the devices are connected. What lies with this computer stands once, below it:
-  "Scroll Lock is on", "Your desktop asks". Before, that stood only on the page of the device.
-- While another computer controls this one, its name stands below this computer, "Used by MacBook", and the frame of its screen has the colour of the
-  MacBook. A press on it shows how to take it back.
-- A device that is connected while nothing of it is turned on has a green ring instead of a green dot, and "Nothing is on" below its name.
-- The last page of connecting says that you can close the app and Weave goes on, and offers to start it when you log in.
-- Where a computer stands, and "Forget this device", are now on the page of the device. Before, both were behind the pen "Name and colour".
-- When nothing is found, the app also shows the address of this computer, to type on the other one. On Linux it names the firewall as a possible reason.
-- The page with the code shows how much time is left.
-- "Quit Weave" says that this computer cannot be reached then.
 
 **When you send files**
 
