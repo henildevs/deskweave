@@ -860,7 +860,7 @@ fn cmd_send(sock_path: &Path, args: &[&str]) -> Result<(), Stop> {
         all if all.iter().any(is_folder) => format!("{} items", all.len()),
         all => format!("{} files", all.len()),
     };
-    let args = json!({ "id": id, "paths": paths, "urls": urls });
+    let args = json!({ "id": id, "paths": paths, "urls": urls, "wait": wait });
     let result = call_daemon(sock_path, "send", &args)?;
     match result["transfer"].as_u64() {
         None => println!("sent"),

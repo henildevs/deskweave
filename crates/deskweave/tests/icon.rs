@@ -606,6 +606,304 @@ fn an_answer_that_is_not_from_the_service_opens_nothing() {
     assert!(!log.exists());
 }
 
+/// The file manager of the test: the files that it is to show, and what lets it come to the front.
+#[cfg(feature = "files")]
+fn shown_files(desktop: &Desktop, press: impl FnOnce()) -> (Vec<String>, String) {
+    let files = shown_files_in(desktop, Duration::from_secs(10), press);
+    files.expect("nobody asked")
+}
+
+/// `None`: it was not asked for so long after `press`.
+#[cfg(feature = "files")]
+fn shown_files_in(
+    desktop: &Desktop,
+    limit: Duration,
+    press: impl FnOnce(),
+) -> Option<(Vec<String>, String)> {
+    use zbus::export::futures_core::Stream;
+    let runtime = runtime();
+    let bus = runtime.block_on(connect(&desktop.address()));
+    let bus = bus.expect("the bus");
+    let mut calls = zbus::MessageStream::from(&bus);
+    let name = bus.request_name("org.freedesktop.FileManager1");
+    runtime.block_on(name).expect("the name");
+    press();
+    let call = async {
+        loop {
+            let next = std::future::poll_fn(|cx| std::pin::Pin::new(&mut calls).poll_next(cx));
+            let message = next.await.expect("open");
+            let message = message.expect("a message");
+            if message.header().member().is_some_and(|m| m == "ShowItems") {
+                return message.body().deserialize().expect("files and a token");
+            }
+        }
+    };
+    let call = async { tokio::time::timeout(limit, call).await };
+    runtime.block_on(call).ok()
+}
+
+/// Empty files, which need no connection.
+#[cfg(feature = "files")]
+fn files_come(peer: &RawLinkPeer, names: &[&str]) {
+    for name in names {
+        let body = json!({ "filename": name, "numberOfFiles": names.len() });
+        let body = body.as_object().cloned().expect("a map");
+        peer.send(&Packet::new(packet::TYPE_SHARE, body));
+    }
+}
+
+/// A computer that is here, and pop-ups that come one third of a second after each other at the earliest.
+#[cfg(feature = "files")]
+fn with_files(desktop: &Desktop) -> (DaemonGuard, RawLinkPeer) {
+    with_files_and(desktop, &[])
+}
+
+#[cfg(feature = "files")]
+fn with_files_and(desktop: &Desktop, env: &[(&'static str, &str)]) -> (DaemonGuard, RawLinkPeer) {
+    let mut options = options(desktop);
+    let env = env.iter().map(|(key, value)| (*key, (*value).to_owned()));
+    options.env.extend(env);
+    options.env.push(("DESKWEAVE_AWAY_MS", "500".to_owned()));
+    let daemon = DaemonGuard::start(options);
+    let peer = RawLinkPeer::connect_and_pair(&daemon, &"a".repeat(32), "Desk");
+    thread::sleep(A_MOMENT);
+    (daemon, peer)
+}
+
+#[test]
+#[cfg(feature = "files")]
+fn files_that_came_have_one_pop_up_that_shows_them() {
+    let desktop = Desktop::start(PLASMA);
+    let (daemon, peer) = with_files(&desktop);
+    files_come(&peer, &["a b.txt", "2", "3"]);
+    let first = desktop.wait_for(1);
+    let say = (&*first.title, &*first.body);
+    assert_eq!(say, ("3 files are in Downloads", "From Desk."));
+    assert_eq!(first.actions, ["show", "Show in folder"]);
+    assert!(
+        !first.transient && first.urgency == 1,
+        "it can be read later"
+    );
+    let press = |id: u32| {
+        wait_until("the press counts", || {
+            desktop.press(id, "show");
+            desktop.closed().last() == Some(&id)
+        });
+    };
+    let folder = daemon.tmp.path().join("Downloads");
+    let (files, _) = shown_files(&desktop, || press(first.id));
+    let at = |name: &str| format!("file://{}/{name}", folder.display());
+    assert_eq!(files, ["a%20b.txt", "2", "3"].map(at));
+
+    // Soon after each other, they share one. And the next one takes its place.
+    thread::sleep(A_MOMENT);
+    files_come(&peer, &["4"]);
+    let second = desktop.wait_for(2);
+    assert_eq!(second.title, "1 file is in Downloads");
+    files_come(&peer, &["5"]);
+    files_come(&peer, &["6", "7"]);
+    let third = desktop.wait_for(3);
+    assert_eq!(third.title, "3 files are in Downloads");
+    wait_until("the one before goes", || {
+        desktop.closed().contains(&second.id)
+    });
+
+    // The folder is gone by now.
+    fs::remove_dir_all(&folder).expect("remove");
+    press(third.id);
+    assert_eq!(
+        desktop.wait_for(4).title,
+        "The folder is not there any more"
+    );
+}
+
+/// A program sends fifty, each for itself. That is one word at the end.
+#[test]
+#[cfg(feature = "files")]
+fn fifty_files_after_each_other_have_one_pop_up() {
+    let desktop = Desktop::start(PLASMA);
+    let mut options = options(&desktop);
+    // One second of quiet, and five between two pop-ups.
+    options.env.push(("DESKWEAVE_AWAY_MS", "7500".to_owned()));
+    let daemon = DaemonGuard::start(options);
+    let peer = RawLinkPeer::connect_and_pair(&daemon, &"a".repeat(32), "Desk");
+    for n in 0..50 {
+        files_come(&peer, &[&n.to_string()]);
+        thread::sleep(Duration::from_millis(150));
+    }
+    let shown = desktop.wait_for(1);
+    assert_eq!(shown.title, "50 files are in Downloads");
+    thread::sleep(Duration::from_secs(2));
+    assert_eq!(titles(&desktop).len(), 1);
+}
+
+#[test]
+#[cfg(feature = "files")]
+fn a_sender_that_stops_is_told_with_what_is_here() {
+    let desktop = Desktop::start(PLASMA);
+    let mut options = options(&desktop);
+    options.env.push(("DESKWEAVE_AWAY_MS", "500".to_owned()));
+    options
+        .env
+        .push(("DESKWEAVE_FILES_BATCH_GAP_MS", "300".to_owned()));
+    let daemon = DaemonGuard::start(options);
+    let peer = RawLinkPeer::connect_and_pair(&daemon, &"a".repeat(32), "Desk");
+    for name in ["1", "2"] {
+        let body = json!({ "filename": name, "numberOfFiles": 5 });
+        let body = body.as_object().cloned().expect("a map");
+        peer.send(&Packet::new(packet::TYPE_SHARE, body));
+    }
+    let shown = desktop.wait_for(1);
+    let why = "From Desk. 3 have not come. The connection broke off, or it was stopped there.";
+    assert_eq!((&*shown.title, &*shown.body), ("2 of 5 files arrived", why));
+    assert_eq!(shown.actions, ["show", "Show in folder"]);
+}
+
+/// Whoever was away finds what is missing, also when other files came later from elsewhere.
+#[test]
+#[cfg(feature = "files")]
+fn each_device_has_its_own_pop_up_and_one_about_missing_files_stays() {
+    let desktop = Desktop::start(PLASMA);
+    let mut options = options(&desktop);
+    for (name, value) in [("AWAY", "500"), ("FILES_BATCH_GAP", "300")] {
+        let name = format!("DESKWEAVE_{name}_MS");
+        options.env.push((name.leak(), value.to_owned()));
+    }
+    let daemon = DaemonGuard::start(options);
+    let [desk, studio] = [("a", "Desk"), ("b", "Studio")]
+        .map(|(id, name)| RawLinkPeer::connect_and_pair(&daemon, &id.repeat(32), name));
+    let body = json!({ "filename": "1", "numberOfFiles": 3 });
+    let body = body.as_object().cloned().expect("a map");
+    desk.send(&Packet::new(packet::TYPE_SHARE, body));
+    let missing = desktop.wait_for(1);
+    assert_eq!(missing.title, "1 of 3 files arrived");
+    // Both at once: two that came from one, and one from the other.
+    files_come(&desk, &["2", "3"]);
+    files_come(&studio, &["4"]);
+    desktop.wait_for(3);
+    let shown = desktop.shown();
+    let mut says: Vec<_> = shown.iter().map(|p| (&*p.title, &*p.body)).collect();
+    says.remove(0);
+    says.sort_unstable();
+    let one = ("1 file is in Downloads", "From Studio.");
+    let two = ("2 files are in Downloads", "From Desk.");
+    assert_eq!(says, [one, two]);
+    wait_until("the first of the others goes", || {
+        desktop.closed().len() == 1
+    });
+    assert!(!desktop.closed().contains(&missing.id));
+    // They do not become more and more.
+    for n in 0..4 {
+        let body = json!({ "filename": format!("x{n}"), "numberOfFiles": 3 });
+        let body = body.as_object().cloned().expect("a map");
+        studio.send(&Packet::new(packet::TYPE_SHARE, body));
+        desktop.wait_for(4 + n);
+    }
+    wait_until("the oldest goes", || desktop.closed().contains(&missing.id));
+}
+
+/// A slow sender goes on: that some are missing is not true any more then.
+#[test]
+#[cfg(feature = "files")]
+fn what_was_missing_and_comes_after_all_is_told_anew() {
+    let desktop = Desktop::start(PLASMA);
+    let mut options = options(&desktop);
+    for (name, value) in [("AWAY", "500"), ("FILES_BATCH_GAP", "300")] {
+        let name = format!("DESKWEAVE_{name}_MS");
+        options.env.push((name.leak(), value.to_owned()));
+    }
+    let daemon = DaemonGuard::start(options);
+    let desk = RawLinkPeer::connect_and_pair(&daemon, &"a".repeat(32), "Desk");
+    let send = |name: &str| {
+        let body = json!({ "filename": name, "numberOfFiles": 3, "totalPayloadSize": 9 });
+        let body = body.as_object().cloned().expect("a map");
+        desk.send(&Packet::new(packet::TYPE_SHARE, body));
+    };
+    send("1");
+    let missing = desktop.wait_for(1);
+    assert_eq!(missing.title, "1 of 3 files arrived");
+    send("2");
+    send("3");
+    assert_eq!(desktop.wait_for(2).title, "3 files are in Downloads");
+    wait_until("the old one goes", || desktop.closed() == [missing.id]);
+}
+
+/// The app says it itself then.
+#[test]
+#[cfg(feature = "files")]
+fn while_the_app_is_in_front_no_pop_up_tells_of_files() {
+    let desktop = Desktop::start(PLASMA);
+    let (daemon, peer) = with_files(&desktop);
+    let window = Watcher::start(&daemon, json!({ "window": true }));
+    call(&daemon, "front", json!({ "on": true }));
+    files_come(&peer, &["1"]);
+    thread::sleep(Duration::from_secs(1));
+    assert_eq!(titles(&desktop).len(), 0);
+    call(&daemon, "front", json!({ "on": false }));
+    files_come(&peer, &["2", "3"]);
+    assert_eq!(desktop.wait_for(1).title, "2 files are in Downloads");
+    // It ended while it was in front.
+    call(&daemon, "front", json!({ "on": true }));
+    drop(window);
+    thread::sleep(A_MOMENT);
+    files_come(&peer, &["4"]);
+    assert_eq!(desktop.wait_for(2).title, "1 file is in Downloads");
+}
+
+#[test]
+#[cfg(feature = "files")]
+fn files_that_did_not_get_there_are_told_once() {
+    let desktop = Desktop::start(PLASMA);
+    // So the link ends before the file is offered. Behind an offer the computer waits for the link to come back.
+    let slow = [("DESKWEAVE_DISK_DELAY_MS", "100")];
+    let (daemon, mut peer) = with_files_and(&desktop, &slow);
+    let file = daemon.tmp.path().join("a.txt");
+    fs::write(&file, "text").expect("write");
+    // Nobody fetches it, and then the computer goes. That is told after it, without the files.
+    call(&daemon, "send", json!({ "id": peer.id, "paths": [file] }));
+    peer.hang_up();
+    let gone = "To Desk. The connection broke off, or it was stopped there.";
+    let first = desktop.wait_for(1);
+    assert_eq!((&*first.title, &*first.body), ("1 file was not sent", gone));
+    let second = desktop.wait_for(2);
+    let say = (&*second.title, &*second.body);
+    assert_eq!(say, ("“Desk” is not here any more", ""));
+
+    // It cannot begin. The menu of the file manager does not hear that, but the terminal and the app do.
+    let send = |wait: serde_json::Value| {
+        let mut args = json!({ "id": peer.id, "paths": [file, daemon.tmp.path()] });
+        if !wait.is_null() {
+            args["wait"] = wait;
+        }
+        let args = args.as_object().cloned().expect("a map");
+        assert!(daemon.ipc_call("send", args).error.is_some());
+    };
+    send(json!(true));
+    send(json!(null));
+    thread::sleep(Duration::from_secs(1));
+    assert_eq!(titles(&desktop).len(), 2);
+    send(json!(false));
+    let third = desktop.wait_for(3);
+    let say = (&*third.title, &*third.body);
+    assert_eq!(
+        say,
+        (
+            "The 2 files and folders were not sent",
+            "To Desk. It is not connected."
+        )
+    );
+
+    // The terminal waits, and says it.
+    peer.connect_again(&daemon);
+    assert_eq!(desktop.wait_for(4).title, "“Desk” is connected");
+    let args = json!({ "id": peer.id, "paths": [file], "wait": true });
+    call(&daemon, "send", args);
+    peer.hang_up();
+    let last = desktop.wait_for(5);
+    let say = (&*last.title, &*last.body);
+    assert_eq!(say, ("“Desk” is not here any more", ""));
+}
+
 /// Files that another computer drags over the edge. These tests need a screen that can be controlled, so
 /// `scripts/desktop-tests.sh` runs them.
 #[cfg(feature = "drag")]
@@ -700,40 +998,6 @@ mod dragged {
         let shown = about_files(desktop);
         let first = shown.iter().find(|s| s.id == it.id).expect("it is there");
         (first.replaces, &first.title) == (0, &it.title)
-    }
-
-    /// The file manager of the test: the files that it is to show, and what lets it come to the front.
-    fn shown_files(desktop: &Desktop, press: impl FnOnce()) -> (Vec<String>, String) {
-        let files = shown_files_in(desktop, Duration::from_secs(10), press);
-        files.expect("nobody asked")
-    }
-
-    /// `None`: it was not asked for so long after `press`.
-    fn shown_files_in(
-        desktop: &Desktop,
-        limit: Duration,
-        press: impl FnOnce(),
-    ) -> Option<(Vec<String>, String)> {
-        use zbus::export::futures_core::Stream;
-        let runtime = runtime();
-        let bus = runtime.block_on(connect(&desktop.address()));
-        let bus = bus.expect("the bus");
-        let mut calls = zbus::MessageStream::from(&bus);
-        let name = bus.request_name("org.freedesktop.FileManager1");
-        runtime.block_on(name).expect("the name");
-        press();
-        let call = async {
-            loop {
-                let next = std::future::poll_fn(|cx| std::pin::Pin::new(&mut calls).poll_next(cx));
-                let message = next.await.expect("open");
-                let message = message.expect("a message");
-                if message.header().member().is_some_and(|m| m == "ShowItems") {
-                    return message.body().deserialize().expect("files and a token");
-                }
-            }
-        };
-        let call = async { tokio::time::timeout(limit, call).await };
-        runtime.block_on(call).ok()
     }
 
     #[test]
@@ -993,8 +1257,10 @@ mod dragged {
         });
         // Longer than a drop may need to begin.
         thread::sleep(Duration::from_secs(11));
-        let shown = about_files(&desktop);
-        assert_eq!(shown.len(), told, "{:?}", shown.last());
+        // Only the others are told, which nobody dragged.
+        for shown in &about_files(&desktop)[told..] {
+            assert!(shown.title.ends_with("in Downloads"), "{shown:?}");
+        }
         enter(&peer, 2, 1);
         let_go(&peer, 2, 1);
         file(&peer, "c", 1);
@@ -1046,6 +1312,16 @@ mod dragged {
 
     #[test]
     fn dragged_files_that_do_not_arrive_say_why() {
+        one_of_three_fails(false);
+    }
+
+    #[test]
+    fn dragged_files_that_go_on_after_one_has_failed() {
+        one_of_three_fails(true);
+    }
+
+    /// `is_late`: the third one is announced when the second one has failed, and that is said already.
+    fn one_of_three_fails(is_late: bool) {
         if is_skipped() {
             return;
         }
@@ -1057,23 +1333,33 @@ mod dragged {
         enter(&peer, 1, 3);
         let hover = wait_for(&desktop, "3 files from Stbudio", HOVER);
         let_go(&peer, 1, 3);
-        file(&peer, "a", 3);
+        // With the size of all: without it nobody knows of a late one whether it belongs to them.
+        let of_three =
+            |name: &str| json!({ "filename": name, "numberOfFiles": 3, "totalPayloadSize": 5 });
+        say(&peer, packet::TYPE_SHARE, of_three("a"));
         // The second one cannot be fetched: it has no port. The third one comes all the same.
         let mut packet = Packet::ping(None);
         packet.packet_type = packet::TYPE_SHARE.to_owned();
-        let body = json!({ "filename": "b", "numberOfFiles": 3 });
-        packet.body = body.as_object().cloned().expect("a map");
+        packet.body = of_three("b").as_object().cloned().expect("a map");
         packet.payload_size = Some(5);
         peer.send(&packet);
-        file(&peer, "c", 3);
-        let why = "From Stbudio. Something went wrong on the way.";
-        let end = wait_for(&desktop, "Not all of the 3 files arrived", why);
+        if is_late {
+            let why = "From Stbudio. 2 did not. Something went wrong on the way.";
+            wait_for(&desktop, "1 of 3 files arrived", why);
+        }
+        say(&peer, packet::TYPE_SHARE, of_three("c"));
+        let why = "From Stbudio. 1 did not. Something went wrong on the way.";
+        let end = wait_for(&desktop, "2 of 3 files arrived", why);
         assert_eq!(end.id, hover.id);
         assert_eq!(
             end.actions,
             ["show", "Show in folder"],
             "the one that is here"
         );
+        // The third one goes on as a transfer of its own, but it is told already: no second pop-up is about it.
+        thread::sleep(Duration::from_secs(4));
+        let shown = about_files(&desktop);
+        assert!(shown.iter().all(|s| s.id == hover.id), "{shown:?}");
         // The next drag has its own: GNOME may have kept the first one back, and then shows no change of it.
         enter(&peer, 2, 1);
         let body = "Let go to put it into Downloads.";
@@ -1291,12 +1577,16 @@ mod dragged {
         peer.hang_up();
         let begin = Instant::now();
         loop {
-            let last = about_files(&desktop).pop().expect("one");
-            if last.title == "Not all of the 3 files arrived" {
-                assert_eq!(last.actions, ["show", "Show in folder"]);
+            let shown = about_files(&desktop);
+            let end = shown.iter().position(|s| s.title == "1 of 3 files arrived");
+            if let Some(end) = end {
+                assert_eq!(shown[end].actions, ["show", "Show in folder"]);
+                // First the files, and only then that the computer has gone.
+                let is_gone = |s: &Shown| s.title.ends_with("is not here any more");
+                assert!(!shown[..end].iter().any(is_gone), "{shown:?}");
                 break;
             }
-            assert!(begin.elapsed() < Duration::from_secs(40), "{last:?}");
+            assert!(begin.elapsed() < Duration::from_secs(40), "{shown:?}");
             thread::sleep(Duration::from_millis(50));
         }
     }
@@ -1378,12 +1668,14 @@ mod dragged {
         wait_until("the file is here", || {
             call(&daemon, "files", json!({}))["transfers"][0]["state"] == "done"
         });
-        // With both rights the next one is shown, and nothing was before it.
+        // It came like any other file.
+        wait_for(&desktop, "1 file is in Downloads", "From Stbudio.");
+        // With both rights the next one is shown, and nothing else was before it.
         no_mouse.choose(&daemon, "allow", &["be-controlled"]);
         enter(&no_mouse, 1, 7);
         wait_for(&desktop, "7 files from Stbudio", HOVER);
         let shown = about_files(&desktop);
-        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert_eq!(shown.len(), 2, "{shown:?}");
     }
 
     #[test]
@@ -1416,7 +1708,9 @@ mod dragged {
         assert!(shown.len() as u128 <= 4 * drags, "{shown:?}");
         assert!(titles.len() as u128 <= drags, "{titles:?} of {drags}");
         let ids: std::collections::HashSet<_> = shown.iter().map(|s| s.id).collect();
-        assert!(ids.len() as u128 <= drags, "one for each");
+        // And each 10 s one about those of so many that no drag is known for any more.
+        let others = 1 + begin.elapsed().as_millis() / 10_000;
+        assert!(ids.len() as u128 <= drags + others, "one for each");
     }
 
     #[test]
