@@ -5,27 +5,11 @@
 # Usage: kde-desktop-test.sh <folder of the programs> [rounds]. Needs Docker, and `modprobe vgem`: a graphics card without a
 # picture, or KWin finds nothing to draw with.
 set -euo pipefail
-if [[ $1 != inside ]]; then
-  # Fedora 45 has the newest KDE of all distributions, and the packages are always the newest ones. The image is always the same
-  # one, as it runs with all rights. The third is a second place for it.
-  one=fedora@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
-  for image in ${IMAGE:-"$one" "$one" quay.io/fedora/fedora@sha256:d6fed9d867dfa666f09fb8b1a2447b8e80bc63fefd59c6b2e1860232f19605e3}; do
-    if timeout 120 docker pull -q "$image"; then break; fi
-  done
-  exec docker run --rm --init --privileged --shm-size 1g -v "$(cd "$1" && pwd):/weave:ro" -v "$(cd "$(dirname "$0")" && pwd):/scripts:ro" \
-    "$image" timeout --kill-after 10 "${LIMIT:-420}" bash /scripts/kde-desktop-test.sh inside "${2:-3}"
-fi
-packages=(dbus-daemon dbus-tools procps-ng python3 xorg-x11-server-Xvfb libX11 libXtst kwin libglvnd-gles libglvnd-egl mesa-libEGL mesa-libgbm mesa-dri-drivers
-  qt6-qtwayland xdg-desktop-portal xdg-desktop-portal-kde pipewire dejavu-sans-fonts xkeyboard-config)
-install() {
-  timeout 100 dnf -qy "$@" install --setopt=install_weak_deps=False --setopt=retries=10 "${packages[@]}" > /tmp/dnf.log 2>&1
-}
-# The third try does without the list of mirrors. Without KDE the test fails.
-install || install --refresh || {
-  find /usr/share/dnf5/repos.d /etc/yum.repos.d -name 'fedora*.repo' -exec \
-    sed -i 's/^metalink=/#&/; s|^#baseurl=http://download.example/|baseurl=https://dl.fedoraproject.org/|' {} + 2> /dev/null
-  install --refresh --disable-repo='*openh264'
-} || { tail /tmp/dnf.log; exit 1; }
+# shellcheck source=scripts/fedora.sh
+. "$(dirname "$0")/fedora.sh"
+if [[ $1 != inside ]]; then in_fedora "$1" "${2:-3}"; fi
+install dbus-daemon dbus-tools procps-ng python3 xorg-x11-server-Xvfb libX11 libXtst kwin libglvnd-gles libglvnd-egl mesa-libEGL mesa-libgbm mesa-dri-drivers \
+  qt6-qtwayland xdg-desktop-portal xdg-desktop-portal-kde pipewire dejavu-sans-fonts xkeyboard-config
 rpm -q kwin xdg-desktop-portal xdg-desktop-portal-kde
 export HOME=/tmp/home XDG_RUNTIME_DIR=/tmp/run TRY_DIR=/tmp/try XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=KDE
 mkdir -m 700 "$HOME" "$XDG_RUNTIME_DIR" "$TRY_DIR"

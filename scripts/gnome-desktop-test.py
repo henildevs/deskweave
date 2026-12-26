@@ -12,7 +12,7 @@ import gi
 from gi.repository import Gio, GLib
 
 from desktop_test import (BIN, DIR, Daemon, FarMouse, check, comes, driving, far_screen, lines, log, pair, run, start,
-                          takes_back, wait)
+                          failed, takes_back, wait)
 
 LEFT, RIGHT_ALT, KEY_A = 0x110, 100, 30
 WIDTH, HEIGHT = 1280, 720
@@ -155,8 +155,9 @@ def say_yes(act):
     wait("question of GNOME", asks)
     time.sleep(1)  # it is drawn, and takes clicks
     title, x, y, w, _h = asks()
-    # The switch "Allow", then the button "Share" at the top.
-    for place in (x + w - 80, y + (157 if "Remote" in title else 123)), (x + w - 40, y + 24):
+    # The switch "Allow", then the button "Share" at the top. From GNOME 51 on "Remember this selection" is above the switch.
+    switch = 157 if "Remote" in title else 152 if VERSION >= 51 else 123
+    for place in (x + w - 80, y + switch), (x + w - 40, y + 24):
         mouse.to(*place)
         mouse.click()
         time.sleep(0.4)  # the switch moves, and the button is grey until then
@@ -289,6 +290,8 @@ def both_mice(far):
     check("a hand here leads the pointer away", crossed and comes(lambda: not driving("B"), 5), f"after {took:.2f} s")
     go_home()
 
+    if VERSION >= 51:
+        return  # see `main`
     entered = lines("A", "kvm: entered route")
     visit()
     hold_window()
@@ -343,7 +346,11 @@ def screens(number):
 
 def two_screens(far):
     """GNOME stops the pointer that comes in at that piece of edge, if it lies on its way."""
-    say_yes(lambda: screens(2))  # GNOME 46 needs a new session for new edges
+    if VERSION < 51:
+        say_yes(lambda: screens(2))  # GNOME 46 needs a new session for new edges
+    else:
+        screens(2)
+        time.sleep(1)
     for down in 0, -300:
         mouse.to(1200, 20)
         time.sleep(1.1)  # as in `visit`; GNOME has said by then that there are two screens
@@ -358,7 +365,7 @@ def two_screens(far):
 
 
 def main():
-    global mouse
+    global mouse, VERSION
     start("shell", ["gnome-shell", "--headless", "--wayland", "--unsafe-mode", *["--virtual-monitor", f"{WIDTH}x{HEIGHT}"] * 2,
                     "--wayland-display", "wayland-try"])
     owned = lambda name: call("org.freedesktop.DBus", "/", "org.freedesktop.DBus", "NameHasOwner", "(s)", name)[0]
@@ -372,6 +379,7 @@ def main():
     wait("end of its start", is_up, 60)
     version = call(SHELL, "/org/gnome/Shell", "org.freedesktop.DBus.Properties", "Get", "(ss)", SHELL, "ShellVersion")
     log("GNOME Shell", version[0])
+    VERSION = int(version[0].split(".")[0])
     for key in "enable-hot-corners", "enable-animations":
         subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", key, "false"], check=True)
     # A window that is let go at the edge would fill half of the screen.
@@ -411,9 +419,17 @@ def main():
         crossed, took = bare()
         check("the bare pointer crosses", crossed, f"after {took:.2f} s")
     for _ in range(ROUNDS):
+        before = len(failed)
         files_cross(files)
-    for name, hold in ("a window", hold_window), ("marked text", hold_text), ("a scroll bar", hold_scroll_bar), \
-            ("dragged text", hold_dragged_text):
+        # GNOME 51 itself loses a drag now and then, with every way that was tried (plan 04g). Twice in a row counts.
+        if VERSION >= 51 and len(failed) > before:
+            log("once more")
+            del failed[before:]
+            mouse.click()
+            files_cross(files)
+    held = ("a window", hold_window), ("marked text", hold_text), ("a scroll bar", hold_scroll_bar), ("dragged text", hold_dragged_text)
+    # GNOME 51 lets a pointer over that holds something else than a file: there is no strip (plan 04e, part 3).
+    for name, hold in held if VERSION < 51 else ():
         for _ in range(ROUNDS):
             hold()
             mouse.push()

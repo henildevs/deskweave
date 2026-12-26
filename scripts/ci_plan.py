@@ -59,7 +59,8 @@ RULES = [
     (r"scripts/run-tests\.sh$", {"linux-tests", "macos-tests"}),
     (r"scripts/interop-kdeconnect\.sh$", {"interop"}),
     (r"scripts/interop-android\.sh$", {"android"}),
-    (r"scripts/((gnome|kde)-desktop-test\.(sh|py)|desktop_test\.py)$", {"gnome"}),  # this job tries KDE, too
+    (r"scripts/((gnome|kde)-desktop-test\.(sh|py)|desktop_test\.py|fedora\.sh)$", {"gnome"}),  # this job tries KDE, too
+    (r"scripts/newest-desktops\.sh$", set()),  # only a full run uses it
     (r"scripts/budget\.ps1$", {"windows", "windows-app"}),
     (r"scripts/windows-tests\.ps1$", {"windows-tests"}),
     # `windows` looks at their format, too.
@@ -165,7 +166,8 @@ def self_test():
         "scripts/interop-kdeconnect.sh": {"interop"},
         "scripts/interop-android.sh": {"android"},
         "scripts/gnome-desktop-test.sh": {"gnome"}, "scripts/gnome-desktop-test.py": {"gnome"},
-        "scripts/kde-desktop-test.sh": {"gnome"}, "scripts/kde-desktop-test.py": {"gnome"}, "scripts/desktop_test.py": {"gnome"},
+        "scripts/kde-desktop-test.sh": {"gnome"}, "scripts/kde-desktop-test.py": {"gnome"}, "scripts/desktop_test.py": {"gnome"}, "scripts/fedora.sh": {"gnome"},
+        "scripts/newest-desktops.sh": set(),
         "scripts/budget.ps1": {"windows", "windows-app"}, "scripts/windows-tests.ps1": {"windows-tests"},
         "crates/deskweave/src/windows_pipe.rs": WINDOWS, "crates/deskweave/tests/windows.rs": {"windows", "windows-tests"},
         "crates/deskweave-core/src/pipe.rs": WINDOWS, "crates/deskweave-core/tests/pipe.rs": {"windows", "windows-tests"},
@@ -258,7 +260,7 @@ def self_test():
     root = pathlib.Path(__file__).parent.parent
     workflow = (root / ".github/workflows/ci.yml").read_text()
     jobs = dict(re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", workflow.split("\njobs:\n")[1]))
-    always = {"plan", "deny", "macos-arm-tests", "macos-15-icon", "windows-arm-tests", "all-checks"}
+    always = {"plan", "deny", "macos-arm-tests", "macos-15-icon", "windows-arm-tests", "gnome-newest", "sway-newest", "all-checks"}
     assert set(jobs) - always == ALL, set(jobs) ^ always ^ ALL
     for job, ends in JOBS.items():
         uses = re.findall(r"^    if: fromJSON\(needs\.plan\.outputs\.todo\)\['([\w-]+)'\]$", jobs[job], re.M)
