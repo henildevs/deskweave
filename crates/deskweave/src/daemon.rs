@@ -406,6 +406,11 @@ async fn serve(
         .usable(features::FILES_RECEIVE)
         .or_else(|refusal| features.usable(features::FILES_SEND).map_err(|_| refusal))
         .map(|_| Files::start(user_cfg.files.clone(), cfg.payload_limits, &link_ctx));
+    // Also when the administrator has locked both, and nobody else looks after it.
+    #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+    if let Ok(desktop) = crate::kvm::again::Desktop::here() {
+        desktop.forget(&user_cfg.kvm);
+    }
     #[cfg(feature = "kvm")]
     let kvm = features
         .usable(features::KVM_RECEIVE)
@@ -418,14 +423,6 @@ async fn serve(
                 files.as_ref().ok().map(dragged_files),
             )
         });
-    // The administrator has locked both, so nobody else looks after it.
-    #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
-    if kvm.is_err()
-        && !features.is_paused()
-        && let Ok(desktop) = crate::kvm::again::Desktop::here()
-    {
-        desktop.forget(&Default::default());
-    }
     #[cfg(feature = "notifications")]
     notify::switch(
         &link_ctx,
@@ -493,7 +490,11 @@ async fn serve(
         ));
     }
 
-    {
+    // The network of a computer that runs the tests changes at any time. Not in the released program.
+    let is_deaf = cfg!(debug_assertions)
+        && cfg.test_mode
+        && std::env::var_os("DESKWEAVE_TEST_NETWORK").is_none();
+    if !is_deaf {
         let app_watch = Rc::clone(&app);
         tokio::task::spawn_local(netwatch::watch(initial_key_set, move |adapters, slept| {
             let app_inner = Rc::clone(&app_watch);

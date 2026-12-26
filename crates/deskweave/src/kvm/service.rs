@@ -50,12 +50,6 @@ impl KvmService {
         config: KvmConfig,
         #[cfg(feature = "drag")] files: Option<super::carry::Files>,
     ) -> Self {
-        #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
-        if !config.receive
-            && let Ok(token) = super::remote_desktop::Token::here()
-        {
-            token.leave_the_old_one();
-        }
         let (ctl_tx, ctl_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let (stop_tx, stop_rx) = oneshot::channel();

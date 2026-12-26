@@ -33,7 +33,7 @@ use deskweave_core::ipc::{self, Request, Response};
 use deskweave_core::paths;
 #[cfg(windows)]
 use deskweave_core::pipe::Pipe as UnixStream;
-use serde_json::{Map, Value};
+use serde_json::Value;
 use tempfile::TempDir;
 
 pub const DAEMON_BIN: &str = env!("CARGO_BIN_EXE_deskweaved");
@@ -74,6 +74,8 @@ pub struct DaemonOptions {
     pub mdns_port: Option<u16>,
     /// The icon in the panel. Off, so that its pop-ups are not in the way of other tests.
     pub icon: bool,
+    /// It hears of changes of the network and of waking up. Off, as they can come at any time.
+    pub hears_network: bool,
     pub log_filter: Option<String>,
     pub test_mode: bool,
     pub pair_timeout_ms: Option<u64>,
@@ -105,6 +107,7 @@ impl Default for DaemonOptions {
             mdns: false,
             mdns_port: None,
             icon: false,
+            hears_network: false,
             log_filter: None,
             test_mode: true,
             pair_timeout_ms: None,
@@ -198,6 +201,9 @@ impl DaemonGuard {
             cmd.env("DESKWEAVE_TEST_NO_CLIPBOARD", "1");
         }
 
+        if opts.hears_network {
+            cmd.env("DESKWEAVE_TEST_NETWORK", "1");
+        }
         if opts.discovery_targets_unset {
             cmd.env_remove("DESKWEAVE_DISCOVERY_TARGETS");
         } else {
@@ -329,7 +335,11 @@ impl DaemonGuard {
         output(&mut cmd)
     }
 
-    pub fn ipc_call(&self, cmd: &str, args: Map<String, Value>) -> Response {
+    /// `args`: an object, as `json!` or as a map.
+    pub fn ipc_call(&self, cmd: &str, args: impl Into<Value>) -> Response {
+        let Value::Object(args) = args.into() else {
+            panic!("{cmd}: the arguments are no object");
+        };
         let mut stream = UnixStream::connect(self.socket_path()).expect("connect ctl.sock");
         stream
             .set_read_timeout(Some(Duration::from_secs(5))) // as the CLI
@@ -397,6 +407,13 @@ impl DaemonGuard {
     pub fn wait_for_link(&self, id: &str) {
         wait_until("the device is connected", || {
             self.find_device(id).is_some_and(|d| d["connected"] == true)
+        });
+    }
+
+    pub fn wait_for_the_end_of_the_link(&self, id: &str) {
+        wait_until("the link ends", || {
+            self.find_device(id)
+                .is_some_and(|d| d["connected"] == false)
         });
     }
 

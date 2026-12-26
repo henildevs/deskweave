@@ -377,7 +377,7 @@ fn unpaired_peer_ping_is_dropped() {
     });
 }
 
-/// It is not read, but it gets an answer, and the link goes on.
+/// It is not kept, but it gets an answer, and the link goes on.
 #[test]
 fn a_long_line_of_an_unpaired_device_does_nothing() {
     let a = DaemonGuard::start(DaemonOptions::default());
@@ -412,7 +412,7 @@ fn a_long_line_of_an_unpaired_device_does_nothing() {
     #[cfg(target_os = "linux")]
     {
         let more = memory("VmHWM:").saturating_sub(before);
-        assert!(more < 2_000, "{more} KB more");
+        assert!(more < 700, "{more} KB more"); // not even the line itself
     }
 
     peer.pair(&a);

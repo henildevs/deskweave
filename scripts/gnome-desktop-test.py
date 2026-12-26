@@ -11,7 +11,8 @@ import time
 import gi
 from gi.repository import Gio, GLib
 
-from desktop_test import BIN, DIR, Daemon, FarMouse, check, comes, driving, far_screen, lines, log, pair, run, start, wait
+from desktop_test import (BIN, DIR, Daemon, FarMouse, check, comes, driving, far_screen, lines, log, pair, run, start,
+                          takes_back, wait)
 
 LEFT, RIGHT_ALT, KEY_A = 0x110, 100, 30
 WIDTH, HEIGHT = 1280, 720
@@ -142,10 +143,14 @@ class Mouse:
 
 
 def allow(daemon, *args):
-    """Allows it, and says yes to what GNOME asks then."""
+    env = {k: v for k, v in {**os.environ, **daemon.env}.items() if v is not None}
+    say_yes(lambda: subprocess.Popen([BIN + "/deskweave", *args], stdout=subprocess.DEVNULL, env=env)).wait(30)
+
+
+def say_yes(act):
+    """Does what GNOME asks about."""
     known = {w[0] for w in windows()}
-    asking = subprocess.Popen([BIN + "/deskweave", *args], stdout=subprocess.DEVNULL,
-                              env={k: v for k, v in {**os.environ, **daemon.env}.items() if v is not None})
+    done = act()
     asks = lambda: next((w for w in windows() if w[0] not in known and w[3] > 100), None)
     wait("question of GNOME", asks)
     time.sleep(1)  # it is drawn, and takes clicks
@@ -156,7 +161,7 @@ def allow(daemon, *args):
         mouse.click()
         time.sleep(0.4)  # the switch moves, and the button is grey until then
     wait("end of the question", lambda: frame(title) is None)
-    asking.wait(30)
+    return done
 
 
 def go_home():
@@ -298,6 +303,10 @@ def both_mice(far):
     check("and is let go", not still_held())
     far.push(20, lambda: not driving("B"))
 
+    entered = lines("A", "kvm: entered route")
+    visit()
+    takes_back(far, mouse.by)
+
 
 def height(far, y, down):
     """The pointer comes in at B where it left, goes on there, and comes home where it left B."""
@@ -323,9 +332,35 @@ def height(far, y, down):
     check("and comes home where it left B", not driving() and comes(lambda: abs(here() - left) < 0.01, 2), f"{left:.3f} {here():.3f}")
 
 
+def screens(number):
+    """With the second one a piece of the right edge of the first is left, above it."""
+    to = "org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig", "org.gnome.Mutter.DisplayConfig"
+    serial, monitors, *_ = call(*to, "GetCurrentState")
+    monitors.sort()
+    used = [(WIDTH * i, 100 * i, 1.0, 0, i == 0, [(m[0][0], m[1][0][0], {})]) for i, m in enumerate(monitors[:number])]
+    call(*to, "ApplyMonitorsConfig", "(uua(iiduba(ssa{sv}))a{sv})", serial, 1, used, {})
+    wait(f"{number} screens", lambda: js("global.display.get_n_monitors()") == number)
+
+
+def two_screens(far):
+    """GNOME stops the pointer that comes in at that piece of edge, if it lies on its way."""
+    say_yes(lambda: screens(2))  # GNOME 46 needs a new session for new edges
+    for down in 0, -300:
+        mouse.to(1200, 20)
+        time.sleep(1.1)  # as in `visit`; GNOME has said by then that there are two screens
+        far.by(0, down)
+        want = far.where() * (HEIGHT + 100 - 1)
+        entered = lines("A", "kvm: entered route")
+        far.push(-20, lambda: driving("B"))
+        wait("answer", lambda: lines("A", "kvm: entered route") > entered)
+        there = lambda: mouse.where()[0] >= WIDTH and abs(mouse.where()[1] - want) < 9
+        check("with two screens it comes in where it left", comes(there, 2), (mouse.where(), round(want)))
+        far.push(20, lambda: not driving("B"))
+
+
 def main():
     global mouse
-    start("shell", ["gnome-shell", "--headless", "--wayland", "--unsafe-mode", "--virtual-monitor", f"{WIDTH}x{HEIGHT}",
+    start("shell", ["gnome-shell", "--headless", "--wayland", "--unsafe-mode", *["--virtual-monitor", f"{WIDTH}x{HEIGHT}"] * 2,
                     "--wayland-display", "wayland-try"])
     owned = lambda name: call("org.freedesktop.DBus", "/", "org.freedesktop.DBus", "NameHasOwner", "(s)", name)[0]
     wait("GNOME Shell", lambda: owned(SHELL) and owned("org.gnome.Mutter.InputCapture") and owned(REMOTE), 60)
@@ -342,6 +377,7 @@ def main():
         subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", key, "false"], check=True)
     # A window that is let go at the edge would fill half of the screen.
     subprocess.run(["gsettings", "set", "org.gnome.mutter", "edge-tiling", "false"], check=True)
+    screens(1)
     js("Main.overview.hide(); 1")
     wait("desktop", lambda: not js("Main.overview.visible"))
     env = {name: js(f"imports.gi.GLib.getenv('{name}')") or "" for name in ("DISPLAY", "XAUTHORITY")}
@@ -399,6 +435,7 @@ def main():
         both_mice(far)
     crossed, took = bare()
     check("the bare pointer still crosses", crossed, f"after {took:.2f} s")
+    two_screens(far)
     a.process.terminate()
     a.process.wait(10)
     a.start()

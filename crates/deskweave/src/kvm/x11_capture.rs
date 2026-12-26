@@ -6,16 +6,22 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::os::fd::{AsRawFd, RawFd};
+use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 use log::debug;
 use tokio::io::unix::AsyncFd;
-use x11rb::connection::Connection;
+use x11rb::connection::{Connection, SequenceNumber};
+use x11rb::cookie::Cookie;
+use x11rb::errors::ReplyError;
+use x11rb::protocol::shape::{ConnectionExt as _, SK};
 use x11rb::protocol::xfixes::{self, BarrierDirections};
 use x11rb::protocol::xinput::{self, DeviceClassData, Fp3232, ValuatorMode, XIEventMask};
 use x11rb::protocol::xproto::{
-    ConnectionExt as _, CreateWindowAux, EventMask, GrabMode, GrabStatus, KeyButMask, ModMask,
-    NotifyMode, Window, WindowClass,
+    AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConnectionExt as _, CreateNotifyEvent,
+    CreateWindowAux, DestroyNotifyEvent, EventMask, GetGeometryReply, GetInputFocusReply, GrabMode,
+    GrabStatus, KeyButMask, MapNotifyEvent, MapState, ModMask, NotifyDetail, NotifyMode,
+    UnmapNotifyEvent, Window, WindowClass,
 };
 use x11rb::protocol::{Event, randr};
 use x11rb::rust_connection::RustConnection;
@@ -25,14 +31,20 @@ use super::crossing::{Held, desktop, landing_point, outer_edges, position};
 use super::lane::{EventKind, ScrollAxis};
 use super::receiver::{Edge, ScreenRect};
 use super::x11::{monitors, whole_screen};
+use crate::features::Reason;
 
 const GRAB_RETRIES: u32 = 5;
 const GRAB_RETRY_GAP: Duration = Duration::from_millis(10);
 /// The longest wait for the user to let go of the keys and buttons held when control returns.
 const RELEASE_WAIT: Duration = Duration::from_secs(3);
+/// When a window closes, no window may have the focus until the window manager gives it to another one. That takes some ms.
+const FOCUS_MOVES: Duration = Duration::from_millis(100);
+/// So long the pointer stays at home for a lock screen: those that try again for the input do so within a second.
+const MAKES_WAY: Duration = Duration::from_secs(2);
 /// evdev code + 8.
 const SCROLL_LOCK: u8 = 78;
 const X11_KEYCODE_OFFSET: u32 = 8;
+const ALL_DEVICES: u16 = 0;
 const ALL_MASTERS: u16 = 1;
 
 /// All input is ours, from [`X11Capture::start`] until everything held is let go.
@@ -43,7 +55,7 @@ struct Grab {
     release_by: Option<Instant>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Device {
     /// Its motion is a place, not a distance: a tablet, or the pointer of a virtual machine.
     absolute: bool,
@@ -64,9 +76,61 @@ pub struct X11Capture {
     /// Time of the last release of Scroll Lock: a press at the same moment is a repeat.
     lock_released: u32,
     grab: Option<Grab>,
+    /// Who the window manager is, see [`Self::maker`].
+    manager: Option<u32>,
+    /// No window had the focus. When to find out why.
+    no_focus: Option<Instant>,
+    /// When the last window went away.
+    closed: Option<Instant>,
+    /// When the pointer came home for a lock screen.
+    made_way: Option<Instant>,
+    /// The window that kept the pointer here the last time. It says when it goes.
+    covered_by: Option<Window>,
+    /// While the input is ours.
+    locks: Option<Announcement>,
+    /// What is asked for, and the number of the question.
+    asked: VecDeque<(Question, SequenceNumber)>,
     raw: bool,
     devices: HashMap<u16, Device>,
     queue: VecDeque<Captured>,
+}
+
+enum Question {
+    Size(Window),
+    Focus,
+}
+
+type Announcement = Pin<Box<dyn Future<Output = ()>>>;
+
+/// Ends when the lock screen of KDE is about to come. It tries only for a short time to get the input, and has no window
+/// before that. On another desktop, or without a bus, this never ends.
+#[cfg(feature = "kvm-portal")]
+async fn kde_locks() {
+    use crate::dbus::{bus_path, connect, next, send, to_bus};
+    let listen = async {
+        let mut bus = connect(&bus_path()?).await?;
+        let rule = "type='signal',interface='org.kde.screensaver',member='AboutToLock'";
+        let rule = to_bus("AddMatch", &rule).map_err(|_| "no message")?;
+        send(&bus, &rule).await?;
+        while next(&mut bus)
+            .await?
+            .header()
+            .member()
+            .is_none_or(|m| m != "AboutToLock")
+        {}
+        Ok::<_, &str>(())
+    };
+    if let Err(e) = listen.await {
+        debug!("kvm: nobody says when the screen locks: {e}");
+        std::future::pending().await
+    }
+}
+
+/// The number of a question whose answer is read later. A cookie that is dropped throws the answer away.
+fn keep<R: x11rb::x11_utils::TryParse>(cookie: Cookie<'_, RustConnection, R>) -> SequenceNumber {
+    let number = cookie.sequence_number();
+    std::mem::forget(cookie);
+    number
 }
 
 fn text(e: impl std::fmt::Display) -> String {
@@ -107,6 +171,13 @@ impl X11Capture {
             lock_key: false,
             lock_released: 0,
             grab: None,
+            manager: None,
+            no_focus: None,
+            closed: None,
+            made_way: None,
+            covered_by: None,
+            locks: None,
+            asked: VecDeque::new(),
             raw: false,
             devices: HashMap::new(),
             queue: VecDeque::new(),
@@ -117,7 +188,10 @@ impl X11Capture {
 
     pub fn watch(&mut self, watch: &Watch) -> Result<(), String> {
         self.watch = watch.clone();
-        self.devices.clear();
+        // While driving they are known, see `start`.
+        if self.grab.is_none() {
+            self.devices.clear();
+        }
         self.update().map_err(text)
     }
 
@@ -180,12 +254,89 @@ impl X11Capture {
             mask: vec![mask],
         }];
         xinput::xi_select_events(&self.conn, self.root, &masks)?;
+        self.watch_windows(self.grab.is_some())?;
         self.conn.flush()
     }
 
-    /// Takes the pointer and the keyboard, hides the cursor and parks it in the middle.
-    pub async fn start(&mut self) -> Result<(), String> {
+    fn watch_windows(&self, yes: bool) -> Result<(), x11rb::errors::ConnectionError> {
+        let events = match yes {
+            true => EventMask::SUBSTRUCTURE_NOTIFY | EventMask::FOCUS_CHANGE,
+            false => EventMask::NO_EVENT,
+        };
+        let aux = ChangeWindowAttributesAux::new().event_mask(events);
+        self.conn.change_window_attributes(self.root, &aux)?;
+        Ok(())
+    }
+
+    /// Between two of its windows a lock screen does not have the input, but one of them covers the screen all the time.
+    fn cover(&self) -> Result<Option<Window>, ReplyError> {
+        let mut asked = Vec::new();
+        for window in self.conn.query_tree(self.root)?.reply()?.children {
+            let about = self.conn.get_window_attributes(window)?;
+            let it = self.conn.get_geometry(window)?;
+            let input = self.conn.shape_get_rectangles(window, SK::INPUT)?;
+            asked.push((window, about, it, input));
+        }
+        Ok(asked.into_iter().find_map(|(window, about, it, input)| {
+            // An error: the window is gone already.
+            let (about, it) = (about.reply().ok()?, it.reply().ok()?);
+            // Every click goes through it, as where a program draws on the screen. No lock screen lets that happen.
+            let is_open = input.reply().ok()?.rectangles.is_empty();
+            let is_cover = about.override_redirect
+                && about.map_state == MapState::VIEWABLE
+                && !is_open
+                && self.covers_a_screen(window, (it.x, it.y), (it.width, it.height));
+            is_cover.then_some(window)
+        }))
+    }
+
+    /// From now on this one says when it goes, and the one before it does not any more.
+    fn is_covered_by(&mut self, window: Option<Window>) -> Result<(), ReplyError> {
+        let old = std::mem::replace(&mut self.covered_by, window);
+        let old = old.map(|old| (old, EventMask::NO_EVENT));
+        let new = window.map(|new| (new, EventMask::STRUCTURE_NOTIFY));
+        for (window, events) in old.into_iter().chain(new) {
+            let aux = ChangeWindowAttributesAux::new().event_mask(events);
+            self.conn.change_window_attributes(window, &aux)?;
+        }
+        Ok(())
+    }
+
+    pub async fn start(&mut self) -> Result<(), Reason> {
         self.end_grab();
+        if self.made_way.is_some_and(|at| at.elapsed() < MAKES_WAY) {
+            return Err("the screen is about to lock".into());
+        }
+        let started = self.begin().await;
+        if started.is_err() {
+            self.end_grab();
+            let _ = self.select_events();
+        }
+        started
+    }
+
+    /// Takes the pointer and the keyboard, hides the cursor and parks it in the middle.
+    async fn begin(&mut self) -> Result<(), Reason> {
+        // While driving nothing may wait for the server: a program can hold it. So all that is needed is asked now.
+        self.manager = self.manager().unwrap_or_default();
+        self.devices.clear();
+        self.ask_devices(ALL_DEVICES)?;
+        // First to hear of new windows, then to look at those that are there: so none is missed.
+        self.watch_windows(true).map_err(text)?;
+        let cover = self.cover().map_err(text)?;
+        self.is_covered_by(cover).map_err(text)?;
+        if let Some(window) = cover {
+            let text_of_it = "a window covers the whole screen";
+            // One that went before it was asked to say so never will.
+            let about = self.conn.get_window_attributes(window).map_err(text)?;
+            let is_there = about
+                .reply()
+                .is_ok_and(|it| it.map_state == MapState::VIEWABLE);
+            return Err(match is_there {
+                true => Reason::new("covered", text_of_it),
+                false => text_of_it.into(),
+            });
+        }
         let window = self.conn.generate_id().map_err(text)?;
         let aux = CreateWindowAux::new()
             .override_redirect(1)
@@ -211,20 +362,21 @@ impl X11Capture {
         if !matches!(result, Ok(true)) {
             let _ = self.conn.destroy_window(window);
             let _ = self.conn.flush();
-            return Err(result.err().unwrap_or("another program has it".to_owned()));
+            return Err(result
+                .err()
+                .map_or("another program has it".into(), Reason::from));
         }
         self.grab = Some(Grab {
             window,
             release_by: None,
         });
-        self.devices.clear();
         self.queue.clear();
-        let hidden = xfixes::hide_cursor(&self.conn, self.root).map(drop);
-        let ready = hidden.and_then(|()| self.select_events());
-        if ready.is_err() {
-            self.end_grab();
+        #[cfg(feature = "kvm-portal")]
+        {
+            self.locks = Some(Box::pin(kde_locks()));
         }
-        ready.map_err(text)
+        let hidden = xfixes::hide_cursor(&self.conn, self.root).map(drop);
+        Ok(hidden.and_then(|()| self.select_events()).map_err(text)?)
     }
 
     /// Grabs both the pointer and the keyboard, or neither.
@@ -311,6 +463,12 @@ impl X11Capture {
     }
 
     fn end_grab(&mut self) {
+        self.no_focus = None;
+        self.locks = None;
+        for (_, asked) in self.asked.drain(..) {
+            // Dropped: nobody reads the answer.
+            drop(Cookie::<_, GetGeometryReply>::new(&self.conn, asked));
+        }
         let Some(grab) = self.grab.take() else {
             return;
         };
@@ -347,9 +505,26 @@ impl X11Capture {
         }
         self.conn.flush().map_err(text)?;
         let release_by = self.grab.as_ref().and_then(|g| g.release_by);
+        let no_focus = self.no_focus;
+        let locks = async {
+            match &mut self.locks {
+                Some(locks) => locks.await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
+            () = locks => self.make_way("the screen is about to lock"),
             ready = self.async_fd.readable() => ready.map_err(text)?.clear_ready(),
             () = super::service::wait_deadline(release_by) => self.end_grab(),
+            () = super::service::wait_deadline(no_focus) => {
+                self.no_focus = None;
+                if self.closed.is_some_and(|at| at.elapsed() < 2 * FOCUS_MOVES) {
+                    let number = keep(self.conn.get_input_focus().map_err(text)?);
+                    self.ask(Question::Focus, number)?;
+                } else {
+                    self.make_way("a program took the focus away");
+                }
+            }
         }
         Ok(())
     }
@@ -387,12 +562,54 @@ impl X11Capture {
             Event::KeyRelease(e) if e.detail == SCROLL_LOCK => self.lock_released = e.time,
             Event::FocusOut(e)
                 // While grabbed: the focus moved between other windows, and the input is still ours.
+                // By a grab: that is our own, which has just begun. A lock screen may leave the focus where it moves then.
                 if e.mode != NotifyMode::WHILE_GRABBED
+                    && e.mode != NotifyMode::GRAB
                     && self.driving()
                     && self.grab.as_ref().is_some_and(|g| g.window == e.event) =>
             {
                 self.queue
                     .push_back(Captured::Lost("another program took the input".into()));
+            }
+            // Some lock screens show their window only when they have the input, others make it long before.
+            Event::CreateNotify(CreateNotifyEvent {
+                window,
+                override_redirect: true,
+                x,
+                y,
+                width,
+                height,
+                ..
+            }) if self.grab.is_some()
+                && self.covers_a_screen(window, (x, y), (width, height)) =>
+            {
+                self.make_way("a window came up over the whole screen");
+            }
+            Event::MapNotify(MapNotifyEvent {
+                window,
+                override_redirect: true,
+                ..
+            }) if self.grab.is_some() => {
+                let number = keep(self.conn.get_geometry(window).map_err(text)?);
+                self.ask(Question::Size(window), number)?;
+            },
+            Event::ClientMessage(e)
+                if self.grab.as_ref().is_some_and(|g| g.window == e.window) =>
+            {
+                self.read_answer()?;
+            }
+            // Lock screens that do not get the input take the focus from every window, some for 2 ms only, and try again. It is
+            // the same when a window closes. So if one does, what counts is whether the focus is still gone a moment later.
+            Event::FocusIn(e) if self.driving() && e.detail == NotifyDetail::NONE => {
+                self.no_focus = Some(Instant::now() + FOCUS_MOVES);
+            }
+            Event::UnmapNotify(UnmapNotifyEvent { window, .. })
+            | Event::DestroyNotify(DestroyNotifyEvent { window, .. }) => {
+                self.closed = Some(Instant::now());
+                if self.covered_by == Some(window) {
+                    self.is_covered_by(None).map_err(text)?;
+                    self.queue.push_back(Captured::Uncovered);
+                }
             }
             Event::RandrScreenChangeNotify(_) | Event::RandrNotify(_) => {
                 self.monitors = monitors(&self.conn, self.root, self.screen);
@@ -402,6 +619,83 @@ impl X11Capture {
             _ => {}
         }
         Ok(())
+    }
+
+    /// For a lock screen, most likely. It needs the input now, so a key that is held does not count.
+    fn make_way(&mut self, why: &str) {
+        if self.driving() {
+            self.queue.push_back(Captured::Lost(why.into()));
+        }
+        self.made_way = Some(Instant::now());
+        self.end_grab();
+    }
+
+    /// While a program holds the server there is no answer, so nothing waits for one while driving. After the question comes a
+    /// message to our own window: when that is here, the answer is, too.
+    fn ask(&mut self, question: Question, number: SequenceNumber) -> Result<(), String> {
+        self.asked.push_back((question, number));
+        let Some(grab) = &self.grab else {
+            return Ok(());
+        };
+        let message = ClientMessageEvent::new(32, grab.window, AtomEnum::INTEGER, [0; 5]);
+        let none = EventMask::NO_EVENT;
+        let sent = self.conn.send_event(false, grab.window, none, message);
+        sent.map(drop).map_err(text)
+    }
+
+    fn read_answer(&mut self) -> Result<(), String> {
+        match self.asked.pop_front() {
+            Some((Question::Size(window), number)) => {
+                let answer = Cookie::<_, GetGeometryReply>::new(&self.conn, number);
+                // `None`: the window is gone already.
+                if let Some(it) = answer.reply_unchecked().map_err(text)?
+                    && self.covers_a_screen(window, (it.x, it.y), (it.width, it.height))
+                {
+                    self.make_way("a window came up over the whole screen");
+                }
+            }
+            Some((Question::Focus, number)) => {
+                let answer = Cookie::<_, GetInputFocusReply>::new(&self.conn, number);
+                let answer = answer.reply_unchecked().map_err(text)?;
+                if answer.is_some_and(|it| it.focus == x11rb::NONE) {
+                    self.make_way("a program took the focus away");
+                }
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
+    /// As that of a lock screen does. Only for windows that the window manager leaves alone, so not for a film. Menus and
+    /// hints are smaller, and the frames of a window manager and what the server makes for its effects do not count.
+    fn covers_a_screen(&self, window: Window, at: (i16, i16), size: (u16, u16)) -> bool {
+        let (x, y) = (i32::from(at.0), i32::from(at.1));
+        let (right, bottom) = (x + i32::from(size.0), y + i32::from(size.1));
+        let maker = self.maker(window);
+        maker != self.maker(self.root)
+            && Some(maker) != self.manager
+            && self.monitors.iter().any(|screen| {
+                let ends = |at: i32, len: u32| at.saturating_add_unsigned(len);
+                // xsecurelock leaves one pixel on each side.
+                x <= screen.x + 1
+                    && y <= screen.y + 1
+                    && right >= ends(screen.x, screen.width) - 1
+                    && bottom >= ends(screen.y, screen.height) - 1
+            })
+    }
+
+    /// The first bits of the number of a window say who made it.
+    fn maker(&self, window: Window) -> u32 {
+        window & !self.conn.setup().resource_id_mask
+    }
+
+    /// Who the window manager is.
+    fn manager(&self) -> Result<Option<u32>, ReplyError> {
+        let name = self.conn.intern_atom(false, b"_NET_SUPPORTING_WM_CHECK")?;
+        let (name, kind) = (name.reply()?.atom, AtomEnum::WINDOW);
+        let own = self.conn.get_property(false, self.root, name, kind, 0, 1)?;
+        let own = own.reply()?.value32().and_then(|mut id| id.next());
+        Ok(own.map(|window| self.maker(window)))
     }
 
     fn at_barrier(
@@ -483,24 +777,26 @@ impl X11Capture {
     }
 
     fn device(&mut self, id: u16) -> Result<Device, String> {
-        if let Some(device) = self.devices.get(&id) {
-            return Ok(*device);
+        if !self.devices.contains_key(&id) {
+            self.ask_devices(id)?;
         }
-        let mut device = Device {
-            absolute: false,
-            injected: false,
-        };
+        // Not there: it was unplugged a moment ago.
+        Ok(*self.devices.entry(id).or_default())
+    }
+
+    fn ask_devices(&mut self, id: u16) -> Result<(), String> {
         let cookie = xinput::xi_query_device(&self.conn, id).map_err(text)?;
-        // An error: it was unplugged a moment ago.
         for info in cookie.reply().map(|r| r.infos).unwrap_or_default() {
-            device.injected = info.name.windows(5).any(|part| part == b"XTEST");
-            device.absolute = info.classes.iter().any(|class| {
-                matches!(&class.data, DeviceClassData::Valuator(v)
-                    if v.number == 0 && v.mode == ValuatorMode::ABSOLUTE)
-            });
+            let device = Device {
+                injected: info.name.windows(5).any(|part| part == b"XTEST"),
+                absolute: info.classes.iter().any(|class| {
+                    matches!(&class.data, DeviceClassData::Valuator(v)
+                        if v.number == 0 && v.mode == ValuatorMode::ABSOLUTE)
+                }),
+            };
+            self.devices.insert(info.deviceid, device);
         }
-        self.devices.insert(id, device);
-        Ok(device)
+        Ok(())
     }
 
     fn pointer(&self) -> Result<Pointer, String> {

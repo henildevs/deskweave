@@ -17,7 +17,7 @@ One app that does what TwinDesk does for computers and Android phones (see
 
 | Tier | Platform | Notes |
 |---|---|---|
-| 1 | Linux x86-64: X11, and Wayland on GNOME 45+, KDE Plasma 6.1+, wlroots (sway, Hyprland) | Main development platform |
+| 1 | Linux x86-64: X11, and Wayland on GNOME 46 and 48+, KDE Plasma 6.1+, wlroots (sway, Hyprland) | Main development platform |
 | 1 | macOS 13+ on Intel (`x86_64-apple-darwin`) | macOS 26 is the last Intel release. Rust has this target at Tier 2 since 1.90, so our CI is the safety net. |
 | 1 | Android 10+ and LineageOS 18.1+ phones | Through the stock **KDE Connect** app (F-Droid build, no Google services) and ADB. We write no phone app. |
 | 1 | Windows 11 (`x86_64-pc-windows-msvc`) | Windows on ARM runs the same programs; the tests run there after a merge. Windows 10 should work, but nothing tests it (plan 19). |
@@ -125,7 +125,20 @@ From TwinDesk `SECURITY.md` and KDE Connect `core/backends/lan/lanlinkprovider.c
   identity within 1 s of the TLS handshake. Each is at most 8192 bytes.
 - From an unpaired device, only `kdeconnect.identity` and `kdeconnect.pair` are processed.
   Everything else is dropped and logged at `debug`; the first such packet of a link is answered with
-  `pair: false`. A line of more than 8192 bytes is dropped before it is read as JSON, with the same answer.
+  `pair: false`. No more than 8192 bytes of a line are kept before pairing. A longer one is dropped as it comes, up to its end, with
+  the same answer, and after each piece the other links get a turn.
+- A packet has at most 4096 values (`MAX_VALUES`): in memory a small one takes up to 100 times its room in the text. A text counts as
+  one value, however long it is. An honest packet has at most about 2300.
+- All else than input goes to tasks that are done with it at once, without waiting for anything. After 4 KiB of it, or eight short
+  packets, the link gives them a turn (`AT_ONCE`), so that several devices cannot send faster than one task works. Nothing is dropped,
+  and no link waits for another. A ping of the pointer counts there, too: it can say that files were let go.
+- A packet that offers a picture or an icon can wait until that is fetched. Of it only the size and the port are kept.
+- These limits are for one device or one link, and there is none for all together. So what can be held grows with the number of paired
+  devices. The most for each: about 7 MB for the 64 KiB of input below, 1 MiB of a line that has not ended, a copied picture up to the
+  size that is set (10 MB at first), 4 MiB that wait to be written, and four icons of 256 KB. A device that is not paired can hold 8 KiB of a
+  line, and its certificate: with certificates of 60 KB, the 42 that there can be (`MAX_UNPAIRED_LINKS`) took 13 MB when measured, more than
+  the certificates alone. Calls that come in and are not done with their TLS handshake
+  have no common limit either, only the time they may take.
 - For each link at most 4 MiB wait to be written, four of the largest packets there can be. If more waits, or for
   60 s there was no room for more, the link is lost (`MAX_WAITING`, `WRITE_WAIT`).
 - For each link at most 64 KiB of packets for the mouse and the keyboard wait until they are done, counted as they came (`MAX_UNDONE`).
@@ -443,8 +456,10 @@ holds changed copies of other people's packages, each with its licence and the r
   - On Wayland, a driven computer sees its own mouse only at an edge, and its keyboard not at all. Using
     them does not take control back, as it does on X11; a push against an edge that leads to a computer does
     (`docs/plan/04b-kvm-capture-linux.md`, "A hand at a driven computer"). The desktop does not say whose
-    motion it is, so a push counts only when nothing was injected for 250 ms. Tried on GNOME 46, 48 and
-    50, on sway 1.9 and 1.11, and on KDE 6.8.
+    motion it is, so a push counts only when nothing was injected for 250 ms. If the other computer never stops, a touch of the
+    edge begins a look: what it sends waits, and what still moves after 250 ms is a hand here, which ends the control. A look
+    without a hand is over after 40 ms, and the next one comes 300 ms after it began at the earliest. Tried on GNOME 46 and 51,
+    on sway and on KDE 6.8.
   - On Wayland without our own capture (all but GNOME and KDE Plasma 6), losing the capture to the
     compositor (a lock screen, for example) is not reported by `input-capture`. The mouse and keyboard work here again, but Weave notices only at the
     next touch of the edge. Until then a key that was held can go on repeating on the other one.
@@ -467,8 +482,21 @@ holds changed copies of other people's packages, each with its licence and the r
     home until the next click, text or a file that is dragged even longer (tried on 6.6 to 6.8). On sway, labwc and KDE 5.27 the desktop keeps the pointer while a button is held, so it does not cross.
   - On X11 a pointer that reports places instead of motion (a tablet, the mouse of a virtual
     machine) never crosses.
-  - On X11 the screen cannot lock while the computer drives another one, because it has the grab
-    that the lock screen needs. The other computer can.
+  - On X11 the pointer comes home when the screen locks, and the lock screen gets the grab. X11 has no message for this, so Weave goes
+    by three signs, and only while this computer drives another one: KDE says on the session bus that it is about to lock
+    (needs `kvm-portal`); a program makes or shows a window over a whole screen without the window manager (i3lock, slock, xsecurelock);
+    or it takes the focus from every window (xscreensaver and the lock screens of Cinnamon, MATE and Xfce, after 1 to 8 s). Then the
+    pointer stays at home for 2 s, and as long as such a window is there. One that lets every click through, as a program that draws on
+    the screen has it (gromit-mpx), does not count. When a push fails because of such a window, `deskweave status` says so until it goes, and the app for at most 10 minutes.
+    - GNOME on X11 gives no sign in time, and does not lock while the pointer is at another computer. Nor do xtrlock, and xsecurelock with `XSECURELOCK_COMPOSITE_OBSCURER=0`. Bring the pointer
+      home before you leave.
+    - KDE tries for less than 0.1 s, so on a very busy computer it may be too late. A window that opens and closes several times a second can
+      keep the lock screens that take the focus from being noticed.
+    - Other programs can look like a lock screen: those that choose a part of the screen for a picture (flameshot, maim, xfce4-screenshooter),
+      gromit-mpx, a game or a wallpaper that opens over the whole screen without the window manager, or a new window manager. Then the pointer
+      comes home, and cannot leave as long as the window is there.
+    - While driving, none of this waits for an answer of the X server, as any program can hold it. Going over and coming home does wait, and
+      so does Weave when a screen or a mouse is plugged in.
   - On GNOME and KDE every change of the screens, and every change of the edge a driven computer is
     entered through, can bring the permission dialog again, as it needs a new portal session. Not
     on GNOME from 50 on and on KDE Plasma 6, where the edges can be set again (`docs/plan/04e-own-capture.md`).

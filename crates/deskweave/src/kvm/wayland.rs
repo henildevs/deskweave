@@ -49,7 +49,7 @@ impl WaylandBackend {
         #[cfg(feature = "kvm-portal")]
         {
             log::debug!("kvm: wlroots backend unavailable ({e}); trying the portal");
-            let opened = async { Desktop::here()?.open().await };
+            let opened = async { Desktop::here()?.open(false).await };
             match opened.await {
                 Ok(portal) => Ok(Self::Portal(Box::new(portal))),
                 Err(Reason { text, why }) => {

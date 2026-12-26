@@ -15,13 +15,6 @@ const WORDS: [(&str, &[&str]); 6] = [
     ("drag", &["files-drag"]),
     ("be-controlled", &["kvm-receive"]),
 ];
-/// The words of the daemon for the edges.
-pub const EDGES: [(&str, Place); 4] = [
-    ("left", Place::Left),
-    ("right", Place::Right),
-    ("top", Place::Above),
-    ("bottom", Place::Below),
-];
 /// In the order in which devices get them.
 pub const TONES: [(&str, Tone); 6] = [
     ("coral", Tone::Coral),
@@ -165,8 +158,9 @@ fn choices(device: &Value) -> Vec<(&'static str, Switch)> {
 }
 
 pub fn place(all: &Value, id: &str) -> Place {
-    let edge = |e: &&(&str, Place)| all["kvm"]["neighbours"][e.0] == id;
-    EDGES.iter().find(edge).map_or(Place::Nowhere, |e| e.1)
+    let places = [Place::Left, Place::Right, Place::Above, Place::Below];
+    let is_there = |place: &Place| edge(*place).is_some_and(|e| all["kvm"]["neighbours"][e] == id);
+    places.into_iter().find(is_there).unwrap_or(Place::Nowhere)
 }
 
 /// The one thing to say about a device, the most important first.
@@ -196,7 +190,13 @@ fn problem(all: &Value, device: &Value, now: u64) -> Option<Problem> {
             .map(|why| explain(&text(why), ""));
     }
     if kvm["state"] == "driven" && kvm["device"] == *id {
-        return Some(say(w::DRIVEN, w::DRIVEN_WHY));
+        return Some(match kvm["backend"].as_str() {
+            Some("libei" | "wlroots") => Problem {
+                press: press(w::TURN_OFF, Act::Pause, ""),
+                ..say(w::DRIVEN, w::DRIVEN_WAYLAND)
+            },
+            _ => say(w::DRIVEN, w::DRIVEN_WHY),
+        });
     }
     if kvm["noMouse"] == true && kvm["device"] == *id {
         return Some(say(w::NO_MOUSE, w::NO_MOUSE_WHY));
@@ -247,11 +247,11 @@ fn interrupted(all: &Value, device: &Value, now: u64) -> Option<Problem> {
         _ if !is_here(device) => return None,
         "lost" => (w::CAME_BACK, w::CAME_BACK_WHY),
         // It did not even begin, or the files stayed here.
-        "password_field" | "too_many" | "is_folder" | "cannot_read" | "peer_refused"
-        | "drag_keys" | "drag_cross_key" | "drag_no_file" | "drag_no_end" | "drag_slow"
-        | "drag_needs_control" | "drag_off" | "raised" | "locked" | "remote" | "not_now"
-        | "raised_here" | "remote_here" | "raised_home" | "locked_home" | "remote_home"
-        | "asleep_home" | "places_home" => w::why(why)?,
+        "password_field" | "covered" | "too_many" | "is_folder" | "cannot_read"
+        | "peer_refused" | "drag_keys" | "drag_cross_key" | "drag_no_file" | "drag_no_end"
+        | "drag_slow" | "drag_needs_control" | "drag_off" | "raised" | "locked" | "remote"
+        | "not_now" | "raised_here" | "remote_here" | "raised_home" | "locked_home"
+        | "remote_home" | "asleep_home" | "places_home" => w::why(why)?,
         // Such as a locked screen, which everybody knows.
         _ => return None,
     };
@@ -288,6 +288,7 @@ pub fn explain(why: &str, said: &str) -> Problem {
         .iter()
         .any(|no| said.contains(no));
     let text = match text {
+        _ if said.starts_with("GNOME ") => said, // It names the version.
         "" if is_plain => said,
         _ if text == said && !is_plain => "",
         _ => text,
@@ -582,6 +583,16 @@ mod tests {
 
     const NOW: u64 = 1_766_100_000;
 
+    #[test]
+    fn a_device_is_found_at_each_edge() {
+        for place in [Place::Left, Place::Right, Place::Above, Place::Below] {
+            let at = edge(place).expect("an edge");
+            let all = json!({ "kvm": { "neighbours": { at: "mac" } } });
+            assert_eq!(super::place(&all, "mac"), place);
+            assert_eq!(super::place(&all, "pc"), Place::Nowhere);
+        }
+    }
+
     /// A laptop on the right with everything on, a phone, and a computer that is away.
     fn all() -> Value {
         let on = json!({ "clipboard": "on", "clipboard-images": "on", "files-receive": "on",
@@ -867,6 +878,16 @@ mod tests {
         assert_eq!(known(&all, NOW).pointer, "");
         assert_eq!(wrong(&all).0, w::DRIVEN);
         assert!(known(&all, NOW).devices[1].problem.is_none());
+        for (backend, text, button) in [
+            ("x11", w::DRIVEN_WHY, ""),
+            ("windows", w::DRIVEN_WHY, ""),
+            ("libei", w::DRIVEN_WAYLAND, w::TURN_OFF),
+            ("wlroots", w::DRIVEN_WAYLAND, w::TURN_OFF),
+        ] {
+            all["kvm"]["backend"] = json!(backend);
+            let problem = side(&all, "mac").said.problem;
+            assert_eq!((&*problem.text, &*problem.press.text), (text, button));
+        }
     }
 
     #[test]
@@ -965,6 +986,12 @@ mod tests {
             mac(&mut emulate)["features"]["kvm-receive"] = json!("on");
             assert_eq!(wrong(&emulate), (title.into(), button.into()));
         }
+        let old = "GNOME 47 cannot do this. 46, 48 and newer ones can.";
+        assert_eq!(explain("not_possible", old).text, old);
+        assert_ne!(
+            explain("not_possible", "no such device").text,
+            "no such device"
+        );
     }
 
     #[test]
@@ -1115,6 +1142,7 @@ mod tests {
         }
         for why in [
             "password_field",
+            "covered",
             "peer_refused",
             "drag_no_file",
             "drag_cross_key",

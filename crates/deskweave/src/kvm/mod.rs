@@ -845,6 +845,7 @@ impl KvmManager {
             // nothing may arrive from a computer that was just refused.
             if peer.receiver.has_come_in() {
                 self.backend.forget_waiting();
+                self.sending.forget_waiting();
             }
             self.backend.clear_scroll();
             self.apply_ops(&ops).await;
@@ -952,6 +953,7 @@ impl KvmManager {
                 let caps_lock = pkt.body_bool("capsLock");
                 ops.extend(caps_lock.map(|on| InjectOp::CapsLock { on }));
                 self.apply_ops(&ops).await;
+                self.sending.capture.comes_in(edge, position);
                 self.on_driven(device_id, edge, now).await;
                 // The backend may have failed.
                 self.check_driven().await;
