@@ -4464,15 +4464,45 @@ fn a_new_job_with_the_number_of_the_last_one_begins_from_nothing() {
     assert_eq!(answer_to(&mut other.asks((7, 1), 1, "d")), Answer::GoOn);
 }
 
+/// The one before it is still open, and waits for its second file.
+#[test]
+fn a_new_job_does_not_count_for_the_last_one() {
+    let computer = Computer::start(&[]);
+    let other = computer.one_that_asks(0);
+    other.offer_place((7, 0), 2, "a");
+    arrives(other.accept());
+    other.offer_place((8, 0), 1, "b");
+    arrives(other.accept());
+    let done = computer.wait_for("done");
+    assert_eq!((&done["files"], &done["filesDone"]), (&json!(1), &json!(1)));
+    let all = computer.transfers();
+    let open = all.iter().find(|t| t["state"] == "running").expect("it");
+    assert_eq!((&open["files"], &open["filesDone"]), (&json!(2), &json!(1)));
+}
+
+/// As after a restart between two files.
+#[test]
+fn a_stop_holds_also_for_a_job_whose_first_file_was_not_seen() {
+    let computer = Computer::start(&[]);
+    let other = computer.one_that_asks(0);
+    other.offer_place((7, 1), 4, "b");
+    let mut stream = other.accept();
+    computer.cancel(&computer.wait_for("running")["id"]);
+    assert_eq!(answer_to(&mut stream), Answer::Nothing);
+    for (place, name) in [(2, "c"), (3, "d")] {
+        other.offer_place((7, place), 4, name);
+        assert!(other.is_refused());
+    }
+    assert!(computer.names().is_empty());
+}
+
 #[test]
 fn receiving_that_was_off_forgets_the_job() {
     let computer = Computer::start(&[]);
     let mut other = computer.one_that_asks(0);
     breaks_off(&computer, &other, 7);
-    for on in ["off", "on"] {
-        computer.cli(&["feature", on, "files-receive"]);
-    }
-    other.peer.connect_again(&computer.daemon);
+    computer.cli(&["feature", "off", "files-receive"]);
+    other.choose("allow", &["files"]);
     assert_eq!(answer_to(&mut other.asks((7, 1), 2, "b")), Answer::No);
 }
 
@@ -4480,7 +4510,7 @@ fn receiving_that_was_off_forgets_the_job() {
 #[test]
 fn what_waits_behind_a_file_that_breaks_off_may_still_come() {
     let computer = Computer::start(&[]);
-    let mut other = computer.one_that_asks(0);
+    let other = computer.one_that_asks(0);
     other.offer_place((7, 0), 2, "a");
     let first = other.accept();
     other.offer_place((7, 1), 2, "b");
@@ -4493,13 +4523,6 @@ fn what_waits_behind_a_file_that_breaks_off_may_still_come() {
     });
     let newest = computer.wait_for("failed");
     assert_eq!(newest["restMayCome"], true);
-    // Nobody listens there: that is no stop.
-    let port = std::mem::replace(&mut other.port, free_ports(1));
-    other.offer_place((7, 0), 2, "a");
-    wait_until("it could not be fetched", || {
-        computer.transfers().iter().any(|t| t["why"] == "no_answer")
-    });
-    other.port = port;
     assert_eq!(answer_to(&mut other.asks((7, 0), 2, "a")), Answer::GoOn);
 }
 

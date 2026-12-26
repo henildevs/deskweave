@@ -338,8 +338,16 @@ behind an older try that still runs, the receiver answers on that connection:
 
 After an answer without "go on" the sender closes the connection. The receiver waits for that, for 30 s at most: only then the next file of this device has its turn.
 
-- "Saved already" is said only of a file that this very run of Weave has saved as this place of this job, and only if it has saved all before it. A job whose
-  first file it has not seen is not known.
+- **What the receiver remembers** is one job for each device: the last one of which a file came. What a packet gets depends on that:
+
+| The packet | None is remembered, or another one | This one, and its first file was seen | This one, but its first file was not seen | This one, and it was stopped here |
+|---|---|---|---|---|
+| The first file, `place` 0 | Comes, and is remembered | Comes, and begins from nothing | Comes, and begins from nothing | Is refused |
+| A later file | Comes, and is remembered without its first file | Comes | Comes | Is refused |
+| A question | No | Saved already, or go on | No | No |
+
+- "Saved already" is said only of a file that this very run of Weave has saved as this place of this job, and only if it has saved all before it.
+- A file without a `place`, as from a phone, has nothing to do with this table.
 - For each device only its last job is remembered, in memory, until its right to send files is taken away. `place` and `job` are compared with that
   one and with nothing else.
 - A file of a job that was stopped here is refused also without a question: the receiver connects and closes at once.

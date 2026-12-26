@@ -522,13 +522,18 @@ impl State {
         (files, bytes, all): (u64, Option<u64>, Option<u64>),
         at: Instant,
         slow: Duration,
+        begins: bool,
     ) -> u64 {
         let is_late = |job: &Job| job.goes_on(files, bytes, name);
-        let open = self.open_batch(device).map(|(id, _)| id);
-        if let Some(id) = open.or_else(|| self.late_batch(device, slow, is_late)) {
-            return id;
+        let mut rest = None;
+        // Its sender says so. Else that is only a guess, and an older job could still be open.
+        if !begins {
+            let open = self.open_batch(device).map(|(id, _)| id);
+            if let Some(id) = open.or_else(|| self.late_batch(device, slow, is_late)) {
+                return id;
+            }
+            rest = self.rest_after_failure(device, slow, is_late);
         }
-        let rest = self.rest_after_failure(device, slow, is_late);
         let (count, all, at, first) = rest.unwrap_or_else(|| (files, all, at, name.to_owned()));
         let mut batch = new_batch(count, all);
         batch.job = Some(Job {
@@ -1238,7 +1243,8 @@ impl Files {
             _ => {
                 let slow = self.limits.timeout * SLOW_FILE;
                 let all = bytes.or(size.filter(|_| files == 1));
-                state.batch_for(device, &name, (files, bytes, all), at, slow)
+                let begins = place.is_some_and(|place| place.is_first());
+                state.batch_for(device, &name, (files, bytes, all), at, slow, begins)
             }
         };
         if let Some(batch) = state.batch(transfer) {
