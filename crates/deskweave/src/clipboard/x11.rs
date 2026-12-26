@@ -176,6 +176,8 @@ struct OutgoingIncr {
     target_type: Atom,
 }
 
+type Opening = Pin<Box<dyn Future<Output = Result<X11Backend, String>>>>;
+
 pub struct X11Backend {
     // Declared before `conn` so epoll deregisters before `conn` closes the socket.
     async_fd: AsyncFd<RawFd>,
@@ -199,7 +201,7 @@ pub struct X11Backend {
     outgoing_incr: HashMap<(Window, Atom), OutgoingIncr>,
     pub closed: bool,
     /// The next one, after the display stood still.
-    opening: Option<Pin<Box<dyn Future<Output = Result<Self, String>>>>>,
+    opening: Option<Opening>,
 }
 
 impl X11Backend {

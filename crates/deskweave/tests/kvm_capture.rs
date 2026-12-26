@@ -348,6 +348,21 @@ impl Desk {
         sleep(ms(550));
     }
 
+    /// Crosses, and goes on to where small moves reach no edge.
+    fn drive_far(&self) {
+        self.drive();
+        self.a.move_by(WIDTH / 2, 0);
+        wait_until("B's pointer is far", || self.b.at().0 > WIDTH / 4);
+    }
+
+    /// So many that there is no room for them on the way to a display that stands still.
+    fn move_a_lot(&self, moves: u32) {
+        for i in 0..moves {
+            self.a.move_by(if i % 2 == 0 { 3 } else { -3 }, 0);
+            sleep(ms(1));
+        }
+    }
+
     /// Moves left, to B's left edge and against it, until the pointer is back on A.
     fn push_back(&self) {
         for _ in 0..40 {
@@ -1095,7 +1110,7 @@ fn a_display_that_stands_still_does_not_hold_up_the_rest() {
     kvm(driven, place);
     let captures = || status(driven)["capture"] == "x11";
     wait_until("its own mouse is watched", captures);
-    desk.drive();
+    desk.drive_far();
     desk.a.key(KEY_A, true);
     wait_until("A is held", || desk.b.keys_held() == [KEY_A]);
     let ask = |limit: Duration| {
@@ -1111,20 +1126,13 @@ fn a_display_that_stands_still_does_not_hold_up_the_rest() {
     desk.b.signal("-STOP");
     // The display gets this one only when it goes on, if at all.
     desk.a.key(KEY_SHIFT, true);
-    // More than there is room for on the way to the display.
-    let fill = |moves| {
-        for i in 0..moves {
-            desk.a.move_by(if i % 2 == 0 { 3 } else { -3 }, 0);
-            sleep(ms(1));
-        }
-    };
-    fill(1_500);
+    desk.move_a_lot(1_500);
     let limit = Instant::now() + ms(30_000);
     // One wait of 5 seconds, and not one for each connection.
     while ask(ms(7_500))["why"] != "hangs" {
         assert!(Instant::now() < limit, "it never gives up");
         // A slow computer makes one move out of many.
-        fill(200);
+        desk.move_a_lot(200);
     }
     desk.wait_home(ms(5_000));
     desk.a.key(KEY_A, false);
@@ -1235,21 +1243,23 @@ fn a_display_that_stands_still_twice_does_not_keep_a_key_down() {
         driver,
         driven,
     };
-    desk.drive();
+    desk.drive_far();
     desk.a.key(KEY_A, true);
     wait_until("A is held", || desk.b.keys_held() == [KEY_A]);
     way.is(Way::CLOSED);
-    for i in 0..1_500 {
-        desk.a.move_by(if i % 2 == 0 { 3 } else { -3 }, 0);
-        sleep(ms(1));
+    let limit = Instant::now() + ms(30_000);
+    while desk.state() != "home" {
+        assert!(Instant::now() < limit, "it never gives up");
+        desk.move_a_lot(200);
     }
-    desk.wait_home(ms(20_000));
     desk.a.key(KEY_A, false);
 
+    let before = way.made();
     way.is(Way::GREETS);
     let again = || desk.driven.stderr_text().contains("stands still again");
     common::wait_for("it gives up again", ms(20_000), again);
     assert_eq!(desk.b.keys_held(), [KEY_A]);
+    assert!(way.made() <= before + 1, "{} and {before}", way.made());
     way.is(Way::OPEN);
     common::wait_for("it can be controlled again", ms(20_000), || {
         status(&desk.driven)["backend"] == "x11"
@@ -1265,19 +1275,15 @@ fn a_program_that_holds_the_driven_display_does_not_keep_the_button_down() {
         return;
     }
     let desk = Desk::new();
-    desk.drive();
+    desk.drive_far();
     desk.a.button(true);
     wait_until("the button is held", || desk.b.button_held());
     desk.b.conn.grab_server().expect("hold");
     desk.b.conn.sync().expect("sync");
     desk.a.button(false);
     wait_until("the button is let go", || !desk.b.button_held());
-    // More than there is room for on the way to the display.
     let start = desk.b.at();
-    for i in 0..1_500 {
-        desk.a.move_by(if i % 2 == 0 { 3 } else { -3 }, 0);
-        sleep(ms(1));
-    }
+    desk.move_a_lot(1_500);
     desk.a.move_by(50, 0);
     wait_until("the pointer moves", || desk.b.at().0 > start.0 + 20);
     assert_eq!(status(&desk.driven)["state"], "driven");
