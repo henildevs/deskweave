@@ -237,7 +237,9 @@ fn scales(message: &Message) -> Option<Vec<((i32, i32), f64)>> {
         };
         match screen.fields() {
             [Value::I32(x), Value::I32(y), Value::F64(scale), ..] => {
-                Some(((*x, *y), scale.clamp(1.0, 5.0)))
+                // `clamp` would let NaN through, and the pointer would stand still.
+                let scale = if *scale > 1.0 { scale.min(5.0) } else { 1.0 };
+                Some(((*x, *y), scale))
             }
             _ => None,
         }
@@ -2987,6 +2989,11 @@ pub(super) mod tests {
         for (layout, left, right) in [
             (Some((2, screens())), 1.0, 2.0),
             (Some((1, screens())), 1.0, 1.0),
+            (
+                Some((2, vec![(0, 0, f64::NAN), (1000, 250, 99.0)])),
+                1.0,
+                5.0,
+            ),
             (None, 1.0, 1.0),
         ] {
             try_all(async move {
