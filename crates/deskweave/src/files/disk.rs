@@ -74,6 +74,8 @@ pub struct Fake {
     pub free_files: Option<AtomicU64>,
     /// Until a file is there that has "cloud" in its name.
     pub fetching: Duration,
+    /// While this folder is there, the disk waits, and puts the file `waits` into it.
+    pub gate: Option<PathBuf>,
 }
 
 static FAKE: OnceLock<Fake> = OnceLock::new();
@@ -87,6 +89,7 @@ impl Fake {
             free_bytes: number("DESKWEAVE_DISK_FREE_BYTES").map(AtomicU64::new),
             free_files: number("DESKWEAVE_DISK_FREE_FILES").map(AtomicU64::new),
             fetching: Duration::from_millis(number("DESKWEAVE_DISK_CLOUD_MS").unwrap_or(0)),
+            gate: std::env::var_os("DESKWEAVE_DISK_GATE").map(PathBuf::from),
         });
     }
 }
@@ -99,6 +102,12 @@ fn on_daemon_thread() -> bool {
 pub(super) fn enter() {
     debug_assert!(!on_daemon_thread(), "disk work on the daemon's thread");
     if let Some(fake) = FAKE.get() {
+        if let Some(gate) = &fake.gate {
+            let _ = fs::write(gate.join("waits"), "");
+            while gate.exists() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
         std::thread::sleep(fake.delay);
     }
 }
