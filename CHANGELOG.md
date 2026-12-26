@@ -5,6 +5,7 @@
 - On Linux with X11, a picture or text that you copy right after something else gets to your other devices. Before, it could get lost when the computer was busy.
 - On Linux with X11, Weave no longer needs more and more memory while another computer controls this one: with a fast mouse it was up to 1 MB a minute.
 - On Linux with X11, a display that stands still holds up Weave for a few seconds only. Then your other devices go on, and this computer can be controlled again when the display is back.
+- On Linux with X11, a window that you drag from another computer is let go when you let go of the button. With some window managers it was not, because they stop all other programs during a drag.
 
 **What the app tells you**
 

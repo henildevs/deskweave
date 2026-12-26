@@ -6,6 +6,7 @@ use std::fmt::Display as Text;
 use std::io::{self, ErrorKind, IoSlice};
 use std::os::fd::{AsFd, AsRawFd, RawFd};
 use std::os::unix::net::UnixStream as StdStream;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
@@ -27,12 +28,12 @@ pub type Display = RustConnection<Impatient>;
 #[derive(Debug)]
 pub struct Impatient {
     socket: DefaultStream,
-    gave_up: AtomicBool,
+    gave_up: Arc<AtomicBool>,
 }
 
 impl Impatient {
     pub fn new(socket: DefaultStream) -> Self {
-        let gave_up = AtomicBool::new(false);
+        let gave_up = Arc::default();
         Self { socket, gave_up }
     }
 
@@ -115,7 +116,7 @@ fn text(e: impl Text) -> String {
 
 /// Connects to the display of `$DISPLAY`, and gives the number of its screen, too. One that stands still is waited for
 /// until it goes on, but nothing blocks.
-pub async fn connect() -> Result<(Display, usize), String> {
+async fn connect() -> Result<(Display, usize), String> {
     let display = parse_display(None).map_err(text)?;
     let number = display.display;
     let mut why = "no address".to_owned();
@@ -151,7 +152,23 @@ pub async fn connect() -> Result<(Display, usize), String> {
     Err(why)
 }
 
-/// The same for who has to know it at once. A display that stands still is given up.
+/// Connects, and does the first things there. If the display stands still again meanwhile, this begins again.
+pub async fn open<T>(
+    mut with: impl FnMut((Display, usize)) -> Result<T, String>,
+) -> Result<T, String> {
+    loop {
+        let connected = connect().await?;
+        let gave_up = Arc::clone(&connected.0.stream().gave_up);
+        match with(connected) {
+            Err(e) if gave_up.load(Relaxed) => log::warn!("the display stands still again: {e}"),
+            done => return done,
+        }
+        // The service stood still for this. Now the others have their turn.
+        tokio::time::sleep(LONGEST).await;
+    }
+}
+
+/// Like [`connect`], for who has to know it at once. A display that stands still is given up.
 #[cfg(feature = "clipboard")]
 pub fn connect_now() -> Result<(Display, usize), String> {
     let display = parse_display(None).map_err(text)?;

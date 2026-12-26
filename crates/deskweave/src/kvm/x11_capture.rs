@@ -139,7 +139,10 @@ fn text(e: impl std::fmt::Display) -> String {
 
 impl X11Capture {
     pub async fn open() -> Result<Self, String> {
-        let (conn, screen_num) = x_display::connect().await?;
+        x_display::open(Self::with).await
+    }
+
+    fn with((conn, screen_num): (Display, usize)) -> Result<Self, String> {
         let screen = conn.setup().roots.get(screen_num).ok_or("no screen")?;
         let (root, screen) = (screen.root, whole_screen(screen));
 

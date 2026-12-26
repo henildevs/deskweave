@@ -72,8 +72,11 @@ pub struct X11Backend {
 
 impl X11Backend {
     pub async fn open() -> Result<Self, String> {
-        let connected = x_display::connect().await;
-        let (conn, screen_num) = connected.map_err(|e| format!("X11 connect failed: {e}"))?;
+        x_display::open(|connected| Self::with(connected, &[])).await
+    }
+
+    /// `lets_go`: what may still be down from before.
+    fn with((conn, screen_num): (Display, usize), lets_go: &[(u8, u8)]) -> Result<Self, String> {
         let screen = conn
             .setup()
             .roots
@@ -90,18 +93,26 @@ impl X11Backend {
             "kvm: X11 XTest {}.{} ready",
             xt.major_version, xt.minor_version
         );
+        // Some window managers hold the whole display while a window is dragged, and nobody else is heard. But the
+        // button that ends this comes from us.
+        xtest::grab_control(&conn, true).map_err(|e| format!("XTest failed: {e}"))?;
 
-        Ok(Self {
+        let mut opened = Self {
             conn,
             unasked: 0,
-            lets_go: Vec::new(),
+            lets_go: lets_go.to_vec(),
             root,
             screen: screen_rect,
             rem_x: 0.0,
             rem_y: 0.0,
             scroll: ScrollAccum::new(),
             caps_failed: None,
-        })
+        };
+        for &(event, detail) in lets_go {
+            opened.fake(event, detail, x11rb::NONE, 0, 0)?;
+        }
+        opened.flush()?;
+        Ok(opened)
     }
 
     /// The display stood still for too long. Nothing works here any more, see [`Self::open_again`].
@@ -110,16 +121,12 @@ impl X11Backend {
     }
 
     /// Waits until the display goes on, without blocking. It keeps down what we have pressed, and may never have read
-    /// that it was let go. For what is not down, or only by a hand here, this does nothing.
+    /// that it was let go. For what is not down this does nothing. A key that a hand here holds is let go, too, if we
+    /// ever pressed it; a mouse button is not.
     pub async fn open_again(self) -> Result<Self, String> {
         let lets_go = self.lets_go;
         drop(self.conn);
-        let mut opened = Self::open().await?;
-        for (event, detail) in lets_go {
-            opened.fake(event, detail, x11rb::NONE, 0, 0)?;
-        }
-        opened.flush()?;
-        Ok(opened)
+        x_display::open(|connected| Self::with(connected, &lets_go)).await
     }
 
     /// Queues one XTest event; [`Self::flush`] sends it.

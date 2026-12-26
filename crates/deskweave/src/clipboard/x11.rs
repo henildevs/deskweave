@@ -373,8 +373,8 @@ impl X11Backend {
             }
             // The display stood still. This waits until it goes on. Who sends something meanwhile ends the wait, and it
             // begins again.
-            let opened = x_display::connect().await;
-            match opened.and_then(|conn| Self::with(conn, Arc::clone(&self.image_cfg))) {
+            let with = |connected| Self::with(connected, Arc::clone(&self.image_cfg));
+            match x_display::open(with).await {
                 Ok(opened) => *self = opened,
                 Err(e) => {
                     warn!("clipboard: X11 display is gone: {e}");
