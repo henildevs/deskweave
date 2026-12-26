@@ -1269,7 +1269,8 @@ fn capture_8_wayland_layer_shell() {
         let tasks = std::fs::read_dir(format!("/proc/{pid}/task")).expect("tasks");
         tasks.count()
     };
-    assert_eq!(threads(), 1);
+    // Pairing is written to the disk by a thread of its own, which ends then.
+    wait_until("one thread", || threads() == 1);
     assert!(a.ipc_call("status", Map::new()).ok);
     a.choose("deny", &b.device_id, &["control"]);
     assert_eq!(status(&a)["capture"], "none");
