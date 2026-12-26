@@ -347,6 +347,7 @@ fn after_sleep_the_connections_are_made_anew() {
     let nowhere = UdpSocket::bind(("127.0.0.1", 0)).expect("bind");
     let daemon = DaemonGuard::start(DaemonOptions {
         discovery_targets: nowhere.local_addr().expect("address").to_string(),
+        hears_network: true,
         ..options()
     });
     wait_until("the icon", || is_shown(&daemon) == Some(true));

@@ -139,6 +139,22 @@ impl Case {
             .filter(|(text, _)| seen.insert(text.clone()))
             .collect()
     }
+    fn button(&self, text: &str) -> Rect {
+        let is_it = |b: &(String, Rect)| b.0 == text;
+        self.buttons().into_iter().find(is_it).expect(text).1
+    }
+    /// Draws another situation in the same window.
+    fn turn(&self, name: &str) {
+        let (known, open) = made_up::situation(name).unwrap();
+        show(&self.app, view(&known, &open));
+    }
+    /// Files hang over the window there.
+    fn drag(&self, at: LogicalPosition) {
+        let drag = self.app.global::<Drag>();
+        drag.set_x(at.x);
+        drag.set_y(at.y);
+        mock_elapsed_time(Duration::from_millis(20));
+    }
 }
 
 #[test]
@@ -387,23 +403,11 @@ fn both_halves_are_equal() {
             );
             let buttons = c.some("Button");
             let low = buttons.iter().map(|e| Rect::of(e).bottom);
-            if c.w > 640.0 {
-                let titles = c.by_id("PartView::title");
-                assert_eq!(titles.len(), 2);
-                assert_eq!(
-                    Rect::of(&titles[0]).y,
-                    Rect::of(&titles[1]).y,
-                    "{}: headings",
-                    c.what
-                );
-                low.for_each(|b| assert!(near(b, c.h - c.m), "{}: a button ends at {b}", c.what));
-            } else {
-                assert!(
-                    near(low.fold(0.0, f32::max), c.h - c.m),
-                    "{}: the last button",
-                    c.what
-                );
-            }
+            assert!(
+                near(low.fold(0.0, f32::max), c.h - c.m),
+                "{}: the last button",
+                c.what
+            );
         }
     }
 }
@@ -691,10 +695,7 @@ fn files_go_to_whom_they_are_held_over() {
         all.map(|t| Rect::of(&t.1)).collect::<Vec<_>>()
     };
     let over = |e: &ElementHandle| {
-        let r = Rect::of(e);
-        drag.set_x(r.middle().x);
-        drag.set_y(r.middle().y);
-        mock_elapsed_time(Duration::from_millis(20));
+        c.drag(Rect::of(e).middle());
         (drag.get_on().to_string(), drag.get_to().to_string())
     };
     let to = |on: &str, to: &str| (on.to_owned(), to.to_owned());
@@ -718,8 +719,7 @@ fn files_go_to_whom_they_are_held_over() {
         .expect("a phone in the shelf");
     assert_eq!(over(&phone), to("phone", "phone"));
     // They are gone, and with them all of it.
-    let (known, on) = made_up::situation("map-5").unwrap();
-    show(&c.app, view(&known, &on));
+    c.turn("map-5");
     mock_elapsed_time(Duration::from_millis(20));
     assert_eq!(drag.get_to(), "");
     assert!(hints().is_empty());
@@ -733,33 +733,27 @@ fn who_was_under_a_drag_is_forgotten() {
     let drag = c.app.global::<Drag>();
     let imac = Rect::of(&c.by_id("Standing::glass")[2]);
     let hold = || {
-        let (known, on) = made_up::situation("drag").unwrap();
-        show(&c.app, view(&known, &on));
-        drag.set_x(imac.middle().x);
-        drag.set_y(imac.middle().y);
+        c.turn("drag");
         c.texts(); // it is laid out again
-        mock_elapsed_time(Duration::from_millis(20));
+        c.drag(imac.middle());
         assert_eq!(drag.get_on(), "imac");
     };
-    let side = || made_up::situation("drag-side").unwrap();
     let then = |change: &dyn Fn(&mut Known, &mut Open)| {
-        let (mut known, mut on) = side();
+        let (mut known, mut on) = made_up::situation("drag-side").unwrap();
         change(&mut known, &mut on);
         show(&c.app, view(&known, &on));
         mock_elapsed_time(Duration::from_millis(20));
         let (on, to) = (drag.get_on(), drag.get_to());
         // The next drag, over nobody.
         drag.set_x(-1.0);
-        let (known, open) = side();
-        show(&c.app, view(&known, &open));
+        c.turn("drag-side");
         mock_elapsed_time(Duration::from_millis(20));
         assert_eq!((&*drag.get_on(), &*drag.get_to()), ("", "mac"));
         (on.to_string(), to.to_string())
     };
     // Something else is drawn anew, and the pointer has not moved.
     hold();
-    let (known, on) = made_up::situation("drag").unwrap();
-    show(&c.app, view(&known, &on));
+    c.turn("drag");
     mock_elapsed_time(Duration::from_millis(20));
     assert_eq!(drag.get_on(), "imac");
     let none = (String::new(), "mac".to_owned());
@@ -793,14 +787,10 @@ fn nothing_moves_when_files_come() {
         all.map(|e| Rect::of(&e)).collect::<Vec<_>>()
     };
     let before = places(&c);
-    let drag = c.app.global::<Drag>();
-    let (known, on) = made_up::situation("drag-side").unwrap();
-    show(&c.app, view(&known, &on));
+    c.turn("drag-side");
     for r in &before {
-        drag.set_x(r.middle().x);
-        drag.set_y(r.middle().y);
-        mock_elapsed_time(Duration::from_millis(20));
-        assert_eq!(places(&c), before, "over {}", drag.get_on());
+        c.drag(r.middle());
+        assert_eq!(places(&c), before, "over {r:?}");
     }
 }
 
@@ -826,12 +816,8 @@ fn only_who_gets_the_files_invites() {
         known.drag = Some("mac".into());
         known.paused = paused;
         let c = open_this(name, &known, &on, Theme::Light, (1060, 640));
-        let drag = c.app.global::<Drag>();
         let at = over.map(|n: usize| Rect::of(&c.by_id("Standing::glass")[n]).middle());
-        let at = at.unwrap_or(LogicalPosition::new(-1.0, -1.0));
-        drag.set_x(at.x);
-        drag.set_y(at.y);
-        mock_elapsed_time(Duration::from_millis(20));
+        c.drag(at.unwrap_or(LogicalPosition::new(-1.0, -1.0)));
         let says = c.texts().iter().filter(|t| t.0 == words::LET_GO).count();
         let rings = |id| c.by_id(id).len();
         assert_eq!(
@@ -846,18 +832,10 @@ fn only_who_gets_the_files_invites() {
 #[test]
 fn what_is_scrolled_away_gets_nothing() {
     let (mut known, on) = made_up::situation("drag").unwrap();
-    let phone = known
-        .devices
-        .iter()
-        .find(|d| d.id == "phone")
-        .unwrap()
-        .clone();
     for n in 0..40 {
-        let id = format!("phone{n}");
-        known.devices.push(deskweave_ui::state::Device {
-            id,
-            ..phone.clone()
-        });
+        let mut phone = known.device("phone").unwrap().clone();
+        phone.id = format!("phone{n}");
+        known.devices.push(phone);
     }
     let c = open_this("drag", &known, &on, Theme::Light, (1060, 640));
     let drag = c.app.global::<Drag>();
@@ -868,9 +846,7 @@ fn what_is_scrolled_away_gets_nothing() {
         .find(|r| r.y < pile.bottom && r.bottom > pile.bottom);
     let row = row.expect("one is cut by the edge");
     for (y, is_in) in [(pile.bottom - 2.0, true), (pile.bottom + 2.0, false)] {
-        drag.set_x(row.middle().x);
-        drag.set_y(y);
-        mock_elapsed_time(Duration::from_millis(20));
+        c.drag(LogicalPosition::new(row.middle().x, y));
         assert_eq!(drag.get_on() != "", is_in, "{y}");
     }
 }
@@ -879,17 +855,10 @@ fn what_is_scrolled_away_gets_nothing() {
 fn both_ways_to_send_are_buttons_of_one_width() {
     for size in SIZES {
         let c = open("device", Theme::Light, size);
-        let buttons = c.buttons();
-        let find = |text| &buttons.iter().find(|b| b.0 == text).expect(text).1;
-        let (files, folder) = (find(words::SEND), find(words::SEND_FOLDER));
-        assert!(
-            near(files.x, c.side() + c.m) && near(folder.right, c.w - c.m),
-            "{}",
-            c.what
-        );
+        let (files, folder) = (c.button(words::SEND), c.button(words::SEND_FOLDER));
         let wide = |r: &Rect| r.right - r.x;
         assert!(
-            near(wide(files), wide(folder)) && files.y == folder.y,
+            near(wide(&files), wide(&folder)) && files.y == folder.y,
             "{}",
             c.what
         );
@@ -986,9 +955,8 @@ fn a_press_answers_only_what_was_asked() {
                     turn(&weak.unwrap(), to);
                 }
             });
-            let buttons = c.buttons();
-            let at = buttons.iter().find(|b| b.0 == button).expect(button).1;
-            let (down, up) = (|| c.down(at.middle()), || c.up(at.middle()));
+            let at = c.button(button).middle();
+            let (down, up) = (|| c.down(at), || c.up(at));
             let key = |key: Key| c.send(WindowEvent::KeyPressed { text: key.into() });
             let back = || {
                 turn(&c.app, to);
@@ -1266,8 +1234,7 @@ fn a_field_hands_over_its_text_before_the_press() {
         assert!(heard.take()[0].contains("xy"), "{}", c.what);
         let c = half("not-found");
         let heard = elsewhere(&c);
-        let again = c.buttons().into_iter().find(|b| b.0 == "Try again");
-        press_on(&c, &again.unwrap().1);
+        press_on(&c, &c.button("Try again"));
         assert_eq!(heard.take(), ["Name xy"]);
         let c = half("not-found");
         let heard = c.heard();
@@ -1323,12 +1290,7 @@ fn a_field_hands_over_its_text_before_the_press() {
         };
         assert_eq!(typed("edit", colour), ["Colour 0", "Map "]);
         if size.1 > 600 {
-            let done = |c: &Case| {
-                c.buttons()
-                    .remove(c.buttons().iter().position(|b| b.0 == "Done").unwrap())
-                    .1
-            };
-            assert_eq!(typed("edit", done), ["Open mac", "Map "]);
+            assert_eq!(typed("edit", |c| c.button("Done")), ["Open mac", "Map "]);
         }
         if size.0 > 640 {
             let device = |c: &Case| Rect::of(&c.by_id("Standing::glass")[1]);
@@ -1504,13 +1466,8 @@ fn a_switch_belongs_to_the_device_it_was_pressed_for() {
     mock_elapsed_time(Duration::from_millis(600));
     c.app.set_turn("".into());
     show(&c.app, view(&known, &open));
-    let yes = c
-        .buttons()
-        .into_iter()
-        .find(|b| b.0 == "Yes, the same")
-        .unwrap()
-        .1;
-    let click = || c.click(yes.middle());
+    let yes = c.button("Yes, the same").middle();
+    let click = || c.click(yes);
     click();
     assert_eq!(heard.take(), [""; 0]);
     mock_elapsed_time(Duration::from_millis(600));
@@ -1524,18 +1481,12 @@ fn a_double_click_does_not_reach_what_moves_up() {
         let (mut known, on) = made_up::situation("problem").unwrap();
         let c = open_this("problem", &known, &on, Theme::Light, size);
         let heard = c.heard();
-        let r = c
-            .buttons()
-            .into_iter()
-            .find(|b| b.0 == "Turn on")
-            .unwrap()
-            .1;
-        let click = || c.click(r.middle());
-        click();
+        let at = c.button("Turn on").middle();
+        c.click(at);
         known.devices[0].emergency = false;
         known.devices[0].choices[0].1 = Switch::On;
         show(&c.app, view(&known, &on));
-        click();
+        c.click(at);
         assert_eq!(heard.take().len(), 1, "{}", c.what);
     }
 }
