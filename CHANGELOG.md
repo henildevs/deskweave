@@ -2,8 +2,8 @@
 
 ## Next
 
-- With GNOME, the pointer now nearly always goes over the right edge beside the top bar, too. Before, in about every second session it did not, until Weave
-  started again.
+- With GNOME, the pointer now nearly always goes over the right edge beside the top bar, too. Before, it stopped there in about
+  half of the cases, until another computer connected again.
 
 ## 0.2.3
 

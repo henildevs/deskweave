@@ -458,10 +458,11 @@ holds changed copies of other people's packages, each with its licence and the r
     With our own capture on GNOME and KDE the portal tells it, and takes the place to come home to. With the library (sway and the like) nobody tells it:
     the pointer goes over in the middle of the edge, and comes home where it left. Plan 04g ends that.
     GNOME has a line of its own at the right edge beside its top bar (33 px), which stops the pointer, and where several lines lie at one place it takes any
-    one of them, for as long as they are there. So we lay ours there 64 times. Only once where another screen goes further to the right: who comes in there from another computer passes that edge, and would stay at the second line. So if the
+    one of them, for as long as they are there. So we lay ours there 128 times, anew each time that Weave begins to use the permission, as when a computer connects. In about 1
+    of 130 cases GNOME's still comes first (9 of 1200 new starts on GNOME 46 and 51; with 64 lines 22 of 1200, with one about half): push a bit lower, and the next time the luck is new.
+    It is only one line where another screen goes further to the right: who comes in there from another computer passes that edge, and would stay at the second line. So if the
     screen with the top bar has another one further to the right, and its own right edge beside the bar is open all the same, nothing goes over there in about
-    every second session. In about 1 of 25 sessions GNOME's still comes first: push a bit lower, or
-    start Weave again. At the left edge the "Hot Corner" of GNOME has such a line, too, and on about every second start the pointer does not go over beside the
+    half of the cases. At the left edge the "Hot Corner" of GNOME has such a line, too, and in about half of the cases the pointer does not go over beside the
     top bar there; often the overview opens. Many lines do not help there: the pointer would not come home. Below the top bar it always goes over, or turn off
     "Hot Corner" in GNOME's settings (Multitasking).
   - On Wayland, keys that are held when control returns go to the program in front, because input

@@ -45,10 +45,10 @@ const AGAIN: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 2000 }
 /// So long the desktop's own part of the portal may take to start. If it has not, the portal says why.
 pub(super) const START: Duration = Duration::from_secs(2);
 /// GNOME has a line of its own at the right edge, as high as its top bar, which stops the pointer. It lies where ours does, and
-/// GNOME takes any one of the lines at a place: with one of ours the pointer went over there in half of the sessions, with so
+/// GNOME takes any one of the lines at a place: with one of ours the pointer went over there in half of the cases, with so
 /// many in nearly all. Never so at the left edge, where GNOME's hot corner has a line: there the next one of ours takes the pointer
 /// again at once, and it does not come home.
-const COPIES: usize = 64;
+const COPIES: usize = 128;
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 pub(super) const PATH: &str = "/org/freedesktop/portal/desktop";
 const CAPTURE: &str = "org.freedesktop.portal.InputCapture";
@@ -2223,7 +2223,7 @@ pub(super) mod tests {
                 desk.settles(&mut portal).await;
                 assert_eq!(desk.world.borrow().barriers.len(), lines);
                 let copies = desk.world.borrow().copies.clone();
-                assert_eq!(copies.len(), 63 * outer.len());
+                assert_eq!(copies.len(), 127 * outer.len());
                 assert!(copies.iter().all(|line| outer.contains(&line.0)));
                 if let Some(x) = outer.first() {
                     // The first copy.
