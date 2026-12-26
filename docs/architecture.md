@@ -459,6 +459,10 @@ holds changed copies of other people's packages, each with its licence and the r
     edge begins a look: what it sends waits, and what still moves after 250 ms is a hand here, which ends the control. A look
     without a hand is over after 40 ms, and the next one comes 300 ms after it began at the earliest. Tried on GNOME 46 and 51,
     on sway and on KDE 6.8.
+  - Who has to stay out after a hand here ended the control, and how long, is decided in one place for all systems (`Sending::refuses`, for each
+    computer on its own). It goes only by how soon the hand has to do it again, and by how short the
+    visit was, as Wayland does not tell whether the hand still moves. A wait is a
+    time that is looked at when the other computer comes, so nothing wakes up for it.
   - On Wayland without our own capture (all but GNOME and KDE Plasma 6), losing the capture to the
     compositor (a lock screen, for example) is not reported by `input-capture`. The mouse and keyboard work here again, but Weave notices only at the
     next touch of the edge. Until then a key that was held can go on repeating on the other one.
