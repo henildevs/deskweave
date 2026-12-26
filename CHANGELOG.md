@@ -2,6 +2,8 @@
 
 ## Next
 
+- On Linux with X11, a picture or text that you copy right after something else gets to your other devices. Before, it could get lost when the computer was busy.
+
 **What the app tells you**
 
 - The map says in a few words why something does not work although the devices are connected. What lies with this computer stands once, below it:
