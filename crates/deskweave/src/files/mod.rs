@@ -1548,7 +1548,7 @@ impl Files {
             }
             Out => {
                 let is_unsure = state.batch(id).is_some_and(|batch| batch.is_unanswered);
-                let text = "it was stopped, but the last file may have arrived";
+                let text = "it was stopped, but one file may have arrived";
                 let unsure = is_unsure.then(|| Reason::new("unanswered", text));
                 state.end(id, Progress::Cancelled, unsure);
             }
