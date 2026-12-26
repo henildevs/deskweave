@@ -767,6 +767,19 @@ impl State {
         self.transfers.iter().any(is_it)
     }
 
+    /// What waits for its turn goes on in another transfer. Returns how many these are.
+    fn move_waiting(&mut self, device: &str, from: u64, to: u64) -> u64 {
+        let mut count = 0;
+        let entries = self.devices.get_mut(device);
+        for entry in entries.into_iter().flat_map(|d| &mut d.waiting) {
+            if entry.transfer == from {
+                entry.transfer = to;
+                count += 1;
+            }
+        }
+        count
+    }
+
     /// One file of a batch has ended.
     fn file_ended(&mut self, id: u64, result: Result<Received, Reason>) {
         let Some(batch) = self.batch(id) else {
@@ -805,12 +818,7 @@ impl State {
                     if let Some(last) = self.last_job(&device).filter(|last| last.transfer == id) {
                         last.transfer = rest;
                     }
-                    let entries = self.devices.get_mut(&device);
-                    for entry in entries.into_iter().flat_map(|d| &mut d.waiting) {
-                        if entry.transfer == id {
-                            entry.transfer = rest;
-                        }
-                    }
+                    self.move_waiting(&device, id, rest);
                 }
             }
         }
@@ -1580,7 +1588,12 @@ impl Files {
     async fn close(&self, stream: &mut TlsStream<TcpStream>) {
         let close = async {
             stream.shutdown().await?;
-            while stream.read(&mut [0; 64]).await? > 0 {}
+            // Not one that goes on and on.
+            for _ in 0..64 {
+                if stream.read(&mut [0; 64]).await? == 0 {
+                    break;
+                }
+            }
             io::Result::Ok(())
         };
         let _ = tokio::time::timeout(self.limits.timeout, close).await;
