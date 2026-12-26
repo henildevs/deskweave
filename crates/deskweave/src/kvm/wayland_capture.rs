@@ -1943,6 +1943,20 @@ mod tests {
         });
     }
 
+    /// GNOME shows it from 48 on. Before, the permission stays in use without one.
+    #[cfg(feature = "kvm-portal")]
+    #[test]
+    fn a_new_desktop_shows_a_sign_and_an_old_one_none() {
+        use crate::kvm::edge_portal::tests::{ready, try_all};
+        try_all(async {
+            for (version, shows) in [("46.0", false), ("50.1", true), ("KDE", true)] {
+                let (_desk, portal) = ready(version).await;
+                let c = WaylandCapture::with(Inner::Portal(Box::new(portal)), None);
+                assert_eq!(c.shows_sign(), shows, "{version}");
+            }
+        });
+    }
+
     /// It goes another way to the desktop than what the strip gives back, so it could be there first.
     #[tokio::test]
     async fn what_the_other_computer_sends_waits_until_the_strip_has_given_all_back() {

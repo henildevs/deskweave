@@ -3,13 +3,12 @@
 //! After a break we ask the device whether the rest of a job may still come (`deskweave.files.rest`), as somebody may
 //! have stopped it there meanwhile. `rest.rs` is the other side.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use log::info;
 use serde_json::json;
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
-use tokio::time::Instant;
 use tokio_rustls::server::TlsStream;
 
 use super::disk::Item;
@@ -31,7 +30,6 @@ pub(super) struct Going {
     pub(super) breaks: u32,
     /// So many files had arrived at the last one.
     done: usize,
-    asked: Option<Instant>,
 }
 
 impl Going {
@@ -82,23 +80,22 @@ impl Files {
         }
         info!("files: transfer {id} to {device} broke off: {}", e.text);
         self.set_away(id, true);
-        let until = Instant::now() + self.rest_wait;
+        let begin = Instant::now();
+        // At once after the first break, as somebody may have stopped it there.
+        let mut pause = PAUSE * (job.breaks - 1).min(1);
         loop {
-            if let Some(asked) = job.asked {
-                tokio::time::sleep_until(asked + PAUSE).await;
-            }
-            let link = tokio::time::timeout_at(until, self.link_of(device)).await;
-            if link.is_err() || Instant::now() >= until {
+            tokio::time::sleep(pause).await;
+            pause = PAUSE;
+            let left = self.rest_wait.saturating_sub(begin.elapsed());
+            self.wait_for_link(device, left).await;
+            if begin.elapsed() >= self.rest_wait {
                 let text = "the device did not come back";
                 return Err(Reason::new("stayed_away", text));
             }
-            job.asked = Some(Instant::now());
-            match self.question(id, device, &items[done..], job, guard).await {
-                Err(e) if is_break(&e) => {}
-                answer => {
-                    self.set_away(id, false);
-                    return answer;
-                }
+            let answer = self.question(id, device, &items[done..], job, guard).await;
+            if !answer.as_ref().is_err_and(is_break) {
+                self.set_away(id, false);
+                return answer;
             }
         }
     }
@@ -111,13 +108,8 @@ impl Files {
         job: &mut Going,
         guard: &mpsc::Sender<()>,
     ) -> Result<Option<(TlsStream<TcpStream>, Link)>, Reason> {
-        // Not if it is only away again.
-        if let Err(refusal) = self.target(device, packet::TYPE_REST) {
-            let is_away = refusal.2 == Some("not_connected");
-            let mut e = gone(refusal);
-            e.why = e.why.filter(|why| is_away || *why != "broken_off");
-            return Err(e);
-        }
+        // Without the right the transfer is over by itself.
+        self.target(device, packet::TYPE_REST).map_err(gone)?;
         let item = &rest[0];
         let content = open(item, guard).await.map_err(super::send::cannot_read)?;
         self.is_same(id, item, &content, guard).await?;
@@ -162,11 +154,6 @@ impl Files {
             let packet = Packet::new(packet::TYPE_REST, serde_json::Map::new());
             let _ = to.tx.send(LinkMsg::Send(packet));
         }
-    }
-
-    async fn link_of(&self, device: &str) {
-        let mut changes = self.ctx.registry.borrow().changes.subscribe();
-        while !self.ctx.registry.borrow().has_link(device) && changes.changed().await.is_ok() {}
     }
 
     fn set_away(&self, id: u64, is_away: bool) {

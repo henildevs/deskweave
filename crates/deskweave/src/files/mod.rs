@@ -525,13 +525,18 @@ impl State {
         (files, bytes, all): (u64, Option<u64>, Option<u64>),
         at: Instant,
         slow: Duration,
+        begins: bool,
     ) -> u64 {
         let is_late = |job: &Job| job.goes_on(files, bytes, name);
-        let open = self.open_batch(device).map(|(id, _)| id);
-        if let Some(id) = open.or_else(|| self.late_batch(device, slow, is_late)) {
-            return id;
+        let mut rest = None;
+        // Its sender says so. Else that is only a guess, and an older job could still be open.
+        if !begins {
+            let open = self.open_batch(device).map(|(id, _)| id);
+            if let Some(id) = open.or_else(|| self.late_batch(device, slow, is_late)) {
+                return id;
+            }
+            rest = self.rest_after_failure(device, slow, is_late);
         }
-        let rest = self.rest_after_failure(device, slow, is_late);
         let (count, all, at, first) = rest.unwrap_or_else(|| (files, all, at, name.to_owned()));
         let mut batch = new_batch(count, all);
         batch.job = Some(Job {
@@ -1257,7 +1262,8 @@ impl Files {
             _ => {
                 let slow = self.limits.timeout * SLOW_FILE;
                 let all = bytes.or(size.filter(|_| files == 1));
-                state.batch_for(device, &name, (files, bytes, all), at, slow)
+                let begins = place.is_some_and(|place| place.is_first());
+                state.batch_for(device, &name, (files, bytes, all), at, slow, begins)
             }
         };
         if let Some(batch) = state.batch(transfer) {
@@ -1382,7 +1388,7 @@ impl Files {
     }
 
     /// After a short break the link comes back. The transfers of a device that is unpaired end meanwhile.
-    async fn wait_for_link(&self, device: &str) {
+    async fn wait_for_link(&self, device: &str, limit: Duration) {
         let is_away = || {
             let registry = self.ctx.registry.borrow();
             let device = registry.devices.get(device);
@@ -1390,7 +1396,7 @@ impl Files {
         };
         let mut changes = self.ctx.registry.borrow().changes.subscribe();
         let back = async { while is_away() && changes.changed().await.is_ok() {} };
-        let _ = tokio::time::timeout(self.link_wait, back).await;
+        let _ = tokio::time::timeout(limit, back).await;
     }
 
     /// The connection for this file, `None` for an empty one.
@@ -1407,7 +1413,7 @@ impl Files {
             .batch(entry.transfer)
             .map(|b| b.files_done);
         if done > Some(0) {
-            self.wait_for_link(device).await;
+            self.wait_for_link(device, self.link_wait).await;
         }
         if !self.ctx.registry.borrow().has_link(device) {
             return Err(Reason::new("broken_off", "the device is not connected"));
@@ -1481,9 +1487,10 @@ impl Files {
         let copied = self.copy(entry.transfer, &mut stream, created, is_awaited, guard);
         let (arrived, bytes, closed) = copied.await.map_err(why_not_saved)?;
         let complete = match (entry.size, &arrived) {
-            // More is kept: a phone announces what its media library says, and sends the real file.
-            // But who waits for the answer ends properly, or has stopped it.
-            (Some(size), _) => bytes >= size && (!is_awaited || closed && !is_reset(&stream)),
+            // However it ends, and whoever sends it. Who stops it now cannot be told from who is only gone, and a whole
+            // file that is thrown away is worse than one that comes after all. More is kept, too: a phone announces
+            // what its media library says, and sends the real file.
+            (Some(size), _) => bytes >= size,
             (None, Arriving::File(_)) => closed,
             (None, Arriving::Folder(tree)) => closed && tree.is_complete() && !is_reset(&stream),
         };

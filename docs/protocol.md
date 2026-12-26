@@ -314,11 +314,11 @@ KDE Connect and Weave up to 0.2.2, all stays as above, and nobody says whether a
 - While the receiver writes, it says now and then that it is still busy, as for a folder. The sender gives up after the same 5 minutes of silence.
 - If the link was lost or replaced since the file was fetched, it gives up after 15 s of silence: the connection of a file outlives a short break, but
   then a sign of life comes soon. The same for a folder. Nobody knows then whether the file is there.
-- A sender that stops the file while it waits closes with a TCP reset, as for a folder, and the receiver then deletes it.
+- A file is complete when all its bytes are there, however the connection ends. So one that is stopped after its last byte is still saved, and one whose
+  sender is only gone is not lost. The sender counts it only with the answer.
 - The next file is announced and sent while the answer is on the way: to wait first would cost a way there and back for each. But the
   end of that file, and the one after it, wait for the answer. So at most two files are open.
 - An empty file has `payloadSize` 0 and a port. The receiver connects, and answers as for any other.
-- A file whose sender did not end properly is deleted, also when all of its bytes are there: the sender has stopped it.
 - "Saved" means: under its final name. It does not say that the disk has written it out.
 
 **The rest after a break (`deskweave.files.rest`).** Of our own. In the lists it says, incoming: "I remember your last job, and
@@ -342,8 +342,16 @@ After an answer without "go on" the sender closes the connection. The receiver w
   if it was stopped there.
 - Weave asks for 24 hours after a break, at most once in 2 s, and gives up after 10 breaks in a row without one more file that arrived. A file whose size or time has changed since
   it was chosen, or a folder with other sums, is not sent any more.
-- "Saved already" is said only of a file that this very run of Weave has saved as this place of this job, and only if it has saved all before it. A job whose
-  first file it has not seen is not known.
+- **What the receiver remembers** is one job for each device: the last one of which a file came. What a packet gets depends on that:
+
+| The packet | None is remembered, or another one | This one, and its first file was seen | This one, but its first file was not seen | This one, and it was stopped here |
+|---|---|---|---|---|
+| The first file, `place` 0 | Comes, and is remembered | Comes, and begins from nothing | Comes, and begins from nothing | Is refused |
+| A later file | Comes, and is remembered without its first file | Comes | Comes | Is refused |
+| A question | No | Saved already, or go on | No | No |
+
+- "Saved already" is said only of a file that this very run of Weave has saved as this place of this job, and only if it has saved all before it.
+- A file without a `place`, as from a phone, has nothing to do with this table.
 - For each device only its last job is remembered, in memory, until its right to send files is taken away. `place` and `job` are compared with that
   one and with nothing else.
 - A file of a job that was stopped here is refused also without a question: the receiver connects and closes at once.
