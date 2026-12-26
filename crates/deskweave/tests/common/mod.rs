@@ -296,6 +296,36 @@ impl DaemonGuard {
         self.child.as_ref().map(Child::id)
     }
 
+    /// It may have so many files open from now on. Returns how many it was allowed.
+    #[cfg(target_os = "linux")]
+    pub fn allow_open_files(&self, most: u64) -> u64 {
+        let pid = self.pid().expect("pid").try_into().expect("pid");
+        let mut was = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        for (new, old) in [(false, true), (true, false)] {
+            let limit = libc::rlimit {
+                rlim_cur: most,
+                ..was
+            };
+            let new = if new {
+                &raw const limit
+            } else {
+                std::ptr::null()
+            };
+            let old = if old {
+                &raw mut was
+            } else {
+                std::ptr::null_mut()
+            };
+            // SAFETY: both live until the call returns, and it only changes what the process may open.
+            let done = unsafe { libc::prlimit(pid, libc::RLIMIT_NOFILE, new, old) };
+            assert_eq!(done, 0, "{}", std::io::Error::last_os_error());
+        }
+        was.rlim_cur
+    }
+
     pub fn trusted_path(&self, peer_id: &str) -> PathBuf {
         self.data_dir
             .join("trusted")

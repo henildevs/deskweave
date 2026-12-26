@@ -31,6 +31,12 @@
 - A computer that calls itself "nobody" or "This computer" is shown as "Computer nobody", so that the map cannot say something wrong. Letters with
   a pile of accents no longer draw over the line above.
 
+**When very much comes in at once**
+
+- Weave goes on when the system has no files left. Commands and devices wait until there are some again.
+  If a file cannot be sent because of that, Weave says so. Before, it named the firewall.
+- Devices that you have paired get in first when very many calls come in at the same time.
+
 **Which computer went, and which is back**
 
 - On Linux and Windows a short message now says when one of your computers has gone ("MacBook is not here any more"), and when it is back. A gap of less
