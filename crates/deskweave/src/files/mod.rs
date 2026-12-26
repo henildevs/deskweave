@@ -1546,15 +1546,18 @@ impl Files {
         self.state.borrow_mut().untold(waits, quiet, from)
     }
 
-    /// Somebody else says how this one ends, or has said it. `None`: that of all that have ended.
+    /// Somebody else says how this one ends, or has said it, together with what is left of its job after a file that
+    /// failed. `None`: that of all that have ended.
     pub fn told(&self, id: Option<u64>) {
         let mut state = self.state.borrow_mut();
         #[cfg(all(target_os = "linux", feature = "icon"))]
         if id.is_none() {
             state.forgotten = Vec::new();
         }
+        let it = state.transfers.iter().find(|t| Some(t.id) == id);
+        let begin = it.map(|t| t.begin);
         for t in &mut state.transfers {
-            t.is_told |= id.map_or(!t.progress.is_active(), |id| t.id == id);
+            t.is_told |= id.map_or(!t.progress.is_active(), |_| Some(t.begin) == begin);
         }
     }
 

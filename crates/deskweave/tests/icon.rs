@@ -1332,14 +1332,18 @@ mod dragged {
         packet.payload_size = Some(5);
         peer.send(&packet);
         file(&peer, "c", 3);
-        let why = "From Stbudio. Something went wrong on the way.";
-        let end = wait_for(&desktop, "Not all of the 3 files arrived", why);
+        let why = "From Stbudio. 1 did not. Something went wrong on the way.";
+        let end = wait_for(&desktop, "2 of 3 files arrived", why);
         assert_eq!(end.id, hover.id);
         assert_eq!(
             end.actions,
             ["show", "Show in folder"],
             "the one that is here"
         );
+        // The third one goes on as a transfer of its own, but it is told already: no second pop-up is about it.
+        thread::sleep(Duration::from_secs(4));
+        let shown = about_files(&desktop);
+        assert!(shown.iter().all(|s| s.id == hover.id), "{shown:?}");
         // The next drag has its own: GNOME may have kept the first one back, and then shows no change of it.
         enter(&peer, 2, 1);
         let body = "Let go to put it into Downloads.";
@@ -1557,12 +1561,16 @@ mod dragged {
         peer.hang_up();
         let begin = Instant::now();
         loop {
-            let last = about_files(&desktop).pop().expect("one");
-            if last.title == "Not all of the 3 files arrived" {
-                assert_eq!(last.actions, ["show", "Show in folder"]);
+            let shown = about_files(&desktop);
+            let end = shown.iter().position(|s| s.title == "1 of 3 files arrived");
+            if let Some(end) = end {
+                assert_eq!(shown[end].actions, ["show", "Show in folder"]);
+                // First the files, and only then that the computer has gone.
+                let is_gone = |s: &Shown| s.title.ends_with("is not here any more");
+                assert!(!shown[..end].iter().any(is_gone), "{shown:?}");
                 break;
             }
-            assert!(begin.elapsed() < Duration::from_secs(40), "{last:?}");
+            assert!(begin.elapsed() < Duration::from_secs(40), "{shown:?}");
             thread::sleep(Duration::from_millis(50));
         }
     }
