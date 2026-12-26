@@ -72,7 +72,7 @@ impl KvmService {
             mgr.on_first_crossing = Some(Box::new(move |device| {
                 let registry = registry.borrow();
                 let name = registry.shown_name(device).unwrap_or("?");
-                tokio::task::spawn_local(crate::notify::linux::say_where(name.to_owned()));
+                crate::task::spawn(crate::notify::linux::say_where(name.to_owned()));
             }));
         }
         #[cfg(feature = "drag")]
@@ -81,7 +81,7 @@ impl KvmService {
         let pointer = Rc::new(RefCell::new(("home", None)));
         let show = Rc::clone(&pointer);
         let ready = Rc::clone(&mgr.ready);
-        let task = tokio::task::spawn_local(async move {
+        let task = crate::task::spawn(async move {
             mgr.apply_config(config).await;
             run(mgr, event_rx, ctl_rx, stop_rx, show).await;
         });

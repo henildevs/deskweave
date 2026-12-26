@@ -253,7 +253,7 @@ pub async fn connect_command(req: &ipc::Request, app: &AppState) -> Result<Value
     }
     let mut changes = registry.borrow().changes.subscribe();
     let ctx = Rc::clone(&app.link_ctx);
-    let mut attempt = tokio::task::spawn_local(link::connect_outgoing(ctx, address, None));
+    let mut attempt = crate::task::spawn(link::connect_outgoing(ctx, address, None));
     // Also if the device calls us while we try.
     let appears = async { while linked().is_none() && changes.changed().await.is_ok() {} };
     let fails = async {

@@ -76,6 +76,7 @@ pub mod policy;
 #[path = "../tests/common/put_program.rs"]
 mod put_program;
 pub mod saving;
+mod task;
 pub mod tls;
 mod tray;
 pub mod trust;
