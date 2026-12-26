@@ -706,24 +706,35 @@ pub fn capabilities() -> Capabilities {
 
 /// Saves a paired phone that was last seen at this address, for a daemon that is still to start.
 pub fn save_phone(tmp: &TempDir, address: std::net::Ipv4Addr) {
+    save_device(tmp, "phone", &[], address);
+}
+
+/// Paired earlier, with what it may do. Returns its ID.
+pub fn save_device(
+    tmp: &TempDir,
+    kind: &str,
+    allow: &[&str],
+    address: std::net::Ipv4Addr,
+) -> String {
     let mut trust = TrustStore::load(&tmp.path().join("data")).expect("trust store");
     let (device_id, _, cert_pem, _) = identity::generate_self_signed().expect("certificate");
     let cert_der = identity::parse_cert_pem(&cert_pem).expect("parse");
-    let phone = TrustedDevice {
-        device_id,
-        device_name: "Phone".to_owned(),
-        device_type: "phone".to_owned(),
+    let device = TrustedDevice {
+        device_id: device_id.clone(),
+        device_name: "Away".to_owned(),
+        device_type: kind.to_owned(),
         protocol_version: 8,
         cert_der: cert_der.to_vec(),
         cert_pem,
         paired_at: 0,
         last_address: Some(address),
-        allow: Some(Vec::new()),
+        allow: Some(allow.iter().map(|&id| id.to_owned()).collect()),
         label: None,
         colour: None,
         own_colour: None,
         last_seen: None,
         follows: false,
     };
-    trust.keep(phone).wait().expect("save");
+    trust.keep(device).wait().expect("save");
+    device_id
 }

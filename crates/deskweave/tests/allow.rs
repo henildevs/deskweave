@@ -361,6 +361,18 @@ fn a_lost_device_is_called_more_than_once() {
     assert_eq!(calls_within(17, &ear), 3);
 }
 
+/// It may have closed it for new lists, and calls by itself then.
+#[test]
+fn a_device_that_closed_its_link_goes_first() {
+    let (d, mut peer, ear) = lost_device();
+    peer.connect_again(&d);
+    thread::sleep(Duration::from_millis(2500));
+    let start = Instant::now();
+    peer.hang_up();
+    ear.recv(&mut [0; 8192]).expect("a call");
+    assert!(start.elapsed() > Duration::from_millis(1500));
+}
+
 /// Each call to it comes after the usual pause of 2 s.
 #[test]
 fn a_device_that_drops_each_link_is_not_called_in_a_storm() {

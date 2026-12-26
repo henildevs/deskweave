@@ -312,10 +312,14 @@ fn a_network_of_containers_sends_nothing_to_a_phone() {
     // So that this count can fail.
     come_and_go("dw3", 1);
     let with_ours = packets();
+    // It asks once, and not for ever after.
+    std::thread::sleep(Duration::from_secs(8));
+    let later = packets() - with_ours;
     sudo(&format!("iptables -D {rule}"));
     assert!(looks >= 3, "{looks} looks");
     assert_eq!(after, before);
     assert!(with_ours > after);
+    assert!(later <= 1, "{later} packets later");
     println!("ran: {} packets for a network of ours", with_ours - after);
 }
 
@@ -353,6 +357,8 @@ fn a_change_of_the_network_ends_a_link_that_the_other_side_has_given_up() {
 
     let port = phone.below.local_addr().expect("address");
     let port = port.as_socket().expect("an address").port();
+    // Else our last packet still waits for its answer, and brings the no when it comes again.
+    std::thread::sleep(Duration::from_millis(500));
     let rule = format!("INPUT -i lo -p tcp --sport {port} -j DROP");
     let _cleanup = Cleanup(|| {
         sudo("ip link del dw1");
