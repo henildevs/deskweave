@@ -54,6 +54,10 @@ pub struct Known {
     /// Or the program that shows it on a Mac is not there, or broke.
     pub icon_broke: bool,
     pub paused: bool,
+    /// The desktop may show that something is shared, but nobody uses it now. Those who may, and are here.
+    pub ready: Option<Vec<String>>,
+    /// The desktop lets Weave wait at the edges all the time, also while nobody is here. Before GNOME 48.
+    pub waits_at_edge: bool,
     /// This computer has no address in a local network, and nobody is connected.
     pub no_network: bool,
     /// Deskweave does not run, or does not answer.
@@ -951,7 +955,14 @@ fn settings(known: &Known) -> Part {
         ..line(w::QUIT_ALL, w::QUIT_STOPS, LineKind::Button)
     });
     let presses = vec![main(w::DONE, Act::Map), press(help(known), Act::Keys)];
-    let mut part = said(w::shown(&known.name), this_one(known));
+    // Who is in control stands below, in the frame.
+    let below = match (&known.ready, known.driver()) {
+        (_, Some(_)) => this_one(known).to_owned(),
+        (Some(names), _) => w::why_ready(names),
+        _ if known.waits_at_edge => w::WAITS_AT_EDGE.to_owned(),
+        _ => this_one(known).to_owned(),
+    };
+    let mut part = said(w::shown(&known.name), below);
     part.said.fixed = true;
     // Who presses this computer on the map wants to know what the line there means.
     part.said.problem = match (known.driver(), known.our_problem()) {
@@ -2027,6 +2038,16 @@ mod tests {
         known.paused = true;
         known.pointer = "mac".into();
         assert_eq!(view(&known, &Open::Map).devices[0].line, w::THIS_COMPUTER);
+        known.ready = Some(vec!["MacBook".into()]);
+        assert_eq!(view(&known, &Open::Map).devices[0].line, w::THIS_COMPUTER);
+        assert!(
+            view(&known, &Open::Settings)
+                .right
+                .said
+                .text
+                .contains("Nobody controls this")
+        );
+        known.ready = None;
         let gone = known.devices.pop().unwrap();
         known.undo = Some(Undo::Forgot(Box::new(gone)));
         assert_eq!(view(&known, &Open::Map).bar.press.act, Act::Undo);

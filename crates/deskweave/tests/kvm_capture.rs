@@ -330,7 +330,8 @@ impl Desk {
     /// Pushes A's pointer over the right edge, a quarter down.
     fn cross(&self) {
         self.a.put_pointer(WIDTH - 20, HEIGHT / 4);
-        for _ in 0..20 {
+        // After a try, also one in vain, the next push counts only after 250 ms, and then it has to last for 150 ms.
+        for _ in 0..40 {
             self.a.move_by(30, 0);
             sleep(ms(20));
             if self.state() == "driving" {
