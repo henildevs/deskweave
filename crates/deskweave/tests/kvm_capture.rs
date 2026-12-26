@@ -126,6 +126,13 @@ impl Screen {
         self.conn.sync().expect("sync");
     }
 
+    /// Lets the X server stand still, or go on.
+    fn signal(&self, signal: &str) {
+        let server = self.server.id().to_string();
+        let sent = Command::new("kill").args([signal, &server]).status();
+        assert!(sent.expect("kill runs").success());
+    }
+
     fn put_pointer(&self, x: i32, y: i32) {
         self.fake(MOTION_NOTIFY_EVENT, 0, x, y);
     }
@@ -1070,6 +1077,98 @@ fn a_real_lock_screen_gets_the_input() {
     // What it has started ends with its display.
     let _ = locker_program.kill();
     let _ = locker_program.wait();
+}
+
+/// The display of the computer that is controlled stands still, with a key down.
+#[test]
+fn a_display_that_stands_still_does_not_hold_up_the_rest() {
+    if !mode_is("stands still", "x11") {
+        return;
+    }
+    let desk = Desk::new();
+    desk.drive();
+    desk.a.key(KEY_A, true);
+    wait_until("A is held", || desk.b.keys_held() == [KEY_A]);
+    let ask = |limit: Duration| {
+        let mut line = String::new();
+        let stream = desk.driven.ipc_ask("kvm", json!({}));
+        stream.set_read_timeout(Some(limit)).expect("timeout");
+        let read = BufReader::new(stream).read_line(&mut line);
+        assert!(read.is_ok(), "no answer within {limit:?}");
+        let answer: Value = serde_json::from_str(&line).expect("json");
+        answer["result"].clone()
+    };
+
+    desk.b.signal("-STOP");
+    // The display gets this one only when it goes on, if at all.
+    desk.a.key(KEY_SHIFT, true);
+    // More than there is room for on the way to the display.
+    for i in 0..1_500 {
+        desk.a.move_by(if i % 2 == 0 { 3 } else { -3 }, 0);
+        sleep(ms(1));
+    }
+    let limit = Instant::now() + ms(30_000);
+    // One wait of 5 seconds, and not one for each connection.
+    while ask(ms(7_500))["why"] != "hangs" {
+        assert!(Instant::now() < limit, "it never gives up");
+        sleep(ms(100));
+    }
+    desk.wait_home(ms(5_000));
+    desk.a.key(KEY_A, false);
+    desk.a.key(KEY_SHIFT, false);
+    for _ in 0..5 {
+        assert_eq!(ask(ms(1_000))["backend"], "none");
+    }
+
+    desk.b.signal("-CONT");
+    wait_until("it can be controlled again", || {
+        status(&desk.driven)["backend"] == "x11"
+    });
+    assert_eq!(desk.b.keys_held(), [0; 0], "a key stayed down");
+    desk.drive();
+    assert_eq!(desk.b.keys_held(), [0; 0], "a key went down again");
+}
+
+/// The same for the clipboard.
+#[cfg(feature = "clipboard")]
+#[test]
+fn the_clipboard_goes_on_after_the_display_stood_still() {
+    if !mode_is("clipboard stands still", "x11") {
+        return;
+    }
+    let screen = Screen::new();
+    let daemon = DaemonGuard::start(DaemonOptions {
+        x_display: Some(screen.display.clone()),
+        allow: &["clipboard"],
+        ..DaemonOptions::default()
+    });
+    let peer = RawLinkPeer::connect_and_pair(&daemon, &"7".repeat(32), "Copies");
+    let clipboard = screen.conn.intern_atom(false, b"CLIPBOARD").expect("ask");
+    let clipboard = clipboard.reply().expect("an answer").atom;
+    // Only Weave copies anything there.
+    let copied = || {
+        let owner = screen.conn.get_selection_owner(clipboard).expect("ask");
+        owner.reply().expect("an answer").owner != x11rb::NONE
+    };
+    peer.send(&Packet::clipboard("before"));
+    wait_until("it is copied", copied);
+
+    screen.signal("-STOP");
+    // Each is told to the display, and there is no room for so many.
+    for i in 0..1_500 {
+        peer.send(&Packet::clipboard(&format!("text {i}")));
+    }
+    let log = || daemon.stderr_text().contains("X11 connection lost");
+    common::wait_for("it gives up", ms(20_000), log);
+    screen.signal("-CONT");
+    // What came while there was no clipboard is not in it. The next one is.
+    wait_until("the old connection is gone", || !copied());
+    let mut n = 0;
+    common::until_some("it copies again", || {
+        n += 1;
+        peer.send(&Packet::clipboard(&format!("after {n}")));
+        copied().then_some(())
+    });
 }
 
 #[test]

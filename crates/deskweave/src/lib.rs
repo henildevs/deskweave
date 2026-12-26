@@ -89,3 +89,5 @@ mod windows_pipe;
 pub mod windows_start;
 #[cfg(all(windows, feature = "icon"))]
 mod windows_thread;
+#[cfg(all(target_os = "linux", any(feature = "clipboard", feature = "kvm")))]
+mod x_display;

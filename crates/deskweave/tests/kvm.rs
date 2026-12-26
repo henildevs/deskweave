@@ -961,10 +961,18 @@ fn kvm_x11_the_wheel_does_not_fill_the_memory() {
     // From the middle of the left edge.
     let (_w, h) = x11_screen_size();
     x11_wait_mouse_near((501, h / 2), 5);
-    // The most that it ever was: 5 to 15 MB, and not much more with four times as many packets.
+    // The most that it ever was: 5 to 15 MB, and 8 to 18 MB with four times as many packets.
     let more = memory("VmHWM:").saturating_sub(before);
     // Each packet takes 7 KB: 35 MB, if all of them wait.
     assert!(more < 20_000, "{more} KB more");
+}
+
+#[cfg(target_os = "linux")]
+fn open_x11() -> deskweave::kvm::x11::X11Backend {
+    let mut rt = tokio::runtime::Builder::new_current_thread();
+    let rt = rt.enable_all().build().expect("runtime");
+    let opened = rt.block_on(deskweave::kvm::x11::X11Backend::open());
+    opened.expect("backend")
 }
 
 /// The library for X11 remembers what was sent until it reads an answer. Without one it kept 16 bytes for each event.
@@ -972,13 +980,12 @@ fn kvm_x11_the_wheel_does_not_fill_the_memory() {
 #[test]
 fn kvm_x11_what_was_sent_is_forgotten() {
     use deskweave::kvm::receiver::InjectOp;
-    use deskweave::kvm::x11::X11Backend;
 
     if !require_specific("kvm_x11_what_was_sent_is_forgotten", "x11") {
         return;
     }
     let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut backend = X11Backend::open().expect("backend");
+    let mut backend = open_x11();
     // After 65,000 the library asks by itself.
     for i in 0..60_000 {
         let dx = if i % 2 == 0 { 1.0 } else { -1.0 };
@@ -987,8 +994,10 @@ fn kvm_x11_what_was_sent_is_forgotten() {
     }
     let remembered = format!("{backend:?}").matches("SentRequest {").count();
     println!("remembered: {remembered}");
-    // The last one is always there. A server that is busy may be some thousands behind.
-    assert!((1..10_000).contains(&remembered), "{remembered} of 60,000");
+    // The last 1,000 are always there: fewer would mean that the server is asked too often. A busy one may be some
+    // thousands behind.
+    let is_right = (500..10_000).contains(&remembered);
+    assert!(is_right, "{remembered} of 60,000");
 }
 
 #[cfg(target_os = "linux")]
@@ -1365,7 +1374,6 @@ fn without_portal_support_a_wayland_session_says_so() {
 #[test]
 fn kvm_x11_a_barrier_reports_injected_motion_and_can_be_released() {
     use deskweave::kvm::receiver::InjectOp;
-    use deskweave::kvm::x11::X11Backend;
     use x11rb::connection::{Connection as _, RequestConnection as _};
     use x11rb::protocol::Event;
     use x11rb::protocol::xfixes::{self, BarrierDirections, ConnectionExt as _};
@@ -1430,7 +1438,7 @@ fn kvm_x11_a_barrier_reports_injected_motion_and_can_be_released() {
         }
         None
     };
-    let mut inject = X11Backend::open().expect("backend");
+    let mut inject = open_x11();
     let mut push = |dx: f64| {
         inject
             .apply(InjectOp::Move { dx, dy: 0.0 })

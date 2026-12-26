@@ -251,7 +251,7 @@ impl Backend {
                 }
             }
             if try_x11 {
-                match x11::X11Backend::open() {
+                match x11::X11Backend::open().await {
                     Ok(b) => return Self::X11(Box::new(b)),
                     Err(e) => {
                         let text = format!("X11 input emulation unavailable: {e}");
@@ -1187,6 +1187,10 @@ impl KvmManager {
     /// The display server or the portal session is gone, and every held key with it. On a Mac the
     /// permission is gone, and nothing that we post counts any more.
     async fn backend_ended(&mut self, e: &str) {
+        #[cfg(target_os = "linux")]
+        if matches!(&self.backend, Backend::X11(b) if b.gave_up()) {
+            return self.open_again().await;
+        }
         let name = self.backend.name();
         let text = format!("{name} input stopped working: {e}");
         #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
@@ -1202,6 +1206,28 @@ impl KvmManager {
             _ => None,
         };
         self.backend_gone(Reason { text, why }).await;
+    }
+
+    /// The X11 display stands still. The others go on, and this computer can be controlled again when the display is back.
+    #[cfg(target_os = "linux")]
+    async fn open_again(&mut self) {
+        warn!("kvm: the display stands still");
+        // It has the same display, and would wait for it as long once more.
+        if let Capture::X11(capture) = &self.sending.capture {
+            capture.give_up();
+        }
+        let gone = std::mem::replace(&mut self.backend, Backend::none(hangs()));
+        self.backend_gone(hangs()).await;
+        let Backend::X11(gone) = gone else { return };
+        self.opening = true;
+        let ctl_tx = self.ctl_tx.clone();
+        tokio::task::spawn_local(async move {
+            let opened = match gone.open_again().await {
+                Ok(b) => Backend::X11(Box::new(b)),
+                Err(e) => Backend::none(e),
+            };
+            let _ = ctl_tx.send(KvmCtl::BackendOpened(opened));
+        });
     }
 
     async fn backend_gone(&mut self, reason: Reason) {

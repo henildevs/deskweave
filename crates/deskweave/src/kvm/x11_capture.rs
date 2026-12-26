@@ -24,7 +24,6 @@ use x11rb::protocol::xproto::{
     UnmapNotifyEvent, Window, WindowClass,
 };
 use x11rb::protocol::{Event, randr};
-use x11rb::rust_connection::RustConnection;
 
 use super::capture::{Captured, Watch};
 use super::crossing::{Held, desktop, landing_point, outer_edges, position};
@@ -32,6 +31,7 @@ use super::lane::{EventKind, ScrollAxis};
 use super::receiver::{Edge, ScreenRect};
 use super::x11::{monitors, whole_screen};
 use crate::features::Reason;
+use crate::x_display::{self, Display};
 
 const GRAB_RETRIES: u32 = 5;
 const GRAB_RETRY_GAP: Duration = Duration::from_millis(10);
@@ -66,7 +66,7 @@ struct Device {
 pub struct X11Capture {
     // Declared before `conn`, so that epoll lets go of the descriptor before `conn` closes it.
     async_fd: AsyncFd<RawFd>,
-    conn: RustConnection,
+    conn: Display,
     root: Window,
     screen: ScreenRect,
     monitors: Vec<ScreenRect>,
@@ -127,7 +127,7 @@ async fn kde_locks() {
 }
 
 /// The number of a question whose answer is read later. A cookie that is dropped throws the answer away.
-fn keep<R: x11rb::x11_utils::TryParse>(cookie: Cookie<'_, RustConnection, R>) -> SequenceNumber {
+fn keep<R: x11rb::x11_utils::TryParse>(cookie: Cookie<'_, Display, R>) -> SequenceNumber {
     let number = cookie.sequence_number();
     std::mem::forget(cookie);
     number
@@ -138,8 +138,8 @@ fn text(e: impl std::fmt::Display) -> String {
 }
 
 impl X11Capture {
-    pub fn open() -> Result<Self, String> {
-        let (conn, screen_num) = RustConnection::connect(None).map_err(text)?;
+    pub async fn open() -> Result<Self, String> {
+        let (conn, screen_num) = x_display::connect().await?;
         let screen = conn.setup().roots.get(screen_num).ok_or("no screen")?;
         let (root, screen) = (screen.root, whole_screen(screen));
 
@@ -184,6 +184,16 @@ impl X11Capture {
         };
         capture.select_events().map_err(text)?;
         Ok(capture)
+    }
+
+    /// Somebody else has seen that the display stands still.
+    pub fn give_up(&self) {
+        self.conn.stream().give_up();
+    }
+
+    /// The display stood still for too long, and nothing works here any more.
+    pub fn gave_up(&self) -> bool {
+        self.conn.stream().gave_up()
     }
 
     pub fn watch(&mut self, watch: &Watch) -> Result<(), String> {
