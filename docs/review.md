@@ -59,8 +59,8 @@ Each question has a pull request where it mattered.
 **Tests**
 
 - **Does each new test fail without the change?** Also put mistakes in on purpose. Three once went through all tests (#170).
-- **Does it wait for what it wants to see,** with a limit? A short fixed sleep and then a check fails on a busy computer (#151). A test
-  that is red by chance is repaired, not run again until it is green (#104).
+- **Does it wait for what it wants to see,** with a limit? A short fixed sleep and then a check fails on a busy computer (#151). When a
+  test is red by chance, find out why and repair it (#104). To run it again is no repair.
 - **Did it run?** A test that skips itself has not passed. In CI it fails when something that it needs is missing (#179, #181).
 
 **Before and after**
