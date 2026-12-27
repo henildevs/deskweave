@@ -3,19 +3,10 @@
 use crate::{Letters, words};
 use deskweave_core::screen_line::{MAX_HEIGHT, MAX_WIDTH, Word, Words, base64};
 use slint::{ComponentHandle, PhysicalSize, PlatformError};
+use std::{cell::RefCell, collections::HashMap};
 
 /// All of them. `it`: the name of the other computer. `scale`: that of the screen where the view opens.
 pub fn drawn(it: &str, scale: f32) -> Result<Words, PlatformError> {
-    let words = drawn_with(it, scale)?;
-    // No font here has a letter of the name. Better "without a name" than nothing.
-    let draws = |word: &Word| word.dots.contains(|dot| dot != 'A' && dot != '=');
-    if words.get("name").is_none_or(draws) {
-        return Ok(words);
-    }
-    drawn_with("", scale)
-}
-
-fn drawn_with(it: &str, scale: f32) -> Result<Words, PlatformError> {
     let sheet = Letters::new()?;
     let sentences = words::of_the_view(it).into_iter();
     let drawn = sentences.map(|(name, title, line)| {
@@ -24,6 +15,29 @@ fn drawn_with(it: &str, scale: f32) -> Result<Words, PlatformError> {
         Ok((name.to_owned(), draw(&sheet, scale)?))
     });
     drawn.collect()
+}
+
+/// This name, or "" if no font here has a letter of it: nobody would see anything of it, not even a box.
+pub fn readable(it: &str) -> &str {
+    thread_local!(static KNOWN: RefCell<HashMap<String, bool>> = RefCell::default());
+    // Our own font has these, so most names need no drawing.
+    if it.contains(|c: char| c.is_ascii_alphanumeric()) {
+        return it;
+    }
+    let known = KNOWN.with_borrow(|known| known.get(it).copied());
+    let draws = known.map_or_else(|| draws(it), Ok);
+    if let Ok(draws) = draws {
+        KNOWN.with_borrow_mut(|known| known.insert(it.to_owned(), draws));
+    }
+    // If it cannot be tried, the name stays.
+    if draws.unwrap_or(true) { it } else { "" }
+}
+
+fn draws(it: &str) -> Result<bool, PlatformError> {
+    let sheet = Letters::new()?;
+    sheet.set_name(words::shown(it).into());
+    let word = draw(&sheet, 1.0)?;
+    Ok(word.dots.contains(|dot| dot != 'A' && dot != '='))
 }
 
 fn draw(sheet: &Letters, scale: f32) -> Result<Word, PlatformError> {

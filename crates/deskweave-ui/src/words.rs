@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Every sentence of the window. A space that must not end a line is `\u{a0}`.
 
+use crate::letters::readable;
 use deskweave_core::name;
 
 pub const PROGRAM: &str = name!();
@@ -407,7 +408,7 @@ pub fn screen_on_there(word: &str, it: &str) -> Option<String> {
         "screen-look" => "Its screen",
         _ => return None,
     };
-    let it = apart(it);
+    let it = seen(it);
     Some(format!(
         "Turn on “{there}” on {it}, too. An older version there does not have it."
     ))
@@ -1097,29 +1098,33 @@ pub fn size(bytes: u64) -> String {
 }
 
 // Looking at a screen: the app, the question, and the sentences of the view
+/// Who looks always has a name here, also when no font has its letters.
+fn seen(it: &str) -> String {
+    apart(readable(it))
+}
 pub const SEE_SCREEN: &str = "See its screen";
 pub fn is_asking(it: &str) -> String {
-    format!("{} is asking", apart(it))
+    format!("{} is asking", seen(it))
 }
 pub const HAS_TO_ANSWER: &str = "Somebody there has to answer";
 pub fn looks_at(it: &str) -> String {
-    format!("You are looking at {}", apart(it))
+    format!("You are looking at {}", seen(it))
 }
 pub fn sees(it: &str) -> String {
-    format!("{} sees this screen", apart(it))
+    format!("{} sees this screen", seen(it))
 }
 pub fn since(time: &str) -> String {
     format!("Since {time}")
 }
 pub fn leave_open(it: &str) -> String {
-    format!("Leave this open while {} looks", apart(it))
+    format!("Leave this open while {} looks", seen(it))
 }
 pub const CLOSING_ENDS_IT: &str = "Minimised is enough. Closing it ends the picture.";
 pub const CLOSE_IT: &str = "Close it";
 pub const STAY_OPEN: &str = "Leave it open";
 
 pub fn wants_to_see(it: &str) -> String {
-    format!("{} wants to see this screen", apart(it))
+    format!("{} wants to see this screen", seen(it))
 }
 pub const SEES_ALL: &str = if cfg!(target_os = "macos") {
     "It sees everything on it, messages and passwords too. Its mouse waits until you have answered. After \
@@ -1142,7 +1147,7 @@ pub fn ended(
     is_mac: bool,
     again: Option<u64>,
 ) -> Option<(String, String)> {
-    let it = apart(it);
+    let it = seen(it);
     let (title, text) = match why {
         "permission" if shows && cfg!(target_os = "macos") => (MACOS_FIRST.into(), MACOS_HERE),
         "nothing_to_show" | "permission" | "broken" | "version" if shows => {
@@ -1213,10 +1218,10 @@ fn ask_again(seconds: Option<u64>) -> String {
 /// The sentences of the view, each with the line below it, by the names of the private line. All are drawn here, as only the
 /// app has the letters for every language.
 pub fn of_the_view(it: &str) -> [(&'static str, String, String); 11] {
-    let it_is = apart(it);
+    let it_is = seen(it);
     let line = |name, title: &str| (name, title.to_owned(), String::new());
     [
-        line("name", &shown(it)),
+        line("name", &shown(readable(it))),
         line("looking", "You are looking"),
         line("full_screen", "Full screen"),
         line("close", CLOSE),
