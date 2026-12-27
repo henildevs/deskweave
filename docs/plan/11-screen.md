@@ -22,9 +22,11 @@ Nothing of this is built yet.
 | Program | One new one, `deskweave-media`, for both ends: `show` takes the picture, `view` shows it. The service starts it, and it lives only while somebody looks | A crash ends the picture; mouse, clipboard and files go on. The service, which always runs, gets nothing heavy. To start the service's own file once more would save about 1.5 MB, but a Mac takes such a process for the app itself (plan 18b) |
 | How a picture is made | Our own changed tiles, 64 x 64, **without loss**, LZ4, and "copy from there" for what scrolled up or down | Text is exact, colour included. 2 to 5 ms for a picture at 1920 x 1080, H.264 in software 6 to 18. 12 KB of Rust, no system library, no patents |
 | H.264 | Later (11i), only by the graphics card and only for large moving parts, if both have it. Never in software | A film on the whole screen would need 25 to 35 MB/s with tiles (estimated) |
-| The way | QUIC (`quinn`), one stream for each part of a picture, a fixed window of 1 MB. Only in `deskweave-media`, never in the service | See the table below. It costs 0.42 MB. Its library had 12 security reports in all, 10 of them this year, so updates come quickly, and the process is fenced |
+| The way | QUIC (`quinn`), one stream for each part of a picture and one lasting one for small messages, a fixed window of 1 MB. Only in `deskweave-media`, never in the service | See the table below. It costs 0.42 MB. Its library had 12 security reports in all, 10 of them this year, so updates come quickly, and both ends are fenced on Linux (S14) |
 | WebRTC (`str0m`) | No | 3.4 MB, and the slowest in the trial |
 | The view | `winit` and `softbuffer`, not Slint | 8 % of a core instead of 43 at 60 pictures a second. On macOS and Windows not measured yet |
+| Words in the view | The app draws them. Only the app can ask to look, so it is open then, and it has the letters for every language. With the request it hands over each sentence and the name as a small picture (16 levels, no colour), for its scale. The view lays them on its bar | No font library, and the fence needs no file. On another scale they are a little soft |
+| Title bar | The one of the system. Where a desktop gives none (GNOME on Wayland), our bar moves the view and closes it, too. The buttons also work with Tab and Enter | |
 | The pointer | On Linux beside the picture, as shape and place, and the view draws it. On macOS and Windows in the picture until 11j | Beside it, moving it alone costs no picture. In it, it costs one or two tiles, and the system does the work |
 | Heavy parts of a system (PipeWire, ScreenCaptureKit, Direct3D) | Only in `deskweave-media`, PipeWire loaded at run time | Without PipeWire everything else still works |
 | Several at once | One session on a computer, in one direction. Everybody else hears "busy" | |
@@ -54,7 +56,7 @@ sequenceDiagram
     participant SB as Service B
     participant PB as Person at B
     SA->>SB: ask, number 7 (paired link)
-    SB->>SA: asking
+    SB->>SA: asking, at once and always
     SB->>PB: Question, or "always"
     PB->>SB: Once
     SB->>PB: Sign: A sees this screen, Stop
@@ -67,7 +69,7 @@ sequenceDiagram
     SB->>MB: Port and key of A. Only now it takes a picture
     MB->>MA: QUIC: B calls, both check the key
     MB->>MA: Pictures, while something changes
-    MA->>MB: "Picture 12 is drawn"
+    MA->>MB: "Part 40 is here", "Picture 12 is drawn"
     Note over SA,SB: Any end: the service closes the line and kills what is left after 1 s
 ```
 
@@ -76,9 +78,31 @@ sequenceDiagram
   `deskweave-media` hears the end of the line and stops the process. On Linux also `PR_SET_PDEATHSIG`, on Windows a job object that kills on close.
 - **The keys.** Each side makes a P-256 key with ring for one session. The services exchange the public halves over the paired link. Each side takes only this one key
   (RFC 7250, in rustls). B is the TLS client, although A asks: so B knows whom it talks to before the first picture leaves. A call that fails does not use the session up.
-- **The firewall.** The services open the UDP sockets, on the ports for files, and hand them over. Both ends send first, so that the answers come through where only
-  outgoing packets are allowed. Neither was tried on Windows or macOS: **that is the first thing in 11b.** If it fails there, Windows asks once more, for `deskweave-media`.
-- **On a Mac** `deskweave-media` lies in a bundle of its own in `Contents/Helpers`, as `deskweave-icon` does. macOS then asks for the permission of Weave, tried.
+- **The firewall.** The services open the UDP sockets, on the ports for files, and hand them over. Both ends send first (A one packet through the plain
+  socket, before `quinn` gets it), so that the answers come through where only outgoing packets are allowed. Neither was tried on Windows or macOS: **that is the first thing in 11b.** If it fails there, Windows asks once more, for `deskweave-media`.
+- **On a Mac** `deskweave-media` lies in a bundle of its own in `Contents/Helpers`, with a name of its own, as `deskweave-icon` does. macOS then asks for the permission of Weave,
+  tried. `view` stands in the Dock, `show` does not.
+
+## The private line between service and `deskweave-media`
+
+This is the border between 11a and 11b. One line of JSON for each message, at most 1 MiB. An unknown word ends the session.
+
+| To media | With |
+|---|---|
+| `show` | the first line: number of the socket, `always` or not |
+| `view` | the first line: number of the socket, name and colour of the computer, the words as pictures |
+| `peer` | address, port and public key of the other end. Before it nothing is captured and nobody is let in |
+| `stop` | |
+
+| From media | With |
+|---|---|
+| `key` | my public key. The first line, within 5 s |
+| `connected` | |
+| `desktop` | `asks` or `answered`: the desktop or macOS is asking the person. While it asks, S3 holds |
+| `drawing` | `show`: the first picture leaves. `view`: it is drawn |
+| `ended` | `closed`, `stopped`, `silent`, `refused`, `display_gone`, `nothing_to_show`, `permission`, `broken`, `version` |
+
+In the service one function starts an end, hears its words and ends it. The tests of 11a put a made-up program behind it, as those of `mac_icon.rs` do.
 
 ## The packets on the paired link
 
@@ -94,35 +118,40 @@ Two types, because the gate of the rights goes by the type:
 | | | `no` | `no`, `busy`, `locked`, `off`, `permission`, `no_sign`, `nothing_to_show` |
 | | | `end` | why |
 
-Each one carries the number of the attempt, given by who looks. A packet with an older number is ignored. An older Weave does not name the types, so the page says that the other computer needs this version.
+Each one carries the number of the attempt, given by who looks, and `ask` and `asking` the highest version of the messages between the two ends that they know; the lower one counts. A packet with an older number
+is ignored. An older Weave does not name the types, so the page says that the other computer needs this version. If both ask at the same moment, the request of the lower device ID stays.
 
-**Time limits.** No `asking` or `no` within 5 s: "does not answer". The question: 30 s, then it is a no. A question of the desktop or of macOS: 60 s. From `yes` to the connection: 10 s.
+**Time limits.** No `asking` or `no` within 5 s: "does not answer". The app gets 10 s to appear, else `no_sign`. The question: 30 s, then it is a no. A question of the desktop or of macOS: 60 s. From `yes` to the connection: 10 s.
 "Close" at A during the question closes it at B, too.
 
 ## The messages between the two ends
 
-Length (4 bytes), kind (1 byte), content, in network order.
+Length (4 bytes), kind (1 byte), content, in network order. Parts come in streams of their own and can overtake each other; everything else goes through one lasting stream each way.
 
 | From B | Content | Limit at A |
 |---|---|---|
-| Size | width, height, scale | 1 to 8192 each side, at most 4 a second |
-| Part | number of the picture, last part or not, then tiles: *copy*, *same colour*, *LZ4*, *half size* (11e) | each tile gives exactly its size, all tiles of a picture together at most the pixels of the screen; else the session ends |
+| Part | its own number, the number of the picture, and in the last one how many parts it has; the first one also has width, height and scale. Then tiles: *copy*, *same colour*, *LZ4*, *half size* (11e) | 1 to 8192 each side, another size at most 4 times a second. Each tile gives exactly its size, all tiles of a picture together at most the pixels of the screen; else the session ends |
 | Pointer | place, or shape at most 384 x 384 with its hot spot inside | 200 a second |
+| Note | `desktop_asks`, `slow`, `weak` | 4 a second |
 | Alive | | |
 
 | From A | Content | Limit at B |
 |---|---|---|
-| Drawn | number of the picture. Only after the view has drawn it | never raises the rate above the measured one |
+| Got | number of the part, as soon as it is there whole, and the time since the part before | never raises the rate above what was sent |
+| Drawn | number of the picture. Only after the view has drawn it | |
 | Seen | the view is visible or not | |
 | Alive | | |
 
 **The rule for sending.**
 
-- *Rate*: bytes by time of each confirmed picture of 10 KB or more, a quarter of each new value. It begins at 20 Mbit/s. *Way*: the shortest time from sending to "Drawn" in the last 10 s.
-- A new part is made only while what is not confirmed is less than *rate x (way + 25 ms)*. One part is at most *rate x 50 ms*. So nothing piles up in the kernel, the router or the view.
-- What changes meanwhile goes into the next picture. A picture is shown when its last part is there.
+- **Order.** Pictures are applied strictly by number, and only when all their parts are there. *Copy* always means the picture before.
+- **Way**: the shortest time from sending a part to its "Got". The last known one stays valid; it begins with that of the connection itself.
+- **Rate**: bytes by the time between arriving parts, never by the time of one part, as that includes the way. Only while the limit below was reached can it fall or rise, a quarter of
+  each new value; so typing does not pull it down. It begins at 20 Mbit/s.
+- **What may be under way**: a new part goes out only while the bytes without "Got" are less than *rate x (way + 25 ms)*. One part has at most *rate x 50 ms*. One part may always be under way.
+- **What may wait at the view**: at most two pictures without "Drawn". What changes meanwhile goes into the next one.
 - **Alive** goes both ways every 2 s if nothing else did. It is the only thing that is sent at rest, and only while a view is open. Silence means that no bytes came at all, not
-  that no picture was completed.
+  that no picture was completed. At both ends the network has a thread of its own, because on Windows moving a window can hold up everything else in it.
 
 ## What must hold
 
@@ -132,18 +161,18 @@ Length (4 bytes), kind (1 byte), content, in network order.
 | S2 | The name in the question is that of the pairing. After a no: 60 s, then longer each time | flood of questions; strange letters in a name |
 | S3 | **Who asks cannot answer.** While the question is open, no other computer moves the mouse or types here, also while the desktop or macOS asks. The buttons count only 0.5 s after they are there. A computer without a mouse and keyboard of its own cannot say yes, and the sentence at A says so | the asking computer clicks and presses Enter |
 | S4 | "Always" is set only as the answer to an open question. The page of the computer shows it and can only take it away. No command of `deskweave` sets it or answers | |
-| S5 | The sign is there before the first picture. It counts as there if the panel shows our icon, or the app is open. If the icon is not shown, the service opens the app, and closing the app then ends the picture. If neither works: `no_sign`, no picture | no icon; the app killed. If the service is killed, the capture ends within 1 s |
+| S5 | The sign is there before the first picture. It counts as there if the panel shows our icon, or the app is open. If the icon is not shown, the app is the sign: after the yes it says "Leave this open while MacBook looks", minimised is enough, and closing it asks once and then ends the picture. If neither works: `no_sign`, no picture | no icon; the app killed. If the service is killed, the capture ends within 1 s |
 | S6 | Nobody looks: no sign, no process, no permission in use. A view that is hidden, where the system says so, stops the capture at once. After 30 s the session ends, and A has to press again | GNOME's own sign stays 5 s |
 | S7 | Stop works within 1 s without network and without the view: else the process is killed | an end that never answers |
 | S8 | **A lock, another user, logout or sleep always ends the session** within 1 s. After the unlock A presses again, and "always" answers without a question. Where nothing tells us about a lock (sway, some lockers on X11), the lock screen itself may be seen, but never what is behind it | each desktop, and the list in `scripts/x11-lockers.sh` |
-| S9 | Unpaired, forbidden, turned off, or the link lost or replaced: it ends. With the first three "always" and the token of the desktop are forgotten. A changed policy counts after a restart, as everywhere | while it runs, and after a restart |
-| S10 | Silence: after 3 s the picture gets darker and says so, after 10 s it ends | cable pulled; a large picture on a slow way must not end it |
+| S9 | Unpaired, forbidden, turned off, or the link lost or replaced: it ends, and the sentence says which. With the first three "always" and the token of the desktop are forgotten. A changed policy counts after a restart, as everywhere | while it runs, and after a restart |
+| S10 | Silence: after 5 s the picture gets darker and says so, after 10 s it ends | cable pulled; a large picture on a slow way must not end it |
 | S11 | The shared display goes away: it ends. Never another one by itself | |
 | S12 | Full screen only by a press of the person who looks. Escape always leaves it, and the name of the computer stands there for a moment | |
 | S13 | No picture, title or token in a log. No core dump of `deskweave-media` | |
-| S14 | A fence around `deskweave-media view`. Linux: Landlock without files, seccomp against new sockets and programs (11c, tried). macOS: the App Sandbox (11f). Windows: a job without children and a restricted token (11g). The last two were not tried | open a file from inside |
+| S14 | A fence around both ends, put up by the process itself once everything is open. Linux: Landlock without files, seccomp against new sockets and programs (11c for X11, sway and labwc, tried for `view`; 11d with PipeWire). macOS (11f): one that a running process puts on itself; if that fails, two bundles, and the App Sandbox for `view`. Windows (11g): a job without children and a restricted token. The last two were not tried | open a file from inside |
 
-**What a fence does not do:** on X11 every program can read all keys and type, also this one. Until 11f and 11g a broken view on a Mac or Windows can do what the person can.
+**What a fence does not do:** on X11 every program can read all keys and type, also this one, and it can send what it reads through its open socket. Until 11f and 11g a broken view on a Mac or Windows can do what the person can.
 
 What cannot be prevented stands in the wiki: a photo of the screen, and that on X11 no window can keep itself out of the picture.
 
@@ -173,7 +202,7 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
 
 | | Now | With `screen` |
 |---|---|---|
-| Service, Linux / Windows / Mac | 4.27 / 2.60 / 2.57 MB | + 0.08 MB, only question, rights and starting. Memory the same |
+| Service, Linux / Windows / Mac | 4.27 / 2.60 / 2.57 MB | the goal is + 0.1 MB; the limit is set after 11a and again after 11b. Memory the same |
 | App, Linux | 9.7 MB | + 0.15 MB |
 | `deskweave-media` on disk | | at most 3.5 MB, about 1.5 MB more in each download. The limit of the Windows installer goes from 4 to 5.5 MiB in 11g, for this |
 | Its memory, 1920 x 1080 | | 40 MB of its own at each end |
@@ -186,8 +215,8 @@ A build without the feature stays as small as today.
 
 | Step | What | Done when |
 |---|---|---|
-| **11a** | Linux, macOS, Windows: rights, question, "always", sign, Stop, all sentences. No process and no picture: after the yes it says "nothing to show" | S1 to S5 and S9 have tests, also with the app closed and without an icon |
-| **11b** | All three: `deskweave-media`, its line, the sockets handed over (tried first), keys, QUIC, every end, and the view, with a made-up picture | S7, S10, S13. An hour of running without a standstill |
+| **11a** | Linux, macOS, Windows, all of the service and the app: rights, packets, question, "always", sign, Stop, all sentences, the words as pictures, and the service's side of the line. Without `deskweave-media` the yes ends with `nothing_to_show` | S1 to S5, S7 and S9 have tests with a made-up program behind the line, also with the app closed and without an icon. S3 for questions of the desktop: 11d, 11f |
+| **11b** | All three: `crates/deskweave-media`, and one new file in the service that starts it and hands the socket over (tried first). Keys, QUIC, every end, the view with its bar, a made-up picture. No other file of the service until 11a is in | S7, S10, S13, and the rule for sending on a slow way. An hour of running without a standstill |
 | **11c** | Linux: X11 (DAMAGE, MIT-SHM), sway and labwc (`ext-image-copy-capture`, else `wlr-screencopy`). Tiles, the rule for sending, pointer, fence | A pattern of one-pixel lines arrives exactly. S8, S14. With 5 % loss and with bursts no change comes later than 1 s. The mouse of Weave is not slower while a window moves in the view |
 | **11d** | GNOME and KDE: portal, its token, PipeWire loaded at run time | The desktop asks as often as the table says. Its sign goes when nobody looks |
 | **11e** | Fit to the view, scaled screens, full screen, change of size; busy tiles at half size, fewer pictures on a slow way or computer, and the sentence why | 125 %, 150 %, 200 %, a large screen on a small laptop; 5 Mbit/s stays usable |
@@ -197,4 +226,4 @@ A build without the feature stays as small as today.
 | **11i** | The graphics card for large moving parts | A film on the whole screen, both have it |
 | **11j** | Using the other computer from here: a plan of its own | |
 
-Each step is a pull request or two, reviewed for all four roles. 11a and 11b also change `docs/protocol.md` and `docs/features.md`. After 11c and 11g the owner tries it on real computers.
+Each step is a pull request or two, reviewed for all four roles. 11a and 11b also change `docs/protocol.md` and `docs/features.md`. After 11c and 11g the owner tries it on real computers; after 11c with packages for trying from CI, which have `screen` in them.
