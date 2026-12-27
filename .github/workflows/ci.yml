@@ -831,7 +831,13 @@ jobs:
           [ -n "$images" ]
           for image in $images; do
             echo "$image"
-            timeout 60 docker manifest inspect "$SECOND/$image" > /dev/null || { sleep 20; timeout 60 docker manifest inspect "$SECOND/$image" > /dev/null; }
+            # It turns away the shared addresses of these machines for minutes ("toomanyrequests"). That says nothing about the image.
+            for wait in 20 60 0; do
+              answer=$(timeout 60 docker manifest inspect "$SECOND/$image" 2>&1 > /dev/null) && break
+              echo "$answer"
+              [ $wait != 0 ] || grep -q toomanyrequests <<< "$answer" || exit 1
+              sleep $wait
+            done
           done
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
