@@ -223,12 +223,44 @@ export component App inherits Window {
 export component Letters inherits Window {
     in property <string> name;
     in property <string> line;
+    // On a card: large, with a softer line below. Else in the bar, on one line.
+    in property <bool> card;
+    in property <int> weight: 400;
+    // Where the large line breaks at the latest.
+    in property <length> most;
     // How many pixels one of our lengths has.
     in property <float> zoom: 1;
-    out property <length> wide: Math.max(title.preferred-width, line == "" ? 0px : small.preferred-width);
-    out property <length> high: title.preferred-height + (line == "" ? 0px : small.preferred-height + 4px * zoom);
+    // Every card is as wide as the others.
+    out property <length> wide: card ? 352px * zoom : title.width;
+    out property <length> high: title.preferred-height + (line == "" ? 0px : small.preferred-height);
     background: transparent;
     default-font-family: "Deskweave Text";
-    title := Words { x: 0; y: 0; text: root.name; ink: white; font-size: 14px * root.zoom; font-weight: 600; overflow: clip; }
-    small := Words { x: 0; y: root.high - self.height; visible: root.line != ""; text: root.line; ink: white; font-size: 14px * root.zoom; overflow: clip; }
+    title := Words {
+        x: 0;
+        y: 0;
+        width: root.card ? root.most * root.zoom : self.preferred-width;
+        height: self.preferred-height;
+        text: root.name;
+        ink: white;
+        font-family: root.card ? "Deskweave Headings" : "Deskweave Text";
+        font-size: (root.card ? 28px : 14px) * root.zoom;
+        font-weight: root.card ? 750 : root.weight;
+        letter-spacing: root.card ? -0.03 * self.font-size : 0px;
+        line-height-factor: root.card ? 0.755 : 1;
+        wrap: root.card ? word-wrap : no-wrap;
+        overflow: clip;
+    }
+    small := Words {
+        x: 0;
+        y: title.height;
+        width: 352px * root.zoom;
+        height: self.preferred-height;
+        visible: root.line != "";
+        text: root.line;
+        ink: #ffffffaa;
+        font-size: 15px * root.zoom;
+        line-height-factor: 0.935;
+        wrap: word-wrap;
+        overflow: clip;
+    }
 }

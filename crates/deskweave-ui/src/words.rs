@@ -1235,15 +1235,13 @@ fn ask_again(seconds: Option<u64>) -> String {
 
 /// The sentences of the view, each with the line below it, by the names of the private line. All are drawn here, as only the
 /// app has the letters for every language.
-pub fn of_the_view(it: &str) -> [(&'static str, String, String); 11] {
+pub fn of_the_view(it: &str) -> [(&'static str, String, String); 10] {
     let it_is = seen(it);
     let line = |name, title: &str| (name, title.to_owned(), String::new());
     [
         line("name", &shown(readable(it))),
         line("looking", "You are looking"),
-        line("full_screen", "Full screen"),
         line("close", CLOSE),
-        line("leave", "Leave full screen"),
         (
             "silent",
             format!("{it_is} does not answer"),
@@ -1257,7 +1255,12 @@ pub fn of_the_view(it: &str) -> [(&'static str, String, String); 11] {
             HAS_TO_ANSWER.into(),
         ),
         line("waiting", A_MOMENT),
-        line("screen_off", &format!("The screen of {it_is} is off")),
+        line("not_here", "Not here"),
+        (
+            "screen_off",
+            format!("The screen of {it_is} is off"),
+            "The picture comes when it is on again.".into(),
+        ),
     ]
 }
 
