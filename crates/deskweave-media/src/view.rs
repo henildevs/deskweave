@@ -73,22 +73,32 @@ fn run(view: &mut View) -> Result<(), End> {
         screen: None,
         new: None,
         is_quiet: false,
+        is_over: false,
         is_covered: false,
         is_seen: true,
         is_title_bar: false,
         bar_until: None,
         look_at: None,
-        pointer: (0, 0),
-        grip: None,
+        hand: Hand::default(),
         is_shift: false,
         failed: None,
     };
     let _ = events.run_app(&mut app);
-    // It never ends by itself. The other end should hear of it, and with that the program ends.
-    let end = app.failed.unwrap_or(End::DisplayGone);
-    let _ = view.says.try_send(Say::End(end));
+    // It never ends by itself.
+    leave(
+        &view.says,
+        view.mouth,
+        app.failed.unwrap_or(End::DisplayGone),
+    )
+}
+
+/// The other end should hear of it, and with that the program ends. Whatever keeps the thread of the network from it, a
+/// moment later it ends all the same.
+fn leave(says: &tokio::sync::mpsc::Sender<Say>, mouth: &Mouth, end: End) -> ! {
+    let _ = says.try_send(Say::End(end));
     std::thread::sleep(GOODBYE);
-    Err(end)
+    mouth.say_end(end);
+    std::process::exit(0)
 }
 
 type Dots = Surface<Rc<Window>, Rc<Window>>;
@@ -108,6 +118,8 @@ struct App {
     /// The number of a picture that is complete, but not drawn.
     new: Option<u32>,
     is_quiet: bool,
+    /// Nobody sees it any more, and nothing counts that still comes.
+    is_over: bool,
     is_covered: bool,
     is_seen: bool,
     /// The desktop gives none, so our bar moves and closes the view, and its edges change the size.
@@ -116,9 +128,7 @@ struct App {
     bar_until: Option<Instant>,
     /// When to find out whether anybody can see it.
     look_at: Option<Instant>,
-    pointer: (i32, i32),
-    /// Where the pointer holds a picture that is too large.
-    grip: Option<(i32, i32)>,
+    hand: Hand,
     is_shift: bool,
     failed: Option<End>,
 }
@@ -151,11 +161,14 @@ impl App {
     }
 
     fn end(&mut self, end: End) {
+        if std::mem::replace(&mut self.is_over, true) {
+            return;
+        }
         if let Some((window, _)) = &self.screen {
             window.set_visible(false);
         }
-        // If it does not listen any more, it is ending.
-        let _ = self.says.try_send(Say::End(end));
+        let (says, mouth) = (self.says.clone(), self.mouth);
+        std::thread::spawn(move || leave(&says, mouth, end));
     }
 
     fn redraw(&self) {
@@ -338,11 +351,10 @@ impl App {
     }
 
     fn pointer_at(&mut self, place: PhysicalPosition<f64>) {
-        let before = std::mem::replace(&mut self.pointer, (place.x as i32, place.y as i32));
-        if self.grip.is_some() {
-            return self.move_by(before.0 - self.pointer.0, before.1 - self.pointer.1);
+        if let Some((x, y)) = self.hand.moves((place.x as i32, place.y as i32)) {
+            return self.move_by(x, y);
         }
-        let hover = self.face.hit(&self.scene, self.pointer);
+        let hover = self.face.hit(&self.scene, self.hand.at);
         if hover != self.scene.hover {
             self.scene.hover = hover;
             self.redraw();
@@ -353,7 +365,7 @@ impl App {
         } else {
             1
         };
-        if self.scene.is_full && self.pointer.1 < reach {
+        if self.scene.is_full && self.hand.at.1 < reach {
             self.bar_until = Some(Instant::now() + STAYS);
             if !self.scene.has_bar {
                 self.redraw();
@@ -374,14 +386,14 @@ impl App {
             return None;
         }
         edge(
-            self.pointer,
+            self.hand.at,
             (self.scene.width, self.scene.height),
             (EDGE * self.scale()) as i32,
         )
     }
 
     fn click(&mut self) {
-        if let Some(button) = self.face.hit(&self.scene, self.pointer) {
+        if let Some(button) = self.face.hit(&self.scene, self.hand.at) {
             return self.press(button);
         }
         let Some(window) = self.window() else {
@@ -390,12 +402,35 @@ impl App {
         // Where the desktop cannot do it, it stays where it is.
         if let Some(edge) = self.edge() {
             let _ = window.drag_resize_window(edge);
-        } else if self.scene.has_bar && self.pointer.1 < self.face.bar() {
+        } else if self.scene.has_bar && self.hand.at.1 < self.face.bar() {
             if !self.scene.is_full {
                 let _ = window.drag_window();
             }
         } else {
-            self.grip = Some(self.pointer);
+            self.hand.holds = true;
+        }
+    }
+}
+
+/// The pointer of whoever looks.
+#[derive(Default)]
+struct Hand {
+    at: (i32, i32),
+    /// It holds a picture that is too large.
+    holds: bool,
+}
+
+impl Hand {
+    /// By how much it moves the picture.
+    fn moves(&mut self, to: (i32, i32)) -> Option<(i32, i32)> {
+        let from = std::mem::replace(&mut self.at, to);
+        self.holds.then_some((from.0 - to.0, from.1 - to.1))
+    }
+
+    /// What it holds follows it outside, too.
+    fn leaves(&mut self) {
+        if !self.holds {
+            self.at = (-1, i32::MAX);
         }
     }
 }
@@ -454,7 +489,7 @@ impl ApplicationHandler<News> for App {
         }
         if self.bar_until.is_some_and(|until| until <= now) {
             // Still on it? Then it stays.
-            let is_on_it = self.scene.has_bar && self.pointer.1 < self.face.bar();
+            let is_on_it = self.scene.has_bar && (0..self.face.bar()).contains(&self.hand.at.1);
             self.bar_until = (self.scene.is_full && is_on_it).then(|| now + STAYS);
             self.redraw();
         }
@@ -466,6 +501,9 @@ impl ApplicationHandler<News> for App {
     }
 
     fn user_event(&mut self, _: &ActiveEventLoop, new: News) {
+        if self.is_over {
+            return;
+        }
         match new {
             News::Connected => {}
             News::Part(bytes, _room) => self.part(bytes),
@@ -518,7 +556,7 @@ impl ApplicationHandler<News> for App {
             }
             WindowEvent::CursorMoved { position, .. } => self.pointer_at(position),
             WindowEvent::CursorLeft { .. } => {
-                self.pointer = (-1, i32::MAX);
+                self.hand.leaves();
                 if self.scene.hover.take().is_some() {
                     self.redraw();
                 }
@@ -529,7 +567,7 @@ impl ApplicationHandler<News> for App {
                 ..
             } => match state {
                 ElementState::Pressed => self.click(),
-                ElementState::Released => self.grip = None,
+                ElementState::Released => self.hand.holds = false,
             },
             WindowEvent::MouseWheel { delta, .. } => {
                 let (x, y) = match delta {
@@ -549,6 +587,20 @@ impl ApplicationHandler<News> for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_follows_the_hand_past_the_edge() {
+        let mut hand = Hand::default();
+        assert_eq!(hand.moves((10, 20)), None);
+        hand.holds = true;
+        hand.leaves();
+        assert_eq!(hand.moves((-5, 25)), Some((15, -5)));
+        hand.holds = false;
+        hand.leaves();
+        assert_eq!(hand.moves((30, 40)), None);
+        hand.holds = true;
+        assert_eq!(hand.moves((31, 41)), Some((-1, -1)));
+    }
 
     #[test]
     fn corners_come_before_edges() {
