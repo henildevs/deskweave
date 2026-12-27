@@ -253,7 +253,8 @@ fn a_copied_picture_is_whole() {
         for (width, _) in SIZES {
             // High enough that nothing has to be scrolled.
             let c = open(name, Theme::Light, (width, 1100));
-            let row = c.any("LineView").last().map(Rect::of);
+            // Below it is the folder for files.
+            let row = c.any("LineView").iter().rev().nth(1).map(Rect::of);
             let row = row.expect("the row of it");
             let room = c.app.get_picture_width();
             assert!(near(row.right - row.x - 28.0, room), "{}: {room}", c.what);
@@ -274,7 +275,13 @@ fn a_copied_picture_is_whole() {
                 "{}",
                 c.what
             );
-            let words = Rect::of(c.by_id("LineView::name").last().expect("its name"));
+            let words = Rect::of(
+                c.by_id("LineView::name")
+                    .iter()
+                    .rev()
+                    .nth(1)
+                    .expect("its name"),
+            );
             assert!(
                 field.bottom <= words.y && near(field.x, words.x),
                 "{}",

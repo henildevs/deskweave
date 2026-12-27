@@ -24,6 +24,7 @@ pub mod discovery;
 #[cfg(all(target_os = "linux", feature = "icon", feature = "drag"))]
 mod dropped;
 pub mod features;
+mod few;
 #[cfg(feature = "files")]
 pub mod files;
 #[cfg(all(not(target_os = "macos"), feature = "icon", feature = "files"))]
@@ -41,6 +42,7 @@ mod icon;
 #[cfg_attr(target_os = "macos", allow(dead_code, reason = "no pop-ups there yet"))]
 mod icon_view;
 pub mod identity;
+mod json;
 #[cfg(feature = "kvm")]
 pub mod kvm;
 pub mod limits;

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::net::Ipv4Addr;
@@ -13,6 +12,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::colour::{self, Colour};
+use crate::few::FewMap;
 use crate::saving::{self, Saving, Turn};
 use crate::{fsutil, identity, packet, tls};
 
@@ -93,9 +93,9 @@ struct TrustRecord<'a> {
 
 pub struct TrustStore {
     dir: PathBuf,
-    devices: BTreeMap<String, TrustedDevice>,
+    devices: FewMap<String, TrustedDevice>,
     /// What each may use as soon as it is saved, and not before.
-    asked: BTreeMap<String, Vec<String>>,
+    asked: FewMap<String, Vec<String>>,
     /// A `last_seen` from then on is not on the disk yet.
     loaded_at: i64,
 }
@@ -109,7 +109,7 @@ impl TrustStore {
         let dir = data_dir.join("trusted");
         fsutil::ensure_private_dir(&dir)?;
 
-        let mut devices = BTreeMap::new();
+        let mut devices = FewMap::default();
         for entry in fs::read_dir(&dir)? {
             let entry = match entry {
                 Ok(e) => e,
@@ -220,7 +220,7 @@ impl TrustStore {
         Ok(Self {
             dir,
             devices,
-            asked: BTreeMap::new(),
+            asked: FewMap::default(),
             loaded_at: packet::now_secs(),
         })
     }
@@ -237,9 +237,10 @@ impl TrustStore {
     /// `None`: it is not paired.
     pub fn ask(&mut self, device_id: &str, ids: &[&str]) -> Option<Saving> {
         let device = self.devices.get(device_id)?;
-        let asked = self.asked.entry(device_id.to_owned()).or_default();
+        let mut asked = self.asked.remove(device_id).unwrap_or_default();
         asked.retain(|id| !ids.contains(&id.as_str()));
         asked.extend(ids.iter().map(|id| (*id).to_owned()));
+        self.asked.insert(device_id.to_owned(), asked);
         Some(self.write(device, Turn::First))
     }
 
@@ -505,6 +506,8 @@ pub(crate) mod tests {
         assert!(dev.follows);
 
         let saved = fs::read_to_string(&file_path).expect("read");
+        let again = reloaded.encoded(dev).expect("JSON");
+        assert_eq!(String::from_utf8(again), Ok(saved.clone()));
         for other in ["\"fd00::1\"", "\"10.0.0.7:1716\"", "5", "null"] {
             fs::write(&file_path, saved.replace("\"10.0.0.7\"", other)).expect("write");
             let store = TrustStore::load(tmp.path()).expect("reload");
@@ -578,6 +581,20 @@ pub(crate) mod tests {
         let list = |ids: &[&str]| Some(ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>());
         let reload = || choice(&TrustStore::load(tmp.path()).expect("reload"));
         assert_eq!(reload(), list(&[]), "always written");
+
+        let two = ["a", "b"].map(|one| store.ask(&id, &[one]).expect("paired"));
+        for saving in two {
+            saving.wait().expect("saved");
+        }
+        assert_eq!(
+            reload(),
+            list(&["a", "b"]),
+            "the second does not lose the first"
+        );
+        ["a", "b"]
+            .iter()
+            .for_each(|one| store.answer(&id, &[one], true));
+        assert_eq!(choice(&store), list(&["a", "b"]));
 
         store.set_allowed(&id, &["a", "b"], true).expect("allow");
         store.set_allowed(&id, &["b", "c"], true).expect("allow");

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Derived from TwinDesk (GPL-3.0-only) @ 1004343: native/tdfast/src/lane.rs, linux-helper/src/inject.c
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use super::lane::{EventKind, InputEvent, ScrollAxis};
+use crate::few::FewMap;
 
 pub const SILENCE_RELEASE_TIMEOUT: Duration = Duration::from_secs(3);
 pub const MAX_HELD_EVENTS: u32 = 256;
@@ -225,9 +225,9 @@ pub struct Receiver {
     /// The newest move that has to wait for an event sent before it: `(event_seq, totals)`.
     waiting_move: Option<(u32, MoveTotals)>,
     next_event_seq: u32,
-    held_events: BTreeMap<u32, InputEvent>,
-    pressed_buttons: BTreeSet<u16>,
-    pressed_keys: BTreeSet<u16>,
+    held_events: FewMap<u32, InputEvent>,
+    pressed_buttons: FewMap<u16, ()>,
+    pressed_keys: FewMap<u16, ()>,
     last_heard: Option<Instant>,
     /// Control and Command change places in what this computer types here. What is held was pressed as another key, so
     /// all is let go before this changes.
@@ -254,9 +254,9 @@ impl Receiver {
             applied: NO_MOTION,
             waiting_move: None,
             next_event_seq: 1,
-            held_events: BTreeMap::new(),
-            pressed_buttons: BTreeSet::new(),
-            pressed_keys: BTreeSet::new(),
+            held_events: FewMap::default(),
+            pressed_buttons: FewMap::default(),
+            pressed_keys: FewMap::default(),
             last_heard: None,
             swaps: false,
         }
@@ -276,8 +276,8 @@ impl Receiver {
 
     pub fn holds(&self, op: InjectOp) -> bool {
         match op {
-            InjectOp::Key { code, .. } => self.pressed_keys.contains(&code),
-            InjectOp::Button { code, .. } => self.pressed_buttons.contains(&code),
+            InjectOp::Key { code, .. } => self.pressed_keys.has(&code),
+            InjectOp::Button { code, .. } => self.pressed_buttons.has(&code),
             _ => false,
         }
     }
@@ -358,9 +358,11 @@ impl Receiver {
             code,
             pressed: false,
         };
-        keys.into_iter()
+        let buttons = buttons.keys().copied().map(release_button);
+        keys.keys()
+            .copied()
             .map(release_key)
-            .chain(buttons.into_iter().map(release_button))
+            .chain(buttons)
             .collect()
     }
 
@@ -408,16 +410,16 @@ impl Receiver {
                 Via::Lane => {}
                 // Whatever is missing before it was never sent: go on without it.
                 Via::Tls => {
-                    while let Some(entry) = self.held_events.first_entry()
-                        && *entry.key() < ev.seq
+                    while let Some(&(seq, held)) = self.held_events.first()
+                        && seq < ev.seq
                     {
-                        let held = entry.remove();
+                        self.held_events.remove(&seq);
                         self.apply_event(held, &mut ops);
                     }
                     self.next_event_seq = ev.seq;
                 }
             }
-            self.held_events.entry(ev.seq).or_insert(ev);
+            self.held_events.get_or_insert_with(ev.seq, || ev);
             while let Some(next) = self.held_events.remove(&self.next_event_seq) {
                 self.next_event_seq = self.next_event_seq.saturating_add(1);
                 self.apply_event(next, &mut ops);
@@ -472,23 +474,13 @@ impl Receiver {
         match ev.kind {
             EventKind::Button { code, .. } | EventKind::Key { code, .. } if code > KEY_MAX => {}
             EventKind::Button { code, pressed } => {
-                let changed = if pressed {
-                    self.pressed_buttons.insert(code)
-                } else {
-                    self.pressed_buttons.remove(&code)
-                };
-                if changed {
+                if self.pressed_buttons.set(code, pressed) {
                     ops.push(InjectOp::Button { code, pressed });
                 }
             }
             EventKind::Key { code, pressed } => {
                 let code = if self.swaps { swapped(code) } else { code };
-                let changed = if pressed {
-                    self.pressed_keys.insert(code)
-                } else {
-                    self.pressed_keys.remove(&code)
-                };
-                if changed {
+                if self.pressed_keys.set(code, pressed) {
                     ops.push(InjectOp::Key { code, pressed });
                 } else if pressed {
                     ops.push(InjectOp::KeyRepeat { code });
@@ -679,6 +671,18 @@ mod tests {
                 Via::Tls
             ),
             vec![key(30, true), key(31, true)]
+        );
+    }
+
+    #[test]
+    fn held_events_come_in_the_order_they_were_sent() {
+        let mut r = Receiver::new();
+        enter(&mut r, 1, Instant::now());
+        let late = [(5, false), (3, true)].map(|(seq, on)| key_ev(seq, NO_MOTION, 30, on));
+        assert!(r.on_events(1, &late, Via::Lane).is_empty());
+        assert_eq!(
+            r.on_events(1, &[key_ev(7, NO_MOTION, 31, true)], Via::Tls),
+            [key(30, true), key(30, false), key(31, true)]
         );
     }
 

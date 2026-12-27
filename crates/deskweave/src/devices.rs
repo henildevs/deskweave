@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use log::{debug, info, warn};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::sync::mpsc::{UnboundedSender, WeakUnboundedSender};
 use tokio::sync::{Notify, oneshot, watch};
@@ -17,7 +17,9 @@ use crate::calls::Calls;
 use crate::changes::{self, Changes};
 use crate::colour::{self, Colour};
 use crate::features::{self, COMPUTERS, Features};
+use crate::few::FewMap;
 use crate::identity::Identity;
+use crate::json::json;
 #[cfg(feature = "kvm")]
 use crate::kvm::lane::RawLaneKeys;
 use crate::limits::{AnnouncedCalls, Claim, PairFailures, RateLimiter};
@@ -202,6 +204,33 @@ pub struct DeviceEntry {
 }
 
 impl DeviceEntry {
+    /// Only what never changes, and whether it is paired. It has no name yet.
+    fn new(id: &str, cert_der: &[u8], paired: bool) -> Self {
+        Self {
+            id: id.to_owned(),
+            name: String::new(),
+            device_type: String::new(),
+            protocol_version: 0,
+            paired,
+            pairing: PairingMachine::new(paired),
+            link: None,
+            peer_addr: None,
+            pings_received: 0,
+            cert_der: cert_der.to_vec(),
+            last_connected: None,
+            incoming_capabilities: HashSet::new(),
+            outgoing_capabilities: HashSet::new(),
+            request_ends: None,
+            no_pairing: None,
+            colours: None,
+            places: None,
+            told: None,
+            followed: None,
+            #[cfg(all(feature = "icon", not(target_os = "macos")))]
+            arrival: None,
+        }
+    }
+
     /// What a person is told, in the app and by the icon.
     pub fn is_connected(&self) -> bool {
         self.link.as_ref().is_some_and(|link| !link.is_cut())
@@ -247,7 +276,7 @@ pub async fn end_pairings(registry: Rc<RefCell<Registry>>) {
 }
 
 pub struct Registry {
-    pub devices: HashMap<String, DeviceEntry>,
+    pub devices: FewMap<String, DeviceEntry>,
     pub trust: TrustStore,
     pub changes: Changes,
     /// Whether another computer drives this one: the clipboard of a Mac is looked at more often then.
@@ -264,7 +293,7 @@ pub struct Registry {
     /// New pairings on their way to the disk, for [`end_pairings`].
     paired_tx: Option<UnboundedSender<NewPairing>>,
     /// The number of each of them that still counts: a device can be unpaired and paired again meanwhile.
-    new_pairings: HashMap<String, u64>,
+    new_pairings: FewMap<String, u64>,
     /// Gets each paired device that has ended its link, and where it was.
     ended_tx: Option<UnboundedSender<(String, SocketAddr, bool)>>,
     pub udp_ip_limiter: RateLimiter<IpAddr>,
@@ -306,7 +335,7 @@ fn local_ipv4(addr: SocketAddr) -> Option<Ipv4Addr> {
 
 impl Registry {
     pub fn new(trust: TrustStore, identity: &Identity, features: Rc<Features>) -> Self {
-        let mut devices = HashMap::new();
+        let mut devices = FewMap::default();
         for td in trust.iter() {
             devices.insert(
                 td.device_id.clone(),
@@ -315,23 +344,7 @@ impl Registry {
                     name: td.device_name.clone(),
                     device_type: td.device_type.clone(),
                     protocol_version: td.protocol_version,
-                    paired: true,
-                    pairing: PairingMachine::new(true),
-                    link: None,
-                    peer_addr: None,
-                    pings_received: 0,
-                    cert_der: td.cert_der.clone(),
-                    last_connected: None,
-                    incoming_capabilities: HashSet::new(),
-                    outgoing_capabilities: HashSet::new(),
-                    request_ends: None,
-                    no_pairing: None,
-                    colours: None,
-                    places: None,
-                    told: None,
-                    followed: None,
-                    #[cfg(all(feature = "icon", not(target_os = "macos")))]
-                    arrival: None,
+                    ..DeviceEntry::new(&td.device_id, &td.cert_der, true)
                 },
             );
         }
@@ -350,7 +363,7 @@ impl Registry {
             placed: Rc::default(),
             pair_timer: Rc::default(),
             paired_tx: None,
-            new_pairings: HashMap::new(),
+            new_pairings: FewMap::default(),
             ended_tx: None,
             udp_ip_limiter: RateLimiter::new(),
             tcp_ip_limiter: RateLimiter::new(),
@@ -648,32 +661,9 @@ impl Registry {
             self.set_own_colour(&meta.id, None, None);
         }
 
-        let entry = self
-            .devices
-            .entry(meta.id.clone())
-            .or_insert_with(|| DeviceEntry {
-                id: meta.id.clone(),
-                name: meta.name.clone(),
-                device_type: meta.device_type.clone(),
-                protocol_version: meta.protocol_version,
-                paired: is_paired,
-                pairing: PairingMachine::new(is_paired),
-                link: None,
-                peer_addr: None,
-                pings_received: 0,
-                cert_der: meta.cert_der.clone(),
-                last_connected: None,
-                incoming_capabilities: HashSet::new(),
-                outgoing_capabilities: HashSet::new(),
-                request_ends: None,
-                no_pairing: None,
-                colours: None,
-                places: None,
-                told: None,
-                followed: None,
-                #[cfg(all(feature = "icon", not(target_os = "macos")))]
-                arrival: None,
-            });
+        let entry = self.devices.get_or_insert_with(meta.id.clone(), || {
+            DeviceEntry::new(&meta.id, &meta.cert_der, is_paired)
+        });
 
         // Their yes was for the other certificate. Its link is gone, else this one was refused.
         if !is_paired && entry.cert_der != meta.cert_der {

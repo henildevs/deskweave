@@ -11,6 +11,7 @@ use common::{DaemonGuard, DaemonOptions, break_config, read_mode, until_some, wa
 use deskweave::colour::COLOURS;
 use deskweave::packet::{self, Packet};
 use deskweave_core::ipc::ErrorCode;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use serde_json::{Map, Value, json};
 
 fn cli(d: &DaemonGuard, args: &[&str]) -> (bool, String) {
@@ -1414,4 +1415,39 @@ fn a_pairing_that_cannot_be_saved_ends_on_both_sides() {
     peer.send(&Packet::pair_accept());
     wait_until("the end", ended);
     wait_until("our no again", || heard(&peer) == [false, true, false]);
+}
+
+/// It was paired before the start, and had no link since then.
+fn paired_before() -> (
+    DaemonGuard,
+    String,
+    (CertificateDer<'static>, PrivateKeyDer<'static>),
+) {
+    let (tmp, id) = (DaemonGuard::new_temp(), "d".repeat(32));
+    let cert = write_trusted(&tmp.path().join("data"), &id, "laptop", Some(json!([])));
+    let d = DaemonGuard::start_in(tmp, DaemonOptions::default());
+    (d, id, cert)
+}
+
+#[test]
+fn a_paired_device_is_paired_before_its_first_link() {
+    let (d, id, _) = paired_before();
+    let device = d.find_device(&id).expect("listed");
+    let says = ["name", "type", "paired", "pair_state", "connected"].map(|key| &device[key]);
+    assert_eq!(
+        json!(says),
+        json!(["Peer", "laptop", true, "paired", false])
+    );
+    // Only a paired device may get a right.
+    #[cfg(feature = "clipboard")]
+    d.choose("allow", &id, &["clipboard"]);
+}
+
+/// Our no is for its certificate, so that has to be known without a link.
+#[test]
+fn who_is_unpaired_before_its_first_link_hears_it_then() {
+    let (d, id, cert) = paired_before();
+    call(&d, "unpair", json!({ "id": id })).expect("unpaired");
+    let peer = RawLinkPeer::connect(&d, &id, "Peer", common::capabilities(), cert);
+    wait_until("our no", || heard(&peer) == [false]);
 }

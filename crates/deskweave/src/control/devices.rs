@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use deskweave_core::ipc::{self, ErrorCode};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::sync::Mutex;
 
 use super::{missing, with_warning};
@@ -16,6 +16,7 @@ use crate::devices::{DeviceEntry, LinkMsg, Registry};
 #[cfg(all(feature = "kvm", target_os = "macos"))]
 use crate::features;
 use crate::features::{Reason, Refusal, WORDS};
+use crate::json::json;
 use crate::link;
 use crate::packet::{self, Packet};
 use crate::pairing::PairState;

@@ -13,7 +13,7 @@ use crate::changes;
 use crate::devices::Registry;
 use crate::features;
 use crate::files::{Dropped, Files, Progress};
-use crate::files_say::{BROKEN_OFF, WRONG, count, ended, harmless, name_of, sent};
+use crate::files_say::{BROKEN_OFF, WRONG, count, ended, harmless, name_of, none, sent};
 use crate::icon::{Note, Stage};
 use crate::kvm::news::{About, Carried, Job, News};
 
@@ -240,21 +240,11 @@ fn under_way(
 }
 
 fn nothing_came(number: u64, name: &str, carried: &Carried, comes: bool) -> Note {
-    let all = count(carried.files, 0);
-    let (title, body) = match (carried.files, comes) {
-        (1, true) => (
-            format!("{all} did not arrive"),
-            format!("From {name}. {BROKEN_OFF}"),
-        ),
-        (_, true) => (
-            format!("The {all} did not arrive"),
-            format!("From {name}. {BROKEN_OFF}"),
-        ),
-        (1, false) => (format!("{all} was not sent"), format!("To {name}. {WRONG}")),
-        (_, false) => (
-            format!("The {all} were not sent"),
-            format!("To {name}. {WRONG}"),
-        ),
+    let title = none(carried.files, &count(carried.files, 0), comes);
+    let body = if comes {
+        format!("From {name}. {BROKEN_OFF}")
+    } else {
+        format!("To {name}. {WRONG}")
     };
     end(number, title, body, Vec::new())
 }

@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use log::{debug, info};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::capture::{Capture, Captured, Watch};
 #[cfg(feature = "drag")]
@@ -25,6 +25,7 @@ use super::{KvmCtl, KvmManager, bind_lane_socket, body_u32};
 use crate::devices::LinkMsg;
 use crate::features::Reason;
 use crate::identity::KvmConfig;
+use crate::json::json;
 use crate::packet::{self, Packet};
 
 /// How long another computer cannot come back after somebody used this one, and how long this one
@@ -1421,6 +1422,8 @@ mod tests {
     use super::super::receiver::ScreenRect;
     use super::super::service;
     use super::super::tests::{PEER, RX, Rig, TX, key};
+    use serde_json::json;
+
     use super::*;
     use crate::changes;
     use crate::devices::KvmEvent;
@@ -3537,8 +3540,8 @@ mod tests {
             fn settings() -> KvmConfig {
                 let mut settings = settings("right");
                 settings.drags = vec![PEER.to_owned(), "other".to_owned()];
-                let top = ("top".to_owned(), "other".to_owned());
-                settings.neighbours.extend([top]);
+                let top = "top".to_owned();
+                settings.neighbours.insert(top, "other".to_owned());
                 settings
             }
 

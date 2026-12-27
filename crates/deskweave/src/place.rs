@@ -2,7 +2,6 @@
 
 //! Where two computers stand to each other, the same on both: "Place packet" in `docs/protocol.md`.
 
-use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use log::{debug, info};
@@ -10,6 +9,7 @@ use serde_json::{Map, Value};
 
 use crate::devices::{DeviceEntry, Registry, counts};
 use crate::features;
+use crate::few::FewMap;
 use crate::packet::{Packet, TYPE_KVM_PLACE};
 
 const NONE: &str = "none";
@@ -185,9 +185,9 @@ impl Registry {
 
     /// Devices have been moved, added or taken away, by somebody here or as they follow. These were the places before. It is
     /// told in the same step: a choice there that comes before the answer to the last one would count as another one.
-    pub fn places_changed(&mut self, before: &BTreeMap<String, String>, is_choice: bool) {
+    pub fn places_changed(&mut self, before: &FewMap<String, String>, is_choice: bool) {
         let after = self.features.stored().kvm.neighbours;
-        let at = |places: &BTreeMap<String, String>, id: &str| {
+        let at = |places: &FewMap<String, String>, id: &str| {
             places
                 .iter()
                 .find(|(_, placed)| *placed == id)

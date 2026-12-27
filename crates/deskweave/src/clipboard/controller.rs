@@ -3,7 +3,6 @@
 //! The daemon's side of the clipboard: settings, the backend task, and the links' events.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 #[cfg(not(target_os = "macos"))]
 use std::pin::pin;
 use std::rc::Rc;
@@ -13,7 +12,7 @@ use std::time::Duration;
 
 use deskweave_core::ipc;
 use log::{debug, info};
-use serde_json::{Value, json};
+use serde_json::Value;
 #[cfg(target_os = "macos")]
 use tokio::sync::watch;
 use tokio::sync::{mpsc, oneshot};
@@ -25,7 +24,9 @@ use super::{Asked, Backend as ClipboardBackend, Tasks};
 use crate::clipboard;
 use crate::devices::{ClipboardEvent, Registry};
 use crate::features;
+use crate::few::FewMap;
 use crate::identity;
+use crate::json::json;
 use crate::link::LinkContext;
 use crate::packet;
 use crate::payload::{self, PayloadError, PayloadLimits, PayloadState};
@@ -71,7 +72,7 @@ pub struct ClipboardController {
     /// Images on their way in or out.
     transfers: Tasks,
     /// By device, the image that comes in or was the last one. A new one ends it.
-    fetches: RefCell<HashMap<String, AbortHandle>>,
+    fetches: RefCell<FewMap<String, AbortHandle>>,
     /// Content that a program on this computer is still reading from us (Wayland).
     writes: Tasks,
     backend: Rc<RefCell<BackendState>>,
@@ -946,7 +947,7 @@ mod tests {
             };
             let copies = ctrl.sync.borrow().copies();
             ctrl.handle_event(offer, &ctx);
-            assert_eq!(ctrl.fetches.borrow().contains_key(ID), on);
+            assert_eq!(ctrl.fetches.borrow().has(ID), on);
             let is_newer = ctrl.sync.borrow().copies() != copies;
             assert_eq!(is_newer, on, "then nobody waits for an older picture");
         }
