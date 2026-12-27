@@ -157,8 +157,20 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
 - **Rate**: the bytes with a "Got", divided by the time in which something was under way, in stretches of at least 50 ms or one whole picture; a quarter of each new value. The clock
   stands still while nothing is under way, so rest does not pull it down. A stretch in which the rule held nothing back says only what was wanted, not what fits: it can raise the rate, but not lower it, unless it took 250 ms.
   So typing does not pull it down. It begins at 20 Mbit/s and never falls below 1. B measures it alone.
-- **What may be under way**: a new part goes out only while the bytes without "Got" are less than *rate x (way + 25 ms)*. One part has at most *rate x 50 ms*, but may always have 16 KB, and one
+- **What may be under way**: a new part goes out only while the bytes without "Got" are less than *rate x (way + 75 ms)*. One part has at most *rate x 50 ms*, but may always have 16 KB, and one
   part may always be under way. Parts go out in the order of their numbers, not side by side.
+  The shortest way is far below the usual one where it wobbles, and a last part with nothing behind it is only missed after a while. So the reserve is larger than a part. Measured with a film of 1.4 MB
+  a picture on a Wi-Fi with a wall, as `tc qdisc add dev lo root netem delay 20ms 20ms loss 5% rate 50mbit limit 1000`, for 10 s:
+
+  | Reserve, one part | Pictures | Middle age | Slowest |
+  |---|---|---|---|
+  | 25 ms, 50 ms | 13 | 0.80 s | 1.9 s |
+  | 50 ms, 25 ms | 12 | 0.96 s | 1.3 s |
+  | **75 ms, 50 ms** | 29 | 0.52 s | 1.0 s |
+  | 100 ms, 50 ms | 38 | 0.43 s | 0.9 s |
+
+  On a clean network with 50 Mbit/s a page that scrolls comes 83 instead of 72 times in 20 s, in the middle after 0.31 s as before, but the slowest 1 % after 0.47 to 0.52 instead of 0.34 s. Typing stays at 6 ms.
+  More than 75 ms would let a letter beside a film wait longer. 11e may measure a middle way instead of the shortest one, and need less.
 - **What may wait at the view**: at most two pictures without "Drawn". What changes meanwhile goes into the next one.
 - **Alive** goes both ways every 2 s if nothing else did: the PING of QUIC, so it needs no message of ours. It is the only thing that is sent at rest, and only while a view is open. Silence means that no bytes came at all, not
   that no picture was completed. At both ends the network has a thread of its own, because on Windows moving a window can hold up everything else in it.
@@ -176,7 +188,7 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
 | S7 | Stop works within 1 s without network and without the view: else the process is killed. At the computer that is seen it means "not now": "Always" is over for the other one, and it waits as after a no, so the next time is a question again. Closing the view, a lost link, sleep and the end of the service leave "Always" as it is | an end that never answers; one that asks again without a pause after Stop |
 | S8 | **A lock, another user, logout or sleep always ends the session** within 1 s. After the unlock A presses again, and "always" answers without a question. Where nothing tells us about a lock (sway, some lockers on X11), the lock screen itself may be seen, but never what is behind it | each desktop, and the list in `scripts/x11-lockers.sh` |
 | S9 | Unpaired, forbidden, turned off, or the link lost or replaced: it ends, and the sentence says which. With the first three "always" and the token of the desktop are forgotten ("turned off": everything off for now). A changed policy counts after a restart, as everywhere | while it runs, and after a restart |
-| S10 | Silence: after 5 s the picture gets darker and says so, after 10 s it ends | cable pulled; a large picture on a slow way must not end it |
+| S10 | Silence: after 5 to 7 s the picture gets darker and says so, after 10 s it ends | cable pulled; a large picture on a slow way must not end it |
 | S11 | The shared display goes away: it ends. Never another one by itself | |
 | S12 | Full screen only by a press of the person who looks. Escape always leaves it, and the name of the computer stands there for a moment | |
 | S13 | No picture, title or token in a log. No core dump of `deskweave-media` | |
@@ -214,7 +226,7 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
 |---|---|---|
 | Service, Linux / Windows / Mac | 4.27 / 2.60 / 2.57 MB | the goal is + 0.1 MB; the limit is set after 11a and again after 11b. Memory the same |
 | App, Linux | 9.7 MB | + 0.15 MB |
-| `deskweave-media` on disk | | at most 3.5 MB, about 1.5 MB more in each download. The limit of the Windows installer goes from 4 to 5.5 MiB in 11g, for this |
+| `deskweave-media` on disk | 3.13 MB on Linux with X11, sway and labwc | at most 3.5 MB, about 1.5 MB more in each download. The limit of the Windows installer goes from 4 to 5.5 MiB in 11g, for this |
 | Its memory, 1920 x 1080 | | 40 MB of its own at each end. Capture and coder on X11 need 19 of them |
 | Its processor time at B, 30 pictures a second at 1920 x 1080 | | X11, capture and tiles together, of one core: typing 2 %, scrolling 20 %, moving a window 25 %, a video of 800 x 600 25 %. Measured with our profile: 0.7, about 19, 21 and 20 %, on a fast core. Sending and encrypting comes on top; Wayland is measured with its own part. `lz4_flex` is built for speed, not for size |
 | At rest while somebody looks | | one small packet every 2 s |
@@ -227,7 +239,7 @@ A build without the feature stays as small as today.
 |---|---|---|
 | **11a** | Linux, macOS, Windows, all of the service and the app: rights, packets, question, "always", sign, Stop, all sentences, the words as pictures, and the service's side of the line. Without `deskweave-media` the yes ends with `nothing_to_show` | S1 to S5, S7 and S9 have tests with a made-up program behind the line, also with the app closed and without an icon. S3 for questions of the desktop: 11d, 11f |
 | **11b** | All three: `crates/deskweave-media`, and one new file in the service that starts it and hands the socket over (tried first). Keys, QUIC, every end, the view with its bar, a made-up picture. No other file of the service until 11a is in | S7, S10, S13, and the rule for sending on a slow way. An hour of running without a standstill |
-| **11c** | Linux: X11 (DAMAGE, MIT-SHM), sway and labwc (`ext-image-copy-capture`, else `wlr-screencopy`). Tiles, the rule for sending, pointer, fence | A pattern of one-pixel lines arrives exactly. S8, S14. With 5 % loss and with bursts no change comes later than 1 s. The mouse of Weave is not slower while a window moves in the view |
+| **11c** | Linux: X11 (DAMAGE, MIT-SHM), sway and labwc (`ext-image-copy-capture`, else `wlr-screencopy`). Tiles, the rule for sending, pointer, fence | A pattern of one-pixel lines arrives exactly. S8, S14. With 5 % loss and with bursts no change comes later than 1 s while somebody types or scrolls, and 1.5 s if the whole screen is new. The mouse of Weave is not slower while a window moves in the view |
 | **11d** | GNOME and KDE: portal, its token, PipeWire loaded at run time | The desktop asks as often as the table says. Its sign goes when nobody looks |
 | **11e** | Fit to the view, scaled screens, full screen, change of size; busy tiles at half size, fewer pictures on a slow way or computer, and the sentence why | 125 %, 150 %, 200 %, a large screen on a small laptop; 5 Mbit/s stays usable |
 | **11f** | macOS: chooser, permission, sandbox | S8; the permission survives an update |

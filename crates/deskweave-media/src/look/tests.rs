@@ -12,7 +12,7 @@ use super::*;
 use crate::line::Peer;
 use crate::message::part_head;
 use crate::tiles::{Decoder, LARGEST_PART};
-use crate::way::call;
+use crate::way::{call, read_from_view};
 
 /// Runs a session, with `sender` at the other end. Gives why it ended, how many bytes of parts lay with the view at most
 /// if it takes nothing, and how many parts there were.
@@ -196,4 +196,34 @@ async fn answers_that_nobody_reads_have_a_limit() {
 #[test]
 fn a_part_of_nothing_is_bad() {
     assert!(Decoder::new().take(Instant::now(), vec![7; 20]).is_err());
+}
+
+#[tokio::test]
+async fn who_hides_it_before_the_connection_has_hidden_it() {
+    let (socket, theirs) = (free(), free());
+    let (mine, other) = (Mine::new().expect("a key"), Mine::new().expect("a key"));
+    let peer = |socket: &UdpSocket, key: &Mine| Peer {
+        address: socket.local_addr().expect("an address"),
+        key: key.public().to_vec(),
+    };
+    let (to_show, to_view) = (peer(&theirs, &other), peer(&socket, &mine));
+    let (order, orders) = unbounded_channel();
+    let (says, said) = mailbox();
+    let hides = says.try_send(Say::Tell(FromView::Seen(false)));
+    hides.expect("it listens");
+    let mouth = Box::leak(Box::new(Mouth::to(tempfile::tempfile().expect("a file"))));
+    let session = session(socket, mine, orders, mouth, Arc::new(|_| {}), (says, said));
+    let show = async {
+        // First it reads that nobody sees it.
+        sleep(Duration::from_millis(100)).await;
+        order.send(Ok(to_show)).expect("it listens");
+        let (way, mut stream, _) = call(theirs, &other, to_view).await.expect("the right key");
+        let last = read_from_view(&way.connection, &mut stream);
+        let next = timeout(Duration::from_secs(2), last).await;
+        assert_eq!(next.expect("it says so"), Ok(FromView::Seen(false)));
+    };
+    tokio::select! {
+        () = show => {}
+        _ = session => unreachable!("it goes on"),
+    }
 }

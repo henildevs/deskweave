@@ -80,7 +80,7 @@ impl Mine {
 /// Both ends are the same program, so one way of each kind is enough. All others together would be 340 KB of it.
 fn crypto() -> CryptoProvider {
     CryptoProvider {
-        // QUIC needs this one in any case.
+        // QUIC needs this one in any case, and nearly every processor has it built in.
         cipher_suites: vec![cipher_suite::TLS13_AES_128_GCM_SHA256],
         kx_groups: vec![kx_group::X25519],
         signature_verification_algorithms: SIGNED,

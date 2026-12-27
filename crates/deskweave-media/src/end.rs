@@ -42,12 +42,11 @@ impl End {
         self as u32
     }
 
-    /// What whoever looks said. Another reason than these is not theirs to give.
+    /// What whoever looks said. It all means that they do not look any more: a Stop there is not a Stop here, and their
+    /// display is not the one that is seen.
     pub fn from_view(number: u64) -> Self {
         match Self::from_number(number) {
-            end @ (Self::Closed | Self::Stopped) => end,
-            // Theirs, not the one that is seen here.
-            Self::DisplayGone => Self::Closed,
+            Self::Closed | Self::Stopped | Self::DisplayGone => Self::Closed,
             _ => Self::Broken,
         }
     }
@@ -97,7 +96,7 @@ mod tests {
         let from = |of: fn(u64) -> End| End::ALL.map(|end| of(end.number().into()));
         use End::*;
         let view = [
-            Closed, Stopped, Broken, Broken, Closed, Broken, Broken, Broken, Broken,
+            Closed, Closed, Broken, Broken, Closed, Broken, Broken, Broken, Broken,
         ];
         let show = [
             Closed,

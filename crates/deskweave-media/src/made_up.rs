@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! A made-up screen for tests: `MADE_UP=typing`, `scrolling` or `still` chooses what moves on it. With `hanging` the view
+//! A made-up screen for tests: `MADE_UP=typing`, `scrolling`, `film` or `still` chooses what moves on it. With `hanging` the view
 //! stops at the first picture. With `MADE_UP_VIEW=<file>` nothing is shown: each picture is compared with the one that was
 //! sent, and the file has a line for each: its number, and how old it was in ms.
 
@@ -33,6 +33,8 @@ enum Moves {
     Typing,
     /// Thirty times a second everything.
     Scrolling,
+    /// Thirty times a second a quarter of it, and nothing makes that smaller.
+    Film,
     Still,
 }
 
@@ -50,6 +52,7 @@ impl MadeUp {
     fn new() -> Self {
         let moves = match std::env::var("MADE_UP").as_deref() {
             Ok("scrolling") => Moves::Scrolling,
+            Ok("film") => Moves::Film,
             Ok("still") => Moves::Still,
             _ => Moves::Typing,
         };
@@ -116,6 +119,12 @@ fn text(x: usize, y: usize) -> u32 {
     }
 }
 
+/// Another colour for each dot of each picture.
+fn grain(number: u32, x: usize, y: usize) -> u32 {
+    let mix = (number.wrapping_mul(31) ^ (y * WIDTH + x) as u32).wrapping_mul(0x9e37_79b1);
+    (mix ^ mix >> 15).wrapping_mul(0x85eb_ca6b) >> 8
+}
+
 /// In ms, as far as a colour has room.
 fn clock() -> u32 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
@@ -127,7 +136,7 @@ impl Source for MadeUp {
         let every = match self.moves {
             _ if self.number == 0 => Duration::ZERO,
             Moves::Typing => Duration::from_millis(100),
-            Moves::Scrolling => Duration::from_nanos(1_000_000_000 / 30),
+            Moves::Scrolling | Moves::Film => Duration::from_nanos(1_000_000_000 / 30),
             Moves::Still => Duration::from_secs(1_000_000),
         };
         sleep((self.next + every).saturating_duration_since(Instant::now()));
@@ -143,6 +152,15 @@ impl Source for MadeUp {
                 let page = &self.page[start..][..self.pixels.len()];
                 self.pixels.copy_from_slice(page);
                 self.changed = vec![rect(0, 0, WIDTH, HEIGHT)];
+            }
+            Moves::Film => {
+                for y in HEIGHT / 2..HEIGHT {
+                    for x in WIDTH / 2..WIDTH {
+                        let colour = grain(self.number, x, y).to_le_bytes();
+                        self.pixels[(y * WIDTH + x) * 4..][..4].copy_from_slice(&colour);
+                    }
+                }
+                self.changed = vec![rect(WIDTH / 2, HEIGHT / 2, WIDTH, HEIGHT)];
             }
             _ => {
                 let (x, y) = letter(self.number);
@@ -206,17 +224,24 @@ fn check(picture: &Picture, number: u32) {
         (picture.width, picture.height),
         (WIDTH as u16, HEIGHT as u16)
     );
-    let is_scrolling = std::env::var("MADE_UP").is_ok_and(|moves| moves == "scrolling");
+    let moves = std::env::var("MADE_UP");
+    let is = |name| moves.as_deref() == Ok(name);
+    let (is_scrolling, is_film) = (is("scrolling"), is("film"));
     let rows = if is_scrolling { scrolled(number) } else { 0 };
-    if !is_scrolling {
+    if !is_scrolling && !is_film {
         let (x, y) = letter(number);
         assert_eq!(picture.pixels[y * WIDTH + x], 0xff_0000, "letter {number}");
     }
     for place in (WIDTH * 64..WIDTH * HEIGHT).step_by(997) {
         let (x, y) = (place % WIDTH, place / WIDTH);
         let is = picture.pixels[place];
+        let should = if is_film && x >= WIDTH / 2 && y >= HEIGHT / 2 {
+            grain(number, x, y)
+        } else {
+            text(x, y + rows)
+        };
         assert!(
-            is == text(x, y + rows) || (!is_scrolling && is == 0xff_0000),
+            is == should || (!is_scrolling && is == 0xff_0000),
             "{number}: {x}, {y}"
         );
     }

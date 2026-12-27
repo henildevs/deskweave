@@ -212,7 +212,8 @@ async fn write(stream: &mut SendStream, mut says: Receiver<Say>) -> End {
 async fn listen_for_silence(connection: &Connection, tell: &Tell) -> Never {
     let (mut heard, mut since, mut is_quiet) = (0, Instant::now(), false);
     loop {
-        sleep(if is_quiet { LOOK_AGAIN } else { LOOK }).await;
+        let until_old = QUIET.saturating_sub(since.elapsed());
+        sleep(until_old.clamp(LOOK_AGAIN, LOOK)).await;
         // Only what the other end has really sent: it counts after it was decrypted.
         let frames = connection.stats().frame_rx;
         let now = frames.stream + frames.acks + frames.ping;
