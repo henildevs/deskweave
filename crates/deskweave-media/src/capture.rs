@@ -11,6 +11,7 @@ pub mod x11;
 
 #[cfg(target_os = "linux")]
 use std::os::fd::{AsFd, BorrowedFd};
+use std::time::Duration;
 
 #[cfg(target_os = "linux")]
 use crate::tiles::{Frame, Rect};
@@ -26,17 +27,22 @@ pub struct NotThere(pub String);
 /// The capture is over.
 #[derive(Debug)]
 pub enum End {
-    /// The display that is shown was switched off or taken away.
+    /// The display that is shown was taken away.
     Gone,
     /// The connection ended. The text is for the log.
     Broken(String),
 }
 
 /// What is there to be fetched. It stays so until it is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct News {
     pub picture: bool,
     pub pointer: bool,
+    /// The display is switched off to save power, so no picture comes. It goes on by itself, and then this is false again. Not
+    /// every desktop lets us know when it happens later on: then the last picture just stays.
+    pub is_dark: bool,
+    /// After this time `news()` wants to be called again, even if nothing can be read.
+    pub again: Option<Duration>,
 }
 
 #[derive(Debug)]

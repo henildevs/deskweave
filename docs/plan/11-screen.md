@@ -31,7 +31,7 @@ Nothing of this is built yet.
 | Heavy parts of a system (PipeWire, ScreenCaptureKit, Direct3D) | Only in `deskweave-media`, PipeWire loaded at run time | Without PipeWire everything else still works |
 | Several at once | One session on a computer, in one direction. Everybody else hears "busy" | |
 | Which display | The main one, until 11h lets people choose. Where the desktop or macOS lets the person choose, that one | |
-| Screen switched off, sleep | Looking keeps no screen on | |
+| Screen switched off, sleep | Looking keeps no screen on. A display that only goes dark does not end the session: it goes on when the display is back, and A reads that it is dark, where the desktop tells us | |
 | Phones | No | |
 
 **Why not TLS over TCP, which we have.** Time from a change until it is there, in ms, median / 95 % / worst, with made-up pictures of about 10 Mbit/s:

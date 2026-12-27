@@ -74,7 +74,7 @@ mod linux {
             }
             if !news.picture {
                 let left = Duration::from_secs(seconds.into()).saturating_sub(start.elapsed());
-                wait(&screen, left);
+                wait(&screen, left.min(news.again.unwrap_or(left)));
                 wakes += 1;
                 continue;
             }

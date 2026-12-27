@@ -242,6 +242,9 @@ impl X11 {
         }
         Ok(News {
             picture: self.changed || self.all,
+            // An X server goes on drawing, whether somebody sees it or not.
+            is_dark: false,
+            again: None,
             pointer: self.moved || self.new_shape,
         })
     }

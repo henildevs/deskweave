@@ -25,6 +25,8 @@ const RED: u32 = 0xff_0000;
 const NOTHING: News = News {
     picture: false,
     pointer: false,
+    is_dark: false,
+    again: None,
 };
 
 fn is_on(test: &str) -> bool {
@@ -373,7 +375,8 @@ fn every_change_arrives_exactly_with_and_without_shared_memory() {
             x11.news().expect("news"),
             News {
                 picture: true,
-                pointer: true
+                pointer: true,
+                ..NOTHING
             }
         );
         let (x, y, width, height) = (0, 0, WIDTH, HEIGHT);
