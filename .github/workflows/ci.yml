@@ -832,12 +832,15 @@ jobs:
           for image in $images; do
             echo "$image"
             # It turns away the shared addresses of these machines for minutes ("toomanyrequests"). That says nothing about the image.
+            busy=yes
             for wait in 20 60 0; do
-              answer=$(timeout 60 docker manifest inspect "$SECOND/$image" 2>&1 > /dev/null) && break
+              answer=$(timeout 60 docker manifest inspect "$SECOND/$image" 2>&1 > /dev/null) && continue 2
               echo "$answer"
-              [ $wait != 0 ] || grep -q toomanyrequests <<< "$answer" || exit 1
+              grep -q toomanyrequests <<< "$answer" || busy=
               sleep $wait
             done
+            [ -n "$busy" ] || exit 1
+            echo "::warning::The second place was busy and did not say whether it has $image"
           done
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
