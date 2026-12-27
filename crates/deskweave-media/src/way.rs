@@ -6,7 +6,6 @@
 use std::any::Any;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use quinn::congestion::{Controller, ControllerFactory};
@@ -50,7 +49,6 @@ pub struct Way {
     pub connection: Connection,
     /// What a number of the other end means.
     reason: fn(u64) -> End,
-    is_over: Arc<AtomicBool>,
 }
 
 /// For the side whose screen is seen. Also gives the lasting stream of the view, and whether anybody can see it: only
@@ -62,8 +60,7 @@ pub async fn call(
 ) -> Result<(Way, RecvStream, bool), End> {
     let crypto = mine.to_call(peer.key).map_err(|_| End::Broken)?;
     let mut config = ClientConfig::new(Arc::new(crypto));
-    let is_over = Arc::new(AtomicBool::new(false));
-    config.transport_config(transport(1, 64 * 1024, &is_over));
+    config.transport_config(transport(1, 64 * 1024));
     let mut endpoint = open(socket, None)?;
     endpoint.set_default_client_config(config);
     let mut why = End::Silent;
@@ -83,7 +80,6 @@ pub async fn call(
         endpoint,
         connection,
         reason: End::from_view,
-        is_over,
     };
     Ok((way, stream, seen))
 }
@@ -129,8 +125,7 @@ pub async fn answer(
     let _ = socket.send_to(b"W", for_socket(&socket, peer.address));
     let crypto = mine.to_answer(peer.key).map_err(|_| End::Broken)?;
     let mut config = ServerConfig::with_crypto(Arc::new(crypto));
-    let is_over = Arc::new(AtomicBool::new(false));
-    config.transport_config(transport(PARTS as u32 * 2, 4 * 1024 * 1024, &is_over));
+    config.transport_config(transport(PARTS as u32 * 2, 4 * 1024 * 1024));
     // Nobody goes on from another address.
     config.migration(false);
     config.max_incoming(CALLS * 2);
@@ -147,7 +142,6 @@ pub async fn answer(
         endpoint,
         connection,
         reason: End::from_show,
-        is_over,
     };
     Ok((way, stream))
 }
@@ -203,7 +197,7 @@ fn open(socket: UdpSocket, config: Option<ServerConfig>) -> Result<Endpoint, End
 }
 
 /// `streams` and `bytes`: what the other end may send before we have read it.
-fn transport(streams: u32, bytes: u32, is_over: &Arc<AtomicBool>) -> Arc<TransportConfig> {
+fn transport(streams: u32, bytes: u32) -> Arc<TransportConfig> {
     let mut acks = AckFrequencyConfig::default();
     acks.max_ack_delay(Some(Duration::from_millis(2)))
         .ack_eliciting_threshold(4u32.into());
@@ -222,7 +216,7 @@ fn transport(streams: u32, bytes: u32, is_over: &Arc<AtomicBool>) -> Arc<Transpo
         .max_idle_timeout(IdleTimeout::try_from(SILENCE - ALIVE).ok())
         // Measured like this: 64 KB at once from the card is what a weak Wi-Fi loses at once.
         .enable_segmentation_offload(false)
-        .congestion_controller_factory(Arc::new(Fixed(is_over.clone())));
+        .congestion_controller_factory(Arc::new(Fixed));
     Arc::new(config)
 }
 
@@ -230,8 +224,6 @@ impl Way {
     /// Tells the other end why, on a stream of ours, and waits a moment until it knows. If that one was first, its reason
     /// counts.
     pub async fn close(self, end: End, stream: Option<SendStream>) -> End {
-        // Else it waits until there is room behind the last picture.
-        self.is_over.store(true, Ordering::Relaxed);
         let number = end.number().into();
         let goodbye = async {
             let stream = match stream {
@@ -239,7 +231,8 @@ impl Way {
                 None => self.connection.open_uni().await,
             };
             if let Ok(mut stream) = stream {
-                // This is sent again until it has arrived. What closes the connection is sent only once.
+                // This is sent again until it has arrived, also while the window is full. What closes the connection is
+                // sent only once, and not before there is room.
                 let _ = stream.reset(number);
             }
             // The other end does that when it has read it.
@@ -315,13 +308,12 @@ pub async fn read_from_view(
     FromView::read(head, content).map_err(|_| End::Broken)
 }
 
-/// Until it is over: then the goodbye goes out in any case.
 #[derive(Clone)]
-struct Fixed(Arc<AtomicBool>);
+struct Fixed;
 
 impl ControllerFactory for Fixed {
     fn build(self: Arc<Self>, _: Instant, _: u16) -> Box<dyn Controller> {
-        Box::new(self.as_ref().clone())
+        Box::new(Self)
     }
 }
 
@@ -331,15 +323,11 @@ impl Controller for Fixed {
     fn on_mtu_update(&mut self, _: u16) {}
 
     fn window(&self) -> u64 {
-        if self.0.load(Ordering::Relaxed) {
-            1 << 40
-        } else {
-            WINDOW
-        }
+        WINDOW
     }
 
     fn clone_box(&self) -> Box<dyn Controller> {
-        Box::new(self.clone())
+        Box::new(Self)
     }
 
     fn initial_window(&self) -> u64 {
