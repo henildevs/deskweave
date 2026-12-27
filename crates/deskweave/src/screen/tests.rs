@@ -52,7 +52,9 @@ impl Desk for Rc<Room> {
     fn hold_mouse(&self, on: bool) -> Boxed<()> {
         let room = Rc::clone(self);
         task::boxed(async move {
-            sleep(room.holds_after.get()).await;
+            if !room.holds_after.get().is_zero() {
+                sleep(room.holds_after.get()).await;
+            }
             room.held.set(on);
         })
     }
@@ -744,6 +746,20 @@ on_the_clock! {
         t.reads(1).await;
         assert_eq!(why(t.screen.answer(LAPTOP, 1, &Answer::Always)), "over");
         assert_eq!(why(t.screen.answer(OTHER, 1, &Answer::Always)), "too_early", "nobody has seen it");
+        // Nor does the mouse that was to be held for the one count for the other.
+        t.gets(OTHER, TYPE_SCREEN_LOOK, json!({ "do": "end", "number": 1, "why": "closed" })).await;
+        t.comes(LAPTOP, &[TYPE_SCREEN_LOOK, TYPE_SCREEN_SHOW]);
+        t.comes(OTHER, &[TYPE_SCREEN_LOOK, TYPE_SCREEN_SHOW]);
+        sleep(s(400)).await;
+        t.room.holds_after.set(s(2));
+        t.is_asked(1).await;
+        sleep(s(1)).await;
+        t.looks(json!({ "do": "end", "number": 1, "why": "closed" })).await;
+        t.gets(OTHER, TYPE_SCREEN_LOOK, json!({ "do": "ask", "number": 1, "version": 1 })).await;
+        sleep(ms(1500)).await;
+        assert_eq!(t.stage(), "starts");
+        sleep(s(1)).await;
+        assert_eq!(t.stage(), "question");
     }
 }
 
