@@ -123,6 +123,8 @@ pub struct Device {
     pub other_system: bool,
     /// The last files that came from it.
     pub received: Vec<Line>,
+    /// The folder where files from it are saved. Empty if it may send none now.
+    pub saves: String,
     /// What has just come. It is not in `received` yet.
     pub arrived: Vec<Line>,
     /// The same in a few words, for the map.
@@ -672,6 +674,21 @@ fn answer(message: &Message, device: &Device) -> Part {
     part
 }
 
+/// Where files from a device are saved. This is there only while no file is in the list.
+fn saves(folder: &str) -> Line {
+    // A whole disk has no name.
+    let name = std::path::Path::new(folder).file_name();
+    let name = name.map_or(folder.into(), |name| name.to_string_lossy());
+    Line {
+        icon: "folder".into(),
+        press: Press {
+            of: folder.into(),
+            ..press(w::OPEN, Act::Inside)
+        },
+        ..line(&w::file(&name), w::SAVED_HERE, LineKind::Button)
+    }
+}
+
 /// One device, everyday.
 fn one(known: &Known, device: &Device) -> Part {
     let name = w::shown(&device.name);
@@ -680,6 +697,10 @@ fn one(known: &Known, device: &Device) -> Part {
         part.copied.clone_from(&device.copied);
         part.received.clone_from(&device.received);
         part.arrived.clone_from(&device.arrived);
+        // The list begins anew with each start of Weave, and the files are still there.
+        if part.received.is_empty() && part.arrived.is_empty() && !device.saves.is_empty() {
+            part.received.push(saves(&device.saves));
+        }
         part.said.picture = known.picture.clone();
         part
     };
@@ -1860,6 +1881,25 @@ mod tests {
             };
             assert_eq!((is_gone("mac"), is_gone("old")), (false, !paused));
         }
+    }
+
+    #[test]
+    fn the_folder_is_there_while_no_file_is_in_the_list() {
+        let mut known = known();
+        let rows = |known: &Known| view(known, &Open::Device("mac".into())).right.received;
+        assert_eq!(known.devices[0].id, "mac");
+        assert!(rows(&known).is_empty(), "it may send none");
+        for (folder, name) in [("/home/me/Downloads", "Downloads"), ("/", "/")] {
+            known.devices[0].saves = folder.into();
+            let row = rows(&known).remove(0);
+            assert_eq!((row.name.as_str(), row.press.act), (name, Act::Inside));
+            assert_eq!(row.press.of, folder);
+        }
+        let file = || vec![line("a.pdf", "", LineKind::Button)];
+        known.devices[0].received = file();
+        assert_eq!(rows(&known), file(), "the list has its own way there");
+        (known.devices[0].received, known.devices[0].arrived) = (vec![], file());
+        assert!(rows(&known).is_empty(), "it is on top");
     }
 
     #[test]

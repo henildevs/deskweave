@@ -213,6 +213,9 @@ fn one() {
         });
         let arrived = home.with_file_name("b").join("Downloads/a b.txt");
         assert_eq!(fs::read_to_string(arrived).expect("it is there"), "hello");
+        until("where files from it are saved", |d| {
+            d.it().is_some_and(|it| it.saves.ends_with("/Downloads"))
+        });
         tell("send me", "");
         let received = |d: &Desk| d.it().map_or(Vec::new(), |it| it.received);
         until("a file came in", move |d| received(d).len() == 1);
@@ -352,6 +355,10 @@ fn one() {
         press(Act::Resume, "start");
         until("it runs again", |d| d.it().is_some_and(|it| it.here));
         assert_ne!(pid, daemon_pid());
+        until("its list is empty, and the folder is still known", |d| {
+            d.it()
+                .is_some_and(|it| it.received.is_empty() && it.saves.ends_with("/a/run"))
+        });
 
         // Forget, and take it back; then forget.
         press(Act::Open, &id);

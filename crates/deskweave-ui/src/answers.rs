@@ -659,6 +659,11 @@ pub fn known(all: &Value, now: u64) -> Known {
                 copied(&all["clipboard"]["last"], &id, when)
             },
             received: received(all, &id, when),
+            // Not where they are turned off or locked, or during a pause.
+            saves: match device["features"]["files-receive"] == "on" {
+                true => text(&all["files"]["folder"]),
+                false => String::new(),
+            },
             arrived: Vec::new(),
             came: String::new(),
             id,
@@ -1283,6 +1288,31 @@ mod tests {
         assert!(known.device("phone").expect("there").received.is_empty());
         let coming = known.sending.expect("something moves");
         assert!(coming.incoming && coming.files[0].0 == "2 of 3: c.jpg");
+    }
+
+    /// Also while it is not here. Not if it may send none: the state counts the administrator and a pause, too.
+    #[test]
+    fn where_files_from_a_device_are_saved() {
+        let mut all = all();
+        let saves = |all: &Value| known(all, NOW).devices[0].saves.clone();
+        for (state, folder) in [
+            ("on", "/home/me/Downloads"),
+            ("off", ""),
+            ("locked", ""),
+            ("paused", ""),
+            ("not-built", ""),
+        ] {
+            mac(&mut all)["features"]["files-receive"] = json!(state);
+            assert_eq!(saves(&all), folder, "{state}");
+        }
+        mac(&mut all)["features"]["files-receive"] = json!("on");
+        // The chosen one is gone, so they go to another one: the daemon says to which.
+        all["settings"]["folder"] = json!("/media/stick");
+        assert_eq!(saves(&all), "/home/me/Downloads");
+        mac(&mut all)["connected"] = json!(false);
+        assert_eq!(saves(&all), "/home/me/Downloads");
+        all["files"]["folder"] = Value::Null;
+        assert_eq!(saves(&all), "");
     }
 
     /// The daemon says it. A name with a dot can be a folder, and one without an ending a file.

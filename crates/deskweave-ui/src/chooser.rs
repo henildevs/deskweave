@@ -25,13 +25,14 @@ async fn ask(title: &str, folder: bool) -> zbus::Result<Vec<PathBuf>> {
     Ok(uris.iter().filter_map(|uri| path(uri)).collect())
 }
 
-/// Shows a file or folder in the folder it is in. `then` hears if that did not work, and whether it is
-/// there.
+/// Shows a file or folder in the folder it is in, or `inside`: what is in this folder. `then` hears if that did not
+/// work, and whether it is there.
 #[cfg(target_os = "linux")]
-pub fn reveal(path: PathBuf, then: impl FnOnce(bool) + Send + 'static) {
+pub fn reveal(path: PathBuf, inside: bool, then: impl FnOnce(bool) + Send + 'static) {
+    let method = if inside { "OpenFile" } else { "OpenDirectory" };
     let show = async |path: &PathBuf| {
         let file = zbus::zvariant::Fd::from(std::os::fd::OwnedFd::from(std::fs::File::open(path)?));
-        let answer = portal("OpenURI", "OpenDirectory", file, Default::default()).await?;
+        let answer = portal("OpenURI", method, file, Default::default()).await?;
         // 1: the user closed something.
         match answer.0 {
             0 | 1 => Ok(()),
@@ -139,13 +140,20 @@ pub fn choose(title: &'static str, folder: bool, then: impl FnOnce(Chosen) + Sen
 }
 
 #[cfg(target_os = "macos")]
-pub fn reveal(path: PathBuf, then: impl FnOnce(bool) + Send + 'static) {
+pub fn reveal(path: PathBuf, inside: bool, then: impl FnOnce(bool) + Send + 'static) {
     use objc2_foundation::{NSArray, NSString, NSURL};
     if !path.exists() {
         return then(false);
     }
-    let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+    let name = NSString::from_str(&path.to_string_lossy());
     let space = objc2_app_kit::NSWorkspace::sharedWorkspace();
+    if inside {
+        if !space.selectFile_inFileViewerRootedAtPath(None, &name) {
+            then(true);
+        }
+        return;
+    }
+    let url = NSURL::fileURLWithPath(&name);
     space.activateFileViewerSelectingURLs(&NSArray::from_slice(&[&*url]));
 }
 

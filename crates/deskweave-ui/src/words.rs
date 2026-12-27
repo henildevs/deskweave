@@ -479,9 +479,15 @@ pub fn came(is_folder: bool, files: u64, missing: u64, size: &str, when: &str) -
         (true, _) => format!("Folder and {more} more, {size}, {when}"),
     }
 }
+/// On the page of a device, beside the name of the folder.
+pub const SAVED_HERE: &str = "Files from it are saved here";
 /// This desktop cannot show a file, but it can be said where it is.
 pub fn lies_in(folder: &str) -> String {
     format!("It is in {folder}.")
+}
+/// The same of all files from a device.
+pub fn they_lie_in(folder: &str) -> String {
+    format!("They are in {folder}.")
 }
 pub fn left(seconds: u64) -> String {
     let (many, what) = match seconds {

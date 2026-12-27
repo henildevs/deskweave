@@ -26,6 +26,8 @@
   Both computers need this version for that. Weave says "Arrived" only then, and "Sent" to a phone or an older version, which do not say whether they
   saved a file.
 - If that folder is not there any more, "Show in folder" says so.
+- The page of a device names the folder where files from it are saved, and "Open" shows what is in it. This is there while the list of files from it is empty: the list
+  begins anew with each start of Weave. Before, the page said nothing then.
 - When a computer goes in the middle of a file, you hear first that the file did not arrive, and then that the computer is not here any more. Before, it was
   often the other way round.
 - When the connection breaks off, for example because a laptop was closed, the missing files go on by themselves once the other computer is back, for up
