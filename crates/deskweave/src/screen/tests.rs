@@ -332,7 +332,7 @@ on_the_clock! {
 
         t.screen.stop_session(6);
         assert_eq!(t.stage(), "on", "that was another one");
-        t.screen.stop_session(7);
+        t.screen.stop_showing();
         assert_eq!(t.sent(), [r#"end "stopped""#]);
         assert_eq!((t.stage().as_str(), t.why().as_str()), ("ends", "stopped"));
         assert!(t.screen.seen_by().is_some(), "it may still take pictures");

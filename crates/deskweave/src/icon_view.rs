@@ -38,6 +38,9 @@ pub struct View {
     pub connected: Vec<String>,
     /// "home", or with the name of the other device "driving" or "driven".
     pub pointer: (&'static str, String),
+    /// Who sees this screen, and since when.
+    #[cfg(feature = "screen")]
+    pub seen_by: Option<(String, String)>,
     /// The number of each transfer, the name of the device, and whether it comes from there.
     pub moving: Vec<(u64, String, bool)>,
     /// Whether there is a window to open.
@@ -139,6 +142,8 @@ pub enum Press {
     #[cfg(target_os = "linux")]
     AskAgain,
     Stop(u64),
+    #[cfg(feature = "screen")]
+    StopShowing,
     Pause(bool),
     Open,
     Quit,
@@ -155,11 +160,18 @@ pub enum State {
     /// The other one uses this computer.
     Used,
     Moving,
+    /// Somebody sees this screen. That comes before all else.
+    #[cfg(feature = "screen")]
+    Seen,
     Off,
 }
 
 impl View {
     pub fn state(&self) -> State {
+        #[cfg(feature = "screen")]
+        if self.seen_by.is_some() {
+            return State::Seen;
+        }
         match self.pointer.0 {
             _ if self.paused => State::Off,
             "driving" => State::Away,
@@ -172,14 +184,24 @@ impl View {
 
     pub fn menu(&self) -> Vec<Item> {
         let device = &self.pointer.1;
-        let how = match self.state() {
-            State::Off => "Turned off for now".to_owned(),
-            State::Away => format!("The pointer is on {device}"),
-            State::Used => format!("{device} uses this computer"),
+        let mut items = Vec::new();
+        #[cfg(feature = "screen")]
+        if let Some((name, since)) = &self.seen_by {
+            items.push(Item::text(SEEN, format!("{name} sees this screen")));
+            items.push(Item::text(SINCE, format!("Since {since}")));
+            items.push(Item::line(LINES_OF_SEEN[0]));
+            items.push(Item::button(STOP_SHOWING, "Stop showing it"));
+            items.push(Item::line(LINES_OF_SEEN[1]));
+        }
+        let is_away = !self.paused && self.pointer.0 == "driving";
+        let how = match self.pointer.0 {
+            _ if self.paused => "Turned off for now".to_owned(),
+            "driving" => format!("The pointer is on {device}"),
+            "driven" => format!("{device} uses this computer"),
             _ if self.connected.is_empty() => "Nobody is here".to_owned(),
             _ => format!("Connected: {}", self.connected.join(", ")),
         };
-        let mut items = vec![Item::text(HOW, how)];
+        items.push(Item::text(HOW, how));
         if let Some(ready) = &self.ready {
             let ready = match &ready[..] {
                 [] => String::new(),
@@ -194,7 +216,7 @@ impl View {
         if self.stays {
             items.push(Item::button(ASK_AGAIN, "The mouse stays here. Ask again"));
         }
-        if self.state() == State::Away {
+        if is_away {
             items.push(Item::button(GO_HOME, "Bring the pointer back"));
         }
         if !self.moving.is_empty() {
@@ -237,6 +259,14 @@ const READY: i32 = 9;
 #[cfg(target_os = "linux")]
 const ASK_AGAIN: i32 = 10;
 const LINE: i32 = 6;
+#[cfg(feature = "screen")]
+const SEEN: i32 = 11;
+#[cfg(feature = "screen")]
+const SINCE: i32 = 12;
+#[cfg(feature = "screen")]
+const STOP_SHOWING: i32 = 13;
+#[cfg(feature = "screen")]
+const LINES_OF_SEEN: [i32; 2] = [14, 15];
 const FIRST_STOP: u64 = 100;
 
 #[cfg_attr(any(target_os = "macos", test), derive(Serialize, Deserialize))]
@@ -293,6 +323,8 @@ pub fn press(items: &[Item], id: i32) -> Option<Press> {
         GO_ON => Press::Pause(false),
         OPEN => Press::Open,
         QUIT => Press::Quit,
+        #[cfg(feature = "screen")]
+        STOP_SHOWING => Press::StopShowing,
         stop => Press::Stop(u64::try_from(stop).ok()?.checked_sub(FIRST_STOP)?),
     })
 }
@@ -368,6 +400,8 @@ impl State {
             Self::Away => "The pointer is on another computer",
             Self::Used => "Another computer uses this one",
             Self::Moving => "Something is on its way",
+            #[cfg(feature = "screen")]
+            Self::Seen => "Another computer sees this screen",
             Self::Off => "Turned off for now",
         }
     }
@@ -464,6 +498,16 @@ pub fn draw(state: State, side: usize) -> Vec<u8> {
             shapes.push(bar(middle - half, high - out, middle + half, low + out));
             shapes.push(bar(middle + half + gap, high, right, low));
         }
+        // A dot, as on a camera that runs.
+        #[cfg(feature = "screen")]
+        State::Seen => {
+            let (half, middle) = (thick / 2.0 + 0.8 * wing, high + thick / 2.0);
+            let round = |step: u8| {
+                let turn = f32::from(step) / 24.0 * std::f32::consts::TAU;
+                (size / 2.0 + half * turn.cos(), middle + half * turn.sin())
+            };
+            shapes.push((0..24).map(round).collect());
+        }
         State::Off => {
             let (near, far, top) = (size / 2.0 - whole(2.0), whole(5.0), whole(4.0));
             shapes.push(bar(near - far, top, near, size - top));
@@ -511,7 +555,16 @@ mod tests {
 
     use State::{Away, Connected, Moving, Nobody, Off, Used};
 
-    const ALL: [State; 6] = [Nobody, Connected, Away, Used, Moving, Off];
+    const ALL: [State; 6 + cfg!(feature = "screen") as usize] = [
+        Nobody,
+        Connected,
+        Away,
+        Used,
+        Moving,
+        Off,
+        #[cfg(feature = "screen")]
+        State::Seen,
+    ];
     /// From 100 to 300 percent, on Windows and in the panels of Linux.
     const SIDES: [usize; 13] = [16, 18, 20, 22, 24, 28, 32, 40, 44, 48, 56, 64, 96];
 
@@ -583,7 +636,13 @@ mod tests {
                 assert!(first > 0, "{state:?} with {side} touches the W");
                 below[first * side..end * side].to_vec()
             };
-            for (one, turned) in [(Connected, Connected), (Moving, Moving), (Away, Used)] {
+            for (one, turned) in [
+                (Connected, Connected),
+                (Moving, Moving),
+                (Away, Used),
+                #[cfg(feature = "screen")]
+                (State::Seen, State::Seen),
+            ] {
                 let (one, turned) = (sign(one), sign(turned));
                 assert_eq!(one.len(), turned.len());
                 let mut both = one.iter().zip(turned.iter().rev());
@@ -685,6 +744,8 @@ mod tests {
             "Another computer uses this one",
             "Something is on its way",
             "Turned off for now",
+            #[cfg(feature = "screen")]
+            "Another computer sees this screen",
         ];
         assert_eq!(hints, meant);
     }
@@ -792,6 +853,29 @@ mod tests {
         let labels = labels(&view);
         assert_eq!(labels[0], "Turned off for now");
         assert!(labels.contains(&"Turn on again".to_owned()), "{labels:?}");
+    }
+
+    #[cfg(feature = "screen")]
+    #[test]
+    fn who_sees_this_screen_stands_first_and_can_be_stopped() {
+        let mut view = View {
+            seen_by: Some(("MacBook".to_owned(), "10:38".to_owned())),
+            pointer: ("driving", "Desk".to_owned()),
+            ..View::default()
+        };
+        assert_eq!(view.state(), State::Seen);
+        let first = ["MacBook sees this screen", "Since 10:38", "Stop showing it"];
+        assert_eq!(labels(&view)[..3], first);
+        assert_eq!(press(&view.menu(), STOP_SHOWING), Some(Press::StopShowing));
+        // What was there before is there now, too.
+        assert_eq!(
+            labels(&view)[3..5],
+            ["The pointer is on Desk", "Bring the pointer back"]
+        );
+        let ids: std::collections::BTreeSet<i32> = view.menu().iter().map(|item| item.id).collect();
+        assert_eq!(ids.len(), view.menu().len());
+        view.seen_by = None;
+        assert_eq!(press(&view.menu(), STOP_SHOWING), None);
     }
 
     #[test]

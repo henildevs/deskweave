@@ -751,6 +751,13 @@ impl Screen {
         }
     }
 
+    /// In the menu of the icon.
+    pub fn stop_showing(&self) {
+        if self.seen_by().is_some() {
+            self.end("stopped", true);
+        }
+    }
+
     /// The one way in which a session ends. `tell`: the other computer does not know it yet.
     fn end(&self, why: &str, tell: bool) {
         let mut state = self.state.borrow_mut();

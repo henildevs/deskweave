@@ -113,7 +113,10 @@ fn view(app: &AppState) -> Option<icon::View> {
         is_phone: features::PHONES.contains(&&*device.device_type),
     });
     // Without both features nothing is added below.
-    #[cfg_attr(not(any(feature = "kvm", feature = "files")), allow(unused_mut))]
+    #[cfg_attr(
+        not(any(feature = "kvm", feature = "files", feature = "screen")),
+        allow(unused_mut)
+    )]
     let mut view = icon::View {
         requests: requests.collect(),
         paused: app.features.is_paused(),
@@ -132,6 +135,11 @@ fn view(app: &AppState) -> Option<icon::View> {
             view.stays = kvm.stays.get();
             view.told_stays = Rc::clone(&app.tray.told_stays);
         }
+    }
+    #[cfg(feature = "screen")]
+    {
+        let seen_by = app.screen.seen_by();
+        view.seen_by = seen_by.map(|(device, since)| (name(&device), since));
     }
     #[cfg(feature = "files")]
     if let Ok(files) = &app.files {
@@ -244,6 +252,8 @@ fn pressed(app: &Rc<AppState>, shutdown: &Notify, press: icon::Press) {
                 let _ = files.cancel(_id);
             }
         }
+        #[cfg(feature = "screen")]
+        icon::Press::StopShowing => app.screen.stop_showing(),
         icon::Press::Pause(on) => {
             let app = Rc::clone(app);
             crate::task::spawn(async move {
