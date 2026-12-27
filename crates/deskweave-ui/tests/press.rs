@@ -259,6 +259,12 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
         &[ALL, ("Send the rest", "Rest "), SEND, FOLDER, FORGET],
     ),
     (
+        "not-sure",
+        &[ALL, ("Send the rest", "Rest "), SEND, FOLDER, FORGET],
+    ),
+    ("away", &[ALL, ("Stop", "Stop "), FORGET]),
+    ("may-come", &[ALL, SEND, FOLDER, FORGET, ("Stop", "Stop ")]),
+    (
         "arrived",
         &[
             ALL,

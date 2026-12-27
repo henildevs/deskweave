@@ -743,6 +743,7 @@ pub fn known(all: &Value, now: u64) -> Known {
                 incoming,
                 part: part.min(1.0) as f32,
                 how: match t["state"] == "waiting" {
+                    true if t["why"] == "away" => w::IS_AWAY,
                     true => w::IS_WAITING,
                     false if is_counting => w::IS_COUNTING,
                     false if t["saving"] == true => w::IS_SAVING,

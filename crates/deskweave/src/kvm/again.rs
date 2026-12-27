@@ -589,6 +589,7 @@ mod tests {
     const NEITHER: Ways = Ways {
         takes_enter: false,
         may_control: false,
+        is_scaled: false,
     };
 
     fn enter(route: u32) -> Json {
@@ -1152,6 +1153,7 @@ mod tests {
             let ways = Ways {
                 takes_enter: true,
                 may_control: false,
+                is_scaled: false,
             };
             home.rig.link_as(OTHER, None, ways).await;
             let only = |id: &str| Some(vec![id.to_owned()]);
@@ -1501,6 +1503,7 @@ mod tests {
                 let ways = Ways {
                     takes_enter,
                     may_control,
+                    is_scaled: false,
                 };
                 if is_here {
                     home.rig.link_as(OTHER, None, ways).await;

@@ -27,6 +27,10 @@
 - If that folder is not there any more, "Show in folder" says so.
 - When a computer goes in the middle of a file, you hear first that the file did not arrive, and then that the computer is not here any more. Before, it was
   often the other way round.
+- When the connection breaks off, for example because a laptop was closed, the missing files go on by themselves once the other computer is back, for up
+  to 24 hours. Before, they had to be sent again. What was stopped on one of the two does not go on, and neither does a file that has changed meanwhile. Both
+  computers need this version, and the sending one must not be restarted.
+  While the app is not in front, a message says so once on Linux and Windows: "3 files wait for Desk". Another one says when they have arrived.
 
 **When your mouse is at a computer with sway, labwc, KDE Plasma 5.27 or a similar desktop**
 
@@ -51,6 +55,11 @@
   quickly still brings the pointer back. Before, it never arrived alone.
 - When you hold AltGr while the pointer goes over the edge, it counts for the next key: AltGr+Q gives @ on a German keyboard. Before, it gave q. With
   GNOME, sway, labwc and KDE Plasma 5.27 you still have to press it again there.
+
+**Between screens that show things in different sizes**
+
+- The pointer goes as far on the other computer as at home, also if one of the two is set to 150 % or 200 %. Before, it went up to twice as far or
+  half as far with Windows, with X11 and with GNOME 46. Both computers need this version for that. With an older one everything stays as it was.
 
 **On Linux with X11**
 

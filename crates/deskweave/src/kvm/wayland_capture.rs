@@ -561,6 +561,15 @@ impl WaylandCapture {
         matches!(&self.inner, Inner::Portal(portal) if portal.stays())
     }
 
+    /// See [`super::capture::Capture::scale`]. At the edges of others than GNOME each step counts scaled pixels.
+    #[cfg(feature = "kvm-portal")]
+    pub fn scale(&self) -> f64 {
+        match &self.inner {
+            Inner::Portal(portal) => portal.scale(),
+            _ => 1.0,
+        }
+    }
+
     /// Our strips need no permission, also on KDE 5.27.
     #[cfg(feature = "kvm-portal")]
     pub fn shows_sign(&self) -> bool {
@@ -1718,6 +1727,24 @@ mod tests {
             assert!(matches!(soon(c.next()).await, Captured::Push { .. }));
             assert_eq!(soon(c.next()).await, Captured::Home);
             assert!(start.elapsed() >= LATE, "{:?}", start.elapsed());
+        });
+    }
+
+    #[cfg(feature = "kvm-portal")]
+    #[test]
+    fn the_scale_of_gnome_gets_to_who_sends() {
+        use crate::kvm::capture::Capture;
+        use crate::kvm::edge_portal::tests::{motion, ready_at, soon, try_all};
+        try_all(async {
+            let (desk, portal) = ready_at("46.0", Some(2.0)).await;
+            let mut c = WaylandCapture::with(Inner::Portal(Box::new(portal)), None);
+            c.watch.open.push(Edge::Right);
+            c.is_pushed();
+            desk.says("Activated", 1, (1920.0, 300.0)).await;
+            desk.sends(Some(1), &[motion(4.0)]);
+            assert!(matches!(soon(c.next()).await, Captured::Push { .. }));
+            let scale = Capture::Wayland(Box::new(c)).scale();
+            assert_eq!(scale.to_bits(), 2_f64.to_bits());
         });
     }
 

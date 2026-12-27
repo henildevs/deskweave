@@ -260,6 +260,8 @@ struct PopUp {
     /// See [`News::job`] and [`News::device`].
     job: u64,
     device: String,
+    /// See [`News::waits`].
+    waits: bool,
     /// What its button shows, and what lets the file manager come to the front.
     files: Vec<PathBuf>,
     token: String,
@@ -296,6 +298,16 @@ impl Icon {
         }
         if self.told.is_over(&self.view.requests) {
             self.close_pop_up(REQUEST);
+        }
+        // It goes on, or somebody has stopped it.
+        let waiting = &self.view.waiting;
+        let is_over = |p: &PopUp| p.waits && !waiting.contains(&p.job);
+        let is_over = |kind: &usize| self.pop_ups[*kind].as_ref().is_some_and(is_over);
+        for kind in (MISSING..self.pop_ups.len())
+            .filter(is_over)
+            .collect::<Vec<_>>()
+        {
+            self.close_pop_up(kind);
         }
         let notes = &self.view.notes;
         let is_there = |number| notes.iter().any(|note| note.number == number);
@@ -355,6 +367,9 @@ impl Icon {
         if self.next_arrivals().is_some_and(is_due) {
             self.told_arrivals = self.view.arrivals.number;
             let news = self.view.arrivals.clone();
+            if news.waits && !self.view.waiting.contains(&news.job) {
+                return;
+            }
             // Its sender was slow and has gone on: what was missing is told anew.
             let is_same = |p: &PopUp| p.job != 0 && p.job == news.job;
             for kind in MISSING..self.pop_ups.len() {
@@ -373,6 +388,7 @@ impl Icon {
             if let Some(pop_up) = &mut self.pop_ups[kind] {
                 pop_up.files = files;
                 (pop_up.job, pop_up.device) = (news.job, news.device);
+                pop_up.waits = news.waits;
             }
         }
     }
@@ -477,6 +493,7 @@ impl Icon {
             is_sure,
             job: 0,
             device: String::new(),
+            waits: false,
             files: Vec::new(),
             token: String::new(),
         });

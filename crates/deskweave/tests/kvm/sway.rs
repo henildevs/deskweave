@@ -1114,7 +1114,9 @@ fn sway_a_hand_drives_the_computer_beyond_the_edge() {
         assert_eq!(way, (-200.0, 50.0), "round {round}");
         let log = desk.log.lock().expect("log").clone();
         assert!(
-            log.iter().all(|l| l.starts_with("shown")),
+            // The answer to a question of ours can come late.
+            log.iter()
+                .all(|l| l.starts_with("shown") || l == "the compositor knows it"),
             "{round}: {log:?}"
         );
 

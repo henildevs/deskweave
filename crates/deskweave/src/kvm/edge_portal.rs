@@ -51,6 +51,9 @@ const CAPTURE: &str = "org.freedesktop.portal.InputCapture";
 pub(super) const GNOME: &str = "org.freedesktop.impl.portal.desktop.gnome";
 pub(super) const KDE: &str = "org.freedesktop.impl.portal.desktop.kde";
 
+const SCREENS: &str = "org.gnome.Mutter.DisplayConfig";
+const SCREENS_PATH: &str = "/org/gnome/Mutter/DisplayConfig";
+
 pub(super) const PORTAL_ENDED: &str = "the portal of the desktop ended";
 const BROKEN_OFF: &str = "the desktop has not let it, or broke off its question";
 pub(super) const SILENT: &str = "the desktop does not answer";
@@ -101,6 +104,10 @@ pub struct Portal {
     input: EiConvertEventStream,
     edges: Vec<Edge>,
     screens: Vec<ScreenRect>,
+    /// The call that asks GNOME for the scales of its screens.
+    scales_asked: u32,
+    /// Where each screen begins, and by how much a step on it is larger than one in scaled pixels.
+    scales: Vec<((i32, i32), f64)>,
     /// The number of a barrier is its place here, from 1.
     barriers: Vec<(Edge, Line)>,
     /// The barriers have to be set.
@@ -203,6 +210,38 @@ pub(super) async fn ask(
         }
     };
     timeout(limit, reply).await.unwrap_or(Err(SILENT.into()))
+}
+
+/// See [`Portal::scales`], from GNOME's answer: a number, what is plugged in, the screens, and more. GNOME 46 counts its
+/// desktop in real pixels, and so the steps, too ("physical", 2). Newer ones count both scaled ("logical", 1).
+/// Read bit by bit: a type for all of it would cost 70 KB.
+fn scales(message: &Message) -> Option<Vec<((i32, i32), f64)>> {
+    let body = message.body();
+    let state = body.deserialize::<zvariant::Structure>().ok()?;
+    let [_, _, Value::Array(screens), Value::Dict(more)] = state.fields() else {
+        return None;
+    };
+    let is_real = |(name, value): (&Value, &Value)| {
+        *name == Value::from("layout-mode")
+            && matches!(value, Value::Value(mode) if **mode == Value::U32(2))
+    };
+    if !more.iter().any(is_real) {
+        return None;
+    }
+    let screen = |screen: &Value| {
+        let Value::Structure(screen) = screen else {
+            return None;
+        };
+        match screen.fields() {
+            [Value::I32(x), Value::I32(y), Value::F64(scale), ..] => {
+                // `clamp` would let NaN through, and the pointer would stand still.
+                let scale = if *scale > 1.0 { scale.min(5.0) } else { 1.0 };
+                Some(((*x, *y), scale))
+            }
+            _ => None,
+        }
+    };
+    screens.iter().map(screen).collect()
 }
 
 /// What a request has brought, if this is the answer to it. `Err`: 1 when the user said no, 2 when it ended in another way.
@@ -523,6 +562,8 @@ impl Portal {
             input,
             edges: Vec::new(),
             screens: Vec::new(),
+            scales_asked: 0,
+            scales: Vec::new(),
             barriers: Vec::new(),
             stale: false,
             enabled: false,
@@ -625,7 +666,10 @@ impl Portal {
 
     /// Sends a call to the portal, and returns its serial.
     fn call(&mut self, method: &str, body: &(impl Serialize + DynamicType)) -> u32 {
-        let message = call(&self.portal, PATH, CAPTURE, method, body);
+        self.send(call(&self.portal, PATH, CAPTURE, method, body))
+    }
+
+    fn send(&mut self, message: Message) -> u32 {
         let serial = serial(&message);
         let (before, bus) = (self.out.take(), self.bus.clone());
         self.out = Some(Box::pin(async move {
@@ -643,7 +687,13 @@ impl Portal {
         let session = self.session.clone();
         let options = Options::from([("handle_token", request.as_str().into())]);
         let serial = match step {
-            Step::Zones => self.call("GetZones", &(session, options)),
+            Step::Zones => {
+                if self.own == GNOME {
+                    self.scales_asked =
+                        self.send(call(SCREENS, SCREENS_PATH, SCREENS, "GetCurrentState", &()));
+                }
+                self.call("GetZones", &(session, options))
+            }
             Step::Barriers(zones) => {
                 let barrier = |(id, (_, line)): (u32, &(Edge, Line))| {
                     Options::from([("barrier_id", id.into()), ("position", (*line).into())])
@@ -657,6 +707,23 @@ impl Portal {
             }
         };
         self.step = Some((step, serial, request, Instant::now() + CALL));
+    }
+
+    /// See [`super::capture::Capture::scale`].
+    pub fn scale(&self) -> f64 {
+        let Some((_, _, (x, y))) = self.active else {
+            return 1.0;
+        };
+        // The place may lie just outside of the screen.
+        let far = |s: &&ScreenRect| {
+            let beyond = |at: f64, start: i32, len: u32| {
+                (f64::from(start) - at).max(at - f64::from(start) - f64::from(len))
+            };
+            beyond(x, s.x, s.width).max(beyond(y, s.y, s.height))
+        };
+        let screen = self.screens.iter().min_by(|a, b| far(a).total_cmp(&far(b)));
+        let scale = screen.and_then(|s| self.scales.iter().find(|(at, _)| *at == (s.x, s.y)));
+        scale.map_or(1.0, |(_, scale)| *scale)
     }
 
     fn is_home(&mut self) {
@@ -761,6 +828,16 @@ impl Portal {
         }
     }
 
+    /// Whether this is GNOME's answer about its screens. Nothing else depends on it: without it a step counts as it comes.
+    fn says_scales(&mut self, message: &Message) -> bool {
+        let to = message.header().reply_serial();
+        let is_it = to.is_some_and(|to| to.get() == self.scales_asked);
+        if is_it {
+            self.scales = scales(message).unwrap_or_default();
+        }
+        is_it
+    }
+
     fn message(&mut self, message: &Message) -> Result<(), String> {
         let header = message.header();
         if let Some((who, is_locked)) = &mut self.saver
@@ -782,7 +859,7 @@ impl Portal {
             self.ready.push_back(Told::Anew);
             return Ok(());
         }
-        if !is_from(message, &self.portal) {
+        if self.says_scales(message) || !is_from(message, &self.portal) {
             return Ok(());
         }
         let failed = message.message_type() == Type::Error;
@@ -1165,6 +1242,8 @@ pub(super) mod tests {
         /// After so many of them it says yes.
         soon: usize,
         zones: Vec<(u32, u32, i32, i32)>,
+        /// How GNOME counts its desktop, and where each screen begins, with its scale. `None`: it does not say.
+        layout: Option<Layout>,
         barriers: Vec<(u32, Line)>,
         given_back: Vec<(u32, (f64, f64))>,
         pointer: Option<(eis::Context, request::Device)>,
@@ -1213,6 +1292,17 @@ pub(super) mod tests {
             self.rules.iter().any(is_it)
         }
     }
+
+    type Layout = (u32, Vec<(i32, i32, f64)>);
+    type Name = (String, String, String, String);
+    type Mode = (String, i32, i32, f64, f64, Vec<f64>, Results);
+    /// What GNOME says about its screens.
+    type State = (
+        u32,
+        Vec<(Name, Vec<Mode>, Results)>,
+        Vec<(i32, i32, f64, u32, bool, Vec<Name>, Results)>,
+        Results,
+    );
 
     /// The bus, GNOME Shell and the portal, played by the test.
     #[derive(Clone)]
@@ -1351,7 +1441,10 @@ pub(super) mod tests {
                     Some(KDE) => "KDE: ",
                     _ => "",
                 };
-                world.asked.push(format!("{own}{name}"));
+                // Between the steps of the portal, and none of them waits for it.
+                if name != "GetCurrentState" {
+                    world.asked.push(format!("{own}{name}"));
+                }
                 if name == "GetZones" {
                     let zones = world.zones.clone();
                     results = [("zones", zones.into()), ("zone_set", 5_u32.into())].into();
@@ -1390,6 +1483,8 @@ pub(super) mod tests {
             let is_other =
                 to.as_deref() == Some("org.gnome.Shell") && self.world.borrow().version == PHOSH;
             let refuses = refuses || dead || is_other || name == "GetActive" && locked.is_none();
+            let layout = self.world.borrow().layout.clone();
+            let refuses = refuses || name == "GetCurrentState" && layout.is_none();
             if silent {
                 if self.world.borrow().ends {
                     self.owner(BUS_NAME, PORTAL, THEM, "").await;
@@ -1404,7 +1499,7 @@ pub(super) mod tests {
             let from = match to.as_deref() {
                 _ if dead => BUS_NAME,
                 Some(BUS_NAME) => BUS_NAME,
-                Some(SAVER | "org.gnome.Shell") => ":1.3",
+                Some(SAVER | "org.gnome.Shell" | SCREENS) => ":1.3",
                 _ => THEM,
             };
             let reply = |body: &dyn Fn(zbus::message::Builder) -> zbus::Result<Message>| {
@@ -1433,6 +1528,33 @@ pub(super) mod tests {
                         _ => world.version.into(),
                     };
                     reply(&|m| m.build(&version))
+                }
+                "GetCurrentState" => {
+                    let (mode, screens) = layout.expect("an answer");
+                    let name = || ["DP-1", "A", "B", "C"].map(ToOwned::to_owned).into();
+                    let screen = |(x, y, scale)| {
+                        let names: Vec<Name> = vec![name()];
+                        (x, y, scale, 0, true, names, Results::new())
+                    };
+                    let screens: Vec<_> = screens.into_iter().map(screen).collect();
+                    let hz = (
+                        "mode".to_owned(),
+                        3840,
+                        2160,
+                        60.0,
+                        2.0,
+                        vec![1.0, 2.0],
+                        Results::new(),
+                    );
+                    let plugged = vec![(name(), vec![hz], Results::new())];
+                    let mode = OwnedValue::try_from(Value::from(mode)).expect("a number");
+                    let state: State = (
+                        7,
+                        plugged,
+                        screens,
+                        [("layout-mode".to_owned(), mode)].into(),
+                    );
+                    reply(&|m| m.build(&state))
                 }
                 "GetActive" => {
                     let locked = locked.expect("an answer");
@@ -1720,6 +1842,7 @@ pub(super) mod tests {
             error: "org.example.No",
             code: 0,
             zones: vec![(1920, 1080, 0, 0)],
+            layout: None,
             barriers: Vec::new(),
             given_back: Vec::new(),
             pointer: None,
@@ -1760,7 +1883,13 @@ pub(super) mod tests {
 
     /// With an edge at the right.
     pub async fn ready(version: &'static str) -> (Desk, Portal) {
-        let (desk, portal) = desk(version, |_| ()).await;
+        ready_at(version, None).await
+    }
+
+    /// The same, on a desktop of real pixels with this scale.
+    pub async fn ready_at(version: &'static str, scale: Option<f64>) -> (Desk, Portal) {
+        let layout = scale.map(|scale| (2, vec![(0, 0, scale)]));
+        let (desk, portal) = desk(version, |world| world.layout = layout).await;
         let mut portal = portal.expect("a session").expect("GNOME");
         portal.watch(vec![Edge::Right]);
         desk.settles(&mut portal).await;
@@ -2950,6 +3079,66 @@ pub(super) mod tests {
                 assert_eq!(portal.place(), None);
                 desk.settles(&mut portal).await;
                 assert_eq!(desk.given_back(), Some(back), "{id}");
+            }
+        });
+    }
+
+    /// Two screens, the right one with a scale of 200 %. In a layout of real pixels GNOME makes the steps larger there.
+    #[test]
+    fn the_scale_is_that_of_the_screen_that_the_pointer_leaves() {
+        let screens = || vec![(0, 0, 1.0), (1000, 250, 2.0)];
+        for (layout, left, right) in [
+            (Some((2, screens())), 1.0, 2.0),
+            (Some((1, screens())), 1.0, 1.0),
+            (
+                Some((2, vec![(0, 0, f64::NAN), (1000, 250, 99.0)])),
+                1.0,
+                5.0,
+            ),
+            (None, 1.0, 1.0),
+        ] {
+            try_all(async move {
+                let (desk, portal) = desk("46.0", |world| {
+                    world.zones = vec![(1000, 500, 0, 0), (1000, 1000, 1000, 250)];
+                    world.layout = layout;
+                })
+                .await;
+                let mut portal = portal.expect("opens").expect("a portal");
+                portal.watch(vec![Edge::Left, Edge::Right]);
+                desk.settles(&mut portal).await;
+                assert_eq!(portal.scale().to_bits(), 1_f64.to_bits(), "at home");
+                for (id, at, scale) in [(1, (0.0, 100.0), left), (2, (2000.0, 600.0), right)] {
+                    desk.world.borrow_mut().barrier = 0;
+                    desk.says("Activated", id, at).await;
+                    assert!(matches!(soon(portal.next()).await, Ok(Told::Begin(_))));
+                    assert_eq!(portal.scale().to_bits(), f64::to_bits(scale), "{at:?}");
+                    desk.sends(Some(id), &[]);
+                    portal.release(1.0);
+                    desk.settles(&mut portal).await;
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn a_scale_that_changes_counts_from_the_next_crossing_on() {
+        try_all(async {
+            let (desk, mut portal) = ready_at("50.1", Some(2.0)).await;
+            for (id, scale) in [(1, 2.0), (2, 3.0)] {
+                takes(&desk, &mut portal, id).await;
+                assert_eq!(portal.scale().to_bits(), f64::to_bits(scale), "{id}");
+                portal.release(1.0);
+                desk.settles(&mut portal).await;
+                desk.world.borrow_mut().layout = Some((2, vec![(0, 0, 3.0)]));
+                let asked = portal.scales_asked;
+                desk.says("ZonesChanged", 0, (0.0, 0.0)).await;
+                let asks_again = async {
+                    while portal.scales_asked == asked {
+                        assert!(timeout(ms(1), portal.next()).await.is_err());
+                    }
+                };
+                soon(asks_again).await;
+                desk.settles(&mut portal).await;
             }
         });
     }
