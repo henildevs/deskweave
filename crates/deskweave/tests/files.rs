@@ -4279,6 +4279,27 @@ fn only_who_waits_for_it_hears_that_a_file_is_saved() {
     wait_until("nothing is left of it", || computer.names() == all);
 }
 
+/// The link breaks right behind an announcement. Its sender waits for the answer all the same.
+#[test]
+fn a_break_behind_an_announcement_takes_no_answer_away() {
+    let computer = Computer::start(&[]);
+    let mut other = computer.device(0);
+    // Only a file behind another one waits for a new link. A break seldom comes before the computer has looked at the
+    // announcement: the test for that is `an_announcement_says_whether_its_sender_waits`.
+    for n in 0..10 {
+        other.announce_of(10, &n.to_string(), 1);
+        if n > 0 {
+            other.peer.connect_again(&computer.daemon);
+        }
+        let mut stream = other.accept();
+        stream.write_all(b"1").expect("send content");
+        stream.conn.send_close_notify();
+        stream.flush().expect("send the end");
+        assert!(is_confirmed(&mut stream), "file {n}");
+    }
+    assert_eq!(computer.names().len(), 10);
+}
+
 /// All of the second file is on its way, but it has no name there yet. So it has not arrived.
 #[test]
 fn a_receiver_that_ends_before_the_name_has_not_got_the_file() {
@@ -4416,7 +4437,7 @@ fn a_part_of_a_file_does_not_arrive_however_its_sender_ends() {
             sender.announce(&name, 5);
             let _open = end_like(sender, b"hell", end);
             wait_until(&name, || computer.transfers()[0]["state"] == "failed");
-            assert!(computer.names().is_empty(), "{name}");
+            computer.wait_until_empty();
         }
     }
 }

@@ -85,6 +85,9 @@ pub enum FilesEvent {
         packet: Packet,
         /// When it came: before or after files were let go here.
         at: Instant,
+        /// The link that it came on says that the sender waits until a file is saved. That link can be gone when somebody
+        /// looks at the packet.
+        is_awaited: bool,
     },
     /// The device may not send us files any more, or not get any. Also when it is unpaired.
     NotAllowed {
@@ -1122,11 +1125,15 @@ impl Registry {
             }
             packet::TYPE_SHARE | packet::TYPE_SHARE_UPDATE | packet::TYPE_FOLDER => {
                 if let (Some(tx), Some(peer_ip)) = (&self.files_tx, peer_ip) {
+                    let device = self.devices.get(device_id);
+                    let lists =
+                        |d: &DeviceEntry| d.outgoing_capabilities.contains(packet::TYPE_SAVED);
                     let _ = tx.send(FilesEvent::Packet {
                         device_id: device_id.to_owned(),
                         peer_ip,
                         packet: pkt,
                         at: Instant::now(),
+                        is_awaited: device.is_some_and(lists),
                     });
                 } else {
                     debug!("files: ignoring a packet from {device_id}, files are off");
@@ -1667,6 +1674,25 @@ mod tests {
                 panic!("not ready")
             };
             assert_eq!(ways.may_control, may, "{allow:?} {speaks_it}");
+        }
+    }
+
+    /// Its link can be gone before somebody looks at it.
+    #[cfg(feature = "files")]
+    #[test]
+    fn an_announcement_says_whether_its_sender_waits() {
+        for waits in [true, false] {
+            let lists = waits.then(|| packet::TYPE_SAVED.to_owned());
+            let allow = [features::FILES_RECEIVE];
+            let mut probe = Probe::that_sends(lists.into_iter().collect(), &allow);
+            let link = probe.registry.devices[ID].link.as_ref().expect("a link").id;
+            let share = Packet::new(packet::TYPE_SHARE, serde_json::Map::new());
+            probe.registry.handle_packet(ID, link, share, None);
+            probe.registry.remove_link(ID, link);
+            let Ok(FilesEvent::Packet { is_awaited, .. }) = probe.files.try_recv() else {
+                panic!("not heard")
+            };
+            assert_eq!(is_awaited, waits);
         }
     }
 
