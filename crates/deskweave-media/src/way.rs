@@ -75,7 +75,7 @@ pub async fn call(
         }
     };
     let called = timeout(TIME_TO_CONNECT, calls).await;
-    let (connection, stream, seen) = called.map_err(|_| why)?;
+    let (connection, stream, seen) = called.map_err(|_| why)??;
     let way = Way {
         endpoint,
         connection,
@@ -87,7 +87,7 @@ pub async fn call(
 async fn one_call(
     endpoint: &Endpoint,
     to: SocketAddr,
-) -> Result<(Connection, RecvStream, bool), ConnectionError> {
+) -> Result<Result<(Connection, RecvStream, bool), End>, ConnectionError> {
     // The name is not used: a key says who it is.
     let Ok(connecting) = endpoint.connect(to, "weave") else {
         return Err(ConnectionError::LocallyClosed);
@@ -95,10 +95,12 @@ async fn one_call(
     let connection = connecting.await?;
     let mut stream = connection.accept_uni().await?;
     match read_from_view(&connection, &mut stream).await {
-        Ok(FromView::Seen(is)) => Ok((connection, stream, is)),
-        _ => Err(connection
-            .close_reason()
-            .unwrap_or(ConnectionError::LocallyClosed)),
+        Ok(FromView::Seen(is)) => Ok(Ok((connection, stream, is))),
+        said => match (connection.close_reason(), said) {
+            // It was the right one, and has said goodbye already. We have answered that.
+            (Some(ConnectionError::LocallyClosed), Err(end)) => Ok(Err(end)),
+            (why, _) => Err(why.unwrap_or(ConnectionError::LocallyClosed)),
+        },
     }
 }
 

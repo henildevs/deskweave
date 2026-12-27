@@ -17,8 +17,7 @@ use std::time::Duration;
 use crate::tiles::{Frame, Rect};
 
 /// The longest side of the pointer's picture. A larger one is made smaller.
-#[cfg(target_os = "linux")]
-const LARGEST_POINTER: u16 = 384;
+pub const LARGEST_POINTER: u16 = 384;
 
 /// There is no picture to be had here. The text is for the log.
 #[derive(Debug)]

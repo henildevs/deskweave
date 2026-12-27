@@ -11,10 +11,17 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use deskweave::screen::start::{Line, Process, Role, start};
-use deskweave_core::screen_line::{FromMedia, ToMedia, VERSION};
+use deskweave_core::screen_line::{FromMedia, ToMedia, VERSION, WORDS, Word, Words, base64};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf, split};
 use tokio::time::timeout;
+
+#[cfg(target_os = "linux")]
+#[path = "session/on_x11.rs"]
+mod on_x11;
+#[cfg(target_os = "linux")]
+#[path = "session/real.rs"]
+mod real;
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -35,14 +42,16 @@ static ENVIRONMENT: Mutex<()> = Mutex::new(());
 impl End {
     async fn new(role: Role, moves: &str, folder: &tempfile::TempDir) -> Self {
         let seen = folder.path().join(format!("seen-{role:?}"));
-        Self::begin(role, moves, Some(seen), 1.0, json!({})).await
+        Self::begin(role, moves, Some(seen), None, 1.0, json!({})).await
     }
 
-    /// With `seen` nothing is shown, but written there.
+    /// With `seen` nothing is shown, but written there. `display`: another one than ours, on Linux. Without `moves` its real
+    /// screen is seen.
     async fn begin(
         role: Role,
         moves: &str,
         seen: Option<PathBuf>,
+        display: Option<&str>,
         scale: f64,
         words: Value,
     ) -> Self {
@@ -50,6 +59,8 @@ impl End {
         let port = socket.local_addr().expect("a port").port();
         let started = {
             let _alone = ENVIRONMENT.lock().unwrap_or_else(|e| e.into_inner());
+            const OURS: [&str; 2] = ["DISPLAY", "WAYLAND_DISPLAY"];
+            let ours = OURS.map(std::env::var_os);
             // SAFETY: Nobody else in this program changes or reads the environment meanwhile, but through `std`.
             unsafe {
                 std::env::set_var("DESKWEAVE_TEST_MODE", "1");
@@ -57,13 +68,32 @@ impl End {
                     "DESKWEAVE_MEDIA_PROGRAM",
                     env!("CARGO_BIN_EXE_deskweave-media"),
                 );
-                std::env::set_var("MADE_UP", moves);
+                match moves {
+                    "" => std::env::remove_var("MADE_UP"),
+                    _ => std::env::set_var("MADE_UP", moves),
+                }
                 match &seen {
                     Some(file) => std::env::set_var("MADE_UP_VIEW", file),
                     None => std::env::remove_var("MADE_UP_VIEW"),
                 }
+                if let Some(display) = display {
+                    let is_x11 = display.starts_with(':');
+                    let (new, old) = if is_x11 { (0, 1) } else { (1, 0) };
+                    std::env::set_var(OURS[new], display);
+                    std::env::remove_var(OURS[old]);
+                }
             }
-            start(role, socket).expect("it starts")
+            let started = start(role, socket).expect("it starts");
+            for (name, value) in OURS.into_iter().zip(ours) {
+                // SAFETY: As above.
+                unsafe {
+                    match value {
+                        Some(value) => std::env::set_var(name, value),
+                        None => std::env::remove_var(name),
+                    }
+                }
+            }
+            started
         };
         let (says, mut hears) = split(started.line);
         let first = match role {
@@ -75,6 +105,7 @@ impl End {
                 name: "Desk".to_owned(),
                 colour: "coral".to_owned(),
                 scale,
+                dark: moves == "dark" || std::env::var_os("DARK").is_some(),
                 words,
                 socket: started.socket,
             },
@@ -199,7 +230,12 @@ async fn pictures_arrive_until_somebody_stops_them() {
         let port = view.port;
         introduce(&mut show, &mut view, port).await;
         are_connected(&mut show, &mut view).await;
-        view.sees("ten letters", 10 * SECOND, |seen| seen.len() >= 10)
+        let is_there = |seen: &[String]| {
+            let has = |start| seen.iter().any(|line| line.starts_with(start));
+            has("Shape(Shape { width: 2, height: 1, hot_x: 1, ") && has("Place(Some((3, 4)))")
+        };
+        view.sees("the pointer", 10 * SECOND, is_there).await;
+        view.sees("ten letters", 10 * SECOND, |seen| seen.len() >= 12)
             .await;
         // Whoever is seen should not take that for a Stop of their own.
         let (one, other, why) = match stopped {
@@ -297,7 +333,7 @@ async fn a_strange_word_ends_the_session() {
     // The service hands on what the app gave it.
     for words in [json!("close"), json!({ "close": 5 })] {
         let seen = Some(folder.path().join("seen"));
-        let mut view = End::begin(Role::View, "typing", seen, 1.0, words).await;
+        let mut view = End::begin(Role::View, "typing", seen, None, 1.0, words).await;
         assert_eq!(view.ends().await, "broken");
         view.is_gone_within(SECOND).await;
     }
@@ -339,6 +375,24 @@ async fn another_key_is_refused_and_uses_nothing_up() {
     assert!(view.seen().is_empty());
 }
 
+/// Then there is no picture, but it goes on, and the service hears at once that somebody looks.
+#[tokio::test]
+async fn a_screen_that_is_off_is_no_end() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (mut show, mut view) = both("dark", &folder).await;
+    let port = view.port;
+    introduce(&mut show, &mut view, port).await;
+    assert_eq!(show.hear().await, FromMedia::Connected);
+    assert_eq!(show.hear().await, FromMedia::Drawing);
+    view.sees("that it is off", 10 * SECOND, |seen| seen == ["ScreenOff"])
+        .await;
+    view.sees("the picture", 10 * SECOND, |seen| {
+        seen.get(1).is_some_and(|line| line == "ScreenOn")
+            && seen.iter().any(|line| number(line).is_some())
+    })
+    .await;
+}
+
 /// S10.
 #[tokio::test]
 async fn when_the_cable_is_pulled_the_picture_is_old_and_then_it_ends() {
@@ -347,11 +401,12 @@ async fn when_the_cable_is_pulled_the_picture_is_old_and_then_it_ends() {
     let net = Net::between(show.port, view.port, None);
     introduce(&mut show, &mut view, net.port).await;
     are_connected(&mut show, &mut view).await;
-    view.sees("the picture", 10 * SECOND, |seen| !seen.is_empty())
+    view.sees("the picture", 10 * SECOND, |seen| seen.len() >= 3)
         .await;
     // At rest nothing is missing. The cable is pulled between two PINGs.
     tokio::time::sleep(12 * SECOND + SECOND / 2).await;
-    assert_eq!(view.seen().len(), 1, "{:?}", view.seen());
+    // The picture, and the shape and the place of the pointer.
+    assert_eq!(view.seen().len(), 3, "{:?}", view.seen());
     net.is_cut.store(true, Ordering::Relaxed);
     let cut = Instant::now();
     view.sees("it is old", 9 * SECOND, |seen| {
@@ -499,6 +554,73 @@ async fn no_crash_leaves_a_picture_behind() {
     }
 }
 
+/// The real view, on whatever desktop this is: it only confirms what the desktop has taken, and without that no more than
+/// two pictures leave.
+#[tokio::test]
+async fn the_view_draws_all_that_comes() {
+    if std::env::var_os("DESKWEAVE_TEST_SCREEN").is_none_or(|on| on != std::env::consts::OS) {
+        println!(
+            "the_view_draws_all_that_comes: skipped (requires DESKWEAVE_TEST_SCREEN=<system>)"
+        );
+        return;
+    }
+    let folder = tempfile::tempdir().expect("a folder");
+    let mut show = End::new(Role::Show, "typing", &folder).await;
+    let mut view = End::begin(Role::View, "typing", None, None, 1.0, json!(blocks())).await;
+    let port = view.port;
+    introduce(&mut show, &mut view, port).await;
+    are_connected(&mut show, &mut view).await;
+    show.sees("many letters", 20 * SECOND, |sent| sent.len() >= 20)
+        .await;
+    view.tell(&ToMedia::Stop).await;
+    view.is_gone_within(SECOND).await;
+}
+
+/// The real view, for a desktop in a container: `WORDS` is a file with the words, `LASTS` a time in seconds. Without them
+/// it shows itself only for a moment. With an empty `MADE_UP` it shows the display `SHOWN`.
+#[tokio::test]
+#[ignore = "opens a view on this desktop"]
+async fn the_view_shows_itself() {
+    let from = |name| std::env::var(name).ok();
+    let moves = from("MADE_UP").unwrap_or_else(|| "scrolling".to_owned());
+    let words = from("WORDS").map(|file| std::fs::read_to_string(file).expect("a file"));
+    let words = words.map(|text| serde_json::from_str(&text).expect("words"));
+    let scale = from("SCALE").map_or(1.0, |scale| scale.parse().expect("a number"));
+    let lasts = from("LASTS").map_or(1, |lasts| lasts.parse().expect("a number"));
+    let shown = from("SHOWN");
+    let show = End::begin(Role::Show, &moves, None, shown.as_deref(), 1.0, json!({}));
+    let mut show = show.await;
+    let mut view = End::begin(
+        Role::View,
+        &moves,
+        None,
+        None,
+        scale,
+        words.unwrap_or_else(|| json!(blocks())),
+    )
+    .await;
+    let net = Net::between(show.port, view.port, None);
+    introduce(&mut show, &mut view, net.port).await;
+    are_connected(&mut show, &mut view).await;
+    let mut end = Instant::now() + lasts * SECOND;
+    let cut = from("CUT").map(|cut| cut.parse::<u64>().expect("a number"));
+    let cut = cut.map(|after| Instant::now() + Duration::from_secs(after));
+    while Instant::now() < end {
+        if cut.is_some_and(|at| at < Instant::now()) {
+            net.is_cut.store(true, Ordering::Relaxed);
+        }
+        if !matches!(view.process.try_wait(), Ok(None)) {
+            end = Instant::now();
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    if matches!(view.process.try_wait(), Ok(None)) {
+        view.tell(&ToMedia::Stop).await;
+    }
+    view.is_gone_within(SECOND).await;
+    eprintln!("view: {}, show: {}", view.ends().await, show.ends().await);
+}
+
 /// For an hour on a machine of CI: `LASTS=3600 MADE_UP=scrolling GAP=2`. New pictures come all the time, each of them
 /// right, and neither end grows.
 #[tokio::test]
@@ -569,4 +691,26 @@ fn own_memory(end: &End) -> u64 {
 #[cfg(not(target_os = "linux"))]
 fn own_memory(_: &End) -> u64 {
     0
+}
+
+/// Words that nobody can read.
+fn blocks() -> Words {
+    let one = |name: &&str| {
+        let width = wide(name);
+        let dots = base64(&vec![0xff; width / 2 * 14]);
+        let (width, height) = (width as u32, 14);
+        let word = Word {
+            width,
+            height,
+            dots,
+        };
+        ((*name).to_owned(), word)
+    };
+    WORDS.iter().map(one).collect()
+}
+
+/// Each of the blocks has a width of its own.
+fn wide(name: &str) -> usize {
+    let place = WORDS.iter().position(|word| *word == name);
+    60 + 4 * place.expect("a word")
 }

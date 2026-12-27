@@ -3,16 +3,20 @@
 //! The messages between the two ends: length (4 bytes), kind (1 byte), content, in network order. The length is that of
 //! the content. A part of a picture has a stream of its own, all others of one side share one lasting stream.
 
+use lz4_flex::block::{compress, decompress, get_maximum_output_size};
+
+use crate::capture::{LARGEST_POINTER, Shape};
 use crate::tiles::LARGEST_PART;
 
 pub const HEAD: usize = 5;
 
 const PART: u8 = 1;
-// 2 is the pointer, from 11c on.
+const PLACE: u8 = 2;
 const NOTE: u8 = 3;
 const GOT: u8 = 4;
 const DRAWN: u8 = 5;
 const SEEN: u8 = 6;
+const SHAPE: u8 = 7;
 
 /// It breaks a rule, so the session ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,6 +31,9 @@ pub enum Note {
     Slow,
     /// The computer is slow.
     Weak,
+    /// Switched off to save power. No picture comes until it is on again.
+    ScreenOff,
+    ScreenOn,
 }
 
 /// From the side whose screen is seen: what comes after the first bytes of a message.
@@ -36,6 +43,10 @@ pub enum FromShow {
     Part(usize),
     /// One byte.
     Note,
+    /// Four bytes, or none: then the pointer is not on this screen.
+    Place(usize),
+    /// So many bytes.
+    Shape(usize),
 }
 
 impl FromShow {
@@ -43,6 +54,16 @@ impl FromShow {
         match split(head) {
             (PART, length @ 1..=LARGEST_PART) => Ok(Self::Part(length)),
             (NOTE, 1) => Ok(Self::Note),
+            (PLACE, length @ (0 | 4)) => Ok(Self::Place(length)),
+            (SHAPE, length) if length <= longest_shape() => Ok(Self::Shape(length)),
+            _ => Err(Strange),
+        }
+    }
+
+    pub fn pointer(self, content: &[u8]) -> Result<Pointer, Strange> {
+        match self {
+            Self::Place(_) => read_place(content).map(Pointer::Place),
+            Self::Shape(_) => read_shape(content).map(Pointer::Shape),
             _ => Err(Strange),
         }
     }
@@ -54,9 +75,95 @@ impl Note {
             1 => Ok(Self::DesktopAsks),
             2 => Ok(Self::Slow),
             3 => Ok(Self::Weak),
+            4 => Ok(Self::ScreenOff),
+            5 => Ok(Self::ScreenOn),
             _ => Err(Strange),
         }
     }
+
+    pub fn write(self) -> Vec<u8> {
+        [&head(NOTE, 1)[..], &[self as u8 + 1]].concat()
+    }
+}
+
+/// What is new about the pointer of the other screen.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Pointer {
+    /// On the picture. `None`: it is not there.
+    Place(Option<(u16, u16)>),
+    Shape(Shape),
+}
+
+impl Pointer {
+    pub fn write(&self) -> Vec<u8> {
+        match self {
+            Self::Place(at) => place(*at),
+            Self::Shape(new) => shape(new),
+        }
+    }
+}
+
+fn place(at: Option<(u16, u16)>) -> Vec<u8> {
+    let at = at.map(|(x, y)| [x.to_be_bytes(), y.to_be_bytes()].concat());
+    let at = at.unwrap_or_default();
+    [&head(PLACE, at.len() as u32), &at[..]].concat()
+}
+
+fn read_place(content: &[u8]) -> Result<Option<(u16, u16)>, Strange> {
+    match *content {
+        [] => Ok(None),
+        [a, b, c, d] => Ok(Some((
+            u16::from_be_bytes([a, b]),
+            u16::from_be_bytes([c, d]),
+        ))),
+        _ => Err(Strange),
+    }
+}
+
+/// Width, height and the point that points, two bytes each, then the pixels in LZ4.
+const SHAPE_HEAD: usize = 8;
+
+fn longest_shape() -> usize {
+    let side = usize::from(LARGEST_POINTER);
+    SHAPE_HEAD + get_maximum_output_size(side * side * 4)
+}
+
+fn shape(shape: &Shape) -> Vec<u8> {
+    let Shape {
+        width,
+        height,
+        hot_x,
+        hot_y,
+        pixels,
+    } = shape;
+    let first = [width, height, hot_x, hot_y].map(|n| n.to_be_bytes());
+    let pixels: Vec<u8> = pixels.iter().flat_map(|p| p.to_be_bytes()).collect();
+    let pixels = compress(&pixels);
+    let length = SHAPE_HEAD + pixels.len();
+    [&head(SHAPE, length as u32), first.as_flattened(), &pixels].concat()
+}
+
+fn read_shape(content: &[u8]) -> Result<Shape, Strange> {
+    let (first, packed) = content.split_first_chunk::<SHAPE_HEAD>().ok_or(Strange)?;
+    let [a, b, c, d, e, f, g, h] = *first;
+    let [width, height, hot_x, hot_y] = [[a, b], [c, d], [e, f], [g, h]].map(u16::from_be_bytes);
+    let sides = 1..=LARGEST_POINTER;
+    if !sides.contains(&width) || !sides.contains(&height) || hot_x >= width || hot_y >= height {
+        return Err(Strange);
+    }
+    let size = usize::from(width) * usize::from(height) * 4;
+    let bytes = decompress(packed, size).map_err(|_| Strange)?;
+    if bytes.len() != size {
+        return Err(Strange);
+    }
+    let pixels = bytes.as_chunks().0.iter().map(|p| u32::from_be_bytes(*p));
+    Ok(Shape {
+        width,
+        height,
+        hot_x,
+        hot_y,
+        pixels: pixels.collect(),
+    })
 }
 
 /// Before the bytes of a part.
@@ -156,11 +263,76 @@ mod tests {
             [0, 0, 0, 2, NOTE],
             [0, 0, 0, 4, GOT],
             [0, 0, 0, 1, 99],
+            [0, 0, 0, 3, PLACE],
+            [0, 0x10, 0, 0, SHAPE],
         ] {
             assert_eq!(FromShow::read(head), Err(Strange), "{head:?}");
         }
         let longest = FromShow::read(part_head(LARGEST_PART));
         assert_eq!(longest, Ok(FromShow::Part(LARGEST_PART)));
-        assert_eq!((Note::read(0), Note::read(4)), (Err(Strange), Err(Strange)));
+    }
+
+    fn arrow() -> Shape {
+        Shape {
+            width: 3,
+            height: 2,
+            hot_x: 2,
+            hot_y: 1,
+            pixels: (0..6).map(|n| 0xff01_0203 + n).collect(),
+        }
+    }
+
+    #[test]
+    fn every_note_comes_back() {
+        use Note::*;
+        for note in [DesktopAsks, Slow, Weak, ScreenOff, ScreenOn] {
+            let bytes = note.write();
+            let (head, content) = bytes.split_first_chunk().expect("a head");
+            assert_eq!(FromShow::read(*head), Ok(FromShow::Note));
+            assert_eq!(Note::read(content[0]), Ok(note));
+        }
+        assert_eq!((Note::read(0), Note::read(6)), (Err(Strange), Err(Strange)));
+    }
+
+    #[test]
+    fn the_pointer_comes_back() {
+        for at in [None, Some((0, 0)), Some((258, 65535))] {
+            let bytes = place(at);
+            let (head, content) = bytes.split_first_chunk().expect("a head");
+            assert_eq!(FromShow::read(*head), Ok(FromShow::Place(content.len())));
+            let what = FromShow::Place(content.len());
+            assert_eq!(what.pointer(content), Ok(Pointer::Place(at)));
+        }
+        let bytes = shape(&arrow());
+        let (head, content) = bytes.split_first_chunk().expect("a head");
+        assert_eq!(FromShow::read(*head), Ok(FromShow::Shape(content.len())));
+        let what = FromShow::Shape(content.len());
+        assert_eq!(what.pointer(content), Ok(Pointer::Shape(arrow())));
+    }
+
+    #[test]
+    fn a_strange_pointer_is_refused() {
+        let good = shape(&arrow())[HEAD..].to_vec();
+        assert_eq!(read_shape(&good[..7]), Err(Strange));
+        assert_eq!(read_shape(&good[..good.len() - 1]), Err(Strange));
+        // Width, height, and the point: each of them wrong.
+        for (at, wrong) in [
+            (0, 0),
+            (0, 385),
+            (1, 0),
+            (1, 385),
+            (2, 3),
+            (3, 2),
+            (0, 2),
+            (1, 3),
+        ] {
+            let mut bad = good.clone();
+            bad[at * 2..at * 2 + 2].copy_from_slice(&u16::to_be_bytes(wrong));
+            assert_eq!(read_shape(&bad), Err(Strange), "{at} {wrong}");
+        }
+        // Few bytes that would become many.
+        let bomb = compress(&vec![0; 1 << 20]);
+        let bomb = [&good[..SHAPE_HEAD], &bomb].concat();
+        assert_eq!(read_shape(&bomb), Err(Strange));
     }
 }
