@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use super::receiver::{Edge, ScreenRect};
+use crate::few::FewMap;
 
 /// Default outward motion, in pixels, before a push crosses. TwinDesk uses 120, and 300 ms for
 /// [`PUSH_GAP`]. On a touchpad that took seconds: a slow push needs several strokes, and each one
@@ -379,21 +380,17 @@ pub fn outer_edges(monitors: &[ScreenRect], edge: Edge) -> Vec<ScreenRect> {
     for (i, monitor) in monitors.iter().enumerate() {
         let (along, across) = spans(monitor);
         let (inside, beyond) = border(across);
-        let mut covered: Vec<(i64, i64)> = monitors
-            .iter()
-            .enumerate()
-            .filter(|(j, other)| {
-                let (_, other) = spans(other);
-                let mirrored = *j < i && border(other).0 == inside;
-                mirrored || (other.0..other.1).contains(&beyond)
-            })
-            .map(|(_, other)| spans(other).0)
-            .collect();
-        covered.sort_unstable();
-        covered.push((along.1, along.1));
+        let mut covered = FewMap::default();
+        for (j, other) in monitors.iter().enumerate() {
+            let (span, other) = spans(other);
+            let mirrored = j < i && border(other).0 == inside;
+            if mirrored || (other.0..other.1).contains(&beyond) {
+                covered.set(span, true);
+            }
+        }
 
         let mut from = along.0;
-        for (start, end) in covered {
+        for (start, end) in covered.keys().copied().chain([(along.1, along.1)]) {
             let to = start.min(along.1);
             if from < to {
                 let (x, y) = if vertical {

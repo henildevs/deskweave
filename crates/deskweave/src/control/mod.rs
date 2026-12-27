@@ -42,7 +42,7 @@ use files::{files_command, send_command};
 use kvm::kvm_command;
 #[cfg(feature = "notifications")]
 use notifications::notifications_command;
-use settings::{feature_command, pause_command, settings_command, status_command};
+use settings::{feature_command, pause_command, settings_command, status};
 
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const UNKNOWN_CMD_LIMIT: usize = 64;
@@ -128,69 +128,59 @@ fn start_watching(req: &ipc::Request, app: &AppState) -> Result<(Rc<()>, Rc<Noti
 }
 
 async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> Response {
-    match req.cmd.as_str() {
-        "status" => status_command(req, &app),
-        "shutdown" => ipc::ok(req.id, json!({ "stopping": true })),
+    let result = match req.cmd.as_str() {
+        "status" => Ok(status(&app)),
+        "shutdown" => Ok(json!({ "stopping": true })),
         "devices" => {
             let devices = app.link_ctx.registry.borrow().list_devices_json();
             let paused = app.features.is_paused();
-            let result = json!({ "devices": devices, "paused": paused });
-            ipc::ok(req.id, result)
+            Ok(json!({ "devices": devices, "paused": paused }))
         }
-        "connect" => answer(req.id, connect_command(req, &app).await),
-        "device" => answer(req.id, device_command(req, &app).await),
+        "connect" => connect_command(req, &app).await,
+        "device" => device_command(req, &app).await,
         "refresh" => {
             app.link_ctx.registry.borrow_mut().forget_clocks();
             let targets = current_targets(&app);
             let n =
                 discovery::announce(&app.udp_socket, &app.link_ctx, app.tcp_port, &targets).await;
-            ipc::ok(req.id, json!({ "announced": n }))
+            Ok(json!({ "announced": n }))
         }
-        "pair" => answer(req.id, pair_command(req, &app)),
-        "accept" | "reject" | "unpair" => answer(req.id, pairing_command(req, &app).await),
+        "pair" => pair_command(req, &app),
+        "accept" | "reject" | "unpair" => pairing_command(req, &app).await,
         #[cfg(feature = "icon")]
-        "front" => answer(req.id, front_command(req, &app)),
-        "ping" => answer(req.id, ping_command(req, &app)),
-        "allow" | "deny" => {
-            let changed = choice_command(req, &app, req.cmd == "allow").await;
-            answer(req.id, changed)
-        }
-        "features" => {
-            let list = app.features.list(&app.link_ctx.registry.borrow().trust);
-            ipc::ok(req.id, list)
-        }
-        "settings" => answer(req.id, settings_command(req, &app).await),
-        "pause" => answer(req.id, pause_command(req, &app).await),
-        "feature" => answer(req.id, feature_command(req, &app).await),
+        "front" => front_command(req, &app),
+        "ping" => ping_command(req, &app),
+        "allow" | "deny" => choice_command(req, &app, req.cmd == "allow").await,
+        "features" => Ok(app.features.list(&app.link_ctx.registry.borrow().trust)),
+        "settings" => settings_command(req, &app).await,
+        "pause" => pause_command(req, &app).await,
+        "feature" => feature_command(req, &app).await,
         #[cfg(feature = "clipboard")]
-        "clipboard" => answer(req.id, clipboard_command(req, &app).await),
+        "clipboard" => clipboard_command(req, &app).await,
         #[cfg(feature = "kvm")]
-        "kvm" => answer(req.id, kvm_command(req, &app).await),
+        "kvm" => kvm_command(req, &app).await,
         #[cfg(feature = "files")]
-        "files" => answer(req.id, files_command(req, &app).await),
+        "files" => files_command(req, &app).await,
         #[cfg(feature = "files")]
         "files-text" => {
             let files = app.files.as_ref().map_err(Clone::clone);
-            let text = files.map(|files| json!({ "text": files.text() }));
-            answer(req.id, text)
+            files.map(|files| json!({ "text": files.text() }))
         }
         #[cfg(feature = "files")]
-        "send" => answer(req.id, send_command(req, &app).await),
+        "send" => send_command(req, &app).await,
         #[cfg(feature = "notifications")]
-        "notifications" => answer(req.id, notifications_command(req, &app).await),
+        "notifications" => notifications_command(req, &app).await,
         other => {
             if let Some((_, id)) = LEFT_OUT.iter().find(|(cmd, _)| *cmd == other) {
-                let missing = app.features.check(id);
-                return answer(req.id, missing.map(|_| Value::Null));
+                app.features.check(id).map(|_| Value::Null)
+            } else {
+                let truncated: String = other.chars().take(UNKNOWN_CMD_LIMIT).collect();
+                let message = format!("unknown command: {truncated}");
+                Err(Refusal(ErrorCode::UnknownCmd, message, None))
             }
-            let truncated: String = other.chars().take(UNKNOWN_CMD_LIMIT).collect();
-            ipc::err(
-                req.id,
-                ErrorCode::UnknownCmd,
-                format!("unknown command: {truncated}"),
-            )
         }
-    }
+    };
+    answer(req.id, result)
 }
 
 pub async fn handle_connection(stream: UnixStream, app: Rc<AppState>, shutdown: Rc<Notify>) {
