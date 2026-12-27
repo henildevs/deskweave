@@ -391,7 +391,7 @@ impl Wayland {
             powers.get_output_power(&main.output, &qh, ());
         }
         let way = match (state.copies.take(), state.sources.take(), state.wlr.take()) {
-            (Some(copies), Some(sources), _) => {
+            (Some(copies), Some(sources), wlr) => {
                 let source = sources.create_source(&main.output, &qh, ());
                 let is_beside = desktop(&conn).is_some_and(|name| name == "sway");
                 let options = match is_beside {
@@ -399,13 +399,26 @@ impl Wayland {
                     false => Options::PaintCursors,
                 };
                 let session = copies.create_session(&source, options, &qh, What::Screen);
-                state.screen.session = Some(session);
-                Way::Ext(Watched {
-                    source,
-                    copies,
-                    is_beside,
-                    pointer: None,
-                })
+                state.screen.session = Some(session.clone());
+                queue.roundtrip(&mut state).map_err(text)?;
+                match wlr {
+                    // A display that was always dark has no size here, on labwc 0.9.3 not even when it is back.
+                    Some(wlr) if state.screen.is_told && state.screen.size == (0, 0) => {
+                        session.destroy();
+                        source.destroy();
+                        state.screen = Stream {
+                            is_dark: true,
+                            ..Stream::default()
+                        };
+                        Way::Wlr(wlr)
+                    }
+                    _ => Way::Ext(Watched {
+                        source,
+                        copies,
+                        is_beside,
+                        pointer: None,
+                    }),
+                }
             }
             (_, _, Some(wlr)) => Way::Wlr(wlr),
             _ => return Err("the desktop lets nobody take its picture".into()),
@@ -486,6 +499,11 @@ impl Wayland {
             return Err(broken("the display was turned"));
         }
         let (width, height) = state.screen.size;
+        if state.screen.is_told && (width, height) == (0, 0) {
+            return Err(broken(
+                "the display is dark, and the desktop does not tell its size",
+            ));
+        }
         if state.screen.is_told && !fits(width, height) {
             return Err(broken(format!("a display of {width} x {height}")));
         }

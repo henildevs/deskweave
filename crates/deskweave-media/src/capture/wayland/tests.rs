@@ -58,6 +58,7 @@ struct Drawer {
     layers: Option<ZwlrLayerShellV1>,
     mice: Option<ZwlrVirtualPointerManagerV1>,
     power: Option<ZwlrOutputPowerManagerV1>,
+    mode: Option<Mode>,
     outputs: Vec<WlOutput>,
     names: HashMap<usize, String>,
     /// The size of each surface.
@@ -288,6 +289,8 @@ impl Desk {
         let power = self.drawer.power.as_ref().expect("power");
         let power = power.get_output_power(&self.drawer.outputs[0], &self.queue.handle(), ());
         power.set_mode(mode);
+        // A new sway does it only a moment later.
+        self.until("the switch", |drawer| drawer.mode == Some(mode));
         power.destroy();
         self.queue.roundtrip(&mut self.drawer).expect("a desktop");
     }
@@ -801,6 +804,37 @@ fn a_display_that_sleeps_costs_nothing_and_comes_back() {
     other.shows(&desk, &mut late, "the same for the one who came later");
 }
 
+/// Nobody has looked before: then the newer protocol knows no size. Also if another program has the switch, so that nobody
+/// tells us.
+#[test]
+fn a_display_that_is_dark_from_the_beginning_is_shown_later() {
+    if !is_on("dark from the beginning") {
+        return;
+    }
+    for is_taken in [false, true] {
+        let mut desk = Desk::new(1);
+        desk.cover(0);
+        desk.draw(lines);
+        desk.switch(Mode::Off);
+        let taken = is_taken.then(|| {
+            let power = desk.drawer.power.as_ref().expect("power");
+            power.get_output_power(&desk.drawer.outputs[0], &desk.queue.handle(), ())
+        });
+        desk.queue.roundtrip(&mut desk.drawer).expect("a desktop");
+        let (mut wayland, mut view) = (desk.look(), View::new());
+        let (_, news) = wakes(&mut wayland, &mut view, ms(500));
+        assert!(news.is_dark && !news.picture);
+        if let Some(power) = taken {
+            power.destroy();
+        }
+        desk.switch(Mode::On);
+        let (_, news) = wakes(&mut wayland, &mut view, ms(2500));
+        assert!(!news.is_dark);
+        desk.draw_part(10, 10, 50, 50, RED);
+        view.shows(&desk, &mut wayland, "all of it");
+    }
+}
+
 #[test]
 fn only_many_refusals_in_a_row_mean_dark() {
     let mut stream = Stream::default();
@@ -1023,6 +1057,21 @@ impl Dispatch<ZwlrLayerSurfaceV1, usize> for Drawer {
     }
 }
 
+impl Dispatch<ZwlrOutputPowerV1, ()> for Drawer {
+    fn event(
+        drawer: &mut Self,
+        _: &ZwlrOutputPowerV1,
+        event: zwlr_output_power_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwlr_output_power_v1::Event::Mode { mode } = event {
+            drawer.mode = mode.into_result().ok();
+        }
+    }
+}
+
 impl Dispatch<WlPointer, ()> for Drawer {
     fn event(
         drawer: &mut Self,
@@ -1049,4 +1098,3 @@ delegate_noop!(Drawer: ZwlrLayerShellV1);
 delegate_noop!(Drawer: ZwlrVirtualPointerManagerV1);
 delegate_noop!(Drawer: ZwlrVirtualPointerV1);
 delegate_noop!(Drawer: ZwlrOutputPowerManagerV1);
-delegate_noop!(Drawer: ignore ZwlrOutputPowerV1);
