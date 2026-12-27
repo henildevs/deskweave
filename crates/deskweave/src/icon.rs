@@ -209,12 +209,14 @@ struct Icon {
     items: Vec<Item>,
     /// Of the menu.
     revision: u32,
-    /// One [`REQUEST`], one about dragged [`FILES`], one about [`ARRIVALS`], one about files that [`CAME`], and the last ones
-    /// that say what is missing.
+    /// One [`REQUEST`], one about dragged [`FILES`], one about [`ARRIVALS`], one about files that [`CAME`], one when
+    /// the mouse [`STAYS`], and the last ones that say what is missing.
     pop_ups: [Option<PopUp>; MISSING + 4],
     /// The number of the last news about those.
     told_arrivals: u64,
     told: Told,
+    /// That the mouse [`STAYS`]. Once: who presses "Deny" knows it, and Weave starts with the desktop.
+    told_stays: bool,
     /// Our calls for pop-ups that are over, but have no answer yet. When it comes, they are closed.
     late: Vec<NonZeroU32>,
     /// What was said last of each drag that there still is something to say about.
@@ -235,8 +237,9 @@ const REQUEST: usize = 0;
 const FILES: usize = 1;
 const ARRIVALS: usize = 2;
 const CAME: usize = 3;
+const STAYS: usize = 4;
 /// From here on.
-const MISSING: usize = 4;
+const MISSING: usize = 5;
 
 /// The button of a pop-up about these files.
 fn button(files: &[PathBuf]) -> Vec<&'static str> {
@@ -298,6 +301,13 @@ impl Icon {
         }
         if self.told.is_over(&self.view.requests) {
             self.close_pop_up(REQUEST);
+        }
+        if !self.view.stays {
+            self.close_pop_up(STAYS);
+        } else if !std::mem::replace(&mut self.told_stays, true) {
+            let title = "The mouse stays on this computer".to_owned();
+            let body = "Your desktop did not allow it.".to_owned();
+            self.notify(STAYS, title, body, vec!["again", "Ask again"], 1);
         }
         // It goes on, or somebody has stopped it.
         let waiting = &self.view.waiting;
@@ -641,6 +651,10 @@ impl Icon {
                     ("ActionInvoked", Value::Str(key)) if kind == REQUEST && key == "look" => {
                         self.close_pop_up(kind);
                         self.wishes.push(Press::Open);
+                    }
+                    ("ActionInvoked", Value::Str(key)) if kind == STAYS && key == "again" => {
+                        self.close_pop_up(kind);
+                        self.wishes.push(Press::AskAgain);
                     }
                     ("ActionInvoked", Value::Str(key)) if key == "show" => {
                         let (files, token) = (&mut pop_up.files, &mut pop_up.token);

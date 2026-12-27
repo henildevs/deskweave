@@ -63,7 +63,7 @@ pub mod x11_capture;
 #[cfg(all(feature = "drag", target_os = "linux"))]
 mod x_drag;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::rc::{Rc, Weak};
@@ -584,6 +584,9 @@ pub struct KvmManager {
     /// While a permission of the desktop is in use, which the desktop may show (GNOME, KDE), and nobody uses it: the
     /// computers that may, and are here.
     pub ready: Rc<RefCell<Option<Vec<String>>>>,
+    /// The desktop did not allow the capture, and a computer is here that the pointer could go to. The app reads the same
+    /// answer of the desktop in the status.
+    pub stays: Rc<Cell<bool>>,
     /// Told when the emergency keys have turned sending off, so that this can be saved.
     pub emergency: Rc<Notify>,
     /// Told when no pointer is away and no guest is here: a place may wait for that.
@@ -624,6 +627,7 @@ impl KvmManager {
             changes,
             driven: watch::Sender::default(),
             ready: Rc::default(),
+            stays: Rc::default(),
             emergency: Rc::new(Notify::new()),
             placed: Rc::default(),
             on_first_crossing: None,

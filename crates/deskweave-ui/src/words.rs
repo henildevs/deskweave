@@ -407,7 +407,7 @@ pub fn not_here(last: &str, no_network: bool) -> String {
     let then = if no_network {
         ""
     } else {
-        " It connects by itself when it is back."
+        concat!(" It connects by itself when ", name!(), " runs there.")
     };
     format!("Not here.{when}{then}")
 }

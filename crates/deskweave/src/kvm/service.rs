@@ -2,7 +2,7 @@
 
 //! The task that owns the [`KvmManager`], and the daemon's handle to it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::rc::Rc;
@@ -40,6 +40,8 @@ pub struct KvmService {
     pub pointer: Pointer,
     /// See [`KvmManager::ready`].
     pub ready: Rc<RefCell<Option<Vec<String>>>>,
+    /// See [`KvmManager::stays`].
+    pub stays: Rc<Cell<bool>>,
     /// See [`KvmManager::lost`].
     pub lost: Rc<RefCell<(String, u64)>>,
     #[cfg(feature = "drag")]
@@ -81,6 +83,7 @@ impl KvmService {
         let pointer = Rc::new(RefCell::new(("home", None)));
         let show = Rc::clone(&pointer);
         let ready = Rc::clone(&mgr.ready);
+        let stays = Rc::clone(&mgr.stays);
         let task = crate::task::spawn(async move {
             mgr.apply_config(config).await;
             run(mgr, event_rx, ctl_rx, stop_rx, show).await;
@@ -91,6 +94,7 @@ impl KvmService {
             emergency,
             pointer,
             ready,
+            stays,
             lost,
             #[cfg(feature = "drag")]
             news,

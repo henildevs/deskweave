@@ -51,6 +51,9 @@ pub struct View {
     pub again: Option<Instant>,
     /// The desktop may show that something is shared, but nobody uses it now. Those who may, and are here.
     pub ready: Option<Vec<String>>,
+    /// The desktop did not allow that the mouse goes to another computer.
+    #[cfg(target_os = "linux")]
+    pub stays: bool,
     /// Which computer went or is back.
     #[cfg(not(target_os = "macos"))]
     pub arrivals: crate::arrivals::News,
@@ -126,6 +129,8 @@ impl Told {
 #[derive(Debug, PartialEq)]
 pub enum Press {
     GoHome,
+    #[cfg(target_os = "linux")]
+    AskAgain,
     Stop(u64),
     Pause(bool),
     Open,
@@ -178,6 +183,10 @@ impl View {
                 ready + concat!("Nobody is in control through ", name!()),
             ));
         }
+        #[cfg(target_os = "linux")]
+        if self.stays {
+            items.push(Item::button(ASK_AGAIN, "The mouse stays here. Ask again"));
+        }
         if self.state() == State::Away {
             items.push(Item::button(GO_HOME, "Bring the pointer back"));
         }
@@ -218,6 +227,8 @@ const GO_ON: i32 = 8;
 pub const OPEN: i32 = 4;
 const QUIT: i32 = 5;
 const READY: i32 = 9;
+#[cfg(target_os = "linux")]
+const ASK_AGAIN: i32 = 10;
 const LINE: i32 = 6;
 const FIRST_STOP: u64 = 100;
 
@@ -269,6 +280,8 @@ pub fn press(items: &[Item], id: i32) -> Option<Press> {
     }
     Some(match id {
         GO_HOME => Press::GoHome,
+        #[cfg(target_os = "linux")]
+        ASK_AGAIN => Press::AskAgain,
         PAUSE_ALL => Press::Pause(true),
         GO_ON => Press::Pause(false),
         OPEN => Press::Open,

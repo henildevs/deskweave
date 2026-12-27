@@ -504,11 +504,19 @@ impl KvmManager {
         let is_open = capture.is_open() && capture.shows_sign();
         let is_active = self.is_active();
         let holds = gives && (is_open || is_active);
+        let is_placed = |id| {
+            let mut edges = self.sending.placed();
+            edges.any(|edge| self.sending.neighbour(edge) == Some(id))
+        };
+        let mut peers = self.peers.iter();
+        let stays = capture
+            .reason()
+            .is_some_and(|r| r.why == Some("portal_refused"))
+            && peers.any(|(id, peer)| peer.ways.takes_enter && is_placed(id));
+        if self.stays.replace(stays) != stays {
+            self.mark();
+        }
         let ready = (holds && self.pointer().0 == "home").then(|| {
-            let is_placed = |id| {
-                let mut edges = self.sending.placed();
-                edges.any(|edge| self.sending.neighbour(edge) == Some(id))
-            };
             // Each only for the permission that is in use.
             let may = self.peers.iter().filter(|(id, peer)| {
                 is_active && peer.may_control()
