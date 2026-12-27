@@ -550,6 +550,7 @@ fn every_limit_holds() {
         // From then on nothing is taken.
         let next = part((2, 2, 1), SMALL, &[&same(0)]);
         assert_eq!(decoder.take(now, next), Err(Bad(why)));
+        assert!(decoder.picture().is_none(), "{why}: half a picture");
     };
     let one = |size, tiles: &[&[u8]]| [part((2, 2, 1), size, tiles)];
 
@@ -574,6 +575,7 @@ fn every_limit_holds() {
         (100, 64, 0),
         (8193, 64, 120),
         (100, 8193, 120),
+        (5000, 8001, 120),
         (100, 64, 1201),
     ] {
         bad("size", &one(size, &[&same(0)]));
@@ -661,7 +663,7 @@ fn every_limit_holds() {
 
     // The length of a part, and of all parts of a picture together.
     let long = |length: usize| {
-        let mut long = part((2, 2, 0), (8192, 8192, 120), &[]);
+        let mut long = part((2, 2, 0), (5000, 8000, 120), &[]);
         long.resize(length, 0);
         long
     };
@@ -695,6 +697,26 @@ fn the_size_changes_only_so_often() {
         resize(&mut decoder, 2999),
         Err(Bad("size changes too often"))
     );
+}
+
+/// What scrolled is taken aside: the pixels of its tiles, and not more.
+#[test]
+fn a_copy_of_everything_takes_one_more_picture() {
+    let size = (1920, 1080, 120);
+    let tiles = 30 * 17;
+    let mut decoder = Decoder::new();
+    let now = Instant::now();
+    let whole = |number, tiles: Vec<Vec<u8>>| {
+        let tiles: Vec<&[u8]> = tiles.iter().map(Vec::as_slice).collect();
+        part((number, number, 1), size, &tiles)
+    };
+    let first = whole(1, (0..tiles).map(|index| same(index).to_vec()).collect());
+    assert!(matches!(decoder.take(now, first), Ok(Some(_))));
+    let second = whole(2, (0..tiles).map(|index| copy(index, 0).to_vec()).collect());
+    let most = most_memory(|| assert!(matches!(decoder.take(now, second), Ok(Some(_)))));
+    let picture = 1920 * 1080 * 4;
+    println!("{most} bytes for a picture of {picture}");
+    assert!((picture..picture + picture / 50).contains(&most), "{most}");
 }
 
 /// Parts of pictures that never become complete cannot fill the memory.

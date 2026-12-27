@@ -32,6 +32,8 @@ use lz4_flex::block::{
 
 /// The longest side of a picture.
 pub const LARGEST: u16 = 8192;
+/// The most pixels of a picture, as for a picture in the clipboard. 8K has 33 million.
+pub const MOST_PIXELS: usize = 40_000_000;
 /// A part may always have this much. One tile fits, whatever is in it.
 pub const SMALLEST_ROOM: usize = 16 * 1024;
 /// No part is longer, so a longer one need not be read at all.
@@ -93,7 +95,8 @@ impl Size {
     fn new(width: u16, height: u16, scale: u16) -> Option<Self> {
         let good = (1..=LARGEST).contains(&width)
             && (1..=LARGEST).contains(&height)
-            && (1..=LARGEST_SCALE).contains(&scale);
+            && (1..=LARGEST_SCALE).contains(&scale)
+            && usize::from(width) * usize::from(height) <= MOST_PIXELS;
         good.then_some(Self {
             width,
             height,
@@ -145,8 +148,8 @@ pub struct Frame<'a> {
 }
 
 impl<'a> Frame<'a> {
-    /// `stride` is the number of bytes from one row to the next. `None` if the numbers do not fit together, or if a side
-    /// is longer than [`LARGEST`].
+    /// `stride` is the number of bytes from one row to the next. `None` if the numbers do not fit together, or if it is
+    /// larger than [`LARGEST`] and [`MOST_PIXELS`] allow.
     pub fn new(
         width: u16,
         height: u16,
@@ -255,6 +258,9 @@ impl Coder {
 
     /// Takes the state of the screen. `changed` is where it may be different from the one offered before. If nothing of
     /// that one has gone out, the new one takes its place.
+    ///
+    /// What goes out comes from our own copy. Only a tile that scrolled is read twice, to compare and to keep it: if somebody
+    /// writes into the frame in between, the view has it wrong until it changes again, and nothing worse.
     pub fn offer(&mut self, now: Instant, frame: Frame<'_>, changed: &[Rect]) -> Offer {
         if !self.is_free() {
             self.missed = true;
@@ -637,7 +643,7 @@ impl Decoder {
         }
     }
 
-    /// The last complete picture.
+    /// The last complete picture. After an error there is none: it can be half drawn.
     pub fn picture(&self) -> Option<&Picture> {
         self.shown.as_ref()
     }
@@ -651,6 +657,7 @@ impl Decoder {
         if let Err(bad) = done {
             self.bad = Some(bad);
             self.waiting = Default::default();
+            self.shown = None;
         }
         done
     }
@@ -726,7 +733,7 @@ impl Decoder {
 
         // Everything is looked at before anything is drawn. Copies are taken aside, as another tile may go there.
         let mut has = vec![false; size.tiles()];
-        let mut copied = Vec::new();
+        let mut copies = Vec::new();
         for part in complete.parts.values() {
             let mut rest = &part[HEADER..];
             while !rest.is_empty() {
@@ -742,12 +749,17 @@ impl Decoder {
                     if top < 0 || top + i32::from(tile.height) > i32::from(size.height) {
                         return Err(Bad("copy from outside"));
                     }
-                    for y in top as usize..top as usize + usize::from(tile.height) {
-                        let start = y * width + usize::from(tile.x);
-                        let row = &picture.pixels[start..start + usize::from(tile.width)];
-                        copied.extend_from_slice(row);
-                    }
+                    copies.push((picture, top as usize, tile));
                 }
+            }
+        }
+        // All of it at once: a list that grows takes more than it needs.
+        let mut copied = Vec::with_capacity(copies.iter().map(|(.., tile)| tile.pixels()).sum());
+        for (picture, top, tile) in copies {
+            for y in top..top + usize::from(tile.height) {
+                let start = y * width + usize::from(tile.x);
+                let row = &picture.pixels[start..start + usize::from(tile.width)];
+                copied.extend_from_slice(row);
             }
         }
         if resized {
