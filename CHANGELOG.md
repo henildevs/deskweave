@@ -29,6 +29,10 @@
 - If that folder is not there any more, "Show in folder" says so.
 - When a computer goes in the middle of a file, you hear first that the file did not arrive, and then that the computer is not here any more. Before, it was
   often the other way round.
+- When the connection breaks off, for example because a laptop was closed, the missing files go on by themselves once the other computer is back, for up
+  to 24 hours. Before, they had to be sent again. What was stopped on one of the two does not go on, and neither does a file that has changed meanwhile. Both
+  computers need this version, and the sending one must not be restarted.
+  While the app is not in front, a message says so once on Linux and Windows: "3 files wait for Desk". Another one says when they have arrived.
 
 **When your mouse is at a computer with sway, labwc, KDE Plasma 5.27 or a similar desktop**
 

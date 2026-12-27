@@ -2,8 +2,9 @@
 
 //! Files, links and texts from and to paired devices (`kdeconnect.share.request`), and whole folders
 //! (`deskweave.files.folder`). Nothing that arrives is ever opened. This is the list of transfers, and
-//! receiving; `send.rs` is sending.
+//! receiving; `send.rs` is sending, and `rest.rs` goes on after a break.
 
+mod ask;
 #[cfg_attr(windows, path = "windows_dir.rs")]
 mod dir;
 pub mod disk;
@@ -13,6 +14,7 @@ mod macos;
 #[cfg(target_os = "linux")]
 mod menus;
 pub mod name;
+mod rest;
 mod send;
 #[cfg(windows)]
 mod windows;
@@ -48,7 +50,14 @@ use crate::payload::{self, PayloadError, PayloadLimits};
 use crate::trust::TrustedDevice;
 use disk::{Partial, Tree};
 use folder::is_too_big;
+use rest::{LastJob, Place};
 
+/// What the receiver says while it still writes. The other bytes are in `rest.rs`.
+const BUSY: u8 = 0;
+/// So long the rest of a job waits for a device that is away.
+const REST_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
+/// The shortest one between two questions whether that rest may come.
+const PAUSE: Duration = Duration::from_secs(2);
 const BUFFER_BYTES: usize = 256 * 1024;
 /// TwinDesk's `FILE_MAX_BYTES`.
 const MAX_FILE_BYTES: u64 = 16 << 40;
@@ -109,7 +118,10 @@ type Connection = Task<Result<TlsStream<TcpStream>, PayloadError>>;
 struct Entry {
     /// That of its packet.
     id: i64,
+    /// 0 for a question: it has none before its answer.
     transfer: u64,
+    /// Only if the sender says it.
+    place: Option<Place>,
     name: String,
     /// `None`: unknown, always so for a folder.
     size: Option<u64>,
@@ -354,6 +366,10 @@ struct Transfer {
     error: Option<Reason>,
     /// Nobody has to say how it ended: somebody did, or sees it, or it needs no word.
     is_told: bool,
+    /// Somebody has said that it waits for its device, or sees it. Once for a job.
+    is_wait_told: bool,
+    /// A pop-up has said it. So one says the end, too, whoever else would have.
+    is_wait_said: bool,
     what: What,
     /// Only while files are sent. It ends with this.
     sending: Option<send::Sending>,
@@ -367,6 +383,21 @@ impl Transfer {
 
     fn is_with(&self, device: &str, direction: Direction) -> bool {
         self.direction == direction && self.device == device
+    }
+
+    /// Ours, for a device that has to come back first.
+    fn is_away(&self) -> bool {
+        self.direction == Out && self.progress == Progress::Waiting && self.error.is_some()
+    }
+
+    /// Not while it waits for its device, or behind one that does: that can last a day, and nothing else has to wait
+    /// for it. Behind one that runs, that one goes on.
+    #[cfg(all(feature = "icon", not(target_os = "macos")))]
+    fn goes_on(&self) -> bool {
+        match self.progress {
+            Progress::Waiting => self.direction == In,
+            progress => progress.is_active(),
+        }
     }
 
     /// Files that have ended, and nobody has said how.
@@ -388,6 +419,8 @@ struct State {
     last_offers: Vec<Offer>,
     /// The last one of each device, until its next job.
     stopped: HashMap<String, Stopped>,
+    /// Of each device that can go on after a break.
+    last_jobs: Vec<LastJob>,
     /// What left the list before anybody was told, for each device and direction, and when its last job began.
     #[cfg(all(not(target_os = "macos"), feature = "icon"))]
     forgotten: Vec<(String, Direction, Instant, Dropped)>,
@@ -407,6 +440,8 @@ impl State {
             progress,
             error: None,
             is_told: false,
+            is_wait_told: false,
+            is_wait_said: false,
             what,
             sending: None,
         });
@@ -513,10 +548,45 @@ impl State {
         (rest > 0).then(|| (rest, None, last.begin, job.first.clone()))
     }
 
+    /// The batch for one more file. `files` and `bytes` are what the sender says of its job, `all` are the bytes if
+    /// it begins with this file.
+    fn batch_for(
+        &mut self,
+        device: &str,
+        name: &str,
+        (files, bytes, all): (u64, Option<u64>, Option<u64>),
+        at: Instant,
+        slow: Duration,
+        begins: bool,
+    ) -> u64 {
+        let is_late = |job: &Job| job.goes_on(files, bytes, name);
+        let mut rest = None;
+        // Its sender says so. Else that is only a guess, and an older job could still be open.
+        if !begins {
+            let open = self.open_batch(device).map(|(id, _)| id);
+            if let Some(id) = open.or_else(|| self.late_batch(device, slow, is_late)) {
+                return id;
+            }
+            rest = self.rest_after_failure(device, slow, is_late);
+        }
+        let (count, all, at, first) = rest.unwrap_or_else(|| (files, all, at, name.to_owned()));
+        let mut batch = new_batch(count, all);
+        batch.job = Some(Job {
+            files,
+            bytes,
+            first,
+        });
+        let id = self.add(device, In, Progress::Waiting, What::Files(batch));
+        if let Some(t) = self.transfers.back_mut() {
+            t.begin = at;
+        }
+        id
+    }
+
     #[cfg(all(feature = "icon", not(target_os = "macos")))]
     fn has_news(&self, device: &str) -> bool {
         let mut its = self.transfers.iter().filter(|t| t.device == device);
-        its.any(|t| t.progress.is_active() || t.is_news())
+        its.any(|t| t.goes_on() || t.is_news() || (t.is_away() && !t.is_wait_told))
             || self.forgotten.iter().any(|old| old.0 == device)
     }
 
@@ -528,8 +598,12 @@ impl State {
             t.error = error;
             t.sending = None;
             // Who sends sees that it goes, and who stops it knows it.
-            t.is_told |= progress == Progress::Cancelled
-                || (progress == Progress::Done && t.direction == Out);
+            t.is_told = match progress {
+                Progress::Cancelled => true,
+                _ if t.is_wait_said => false,
+                Progress::Done if t.direction == Out => true,
+                _ => t.is_told,
+            };
             if let What::Files(batch) = &mut t.what {
                 batch.name = None;
                 batch.waiting = 0;
@@ -659,6 +733,50 @@ impl State {
         Some(job)
     }
 
+    /// The first word that is due: about a job that waits, or files that have ended. The other one stays for the next look.
+    #[cfg(all(not(target_os = "macos"), feature = "icon"))]
+    fn untold_any(
+        &mut self,
+        waits: &dyn Fn(&str, bool) -> bool,
+        (quiet, away): (Duration, Duration),
+        from: Option<Instant>,
+    ) -> Result<Option<(String, bool, Dropped)>, Instant> {
+        let waiting = self.untold_wait(away, from);
+        if let Ok(Some(_)) = waiting {
+            return waiting;
+        }
+        match (waiting, self.untold(waits, quiet, from)) {
+            (Err(at), Err(other)) => Err(other.min(at)),
+            (Err(at), Ok(None)) => Err(at),
+            (_, ended) => ended,
+        }
+    }
+
+    /// A job that waits for its device, once.
+    #[cfg(all(not(target_os = "macos"), feature = "icon"))]
+    fn untold_wait(
+        &mut self,
+        away: Duration,
+        from: Option<Instant>,
+    ) -> Result<Option<(String, bool, Dropped)>, Instant> {
+        let mut next: Option<Instant> = None;
+        for t in &mut self.transfers {
+            let What::Files(batch) = &t.what else {
+                continue;
+            };
+            if t.is_wait_told || !t.is_away() {
+                continue;
+            }
+            let at = Some(batch.last_end + away).max(from);
+            if at <= Some(Instant::now()) {
+                (t.is_wait_told, t.is_wait_said) = (true, true);
+                return Ok(Dropped::of(t).map(|files| (t.device.clone(), false, files)));
+            }
+            next = next.into_iter().chain(at).min();
+        }
+        next.map_or(Ok(None), Err)
+    }
+
     /// Takes what has ended without a word: all that one device sent, or all that did not get to it. One that sends
     /// many jobs after each other is waited for until it has been quiet for `quiet`.
     /// `Err`: when it can be told. That is not before `from`. `None`: there is nothing, or something still goes on.
@@ -677,7 +795,7 @@ impl State {
         for (device, direction) in new.chain(old) {
             let with = |t: &&Transfer| t.is_with(device, direction);
             let mut others = self.transfers.iter().filter(with);
-            if waits(device, direction == In) || others.any(|t| t.progress.is_active()) {
+            if waits(device, direction == In) || others.any(Transfer::goes_on) {
                 continue;
             }
             let ends = self.transfers.iter().filter(with);
@@ -702,12 +820,23 @@ impl State {
             let old = self.forgotten.swap_remove(old);
             (job, all) = (Some(old.2), Some(old.3));
         }
+        let waiting = self
+            .transfers
+            .iter()
+            .find(|t| self.waits(t) && t.device == device);
+        let waiting = waiting.map(|t| t.id);
         for t in &mut self.transfers {
             if !t.is_news() || !t.is_with(&device, direction) {
                 continue;
             }
             let is_rest = job.replace(t.begin) == Some(t.begin);
-            match (&mut all, Dropped::of(t)) {
+            let mut next = Dropped::of(t);
+            if let Some(e) = next.as_mut().and_then(|next| next.error.as_mut())
+                && waiting == Some(t.id)
+            {
+                e.why = Some("away");
+            }
+            match (&mut all, next) {
                 (Some(all), Some(next)) => all.add(next, is_rest),
                 (all, next) => *all = next,
             }
@@ -724,6 +853,19 @@ impl State {
     fn is_done(&self, id: u64) -> bool {
         let is_it = |t: &Transfer| t.id == id && t.progress == Progress::Done;
         self.transfers.iter().any(is_it)
+    }
+
+    /// What waits for its turn goes on in another transfer. Returns how many these are.
+    fn move_waiting(&mut self, device: &str, from: u64, to: u64) -> u64 {
+        let mut count = 0;
+        let entries = self.devices.get_mut(device);
+        for entry in entries.into_iter().flat_map(|d| &mut d.waiting) {
+            if entry.transfer == from {
+                entry.transfer = to;
+                count += 1;
+            }
+        }
+        count
     }
 
     /// One file of a batch has ended.
@@ -761,12 +903,10 @@ impl State {
                     if let Some(t) = self.transfers.back_mut() {
                         (t.begin, t.is_told) = (begin, is_told);
                     }
-                    let entries = self.devices.get_mut(&device);
-                    for entry in entries.into_iter().flat_map(|d| &mut d.waiting) {
-                        if entry.transfer == id {
-                            entry.transfer = rest;
-                        }
+                    if let Some(last) = self.last_job(&device).filter(|last| last.transfer == id) {
+                        last.transfer = rest;
                     }
+                    self.move_waiting(&device, id, rest);
                 }
             }
         }
@@ -810,6 +950,8 @@ pub struct Files {
     batch_gap: Duration,
     folder_wait: Duration,
     link_wait: Duration,
+    rest_wait: Duration,
+    pause: Duration,
     folder: RefCell<String>,
     state: RefCell<State>,
     /// So that a watcher hears of a batch that ends because its next file does not come.
@@ -825,13 +967,15 @@ pub struct Files {
 impl Files {
     pub fn start(cfg: FilesConfig, limits: PayloadLimits, ctx: &Rc<LinkContext>) -> Rc<Self> {
         let (mut batch_gap, mut folder_wait) = (BATCH_GAP, FOLDER_WAIT);
-        let mut link_wait = LINK_WAIT;
+        let (mut link_wait, mut rest_wait, mut pause) = (LINK_WAIT, REST_WAIT, PAUSE);
         if ctx.test_mode {
             disk::Fake::install_from_env();
             for (name, time) in [
                 ("DESKWEAVE_FILES_BATCH_GAP_MS", &mut batch_gap),
                 ("DESKWEAVE_FILES_FOLDER_WAIT_MS", &mut folder_wait),
                 ("DESKWEAVE_FILES_LINK_WAIT_MS", &mut link_wait),
+                ("DESKWEAVE_FILES_REST_WAIT_MS", &mut rest_wait),
+                ("DESKWEAVE_FILES_REST_PAUSE_MS", &mut pause),
             ] {
                 let ms = std::env::var(name).ok().and_then(|ms| ms.parse().ok());
                 *time = ms.map_or(*time, Duration::from_millis);
@@ -844,6 +988,8 @@ impl Files {
             batch_gap,
             folder_wait,
             link_wait,
+            rest_wait,
+            pause,
             folder: RefCell::new(cfg.folder),
             state: RefCell::new(State {
                 changes: ctx.registry.borrow().changes.clone(),
@@ -982,6 +1128,7 @@ impl Files {
                 state.devices = HashMap::new();
                 state.last_offers = Vec::new();
                 state.stopped = HashMap::new();
+                state.last_jobs = Vec::new();
             }
         }
         drop(running.guard);
@@ -1001,16 +1148,19 @@ impl Files {
                 packet,
                 at,
                 is_awaited,
+                has_job,
             } => {
                 let body = &packet.body;
-                if packet.packet_type == packet::TYPE_SHARE_UPDATE {
+                if packet.packet_type == packet::TYPE_REST {
+                    self.state.borrow_mut().is_over(&device_id);
+                } else if packet.packet_type == packet::TYPE_SHARE_UPDATE {
                     self.update_batch(&device_id, &packet);
                 } else if packet.packet_type == packet::TYPE_FOLDER
                     || packet.payload_size.is_some()
                     || packet.payload_transfer_info.is_some()
                     || body.contains_key("filename")
                 {
-                    self.add_file(&device_id, peer_ip, &packet, at, is_awaited);
+                    self.add_file(&device_id, peer_ip, &packet, at, is_awaited, has_job);
                 } else if let Some(text) = packet.body_str("text") {
                     self.add_text(&device_id, text);
                 } else if let Some(url) = packet.body_str("url") {
@@ -1029,6 +1179,7 @@ impl Files {
                 if direction == In {
                     // Allowed again, it may come again. Not so after a cancel.
                     state.last_offers.retain(|last| last.device != device_id);
+                    state.last_jobs.retain(|last| last.device != device_id);
                 }
                 self.update_menus();
             }
@@ -1132,6 +1283,7 @@ impl Files {
         packet: &Packet,
         at: Instant,
         is_awaited: bool,
+        has_job: bool,
     ) {
         let Some(guard) = self.guard(In) else {
             return;
@@ -1139,7 +1291,7 @@ impl Files {
         let port = payload::port_in_range(packet, &self.limits).ok();
         let mut state = self.state.borrow_mut();
         let state = &mut *state;
-        let mut offer = Offer {
+        let offer = Offer {
             device: device.to_owned(),
             id: (packet.id, port),
             is_cancelled: false,
@@ -1157,16 +1309,24 @@ impl Files {
         let is_awaited = is_folder || is_awaited;
         // Without a connection its sender would never hear that it was refused, and call it sent.
         let is_empty = has_no_connection(size, is_awaited, port);
+        let has_answer = is_awaited && port.is_some();
+        let Ok(place) = Place::of(packet, has_job && has_answer) else {
+            debug!("files: {device} asks for the rest of nothing");
+            return;
+        };
+        if place.is_some_and(|place| !state.takes(device, place, files)) {
+            Self::refuse(state, offer, peer_ip);
+            return;
+        }
         let goes_on = |s: &&mut Stopped| {
-            !is_empty && s.job.goes_on(files, bytes, &name) && Instant::now() < s.until
+            let is_it = !is_empty && place.is_none() && s.job.goes_on(files, bytes, &name);
+            is_it && Instant::now() < s.until
         };
         if let Some(stopped) = state.stopped.get_mut(device).filter(goes_on) {
             debug!("files: {device} goes on with what was cancelled here");
             // So the sender hears of it. After this moment nothing of that job is on the way any more.
             stopped.until = stopped.until.min(Instant::now() + self.batch_gap / 5);
-            offer.refuse(peer_ip);
-            state.last_offers.retain(|last| last.device != device);
-            state.last_offers.push(offer);
+            Self::refuse(state, offer, peer_ip);
             return;
         }
         let waiting = state.devices.get(device).map_or(0, |d| d.waiting.len());
@@ -1179,31 +1339,23 @@ impl Files {
         }
         let number = |key| u64::try_from(packet.body_i64(key).unwrap_or(0)).unwrap_or(0);
         let folder = is_folder.then(|| (number("entries"), number("bytes")));
-        let slow = self.limits.timeout * SLOW_FILE;
-        let is_late = |job: &Job| job.goes_on(files, bytes, &name);
-        let open = state.open_batch(device).map(|(id, _)| id);
-        let transfer = match open.or_else(|| state.late_batch(device, slow, is_late)) {
-            Some(id) => id,
-            None => {
+        let transfer = match place {
+            Some(place) if place.is_question() => 0,
+            _ => {
+                let slow = self.limits.timeout * SLOW_FILE;
                 let all = bytes.or(size.filter(|_| files == 1));
-                let rest = state.rest_after_failure(device, slow, is_late);
-                let new = (files, all, at, name.clone());
-                let (count, all, at, first) = rest.unwrap_or(new);
-                let mut batch = new_batch(count, all);
-                batch.job = Some(Job {
-                    files,
-                    bytes,
-                    first,
-                });
-                let id = state.add(device, In, Progress::Waiting, What::Files(batch));
-                if let Some(t) = state.transfers.back_mut() {
-                    t.begin = at;
-                }
-                id
+                let begins = place.is_some_and(|place| place.is_first());
+                state.batch_for(device, &name, (files, bytes, all), at, slow, begins)
             }
         };
         if let Some(batch) = state.batch(transfer) {
             batch.waiting += 1;
+            if let Some(last) = state
+                .last_job(device)
+                .filter(|last| place.is_some_and(|place| last.number == place.job))
+            {
+                last.transfer = transfer;
+            }
         }
         // An empty one can be of either job, except the first of it: then the same files are sent once more.
         let is_first = |s: &Stopped| s.job.first == name;
@@ -1215,6 +1367,7 @@ impl Files {
         let entry = Entry {
             id: packet.id,
             transfer,
+            place,
             name,
             size,
             folder,
@@ -1264,9 +1417,12 @@ impl Files {
     /// Receives the files of one device until none waits.
     async fn work(self: Rc<Self>, device: String, guard: mpsc::Sender<()>) {
         let _release = ReleaseMemory;
-        while let Some(entry) = self.next_file(&device) {
+        while let Some(mut entry) = self.next_file(&device) {
+            let result = self.receive(&device, &mut entry, &guard).await;
+            let Some(result) = result.transpose() else {
+                continue;
+            };
             let id = entry.transfer;
-            let result = self.receive(&device, entry, &guard).await;
             match &result {
                 Ok(file) => info!("files: received {} bytes from {device}", file.bytes),
                 Err(e) => warn!("files: a file or folder from {device} failed: {}", e.text),
@@ -1274,6 +1430,9 @@ impl Files {
             #[cfg(target_os = "macos")]
             let path = result.as_ref().ok().map(|file| file.path.clone());
             let mut state = self.state.borrow_mut();
+            if let Some(place) = entry.place {
+                state.place_ended(&device, place, result.as_ref().err());
+            }
             state.file_ended(id, result);
             #[cfg(target_os = "macos")]
             if let (Some(path), true) = (path, state.is_done(id)) {
@@ -1311,7 +1470,7 @@ impl Files {
     }
 
     /// After a short break the link comes back. The transfers of a device that is unpaired end meanwhile.
-    async fn wait_for_link(&self, device: &str) {
+    async fn wait_for_link(&self, device: &str, limit: Duration) {
         let is_away = || {
             let registry = self.ctx.registry.borrow();
             let device = registry.devices.get(device);
@@ -1319,7 +1478,7 @@ impl Files {
         };
         let mut changes = self.ctx.registry.borrow().changes.subscribe();
         let back = async { while is_away() && changes.changed().await.is_ok() {} };
-        let _ = tokio::time::timeout(self.link_wait, back).await;
+        let _ = tokio::time::timeout(limit, back).await;
     }
 
     /// The connection for this file, `None` for an empty one.
@@ -1336,7 +1495,7 @@ impl Files {
             .batch(entry.transfer)
             .map(|b| b.files_done);
         if done > Some(0) {
-            self.wait_for_link(device).await;
+            self.wait_for_link(device, self.link_wait).await;
         }
         if !self.ctx.registry.borrow().has_link(device) {
             return Err(Reason::new("broken_off", "the device is not connected"));
@@ -1358,40 +1517,48 @@ impl Files {
         }
     }
 
+    /// `None`: it was only a question, and its file does not come.
     async fn receive(
         &self,
         device: &str,
-        mut entry: Entry,
+        entry: &mut Entry,
         guard: &mpsc::Sender<()>,
-    ) -> Result<Received, Reason> {
-        let connected = self.connect(device, &mut entry).await;
+    ) -> Result<Option<Received>, Reason> {
+        let connected = self.connect(device, entry).await;
         if connected.is_err() {
             // If it is announced again, that is a new try.
             let offers = &mut self.state.borrow_mut().last_offers;
             offers.retain(|last| last.device != device || last.id != (entry.id, entry.port));
         }
-        let stream = connected?;
-        let (name, modified) = (entry.name, entry.modified);
+        let mut stream = connected?;
+        if let (Some(place), Some(stream)) = (entry.place, &mut stream)
+            && place.is_question()
+            && !self.goes_on(device, entry, place, stream).await
+        {
+            return Ok(None);
+        }
+        let (name, modified) = (std::mem::take(&mut entry.name), entry.modified);
         let chosen = self.folder.borrow().clone();
         let Some(mut stream) = stream else {
             let job = move || disk::create_empty(&disk::folder(&chosen)?, &name, modified);
             let path = disk::run(Some(guard.clone()), job).await;
-            return Ok(Received {
+            return Ok(Some(Received {
                 path: path?,
                 bytes: 0,
                 size_unknown: false,
                 is_folder: false,
-            });
+            }));
         };
         // Only now: a sender whose connection closes stops at once, one without waits.
         if entry.size.is_some_and(|size| size > MAX_FILE_BYTES) {
             return Err("the file is too big".into());
         }
         let (size, pool, held) = (entry.size.unwrap_or(0), Handle::current(), guard.clone());
-        let (is_folder, title) = (entry.folder.is_some(), name.clone());
+        let (folder, title) = (entry.folder, name.clone());
+        let is_folder = folder.is_some();
         let create = move || {
             let to = disk::folder(&chosen)?;
-            Ok(match entry.folder {
+            Ok(match folder {
                 None => Arriving::File(Partial::create(to, size, pool, held)?),
                 Some(size) => Arriving::Folder(Tree::create(to, title, size, pool, held)?.into()),
             })
@@ -1425,14 +1592,14 @@ impl Files {
         drop(wanted);
         if is_awaited {
             // The sender waits for this. Without it, it hears that something went wrong here.
-            let _ = tokio::time::timeout(self.limits.timeout, stream.shutdown()).await;
+            self.close(&mut stream).await;
         }
-        Ok(Received {
+        Ok(Some(Received {
             path,
             bytes,
             size_unknown: entry.size.is_none() && !is_folder,
             is_folder,
-        })
+        }))
     }
 
     /// Copies until the stream ends. Returns the file or folder, how many bytes its files have, and
@@ -1508,18 +1675,42 @@ impl Files {
             return true;
         }
         *last = Instant::now();
+        self.say(stream, BUSY).await
+    }
+
+    /// `false`: it has gone.
+    async fn say(&self, stream: &mut TlsStream<TcpStream>, byte: u8) -> bool {
         let say = async {
-            stream.write_all(&[0]).await?;
+            stream.write_all(&[byte]).await?;
             stream.flush().await
         };
         let said = tokio::time::timeout(self.limits.timeout, say).await;
         matches!(said, Ok(Ok(())))
     }
 
+    /// Ends properly, and lets the other side end first: if something of it is still unread, Windows takes back
+    /// what we have said.
+    async fn close(&self, stream: &mut TlsStream<TcpStream>) {
+        let close = async {
+            stream.shutdown().await?;
+            // Not one that goes on and on.
+            for _ in 0..64 {
+                if stream.read(&mut [0; 64]).await? == 0 {
+                    break;
+                }
+            }
+            io::Result::Ok(())
+        };
+        let _ = tokio::time::timeout(self.limits.timeout, close).await;
+    }
+
     /// Stops a transfer that has not ended. If it comes from a device, all else that the device
     /// sends us now is stopped too.
     pub fn cancel(&self, id: u64) -> Result<(), Refusal> {
         let mut state = self.state.borrow_mut();
+        if state.stop_rest(id) {
+            return Ok(());
+        }
         let active = |t: &&Transfer| t.id == id && t.progress.is_active();
         let device = state
             .transfers
@@ -1531,6 +1722,9 @@ impl Files {
             .map_err(|msg| Refusal(ErrorCode::NotFound, msg, None))?;
         match direction {
             In => {
+                if let Some(last) = state.last_job(&device) {
+                    last.is_stopped = true;
+                }
                 let open = state.open_batch(&device);
                 if let Some((_, batch)) = open
                     && let Some(job) = batch.job.take()
@@ -1551,6 +1745,11 @@ impl Files {
                 state.end_device(&device, In, Progress::Cancelled, None);
             }
             Out => {
+                // Not one that still stands behind another: that one goes on.
+                let has_begun = |t: &Transfer| t.progress == Progress::Running || t.error.is_some();
+                if state.transfers.iter().any(|t| t.id == id && has_begun(t)) {
+                    self.say_over(&device);
+                }
                 let is_unsure = state.batch(id).is_some_and(|batch| batch.is_unanswered);
                 let text = "it was stopped, but one file may have arrived";
                 let unsure = is_unsure.then(|| Reason::new("unanswered", text));
@@ -1575,15 +1774,35 @@ impl Files {
         self.state.borrow().has_news(device)
     }
 
-    /// See [`State::untold`].
+    /// See [`State::untold`], and the same for a job that waits for its device: after `away`, as nobody hears of a
+    /// computer that is gone for a shorter time.
     #[cfg(all(not(target_os = "macos"), feature = "icon"))]
     pub fn untold(
         &self,
         waits: &dyn Fn(&str, bool) -> bool,
-        quiet: Duration,
+        (quiet, away): (Duration, Duration),
         from: Option<Instant>,
     ) -> Result<Option<(String, bool, Dropped)>, Instant> {
-        self.state.borrow_mut().untold(waits, quiet, from)
+        let mut state = self.state.borrow_mut();
+        state.untold_any(waits, (quiet, away), from)
+    }
+
+    /// The jobs that wait for a device that has to come back.
+    #[cfg(all(target_os = "linux", feature = "icon"))]
+    pub fn waiting(&self) -> Vec<u64> {
+        let state = self.state.borrow();
+        let away = state.transfers.iter().filter(|t| t.is_away());
+        away.map(|t| t.id).collect()
+    }
+
+    /// The terminal says how this one ends, and also that it waits.
+    pub fn is_watched(&self, id: u64) {
+        self.told(Some(id));
+        let mut state = self.state.borrow_mut();
+        let it = state.transfers.iter_mut().find(|t| t.id == id);
+        if let Some(t) = it {
+            t.is_wait_told = true;
+        }
     }
 
     /// Somebody else says how this one ends, or has said it, together with what is left of its job after a file that
@@ -1603,6 +1822,7 @@ impl Files {
                 }
                 None => id.is_none() && !t.progress.is_active(),
             };
+            t.is_wait_told |= id.is_none() && t.is_away();
         }
     }
 
@@ -1641,12 +1861,14 @@ impl Files {
     }
 
     /// What [`Files::dropped`] has found, by its number. `None`: it has ended, and so many others after it that
-    /// the list has forgotten it. What still goes on is never forgotten.
+    /// the list has forgotten it. What still goes on is never forgotten. Or a pop-up has said that it waits, which then says
+    /// its end, too.
     #[cfg(all(target_os = "linux", feature = "icon", feature = "drag"))]
     pub fn found(&self, id: u64) -> Option<Dropped> {
         let mut state = self.state.borrow_mut();
         state.end_overdue(self.batch_gap);
-        let transfer = state.transfers.iter().find(|t| t.id == id)?;
+        let mut all = state.transfers.iter();
+        let transfer = all.find(|t| t.id == id && !t.is_wait_said)?;
         state.whole(transfer)
     }
 
@@ -1674,6 +1896,11 @@ impl Files {
         let is_missing = !wanted.as_os_str().is_empty() && folder.as_ref() != Some(&wanted);
         let mut state = self.state.borrow_mut();
         state.end_overdue(self.batch_gap);
+        let to_json = |t: &Transfer| {
+            let mut entry = to_json(t);
+            entry["restMayCome"] = json!(state.waits(t));
+            entry
+        };
         let transfers: Vec<Value> = state.transfers.iter().rev().map(to_json).collect();
         json!({
             "receive": self.guard(In).is_some(),
@@ -2101,6 +2328,79 @@ mod tests {
             both.add(of(other), false);
             assert_eq!(both.is_confirmed, one && other);
         }
+    }
+
+    #[test]
+    #[cfg(all(not(target_os = "macos"), feature = "icon"))]
+    fn a_job_that_waits_is_told_once_and_its_computer_does_not_wait_for_it() {
+        let mut state = State::default();
+        let waiting = |state: &mut State, is_away: bool| {
+            let id = state.add("a", Out, Progress::Waiting, What::Files(new_batch(3, None)));
+            let error = is_away.then(|| Reason::new("away", "x"));
+            state.transfers.back_mut().expect("it").error = error;
+            id
+        };
+        let id = waiting(&mut state, true);
+        let _behind_it = waiting(&mut state, false);
+        let (now, away) = (Duration::ZERO, Duration::from_secs(9));
+        assert!(
+            state.untold_wait(away, None).is_err(),
+            "not for a short gap"
+        );
+        assert!(
+            state.has_news("a"),
+            "that comes before its computer is gone"
+        );
+        let told = state
+            .untold_wait(now, None)
+            .expect("now")
+            .expect("it waits");
+        assert_eq!((&*told.0, told.1, told.2.id), ("a", false, id));
+        assert!(matches!(state.untold_wait(now, None), Ok(None)), "once");
+        assert!(!state.has_news("a"));
+        // Who heard that it waits also hears that it arrived, also if the pop-up of a drag wanted to say that. Who only
+        // saw it in the app does not.
+        for (is_said, end, told) in [
+            (true, Progress::Done, true),
+            (true, Progress::Failed, true),
+            (true, Progress::Cancelled, false),
+            (false, Progress::Done, false),
+            (false, Progress::Failed, false),
+        ] {
+            let mut state = State::default();
+            let id = waiting(&mut state, true);
+            let it = state.transfers.back_mut().expect("it");
+            (it.is_told, it.is_wait_told, it.is_wait_said) = (true, true, is_said);
+            state.end(id, end, None);
+            assert_eq!(state.has_news("a"), told, "{is_said} {end:?}");
+        }
+    }
+
+    /// Both are due at the same moment, and files to the same device had failed before.
+    #[test]
+    #[cfg(all(not(target_os = "macos"), feature = "icon"))]
+    fn no_word_is_lost_beside_one_about_a_job_that_waits() {
+        let mut state = State::default();
+        for device in ["b", "a"] {
+            let failed = What::Files(new_batch(2, None));
+            let id = state.add(device, Out, Progress::Running, failed);
+            state.end(id, Progress::Failed, Some(Reason::new("not_taken", "x")));
+        }
+        let waiting = What::Files(new_batch(3, None));
+        let id = state.add("a", Out, Progress::Waiting, waiting);
+        state.transfers.back_mut().expect("it").error = Some(Reason::new("away", "x"));
+        let _behind_it = state.add("a", Out, Progress::Waiting, What::Files(new_batch(1, None)));
+        let mut word = || {
+            let now = (Duration::ZERO, Duration::ZERO);
+            let said = state.untold_any(&|_, _| false, now, None).expect("now");
+            said.map(|(device, _, files)| (device, files.files, files.id == id))
+        };
+        let mut words = [word(), word(), word()].map(|word| word.expect("three words"));
+        assert_eq!(word(), None);
+        words.sort();
+        let [a, b] = ["a", "b"].map(str::to_owned);
+        assert_eq!(words, [(a.clone(), 2, false), (a, 3, true), (b, 2, false)]);
+        assert!(!state.has_news("a") && !state.has_news("b"));
     }
 
     #[test]

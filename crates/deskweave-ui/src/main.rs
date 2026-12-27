@@ -975,7 +975,13 @@ impl Desk {
                 });
             }
             Act::Stop => {
-                if let Some(number) = answers::transfer(&self.all).map(|t| t["id"].clone()) {
+                // What only may come has its number. It is not the one that moves.
+                let waiting = of.parse::<u64>().ok().map(Value::from);
+                if waiting.is_some() {
+                    self.bar = None;
+                }
+                let moving = || answers::transfer(&self.all).map(|t| t["id"].clone());
+                if let Some(number) = waiting.or_else(moving) {
                     for sent in self
                         .sent
                         .iter_mut()

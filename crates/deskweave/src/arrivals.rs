@@ -28,6 +28,9 @@ pub struct News {
     /// Something is missing: the next one does not take its place, unless it is about the same job.
     #[cfg(target_os = "linux")]
     pub stays: bool,
+    /// It is about a job that waits for its computer. True only as long as it does.
+    #[cfg(target_os = "linux")]
+    pub waits: bool,
     /// The first job that it tells of. 0: it is about a computer. Only the last job of a device can go on, so if it tells of
     /// several, it is never the one that does.
     #[cfg(target_os = "linux")]
@@ -203,6 +206,8 @@ impl Arrivals {
                 files: None,
                 #[cfg(target_os = "linux")]
                 stays: false,
+                #[cfg(target_os = "linux")]
+                waits: false,
                 #[cfg(target_os = "linux")]
                 job: 0,
                 #[cfg(target_os = "linux")]

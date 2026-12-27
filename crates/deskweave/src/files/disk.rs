@@ -381,6 +381,21 @@ pub struct Item {
     pub path: PathBuf,
     /// For a folder: how many files and folders are in it, and their bytes. 0 until that is counted.
     pub folder: Option<(u64, u64)>,
+    /// Its size and its time when it was chosen, as in [`Source`].
+    pub seen: (u64, Option<u64>),
+}
+
+/// How many are in these files and folders.
+pub fn bytes_of(items: &[Item]) -> u64 {
+    let bytes = |item: &Item| item.folder.map_or(item.seen.0, |folder| folder.1);
+    items.iter().map(bytes).fold(0, u64::saturating_add)
+}
+
+/// Unix time in ms.
+fn modified(meta: &fs::Metadata) -> Option<u64> {
+    let time = meta.modified().ok()?;
+    let time = time.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+    u64::try_from(time.as_millis()).ok()
 }
 
 impl Item {
@@ -416,7 +431,12 @@ pub fn check_files(
         let (kind, problem) = match (fs::metadata(&path), takes_no_folders) {
             (Ok(meta), _) if meta.is_file() => {
                 bytes = bytes.saturating_add(meta.len());
-                items.push(Item { path, folder: None });
+                let seen = (meta.len(), modified(&meta));
+                items.push(Item {
+                    path,
+                    folder: None,
+                    seen,
+                });
                 continue;
             }
             (Ok(meta), Some(device)) if meta.is_dir() => {
@@ -426,7 +446,8 @@ pub fn check_files(
             (Ok(meta), None) if meta.is_dir() => {
                 if path.file_name().is_some() {
                     let folder = Some((0, 0));
-                    items.push(Item { path, folder });
+                    let seen = (0, None);
+                    items.push(Item { path, folder, seen });
                     continue;
                 }
                 let problem = " is the whole disk. Choose a folder in it".to_owned();
@@ -489,13 +510,11 @@ impl Source {
             std::thread::sleep(fake.fetching);
         }
         file.rewind()?;
-        let modified = meta.modified().ok();
-        let modified = modified.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok());
         Ok(Self {
             file: Some(file),
             size: meta.len(),
             left: meta.len(),
-            modified: modified.and_then(|t| u64::try_from(t.as_millis()).ok()),
+            modified: modified(&meta),
             pool,
             guard,
         })

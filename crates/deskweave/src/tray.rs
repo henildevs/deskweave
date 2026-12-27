@@ -126,6 +126,10 @@ fn view(app: &AppState) -> Option<icon::View> {
         let moving = files.moving().into_iter();
         let moving = moving.map(|(id, device, comes)| (id, name(&device), comes));
         view.moving = moving.collect();
+        #[cfg(target_os = "linux")]
+        {
+            view.waiting = files.waiting();
+        }
     }
     #[cfg(all(feature = "drag", target_os = "linux"))]
     {
@@ -175,7 +179,7 @@ fn look_who_is_here(app: &AppState, view: Option<&mut icon::View>, away: Duratio
         // The pop-up about the pointer waits for nobody.
         if !arrivals.is_lost(&lost) && !is_next {
             let from = arrivals.at(arrivals.free_at());
-            match crate::files_say::news(app, registry, away * 2 / 15, from) {
+            match crate::files_say::news(app, registry, away, from) {
                 Ok(Some(news)) => {
                     arrivals.say(now, news);
                     may_be_more = true;

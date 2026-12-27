@@ -178,6 +178,9 @@ pub const NAMES: &[&str] = &[
     "sending",
     "coming",
     "not-sent",
+    "not-sure",
+    "away",
+    "may-come",
     "counting",
     "saving",
     "empty-files",
@@ -549,6 +552,19 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
                 how: w::may_be_missing(3),
                 ..sending(0.0)
             }];
+            mac()
+        }
+        "away" => {
+            known.sending = Some(Sending {
+                done: 1,
+                how: w::IS_AWAY.into(),
+                ..sending(0.4)
+            });
+            mac()
+        }
+        "may-come" => {
+            let text = format!("{} {}", w::not_all_from(it, None), w::MAY_COME);
+            known.bar = line_on_top(text, w::STOP, Act::Stop);
             mac()
         }
         "counting" => {

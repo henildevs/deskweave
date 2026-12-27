@@ -64,7 +64,7 @@ pub async fn send_command(req: &ipc::Request, app: &AppState) -> Result<Value, R
     match (&sent, wait) {
         (Ok(sent), Some(true)) => {
             if let Some(id) = sent["transfer"].as_u64() {
-                files.told(Some(id));
+                files.is_watched(id);
             }
         }
         #[cfg(all(target_os = "linux", feature = "icon"))]
