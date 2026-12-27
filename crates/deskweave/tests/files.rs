@@ -5225,6 +5225,8 @@ fn a_file_that_has_changed_is_not_sent_after_a_break() {
     let mut other = computer.one_that_asks(0);
     let files = three_files(&computer);
     let id = other.goes_after_one(&files);
+    // Until then the file may still be read, and would only be too short.
+    wait_until("it waits", || computer.transfer(id)["why"] == "away");
     fs::write(&files[1], b"something else").expect("write");
     other.peer.connect_again(&computer.daemon);
     let error = computer.wait_for_failure(id);

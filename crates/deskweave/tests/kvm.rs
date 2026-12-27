@@ -1533,6 +1533,7 @@ struct Seen {
     button: i64,
     delta: (i64, i64),
     at: (f64, f64),
+    when: Instant,
 }
 
 /// Listens to our own events, and to nothing else, while `act` runs and until `count` have come.
@@ -1581,6 +1582,7 @@ fn posted_while(count: usize, act: impl FnOnce()) -> Vec<Seen> {
                         button: field(F::MOUSE_EVENT_BUTTON_NUMBER),
                         delta: (field(F::MOUSE_EVENT_DELTA_X), field(F::MOUSE_EVENT_DELTA_Y)),
                         at: (event.location().x, event.location().y),
+                        when: Instant::now(),
                     });
                 }
                 CallbackResult::Keep
@@ -1617,6 +1619,13 @@ fn kvm_macos_programs_see_input_like_that_of_a_mac() {
         return;
     }
     let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let was_quick = (0..3).any(|_| programs_see_input_like_that_of_a_mac());
+    assert!(was_quick, "this Mac stood still each time");
+}
+
+/// `false`: this Mac stood still between two clicks, so they are no double click, and that says nothing about Weave.
+#[cfg(target_os = "macos")]
+fn programs_see_input_like_that_of_a_mac() -> bool {
     let mut daemon = start_daemon();
     let mut peer = PairedPeer::connect_and_pair(&daemon, "6123456789abcdef0123456789abcdef");
     let port = peer.enter_and_get_lane_port(1, "left", 0.5);
@@ -1655,7 +1664,9 @@ fn kvm_macos_programs_see_input_like_that_of_a_mac() {
     let events: Vec<_> = events.collect();
     // The two motions count, too.
     let count = events.len() + 2;
+    let mut start = Instant::now();
     let seen = posted_while(count, || {
+        start = Instant::now();
         for events in events.chunks(lane::MAX_EVENTS_PER_PACKET) {
             let events = events.to_vec();
             peer.send_lane(port, &LaneBody::Events { route: 1, events });
@@ -1680,7 +1691,18 @@ fn kvm_macos_programs_see_input_like_that_of_a_mac() {
         ]
     );
     let clicks: Vec<_> = seen[5..9].iter().map(|s| (s.kind, s.clicks)).collect();
-    assert_eq!(clicks, [(1, 1), (2, 1), (1, 2), (2, 2)], "a double click");
+    let double = [(1, 1), (2, 1), (1, 2), (2, 2)];
+    // Weave looks at its clock at each press, and both times are between these two.
+    let most = seen[7].when - start;
+    let places = [seen[5].at, seen[7].at];
+    if clicks != double && most >= Duration::from_millis(500) {
+        println!("no double click: at most {most:?} between them, at {places:?}");
+        return false;
+    }
+    assert_eq!(
+        clicks, double,
+        "at most {most:?} between them, at {places:?}"
+    );
     assert_eq!((seen[9].kind, seen[9].lines), (22, -3), "three lines down");
     assert_eq!((seen[10].kind, seen[10].pixels), (22, 25), "up");
     // Moved, pressed, dragged, released: the right button.
@@ -1730,6 +1752,7 @@ fn kvm_macos_programs_see_input_like_that_of_a_mac() {
     let places: Vec<_> = seen.iter().map(|s| (s.kind, s.at)).collect();
     assert_eq!(places, [(1, (222.0, 111.0)), (2, (222.0, 111.0))]);
     let _ = daemon.stop();
+    true
 }
 
 /// Input like that of a real mouse and keyboard: without our mark.
