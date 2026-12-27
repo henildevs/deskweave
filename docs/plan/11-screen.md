@@ -31,7 +31,7 @@ Nothing of this is built yet.
 | Heavy parts of a system (PipeWire, ScreenCaptureKit, Direct3D) | Only in `deskweave-media`, PipeWire loaded at run time | Without PipeWire everything else still works |
 | Several at once | One session on a computer, in one direction. Everybody else hears "busy" | |
 | Which display | The main one, until 11h lets people choose. Where the desktop or macOS lets the person choose, that one | |
-| Screen switched off, sleep | Looking keeps no screen on | |
+| Screen switched off, sleep | Looking keeps no screen on. A display that only goes dark does not end the session: it goes on when the display is back. A reads that it is dark where we can know it. On sway and labwc that is only sure for somebody who connects while it is dark: if it goes dark later, we often cannot see that, and the last picture stays | |
 | Phones | No | |
 
 **Why not TLS over TCP, which we have.** Time from a change until it is there, in ms, median / 95 % / worst, with made-up pictures of about 10 Mbit/s:
@@ -140,7 +140,7 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
 
 | From B | Content | Limit at A |
 |---|---|---|
-| Part | its own number, the number of the picture, and in the last one how many parts it has; the first one also has width, height and scale. Then tiles: *copy*, *same colour*, *LZ4*, *half size* (11e) | 1 to 8192 each side, another size at most 4 times a second. Each tile gives exactly its size, all tiles of a picture together at most the pixels of the screen; else the session ends |
+| Part | its own number, the number of the picture, and in the last one how many parts it has; the first one also has width, height and scale. Then tiles: *copy*, *same colour*, *LZ4*, *half size* (11e) | 1 to 8192 each side and at most 40 million pixels, as for a picture in the clipboard; another size at most 4 times a second. Each tile gives exactly its size, all tiles of a picture together at most the pixels of the screen; else the session ends |
 | Pointer | place, or shape at most 384 x 384 with its hot spot inside | 200 a second |
 | Note | `desktop_asks`, `slow`, `weak` | 4 a second |
 | Alive | | |
@@ -216,8 +216,8 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
 | Service, Linux / Windows / Mac | 4.27 / 2.60 / 2.57 MB | the goal is + 0.1 MB; the limit is set after 11a and again after 11b. Memory the same |
 | App, Linux | 9.7 MB | + 0.15 MB |
 | `deskweave-media` on disk | | at most 3.5 MB, about 1.5 MB more in each download. The limit of the Windows installer goes from 4 to 5.5 MiB in 11g, for this |
-| Its memory, 1920 x 1080 | | 40 MB of its own at each end |
-| Its processor time at B, 30 pictures a second | | typing 10 %, scrolling 20 % of a core; set anew in 11c for each kind of capture, measured with our profile. `lz4_flex` is built for speed, not for size |
+| Its memory, 1920 x 1080 | | 40 MB of its own at each end. Capture and coder on X11 need 19 of them |
+| Its processor time at B, 30 pictures a second at 1920 x 1080 | | X11, capture and tiles together, of one core: typing 2 %, scrolling 20 %, moving a window 25 %, a video of 800 x 600 25 %. Measured with our profile: 0.7, about 19, 21 and 20 %, on a fast core. Sending and encrypting comes on top. On sway and labwc the same: typing at most 0.8, scrolling at most 21 %, 19 MB of memory. `lz4_flex` is built for speed, not for size |
 | At rest while somebody looks | | one small packet every 2 s |
 
 A build without the feature stays as small as today.

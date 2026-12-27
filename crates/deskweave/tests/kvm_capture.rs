@@ -278,6 +278,35 @@ fn status(daemon: &DaemonGuard) -> Value {
     kvm(daemon, json!({}))
 }
 
+/// Weave asks the display which device a key came from when it hears of the first one, and the whole service waits for
+/// that. A display that is stopped just then is not what these tests are about. The mouse part answers this itself, and
+/// each time it can be its turn to hear of the key first, on a slow computer, too.
+fn has_asked_for_the_device(daemon: &DaemonGuard) {
+    for _ in 0..50 {
+        status(daemon);
+    }
+}
+
+/// While the display stands still, from what is done here until longer than Weave waits for one, the service has time for
+/// everybody else. If it does not, it misses about 5 seconds.
+fn goes_on(daemon: &DaemonGuard, done: impl FnOnce()) {
+    std::thread::scope(|scope| {
+        let asks = scope.spawn(|| {
+            let start = Instant::now();
+            while start.elapsed() < ms(7_000) {
+                let asked = Instant::now();
+                let mut stream = daemon.ipc_ask("status", json!({}));
+                stream.set_read_timeout(Some(ms(10_000))).expect("timeout");
+                stream.read_exact(&mut [0]).expect("an answer");
+                assert!(asked.elapsed() < ms(2_500), "{:?}", asked.elapsed());
+                sleep(ms(20));
+            }
+        });
+        done();
+        asks.join().expect("it goes on");
+    });
+}
+
 /// Connects them again after a change of what they may do.
 fn connect_again(a: &DaemonGuard, b: &DaemonGuard) {
     let connected = |x: &DaemonGuard, y: &DaemonGuard| {
@@ -1222,7 +1251,7 @@ fn a_display_that_stands_still_does_not_hold_up_the_rest() {
     desk.b.signal("-STOP");
     // The display gets this one only when it goes on, if at all.
     desk.a.key(KEY_SHIFT, true);
-    desk.move_a_lot(1_500);
+    goes_on(driven, || desk.move_a_lot(1_500));
     let limit = Instant::now() + ms(30_000);
     // One wait of 5 seconds, and not one for each connection.
     while ask(ms(7_500))["why"] != "hangs" {
@@ -1245,6 +1274,331 @@ fn a_display_that_stands_still_does_not_hold_up_the_rest() {
     wait_until("its own mouse is watched again", captures);
     desk.drive();
     assert_eq!(desk.b.keys_held(), [0; 0], "a key went down again");
+}
+
+/// The way to the display is full, and more comes after it.
+#[test]
+fn what_waits_for_a_display_keeps_its_order() {
+    if !mode_is("it keeps its order", "x11") {
+        return;
+    }
+    let desk = Desk::new();
+    desk.drive_far();
+    desk.b.typed();
+    desk.b.signal("-STOP");
+    // Without a sign of life for 2 s the pointer would go home.
+    desk.move_a_lot(200);
+    let word = [KEY_A, KEY_A + 1, KEY_A, KEY_A + 2, KEY_A + 3, KEY_A];
+    desk.a.key(KEY_SHIFT, true);
+    word.iter().for_each(|key| desk.a.tap(*key));
+    desk.a.key(KEY_SHIFT, false);
+    desk.a.tap(KEY_A);
+    desk.b.signal("-CONT");
+    let mut want = vec![(KEY_SHIFT, false)];
+    want.extend(word.map(|key| (key, true)));
+    want.push((KEY_A, false));
+    let mut typed = Vec::new();
+    wait_until("all is typed", || {
+        typed.extend(desk.b.typed());
+        typed.len() >= want.len()
+    });
+    assert_eq!(typed, want);
+    assert!(desk.b.keys_held().is_empty());
+    assert_eq!(desk.state(), "driving");
+}
+
+/// The display takes no more in the middle of what is typed, and then it goes on. Once, the right is gone by then.
+#[test]
+fn what_waits_for_a_display_is_typed_only_with_the_right() {
+    if !mode_is("not without the right", "x11") {
+        return;
+    }
+    let screen = Screen::new();
+    let daemon = DaemonGuard::start(DaemonOptions {
+        x_display: Some(screen.display.clone()),
+        allow: &["be-controlled"],
+        ..DaemonOptions::default()
+    });
+    let peer = RawLinkPeer::connect_and_pair(&daemon, &"1".repeat(32), "Drives");
+    wait_until("it can be driven", || status(&daemon)["backend"] == "x11");
+    let enter = json!({"edge": "left", "position": 0.5});
+    peer.send(&Packet::kvm(packet::TYPE_KVM_ENTER, 1, enter));
+    wait_until("it is driven", || status(&daemon)["state"] == "driven");
+    // One packet. The way to the display is full long before its end.
+    let mut seq = 0;
+    let mut types = |codes: &[u16]| {
+        let events = codes.iter().flat_map(|code| [(code, true), (code, false)]);
+        let events = events.map(|(code, pressed)| {
+            seq += 1;
+            let key = json!({"code": code, "pressed": pressed});
+            json!({"seq": seq, "moveSeq": 0, "fence": [0.0, 0.0], "key": key})
+        });
+        let events: Vec<Value> = events.collect();
+        screen.signal("-STOP");
+        let events = json!({ "events": events });
+        peer.send(&Packet::kvm(packet::TYPE_KVM_EVENTS, 1, events));
+        sleep(ms(300));
+    };
+    let text: Vec<u16> = (0..128).map(|i| KEY_A + i % 5).collect();
+    screen.typed();
+    types(&text);
+    screen.signal("-CONT");
+    let mut typed = Vec::new();
+    wait_until("all is typed", || {
+        typed.extend(screen.typed());
+        typed.len() >= text.len()
+    });
+    let typed: Vec<u16> = typed.into_iter().map(|(code, _)| code).collect();
+    assert_eq!(typed, text);
+
+    let (first, last) = (KEY_A, KEY_A + 1);
+    types(&[&[first; 120][..], &[last; 8]].concat());
+    std::thread::scope(|scope| {
+        // Its answer waits for the display.
+        scope.spawn(|| daemon.run_cli(&["deny", &peer.id, "be-controlled"]));
+        wait_until("the right is gone", || {
+            daemon.find_device(&peer.id).expect("device")["connected"] == false
+        });
+        screen.signal("-CONT");
+    });
+    wait_until("it is over", || status(&daemon)["backend"] == "none");
+    let typed = screen.typed();
+    assert!(typed.contains(&(first, false)), "nothing came");
+    assert!(!typed.contains(&(last, false)), "{} keys", typed.len());
+    assert!(screen.keys_held().is_empty());
+}
+
+/// How many events of the input fit on the way to this display, which stands still.
+fn fit_on_the_way(screen: &Screen) -> usize {
+    let number = screen.display.trim_start_matches(':');
+    let number = number.split('.').next().expect("a number");
+    let mut way = UnixStream::connect(format!("/tmp/.X11-unix/X{number}")).expect("a way");
+    let has_room = |way: &UnixStream| {
+        let mut way = libc::pollfd {
+            fd: way.as_raw_fd(),
+            events: libc::POLLOUT,
+            revents: 0,
+        };
+        // SAFETY: it is one entry, and it lives until the call is over.
+        unsafe { libc::poll(&raw mut way, 1, 0) == 1 }
+    };
+    let mut fit = 0;
+    while has_room(&way) {
+        // As long as `xtest::fake_input`.
+        way.write_all(&[0; 36]).expect("room");
+        fit += 1;
+    }
+    fit
+}
+
+/// Somebody who drives a display that stands still. What it does is on the way there, and then the right goes away.
+struct Rightless {
+    screen: Screen,
+    daemon: DaemonGuard,
+    peer: RawLinkPeer,
+}
+
+impl Rightless {
+    fn new() -> Self {
+        let screen = Screen::new();
+        let display = screen.display.clone();
+        Self::on(screen, &display)
+    }
+
+    fn on(screen: Screen, display: &str) -> Self {
+        let daemon = DaemonGuard::start(DaemonOptions {
+            x_display: Some(display.to_owned()),
+            allow: &["be-controlled"],
+            ..DaemonOptions::default()
+        });
+        let peer = RawLinkPeer::connect_and_pair(&daemon, &"1".repeat(32), "Drives");
+        wait_until("it can be driven", || status(&daemon)["backend"] == "x11");
+        screen.put_pointer(WIDTH / 2, HEIGHT / 2);
+        screen.typed();
+        Self {
+            screen,
+            daemon,
+            peer,
+        }
+    }
+
+    fn enters(&self) {
+        let enter = json!({"edge": "left", "position": 0.5});
+        self.peer
+            .send(&Packet::kvm(packet::TYPE_KVM_ENTER, 1, enter));
+    }
+
+    /// Until Weave has nothing more to ask the display for it.
+    fn drives(&self) {
+        self.enters();
+        wait_until("it is driven", || {
+            let status = status(&self.daemon);
+            status["state"] == "driven" && status["capture"] == "x11"
+        });
+        wait_until("it is there", || self.screen.at().0 < WIDTH / 4);
+    }
+
+    fn sends(&self, events: &[(f64, &str, u16, bool)]) {
+        let events = events.iter().zip(1..);
+        let events = events.map(|(&(x, what, code, pressed), seq)| {
+            let moved = i32::from(x != 0.0);
+            let mut event = json!({"seq": seq, "moveSeq": moved, "fence": [x, 0.0]});
+            event[what] = json!({"code": code, "pressed": pressed});
+            event
+        });
+        let events: Vec<Value> = events.collect();
+        let events = json!({ "events": events });
+        self.peer
+            .send(&Packet::kvm(packet::TYPE_KVM_EVENTS, 1, events));
+        sleep(ms(300));
+    }
+
+    /// The display goes on after the right is gone.
+    fn loses(&self, how: &str) {
+        let id = &self.peer.id;
+        let command = match how {
+            "pause" => vec!["pause", "on"],
+            "unpair" => vec!["unpair", id],
+            _ => vec!["deny", id, "be-controlled"],
+        };
+        std::thread::scope(|scope| {
+            // Its answer waits for the display.
+            scope.spawn(|| self.daemon.run_cli(&command));
+            wait_until("the right is gone", || {
+                let device = self.daemon.find_device(id).expect("the device");
+                device["connected"] == false || device["paired"] == false
+            });
+            self.screen.signal("-CONT");
+        });
+        wait_until("it is over", || status(&self.daemon)["backend"] == "none");
+    }
+}
+
+/// Only what is down is let go then: no key that waited is pressed, and the pointer does not move.
+#[test]
+fn what_waited_for_a_display_ends_with_the_right() {
+    if !mode_is("ends with the right", "x11") {
+        return;
+    }
+    for how in ["deny", "pause", "unpair"] {
+        let it = Rightless::new();
+        let start = it.screen.at();
+        it.screen.signal("-STOP");
+        it.enters();
+        sleep(ms(300));
+        it.loses(how);
+        assert_eq!(it.screen.at(), start, "it comes: {how}");
+
+        let it = Rightless::new();
+        it.drives();
+        let start = it.screen.at();
+        it.screen.signal("-STOP");
+        let fit = fit_on_the_way(&it.screen);
+        // A button or two are held all the time, so that it is a key press that waits. It moves before they are let go.
+        let buttons = &[272, 273][..2 - fit % 2];
+        let mut events = Vec::new();
+        events.extend(buttons.iter().map(|&code| (0.0, "button", code, true)));
+        for _ in 0..60 {
+            events.extend([(0.0, "key", KEY_A, true), (0.0, "key", KEY_A, false)]);
+        }
+        events.extend(buttons.iter().map(|&code| (200.0, "button", code, false)));
+        assert!(events.len() > fit + 10, "{fit}");
+        it.sends(&events);
+        it.loses(how);
+        let typed = it.screen.typed().len();
+        assert_eq!(typed, (fit - buttons.len()) / 2, "{fit} fit: {how}");
+        assert_eq!(it.screen.at(), start, "it moves: {how}");
+        assert!(it.screen.keys_held().is_empty() && !it.screen.button_held());
+    }
+}
+
+/// Shift is held while the display stands still for longer than Weave waits for a sign of life.
+#[test]
+fn a_key_that_is_held_stays_down_while_the_display_stands_still() {
+    if !mode_is("stays down", "x11") {
+        return;
+    }
+    let it = Rightless::new();
+    it.drives();
+    let mut seq = 0;
+    let mut sends = |keys: &[(u16, bool)]| {
+        let events = keys.iter().map(|&(code, pressed)| {
+            seq += 1;
+            let key = json!({"code": code, "pressed": pressed});
+            json!({"seq": seq, "moveSeq": 0, "fence": [0.0, 0.0], "key": key})
+        });
+        let events = json!({ "events": events.collect::<Vec<_>>() });
+        it.peer
+            .send(&Packet::kvm(packet::TYPE_KVM_EVENTS, 1, events));
+    };
+    sends(&[(KEY_SHIFT, true)]);
+    wait_until("Shift is held", || it.screen.keys_held() == [KEY_SHIFT]);
+    has_asked_for_the_device(&it.daemon);
+    it.screen.signal("-STOP");
+    sends(&[(KEY_A, true), (KEY_A, false)].repeat(60));
+    sleep(ms(3_500));
+    it.screen.signal("-CONT");
+    sleep(ms(300));
+    sends(&[(KEY_A + 1, true), (KEY_A + 1, false)]);
+    let mut typed = Vec::new();
+    wait_until("all is typed", || {
+        typed.extend(it.screen.typed());
+        typed.contains(&(KEY_A + 1, true)) || typed.contains(&(KEY_A + 1, false))
+    });
+    assert_eq!(typed.last(), Some(&(KEY_A + 1, true)));
+    // Now it is silent.
+    wait_until("Shift is let go", || it.screen.keys_held().is_empty());
+}
+
+/// A display may drop what it has not read when the connection ends. Then a key would stay down.
+#[test]
+fn a_display_that_stands_still_for_long_reads_the_end() {
+    if !mode_is("reads the end", "x11") {
+        return;
+    }
+    let screen = Screen::new();
+    let way = Way::to(&screen);
+    let it = Rightless::on(screen, &way.display);
+    // The input goes this way. The next one watches the mouse, and nothing gets lost there.
+    let input = way.made();
+    it.drives();
+    it.screen.signal("-STOP");
+    // There is room for everything, and for letting go of the last one.
+    let keys = fit_on_the_way(&it.screen) / 2 - 2;
+    let mut events = [(0.0, "key", KEY_A, true), (0.0, "key", KEY_A, false)].repeat(keys);
+    events.push((0.0, "key", KEY_A + 1, true));
+    it.sends(&events);
+    goes_on(&it.daemon, || {
+        it.daemon.run_cli(&["deny", &it.peer.id, "be-controlled"]);
+    });
+    // Weave can wait for one after the other.
+    sleep(ms(4_500));
+    assert!(!way.has_ended(input), "the connection has ended");
+    it.screen.signal("-CONT");
+    let mut typed = 0;
+    wait_until("all is typed", || {
+        typed += it.screen.typed().len();
+        typed == keys + 1
+    });
+    wait_until("it is let go", || it.screen.keys_held().is_empty());
+}
+
+/// Then there is not even room for the question if the display goes on.
+#[test]
+fn a_way_that_is_just_full_holds_nobody() {
+    if !mode_is("just full", "x11") {
+        return;
+    }
+    let it = Rightless::new();
+    it.drives();
+    it.screen.signal("-STOP");
+    let fit = fit_on_the_way(&it.screen);
+    let events = (0..fit).map(|i| (0.0, "key", KEY_A, i % 2 == 0));
+    it.sends(&events.collect::<Vec<_>>());
+    goes_on(&it.daemon, || {
+        it.daemon.run_cli(&["deny", &it.peer.id, "be-controlled"]);
+    });
+    it.screen.signal("-CONT");
 }
 
 /// Between two scales the pointer goes as far as at home, counted in what both show equally large.
@@ -1349,6 +1703,8 @@ struct Way {
     state: Arc<AtomicU32>,
     /// So many connections were made.
     made: Arc<AtomicU32>,
+    /// The program ended these, counted from 1.
+    ended: Arc<Mutex<Vec<u32>>>,
 }
 
 impl Way {
@@ -1380,31 +1736,44 @@ impl Way {
         let (to, state) = (socket(&screen.display), Arc::new(AtomicU32::new(state)));
         let made = Arc::new(AtomicU32::new(0));
         let (now, count) = (Arc::clone(&state), Arc::clone(&made));
+        let ended = Arc::new(Mutex::new(Vec::new()));
+        let ends_here = Arc::clone(&ended);
         std::thread::spawn(move || {
             while now.load(Ordering::SeqCst) == Self::FULL {
                 sleep(ms(1));
             }
             for client in listener.incoming() {
                 let client = client.expect("a program");
-                count.fetch_add(1, Ordering::SeqCst);
+                let number = count.fetch_add(1, Ordering::SeqCst) + 1;
                 let server = UnixStream::connect(&to).expect("the display");
                 let ends = (
                     client.try_clone().expect("clone"),
                     server.try_clone().expect("clone"),
                 );
-                Self::carry(client, server, Self::OPEN, Arc::clone(&now));
+                let program = Self::carry(client, server, Self::OPEN, Arc::clone(&now));
                 Self::carry(ends.1, ends.0, Self::DEAF, Arc::clone(&now));
+                let ended = Arc::clone(&ends_here);
+                std::thread::spawn(move || {
+                    let _ = program.join();
+                    ended.lock().expect("the list").push(number);
+                });
             }
         });
         Self {
             display,
             state,
             made,
+            ended,
         }
     }
 
     /// `passes`: the state in which this direction is open, too.
-    fn carry(mut from: UnixStream, mut to: UnixStream, passes: u32, state: Arc<AtomicU32>) {
+    fn carry(
+        mut from: UnixStream,
+        mut to: UnixStream,
+        passes: u32,
+        state: Arc<AtomicU32>,
+    ) -> std::thread::JoinHandle<()> {
         std::thread::spawn(move || {
             let (mut part, mut greeting) = ([0; 65_536], None);
             while let Ok(n @ 1..) = from.read(&mut part) {
@@ -1427,7 +1796,11 @@ impl Way {
                 }
             }
             let _ = to.shutdown(std::net::Shutdown::Both);
-        });
+        })
+    }
+
+    fn has_ended(&self, number: u32) -> bool {
+        self.ended.lock().expect("the list").contains(&number)
     }
 
     fn made(&self) -> u32 {
@@ -1443,6 +1816,113 @@ impl Drop for Way {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(format!("/tmp/.X11-unix/X{}", &self.display[1..]));
     }
+}
+
+/// Nothing is known of it yet when the pointer comes.
+#[test]
+fn a_pointer_that_comes_to_a_display_that_stands_still_holds_nobody() {
+    if !mode_is("comes to one that stands still", "x11") {
+        return;
+    }
+    let desk = Desk::new();
+    desk.b.signal("-STOP");
+    goes_on(&desk.driven, || {
+        desk.a.put_pointer(WIDTH - 20, HEIGHT / 4);
+        for _ in 0..60 {
+            desk.a.move_by(30, 0);
+            sleep(ms(20));
+        }
+    });
+    // It came, was given up here, and is home.
+    assert_eq!(status(&desk.driven)["why"], "hangs");
+    desk.wait_home(ms(5_000));
+    desk.b.signal("-CONT");
+    common::wait_for("it can be controlled again", ms(20_000), || {
+        status(&desk.driven)["backend"] == "x11"
+    });
+    desk.drive();
+}
+
+/// The display tells of each movement meanwhile, but answers nothing.
+#[test]
+fn the_way_home_while_the_mouse_moves_holds_nobody() {
+    if !mode_is("home while it moves", "x11") {
+        return;
+    }
+    let desk = Desk::new();
+    desk.drive_far();
+    desk.a.conn.grab_server().expect("hold");
+    desk.a.conn.sync().expect("sync");
+    goes_on(&desk.driver, || {
+        std::thread::scope(|scope| {
+            scope.spawn(|| desk.driver.run_cli(&["pause", "on"]));
+            desk.move_a_lot(6_000);
+        });
+    });
+    desk.a.conn.ungrab_server().expect("let go");
+    desk.a.conn.sync().expect("sync");
+    wait_until("free", || desk.a.grabbed() == FREE);
+}
+
+/// The other computer does not wait for the display here: it hears at once that the pointer is home.
+#[test]
+fn the_way_home_from_a_display_that_stands_still_holds_nobody() {
+    if !mode_is("home from one that stands still", "x11") {
+        return;
+    }
+    let desk = Desk::new();
+    desk.drive_far();
+    desk.a.key(KEY_A, true);
+    wait_until("A is held", || desk.b.keys_held() == [KEY_A]);
+    desk.a.signal("-STOP");
+    goes_on(&desk.driver, || {
+        std::thread::scope(|scope| {
+            // It answers when the display has been given up.
+            scope.spawn(|| desk.driver.run_cli(&["pause", "on"]));
+            let start = Instant::now();
+            wait_until("A is let go there", || desk.b.keys_held().is_empty());
+            assert!(start.elapsed() < ms(2_500), "{:?}", start.elapsed());
+        });
+    });
+    desk.a.signal("-CONT");
+    desk.a.key(KEY_A, false);
+    desk.driver.run_cli(&["pause", "off"]);
+    connect_again(&desk.driver, &desk.driven);
+    common::wait_for("it watches again", ms(20_000), || {
+        status(&desk.driver)["capture"] == "x11"
+    });
+    desk.a.wait_free();
+    desk.drive();
+    assert!(desk.b.keys_held().is_empty());
+}
+
+/// Somebody takes the right away while a key is down, and turns off what watches the mouse, too.
+#[test]
+fn the_end_at_a_display_that_stands_still_holds_nobody() {
+    if !mode_is("the end at one that stands still", "x11") {
+        return;
+    }
+    let desk = Desk::new();
+    let (driver, driven) = (&desk.driver, &desk.driven);
+    desk.drive_far();
+    desk.a.key(KEY_A, true);
+    wait_until("A is held", || desk.b.keys_held() == [KEY_A]);
+    has_asked_for_the_device(driven);
+    desk.b.signal("-STOP");
+    goes_on(driven, || {
+        driven.run_cli(&["deny", &driver.device_id, "be-controlled"]);
+    });
+    desk.b.signal("-CONT");
+    wait_until("A is let go", || desk.b.keys_held().is_empty());
+    desk.a.key(KEY_A, false);
+
+    // Here it only watches.
+    desk.wait_home(ms(5_000));
+    desk.a.signal("-STOP");
+    goes_on(driver, || {
+        driver.run_cli(&["deny", &driven.device_id, "control"]);
+    });
+    desk.a.signal("-CONT");
 }
 
 /// The display goes on, and stands still again before Weave could let go of the key.
@@ -1465,14 +1945,9 @@ fn a_display_that_stands_still_twice_does_not_keep_a_key_down() {
     desk.a.key(KEY_A, false);
 
     way.is(Way::GREETS);
-    let again = || desk.driven.stderr_text().contains("stands still again");
-    common::wait_for("it gives up again", ms(20_000), again);
-    // Before the next try the rest of the service has its turn.
-    let asked = Instant::now();
-    status(&desk.driven);
-    assert!(asked.elapsed() < ms(2_000), "{:?}", asked.elapsed());
+    common::wait_for("it tries again", ms(20_000), || way.made() > before);
+    goes_on(&desk.driven, || ());
     assert_eq!(desk.b.keys_held(), [KEY_A]);
-    assert!(way.made() > before);
     way.is(Way::OPEN);
     common::wait_for("it can be controlled again", ms(20_000), || {
         status(&desk.driven)["backend"] == "x11"
@@ -1657,6 +2132,57 @@ fn a_copy_that_waits_for_the_display_goes_with_the_right() {
     watcher.hears("clipboard");
     assert_eq!(owner(), x11rb::NONE, "the right is gone");
     second.send(&Packet::clipboard("from the other one"));
+    wait_until("it is copied", || owner() != x11rb::NONE);
+}
+
+/// It came while the display stood still, and got lost. Its device sends it again.
+#[cfg(feature = "clipboard")]
+#[test]
+fn a_picture_that_got_lost_can_be_sent_again() {
+    if !mode_is("a picture is sent again", "x11") {
+        return;
+    }
+    let screen = Screen::new();
+    let way = Way::to(&screen);
+    let port = common::free_ports(5);
+    let daemon = DaemonGuard::start(DaemonOptions {
+        x_display: Some(way.display.clone()),
+        payload_port_min: Some(port),
+        payload_port_max: Some(port + 4),
+        allow: &["clipboard"],
+        ..DaemonOptions::default()
+    });
+    let backend = || {
+        let answer = daemon.ipc_call("clipboard", json!({}));
+        answer.result.expect("status")["backend"].clone()
+    };
+    let peer = RawLinkPeer::connect_and_pair(&daemon, &"7".repeat(32), "Copies");
+    wait_until("it is there", || backend() == "x11");
+    let picture = || {
+        let png = include_bytes!("fixtures/tiny.png").to_vec();
+        let sent = peer.offer_payload("1.png", png, port);
+        sent.join().expect("it was fetched");
+    };
+    way.is(Way::CLOSED);
+    // Until there is no more room on the way to the display.
+    let made = way.made();
+    common::wait_for("it gives the display up", ms(30_000), || {
+        (0..200).for_each(|i| peer.send(&Packet::clipboard(&format!("text {i}"))));
+        way.made() > made
+    });
+    picture();
+    sleep(ms(500));
+    way.is(Way::OPEN);
+    let clipboard = screen.conn.intern_atom(false, b"CLIPBOARD").expect("ask");
+    let clipboard = clipboard.reply().expect("an answer").atom;
+    let owner = || {
+        let owner = screen.conn.get_selection_owner(clipboard).expect("ask");
+        owner.reply().expect("an answer").owner
+    };
+    // What had been on the way ends with the old connection.
+    sleep(ms(1_000));
+    wait_until("the clipboard is empty", || owner() == x11rb::NONE);
+    picture();
     wait_until("it is copied", || owner() != x11rb::NONE);
 }
 

@@ -85,7 +85,7 @@ impl Program {
 
     fn try_open(&self) -> Option<Open> {
         // SAFETY: The window is ours.
-        (unsafe { OpenClipboard(self.0) } != 0).then_some(Open)
+        (unsafe { OpenClipboard(self.0) } != 0).then(|| Open)
     }
 
     fn open(&self) -> Open {
@@ -791,8 +791,16 @@ fn an_owner_that_never_answers_blocks_nobody() {
     let (go_on, hangs) = promised_by_one_that_hangs();
     let program = Program::new();
     let deadline = Instant::now() + Duration::from_secs(2);
+    // Windows itself has it for less than 1 ms after a copy, on a busy computer perhaps for some more: a few
+    // refusals. The daemon waits 200 ms for the one that hangs, and must not have it open meanwhile: about 40.
+    let mut refused = 0;
     while Instant::now() < deadline {
-        assert!(program.try_open().is_some(), "the daemon keeps it open");
+        refused = if program.try_open().is_some() {
+            0
+        } else {
+            refused + 1
+        };
+        assert!(refused < 16, "the daemon keeps it open");
         thread::sleep(Duration::from_millis(5));
     }
     let start = Instant::now();

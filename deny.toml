@@ -14,6 +14,11 @@ yanked = "deny"
 unsound = "all"
 # `unmaintained` keeps its default, which counts only what we depend on ourselves. Below that are chrono,
 # pin-utils and ttf-parser (from Slint) and parts of zbus, and nothing we can change brings others.
+ignore = [
+  # Repaired in zbus 6.9, but Slint needs 5. The service has its own reader (`dbus.rs`), which leaves out a message that
+  # zbus cannot read. In the app, one dialog can end without what was chosen, and it can stop to follow dark and light.
+  { id = "RUSTSEC-2026-0724", reason = "goes when Slint takes zbus 6" },
+]
 
 [bans]
 multiple-versions = "warn"

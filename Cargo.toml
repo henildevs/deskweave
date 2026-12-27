@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/deskweave-core", "crates/deskweave", "crates/deskweave-ui"]
+members = ["crates/deskweave-core", "crates/deskweave", "crates/deskweave-media", "crates/deskweave-ui"]
 # Without the window: built together, Cargo would give the daemon the features that Slint wants from
 # `zbus`, and it would grow by 142 KiB. So the window is always a command of its own: `-p deskweave-ui`.
 default-members = ["crates/deskweave-core", "crates/deskweave"]
@@ -28,6 +28,8 @@ trim-paths = "object"
 # the mouse need no more processor time than with all of them fast.
 [profile.release.package]
 ring.opt-level = 3
+# Packs and unpacks the pictures of the screen. Only `deskweave-media` has it.
+lz4_flex.opt-level = 3
 
 # The window: all small, which saves 1.6 MB. Sending files still takes about 100 ms of processor time in 10 s.
 [profile.window]

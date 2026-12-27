@@ -955,7 +955,7 @@ impl KvmManager {
         if let Some((clicks, _)) = carried
             && !self.sending.capture.still_held(clicks)
         {
-            self.sending.capture.stop(edge, position);
+            self.sending.capture.stop(edge, position).await;
             self.close_unused_lane();
             return Err("the button was let go".into());
         }
@@ -1041,7 +1041,7 @@ impl KvmManager {
         let leave = Packet::kvm(packet::TYPE_KVM_LEAVE, d.drive.route(), json!({}));
         self.send_tls(&d.device, leave);
         let position = position.unwrap_or(d.position);
-        self.sending.capture.stop(d.edge, position);
+        self.sending.capture.stop(d.edge, position).await;
         self.sending.crossing.arrived(Some(d.edge), Instant::now());
         self.sending.locked = false;
         self.mark();
