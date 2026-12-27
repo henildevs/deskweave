@@ -731,7 +731,12 @@ export component SightView inherits Rectangle {
             alignment: center;
             horizontal-stretch: 1;
             Naming { text: root.sight.title; ink: root.on; lines: brief ? 2 : 3; }
-            if root.sight.text != "" && !brief: Small { text: root.sight.text; ink: root.on; }
+            // The name stands here, too, and must not push the page away.
+            if root.sight.text != "" && !brief: Small {
+                text: root.sight.text;
+                ink: root.on;
+                height: Math.min(self.preferred-height, self.font-size * 4 * 1.45);
+            }
         }
         VerticalLayout {
             alignment: center;

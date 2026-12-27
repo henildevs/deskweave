@@ -1289,7 +1289,7 @@ fn with_names_that_hurt(sizes: &[(u32, u32)]) {
                 let mut c = open_this(situation, &known, &open, Theme::Light, size);
                 c.what += &format!(" with {name:?}");
                 if let Some(folder) = std::env::var_os("PICTURES")
-                    && ["code", "forget", "phone-steps"].contains(situation)
+                    && ["code", "forget", "phone-steps", "screen-sign"].contains(situation)
                 {
                     let n = names.iter().position(|n| n == name).unwrap();
                     let file = format!("name-{n}-{situation}-{}x{}.png", size.0, size.1);

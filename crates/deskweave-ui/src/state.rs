@@ -919,7 +919,8 @@ fn one(known: &Known, device: &Device) -> Part {
         }
     }
     let sight = known.sight.as_ref();
-    if sight.is_some_and(|it| it.device == device.id) {
+    // Who sees this screen stands above every page, where it does not scroll away.
+    if sight.is_some_and(|it| it.device == device.id && !it.shows) {
         part.said.sight = known.sight_says();
     } else if sight.is_none() && is("screen-show") == Some(Switch::On) {
         part.said.see = on("ask", press(w::SEE_SCREEN, Act::Sight));
