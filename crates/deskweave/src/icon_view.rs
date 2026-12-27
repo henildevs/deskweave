@@ -38,9 +38,8 @@ pub struct View {
     pub connected: Vec<String>,
     /// "home", or with the name of the other device "driving" or "driven".
     pub pointer: (&'static str, String),
-    /// Who sees this screen, and since when.
     #[cfg(feature = "screen")]
-    pub seen_by: Option<(String, Option<String>)>,
+    pub seen_by: Option<Looker>,
     /// The number of each transfer, the name of the device, and whether it comes from there.
     pub moving: Vec<(u64, String, bool)>,
     /// Whether there is a window to open.
@@ -135,6 +134,15 @@ impl Told {
     }
 }
 
+/// Who sees this screen, and since when.
+#[cfg(feature = "screen")]
+#[derive(Clone, Debug, PartialEq)]
+pub struct Looker {
+    pub device: String,
+    pub name: String,
+    pub since: Option<String>,
+}
+
 /// What the user wants.
 #[derive(Debug, PartialEq)]
 pub enum Press {
@@ -142,8 +150,9 @@ pub enum Press {
     #[cfg(target_os = "linux")]
     AskAgain,
     Stop(u64),
+    /// To whom [`stop_showing`] has given this number.
     #[cfg(feature = "screen")]
-    StopShowing,
+    StopShowing(i32),
     Pause(bool),
     Open,
     Quit,
@@ -186,13 +195,18 @@ impl View {
         let device = &self.pointer.1;
         let mut items = Vec::new();
         #[cfg(feature = "screen")]
-        if let Some((name, since)) = &self.seen_by {
+        if let Some(Looker {
+            device,
+            name,
+            since,
+        }) = &self.seen_by
+        {
             items.push(Item::text(SEEN, format!("{name} sees this screen")));
             if let Some(since) = since {
                 items.push(Item::text(SINCE, format!("Since {since}")));
             }
             items.push(Item::line(LINES_OF_SEEN[0]));
-            items.push(Item::button(STOP_SHOWING, "Stop showing it"));
+            items.push(Item::button(stop_showing(device), "Stop showing it"));
             items.push(Item::line(LINES_OF_SEEN[1]));
         }
         let is_away = !self.paused && self.pointer.0 == "driving";
@@ -266,10 +280,19 @@ const SEEN: i32 = 11;
 #[cfg(feature = "screen")]
 const SINCE: i32 = 12;
 #[cfg(feature = "screen")]
-const STOP_SHOWING: i32 = 13;
-#[cfg(feature = "screen")]
 const LINES_OF_SEEN: [i32; 2] = [14, 15];
 const FIRST_STOP: u64 = 100;
+#[cfg(feature = "screen")]
+const FIRST_STOP_SHOWING: i32 = 1 << 30;
+
+/// The entry that ends the look of this device. Always the same number, so that a click on an old menu still means the
+/// device that the menu named.
+// ponytail: two devices with one number are stopped together, which is one case in half a billion.
+#[cfg(feature = "screen")]
+pub fn stop_showing(device: &str) -> i32 {
+    let mix = |mix: i32, b: u8| mix.wrapping_mul(31).wrapping_add(b.into());
+    FIRST_STOP_SHOWING + (device.bytes().fold(0, mix) & (FIRST_STOP_SHOWING / 2 - 1))
+}
 
 #[cfg_attr(any(target_os = "macos", test), derive(Serialize, Deserialize))]
 #[derive(Clone, Debug, PartialEq)]
@@ -313,6 +336,11 @@ impl Item {
 
 /// What a click on this number asks for, if the menu offers it now.
 pub fn press(items: &[Item], id: i32) -> Option<Press> {
+    // Also a moment later: "Always" must not outlive it.
+    #[cfg(feature = "screen")]
+    if id >= FIRST_STOP_SHOWING {
+        return Some(Press::StopShowing(id));
+    }
     let item = items.iter().find(|item| item.id == id)?;
     if !item.enabled {
         return None;
@@ -325,8 +353,6 @@ pub fn press(items: &[Item], id: i32) -> Option<Press> {
         GO_ON => Press::Pause(false),
         OPEN => Press::Open,
         QUIT => Press::Quit,
-        #[cfg(feature = "screen")]
-        STOP_SHOWING => Press::StopShowing,
         stop => Press::Stop(u64::try_from(stop).ok()?.checked_sub(FIRST_STOP)?),
     })
 }
@@ -861,14 +887,21 @@ mod tests {
     #[test]
     fn who_sees_this_screen_stands_first_and_can_be_stopped() {
         let mut view = View {
-            seen_by: Some(("MacBook".to_owned(), Some("10:38".to_owned()))),
+            seen_by: Some(Looker {
+                device: "b".repeat(32),
+                name: "MacBook".to_owned(),
+                since: Some("10:38".to_owned()),
+            }),
             pointer: ("driving", "Desk".to_owned()),
             ..View::default()
         };
         assert_eq!(view.state(), State::Seen);
         let first = ["MacBook sees this screen", "Since 10:38", "Stop showing it"];
         assert_eq!(labels(&view)[..3], first);
-        assert_eq!(press(&view.menu(), STOP_SHOWING), Some(Press::StopShowing));
+        let id = stop_showing(&"b".repeat(32));
+        assert!(view.menu().iter().any(|item| item.id == id));
+        assert_eq!(press(&view.menu(), id), Some(Press::StopShowing(id)));
+        assert_ne!(stop_showing(&"c".repeat(32)), id);
         // What was there before is there now, too.
         assert_eq!(
             labels(&view)[3..5],
@@ -877,10 +910,11 @@ mod tests {
         let ids: std::collections::BTreeSet<i32> = view.menu().iter().map(|item| item.id).collect();
         assert_eq!(ids.len(), view.menu().len());
         // No time rather than a wrong one.
-        view.seen_by = Some(("MacBook".to_owned(), None));
+        view.seen_by.as_mut().expect("somebody").since = None;
         assert_eq!(labels(&view)[..2], [first[0], first[2]]);
+        // A menu that is still open names who has just gone.
         view.seen_by = None;
-        assert_eq!(press(&view.menu(), STOP_SHOWING), None);
+        assert_eq!(press(&view.menu(), id), Some(Press::StopShowing(id)));
     }
 
     #[test]

@@ -341,10 +341,10 @@ on_the_clock! {
         sleep(s(3600)).await;
         assert_eq!(t.stage(), "on");
 
-        t.screen.stop_session(LAPTOP, 6);
-        t.screen.stop_session(OTHER, 7);
+        t.screen.close(LAPTOP, 7);
+        drop(t.screen.stop_device(OTHER));
         assert_eq!(t.stage(), "on", "that was another one");
-        t.screen.stop_showing();
+        drop(t.screen.stop_device(LAPTOP));
         assert_eq!(t.sent(), [r#"end "stopped" 60"#]);
         assert_eq!((t.stage().as_str(), t.why().as_str()), ("ends", "stopped"));
         assert!(t.screen.seen_by().is_some(), "it may still take pictures");
@@ -662,6 +662,70 @@ on_the_clock! {
 }
 
 on_the_clock! {
+    /// Between what somebody saw and the press the session may have ended, and the next one begun.
+    async fn stop_counts_also_when_it_comes_late(t) {
+        let sees = |t: &Table| t.registry.borrow().trust.get(LAPTOP).expect("paired").always_sees;
+        for (number, late, sent) in [
+            (10, "ends", vec![]),
+            (20, "none", vec![]),
+            (30, "starts", vec![r#"asking"#, r#"no "stopped" 60"#]),
+        ] {
+            drop(t.registry.borrow_mut().trust.set_always(LAPTOP, true));
+            t.is_asked(number).await;
+            let program = t.program();
+            assert_eq!(t.stage(), "starts");
+            t.looks(json!({ "do": "end", "number": number, "why": "closed" })).await;
+            if late != "ends" {
+                sleep(s(2)).await;
+            }
+            t.sent();
+            if late == "starts" {
+                t.is_asked(number + 1).await;
+            }
+            assert_eq!(t.stage(), late);
+            // Pressed twice it is still one stop.
+            drop(t.screen.stop_device(LAPTOP));
+            drop(t.screen.stop_device(LAPTOP));
+            assert!(!sees(&t), "{late}");
+            assert_eq!(t.sent(), sent);
+            drop(program);
+            sleep(s(2)).await;
+            t.is_asked(number + 2).await;
+            assert_eq!((t.stage().as_str(), t.sent()), ("none", vec![r#"no "stopped" 58"#.to_owned()]));
+            sleep(s(4000)).await;
+        }
+        // Our own look at it goes on.
+        t.screen.ask(LAPTOP, view()).expect("asks");
+        drop(t.screen.stop_device(LAPTOP));
+        assert_eq!(t.stage(), "asked");
+        t.screen.close(LAPTOP, 1);
+        assert_eq!(t.stage(), "none");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_other_end_shortens_the_wait_after_a_no() {
+    let mut state = State::default();
+    for wait in [60, 120, 240, 480, 960, 1920, 3600] {
+        state.rest(LAPTOP, "no");
+        assert_eq!(state.rests(LAPTOP), Some(wait));
+        sleep(s(wait)).await;
+    }
+    state.rest(LAPTOP, "closed");
+    assert_eq!(
+        (state.rests(LAPTOP), state.rests[LAPTOP].why),
+        (Some(3600), "no")
+    );
+    // A stop counts more than an end that nobody here has chosen.
+    state.rest(OTHER, "closed");
+    state.rest(OTHER, "stopped");
+    assert_eq!(
+        (state.rests(OTHER), state.rests[OTHER].why),
+        (Some(60), "stopped")
+    );
+}
+
+on_the_clock! {
     /// Asked without end it got a new session every second.
     async fn stop_is_not_now_also_after_always(t) {
         for (number, wait) in [(1, 60), (2, 120)] {
@@ -671,7 +735,7 @@ on_the_clock! {
             assert_eq!(t.stage(), "starts");
             // A yes ended the waiting of before.
             let wait = if number == 2 { 60 } else { wait };
-            let saving = t.screen.stop_session(LAPTOP, number);
+            let saving = t.screen.stop_device(LAPTOP);
             saving.expect("no always").wait().expect("saved");
             assert!(!t.registry.borrow().trust.get(LAPTOP).expect("paired").always_sees);
             assert_eq!(t.sent(), ["asking".to_owned(), format!("no \"stopped\" {wait}")]);
@@ -926,7 +990,7 @@ async fn stop_works_within_a_second() {
         sleep(ms(1)).await;
         let _program = t.is_seen(1).await;
         let since = std::time::Instant::now();
-        t.screen.stop_session(LAPTOP, 1);
+        drop(t.screen.stop_device(LAPTOP));
         while t.stage() != "none" {
             sleep(ms(5)).await;
         }

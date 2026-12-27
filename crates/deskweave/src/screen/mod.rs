@@ -302,7 +302,16 @@ impl State {
         let now = Instant::now();
         let before = self.rests.get(device);
         let before = before.filter(|rest| now < rest.until + LONGEST_REST);
-        let time = before.map_or(least, |rest| (rest.time * 2).clamp(least, longest));
+        let (time, why) = match before {
+            None => (least, why),
+            // Two presses are one no.
+            Some(rest) if rest.until > now && rest.time >= least => (rest.time, rest.why),
+            Some(rest) => match (rest.time * 2).clamp(least, longest) {
+                time if time > rest.time => (time, why),
+                // What ends in another way does not shorten the wait after a no.
+                _ => (rest.time, rest.why),
+            },
+        };
         let until = now + time;
         self.rests
             .insert(device.to_owned(), Rest { until, time, why });
@@ -805,34 +814,40 @@ impl Screen {
         }
     }
 
-    /// A person at this computer ends it, at either side. Gives back what is still to be saved.
-    pub fn stop_session(&self, device: &str, number: u64) -> Option<Saving> {
-        let mut state = self.state.borrow_mut();
-        if state.session(device, number, false).is_some() {
-            drop(state);
+    /// A person here looks no longer.
+    pub fn close(&self, device: &str, number: u64) {
+        let is_it = (self.state.borrow_mut())
+            .session(device, number, false)
+            .is_some();
+        if is_it {
             self.end("closed", true);
-            return None;
         }
-        let seen = state.session(device, number, true)?.seen;
-        // It means "not now", so "Always" is over, too, and the next question waits as after a no.
-        if seen {
-            state.rest(device, "stopped");
-        }
-        drop(state);
-        let saving = self.registry.borrow_mut().trust.set_always(device, false);
-        self.changes.mark(changes::DEVICES);
-        self.end(if seen { "stopped" } else { "no" }, true);
-        saving
     }
 
-    /// In the menu of the icon.
-    pub fn stop_showing(&self) {
-        let state = self.state.borrow();
-        let now = state.now.as_ref().filter(|s| s.seen);
-        if let Some((device, number)) = now.map(|s| (s.device.clone(), s.number)) {
-            drop(state);
-            drop(self.stop_session(&device, number));
+    /// A person at this computer lets `device` see it no longer. That means "not now": "Always" is over, too, and the next
+    /// question waits as after a no. It goes by the device alone, as the session that was meant may have ended just before,
+    /// and with "Always" the next one may have begun. Gives back what is still to be saved.
+    pub fn stop_device(&self, device: &str) -> Option<Saving> {
+        let saving = self.registry.borrow_mut().trust.set_always(device, false);
+        self.changes.mark(changes::DEVICES);
+        let mut state = self.state.borrow_mut();
+        let now = state.now.as_ref();
+        let now = now.filter(|s| s.shows && s.device == device && s.stage != Stage::Ends);
+        match now.map(|s| s.seen) {
+            // To its question that is a no.
+            Some(false) => {
+                drop(state);
+                self.end("no", true);
+            }
+            seen => {
+                state.rest(device, "stopped");
+                drop(state);
+                if seen.is_some() {
+                    self.end("stopped", true);
+                }
+            }
         }
+        saving
     }
 
     /// The one way in which a session ends. `tell`: the other computer does not know it yet.
