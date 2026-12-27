@@ -512,10 +512,11 @@ fn says_where_it_is(d: &DaemonGuard, id: &str) -> TcpListener {
 
 /// It is lost once more, and this is our connection to it. That waits for as long as the stream is kept, up to 5 s.
 fn next_call(d: &DaemonGuard, peer: &mut RawLinkPeer, ear: &UdpSocket) -> std::net::TcpStream {
-    let there = TcpListener::bind(ear.local_addr().expect("address")).expect("listen");
-    there.set_nonblocking(true).expect("nonblocking");
     peer.connect_again(d);
     lose(peer);
+    // Not before: on a slow computer a call after the loss before this one would wait here, and come too early.
+    let there = TcpListener::bind(ear.local_addr().expect("address")).expect("listen");
+    there.set_nonblocking(true).expect("nonblocking");
     let mut call = None;
     common::wait_for("a call", Duration::from_secs(20), || {
         call = there.accept().ok();
