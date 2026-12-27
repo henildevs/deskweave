@@ -82,7 +82,10 @@ impl Desk {
         let screen = &self.all["screen"];
         if screen["now"].is_object() {
             self.ended = None;
-        } else if was.is_object() && screen["last"].is_object() && screen["last"] != was["last"] {
+        } else if screen["last"].is_object()
+            // The reason comes first, while the programs still end. A short one is not seen before.
+            && (was["now"].is_object() || was.is_object() && screen["last"] != was["last"])
+        {
             let last = screen["last"].clone();
             // Until somebody can ask again, or has read it.
             let time = Duration::from_secs(last["again"].as_u64().unwrap_or(0)).max(WARNED);
@@ -124,8 +127,10 @@ mod tests {
         view(&desk.known(), &desk.shown())
     }
     fn last(desk: &mut Desk, why: &str, shows: bool, again: Option<u64>) {
-        let last =
-            json!({ "number": 7, "device": "b", "shows": shows, "why": why, "again": again });
+        let mut last = json!({ "number": 7, "device": "b", "shows": shows, "why": why });
+        if let Some(again) = again {
+            last["again"] = json!(again);
+        }
         desk.hears("screen", json!({ "now": null, "last": last }));
     }
 
@@ -285,6 +290,32 @@ mod tests {
             desk.known().ended.is_none(),
             "it was over before the app was opened"
         );
+        // Who said what, and nobody is blamed for a no that nobody said.
+        for (why, again, title, text) in [
+            (
+                "no",
+                Some(60),
+                "laptop said no",
+                "You can ask again in a minute.",
+            ),
+            (
+                "stopped",
+                Some(240),
+                "laptop stopped it",
+                "You can ask again in 4 minutes.",
+            ),
+            ("stopped", None, "laptop does not show it any more", ""),
+            (
+                "no_answer",
+                Some(3600),
+                "Nobody at laptop answered",
+                "You can ask again in an hour.",
+            ),
+        ] {
+            let said = w::ended(why, "laptop", false, false, again).expect("it is told");
+            let plain = said.0.replace(['\u{2068}', '\u{2069}'], "");
+            assert_eq!((&*plain, &*said.1), (title, text));
+        }
         for (why, shows, is_told) in [
             ("closed", false, false),
             ("stopped", false, true),
@@ -297,6 +328,11 @@ mod tests {
             ("something_new", false, true),
         ] {
             let mut desk = with("on", json!({ "shows": shows }));
+            let mut ends = desk.all["screen"].clone();
+            ends["now"]["stage"] = json!("ends");
+            ends["last"] = json!({ "number": 7, "device": "b", "shows": shows, "why": why });
+            desk.hears("screen", ends);
+            assert!(desk.known().ended.is_none(), "it has not ended yet");
             last(&mut desk, why, shows, None);
             assert_eq!(desk.known().ended.is_some(), is_told, "{why}");
         }

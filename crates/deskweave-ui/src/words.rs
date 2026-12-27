@@ -1168,8 +1168,8 @@ pub fn ended(
         ),
         "off" => (format!("{it} does not allow it"), "Turn it on there first."),
         "no_sign" => (
-            format!("{it} could not ask"),
-            concat!("Open ", name!(), " there, then try again."),
+            format!(concat!(name!(), " is closed on {}"), it),
+            "Open it there, then try again.",
         ),
         "nothing_to_show" => (format!("{it} cannot show its screen"), ""),
         "no_view" => ("This computer cannot show the picture".into(), ""),
