@@ -260,7 +260,8 @@ impl Coder {
     /// that one has gone out, the new one takes its place.
     ///
     /// What goes out comes from our own copy. Only a tile that scrolled is read twice, to compare and to keep it: if somebody
-    /// writes into the frame in between, the view has it wrong until it changes again, and nothing worse.
+    /// writes into the frame in between, the view has it wrong until it changes again, and so has what is copied from it.
+    /// Nothing worse.
     pub fn offer(&mut self, now: Instant, frame: Frame<'_>, changed: &[Rect]) -> Offer {
         if !self.is_free() {
             self.missed = true;
