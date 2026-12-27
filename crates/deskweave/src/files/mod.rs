@@ -1616,6 +1616,12 @@ impl Files {
         let (mut bytes, mut end) = (0, None);
         let is_file = matches!(arriving, Arriving::File(_));
         let mut said_busy = Instant::now();
+        let mut wait = self.limits.timeout;
+        if !is_file {
+            // After a break the sender counts a folder once more, and only behind our answer: it must not send what
+            // somebody has put there meanwhile. It waits as long for our disk.
+            wait = wait.max(self.folder_wait);
+        }
         let mut arrived = |n: u64| {
             bytes += n;
             if let Some(batch) = self.state.borrow_mut().batch(transfer) {
@@ -1626,13 +1632,14 @@ impl Files {
         loop {
             while end.is_none() && buffer.len() < buffer.capacity() {
                 let read = stream.read_buf(&mut buffer);
-                match tokio::time::timeout(self.limits.timeout, read).await {
+                match tokio::time::timeout(wait, read).await {
                     Ok(Ok(0)) => end = Some(true),
                     Ok(Ok(n)) if is_file => arrived(n as u64),
                     Ok(Ok(_)) => {}
                     // An error, or silence.
                     Ok(Err(_)) | Err(_) => end = Some(false),
                 }
+                wait = self.limits.timeout;
             }
             if !buffer.is_empty() {
                 let content;
