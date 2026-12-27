@@ -85,6 +85,9 @@ pub enum FilesEvent {
         packet: Packet,
         /// When it came: before or after files were let go here.
         at: Instant,
+        /// The link that it came on says that the sender waits until a file is saved. That link can be gone when somebody
+        /// looks at the packet.
+        is_awaited: bool,
     },
     /// The device may not send us files any more, or not get any. Also when it is unpaired.
     NotAllowed {
@@ -1122,11 +1125,15 @@ impl Registry {
             }
             packet::TYPE_SHARE | packet::TYPE_SHARE_UPDATE | packet::TYPE_FOLDER => {
                 if let (Some(tx), Some(peer_ip)) = (&self.files_tx, peer_ip) {
+                    let device = self.devices.get(device_id);
+                    let lists =
+                        |d: &DeviceEntry| d.outgoing_capabilities.contains(packet::TYPE_SAVED);
                     let _ = tx.send(FilesEvent::Packet {
                         device_id: device_id.to_owned(),
                         peer_ip,
                         packet: pkt,
                         at: Instant::now(),
+                        is_awaited: device.is_some_and(lists),
                     });
                 } else {
                     debug!("files: ignoring a packet from {device_id}, files are off");
