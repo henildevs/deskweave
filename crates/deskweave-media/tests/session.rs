@@ -199,7 +199,12 @@ async fn pictures_arrive_until_somebody_stops_them() {
         let port = view.port;
         introduce(&mut show, &mut view, port).await;
         are_connected(&mut show, &mut view).await;
-        view.sees("ten letters", 10 * SECOND, |seen| seen.len() >= 10)
+        let is_there = |seen: &[String]| {
+            let has = |start| seen.iter().any(|line| line.starts_with(start));
+            has("Shape(Shape { width: 2, height: 1, hot_x: 1, ") && has("Place(Some((3, 4)))")
+        };
+        view.sees("the pointer", 10 * SECOND, is_there).await;
+        view.sees("ten letters", 10 * SECOND, |seen| seen.len() >= 12)
             .await;
         let (one, other) = match stopped {
             Role::Show => (&mut show, &mut view),
@@ -346,11 +351,12 @@ async fn when_the_cable_is_pulled_the_picture_is_old_and_then_it_ends() {
     let net = Net::between(show.port, view.port, None);
     introduce(&mut show, &mut view, net.port).await;
     are_connected(&mut show, &mut view).await;
-    view.sees("the picture", 10 * SECOND, |seen| !seen.is_empty())
+    view.sees("the picture", 10 * SECOND, |seen| seen.len() >= 3)
         .await;
     // At rest nothing is missing. The cable is pulled between two PINGs.
     tokio::time::sleep(12 * SECOND + SECOND / 2).await;
-    assert_eq!(view.seen().len(), 1, "{:?}", view.seen());
+    // The picture, and the shape and the place of the pointer.
+    assert_eq!(view.seen().len(), 3, "{:?}", view.seen());
     net.is_cut.store(true, Ordering::Relaxed);
     let cut = Instant::now();
     view.sees("it is old", 9 * SECOND, |seen| {

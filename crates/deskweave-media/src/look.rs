@@ -18,7 +18,7 @@ use tokio::time::sleep;
 use crate::end::End;
 use crate::keys::Mine;
 use crate::line::{Mouth, Orders};
-use crate::message::{FromShow, FromView, HEAD, Note};
+use crate::message::{FromShow, FromView, HEAD, Note, Pointer};
 use crate::show::{Never, last_order};
 use crate::tiles::part_number;
 use crate::way::{PARTS, answer};
@@ -29,6 +29,10 @@ const QUIET: Duration = Duration::from_secs(5);
 const LOOK: Duration = Duration::from_secs(1);
 /// Notes in a second.
 const NOTES: u32 = 4;
+/// News of the pointer in a second.
+const POINTERS: u32 = 200;
+/// So many of them wait for the view. Then the other end has to wait.
+const POINTERS_WAITING: usize = 8;
 /// Answers that wait to go out. Far more than there can be parts under way.
 const ANSWERS: usize = 1024;
 
@@ -38,6 +42,8 @@ pub enum News {
     /// The content of a part. While it is held, no other one can take its room.
     Part(Vec<u8>, OwnedSemaphorePermit),
     Note(Note),
+    /// Its place or its new shape. As with a part.
+    Pointer(Pointer, OwnedSemaphorePermit),
     /// Nothing comes any more, or it does again.
     Quiet(bool),
 }
@@ -164,18 +170,35 @@ async fn read_stream(
     if lasting.swap(true, Ordering::Relaxed) {
         return Err(End::Broken);
     }
-    let (mut second, mut count) = (Instant::now(), 0);
-    while let Ok(FromShow::Note) = FromShow::read(head) {
-        let mut byte = [0];
-        stream.read_exact(&mut byte).await.map_err(wrong)?;
+    let room = Arc::new(Semaphore::new(POINTERS_WAITING));
+    let (mut second, mut notes, mut pointers) = (Instant::now(), 0, 0);
+    loop {
         if second.elapsed() >= Duration::from_secs(1) {
-            (second, count) = (Instant::now(), 0);
+            (second, notes, pointers) = (Instant::now(), 0, 0);
         }
-        count += 1;
-        if count > NOTES {
+        let what = FromShow::read(head).map_err(|_| End::Broken)?;
+        let (count, most, length) = match what {
+            FromShow::Part(_) => break,
+            FromShow::Note => (&mut notes, NOTES, 1),
+            FromShow::Place(length) | FromShow::Shape(length) => (&mut pointers, POINTERS, length),
+        };
+        *count += 1;
+        if *count > most {
             break;
         }
-        tell(News::Note(Note::read(byte[0]).map_err(|_| End::Broken)?));
+        let mut content = vec![0; length];
+        stream.read_exact(&mut content).await.map_err(wrong)?;
+        let new = match what {
+            FromShow::Note => Note::read(content[0]).map(News::Note),
+            _ => {
+                let Ok(permit) = room.clone().acquire_owned().await else {
+                    break;
+                };
+                let new = what.pointer(&content);
+                new.map(|new| News::Pointer(new, permit))
+            }
+        };
+        tell(new.map_err(|_| End::Broken)?);
         stream.read_exact(&mut head).await.map_err(wrong)?;
     }
     Err(End::Broken)

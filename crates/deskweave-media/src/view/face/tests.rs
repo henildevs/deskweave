@@ -221,3 +221,47 @@ fn words_that_are_too_long_stay_inside() {
         face.draw(&scene, Some(&picture(300, 300)), &mut dots);
     }
 }
+
+#[test]
+fn the_other_pointer_lies_on_the_picture_and_nowhere_else() {
+    let mut white = picture(100, 52);
+    white.pixels.fill(0xff_ffff);
+    let mut scene = scene();
+    // Black, half black, nothing, and more colour than there can be.
+    scene.shape = Some(Shape {
+        width: 2,
+        height: 2,
+        hot_x: 1,
+        hot_y: 1,
+        pixels: vec![0xff00_0000, 0x8000_0000, 0, 0x00ff_00ff],
+    });
+    let (left, top) = (250, 48 + 150);
+    scene.pointer = Some((11, 21));
+    let at = drawn(&scene, Some(&white));
+    let seen = [(10, 20), (11, 20), (10, 21), (11, 21)].map(|(x, y)| at(left + x, top + y));
+    assert_eq!(seen, [0, 0x7f_7f7f, 0xff_ffff, 0xff_ffff]);
+    // At each edge it is cut off, and far away it is not there.
+    scene.shape.as_mut().expect("it is there").pixels = vec![0xff00_0000; 4];
+    for (x, y) in [
+        (0, 0),
+        (99, 51),
+        (100, 52),
+        (0, 52),
+        (100, 0),
+        (65535, 65535),
+    ] {
+        scene.pointer = Some((x, y));
+        let at = drawn(&scene, Some(&white));
+        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let (x, y) = (i32::from(x) - dx, i32::from(y) - dy);
+            let is_inside = (0..100).contains(&x) && (0..52).contains(&y);
+            if x < 200 {
+                let seen = at(left + x, top + y);
+                assert_eq!(seen, if is_inside { 0 } else { GROUND[0] }, "{x} {y}");
+            }
+        }
+    }
+    scene.pointer = None;
+    let at = drawn(&scene, Some(&white));
+    assert_eq!(at(left + 10, top + 20), 0xff_ffff);
+}

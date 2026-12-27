@@ -11,6 +11,7 @@ pub mod look;
 pub mod message;
 mod pace;
 mod process;
+mod screen;
 pub mod show;
 pub mod tiles;
 mod view;
@@ -24,6 +25,7 @@ pub use end::End;
 use keys::Mine;
 pub use line::Mouth;
 use look::{News, Say};
+pub use screen::open;
 pub use view::view;
 
 /// What the view needs, and the way to the network.

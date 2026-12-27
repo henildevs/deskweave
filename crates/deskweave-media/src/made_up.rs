@@ -11,8 +11,9 @@ use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use deskweave_core::screen_line::FromMedia;
+use deskweave_media::capture::Shape;
 use deskweave_media::look::{News, Say};
-use deskweave_media::message::FromView;
+use deskweave_media::message::{FromView, Pointer};
 use deskweave_media::show::Source;
 use deskweave_media::tiles::{Decoder, Frame, Picture, Rect};
 use deskweave_media::{End, View, run};
@@ -40,6 +41,7 @@ struct MadeUp {
     moves: Moves,
     number: u32,
     next: Instant,
+    has_pointed: bool,
     /// All that comes along while it scrolls.
     page: Vec<u8>,
     pixels: Vec<u8>,
@@ -65,6 +67,7 @@ impl MadeUp {
             moves,
             number: 0,
             next: Instant::now(),
+            has_pointed: false,
             pixels: page[..WIDTH * HEIGHT * 4].to_vec(),
             page,
             changed: vec![rect(0, 0, WIDTH, HEIGHT)],
@@ -123,7 +126,7 @@ fn clock() -> u32 {
 }
 
 impl Source for MadeUp {
-    fn wait(&mut self) -> Result<(), End> {
+    fn wait(&mut self) -> Result<bool, End> {
         let every = match self.moves {
             _ if self.number == 0 => Duration::ZERO,
             Moves::Typing => Duration::from_millis(100),
@@ -132,7 +135,7 @@ impl Source for MadeUp {
         };
         sleep((self.next + every).saturating_duration_since(Instant::now()));
         self.next = Instant::now();
-        Ok(())
+        Ok(true)
     }
 
     fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
@@ -154,6 +157,20 @@ impl Source for MadeUp {
         self.stamp();
         let frame = Frame::new(WIDTH as u16, HEIGHT as u16, 120, WIDTH * 4, &self.pixels);
         Ok((frame.expect("it fits"), &self.changed))
+    }
+
+    fn pointer(&mut self) -> Result<Vec<Pointer>, End> {
+        if std::mem::replace(&mut self.has_pointed, true) {
+            return Ok(Vec::new());
+        }
+        let shape = Shape {
+            width: 2,
+            height: 1,
+            hot_x: 1,
+            hot_y: 0,
+            pixels: vec![0xff00_0000, 0x8080_8080],
+        };
+        Ok(vec![Pointer::Shape(shape), Pointer::Place(Some((3, 4)))])
     }
 }
 
@@ -195,6 +212,9 @@ fn see_nothing(mut view: View, mut file: File) {
             }
             News::Quiet(is) => writeln!(file, "quiet {is}").expect("room on the disk"),
             News::Note(note) => writeln!(file, "{note:?}").expect("room on the disk"),
+            News::Pointer(new, _room) => {
+                writeln!(file, "{new:?}").expect("room on the disk");
+            }
             News::Connected => {}
         }
     }

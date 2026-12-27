@@ -14,7 +14,7 @@ use tokio::sync::mpsc::{Receiver, Sender, channel};
 use crate::end::End;
 use crate::keys::Mine;
 use crate::line::{Mouth, Orders};
-use crate::message::{FromView, part_head};
+use crate::message::{FromView, Pointer, part_head};
 use crate::pace::Pace;
 use crate::tiles::{Coder, Frame, Offer, Part, Rect};
 use crate::way::{Way, call, read_from_view};
@@ -24,10 +24,21 @@ const HIDDEN: Duration = Duration::from_secs(30);
 
 /// What takes the pictures. Its calls block, in a thread of their own.
 pub trait Source {
-    /// Waits until something may have changed since the last picture, and at the first call not at all.
-    fn wait(&mut self) -> Result<(), End>;
+    /// Waits until something may have changed since the last picture, and at the first call not at all. `false`: only the
+    /// pointer is new.
+    fn wait(&mut self) -> Result<bool, End>;
     /// The screen as it is now, and where it may be different from the picture before.
     fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End>;
+    /// What is new about the pointer, if it is not in the picture. Does not wait.
+    fn pointer(&mut self) -> Result<Vec<Pointer>, End> {
+        Ok(Vec::new())
+    }
+}
+
+/// What goes to the view, in this order.
+enum Out {
+    Part(Part),
+    Pointer(Pointer),
 }
 
 /// Opened only when both ends know each other.
@@ -145,19 +156,24 @@ pub(crate) enum Never {}
 fn take_pictures(
     mut source: Box<dyn Source>,
     shared: &Shared,
-    out: &Sender<Part>,
+    out: &Sender<Out>,
 ) -> Result<Never, End> {
+    let send = |new| out.blocking_send(new).map_err(|_| End::Stopped);
     let mut coder = Coder::new();
     // Something changed that could not be taken yet.
     let mut owed = false;
     loop {
         if coder.is_free() {
             shared.room(true);
-            if !owed {
-                source.wait()?;
-            }
+            let is_new = owed || source.wait()?;
             // Meanwhile somebody may have hidden the view.
             shared.room(true);
+            if !is_new {
+                for new in source.pointer()? {
+                    send(Out::Pointer(new))?;
+                }
+                continue;
+            }
             let (frame, changed) = source.grab()?;
             match coder.offer(Instant::now(), frame, changed) {
                 Offer::Nothing => {
@@ -179,18 +195,40 @@ fn take_pictures(
         };
         let size = part.bytes.len();
         (shared.lock().0).sent(Instant::now(), part.number, part.picture, size, part.last);
-        out.blocking_send(part).map_err(|_| End::Stopped)?;
+        send(Out::Part(part))?;
+        // While much is under way, the pointer still moves.
+        for new in source.pointer()? {
+            send(Out::Pointer(new))?;
+        }
     }
 }
 
-/// One stream for each part. All goes out in the order of the numbers.
-async fn write(connection: &Connection, mut parts: Receiver<Part>, mouth: &Mouth) -> End {
+/// One stream for each part, and a lasting one for the pointer. All parts go out in the order of the numbers.
+async fn write(connection: &Connection, mut news: Receiver<Out>, mouth: &Mouth) -> End {
     let mut is_first = true;
-    while let Some(part) = parts.recv().await {
+    let mut lasting = None;
+    while let Some(new) = news.recv().await {
+        let part = match new {
+            Out::Part(part) => part,
+            Out::Pointer(pointer) => {
+                if lasting.is_none() {
+                    lasting = connection.open_uni().await.ok();
+                }
+                let Some(stream) = &mut lasting else {
+                    return End::Broken;
+                };
+                // Before all parts: it is small.
+                let _ = stream.set_priority(i32::MAX);
+                if stream.write_all(&pointer.write()).await.is_err() {
+                    return End::Broken;
+                }
+                continue;
+            }
+        };
         let Ok(mut stream) = connection.open_uni().await else {
             return End::Broken;
         };
-        let _ = stream.set_priority(i32::MAX.wrapping_sub_unsigned(part.number));
+        let _ = stream.set_priority((i32::MAX - 1).wrapping_sub_unsigned(part.number));
         if std::mem::take(&mut is_first) {
             mouth.say(&FromMedia::Drawing);
         }

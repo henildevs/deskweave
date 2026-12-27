@@ -542,12 +542,14 @@ stream of its own; the rest goes through one lasting stream each way, which begi
 | Kind | From | Content |
 |---|---|---|
 | `1` part | who is seen | up to `1 MiB`, one part. What is in it: `crates/deskweave-media/src/tiles.rs` |
+| `2` place | who is seen | where the pointer is in the picture: x and y (2 bytes each), or nothing while it is elsewhere |
 | `3` note | who is seen | `1`: the desktop asks, `2`: the network is slow, `3`: the computer is slow |
 | `4` got | who looks | number of a part that has arrived whole (4 bytes) |
 | `5` drawn | who looks | number of the newest picture that the view shows (4 bytes). Those before it count, too |
 | `6` seen | who looks | `1` if somebody can see the view, else `0`. The first message: only with it the two are connected |
+| `7` shape | who is seen | the pointer: width, height, and x and y of its tip (2 bytes each), then its dots `0xAARRGGBB`, the colours multiplied by A, packed with LZ4. At most `384` x `384` |
 
-What breaks this ends the session, as does a number that was not sent or comes twice, a second lasting stream, or more than 4 notes in a second.
+What breaks this ends the session, as does a number that was not sent or comes twice, a second lasting stream, more than 4 notes or 200 places and shapes in a second.
 The code of the application that closes the connection is why: `0` `closed`, `1` `stopped`, `2` `silent`, `3` `refused`, `4` `display_gone`, `5` `nothing_to_show`, `6`
 `permission`, `7` `broken`, `8` `version`.
 

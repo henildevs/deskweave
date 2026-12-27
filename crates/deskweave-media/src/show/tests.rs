@@ -19,9 +19,9 @@ static TAKEN: AtomicU32 = AtomicU32::new(0);
 struct Busy([u8; 64 * 64 * 4], &'static AtomicU32);
 
 impl Source for Busy {
-    fn wait(&mut self) -> Result<(), End> {
+    fn wait(&mut self) -> Result<bool, End> {
         thread::sleep(Duration::from_millis(5));
-        Ok(())
+        Ok(true)
     }
 
     fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
@@ -78,11 +78,11 @@ fn one_picture() -> Result<Box<dyn Source>, End> {
     static OTHER: AtomicU32 = AtomicU32::new(0);
     struct One(Busy, bool);
     impl Source for One {
-        fn wait(&mut self) -> Result<(), End> {
+        fn wait(&mut self) -> Result<bool, End> {
             if std::mem::replace(&mut self.1, true) {
                 thread::sleep(Duration::from_secs(3600));
             }
-            Ok(())
+            Ok(true)
         }
 
         fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {

@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 use deskweave_core::screen_line::{WORDS, Words};
 
+use crate::capture::Shape;
 use crate::end::End;
 use crate::line::from_base64;
 use crate::tiles::Picture;
@@ -103,6 +104,9 @@ pub struct Scene {
     pub hover: Option<Button>,
     /// Which dot of a picture that is too large stands first.
     pub from: (i32, i32),
+    /// Where the pointer of the other screen is, and what it looks like.
+    pub pointer: Option<(u16, u16)>,
+    pub shape: Option<Shape>,
     /// The word behind the name.
     pub says: &'static str,
     /// The word on the card.
@@ -227,6 +231,14 @@ impl Face {
             Some(picture) => {
                 let (area, from) = self.place(scene, picture);
                 sheet.picture(area, from, picture, GROUND[mode]);
+                if let (Some(at), Some(shape)) = (scene.pointer, &scene.shape) {
+                    let one = |start, at: u16, hot: u16, from| {
+                        start + i32::from(at) - i32::from(hot) - from
+                    };
+                    let left = one(area.x, at.0, shape.hot_x, from.0);
+                    let top = one(area.y, at.1, shape.hot_y, from.1);
+                    sheet.pointer((left, top), area, shape);
+                }
             }
         }
         if let Some(says) = scene.card {
@@ -354,6 +366,26 @@ impl Sheet<'_> {
         }
     }
 
+    /// Only as far as it lies on the picture.
+    fn pointer(&mut self, (left, top): (i32, i32), picture: Area, shape: &Shape) {
+        let end = (left + i32::from(shape.width)).min(picture.x + picture.width);
+        let start = left.max(picture.x);
+        for (y, dots) in (top..).zip(shape.pixels.chunks_exact(shape.width.into())) {
+            if !(picture.y..picture.y + picture.height).contains(&y) {
+                continue;
+            }
+            let (first, row) = self.row(y, start, end);
+            for (dot, new) in row.iter_mut().zip(&dots[(first - left).max(0) as usize..]) {
+                // The colours have their share already.
+                let under = mix(*dot, 0, new >> 24);
+                let one = |shift: u32| {
+                    ((under >> shift & 0xff) + (new >> shift & 0xff)).min(0xff) << shift
+                };
+                *dot = one(16) | one(8) | one(0);
+            }
+        }
+    }
+
     fn darken(&mut self, area: Area) {
         for y in area.y..area.y + area.height {
             for dot in self.row(y, area.x, area.x + area.width).1 {
@@ -372,6 +404,11 @@ impl Sheet<'_> {
         for y in area.y..area.y + area.height {
             let down = depth(y, area.y, area.height);
             let (first, row) = self.row(y, area.x, area.x + area.width);
+            // No corner in this row, and nothing shines through.
+            if down <= 0.0 && share == 255 {
+                row.fill(colour);
+                continue;
+            }
             for (x, dot) in (first..).zip(row) {
                 let side = depth(x, area.x, area.width);
                 let mut share = share;

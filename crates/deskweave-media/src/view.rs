@@ -21,7 +21,7 @@ use winit::window::{CursorIcon, Fullscreen, ResizeDirection, Theme, Window, Wind
 
 use crate::end::End;
 use crate::look::{News, Say};
-use crate::message::{FromView, Note};
+use crate::message::{FromView, Note, Pointer};
 use crate::tiles::Decoder;
 use crate::{Mouth, View};
 use face::{Button, Face, Scene};
@@ -471,6 +471,13 @@ impl ApplicationHandler<News> for App {
             News::Part(bytes, _room) => self.part(bytes),
             News::Quiet(is) => {
                 self.is_quiet = is;
+                self.redraw();
+            }
+            News::Pointer(new, _room) => {
+                match new {
+                    Pointer::Place(at) => self.scene.pointer = at,
+                    Pointer::Shape(shape) => self.scene.shape = Some(shape),
+                }
                 self.redraw();
             }
             News::Note(note) => {
