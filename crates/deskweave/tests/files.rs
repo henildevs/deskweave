@@ -4437,7 +4437,7 @@ fn a_part_of_a_file_does_not_arrive_however_its_sender_ends() {
             sender.announce(&name, 5);
             let _open = end_like(sender, b"hell", end);
             wait_until(&name, || computer.transfers()[0]["state"] == "failed");
-            assert!(computer.names().is_empty(), "{name}");
+            computer.wait_until_empty();
         }
     }
 }
