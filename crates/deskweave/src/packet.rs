@@ -18,6 +18,9 @@ const MAX_VALUES: usize = 4096;
 pub const TCP_PORT_MIN: u16 = 1716;
 pub const TCP_PORT_MAX: u16 = 1764;
 pub const UDP_PORT: u16 = 1716;
+/// For files, and for the picture of a screen.
+pub const PAYLOAD_PORT_MIN: u16 = 1739;
+pub const PAYLOAD_PORT_MAX: u16 = 1764;
 
 pub const TYPE_IDENTITY: &str = "kdeconnect.identity";
 pub const TYPE_PAIR: &str = "kdeconnect.pair";
@@ -51,6 +54,10 @@ pub const TYPE_KVM_PONG: &str = "deskweave.kvm.pong";
 pub const TYPE_KVM_PLACE: &str = "deskweave.kvm.place";
 /// Only in the lists, never sent: "A step of the pointer counts scaled pixels." So it is if both have it.
 pub const TYPE_KVM_SCALED: &str = "deskweave.kvm.scaled";
+
+/// From the computer that looks at the screen of the other one, and from the one that is seen.
+pub const TYPE_SCREEN_LOOK: &str = "deskweave.screen.look";
+pub const TYPE_SCREEN_SHOW: &str = "deskweave.screen.show";
 
 /// The packet types that we list in our identity packet.
 #[derive(Clone, PartialEq, Eq)]

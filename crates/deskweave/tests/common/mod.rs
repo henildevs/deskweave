@@ -713,6 +713,7 @@ pub fn capabilities() -> Capabilities {
         own_keys: true,
         last_seen: None,
         follows: false,
+        always_sees: false,
     };
     features::Features::default().capabilities(Some(&device))
 }
@@ -749,6 +750,7 @@ pub fn save_device(
         own_keys: true,
         last_seen: None,
         follows: false,
+        always_sees: false,
     };
     trust.keep(device).wait().expect("save");
     device_id

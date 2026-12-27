@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 use crate::colour::{self, Colour};
 use crate::few::FewMap;
 use crate::saving::{self, Saving, Turn};
-use crate::{fsutil, identity, packet, tls};
+use crate::{features, fsutil, identity, packet, tls};
 
 #[derive(Debug, Clone)]
 pub struct TrustedDevice {
@@ -46,6 +46,9 @@ pub struct TrustedDevice {
     /// Nobody here has chosen where it stands, or both said the same last. So its place follows what it tells. Not
     /// in a record of an older version: there somebody may have chosen.
     pub follows: bool,
+    /// It sees this screen without a question. Only beside the right [`features::SCREEN_LOOK`], and only from the answer
+    /// "Always" to a question.
+    pub always_sees: bool,
 }
 
 impl TrustedDevice {
@@ -89,6 +92,8 @@ struct TrustRecord<'a> {
     last_seen: Option<i64>,
     #[serde(rename = "placeFollows")]
     follows: bool,
+    #[serde(rename = "alwaysSees", skip_serializing_if = "std::ops::Not::not")]
+    always_sees: bool,
 }
 
 pub struct TrustStore {
@@ -212,6 +217,7 @@ impl TrustStore {
                 own_keys: rec["ownKeys"] == true,
                 last_seen: rec["lastSeen"].as_i64(),
                 follows: rec["placeFollows"] == true,
+                always_sees: rec["alwaysSees"] == true,
                 device_id: device_id.clone(),
             };
             devices.insert(device_id, device);
@@ -276,6 +282,8 @@ impl TrustStore {
         let device = self.devices.get_mut(device_id)?;
         let stays = |id: &String| !ids.contains(&id.as_str());
         device.allow.get_or_insert_default().retain(stays);
+        // Who allows it again is asked again.
+        device.always_sees &= !ids.contains(&features::SCREEN_LOOK);
         if let Some(asked) = self.asked.get_mut(device_id) {
             asked.retain(stays);
         }
@@ -357,6 +365,7 @@ impl TrustStore {
             own_keys: dev.own_keys,
             last_seen: dev.last_seen,
             follows: dev.follows,
+            always_sees: dev.always_sees,
         };
         serde_json::to_vec_pretty(&rec).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }
@@ -409,6 +418,7 @@ pub(crate) mod tests {
             own_keys: true,
             last_seen: None,
             follows: false,
+            always_sees: false,
         }
     }
 
@@ -463,6 +473,7 @@ pub(crate) mod tests {
                 own_keys: true,
                 last_seen: Some(1797865999),
                 follows: true,
+                always_sees: true,
             })
             .wait()
             .expect("save");
@@ -503,7 +514,7 @@ pub(crate) mod tests {
             (Some("plum"), Some("sky"))
         );
         assert_eq!(dev.own_colour.map(|own| own.picked), Some(true));
-        assert!(dev.follows);
+        assert!(dev.follows && dev.always_sees);
 
         let saved = fs::read_to_string(&file_path).expect("read");
         let again = reloaded.encoded(dev).expect("JSON");
@@ -667,6 +678,26 @@ pub(crate) mod tests {
         saving::all_until(Turn::Later).wait().expect("all");
         let saved = reload();
         assert!(saved.get(&id).expect("paired").last_seen.is_some());
+    }
+
+    /// S9 of plan 11: who gets the right back is asked again.
+    #[test]
+    fn always_goes_with_its_right() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut store = TrustStore::load(tmp.path()).expect("load");
+        let mut laptop = device("a", &[features::SCREEN_LOOK, features::SCREEN_SHOW]);
+        laptop.always_sees = true;
+        store.keep(laptop).wait().expect("save");
+        for (id, stays) in [
+            (features::SCREEN_SHOW, true),
+            (features::SCREEN_LOOK, false),
+        ] {
+            store.set_allowed("a", &[id], false).expect("save");
+            assert_eq!(store.get("a").map(|d| d.always_sees), Some(stays), "{id}");
+        }
+        let ids = [features::SCREEN_LOOK];
+        store.set_allowed("a", &ids, true).expect("save");
+        assert_eq!(store.get("a").map(|d| d.always_sees), Some(false));
     }
 
     #[test]

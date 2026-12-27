@@ -146,6 +146,14 @@ pub enum KvmEvent {
     },
 }
 
+/// For the picture of a screen, `screen/mod.rs`.
+#[cfg(feature = "screen")]
+pub enum ScreenEvent {
+    Packet(String, Packet),
+    /// This device has a new link, or none any more, or is not paired any more.
+    Link(String),
+}
+
 pub struct ActiveLink {
     pub id: u64,
     pub tx: UnboundedSender<LinkMsg>,
@@ -320,6 +328,8 @@ pub struct Registry {
     /// Only while receiving or sending files is on.
     files_tx: Option<UnboundedSender<FilesEvent>>,
     kvm_tx: Option<UnboundedSender<KvmEvent>>,
+    #[cfg(feature = "screen")]
+    screen_tx: Option<UnboundedSender<ScreenEvent>>,
     #[cfg(feature = "notifications")]
     pub notifications: Notifications,
 }
@@ -381,6 +391,8 @@ impl Registry {
             clipboard_tx: None,
             files_tx: None,
             kvm_tx: None,
+            #[cfg(feature = "screen")]
+            screen_tx: None,
         }
     }
 
@@ -524,6 +536,18 @@ impl Registry {
 
     pub fn set_kvm_tx(&mut self, tx: UnboundedSender<KvmEvent>) {
         self.kvm_tx = Some(tx);
+    }
+
+    #[cfg(feature = "screen")]
+    pub fn set_screen_tx(&mut self, tx: UnboundedSender<ScreenEvent>) {
+        self.screen_tx = Some(tx);
+    }
+
+    #[cfg(feature = "screen")]
+    fn tell_screen(&self, event: ScreenEvent) {
+        if let Some(tx) = &self.screen_tx {
+            let _ = tx.send(event);
+        }
     }
 
     pub fn has_link(&self, device_id: &str) -> bool {
@@ -726,6 +750,8 @@ impl Registry {
             }
             #[cfg(feature = "notifications")]
             self.notifications_ready(&meta.id);
+            #[cfg(feature = "screen")]
+            self.tell_screen(ScreenEvent::Link(meta.id.clone()));
             // The lane does not ask for each datagram, so only a device that may use it gets keys.
             let kvm = [features::KVM_RECEIVE, features::KVM_SEND];
             if kvm.iter().any(|id| self.allows(&meta.id, id))
@@ -842,6 +868,8 @@ impl Registry {
         self.changes.mark(changes::DEVICES);
         #[cfg(feature = "notifications")]
         self.notifications.link_lost(device_id);
+        #[cfg(feature = "screen")]
+        self.tell_screen(ScreenEvent::Link(device_id.to_owned()));
         if let Some(ref tx) = self.clipboard_tx {
             let _ = tx.send(ClipboardEvent::PeersChanged);
         }
@@ -946,6 +974,7 @@ impl Registry {
                             own_keys: true,
                             last_seen: None,
                             follows,
+                            always_sees: false,
                         };
                         let number = self.next_link_id; // each is used once
                         self.next_link_id += 1;
@@ -992,6 +1021,8 @@ impl Registry {
                             may_control: false,
                         });
                     }
+                    #[cfg(feature = "screen")]
+                    self.tell_screen(ScreenEvent::Link(device_id.to_owned()));
                 }
                 PairEffect::RecordFailure => {
                     if let Some(ip) = self
@@ -1198,6 +1229,10 @@ impl Registry {
                         room,
                     });
                 }
+            }
+            #[cfg(feature = "screen")]
+            packet::TYPE_SCREEN_LOOK | packet::TYPE_SCREEN_SHOW => {
+                self.tell_screen(ScreenEvent::Packet(device_id.to_owned(), pkt));
             }
             _ => {}
         }
@@ -1417,6 +1452,8 @@ mod tests {
         clipboard: UnboundedReceiver<ClipboardEvent>,
         files: UnboundedReceiver<FilesEvent>,
         kvm: UnboundedReceiver<KvmEvent>,
+        #[cfg(feature = "screen")]
+        screen: UnboundedReceiver<ScreenEvent>,
         tmp: tempfile::TempDir,
     }
 
@@ -1438,6 +1475,12 @@ mod tests {
             registry.set_files_tx(Some(files_tx));
             let (kvm_tx, kvm) = unbounded_channel();
             registry.set_kvm_tx(kvm_tx);
+            #[cfg(feature = "screen")]
+            let screen = {
+                let (screen_tx, screen) = unbounded_channel();
+                registry.set_screen_tx(screen_tx);
+                screen
+            };
             #[cfg(feature = "notifications")]
             {
                 let config = tls::build_client_config(ours.cert_der, ours.key_der);
@@ -1466,6 +1509,8 @@ mod tests {
                 clipboard,
                 files,
                 kvm,
+                #[cfg(feature = "screen")]
+                screen,
                 tmp,
             }
         }
@@ -1481,6 +1526,8 @@ mod tests {
                 all.count()
             }
             let all = count(&mut self.clipboard) + count(&mut self.files) + count(&mut self.kvm);
+            #[cfg(feature = "screen")]
+            let all = all + count(&mut self.screen);
             #[cfg(feature = "notifications")]
             let all = {
                 let items = self.registry.notifications.status(false)["items"].clone();
@@ -1897,6 +1944,7 @@ mod tests {
             own_keys: true,
             last_seen: None,
             follows: false,
+            always_sees: false,
         };
         trust.keep(phone).wait().expect("save");
         let mut registry = Registry::new(trust, &ours.expect("identity"), Rc::default());
