@@ -2,6 +2,17 @@
 
 ## Next
 
+**When a computer comes back**
+
+- After sleep, a break of the Wi-Fi, another address or a restart of the router, your computers find each other again within a few seconds. Before, it could take
+  more than a minute, and with a new address it always did.
+- After you change what a computer may do, it is there again within a few seconds, also behind a firewall. Before, the two could stay apart if the other one
+  was busy just then.
+- When one of your computers is missing, Weave looks for it as soon as you open the app, copy something, or send it a file. On a Mac, copying
+  does that only while another device is connected.
+- After a break that neither computer noticed, they find each other within 2 minutes, or within 10 if it took longer than half an hour. Before, they
+  mostly stayed apart.
+
 **Files say when they are there**
 
 - On Linux and Windows a short message says when files have come, from a computer or a phone: "3 files are in Downloads". On Linux it has "Show in folder",

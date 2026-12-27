@@ -503,6 +503,7 @@ fn handle_local_change(
             .on_local_change(&text, change.concealed, packet::now_millis());
         if let Some(pkt) = pkt {
             sync.borrow_mut().forget_notes();
+            link_ctx.registry.borrow().want_for_copy();
             let sent = link_ctx.registry.borrow().send_to_capable_peers(&pkt);
             clipboard::log_sent(text.len(), &sent);
         }
@@ -512,6 +513,7 @@ fn handle_local_change(
                 .on_local_image(&png, change.concealed, packet::now_millis());
         if let Some((pkt, bytes)) = offered {
             sync.borrow_mut().forget_notes();
+            link_ctx.registry.borrow().want_for_copy();
             let copies = sync.borrow().copies();
             let peers = link_ctx
                 .registry
