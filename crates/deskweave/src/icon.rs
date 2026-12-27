@@ -307,7 +307,9 @@ impl Icon {
         } else if !std::mem::replace(&mut self.told_stays, true) {
             let title = "The mouse stays on this computer".to_owned();
             let body = "Your desktop did not allow it.".to_owned();
-            self.notify(STAYS, title, body, vec!["again", "Ask again"], 1);
+            // GNOME shows the button only to who points at it. So a click on the words does the same.
+            let actions = vec!["default", "Ask again", "again", "Ask again"];
+            self.notify(STAYS, title, body, actions, 1);
         }
         // It goes on, or somebody has stopped it.
         let waiting = &self.view.waiting;
@@ -652,7 +654,8 @@ impl Icon {
                         self.close_pop_up(kind);
                         self.wishes.push(Press::Open);
                     }
-                    ("ActionInvoked", Value::Str(key)) if kind == STAYS && key == "again" => {
+                    // Its button, or a click on its words.
+                    ("ActionInvoked", Value::Str(_)) if kind == STAYS => {
                         self.close_pop_up(kind);
                         self.wishes.push(Press::AskAgain);
                     }
