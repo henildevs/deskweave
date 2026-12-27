@@ -1402,12 +1402,17 @@ mod pop_ups {
     /// Nor does it look for one somewhere else.
     #[test]
     fn a_bus_that_is_no_socket_is_none() {
-        for address in ["tcp:host=127.0.0.1,port=1", "autolaunch:", ""] {
+        let odd = "the session bus is at an address that Weave cannot use";
+        for (address, why) in [
+            ("tcp:host=127.0.0.1,port=1", odd),
+            ("autolaunch:", odd),
+            ("", "there is no session bus"),
+        ] {
             let daemon = super::start(&[("DBUS_SESSION_BUS_ADDRESS", address)]);
             let phone = Device::phone(&daemon, 1, "Phone");
             phone.send(json!({ "id": 1, "title": "1" }));
             phone.sync();
-            let none = "pop-ups: none (there is no session bus)";
+            let none = format!("pop-ups: none ({why})");
             wait_until("the reason", || pop_ups(&daemon) == none);
         }
     }

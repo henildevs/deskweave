@@ -101,10 +101,8 @@ pub async fn show(
     let mut stream = connected.unwrap_or(Err(NO_BUS))?;
     // The next loss is a new one.
     *is_first = true;
-    let connection = zbus::Connection::from(&stream);
-    let name = connection.unique_name().map(ToString::to_string);
     let mut icon = Icon {
-        name: name.unwrap_or_default(),
+        name: stream.name.clone(),
         out: RULES
             .iter()
             .filter_map(|r| to_bus("AddMatch", r).ok())
@@ -136,7 +134,7 @@ pub async fn show(
             }
         }
         for message in std::mem::take(&mut icon.out) {
-            dbus::send(&stream, &message).await?;
+            dbus::send(&stream.to, &message).await?;
         }
         icon.wishes.drain(..).for_each(press);
         icon.has_panel.into_iter().for_each(shown);
@@ -170,7 +168,7 @@ pub async fn show(
     let leave = async {
         loop {
             for message in std::mem::take(&mut icon.out) {
-                dbus::send(&stream, &message).await?;
+                dbus::send(&stream.to, &message).await?;
             }
             if icon.pop_ups.iter().all(Option::is_none) && icon.late.is_empty() {
                 return Ok(());

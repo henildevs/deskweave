@@ -78,15 +78,16 @@ two places named below.
 
 Rules, so that the D-Bus stack stays thin:
 - `zbus` becomes an optional, Linux-only dependency that only `notifications` turns on.
-- We connect the socket ourselves (`zbus::Address::session()`, then tokio's
-  `UnixStream::connect`) and pass it to `connection::Builder::unix_stream`. zbus's own connect
-  uses the blocking pool (`src/address/transport/mod.rs`); this way does not. Only a Unix socket
-  path or an abstract name is accepted; for any other address the backend is `none`.
-- Never call `peer_creds`: it uses the blocking pool too (`src/connection/socket/unix.rs`).
-- One `MessageStream` for everything with `max_queued(8)`, no `#[proxy]` and no `call_method`: we
-  send a call and read the stream until its answer comes. So signals and answers are handled in the
-  order in which they arrived, and a full queue cannot stop the answer that we wait for. `Stream`
-  comes from `zbus::export::futures_core`.
+- The connection to the bus is our own, `dbus.rs`, for all that talks to the session bus: notifications, the icon, and the
+  portals of GNOME and KDE. `zbus` builds the messages, takes them apart, and passes them through the socket with their file
+  handles. Its own `Connection` brings a server for objects along and made the daemon 400 KB larger; until 0.2.3 we used it.
+- The address: the first socket (`unix:path`, `unix:abstract`) in `DBUS_SESSION_BUS_ADDRESS` that is there, or else
+  `$XDG_RUNTIME_DIR/bus`. With another kind of address there is no bus for us, and the log says so.
+- The greeting: `EXTERNAL` with the number of our user, then file handles, then `Hello`. Each step has 3 s.
+- Limits: 1 MB for a message, 16 file handles in one, 512 bytes for a line of the greeting. Past them the connection ends, and
+  begins again as after any loss. A message that cannot be read is left out.
+- No `#[proxy]`: we send a call and read until its answer comes. So signals and answers are handled in the order in which they
+  arrived. Nothing is read while nobody waits; what comes stays in the socket.
 - A signal counts only if its sender is the program that answered our last question: any program on
   the bus can send us one directly, past our match rules.
 - The connection opens at the first pop-up, not when the feature is turned on. It stays open until

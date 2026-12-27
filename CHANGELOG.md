@@ -82,6 +82,10 @@
 
 - Connecting no longer stays at "Waiting for you" when the other computer had answered a moment before.
 
+**Smaller on Linux**
+
+- The service of Weave on Linux is 400 KB smaller, a twelfth of its size. Nothing is missing.
+
 ## 0.2.3
 
 **The sign for sharing, and the questions of your desktop**
