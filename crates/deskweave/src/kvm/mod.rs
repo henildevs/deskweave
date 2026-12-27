@@ -2012,7 +2012,7 @@ pub(crate) mod tests {
     /// Who asks to see this screen must not click on "Once".
     #[cfg(feature = "screen")]
     #[tokio::test]
-    async fn while_it_is_held_nobody_presses_anything() {
+    async fn while_somebody_wants_the_screen_nobody_presses_anything() {
         let mut rig = Rig::new().await;
         rig.hold_key(1).await;
         rig.sent();

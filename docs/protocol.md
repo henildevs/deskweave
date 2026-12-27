@@ -483,6 +483,51 @@ A lost link keeps the list, but nobody can reply until the device lists the noti
 a phone (a device that takes `kdeconnect.notification.reply`) has not listed again 10 s after the
 link began is gone there, and is removed here. Computers never list theirs again, so theirs stay.
 
+### Screen packets (`deskweave.screen.look` and `deskweave.screen.show`)
+
+How one computer comes to see the screen of another one (`docs/plan/11-screen.md`). The picture does not go over this link: two
+programs exchange it by UDP, and here they only learn of each other. Only with the Cargo feature `screen`.
+
+`deskweave.screen.look` comes from who looks: it needs `screen-look` where it arrives and `screen-show` where it starts.
+`deskweave.screen.show` comes from who is seen, the other way round. Each has `do` and `number`:
+
+| Type | `do` | With | Meaning |
+|---|---|---|---|
+| `look` | `ask` | `version` | May I see your screen? |
+| `show` | `asking` | `version` | At once, and always: it is up to somebody here, or to "always" |
+| `show` | `yes` | `port`, `key` | The program here waits at this UDP port of the address of the link |
+| `look` | `key` | `port`, `key` | The same of the other program. Before this no picture is taken |
+| `show` | `no` | `why`, [`again`] | There will be none. `again`: so many seconds nobody is asked |
+| both | `end` | `why` | It is over |
+
+```json
+{"id":1712000000000,"type":"deskweave.screen.look","body":{"do":"ask","number":7,"version":1}}
+{"id":1712000000001,"type":"deskweave.screen.show","body":{"do":"asking","number":7,"version":1}}
+{"id":1712000000002,"type":"deskweave.screen.show","body":{"do":"no","number":7,"why":"no","again":60}}
+```
+
+- **`number`** is given by who looks and is higher each time. It counts for one link. What has another number is ignored, and so is
+  an `ask` that is not higher than the last one.
+- **`version`** is the highest version of the messages between the two programs that a side knows. The lower one counts.
+- **`key`** is a public key in base64, at most `200` letters, made for this one time.
+- **`why`** with `no`: `no`, `busy`, `locked`, `off`, `no_sign`, and what the program says: `nothing_to_show`, `permission`, `broken`.
+  With `end`: `closed` (who looks), `stopped` (who is seen), `silent`, `refused`, `display_gone`, `nothing_to_show`, `permission`,
+  `broken`, `version`, `no_sign`. An unknown one counts as `broken`, and no text of the other computer is shown.
+- **One session at a time** on a computer, in one direction. Everybody else hears `busy`. If both ask at the same moment, the request
+  from the lower device ID stays, and the other one is dropped by both without a word.
+- When the link ends or is replaced, or a right is taken away, the session is over at both sides without a packet.
+
+| Limit | Value |
+|---|---|
+| Until `asking` or `no` | `5 s` |
+| Until the app shows the question | `10 s`, then `no_sign` |
+| The question | `30 s`, then it is a no |
+| Until the program names its key | `5 s` |
+| From `yes` to the connection of the two programs | `10 s` |
+| A question of the desktop or of macOS | `60 s` |
+| After a no | `60 s`, and twice as long each time, at most `1 h`. An hour after that, or with a yes, it begins anew |
+| After a question that ended in another way | the same from `5 s` on, so that nobody can open questions without end |
+
 ### Limits and timeouts
 
 | Limit | Value |

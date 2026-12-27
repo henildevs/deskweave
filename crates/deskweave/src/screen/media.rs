@@ -2,7 +2,6 @@
 
 //! The line to `deskweave-media`, and its end. A program that takes nothing and says nothing holds nothing up here.
 
-use std::process::Child;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -15,7 +14,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 
 use super::Screen;
-use super::start::Started;
+use super::start::{Process, Started};
 use crate::link::{ReadLine, read_line_limited};
 
 /// "Stop" works within a second, whatever the program does.
@@ -37,7 +36,7 @@ impl Media {
 }
 
 /// Also if nobody waits for its end.
-struct Program(Child);
+struct Program(Process);
 
 impl Drop for Program {
     fn drop(&mut self) {

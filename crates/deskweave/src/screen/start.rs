@@ -3,7 +3,6 @@
 //! Starts `deskweave-media`, the program that takes or shows the picture. It does not exist yet, so nothing starts.
 
 use std::net::UdpSocket;
-use std::process::Child;
 
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -20,12 +19,16 @@ pub trait Line: AsyncRead + AsyncWrite + Unpin {}
 
 impl<T: AsyncRead + AsyncWrite + Unpin> Line for T {}
 
+/// It can be killed, and `try_wait` tells whether it is gone.
+pub type Process = std::process::Child;
+
 /// It runs, and waits for the first line.
 pub struct Started {
+    /// Stays until the program is gone: on Windows the end of the program can hang on it.
     pub line: Box<dyn Line>,
     /// What the first line says for the socket. It goes there as it is.
     pub socket: Value,
-    pub process: Child,
+    pub process: Process,
 }
 
 /// This Weave has no such program, or it does not start. The log says why.

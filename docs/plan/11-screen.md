@@ -120,14 +120,14 @@ Two types, because the gate of the rights goes by the type:
 | | | `end` | why |
 | `deskweave.screen.show` | who is seen | `asking` | the question is open |
 | | | `yes` | port, public key |
-| | | `no` | `no`, `busy`, `locked`, `off`, `permission`, `no_sign`, `nothing_to_show` |
+| | | `no` | `no`, `busy`, `locked`, `off`, `permission`, `no_sign`, `nothing_to_show`; after a no also the seconds until the next question (`again`) |
 | | | `end` | why |
 
 Each one carries the number of the attempt, given by who looks, and `ask` and `asking` the highest version of the messages between the two ends that they know; the lower one counts. A packet with an older number
 is ignored. An older Weave does not name the types, so the page says that the other computer needs this version. If both ask at the same moment, the request of the lower device ID stays.
 
 **Time limits.** No `asking` or `no` within 5 s: "does not answer". The app gets 10 s to appear, else `no_sign`. The question: 30 s, then it is a no. A question of the desktop or of macOS: 60 s. From `yes` to the connection: 10 s.
-"Close" at A during the question closes it at B, too.
+"Close" at A during the question closes it at B, too. As who asks could open and close questions without end, the next one then waits 5 s, and twice as long each time.
 
 ## The messages between the two ends
 
@@ -171,7 +171,7 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
 | S6 | Nobody looks: no sign, no process, no permission in use. A view that is hidden, where the system says so, stops the capture at once. After 30 s the session ends, and A has to press again | GNOME's own sign stays 5 s |
 | S7 | Stop works within 1 s without network and without the view: else the process is killed | an end that never answers |
 | S8 | **A lock, another user, logout or sleep always ends the session** within 1 s. After the unlock A presses again, and "always" answers without a question. Where nothing tells us about a lock (sway, some lockers on X11), the lock screen itself may be seen, but never what is behind it | each desktop, and the list in `scripts/x11-lockers.sh` |
-| S9 | Unpaired, forbidden, turned off, or the link lost or replaced: it ends, and the sentence says which. With the first three "always" and the token of the desktop are forgotten. A changed policy counts after a restart, as everywhere | while it runs, and after a restart |
+| S9 | Unpaired, forbidden, turned off, or the link lost or replaced: it ends, and the sentence says which. With the first three "always" and the token of the desktop are forgotten ("turned off": everything off for now). A changed policy counts after a restart, as everywhere | while it runs, and after a restart |
 | S10 | Silence: after 5 s the picture gets darker and says so, after 10 s it ends | cable pulled; a large picture on a slow way must not end it |
 | S11 | The shared display goes away: it ends. Never another one by itself | |
 | S12 | Full screen only by a press of the person who looks. Escape always leaves it, and the name of the computer stands there for a moment | |
