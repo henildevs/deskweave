@@ -20,8 +20,10 @@ const HIGHEST_RATE: f64 = 1e9 / 8.0;
 const NEW: f64 = 0.25;
 /// A shorter stretch says little, as many parts can arrive at the same moment.
 const STRETCH: Duration = Duration::from_millis(50);
-/// Beyond the way itself, so that the way is never empty while the next part is made.
-const RESERVE: Duration = Duration::from_millis(25);
+/// Beyond the way itself. So another part always comes behind the last one, which alone tells soon that something was lost.
+/// And on a Wi-Fi the usual way is much longer than the shortest one.
+// ponytail: a fixed time. A way measured in the middle could make it smaller where nothing wobbles (11e).
+const RESERVE: Duration = Duration::from_millis(75);
 /// How long one part may keep the way busy.
 const ONE_PART: Duration = Duration::from_millis(50);
 /// If the way was busy for so long before anything came, it is slow, however little was sent.

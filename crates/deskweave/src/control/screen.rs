@@ -38,7 +38,9 @@ pub async fn screen_command(req: &ipc::Request, app: &AppState) -> Result<Value,
         Some(Some("once")) => _ = answer(Answer::Once)?,
         Some(Some("always")) => (saving, turns_on) = (answer(Answer::Always)?, true),
         Some(Some("no")) => _ = answer(Answer::No)?,
-        Some(Some("stop")) => saving = screen.stop_session(id()?, number()?),
+        Some(Some("stop")) => saving = screen.stop_device(id()?),
+        // Our own look at the other one.
+        Some(Some("close")) => screen.close(id()?, number()?),
         // It asks again the next time.
         Some(Some("forget")) => {
             let mut registry = app.link_ctx.registry.borrow_mut();

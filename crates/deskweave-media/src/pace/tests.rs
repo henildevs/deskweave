@@ -182,9 +182,10 @@ fn ten_times_less_room_is_noticed_within_a_second() {
             .collect::<Vec<_>>()
     };
     assert!(worst(&between(1, 4)) < 150 * MS, "{:?}", between(1, 4));
-    // A whole picture needs 560 ms at 5 Mbit/s. A change waits for the one before it and then for its own.
+    // A whole picture needs 560 ms at 5 Mbit/s. A change waits for the one before it and then for its own, and both for
+    // what is in the way.
     let slow = worst(&between(5, 12));
-    assert!(slow < 1_300 * MS, "{slow:?}");
+    assert!(slow < 1_400 * MS, "{slow:?}");
     assert!(worst(&between(14, 20)) < 150 * MS, "{:?}", between(14, 20));
 }
 
@@ -206,9 +207,9 @@ fn a_way_ten_times_longer_holds_nothing_up_for_a_second() {
 fn a_way_that_is_always_full_does_not_seem_longer() {
     let changes: Vec<_> = scrolling(0, 60_000).collect();
     let seen = run(&Net::new(10.0, 5 * MS), &changes, WHOLE);
-    // Two pictures of 380 KB need 610 ms.
+    // Two pictures of 380 KB need 610 ms, and what waits in the way before them up to 125.
     let slowest = worst(&seen.lags);
-    assert!(slowest < 660 * MS, "{slowest:?}");
+    assert!(slowest < 740 * MS, "{slowest:?}");
 }
 
 #[test]
@@ -230,10 +231,10 @@ fn new() -> (Instant, Pace) {
 #[test]
 fn it_begins_with_twenty_mbit() {
     let (now, mut pace) = new();
-    // 50 ms at 20 Mbit/s, and 5 + 25 ms under way.
+    // 50 ms at 20 Mbit/s, and 5 + 75 ms under way.
     assert_eq!(pace.room(now), Some(125_000));
-    assert_eq!(pace.most(), 75_000);
-    pace.sent(now, 1, 1, 74_999, false);
+    assert_eq!(pace.most(), 200_000);
+    pace.sent(now, 1, 1, 199_999, false);
     assert_eq!(pace.room(now), Some(125_000));
     pace.sent(now, 2, 1, 1, false);
     assert_eq!(pace.room(now), None);

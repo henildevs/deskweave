@@ -19,6 +19,20 @@ pub fn protect() {
     no_core_dump();
 }
 
+/// They hold for this whole program of tests then, which does no harm.
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn it_ends_with_the_service_and_shows_nobody_its_memory() {
+    protect();
+    let mut signal = 0;
+    // SAFETY: `signal` lives until the call returns, and the other one has only a number.
+    let is_dumpable = unsafe {
+        libc::prctl(libc::PR_GET_PDEATHSIG, &raw mut signal);
+        libc::prctl(libc::PR_GET_DUMPABLE)
+    };
+    assert_eq!((signal, is_dumpable), (libc::SIGKILL, 0));
+}
+
 /// The service has us in a job that ends with it.
 #[cfg(windows)]
 pub fn protect() {

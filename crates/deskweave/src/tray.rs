@@ -141,7 +141,12 @@ fn view(app: &AppState) -> Option<icon::View> {
     }
     #[cfg(feature = "screen")]
     {
-        view.seen_by = app.screen.seen_by().map(|device| name(&device));
+        let seen_by = app.screen.seen_by();
+        view.seen_by = seen_by.map(|(device, since)| icon::Looker {
+            name: name(&device),
+            device,
+            since,
+        });
     }
     #[cfg(feature = "files")]
     if let Ok(files) = &app.files {
@@ -255,7 +260,17 @@ fn pressed(app: &Rc<AppState>, shutdown: &Notify, press: icon::Press) {
             }
         }
         #[cfg(feature = "screen")]
-        icon::Press::StopShowing => app.screen.stop_showing(),
+        icon::Press::StopShowing(number) => {
+            let registry = app.link_ctx.registry.borrow();
+            let devices = registry.trust.iter().map(|d| d.device_id.clone());
+            let devices: Vec<_> = devices
+                .filter(|id| icon::stop_showing(id) == number)
+                .collect();
+            drop(registry);
+            for device in devices {
+                drop(app.screen.stop_device(&device));
+            }
+        }
         icon::Press::Pause(on) => {
             let app = Rc::clone(app);
             crate::task::spawn(async move {

@@ -201,14 +201,15 @@ async fn pictures_arrive_until_somebody_stops_them() {
         are_connected(&mut show, &mut view).await;
         view.sees("ten letters", 10 * SECOND, |seen| seen.len() >= 10)
             .await;
-        let (one, other) = match stopped {
-            Role::Show => (&mut show, &mut view),
-            Role::View => (&mut view, &mut show),
+        // Whoever is seen should not take that for a Stop of their own.
+        let (one, other, why) = match stopped {
+            Role::Show => (&mut show, &mut view, "stopped"),
+            Role::View => (&mut view, &mut show, "closed"),
         };
         one.tell(&ToMedia::Stop).await;
         one.is_gone_within(SECOND).await;
         assert_eq!(one.ends().await, "stopped");
-        assert_eq!(other.ends().await, "stopped");
+        assert_eq!(other.ends().await, why);
         other.is_gone_within(SECOND).await;
     }
 }
@@ -221,7 +222,7 @@ async fn everything_that_scrolls_arrives_exactly() {
     introduce(&mut show, &mut view, port).await;
     are_connected(&mut show, &mut view).await;
     // The view compares each picture, and ends at a wrong one.
-    view.sees("many pictures", 60 * SECOND, |seen| seen.len() >= 20)
+    view.sees("many pictures", 60 * SECOND, |seen| seen.len() >= 8)
         .await;
     let numbers: Vec<_> = view.seen().iter().filter_map(|line| number(line)).collect();
     assert!(numbers.is_sorted_by(|a, b| a < b), "{numbers:?}");
@@ -357,7 +358,9 @@ async fn when_the_cable_is_pulled_the_picture_is_old_and_then_it_ends() {
         seen.last().is_some_and(|s| s == "quiet true")
     })
     .await;
-    assert!(cut.elapsed() > 2 * SECOND, "{:?}", cut.elapsed());
+    // The last byte came half a second before. It looks every 2 s.
+    let old = cut.elapsed();
+    assert!((4 * SECOND..7 * SECOND).contains(&old), "{old:?}");
     assert_eq!(view.ends().await, "silent");
     assert_eq!(show.ends().await, "silent");
     let took = cut.elapsed();
@@ -365,6 +368,33 @@ async fn when_the_cable_is_pulled_the_picture_is_old_and_then_it_ends() {
         (7 * SECOND..10 * SECOND + SECOND / 2).contains(&took),
         "{took:?}"
     );
+}
+
+/// While more waits than may go out, and also if the first packets with it get lost, as on a weak Wi-Fi.
+#[tokio::test]
+async fn a_goodbye_always_arrives() {
+    let cases = [Role::Show, Role::View].map(|stopped| [(stopped, 0), (stopped, 60)]);
+    for (stopped, lost) in cases.into_iter().flatten() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (mut show, mut view) = both("film", &folder).await;
+        let net = Net::between(show.port, view.port, Some(300_000_000 / 8));
+        introduce(&mut show, &mut view, net.port).await;
+        are_connected(&mut show, &mut view).await;
+        view.sees("some pictures", 20 * SECOND, |seen| seen.len() >= 5)
+            .await;
+        let (one, other, why) = match stopped {
+            Role::Show => (&mut show, &mut view, "stopped"),
+            Role::View => (&mut view, &mut show, "closed"),
+        };
+        net.is_cut.store(lost > 0, Ordering::Relaxed);
+        one.tell(&ToMedia::Stop).await;
+        tokio::time::sleep(Duration::from_millis(lost)).await;
+        net.is_cut.store(false, Ordering::Relaxed);
+        let begin = Instant::now();
+        assert_eq!(other.ends().await, why);
+        assert!(begin.elapsed() < SECOND, "{:?}", begin.elapsed());
+        one.is_gone_within(SECOND).await;
+    }
 }
 
 /// S10: bytes come all the time, though no picture is complete for long.

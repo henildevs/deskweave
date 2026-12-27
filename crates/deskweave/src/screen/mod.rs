@@ -3,6 +3,7 @@
 //! See the other screen (`docs/plan/11-screen.md`): who asks, who answers, and the sign while somebody looks. One session
 //! at a time, in one direction. The picture itself is the work of another program, tied to this one by a line.
 
+mod clock;
 mod media;
 pub mod start;
 #[cfg(test)]
@@ -143,6 +144,8 @@ struct Session {
     version: u32,
     /// It was allowed here, and the sign stands.
     seen: bool,
+    /// The time on the clock then.
+    since: Option<String>,
     view: Option<View>,
     /// The port and the key of the other program.
     other: Option<(u16, String)>,
@@ -154,6 +157,8 @@ struct Session {
 struct Rest {
     until: Instant,
     time: Duration,
+    /// "no", "stopped" or "no_answer".
+    why: &'static str,
 }
 
 #[derive(Default)]
@@ -229,6 +234,7 @@ impl Session {
             always: false,
             version: VERSION,
             seen: false,
+            since: None,
             view: None,
             other: None,
             port: 0,
@@ -286,13 +292,29 @@ impl State {
         (!left.is_zero()).then_some((left + Duration::from_millis(999)).as_secs())
     }
 
-    fn rest(&mut self, device: &str, least: Duration, longest: Duration) {
+    fn rest(&mut self, device: &str, why: &str) {
+        let (why, least, longest) = match why {
+            "no" => ("no", AFTER_NO, LONGEST_REST),
+            "stopped" => ("stopped", AFTER_NO, LONGEST_REST),
+            "no_answer" => ("no_answer", AFTER_NO, LONGEST_AFTER_END),
+            _ => ("no_answer", AFTER_END, LONGEST_AFTER_END),
+        };
         let now = Instant::now();
         let before = self.rests.get(device);
         let before = before.filter(|rest| now < rest.until + LONGEST_REST);
-        let time = before.map_or(least, |rest| (rest.time * 2).clamp(least, longest));
+        let (time, why) = match before {
+            None => (least, why),
+            // Two presses are one no.
+            Some(rest) if rest.until > now && rest.time >= least => (rest.time, rest.why),
+            Some(rest) => match (rest.time * 2).clamp(least, longest) {
+                time if time > rest.time => (time, why),
+                // What ends in another way does not shorten the wait after a no.
+                _ => (rest.time, rest.why),
+            },
+        };
         let until = now + time;
-        self.rests.insert(device.to_owned(), Rest { until, time });
+        self.rests
+            .insert(device.to_owned(), Rest { until, time, why });
     }
 }
 
@@ -369,17 +391,18 @@ impl Screen {
             }
             .to_owned(),
             seen: s.seen,
+            since: s.since.clone(),
             leave_open: s.shows && !self.desk().icon_is_shown(),
         });
         let last = state.last.clone();
         ScreenStatus { now, last }
     }
 
-    /// Who sees this screen.
-    pub fn seen_by(&self) -> Option<String> {
+    /// Who sees this screen, and since when.
+    pub fn seen_by(&self) -> Option<(String, Option<String>)> {
         let state = self.state.borrow();
         let now = state.now.as_ref().filter(|s| s.seen)?;
-        Some(now.device.clone())
+        Some((now.device.clone(), now.since.clone()))
     }
 
     fn send(&self, session: &Session, body: Value) -> bool {
@@ -530,7 +553,8 @@ impl Screen {
             state = self.state.borrow_mut();
         }
         if let Some(again) = state.rests(device) {
-            return no("no", Some(again));
+            let why = state.rests.get(device).map_or("no", |rest| rest.why);
+            return no(why, Some(again));
         }
         if version == 0 {
             return no("broken", None);
@@ -627,7 +651,9 @@ impl Screen {
             let Some(session) = &mut state.now else {
                 return;
             };
-            session.seen = role == Role::Show;
+            if role == Role::Show {
+                (session.seen, session.since) = (true, clock::now());
+            }
             session.go(Stage::Starts, Some(STARTS));
             let started = self.start_program(role, session);
             started.map(|program| state.program = Some(program))
@@ -788,34 +814,40 @@ impl Screen {
         }
     }
 
-    /// A person at this computer ends it, at either side. Gives back what is still to be saved.
-    pub fn stop_session(&self, device: &str, number: u64) -> Option<Saving> {
-        let mut state = self.state.borrow_mut();
-        if state.session(device, number, false).is_some() {
-            drop(state);
+    /// A person here looks no longer.
+    pub fn close(&self, device: &str, number: u64) {
+        let is_it = (self.state.borrow_mut())
+            .session(device, number, false)
+            .is_some();
+        if is_it {
             self.end("closed", true);
-            return None;
         }
-        let seen = state.session(device, number, true)?.seen;
-        // It means "not now", so "Always" is over, too, and the next question waits as after a no.
-        if seen {
-            state.rest(device, AFTER_NO, LONGEST_REST);
-        }
-        drop(state);
-        let saving = self.registry.borrow_mut().trust.set_always(device, false);
-        self.changes.mark(changes::DEVICES);
-        self.end(if seen { "stopped" } else { "no" }, true);
-        saving
     }
 
-    /// In the menu of the icon.
-    pub fn stop_showing(&self) {
-        let state = self.state.borrow();
-        let now = state.now.as_ref().filter(|s| s.seen);
-        if let Some((device, number)) = now.map(|s| (s.device.clone(), s.number)) {
-            drop(state);
-            drop(self.stop_session(&device, number));
+    /// A person at this computer lets `device` see it no longer. That means "not now": "Always" is over, too, and the next
+    /// question waits as after a no. It goes by the device alone, as the session that was meant may have ended just before,
+    /// and with "Always" the next one may have begun. Gives back what is still to be saved.
+    pub fn stop_device(&self, device: &str) -> Option<Saving> {
+        let saving = self.registry.borrow_mut().trust.set_always(device, false);
+        self.changes.mark(changes::DEVICES);
+        let mut state = self.state.borrow_mut();
+        let now = state.now.as_ref();
+        let now = now.filter(|s| s.shows && s.device == device && s.stage != Stage::Ends);
+        match now.map(|s| s.seen) {
+            // To its question that is a no.
+            Some(false) => {
+                drop(state);
+                self.end("no", true);
+            }
+            seen => {
+                state.rest(device, "stopped");
+                drop(state);
+                if seen.is_some() {
+                    self.end("stopped", true);
+                }
+            }
         }
+        saving
     }
 
     /// The one way in which a session ends. `tell`: the other computer does not know it yet.
@@ -831,12 +863,7 @@ impl Screen {
         info!("screen: the session with {} is over: {why}", session.device);
         let is_asked = session.shows && session.is_asked();
         if is_asked && !session.seen {
-            let (least, longest) = match why {
-                "no" => (AFTER_NO, LONGEST_REST),
-                "no_answer" => (AFTER_NO, LONGEST_AFTER_END),
-                _ => (AFTER_END, LONGEST_AFTER_END),
-            };
-            state.rest(&session.device, least, longest);
+            state.rest(&session.device, why);
         }
         if tell {
             let what = if is_asked { "no" } else { "end" };

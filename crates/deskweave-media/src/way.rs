@@ -6,12 +6,14 @@
 use std::any::Any;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use quinn::congestion::{Controller, ControllerFactory};
 use quinn::{
     AckFrequencyConfig, ClientConfig, Connection, ConnectionError, Endpoint, EndpointConfig,
-    IdleTimeout, RecvStream, SendStream, ServerConfig, TokioRuntime, TransportConfig,
+    IdleTimeout, ReadError, ReadExactError, RecvStream, SendStream, ServerConfig, TokioRuntime,
+    TransportConfig, VarInt,
 };
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
@@ -31,11 +33,13 @@ const BEFORE_THE_NEXT_CALL: Duration = Duration::from_millis(200);
 const SILENCE: Duration = Duration::from_secs(10);
 /// QUIC itself asks the other end after so long, if nothing else went out.
 const ALIVE: Duration = Duration::from_secs(2);
-/// For the goodbye to go out.
+/// For the goodbye to arrive.
 const GOODBYE: Duration = Duration::from_millis(300);
+/// For the last packet to go out.
+const LAST: Duration = Duration::from_millis(100);
 /// [`crate::pace`] decides how much is under way. So QUIC does not slow down at losses, which Wi-Fi always has.
 const WINDOW: u64 = 1_000_000;
-/// Calls that are answered at the same time: from the address that the service named, and from all others together.
+/// Calls that have a place at the same time: from the address that the service named, and from all others together.
 const CALLS: usize = 8;
 /// Parts that are on the way at the same time.
 pub const PARTS: usize = 32;
@@ -44,6 +48,9 @@ pub const PARTS: usize = 32;
 pub struct Way {
     endpoint: Endpoint,
     pub connection: Connection,
+    /// What a number of the other end means.
+    reason: fn(u64) -> End,
+    is_over: Arc<AtomicBool>,
 }
 
 /// For the side whose screen is seen. Also gives the lasting stream of the view, and whether anybody can see it: only
@@ -55,7 +62,8 @@ pub async fn call(
 ) -> Result<(Way, RecvStream, bool), End> {
     let crypto = mine.to_call(peer.key).map_err(|_| End::Broken)?;
     let mut config = ClientConfig::new(Arc::new(crypto));
-    config.transport_config(transport(1, 64 * 1024));
+    let is_over = Arc::new(AtomicBool::new(false));
+    config.transport_config(transport(1, 64 * 1024, &is_over));
     let mut endpoint = open(socket, None)?;
     endpoint.set_default_client_config(config);
     let mut why = End::Silent;
@@ -74,6 +82,8 @@ pub async fn call(
     let way = Way {
         endpoint,
         connection,
+        reason: End::from_view,
+        is_over,
     };
     Ok((way, stream, seen))
 }
@@ -88,7 +98,7 @@ async fn one_call(
     };
     let connection = connecting.await?;
     let mut stream = connection.accept_uni().await?;
-    match read_from_view(&mut stream).await {
+    match read_from_view(&connection, &mut stream).await {
         Ok(FromView::Seen(is)) => Ok((connection, stream, is)),
         _ => Err(connection
             .close_reason()
@@ -119,7 +129,10 @@ pub async fn answer(
     let _ = socket.send_to(b"W", for_socket(&socket, peer.address));
     let crypto = mine.to_answer(peer.key).map_err(|_| End::Broken)?;
     let mut config = ServerConfig::with_crypto(Arc::new(crypto));
-    config.transport_config(transport(PARTS as u32 * 2, 4 * 1024 * 1024));
+    let is_over = Arc::new(AtomicBool::new(false));
+    config.transport_config(transport(PARTS as u32 * 2, 4 * 1024 * 1024, &is_over));
+    // Nobody goes on from another address.
+    config.migration(false);
     config.max_incoming(CALLS * 2);
     config.incoming_buffer_size(64 * 1024);
     config.incoming_buffer_size_total(1024 * 1024);
@@ -133,6 +146,8 @@ pub async fn answer(
     let way = Way {
         endpoint,
         connection,
+        reason: End::from_show,
+        is_over,
     };
     Ok((way, stream))
 }
@@ -148,6 +163,11 @@ async fn first_good_call(
         tokio::select! {
             incoming = endpoint.accept() => {
                 let incoming = incoming.ok_or(End::Broken)?;
+                // Each one is answered once before it takes a place. So we know that its address is right.
+                if incoming.may_retry() {
+                    let _ = incoming.retry();
+                    continue;
+                }
                 let is_theirs = incoming.remote_address().ip().to_canonical() == expected.to_canonical();
                 let calls = if is_theirs { &mut theirs } else { &mut others };
                 if calls.len() < CALLS {
@@ -183,7 +203,7 @@ fn open(socket: UdpSocket, config: Option<ServerConfig>) -> Result<Endpoint, End
 }
 
 /// `streams` and `bytes`: what the other end may send before we have read it.
-fn transport(streams: u32, bytes: u32) -> Arc<TransportConfig> {
+fn transport(streams: u32, bytes: u32, is_over: &Arc<AtomicBool>) -> Arc<TransportConfig> {
     let mut acks = AckFrequencyConfig::default();
     acks.max_ack_delay(Some(Duration::from_millis(2)))
         .ack_eliciting_threshold(4u32.into());
@@ -202,52 +222,106 @@ fn transport(streams: u32, bytes: u32) -> Arc<TransportConfig> {
         .max_idle_timeout(IdleTimeout::try_from(SILENCE - ALIVE).ok())
         // Measured like this: 64 KB at once from the card is what a weak Wi-Fi loses at once.
         .enable_segmentation_offload(false)
-        .congestion_controller_factory(Arc::new(Fixed));
+        .congestion_controller_factory(Arc::new(Fixed(is_over.clone())));
     Arc::new(config)
 }
 
 impl Way {
-    /// Tells the other end why, and waits a moment until that is out. If that one was first, its reason counts.
-    pub async fn close(self, end: End) -> End {
-        let end = self
-            .connection
-            .close_reason()
-            .map_or(end, |e| why_closed(&e));
-        self.connection.close(end.number().into(), b"");
-        let _ = timeout(GOODBYE, self.endpoint.wait_idle()).await;
+    /// Tells the other end why, on a stream of ours, and waits a moment until it knows. If that one was first, its reason
+    /// counts.
+    pub async fn close(self, end: End, stream: Option<SendStream>) -> End {
+        // Else it waits until there is room behind the last picture.
+        self.is_over.store(true, Ordering::Relaxed);
+        let number = end.number().into();
+        let goodbye = async {
+            let stream = match stream {
+                Some(stream) => Ok(stream),
+                None => self.connection.open_uni().await,
+            };
+            if let Ok(mut stream) = stream {
+                // This is sent again until it has arrived. What closes the connection is sent only once.
+                let _ = stream.reset(number);
+            }
+            // The other end does that when it has read it.
+            self.connection.closed().await;
+        };
+        let end = match self.connection.close_reason() {
+            Some(e) => self.why_closed(&e, end),
+            None => {
+                let _ = timeout(GOODBYE, goodbye).await;
+                end
+            }
+        };
+        self.connection.close(number, b"");
+        let _ = timeout(LAST, self.endpoint.wait_idle()).await;
         end
+    }
+
+    fn why_closed(&self, e: &ConnectionError, ours: End) -> End {
+        match e {
+            ConnectionError::LocallyClosed => ours,
+            ConnectionError::ApplicationClosed(said) => (self.reason)(said.error_code.into()),
+            ConnectionError::TimedOut | ConnectionError::Reset => End::Silent,
+            _ => End::Broken,
+        }
     }
 }
 
-/// Why the connection is gone, as the other end said it.
-fn why_closed(e: &ConnectionError) -> End {
-    match e {
-        ConnectionError::ApplicationClosed(said) => End::from_number(said.error_code.into()),
-        ConnectionError::TimedOut | ConnectionError::Reset => End::Silent,
-        _ => End::Broken,
+/// Nothing more comes on a stream.
+pub struct Over {
+    end: End,
+    /// With this number the other end said it.
+    said: Option<VarInt>,
+}
+
+impl From<End> for Over {
+    fn from(end: End) -> Self {
+        Self { end, said: None }
+    }
+}
+
+impl Over {
+    pub fn new(e: &ReadExactError, reason: fn(u64) -> End) -> Self {
+        match e {
+            ReadExactError::ReadError(ReadError::Reset(number)) => Self {
+                end: reason((*number).into()),
+                said: Some(*number),
+            },
+            _ => End::Broken.into(),
+        }
+    }
+
+    /// Lets the other end know that its goodbye has arrived. It waits for that.
+    pub fn answer(self, connection: &Connection) -> End {
+        if let Some(number) = self.said {
+            connection.close(number, b"");
+        }
+        self.end
     }
 }
 
 /// The next message of the view.
-pub async fn read_from_view(stream: &mut RecvStream) -> Result<FromView, End> {
+pub async fn read_from_view(
+    connection: &Connection,
+    stream: &mut RecvStream,
+) -> Result<FromView, End> {
+    let over = |e| Over::new(&e, End::from_view).answer(connection);
     let mut head = [0; HEAD];
     let mut content = [0; FromView::LONGEST];
-    stream
-        .read_exact(&mut head)
-        .await
-        .map_err(|_| End::Broken)?;
+    stream.read_exact(&mut head).await.map_err(over)?;
     let length = FromView::length(head).map_err(|_| End::Broken)?;
     let content = &mut content[..length];
-    stream.read_exact(content).await.map_err(|_| End::Broken)?;
+    stream.read_exact(content).await.map_err(over)?;
     FromView::read(head, content).map_err(|_| End::Broken)
 }
 
+/// Until it is over: then the goodbye goes out in any case.
 #[derive(Clone)]
-struct Fixed;
+struct Fixed(Arc<AtomicBool>);
 
 impl ControllerFactory for Fixed {
     fn build(self: Arc<Self>, _: Instant, _: u16) -> Box<dyn Controller> {
-        Box::new(Self)
+        Box::new(self.as_ref().clone())
     }
 }
 
@@ -257,11 +331,15 @@ impl Controller for Fixed {
     fn on_mtu_update(&mut self, _: u16) {}
 
     fn window(&self) -> u64 {
-        WINDOW
+        if self.0.load(Ordering::Relaxed) {
+            1 << 40
+        } else {
+            WINDOW
+        }
     }
 
     fn clone_box(&self) -> Box<dyn Controller> {
-        Box::new(Self)
+        Box::new(self.clone())
     }
 
     fn initial_window(&self) -> u64 {
@@ -272,3 +350,6 @@ impl Controller for Fixed {
         self
     }
 }
+
+#[cfg(test)]
+mod tests;

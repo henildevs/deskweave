@@ -9,11 +9,12 @@ publish = false
 
 [dependencies]
 deskweave-core = { path = "../deskweave-core", version = "0.3.0" }
-# 1.0.0 is two days old. This one has the repair of RUSTSEC-2026-0041.
+# 1.0.0 was two days old when this was chosen. This one has the repair of RUSTSEC-2026-0041.
 lz4_flex = { version = "=0.14.2", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
 quinn = { version = "=0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 ring = "=0.17.14"
 rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std"] }
+rustls-webpki = { version = "=0.103.17", default-features = false, features = ["ring", "std"] }
 serde_json = "=1.0.157"
 # The same two as in the app. No drawn title bar: where the desktop gives none, our own bar does its work.
 softbuffer = { version = "=0.4.8", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
@@ -24,6 +25,9 @@ winit = { version = "=0.30.13", default-features = false, features = ["rwh_06", 
 libc = "=0.2.192"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+wayland-client = "=0.31.15"
+wayland-protocols = { version = "=0.32.13", features = ["client", "staging", "unstable"] }
+wayland-protocols-wlr = { version = "=0.3.12", features = ["client"] }
 x11rb = { version = "=0.14.0", default-features = false, features = ["damage", "randr", "shm", "xfixes", "xinput"] }
 
 [target.'cfg(windows)'.dependencies]
@@ -36,4 +40,6 @@ tempfile = "=3.27.0"
 tokio = { version = "=1.55.0", default-features = false, features = ["io-util", "net"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+# With the library of the system, as `winit` chooses it for the whole program. It behaves differently.
+wayland-client = { version = "=0.31.15", features = ["system", "dlopen"] }
 x11rb = { version = "=0.14.0", default-features = false, features = ["xtest"] }
