@@ -1740,6 +1740,30 @@ mod tests {
         }
     }
 
+    /// The module looks at the announcement when the link is gone already.
+    #[test]
+    fn an_announcement_says_itself_what_its_sender_can_do() {
+        let (saved, rest) = (packet::TYPE_SAVED, packet::TYPE_REST);
+        for lists in [vec![], vec![saved], vec![saved, rest]] {
+            let sends = lists.iter().map(|&name| name.to_owned()).collect();
+            let mut probe = Probe::that_sends(sends, &[features::FILES_RECEIVE]);
+            let link = probe.registry.devices[ID].link.as_ref().expect("a link").id;
+            let packet = Packet::new(packet::TYPE_SHARE, serde_json::Map::new());
+            probe.registry.handle_packet(ID, link, packet, None);
+            probe.registry.remove_link(ID, link);
+            let says = std::iter::from_fn(|| probe.files.try_recv().ok()).find_map(|e| match e {
+                FilesEvent::Packet {
+                    is_awaited,
+                    has_job,
+                    ..
+                } => Some((is_awaited, has_job)),
+                _ => None,
+            });
+            let can = (lists.contains(&saved), lists.contains(&rest));
+            assert_eq!(says, Some(can), "{lists:?}");
+        }
+    }
+
     /// Its packets may wait in the queue of the module, so that must know it at once.
     #[cfg(feature = "kvm")]
     #[test]
