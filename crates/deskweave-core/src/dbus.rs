@@ -23,9 +23,6 @@ use zbus::export::serde::Serialize;
 use zbus::message::Type;
 use zbus::zvariant::DynamicType;
 
-/// What our packages call the icon and the entry of the app. A desktop finds both by it.
-#[cfg(any(feature = "notifications", feature = "icon"))]
-pub const ENTRY: &str = env!("CARGO_PKG_NAME");
 pub const BUS_NAME: &str = "org.freedesktop.DBus";
 pub const TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -35,7 +32,7 @@ pub const NO_BUS: Problem = "there is no session bus";
 pub const LOST: Problem = "the connection to the session bus was lost";
 const NOT_OURS: Problem = concat!(
     "the session bus is at an address that ",
-    deskweave_core::name!(),
+    crate::name!(),
     " cannot use"
 );
 
@@ -316,14 +313,6 @@ pub mod tests {
     use zbus::zvariant::{Endian, Fd, OwnedFd as TheirFd};
 
     use super::*;
-
-    /// For a test that plays the bus.
-    #[cfg(feature = "kvm-portal")]
-    pub async fn heard(stream: &mut zbus::MessageStream) -> Option<Message> {
-        use zbus::export::futures_core::Stream;
-        let next = std::future::poll_fn(|cx| std::pin::Pin::new(&mut *stream).poll_next(cx));
-        next.await?.ok()
-    }
 
     #[test]
     fn the_address_is_read_as_the_specification_says() {
