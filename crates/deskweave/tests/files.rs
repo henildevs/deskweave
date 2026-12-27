@@ -233,6 +233,20 @@ impl Computer {
     }
 }
 
+/// `-STOP`: it stands still, and this waits until it does. `-CONT`: it goes on.
+#[cfg(unix)]
+fn signal(daemon: &DaemonGuard, name: &str) {
+    let pid = daemon.pid().expect("pid").to_string();
+    let sent = output(Command::new("kill").args([name, &pid]));
+    assert!(sent.status.success(), "{sent:?}");
+    if name == "-STOP" {
+        wait_until("it stands still", || {
+            let state = output(Command::new("ps").args(["-o", "state=", "-p", &pid]));
+            state.stdout.trim_ascii_start().starts_with(b"T")
+        });
+    }
+}
+
 /// The word for a window that belongs to a text for people.
 fn why(error: &str) -> Option<&'static str> {
     let words = [
@@ -240,6 +254,7 @@ fn why(error: &str) -> Option<&'static str> {
         ("does not answer", "timeout"),
         (NOT_SAID, "unanswered"),
         ("). Look there for the reason.", "broken_off"),
+        ("took too long to read this here", "timeout"),
         ("device is not connected", "broken_off"),
         ("device not found", "broken_off"),
         ("incomplete after", "broken_off"),
@@ -3651,16 +3666,7 @@ fn a_folder_that_is_stopped_together_with_its_end_leaves_nothing() {
         computer.wait_for("running")["bytesDone"] == content.len()
     });
     // It sleeps until both are there.
-    let pid = computer.daemon.pid().expect("pid").to_string();
-    let signal = |name: &str| {
-        let sent = output(Command::new("kill").args([name, &pid]));
-        assert!(sent.status.success(), "{sent:?}");
-    };
-    signal("-STOP");
-    wait_until("it sleeps", || {
-        let state = output(Command::new("ps").args(["-o", "state=", "-p", &pid]));
-        state.stdout.trim_ascii_start().starts_with(b"T")
-    });
+    signal(&computer.daemon, "-STOP");
     let socket = socket2::SockRef::from(&stream.sock);
     let reset = socket.set_linger(Some(Duration::ZERO));
     reset.expect("a reset at the end");
@@ -3673,7 +3679,7 @@ fn a_folder_that_is_stopped_together_with_its_end_leaves_nothing() {
     // It has arrived when something later has.
     let later = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
     TcpStream::connect(later.local_addr().expect("an address")).expect("connect");
-    signal("-CONT");
+    signal(&computer.daemon, "-CONT");
     let failed = computer.wait_for("failed");
     let error = failed["error"].as_str().expect("an error");
     assert!(error.contains("the folder is incomplete after"), "{error}");
@@ -3704,6 +3710,29 @@ fn a_folder_that_may_not_be_read_is_named_but_not_in_the_log() {
     assert!(error.contains("Permission denied"), "{error}");
     assert!(other.shares().is_empty());
     assert!(!computer.daemon.stderr_text().contains("secret"));
+}
+
+/// The sender stands still for longer than it waits for the answer, and the answer comes meanwhile.
+#[cfg(unix)]
+#[test]
+fn an_answer_that_came_while_the_sender_stood_still_counts() {
+    // Longer than a busy Mac needs between the end of a file and the signal.
+    let computer = Computer::sending(&[("DESKWEAVE_FILES_FOLDER_WAIT_MS", "3000")]);
+    let other = computer.device(0);
+    // It can be right by chance, so there are some of them.
+    for n in 0..4 {
+        let path = computer.file(&n.to_string(), b"1");
+        let id = computer.send(&other.peer.id, &[path]);
+        let mut stream = other.fetch(&other.share_number(n));
+        // Not `rest`: that answers at once.
+        stream.0.read_to_end(&mut Vec::new()).expect("the file");
+        signal(&computer.daemon, "-STOP");
+        thread::sleep(Duration::from_millis(3500));
+        stream.0.conn.send_close_notify();
+        stream.0.flush().expect("say that it is saved");
+        signal(&computer.daemon, "-CONT");
+        computer.wait_for_the_end(id);
+    }
 }
 
 /// What comes behind a folder does not have to wait for its disk, also not with the next command. The limits are the
@@ -3745,6 +3774,70 @@ fn a_folder_is_saved_although_the_file_behind_it_is_slow() {
     assert!(out.status.success(), "{out:?}");
     let downloads = b.tmp.path().join("Downloads");
     wait_until("both", || names_in(&downloads) == ["cloud", "photos"]);
+}
+
+/// Nothing else comes while it is fetched. The first one of a folder has nothing before it.
+#[test]
+fn a_folder_with_a_file_from_a_cloud_drive_arrives() {
+    let [a, b] = two_computers(&FROM_A_CLOUD);
+    let folder = a.tmp.path().join("mine");
+    fs::create_dir(&folder).expect("mkdir");
+    let content = |name: &str| name.repeat(100).into_bytes();
+    for names in [&["cloud 1"][..], &["cloud 1", "here", "cloud 2"]] {
+        for name in names {
+            fs::write(folder.join(name), content(name)).expect("write");
+        }
+        let out = a.run_cli(&["send", &b.device_id, &folder.display().to_string()]);
+        assert!(out.status.success(), "{names:?}: {out:?}");
+        let came = b.tmp.path().join("Downloads");
+        let came = came.join(["mine", "mine 2"][usize::from(names.len() > 1)]);
+        assert_eq!(names_in(&came).len(), names.len());
+        for name in names {
+            let there = fs::read(came.join(name)).expect("read");
+            assert!(there == content(name), "{name}");
+        }
+    }
+}
+
+/// Each needs a bit less than the time after which a sign goes out.
+#[test]
+fn a_folder_of_many_short_waits_arrives() {
+    let slow = ("DESKWEAVE_DISK_CLOUD_MS", "1300");
+    let [a, b] = two_computers(&[slow, ("DESKWEAVE_PAYLOAD_TIMEOUT_MS", "3000")]);
+    let folder = many_files(&a.tmp.path().join("cloud"), 5, b"1");
+    let out = a.run_cli(&["send", &b.device_id, &folder]);
+    assert!(out.status.success(), "{out:?}");
+}
+
+/// It stands still for longer than its own limit. If the other one has hung up meanwhile, that is not its fault, also if
+/// it had said before that it is busy.
+#[cfg(unix)]
+#[test]
+fn a_sender_that_stood_still_goes_on_or_says_so() {
+    let limit = ("DESKWEAVE_PAYLOAD_TIMEOUT_MS", "3000");
+    // Not many short waits: a Mac makes 45 ms of 13, and to count the folder must not take longer than the limit.
+    let slow = ("DESKWEAVE_DISK_CLOUD_MS", "2500");
+    let busy = ("DESKWEAVE_FILES_FOLDER_WAIT_MS", "300");
+    for there in [&[busy][..], &[busy, limit]] {
+        let [a, b] = two_different_computers(&[slow, limit], there);
+        let folder = many_files(&a.tmp.path().join("cloud"), 2, b"1");
+        thread::scope(|scope| {
+            let sending = scope.spawn(|| a.run_cli(&["send", &b.device_id, &folder]));
+            // The first sign has gone out then, and an answer has come: busy.
+            wait_until("it reads the second one", || {
+                newest(&a)["bytesDone"].as_u64() > Some(0)
+            });
+            signal(&a, "-STOP");
+            thread::sleep(Duration::from_secs(5));
+            signal(&a, "-CONT");
+            let out = sending.join().expect("send");
+            assert!(out.status.success(), "{out:?}");
+            // It goes on by itself then, so only the log knows why.
+            let log = a.stderr_text();
+            let says_so = log.contains("took too long to read this here");
+            assert_eq!(says_so, there.contains(&limit), "{log}");
+        });
+    }
 }
 
 #[test]
