@@ -3,6 +3,7 @@
 //! The end that looks, as far as the network goes. It has a thread of its own, because on Windows moving a view can hold
 //! up everything else in that one's thread.
 
+use std::cell::Cell;
 use std::net::UdpSocket;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,8 +20,9 @@ use crate::end::End;
 use crate::keys::Mine;
 use crate::line::{Mouth, Orders};
 use crate::message::{FromShow, FromView, HEAD, Note};
+use crate::pace::WAITING_PICTURES;
 use crate::show::{Never, last_order};
-use crate::tiles::part_number;
+use crate::tiles::part_numbers;
 use crate::way::{Over, PARTS, answer};
 
 /// After so long without a byte the picture says that it is old.
@@ -100,10 +102,12 @@ pub async fn session(
     }
     // They have to stay until the goodbye has arrived: that somebody stops to read is a mistake, and might be heard first.
     let mut streams = JoinSet::new();
+    // The number of the last picture that the other end may know to be drawn.
+    let drawn = Cell::new(0);
     let end = tokio::select! {
         end = last_order(&mut orders) => end,
-        end = read(&way.connection, &mut streams, &tell, &answers) => end,
-        end = write(&mut stream, says) => end,
+        end = read(&way.connection, &mut streams, &tell, &answers, &drawn) => end,
+        end = write(&mut stream, says, &drawn) => end,
         never = listen_for_silence(&way.connection, &tell) => match never {},
         _ = way.connection.closed() => End::Silent,
     };
@@ -118,6 +122,7 @@ async fn read(
     streams: &mut JoinSet<Read>,
     tell: &Tell,
     answers: &Sender<Say>,
+    drawn: &Cell<u32>,
 ) -> End {
     let room = Arc::new(Semaphore::new(PARTS));
     let lasting = Arc::new(AtomicBool::new(false));
@@ -143,9 +148,13 @@ async fn read(
                     Ok(Err(over)) => return over.answer(connection),
                     Err(_) => return End::Broken,
                 };
-                let Some(number) = part_number(&bytes) else {
+                let Some((number, picture)) = part_numbers(&bytes) else {
                     return End::Broken;
                 };
+                // The view would have no time for anything else.
+                if picture.wrapping_sub(drawn.get()) > WAITING_PICTURES as u32 {
+                    return End::Broken;
+                }
                 // If they pile up, the other end sends more and more, but does not hear our answers.
                 if answers.try_send(Say::Tell(FromView::Got(number))).is_err() {
                     return End::Broken;
@@ -194,16 +203,28 @@ async fn read_stream(
     Err(End::Broken.into())
 }
 
-async fn write(stream: &mut SendStream, mut says: Receiver<Say>) -> End {
+/// Hears an end also while the other computer makes no room for the answers.
+async fn write(stream: &mut SendStream, mut says: Receiver<Say>, drawn: &Cell<u32>) -> End {
+    let mut waiting = Vec::new();
     loop {
-        match says.recv().await {
-            Some(Say::Tell(what)) => {
-                if stream.write_all(&what.write()).await.is_err() {
-                    return End::Broken;
+        tokio::select! {
+            said = says.recv() => match said {
+                Some(Say::Tell(what)) => {
+                    if let FromView::Drawn(picture) = what {
+                        drawn.set(picture);
+                    }
+                    waiting.extend(what.write());
+                    if waiting.len() > ANSWERS * (HEAD + FromView::LONGEST) {
+                        return End::Broken;
+                    }
                 }
-            }
-            Some(Say::End(end)) => return end,
-            None => return End::Closed,
+                Some(Say::End(end)) => return end,
+                None => return End::Closed,
+            },
+            done = stream.write(&waiting), if !waiting.is_empty() => match done {
+                Ok(length) => drop(waiting.drain(..length)),
+                Err(_) => return End::Broken,
+            },
         }
     }
 }

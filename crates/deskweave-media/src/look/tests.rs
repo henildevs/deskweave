@@ -3,7 +3,8 @@
 //! What a hostile sender can do to whoever looks. It has the right key: the other computer is paired, but somebody else
 //! may have it.
 
-use std::sync::atomic::AtomicUsize;
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU32, AtomicUsize};
 
 use tokio::sync::mpsc::unbounded_channel;
 use tokio::time::timeout;
@@ -11,7 +12,8 @@ use tokio::time::timeout;
 use super::*;
 use crate::line::Peer;
 use crate::message::part_head;
-use crate::tiles::{Decoder, LARGEST_PART};
+use crate::show::{self, Source};
+use crate::tiles::{Decoder, Frame, LARGEST_PART, Rect};
 use crate::way::{call, read_from_view};
 
 /// Runs a session, with `sender` at the other end. Gives why it ended, how many bytes of parts lay with the view at most
@@ -75,6 +77,11 @@ async fn send(connection: &Connection, bytes: &[u8]) {
     let _ = stream.finish();
 }
 
+/// How a part begins.
+fn of_picture(number: u32, picture: u32) -> Vec<u8> {
+    [number.to_be_bytes(), picture.to_be_bytes()].concat()
+}
+
 #[tokio::test]
 async fn nonsense_ends_the_session() {
     let too_long = part_head(LARGEST_PART + 1).to_vec();
@@ -129,7 +136,8 @@ async fn a_flood_of_notes_or_of_lasting_streams_ends_the_session() {
 /// The view does not get round to it, as while it is moved on Windows. The sender goes on and on.
 #[tokio::test]
 async fn parts_that_nobody_takes_have_a_limit() {
-    let part = [&part_head(LARGEST_PART)[..], &vec![7; LARGEST_PART]].concat();
+    let part = [&of_picture(1, 1)[..], &vec![7; LARGEST_PART - 8]].concat();
+    let part = [&part_head(LARGEST_PART)[..], &part].concat();
     let sender = async |connection: Connection| {
         // It goes on until the end: a part that was given up would be a half one, and a reason of its own.
         let flood = connection.clone();
@@ -183,7 +191,7 @@ async fn answers_that_nobody_reads_have_a_limit() {
             if connection.close_reason().is_some() {
                 break;
             }
-            let part = [&part_head(20)[..], &number.to_be_bytes(), &[7; 16]].concat();
+            let part = [&part_head(8)[..], &of_picture(number, 1)].concat();
             send(&connection, &part).await;
         }
     };
@@ -226,4 +234,168 @@ async fn who_hides_it_before_the_connection_has_hidden_it() {
         () = show => {}
         _ = session => unreachable!("it goes on"),
     }
+}
+
+/// Then the view has time for nothing else, not even for Close.
+#[tokio::test]
+async fn pictures_that_do_not_wait_for_the_view_end_the_session() {
+    for (pictures, is_too_much) in [(2, false), (3, true)] {
+        let sender = async |connection: Connection| {
+            for number in 1..=pictures {
+                let part = [&part_head(8)[..], &of_picture(number, number)].concat();
+                send(&connection, &part).await;
+            }
+            sleep(Duration::from_millis(500)).await;
+            connection.close(End::Closed.number().into(), b"");
+        };
+        let (end, _, parts) = against(true, sender).await;
+        let should = if is_too_much {
+            End::Broken
+        } else {
+            End::Closed
+        };
+        assert_eq!(end, should);
+        assert!(parts <= 2, "{parts}");
+    }
+}
+
+/// Close counts, too, when the other computer takes no answers any more.
+#[tokio::test]
+async fn an_end_does_not_wait_until_the_answers_have_room() {
+    let (socket, theirs) = (free(), free());
+    let (mine, other) = (Mine::new().expect("a key"), Mine::new().expect("a key"));
+    let peer = |socket: &UdpSocket, key: &Mine| Peer {
+        address: socket.local_addr().expect("an address"),
+        key: key.public().to_vec(),
+    };
+    let (order, orders) = unbounded_channel();
+    order.send(Ok(peer(&theirs, &other))).expect("it listens");
+    let to_view = peer(&socket, &mine);
+    let (says, said) = mailbox();
+    let mouth = Box::leak(Box::new(Mouth::to(tempfile::tempfile().expect("a file"))));
+    let session = session(
+        socket,
+        mine,
+        orders,
+        mouth,
+        Arc::new(|_| {}),
+        (says.clone(), said),
+    );
+    let other = async {
+        // It never reads.
+        let _all = call(theirs, &other, to_view).await.expect("the right key");
+        std::future::pending::<()>().await;
+    };
+    let view = async {
+        // 9 bytes each. The other end has room for 64 KB.
+        for number in 0..8000 {
+            let what = Say::Tell(FromView::Got(number));
+            says.send(what)
+                .await
+                .unwrap_or_else(|_| panic!("it listens"));
+        }
+        sleep(Duration::from_millis(500)).await;
+        let _ = says.send(Say::End(End::Closed)).await;
+        sleep(Duration::from_secs(1)).await;
+    };
+    tokio::select! {
+        end = session => assert_eq!(end, End::Closed),
+        () = other => {}
+        () = view => panic!("it still goes on"),
+    }
+}
+
+/// Everything is new in each picture, and each second it has another size.
+struct Restless(Vec<u8>, u32, Instant);
+
+impl Source for Restless {
+    fn wait(&mut self) -> Result<(), End> {
+        Ok(())
+    }
+
+    fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
+        const ALL: &[Rect] = &[Rect {
+            x: 0,
+            y: 0,
+            width: u16::MAX,
+            height: u16::MAX,
+        }];
+        self.1 += 1;
+        for (dot, bytes) in (0u32..).zip(self.0.as_chunks_mut::<4>().0) {
+            let grain = (dot ^ self.1 << 16).wrapping_mul(0x9e37_79b1);
+            *bytes = (grain ^ grain >> 15).to_le_bytes();
+        }
+        let width = 200 + self.2.elapsed().as_secs() as u16 % 2 * 40;
+        let frame = Frame::new(width, 160, 120, usize::from(width) * 4, &self.0);
+        Ok((frame.expect("it fits"), ALL))
+    }
+}
+
+/// Passes everything on between two ends, but not every packet. Gives where each of them finds the other one.
+fn lossy(one: SocketAddr, other: SocketAddr) -> (SocketAddr, SocketAddr) {
+    let (to_one, to_other) = (Arc::new(free()), Arc::new(free()));
+    let ends = [&to_one, &to_other].map(|s| s.local_addr().expect("an address"));
+    for (from, out, to) in [
+        (to_one.clone(), to_other.clone(), other),
+        (to_other, to_one, one),
+    ] {
+        std::thread::spawn(move || {
+            let mut packet = [0; 2000];
+            for count in 1.. {
+                let Ok((length, _)) = from.recv_from(&mut packet) else {
+                    return;
+                };
+                if count % 23 != 0 {
+                    let _ = out.send_to(&packet[..length], to);
+                }
+            }
+        });
+    }
+    ends.into()
+}
+
+/// The rule of the pictures that wait is never broken by our own other end.
+#[tokio::test]
+async fn an_honest_end_is_never_too_fast() {
+    static DRAWN: AtomicU32 = AtomicU32::new(0);
+    let (socket, theirs) = (free(), free());
+    let (mine, other) = (Mine::new().expect("a key"), Mine::new().expect("a key"));
+    let address = |socket: &UdpSocket| socket.local_addr().expect("an address");
+    let (for_view, for_show) = lossy(address(&socket), address(&theirs));
+    let meets = |address, key: &Mine| {
+        let (order, orders) = unbounded_channel();
+        let key = key.public().to_vec();
+        order.send(Ok(Peer { address, key })).expect("it listens");
+        (order, orders)
+    };
+    let (_order, orders) = meets(for_view, &other);
+    let (_other_order, other_orders) = meets(for_show, &mine);
+    let mouth = || &*Box::leak(Box::new(Mouth::to(tempfile::tempfile().expect("a file"))));
+    let (says, said) = mailbox();
+    let (new, news) = std::sync::mpsc::channel();
+    let answers = says.clone();
+    std::thread::spawn(move || {
+        let mut decoder = Decoder::new();
+        for part in news {
+            let News::Part(bytes, _room) = part else {
+                continue;
+            };
+            if let Some(drawn) = decoder.take(Instant::now(), bytes).expect("a good part") {
+                // Sometimes slower than the pictures come.
+                std::thread::sleep(Duration::from_millis(u64::from(drawn.picture % 4) * 15));
+                let _ = says.try_send(Say::Tell(FromView::Drawn(drawn.picture)));
+                DRAWN.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    });
+    let tell: Tell = Arc::new(move |what| drop(new.send(what)));
+    let open =
+        || Ok(Box::new(Restless(vec![0; 240 * 160 * 4], 0, Instant::now())) as Box<dyn Source>);
+    tokio::select! {
+        end = session(socket, mine, orders, mouth(), tell, (answers, said)) => panic!("{end:?}"),
+        end = show::session(theirs, other, other_orders, mouth(), open) => panic!("{end:?}"),
+        () = sleep(Duration::from_secs(5)) => {}
+    }
+    let drawn = DRAWN.load(Ordering::Relaxed);
+    assert!(drawn > 50, "{drawn}");
 }
