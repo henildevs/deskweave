@@ -238,7 +238,8 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
 - **What others can see of a call.** The announcement has our name and our ID, as the one to the whole network has. The connection has the
   same, and does not say whom it is for: another network can have the same numbers, and there the address belongs to a stranger. We
   name the device only when it was heard from that address. If both sides call at once and one of them names the other, that call stays;
-  else the one from the lower ID (`gives_way`). While a computer is missing, somebody in the same network can see that a call follows
+  else the one from the lower ID (`gives_way` in `calls.rs`). The caller of the other one ends it before it says who it is, so both sides
+  keep the same call, however long each was on its way. While a computer is missing, somebody in the same network can see that a call follows
   when something is copied, at most every 5 s, but not what.
 - **Lazy features.** Every feature except mDNS, the icon and its pop-ups about who goes and is back (`arrivals`, plan 18c) is off on a new
   install (without mDNS, computers do not find each other on networks that filter broadcasts; without the icon, a closed

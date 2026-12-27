@@ -21,6 +21,7 @@ use tokio::net::TcpStream;
 use tokio::sync::{Semaphore, mpsc};
 use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
 
+use crate::calls::Call;
 use crate::devices::{LinkMeta, LinkMsg, Registry};
 use crate::identity::Identity;
 #[cfg(feature = "kvm")]
@@ -236,7 +237,7 @@ pub async fn call(
     let claim = (id.to_owned(), sender);
     let is_elsewhere = {
         let (reg, now) = (ctx.registry.borrow(), Instant::now());
-        reg.our_calls.elsewhere(&claim, now) || reg.incoming_id_limiter.elsewhere(&its_call, now)
+        reg.calls.ours(&claim, now).1 || reg.incoming_id_limiter.elsewhere(&its_call, now)
     };
     if is_elsewhere && other_call_wins(ctx, id).await {
         return true;
@@ -245,27 +246,33 @@ pub async fn call(
     if (ctx.registry.borrow().incoming_id_limiter).recent(&its_call, now) {
         return true; // it has called us since we heard of it
     }
-    let _ = (ctx.registry.borrow_mut().our_calls).limited(claim.clone(), now);
-    if !names_it {
-        let _ = (ctx.registry.borrow_mut().our_unnamed_calls).limited(claim.clone(), now);
-    }
+    let ours = (ctx.registry.borrow_mut().calls).start(claim, true, names_it, now);
     let target = Some((id.to_owned(), version));
-    let answered = connect_outgoing(Rc::clone(ctx), addr, target, names_it).await;
+    let answered = connect_outgoing(Rc::clone(ctx), addr, target, Some(Rc::clone(&ours))).await;
     if !answered {
         // The device may be calling us, and there is no call of ours any more that it could cross.
-        (ctx.registry.borrow_mut().our_calls).forget(&claim, now);
+        ctx.registry.borrow_mut().calls.failed(&ours);
     }
     answered
 }
 
-/// Whether the second call, theirs, ends when both call at once. Each has the ID of its caller, and whether it says whom it
-/// is for. If only one says it, that one stays. Both sides must come to the same.
-fn gives_way(ours: (&str, bool), theirs: (&str, bool)) -> bool {
-    match (ours.1, theirs.1) {
-        (true, false) => true,
-        (false, true) => false,
-        _ => ours.0 < theirs.0,
+/// Whether the call of ours that `id` has just taken becomes the link: see [`Calls::take`](crate::calls::Calls::take).
+async fn becomes_link(ctx: &LinkContext, id: &str, call: &Rc<Call>) -> bool {
+    let start = Instant::now();
+    // The other side waits no longer for our name.
+    while start.elapsed() < IDENTITY_TIMEOUT {
+        {
+            let reg = ctx.registry.borrow();
+            if reg.has_link(id) {
+                return false;
+            }
+            if let Some(goes_on) = reg.calls.take(&ctx.identity.device_id, call) {
+                return goes_on;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    false
 }
 
 /// For a call while there is one from or to another address with the same ID. That is the same
@@ -306,13 +313,13 @@ pub async fn call_again(
 }
 
 /// Connects out to `addr` (we become the TLS server).
-/// Only the device in `target` gets a link. The other side reads its ID before that, but only if we name it.
+/// Only the device in `target` gets a link. The other side reads its ID before that, but only if `call` names it.
 /// Returns `false` if that failed before the device has shown who it is. A link goes on by itself.
 pub async fn connect_outgoing(
     ctx: Rc<LinkContext>,
     addr: SocketAddr,
     target: Option<(String, u16)>,
-    names_it: bool,
+    call: Option<Rc<Call>>,
 ) -> bool {
     let stream = match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
         Ok(Ok(s)) => s,
@@ -335,6 +342,7 @@ pub async fn connect_outgoing(
     configure_tcp(&stream);
     let mut stream = stream;
 
+    let names_it = call.as_ref().is_some_and(|call| call.names_it);
     let named = target.as_ref().filter(|_| names_it);
     let target_ref = named.map(|(id, ver)| (id.as_str(), *ver));
     let conn_pkt = Packet::connection_identity(
@@ -382,6 +390,12 @@ pub async fn connect_outgoing(
             return true;
         }
     };
+    if let (Some((id, _)), Some(call)) = (&target, &call)
+        && !becomes_link(&ctx, id, call).await
+    {
+        debug!("we end our call to {addr}: another one becomes the link");
+        return true;
+    }
 
     let stream = TlsStream::Server(tls_stream);
     crate::task::spawn(run_after_tls(
@@ -391,6 +405,7 @@ pub async fn connect_outgoing(
         peer_cert_der,
         target,
         None,
+        call,
     ));
     true
 }
@@ -479,29 +494,21 @@ pub async fn handle_incoming(
         place.replace(Some(device_id.clone()));
     }
 
-    let (refused, is_elsewhere) = {
+    let (is_elsewhere, call) = {
         let (mut reg, now) = (ctx.registry.borrow_mut(), Instant::now());
-        // Two computers that find each other call each other at the same time. Exactly one call may
-        // survive: the one from the lower ID. A call by address, without a target, always gives way,
-        // because its caller does not know that it is calling this device.
         let claim = (device_id.clone(), ip);
         let _ = reg.device_id_limiter.limited(claim.clone(), now);
         let targeted = pkt.body.contains_key("targetDeviceId");
-        let ours = (
-            &*ctx.identity.device_id,
-            !reg.our_unnamed_calls.recent(&claim, now),
-        );
-        let gives_way = gives_way(ours, (&device_id, targeted));
-        let is_elsewhere = reg.incoming_id_limiter.elsewhere(&claim, now)
-            || (gives_way && reg.our_calls.elsewhere(&claim, now));
-        let refused = (gives_way && reg.our_calls.recent(&claim, now))
-            || reg.incoming_id_limiter.limited(claim, now);
-        (refused, is_elsewhere)
+        let (is_refused, is_elsewhere) =
+            (reg.calls).meets(&ctx.identity.device_id, &claim, targeted, now);
+        let is_elsewhere = is_elsewhere || reg.incoming_id_limiter.elsewhere(&claim, now);
+        if is_refused || reg.incoming_id_limiter.limited(claim.clone(), now) {
+            debug!("rate-limiting incoming connection from device {device_id}");
+            return;
+        }
+        let call = reg.calls.start(claim, false, targeted, now);
+        (is_elsewhere, call)
     };
-    if refused {
-        debug!("rate-limiting incoming connection from device {device_id}");
-        return;
-    }
 
     let stream = reader.into_inner();
     let connector = TlsConnector::from(Arc::clone(&ctx.client_cfg));
@@ -542,6 +549,7 @@ pub async fn handle_incoming(
         peer_cert_der,
         Some((device_id, proto)),
         place,
+        Some(call),
     )
     .await;
 }
@@ -604,6 +612,7 @@ async fn run_after_tls(
     peer_cert_der: Vec<u8>,
     expected: Option<(String, u16)>,
     place: Option<Place>,
+    call: Option<Rc<Call>>,
 ) {
     #[cfg(feature = "kvm")]
     let lane_keys = export_lane_keys(&tls_stream, addr);
@@ -744,6 +753,7 @@ async fn run_after_tls(
     {
         link.asks = asks;
     }
+    drop(call);
 
     let ends = (&mut reader, &mut write_half);
     let end = carry(
@@ -1105,14 +1115,6 @@ mod tests {
         (server, client, addr)
     }
 
-    #[test]
-    fn of_two_calls_at_once_exactly_one_stays() {
-        for (one, two) in [(true, true), (true, false), (false, true), (false, false)] {
-            let (a, b) = (("a", one), ("b", two));
-            assert_ne!(gives_way(a, b), gives_way(b, a), "{a:?} {b:?}");
-        }
-    }
-
     #[cfg(feature = "kvm")]
     #[tokio::test(flavor = "current_thread")]
     async fn both_ends_of_a_link_derive_matching_lane_keys() {
@@ -1235,7 +1237,15 @@ mod tests {
         let (ctx, id) = (it.ctx, it.id);
         let ours = it.ours.get_ref().0.local_addr().expect("our address");
         let local = tokio::task::LocalSet::new();
-        let link = run_after_tls(Rc::clone(&ctx), it.ours, it.addr, it.their_cert, None, None);
+        let link = run_after_tls(
+            Rc::clone(&ctx),
+            it.ours,
+            it.addr,
+            it.their_cert,
+            None,
+            None,
+            None,
+        );
         local.spawn_local(link);
         let peer = async {
             let (read, mut write) = tokio::io::split(it.theirs);
@@ -1296,7 +1306,15 @@ mod tests {
         let ours = SockRef::from(it.ours.get_ref().0).set_send_buffer_size(10_000);
         let theirs = SockRef::from(it.theirs.get_ref().0).set_recv_buffer_size(10_000);
         ours.and(theirs).expect("small buffers");
-        let link = run_after_tls(Rc::clone(&ctx), it.ours, it.addr, it.their_cert, None, None);
+        let link = run_after_tls(
+            Rc::clone(&ctx),
+            it.ours,
+            it.addr,
+            it.their_cert,
+            None,
+            None,
+            None,
+        );
         let task = crate::task::spawn(link);
         let mut theirs = it.theirs;
         theirs.write_all(&hello(&id)).await.expect("write");
@@ -1984,7 +2002,15 @@ mod tests {
         sending.expect("a large buffer");
         let ours = it.ours.get_ref().0.as_raw_fd();
         let theirs = (SockRef::from(it.theirs.get_ref().0).try_clone()).expect("their socket");
-        let link = run_after_tls(Rc::clone(&ctx), it.ours, it.addr, it.their_cert, None, None);
+        let link = run_after_tls(
+            Rc::clone(&ctx),
+            it.ours,
+            it.addr,
+            it.their_cert,
+            None,
+            None,
+            None,
+        );
         let link = crate::task::spawn(link);
         let (read, mut write) = tokio::io::split(it.theirs);
         write.write_all(&hello(&id)).await.expect("write");

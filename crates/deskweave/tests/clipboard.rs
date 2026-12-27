@@ -876,11 +876,13 @@ fn turning_off_and_on_leaks_nothing() {
         write_system_clipboard(&mode, text);
         d.choose("deny", &peer.id, &["clipboard"]);
     };
-    round("warm-up");
+    let rounds = || (0..20).for_each(|i| round(&format!("round {i}")));
+    // Each change leaves a task that calls the device once it has waited. That is no leak: when the first ones have
+    // ended, the next ones take their memory.
+    rounds();
+    thread::sleep(deskweave::link::CALL_AGAIN_AFTER);
     let before = settled();
-    for i in 0..10 {
-        round(&format!("round {i}"));
-    }
+    rounds();
     // The daemon may still have the connection of the last command. A leak never goes away.
     let after = common::until_some("no more threads and files than before", || {
         let now = usage();
