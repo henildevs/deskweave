@@ -17,7 +17,7 @@ use crate::tiles::{Decoder, Frame, LARGEST_PART, Rect};
 use crate::way::{call, read_from_view};
 
 /// Runs a session, with `sender` at the other end. Gives why it ended, how many bytes of parts lay with the view at most
-/// if it takes nothing, and how many parts there were.
+/// if it takes nothing, and how many parts and news of the pointer there were.
 async fn against<F: Future<Output = ()>>(
     takes: bool,
     sender: impl FnOnce(Connection) -> F,
@@ -39,6 +39,9 @@ async fn against<F: Future<Output = ()>>(
         let (held, parts) = (held.clone(), parts.clone());
         let hoard = std::sync::Mutex::new(Vec::new());
         Arc::new(move |new| {
+            if let News::Pointer(..) = new {
+                parts.fetch_add(1, Ordering::Relaxed);
+            }
             if let News::Part(bytes, room) = new {
                 parts.fetch_add(1, Ordering::Relaxed);
                 if !takes {
@@ -114,13 +117,8 @@ async fn a_flood_of_notes_or_of_lasting_streams_ends_the_session() {
     let note = [0, 0, 0, 1, 3, 1];
     // They stay open: an end of a lasting stream would be a reason, too.
     let mut streams = Vec::new();
-    // Each of them once too often, and a place that is none.
-    let place = Pointer::Place(Some((1, 2))).write();
-    for flood in [
-        note.repeat(5),
-        place.repeat(201),
-        vec![0, 0, 0, 3, 2, 0, 0, 0],
-    ] {
+    // Once too often, and a place that is none.
+    for flood in [note.repeat(5), vec![0, 0, 0, 3, 2, 0, 0, 0]] {
         let sender = async |connection: Connection| {
             let mut stream = connection.open_uni().await.expect("a stream");
             stream.write_all(&flood).await.expect("it goes out");
@@ -136,6 +134,22 @@ async fn a_flood_of_notes_or_of_lasting_streams_ends_the_session() {
         }
     };
     assert_eq!(against(true, sender).await.0, End::Broken);
+}
+
+/// As after a few seconds without a network, while the mouse moves on the other computer.
+#[tokio::test]
+async fn too_many_places_at_once_come_later() {
+    let places = Pointer::Place(Some((1, 2))).write().repeat(500);
+    let mut streams = Vec::new();
+    let sender = async |connection: Connection| {
+        let mut stream = connection.open_uni().await.expect("a stream");
+        stream.write_all(&places).await.expect("it goes out");
+        streams.push(stream);
+        sleep(Duration::from_millis(1500)).await;
+        connection.close(End::Closed.number().into(), b"");
+    };
+    let (end, _, news) = against(true, sender).await;
+    assert_eq!((end, news), (End::Closed, 400));
 }
 
 /// The view does not get round to it, as while it is moved on Windows. The sender goes on and on.

@@ -206,7 +206,12 @@ async fn read_stream(
         };
         *count += 1;
         if *count > most {
-            break;
+            if matches!(what, FromShow::Note) {
+                break;
+            }
+            // After some seconds without a network all of them come at once. They wait, and so does the other end.
+            sleep(Duration::from_secs(1).saturating_sub(second.elapsed())).await;
+            (second, notes, pointers) = (Instant::now(), 0, 1);
         }
         let mut content = vec![0; length];
         stream.read_exact(&mut content).await.map_err(over)?;
