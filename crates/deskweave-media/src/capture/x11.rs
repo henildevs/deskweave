@@ -27,7 +27,7 @@ use x11rb::rust_connection::RustConnection;
 use super::memory::Anonymous;
 use super::small;
 pub use super::{End, News, NotThere, Pointer, Shape};
-use crate::tiles::{Frame, LARGEST, MOST_PIXELS, Rect};
+use crate::tiles::{Frame, Rect, fits};
 
 /// 100 %: X11 itself knows no other scale.
 const SCALE: u16 = 120;
@@ -204,10 +204,7 @@ impl X11 {
     }
 
     fn fits(&self) -> bool {
-        let (width, height) = (self.area.width, self.area.height);
-        (1..=LARGEST).contains(&width)
-            && (1..=LARGEST).contains(&height)
-            && usize::from(width) * usize::from(height) <= MOST_PIXELS
+        fits(self.area.width.into(), self.area.height.into())
     }
 
     fn stride(&self) -> usize {

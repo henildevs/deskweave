@@ -5,7 +5,15 @@
 #[cfg(target_os = "linux")]
 mod memory;
 #[cfg(target_os = "linux")]
+pub mod wayland;
+#[cfg(target_os = "linux")]
 pub mod x11;
+
+#[cfg(target_os = "linux")]
+use std::os::fd::{AsFd, BorrowedFd};
+
+#[cfg(target_os = "linux")]
+use crate::tiles::{Frame, Rect};
 
 /// The longest side of the pointer's picture. A larger one is made smaller.
 #[cfg(target_os = "linux")]
@@ -47,6 +55,64 @@ pub struct Shape {
     pub hot_x: u16,
     pub hot_y: u16,
     pub pixels: Vec<u32>,
+}
+
+/// The main display of this desktop, whichever it is.
+#[cfg(target_os = "linux")]
+#[allow(clippy::large_enum_variant)] // There is only one of it.
+pub enum Screen {
+    X11(x11::X11),
+    Wayland(wayland::Wayland),
+}
+
+#[cfg(target_os = "linux")]
+impl Screen {
+    pub fn open() -> Result<Self, NotThere> {
+        // On Wayland there is mostly an X11 as well, for old programs. It shows nothing else.
+        if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|name| !name.is_empty()) {
+            return wayland::Wayland::open().map(Self::Wayland);
+        }
+        x11::X11::open().map(Self::X11)
+    }
+
+    /// The next picture could go out now. X11 makes it only when it is fetched, so there is nothing to ask for.
+    pub fn want_picture(&mut self) {
+        if let Self::Wayland(wayland) = self {
+            wayland.want_picture();
+        }
+    }
+
+    /// The last call before each wait for the descriptor.
+    pub fn news(&mut self) -> Result<News, End> {
+        match self {
+            Self::X11(x11) => x11.news(),
+            Self::Wayland(wayland) => wayland.news(),
+        }
+    }
+
+    pub fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
+        match self {
+            Self::X11(x11) => x11.grab(),
+            Self::Wayland(wayland) => wayland.grab(),
+        }
+    }
+
+    pub fn pointer(&mut self) -> Result<Pointer, End> {
+        match self {
+            Self::X11(x11) => x11.pointer(),
+            Self::Wayland(wayland) => wayland.pointer(),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl AsFd for Screen {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        match self {
+            Self::X11(x11) => x11.as_fd(),
+            Self::Wayland(wayland) => wayland.as_fd(),
+        }
+    }
 }
 
 /// The pointer's picture, with every second, third, ... pixel if it is too large.

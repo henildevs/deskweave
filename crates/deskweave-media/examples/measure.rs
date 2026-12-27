@@ -16,7 +16,7 @@ mod linux {
     use std::os::fd::{AsFd as _, AsRawFd as _};
     use std::time::{Duration, Instant};
 
-    use deskweave_media::capture::x11::X11;
+    use deskweave_media::capture::Screen;
     use deskweave_media::tiles::{Coder, Decoder, Offer};
 
     /// The processor time of this program so far.
@@ -37,9 +37,9 @@ mod linux {
         kib.expect("a number").parse::<f64>().expect("a number") / 1000.0
     }
 
-    fn wait(x11: &X11, time: Duration) {
+    fn wait(screen: &Screen, time: Duration) {
         let mut socket = libc::pollfd {
-            fd: x11.as_fd().as_raw_fd(),
+            fd: screen.as_fd().as_raw_fd(),
             events: libc::POLLIN,
             revents: 0,
         };
@@ -57,7 +57,7 @@ mod linux {
         let (seconds, rate) = (number(), number());
         let views = words.next().as_deref() == Some("view");
         let turn = Duration::from_secs(1) / rate;
-        let mut x11 = X11::open().expect("a display");
+        let mut screen = Screen::open().expect("a display");
         let (mut coder, mut decoder) = (Coder::new(), Decoder::new());
         let mut first = 0;
         // For each picture after the first one: time until all parts are there, and its bytes.
@@ -66,13 +66,14 @@ mod linux {
         let (mut wakes, mut start, mut start_used) = (0u32, Instant::now(), used());
         while first == 0 || start.elapsed() < Duration::from_secs(seconds.into()) {
             let begun = Instant::now();
-            let news = x11.news().expect("news");
+            screen.want_picture();
+            let news = screen.news().expect("news");
             if news.pointer {
-                x11.pointer().expect("the pointer");
+                screen.pointer().expect("the pointer");
             }
             if !news.picture {
                 let left = Duration::from_secs(seconds.into()).saturating_sub(start.elapsed());
-                wait(&x11, left);
+                wait(&screen, left);
                 wakes += 1;
                 continue;
             }
@@ -81,7 +82,7 @@ mod linux {
                 let now = used();
                 *sum += now - std::mem::replace(&mut last, now);
             };
-            let (frame, changes) = x11.grab().expect("a picture");
+            let (frame, changes) = screen.grab().expect("a picture");
             since(&mut fetching);
             let offer = coder.offer(begun, frame, changes);
             since(&mut comparing);
