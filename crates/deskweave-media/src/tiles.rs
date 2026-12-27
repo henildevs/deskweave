@@ -610,9 +610,11 @@ fn read_tile<'a>(from: &mut &'a [u8]) -> Result<(usize, Tile<'a>), Bad> {
     Ok((usize::from(head & 0x3fff), tile))
 }
 
-/// The number of a part, for the answer that it is there.
-pub fn part_number(part: &[u8]) -> Option<u32> {
-    part.first_chunk().map(|number| u32::from_be_bytes(*number))
+/// The number of a part, for the answer that it is there, and that of its picture.
+pub fn part_numbers(part: &[u8]) -> Option<(u32, u32)> {
+    let mut rest = part;
+    let mut number = || read(&mut rest).ok().map(u32::from_be_bytes);
+    Some((number()?, number()?))
 }
 
 /// Puts the parts together. It trusts nothing in them: whatever comes, it neither panics nor takes more memory than the

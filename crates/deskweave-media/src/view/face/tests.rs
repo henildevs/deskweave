@@ -112,6 +112,32 @@ fn the_bar_has_the_colour_and_its_buttons() {
     assert_eq!(drawn(&scene, None)(0, 0), 0x8a_3a25);
 }
 
+/// It has no words, so it is drawn here.
+#[test]
+fn the_sign_for_full_screen_turns_around() {
+    let mut scene = scene();
+    for (is_full, corner, other) in [(false, 3, 6), (true, 6, 3)] {
+        scene.is_full = is_full;
+        let area = face().button(&scene, Button::FullScreen);
+        let start = (
+            area.x + (area.width - 18) / 2,
+            area.y + (area.height - 18) / 2,
+        );
+        let at = drawn(&scene, None);
+        let ground = at(area.x + 5, area.y + 16);
+        for (x, y) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            // The same in each of the four corners.
+            let dot = |from: i32| {
+                let one = |start, is| start + if is == 0 { from } else { 17 - from };
+                at(one(start.0, x), one(start.1, y))
+            };
+            assert_ne!(dot(corner), ground, "{is_full}");
+            assert_eq!(dot(other), ground, "{is_full}");
+        }
+        assert_eq!(at(start.0 + 9, start.1 + 9), ground);
+    }
+}
+
 #[test]
 fn full_screen_belongs_to_the_picture() {
     let same = picture(WIDTH as u16, HEIGHT as u16);

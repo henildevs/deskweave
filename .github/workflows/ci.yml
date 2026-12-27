@@ -143,8 +143,10 @@ jobs:
       # Not in `full` yet, so no other job on Linux has it.
       - run: cargo test -p deskweave --locked --features screen --lib --test screen --test allow --test features --test watch
       - run: DESKWEAVE_TEST_KVM=x11 xvfb-run -a cargo test -p deskweave --locked --features screen --test icon --test kvm -- sees_this_screen cannot_answer_it
-      - run: cargo test -p deskweave-media --locked
-      - run: xvfb-run -a cargo test -p deskweave-media --locked --test session -- --ignored
+      - run: cargo test -p deskweave-media --locked --lib
+      # Each of those that look at the view starts an Xvfb of its own.
+      - run: DESKWEAVE_TEST_SCREEN=x11 cargo test -p deskweave-media --locked --test session
+      - run: cargo test -p deskweave-media --locked --test session -- --ignored nothing_stands_still
       - run: cargo build -p deskweave --release --locked --no-default-features
       - run: cargo build -p deskweave-media --release --locked
       - run: scripts/budget.sh target/release minimal
@@ -561,7 +563,7 @@ jobs:
           DESKWEAVE_TEST_ICON=macos cargo test --test mac_icon --locked menu_bar -- --nocapture --test-threads=1 || failed=1
           exit "$failed"
       - run: cargo test --lib --locked --features screen screen
-      - run: cargo test -p deskweave-media --locked
+      - run: DESKWEAVE_TEST_SCREEN=macos cargo test -p deskweave-media --locked
       # The last test, as nothing unlocks the Mac again.
       - run: DESKWEAVE_TEST_LOCK=macos cargo test --test kvm --locked when_a_mac_locks -- --nocapture
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -664,6 +666,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ./scripts/windows-tests.ps1 "$env:WINDOWS_FEATURES,screen"
       - run: cargo test -p deskweave-media --locked
+        env:
+          DESKWEAVE_TEST_SCREEN: windows
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: rust-toolchain.toml

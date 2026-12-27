@@ -26,17 +26,16 @@ pub const ENDS: [&str; 9] = [
     "version",
 ];
 /// What the view says. The app has the letters, so it draws each of them.
-pub const WORDS: [&str; 11] = [
+pub const WORDS: [&str; 10] = [
     "name",
     "looking",
-    "full_screen",
     "close",
-    "leave",
     "silent",
     "slow",
     "weak",
     "desktop_asks",
     "waiting",
+    "not_here",
     "screen_off",
 ];
 /// More than the longest sentence needs on a screen of 4K.
