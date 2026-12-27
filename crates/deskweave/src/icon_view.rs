@@ -5,6 +5,10 @@
 //! is in `icon.rs` and `windows_icon.rs`.
 
 use deskweave_core::name;
+#[cfg(target_os = "linux")]
+use std::cell::Cell;
+#[cfg(target_os = "linux")]
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use log::info;
@@ -54,6 +58,9 @@ pub struct View {
     /// The desktop did not allow that the mouse goes to another computer.
     #[cfg(target_os = "linux")]
     pub stays: bool,
+    /// A pop-up has said so. Once for each start of Weave: it is not the icon that remembers it, as that comes and goes.
+    #[cfg(target_os = "linux")]
+    pub told_stays: Rc<Cell<bool>>,
     /// Which computer went or is back.
     #[cfg(not(target_os = "macos"))]
     pub arrivals: crate::arrivals::News,

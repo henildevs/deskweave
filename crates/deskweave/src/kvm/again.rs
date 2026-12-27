@@ -1508,6 +1508,36 @@ mod tests {
         });
     }
 
+    /// Else the words "Your desktop did not allow it" are not true, or nobody misses anything.
+    #[test]
+    fn the_mouse_stays_after_a_no_if_somebody_here_could_have_it() {
+        try_all(async {
+            for (why, takes_enter, is_placed, stays) in [
+                ("portal_refused", true, true, true),
+                ("portal_refused", false, true, false),
+                ("portal_refused", true, false, false),
+                ("not_possible", true, true, false),
+            ] {
+                let (mut home, _) = with_capture(true, |_| ()).await;
+                home.goes().await;
+                let ways = Ways {
+                    takes_enter,
+                    may_control: true,
+                    is_scaled: false,
+                };
+                home.rig.link_as(OTHER, None, ways).await;
+                let sending = &mut home.rig.mgr.sending;
+                sending.capture = Capture::none(Reason::new(why, "no"));
+                if !is_placed {
+                    // The place of somebody who is not here.
+                    sending.config.neighbours = [("right".to_owned(), "third".to_owned())].into();
+                }
+                let mix = (why, takes_enter, is_placed);
+                assert_eq!(home.stays(), stays, "{mix:?}");
+            }
+        });
+    }
+
     #[test]
     fn each_permission_counts_only_who_needs_it() {
         try_all(async {

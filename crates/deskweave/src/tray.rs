@@ -34,6 +34,9 @@ pub struct Tray {
     window_runs: std::cell::RefCell<Option<crate::windows_start::Program>>,
     /// The daemon ends.
     ends: Cell<bool>,
+    /// See [`icon::View::told_stays`].
+    #[cfg(all(feature = "kvm", target_os = "linux"))]
+    told_stays: Rc<Cell<bool>>,
     /// `None` while nobody wants to hear of it.
     #[cfg(not(target_os = "macos"))]
     arrivals: std::cell::RefCell<Option<Arrivals>>,
@@ -121,7 +124,10 @@ fn view(app: &AppState) -> Option<icon::View> {
         let ready = crate::control::kvm::ready(app);
         view.ready = ready.map(|ids| ids.iter().map(|id| name(id)).collect());
         #[cfg(target_os = "linux")]
-        (view.stays = kvm.stays.get());
+        {
+            view.stays = kvm.stays.get();
+            view.told_stays = Rc::clone(&app.tray.told_stays);
+        }
     }
     #[cfg(feature = "files")]
     if let Ok(files) = &app.files {
