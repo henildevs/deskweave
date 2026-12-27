@@ -216,7 +216,7 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   the keepalive starts after 1 s instead of 30). A "no" ends the link. Silence ends it as late as always, so a phone that sleeps or a slow
   network loses nothing. While data of ours waits for an answer the system does not ask, it sends that data again. And every paired device without a link is called.
   An adapter of a container or a VPN does not count, unless the user has entered addresses of his own (`announceTo` in `config.json`), as they can lie
-  behind it. On Linux the kernel names the adapter of each event. Windows and macOS do not tell us, so there we wait for 3 more quiet
+  behind it. An address that the router renews does not count either. On Linux the kernel names the adapter of each event. Windows and macOS do not tell us, so there we wait for 3 more quiet
   seconds when our list of addresses is still the same, and then ask.
   A link always hears the device and its own end, also while the device takes nothing of what we write (`carry` in
   `link.rs`). What was said before the end gets one more second. The time limit for writing is as long as Linux waits by itself, so that
