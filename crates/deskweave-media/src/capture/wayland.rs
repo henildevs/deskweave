@@ -11,8 +11,9 @@
 //! for a picture that is asked for. After `open` it opens no file and no socket.
 //!
 //! A display that is dark to save power is still there, but there is no picture of it. With the older protocol the desktop
-//! refuses, so we ask again now and then. With the newer one it is just silent until the display is back. There we only know
-//! what it was in the beginning: only one program at a time may listen to that, and the others could switch nothing.
+//! refuses a new request, and we ask again now and then. One that waits already just goes on waiting, so at rest we do not
+//! notice it. With the newer one it is always silent until the display is back. There we only know what it was in the
+//! beginning: only one program at a time may listen to that, and the others could switch nothing.
 
 use std::io::ErrorKind;
 use std::os::fd::{AsFd, AsRawFd as _, BorrowedFd};

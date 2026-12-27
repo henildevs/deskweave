@@ -326,8 +326,8 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   "Picture".
 
 **All commands.** `control/mod.rs` hands them out. In brackets is what may be left out. A command whose feature is not built
-in says so. Where something is changed but could not be saved, the answer has a `warning`, too. Only the answer of
-`status` is a struct so far (`Status` in `deskweave-core/src/ipc.rs`); for the others the code that is named counts.
+in says so. Where something is changed but could not be saved, the answer has a `warning`, too. Only the answers of
+`status` and `screen` are structs so far (`Status` and `ScreenStatus` in `deskweave-core/src/ipc.rs`); for the others the code that is named counts.
 
 | Command | What it takes | What it does, and answers with |
 |---|---|---|
@@ -354,6 +354,7 @@ in says so. Where something is changed but could not be saved, the answer has a 
 | `send` | `id`, [`paths`], [`urls`], [`wait`] | `transfer`, its number. `wait`: true if the program says how it ends, false if it hears nothing of it. Else a pop-up does, unless the app is in front |
 | `front` | `on` | whether the app is in front. Then no pop-up says what became of files |
 | `notifications` | nothing or one of `peek`, `dismiss`, `action`, `reply` | the list (`status` in `notify/mod.rs`) |
+| `screen` | nothing or `do`: `ask` (`id`, `scale`, `words`), `shown`, `once`, `always`, `no`, `close` (each with `id` and `number`; `close` ends what this computer sees), `stop` (`id`: that one sees this screen no longer), or `forget` (`id`) | who sees this screen, or whose screen this computer sees (`ScreenStatus` in `deskweave-core/src/ipc.rs`). Only with the feature `screen`, and only the app uses it |
 
 ## 7. Files and folders
 

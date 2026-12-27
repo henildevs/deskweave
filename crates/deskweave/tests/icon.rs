@@ -1989,3 +1989,87 @@ mod dragged {
         assert!(loud < 14 || begin.elapsed() > Duration::from_secs(40));
     }
 }
+
+/// The icon says who looks and ends it, and while it is there the app may be closed.
+#[cfg(feature = "screen")]
+#[test]
+fn the_menu_says_who_sees_this_screen_and_stops_it() {
+    use common::looks::{self, answers, asks, hears, is_seen, status};
+
+    let desktop = Desktop::without_service();
+    let folder = DaemonGuard::new_temp();
+    let mut options = options(&desktop);
+    options.allow = &["screen-look"];
+    options.env.push(looks::media(folder.path()));
+    let daemon = DaemonGuard::start(options);
+    let mut panel = Panel::start(&desktop);
+    let id = "c".repeat(32);
+    let peer = RawLinkPeer::connect_and_pair(&daemon, &id, "Desk");
+    panel.wait_for_item("Connected: Desk");
+    let app = || Watcher::start(&daemon, json!({ "window": true })).expect("watch");
+
+    let mut window = app();
+    asks(&peer, 1);
+    answers(&daemon, &id, 1, "once");
+    is_seen(&daemon, &peer, 1);
+    panel.wait_for_item("Desk sees this screen");
+    let since = status(&daemon)["now"]["since"].clone();
+    // A container may have no time zone, and then there is no time.
+    let next = since.as_str().map(|since| format!("Since {since}"));
+    let next = next.unwrap_or_else(|| "Stop showing it".to_owned());
+    assert_eq!(panel.labels()[1], next);
+    assert_eq!(panel.hint(), "Another computer sees this screen");
+    assert_eq!(status(&daemon)["now"]["leaveOpen"], false);
+
+    // Turned off, or without a panel, the icon is no sign. The app is told, as it has to stay now.
+    let leave_open = |window: &mut Watcher, yes: bool| {
+        loop {
+            window.hears("screen");
+            if status(&daemon)["now"]["leaveOpen"] == yes {
+                break;
+            }
+        }
+        window.lines();
+    };
+    window.lines();
+    call(&daemon, "feature", json!({ "id": "icon", "on": false }));
+    leave_open(&mut window, true);
+    let mut messages = panel.messages();
+    call(&daemon, "feature", json!({ "id": "icon", "on": true }));
+    panel.wait_for_icon(&mut messages);
+    drop(messages);
+    leave_open(&mut window, false);
+    let released = panel.connection.release_name(WATCHER);
+    panel.runtime.block_on(released).expect("release");
+    leave_open(&mut window, true);
+    panel.take_name();
+    leave_open(&mut window, false);
+
+    drop(window);
+    let stop = panel.wait_for_item("Stop showing it");
+    panel.event(stop, "clicked");
+    hears(&peer, "end stopped");
+    let is_gone = || {
+        wait_until("it is gone", || {
+            !panel.labels().contains(&"Desk sees this screen".to_owned())
+        });
+    };
+    is_gone();
+
+    // The menu stays open a moment longer than the session with "Always". It still means that device.
+    let other = "d".repeat(32);
+    let peer = RawLinkPeer::connect_and_pair(&daemon, &other, "Other");
+    let _window = app();
+    asks(&peer, 1);
+    answers(&daemon, &other, 1, "always");
+    is_seen(&daemon, &peer, 1);
+    let stop = panel.wait_for_item("Stop showing it");
+    peer.send(&looks::look(1, json!({ "do": "end", "why": "closed" })));
+    is_gone();
+    wait_until("the other one is gone, too", || {
+        status(&daemon)["now"].is_null()
+    });
+    panel.event(stop, "clicked");
+    asks(&peer, 2);
+    hears(&peer, "no stopped");
+}

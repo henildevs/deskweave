@@ -646,11 +646,11 @@ fn a_phone_and_a_computer_are_offered_what_fits() {
     assert_eq!(d.find_device(ID).expect("it")["offers"], offers);
     let list = says(&d, &["features"]);
     let nobody = match cfg!(all(feature = "drag", feature = "kvm-portal")) {
-        true => "\nFits none of your devices: drag, control, be-controlled, swap-control\n",
-        false => "\nFits none of your devices: control, be-controlled, swap-control\n",
+        true => "\nFits none of your devices: drag, control, be-controlled, swap-control",
+        false => "\nFits none of your devices: control, be-controlled, swap-control",
     };
     if cfg!(all(feature = "kvm", target_os = "linux")) {
-        assert!(list.ends_with(nobody), "{list}");
+        assert!(list.contains(nobody), "{list}");
     }
     let list = says(&d, &["allow", ID, "clipboard"]);
     assert!(list.contains("tap \"Send clipboard\" in the app"), "{list}");

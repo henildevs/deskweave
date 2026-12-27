@@ -532,6 +532,27 @@ A policy binds the installed program. Somebody who may run other programs can ru
 Weave, or start this one in a sandbox that hides the file, unless you also control which
 programs may run.
 
+## Seeing the screen of another computer
+
+**This is being built** (`docs/plan/11-screen.md`). The finished programs do not have it, and a build with `--features screen`
+asks and answers, but has no picture yet. It has two more words, for computers:
+
+| Word and id | What it allows |
+|---|---|
+| `screen-look` | that computer may ask to see **this** screen |
+| `screen-show` | this computer may ask to see **its** screen |
+
+- Nobody sees anything because of these words alone. Somebody at the computer that is seen has to answer: "Once", "Always" or "No".
+  After "Always" the same computer is not asked about again.
+- "Always" is only an answer in the app. No command sets it or answers. The page of the computer shows it and can take it away. It is
+  also gone when you take away `screen-look`, unpair the computer or turn everything off for now, and when an administrator locks `screen-look`.
+- While the question is open, no other computer uses the mouse or keyboard here.
+- While somebody sees the screen, the icon says who and since when, and ends it. Without the icon the app says so, and has to stay open.
+- "Stop" means "not now": "Always" is over for that computer, too, and it is asked about again the next time. When the other side
+  closes its view, or the connection is lost, "Always" stays.
+- After a no or a stop, that computer can ask again in a minute, and then twice as long each time, up to an hour. If nobody answered,
+  it is at most five minutes.
+
 ## Leaving features out of the program
 
 Every feature belongs to a Cargo feature, so a build can leave it out and be smaller:
@@ -550,3 +571,4 @@ cargo build --release -p deskweave --no-default-features --features mdns,clipboa
 | `kvm-portal` | control of GNOME and KDE on Wayland; needs `kvm` |
 | `notifications` | `notifications-receive` |
 | `icon` | `icon`, `arrivals` |
+| `screen` | `screen-look`, `screen-show`; needs `icon`. Not in the finished programs yet, see above |

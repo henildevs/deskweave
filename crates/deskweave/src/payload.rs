@@ -20,11 +20,9 @@ use tokio_rustls::{TlsAcceptor, TlsConnector, client, server};
 use crate::devices::{LinkMsg, Registry};
 use crate::link::{self, CONNECT_TIMEOUT, HANDSHAKE_TIMEOUT};
 use crate::netif;
-use crate::packet::Packet;
+use crate::packet::{PAYLOAD_PORT_MAX, PAYLOAD_PORT_MIN, Packet};
 use crate::tls;
 
-pub const PAYLOAD_PORT_MIN: u16 = 1739;
-pub const PAYLOAD_PORT_MAX: u16 = 1764;
 pub const MAX_OPEN_OFFERS: usize = 4;
 pub const DEFAULT_PAYLOAD_TIMEOUT: Duration = Duration::from_secs(30);
 

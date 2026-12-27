@@ -63,7 +63,12 @@ pub fn start(app: &Rc<AppState>, shutdown: &Rc<Notify>, is_test: bool) -> Option
             #[cfg_attr(target_os = "macos", expect(unused_mut))]
             let mut view = view(&app);
             if view.is_none() {
-                app.tray.shown.set(None); // when it is on again, there is a new answer
+                // When it is on again, there is a new answer.
+                let _was = app.tray.shown.take();
+                #[cfg(feature = "screen")]
+                if _was.is_some() {
+                    app.screen.sign_changed();
+                }
             }
             #[cfg(not(target_os = "macos"))]
             look_who_is_here(&app, view.as_mut(), away);
@@ -72,6 +77,8 @@ pub fn start(app: &Rc<AppState>, shutdown: &Rc<Notify>, is_test: bool) -> Option
         let shown = |shown| {
             if app.tray.shown.replace(Some(shown)) != Some(shown) {
                 changes.mark(changes::SETTINGS);
+                #[cfg(feature = "screen")]
+                app.screen.sign_changed();
             }
         };
         icon::run(&changes, view, press, stops, shown, wait).await;
@@ -109,7 +116,10 @@ fn view(app: &AppState) -> Option<icon::View> {
         is_phone: features::PHONES.contains(&&*device.device_type),
     });
     // Without both features nothing is added below.
-    #[cfg_attr(not(any(feature = "kvm", feature = "files")), allow(unused_mut))]
+    #[cfg_attr(
+        not(any(feature = "kvm", feature = "files", feature = "screen")),
+        allow(unused_mut)
+    )]
     let mut view = icon::View {
         requests: requests.collect(),
         paused: app.features.is_paused(),
@@ -128,6 +138,15 @@ fn view(app: &AppState) -> Option<icon::View> {
             view.stays = kvm.stays.get();
             view.told_stays = Rc::clone(&app.tray.told_stays);
         }
+    }
+    #[cfg(feature = "screen")]
+    {
+        let seen_by = app.screen.seen_by();
+        view.seen_by = seen_by.map(|(device, since)| icon::Looker {
+            name: name(&device),
+            device,
+            since,
+        });
     }
     #[cfg(feature = "files")]
     if let Ok(files) = &app.files {
@@ -240,6 +259,18 @@ fn pressed(app: &Rc<AppState>, shutdown: &Notify, press: icon::Press) {
                 let _ = files.cancel(_id);
             }
         }
+        #[cfg(feature = "screen")]
+        icon::Press::StopShowing(number) => {
+            let registry = app.link_ctx.registry.borrow();
+            let devices = registry.trust.iter().map(|d| d.device_id.clone());
+            let devices: Vec<_> = devices
+                .filter(|id| icon::stop_showing(id) == number)
+                .collect();
+            drop(registry);
+            for device in devices {
+                drop(app.screen.stop_device(&device));
+            }
+        }
         icon::Press::Pause(on) => {
             let app = Rc::clone(app);
             crate::task::spawn(async move {
@@ -284,7 +315,7 @@ fn window_program() -> Option<PathBuf> {
     program.is_file().then_some(program)
 }
 
-fn open_window(app: &Rc<AppState>) {
+pub fn open_window(app: &Rc<AppState>) {
     #[cfg(target_os = "macos")]
     if let Some(open) = window_program().and_then(|program| double_click(&program)) {
         start_window(app, open);

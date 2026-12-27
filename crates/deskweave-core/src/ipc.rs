@@ -78,6 +78,44 @@ pub struct Status {
     pub settings_unread: Option<String>,
 }
 
+/// The answer of `screen`: whether somebody sees this screen, or this computer another one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenStatus {
+    pub now: Option<ScreenNow>,
+    /// How the last one ended. Until the next one begins.
+    pub last: Option<ScreenEnd>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenNow {
+    pub number: u64,
+    /// The ID of the other one.
+    pub device: String,
+    /// It sees this screen, or wants to. Else this computer looks at that one.
+    pub shows: bool,
+    /// "asked", "waits", "question", "starts", "on" or "ends".
+    pub stage: String,
+    /// The sign stands: it was allowed here.
+    pub seen: bool,
+    /// Since when, on the clock here, such as "10:38". Not if the time zone cannot be read.
+    pub since: Option<String>,
+    /// Only the app says that somebody looks, so it has to stay.
+    pub leave_open: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenEnd {
+    pub number: u64,
+    pub device: String,
+    pub shows: bool,
+    /// The words are in `docs/protocol.md`.
+    pub why: String,
+    /// So many seconds the other one asks nobody.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub again: Option<u64>,
+}
+
 pub fn ok(id: u64, result: serde_json::Value) -> Response {
     Response {
         id,
