@@ -953,7 +953,9 @@ dependencies = [
 name = "deskweave-media"
 version = "0.3.0"
 dependencies = [
+ "libc",
  "lz4_flex",
+ "x11rb 0.14.0",
 ]
 
 [[package]]
