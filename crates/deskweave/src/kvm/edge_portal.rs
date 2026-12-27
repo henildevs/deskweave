@@ -859,10 +859,7 @@ impl Portal {
             self.ready.push_back(Told::Anew);
             return Ok(());
         }
-        if self.says_scales(message) {
-            return Ok(());
-        }
-        if !is_from(message, &self.portal) {
+        if self.says_scales(message) || !is_from(message, &self.portal) {
             return Ok(());
         }
         let failed = message.message_type() == Type::Error;
