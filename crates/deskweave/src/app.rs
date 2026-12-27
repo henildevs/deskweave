@@ -420,7 +420,13 @@ async fn change_rights(
     drop(one_at_a_time);
     for (device, address) in closed {
         let wait = CALL_AGAIN_AFTER.saturating_sub(closed_at.elapsed());
-        crate::task::spawn(link_again(Rc::clone(app), device, address, wait));
+        let app = Rc::clone(app);
+        crate::task::spawn(async move {
+            // It may not have heard that: a device that has not noticed yet that its link ended does not listen.
+            if let Some(address) = link_again(&app, &device, address, wait).await {
+                call_lost_device(app, device, address, false).await;
+            }
+        });
     }
     for saving in savings {
         if let Err(e) = saving.await {
@@ -435,36 +441,34 @@ async fn change_rights(
 
 /// Once after a change, here or there: the device gets a link with its new lists. A phone needs the
 /// wait: an earlier link would replace the old one there, and it would keep the old buttons.
-/// Returns whether there was a call.
+/// Returns the address if there was a call.
 async fn link_again(
-    app: Rc<AppState>,
-    device: String,
+    app: &AppState,
+    device: &str,
     mut closed: Option<SocketAddr>,
     mut wait: Duration,
-) -> bool {
+) -> Option<SocketAddr> {
     loop {
         tokio::time::sleep(wait).await;
         let mut reg = app.link_ctx.registry.borrow_mut();
         // A link that was starting during the change still has the old lists.
-        let outdated = reg.close_outdated_link(&device);
+        let outdated = reg.close_outdated_link(device);
         if outdated.is_none() {
-            if reg.has_link(&device) {
-                return false;
+            if reg.has_link(device) {
+                return None;
             }
             break;
         }
         (closed, wait) = (outdated, CALL_AGAIN_AFTER);
     }
-    let Some(address) = closed else {
-        return false;
-    };
+    let address = closed?;
     // Only to this device: a phone calls back even if it is linked.
     let targets = match (&app.discovery_targets_override, address.ip().to_canonical()) {
         (None, ip @ IpAddr::V4(_)) => vec![SocketAddr::new(ip, packet::UDP_PORT)],
-        _ => current_targets(&app),
+        _ => current_targets(app),
     };
     discovery::announce(&app.udp_socket, &app.link_ctx, app.tcp_port, &targets).await;
-    true
+    Some(address)
 }
 
 /// Those that [`Registry::want`] has named. But nobody is called at each word that is copied.
@@ -510,7 +514,7 @@ async fn call_long_missing(app: &Rc<AppState>) {
             continue;
         }
         let to = Some(SocketAddr::new(ip, packet::UDP_PORT));
-        if !link_again(Rc::clone(app), device.clone(), to, Duration::ZERO).await {
+        if (link_again(app, &device, to, Duration::ZERO).await).is_none() {
             app.missing.borrow_mut().forget(&device);
         }
     }
@@ -519,8 +523,7 @@ async fn call_long_missing(app: &Rc<AppState>) {
 /// Tells the device where we are, so that it calls. If it still believes in a dead link it does not listen to that, but
 /// a call of ours ends that link, once we have shown who we are. Returns `false` if it has a link already.
 async fn call_device(app: Rc<AppState>, device: String, address: SocketAddr) -> bool {
-    let (id, to) = (device.clone(), Some(address));
-    if !link_again(Rc::clone(&app), id, to, Duration::ZERO).await {
+    if (link_again(&app, &device, Some(address), Duration::ZERO).await).is_none() {
         return false;
     }
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -531,26 +534,21 @@ async fn call_device(app: Rc<AppState>, device: String, address: SocketAddr) -> 
     };
     let Some(port) = port else { return true };
     let address = SocketAddr::new(address.ip().to_canonical(), port);
+    let (claim, now) = ((device.clone(), address.ip()), Instant::now());
     let trusted = {
-        let mut registry = app.link_ctx.registry.borrow_mut();
-        let claim = (device.clone(), address.ip());
-        // An event and a broken link can both ask for this call.
-        let is_called =
-            registry.has_link(&device) || registry.device_id_limiter.limited(claim, Instant::now());
+        let registry = app.link_ctx.registry.borrow();
+        // An event and a broken link can both ask for this call. It does not count as one for an announcement: the device may
+        // say in this moment where it is, maybe only once, while a firewall there keeps this call waiting.
+        let is_called = registry.has_link(&device)
+            || registry.device_id_limiter.recent(&claim, now)
+            || registry.our_calls.recent(&claim, now);
         let trusted = registry.trust.get(&device).filter(|_| !is_called);
         trusted.map(|trusted| trusted.protocol_version)
     };
     if let Some(version) = trusted {
         // Nothing was heard from there, and in another network a stranger can have this address.
-        link::call(
-            &app.link_ctx,
-            address.ip(),
-            address,
-            &device,
-            version,
-            false,
-        )
-        .await;
+        let (ctx, ip) = (&app.link_ctx, address.ip());
+        link::call(ctx, ip, address, &device, version, false).await;
     }
     true
 }

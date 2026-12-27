@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 use log::{debug, info};
 use serde_json::json;
 use tokio::time::{sleep, timeout};
+use zbus::Message;
 use zbus::message::Flags;
-use zbus::{Message, MessageStream};
 
 use super::edge_portal::{CALL, PORTAL_ENDED, RELEASE, ask, read};
 use super::remote_desktop::{RemoteDesktop, Token};
@@ -91,7 +91,7 @@ fn gives(desktop: &str) -> bool {
 
 /// Whether it is locked, in the words of the desktop.
 pub(super) async fn ask_lock(
-    bus: &mut MessageStream,
+    bus: &mut dbus::Connection,
     is_gnome: bool,
     limit: Duration,
 ) -> Result<Message, String> {
@@ -109,12 +109,12 @@ pub(super) async fn ask_lock(
 }
 
 /// `None` if nobody can tell.
-pub(super) async fn is_locked(bus: &mut MessageStream, is_gnome: bool) -> Option<bool> {
+pub(super) async fn is_locked(bus: &mut dbus::Connection, is_gnome: bool) -> Option<bool> {
     let answer = ask_lock(bus, is_gnome, RELEASE).await;
     answer.ok()?.body().deserialize().ok()
 }
 
-async fn connect(bus: &Path) -> Option<MessageStream> {
+async fn connect(bus: &Path) -> Option<dbus::Connection> {
     timeout(RELEASE, dbus::connect(bus)).await.ok()?.ok()
 }
 
@@ -504,11 +504,19 @@ impl KvmManager {
         let is_open = capture.is_open() && capture.shows_sign();
         let is_active = self.is_active();
         let holds = gives && (is_open || is_active);
+        let is_placed = |id| {
+            let mut edges = self.sending.placed();
+            edges.any(|edge| self.sending.neighbour(edge) == Some(id))
+        };
+        let mut peers = self.peers.iter();
+        let stays = capture
+            .reason()
+            .is_some_and(|r| r.why == Some("portal_refused"))
+            && peers.any(|(id, peer)| peer.ways.takes_enter && is_placed(id));
+        if self.stays.replace(stays) != stays {
+            self.mark();
+        }
         let ready = (holds && self.pointer().0 == "home").then(|| {
-            let is_placed = |id| {
-                let mut edges = self.sending.placed();
-                edges.any(|edge| self.sending.neighbour(edge) == Some(id))
-            };
             // Each only for the permission that is in use.
             let may = self.peers.iter().filter(|(id, peer)| {
                 is_active && peer.may_control()
@@ -1110,6 +1118,11 @@ mod tests {
             (mgr.is_active(), mgr.sending.capture.is_open())
         }
 
+        fn stays(&self) -> bool {
+            self.rig.mgr.say_who_is_ready();
+            self.rig.mgr.stays.get()
+        }
+
         fn ready(&self) -> Option<Vec<String>> {
             self.rig.mgr.say_who_is_ready();
             self.rig.mgr.ready.borrow().clone()
@@ -1395,7 +1408,7 @@ mod tests {
     #[test]
     fn who_comes_and_goes_brings_one_question() {
         try_all(async {
-            let (mut home, _) = with_capture(false, |_| ()).await;
+            let (mut home, config) = with_capture(false, |_| ()).await;
             home.goes().await;
             home.later(LEFT_ASKS + ms(1000)).await;
             home.comes().await;
@@ -1408,15 +1421,23 @@ mod tests {
             // The answer is no: that counts, also for the next time.
             home.capture_begins().await;
             let no = || Capture::none(Reason::new("portal_refused", "no"));
+            assert!(!home.stays(), "it asks");
             home.rig.mgr.handle_ctl(KvmCtl::CaptureOpened(no())).await;
             for _ in 0..3 {
+                assert!(home.stays());
                 home.goes().await;
+                assert!(!home.stays(), "nobody is here to go to");
                 home.later(LEFT_ASKS + ms(1000)).await;
                 home.comes().await;
                 home.go_on("it opens", |home| home.has().0).await;
                 assert!(!home.rig.mgr.sending.opening);
                 assert_eq!(home.rig.mgr.status_json()["captureWhy"], "portal_refused");
             }
+            assert!(home.stays());
+            let send = false;
+            home.apply_all(KvmConfig { send, ..config }, Allowed::default())
+                .await;
+            assert!(!home.stays(), "nobody wants it");
         });
     }
 
@@ -1484,6 +1505,36 @@ mod tests {
             home.rig.link_as(OTHER, None, NEITHER).await;
             home.later(LEFT + ms(1000)).await;
             assert_eq!(home.has(), (false, false));
+        });
+    }
+
+    /// Else the words "Your desktop did not allow it" are not true, or nobody misses anything.
+    #[test]
+    fn the_mouse_stays_after_a_no_if_somebody_here_could_have_it() {
+        try_all(async {
+            for (why, takes_enter, is_placed, stays) in [
+                ("portal_refused", true, true, true),
+                ("portal_refused", false, true, false),
+                ("portal_refused", true, false, false),
+                ("not_possible", true, true, false),
+            ] {
+                let (mut home, _) = with_capture(true, |_| ()).await;
+                home.goes().await;
+                let ways = Ways {
+                    takes_enter,
+                    may_control: true,
+                    is_scaled: false,
+                };
+                home.rig.link_as(OTHER, None, ways).await;
+                let sending = &mut home.rig.mgr.sending;
+                sending.capture = Capture::none(Reason::new(why, "no"));
+                if !is_placed {
+                    // The place of somebody who is not here.
+                    sending.config.neighbours = [("right".to_owned(), "third".to_owned())].into();
+                }
+                let mix = (why, takes_enter, is_placed);
+                assert_eq!(home.stays(), stays, "{mix:?}");
+            }
         });
     }
 

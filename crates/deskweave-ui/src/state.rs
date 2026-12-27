@@ -689,7 +689,9 @@ fn one(known: &Known, device: &Device) -> Part {
     }
     if !device.here {
         let presses = vec![on(&device.id, press(w::FORGET_DEVICE, Act::Forget))];
-        let mut part = said(name, w::not_here(&device.last, known.no_network));
+        let is_phone = device.kind == Kind::Phone;
+        let text = w::not_here(&device.last, known.no_network, is_phone);
+        let mut part = said(name, text);
         part.said.problem = device.problem.clone().unwrap_or_default();
         return Part { presses, ..part };
     }

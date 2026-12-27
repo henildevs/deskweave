@@ -415,6 +415,10 @@ The payload is a row of records. Numbers are little-endian. A name is a `u16` le
   every 1000 files and folders.
 - 30 s of silence from the sender end it. The sender waits up to 5 minutes until the receiver takes more,
   because a slow disk needs long for many small files.
+- To read a file can take minutes, if it is only in a cloud drive. So the sender always keeps the last 64 bytes back that it has read, and while the
+  next ones do not come it sends one of them whenever nothing has gone out for 15 s. For the receiver these are bytes like all others, so older versions wait, too.
+  The record of the first file goes out before that file is read. It has at least 20 bytes, enough for 5 minutes. A single file is read
+  before it is announced.
 - **The receiver answers with its own `close_notify`, once the folder has its final name.** The sender waits for that
   before it sends anything else. A connection that ends in another way means: not saved.
 - **While the receiver works on the folder, it sends one byte now and then: "still busy".** At most every 10 s, and only

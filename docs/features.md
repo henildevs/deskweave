@@ -437,6 +437,8 @@ GNOME up to 50 asks again whether Weave may capture the input after each lock an
 From 51 on it asks once, if you leave "Remember this selection" ticked: after that Weave
 starts, and comes back after a lock, without a question. When nobody may control this computer any more, Weave forgets that permission, on KDE as well: GNOME or KDE asks again when you allow it the next time. KDE and sway let a computer be controlled while it is locked, too.
 KDE Plasma asks after each start, too. A new one (tried on 6.8.4) does not ask again if you tick "Allow the application to do this without asking next time" in the question.
+If that question was closed or answered with no, the mouse stays on this computer. A pop-up says so, at most once after each start of Weave, and the menu of Weave's icon
+has the line "The mouse stays here. Ask again" while a computer is connected that the mouse could go to. A click on either brings the question back. Nothing asks again by itself.
 When GNOME or KDE Plasma 6 locks the screen, also by itself, the pointer comes home. It goes over the edge again after the unlock.
 
 In its bar at the top, GNOME shows an orange sign for sharing as long as Weave may use the mouse and the keyboard of this computer: while another computer is connected that may control it,
@@ -447,12 +449,15 @@ Before GNOME 48 the permission to go over the edge stays open while Weave runs, 
 GNOME and KDE ask you once whether Weave may control the computer. sway, labwc, Hyprland and the like never ask: there `be-controlled` in Weave is the only lock on that door. It is off
 for each new device. Give it only to a computer that you trust: with it, whoever sits there can type here whatever you could.
 
-On GNOME 46 (Ubuntu 24.04), do not add or remove a keyboard layout while `be-controlled` is allowed for a device: GNOME can crash then, and with it all programs that are
-open. It does that with other programs for remote control, too. Newer versions of GNOME do not have this error.
-The same can happen there when a screen is unplugged, or gets another scale, while your pointer is on another computer. Bring the pointer home first.
-After your screen was locked, or after Weave has ended, GNOME 46 can also crash until you log out, even when Weave runs again: when you add or remove a layout or
-change its options, and with four layouts or more also when you change to the fourth one or back. Save your work before. As long as neither has happened since you
-logged in, changing between your layouts is safe.
+GNOME 46 (Ubuntu 24.04) has an error with which it can crash, and all programs that are open with it:
+- **Keyboard layouts.** After Weave has ended or was updated (it starts anew then), or after the screen was locked, and until you log out: save your work before you add or
+  remove a keyboard layout, change an option of the keyboard, or change to a fourth layout. Changing between two or three layouts is safe. It happens if a computer that
+  this one may control was connected since you logged in. Newer versions of GNOME do not have this.
+- **Screens.** Before you unplug or rearrange screens, bring the pointer home and move the mouse well into a screen that stays. If a screen has gone while your pointer was
+  on another computer, move the mouse onto a screen that is left before you open anything. Weave waits, too: the question whether it may capture the input comes about
+  ten seconds after you move the mouse again, and until then the pointer stops at the edge. The same after GNOME's own keys that end the capture (Super+Shift+Escape).
+
+This happens with any program that captures the mouse and the keyboard through the desktop.
 And on GNOME 46: if a lower screen stands beside a higher one, nothing goes over the upper edge.
 
 On Windows the pointer also comes home by itself, or stays there, and the app says why: a program that was opened as

@@ -14,7 +14,6 @@ use reis::ei::{self, button::ButtonState, keyboard::KeyState};
 use reis::event::{Device, DeviceCapability, EiEvent};
 use reis::tokio::EiConvertEventStream;
 use tokio::time::timeout;
-use zbus::MessageStream;
 use zbus::export::futures_core::Stream;
 use zbus::zvariant::OwnedObjectPath;
 
@@ -168,7 +167,7 @@ impl Token {
 const CLOSED: &str = "the desktop ended the session";
 
 pub struct RemoteDesktop {
-    bus: MessageStream,
+    bus: dbus::Connection,
     portal: String,
     session: OwnedObjectPath,
     context: ei::Context,
@@ -254,7 +253,7 @@ impl RemoteDesktop {
         Ok(new)
     }
 
-    async fn create(bus: &mut MessageStream, portal: &str) -> Result<OwnedObjectPath, Reason> {
+    async fn create(bus: &mut dbus::Connection, portal: &str) -> Result<OwnedObjectPath, Reason> {
         // The part of it that is GNOME's or KDE's, if it has only just been started, cannot do anything yet.
         let end = Instant::now() + START;
         loop {
@@ -276,7 +275,7 @@ impl RemoteDesktop {
     }
 
     async fn ask_user(
-        bus: &mut MessageStream,
+        bus: &mut dbus::Connection,
         portal: &str,
         session: &OwnedObjectPath,
         token: &Token,
@@ -456,7 +455,7 @@ impl RemoteDesktop {
 }
 
 /// The next message on the bus. `Err` when it says that all has ended.
-async fn hear(bus: &mut MessageStream, portal: &str, session: &str) -> Result<(), String> {
+async fn hear(bus: &mut dbus::Connection, portal: &str, session: &str) -> Result<(), String> {
     let message = read(bus).await?;
     let header = message.header();
     let ours = header.path().is_some_and(|p| p.as_str() == session);
@@ -660,7 +659,7 @@ pub(super) mod tests {
             };
             let us = desk.clone();
             spawn(async move {
-                while let Ok(call) = dbus::next(&mut calls).await {
+                while let Some(call) = dbus::tests::heard(&mut calls).await {
                     us.answer(&call).await;
                 }
                 us.world.borrow_mut().no_bus = true;
@@ -681,7 +680,8 @@ pub(super) mod tests {
                 THEM
             };
             let signal = signal.sender(from).expect("sender").build(body);
-            self.bus.send(&signal.expect("signal")).await.expect("send");
+            // Who has left the bus does not hear it.
+            let _ = self.bus.send(&signal.expect("signal")).await;
         }
 
         async fn answer(&self, call: &Message) {
