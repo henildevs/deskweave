@@ -65,6 +65,14 @@ async fn seen_by<F: Future<Output = ()>>(
     order.send(Ok(peer(&theirs, &other))).expect("it listens");
     let to_show = peer(&socket, &mine);
     let mouth = Box::leak(Box::new(Mouth::to(tempfile::tempfile().expect("a file"))));
+    let open = move |ends, says| {
+        open(Begin {
+            always: false,
+            token: None,
+            ends,
+            says,
+        })
+    };
     let session = session(socket, mine, orders, mouth, open);
     let mut attack = pin!(async {
         let (way, stream) = answer(theirs, &other, to_show, seen)
@@ -83,12 +91,12 @@ async fn seen_by<F: Future<Output = ()>>(
     end.expect("it ends")
 }
 
-fn busy(_: Ends) -> Result<Box<dyn Source>, End> {
+fn busy(_: Begin) -> Result<Box<dyn Source>, End> {
     Ok(Box::new(Busy([0; 64 * 64 * 4], &TAKEN)))
 }
 
 /// So the numbers that a view can confirm do not depend on the moment.
-fn one_picture(_: Ends) -> Result<Box<dyn Source>, End> {
+fn one_picture(_: Begin) -> Result<Box<dyn Source>, End> {
     static OTHER: AtomicU32 = AtomicU32::new(0);
     struct One(Busy, bool);
     impl Source for One {
@@ -233,7 +241,8 @@ async fn the_last_size_comes_in_the_end() {
 /// The computer is locked, say, while the thread that takes the pictures waits for the view, as nobody can see that.
 #[tokio::test]
 async fn the_screen_can_end_it_at_any_time() {
-    let open = |ends: Ends| {
+    let open = |begin: Begin| {
+        let ends = begin.ends;
         thread::spawn(move || {
             thread::sleep(Duration::from_secs(1));
             ends(End::Permission);

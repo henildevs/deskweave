@@ -98,8 +98,8 @@ impl End {
         let (says, mut hears) = split(started.line);
         let first = match role {
             Role::Show => ToMedia::Show {
-                always: false,
-                token: None,
+                always: moves == "asks",
+                token: (moves == "asks").then(|| "old".to_owned()),
                 socket: started.socket,
             },
             Role::View => ToMedia::View {
@@ -138,6 +138,15 @@ impl End {
 
     async fn tell(&mut self, what: &ToMedia) {
         write(&mut self.hears, what).await;
+    }
+
+    /// As when the service crashes.
+    fn loses_its_line(&mut self) {
+        let (_, nobody) = tokio::io::duplex(1);
+        let nobody: Box<dyn Line> = Box::new(nobody);
+        let (says, hears) = split(nobody);
+        self.says = BufReader::new(says).lines();
+        self.hears = hears;
     }
 
     async fn meet(&mut self, port: u16, key: &str) {
@@ -301,6 +310,61 @@ async fn a_view_that_hangs_ends_too() {
     view.is_gone_within(SECOND).await;
 }
 
+/// The picture was thrown away, say, as nobody came for it, and the desktop draws no other one.
+#[tokio::test]
+async fn it_ends_also_while_it_waits_for_a_picture() {
+    let folder = tempfile::tempdir().expect("a folder");
+    for how in ["stop", "no service", "closed", "no view"] {
+        let (mut show, mut view) = both("stuck", &folder).await;
+        let port = view.port;
+        introduce(&mut show, &mut view, port).await;
+        are_connected(&mut show, &mut view).await;
+        tokio::time::sleep(SECOND).await;
+        let mut limit = SECOND;
+        match how {
+            "stop" => show.tell(&ToMedia::Stop).await,
+            "no service" => show.loses_its_line(),
+            "closed" => view.tell(&ToMedia::Stop).await,
+            _ => {
+                view.process.kill().expect("it ends");
+                limit = 12 * SECOND;
+            }
+        }
+        let since = Instant::now();
+        show.is_gone_within(limit).await;
+        println!("{how}: {:?}", since.elapsed());
+    }
+}
+
+/// The desktop has a question of its own, and with "Always" a token for the next time.
+#[tokio::test]
+async fn the_desktop_asks_before_the_first_picture() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (mut show, mut view) = both("asks", &folder).await;
+    let port = view.port;
+    introduce(&mut show, &mut view, port).await;
+    let token = "old+".to_owned();
+    for word in [
+        FromMedia::Connected,
+        FromMedia::Desktop { asks: true },
+        FromMedia::Desktop { asks: false },
+        FromMedia::Token { token },
+        FromMedia::Drawing,
+    ] {
+        let heard = show.hear().await;
+        assert!(heard == word, "{heard:?} and not {word:?}");
+    }
+    view.sees(
+        "that the desktop asks, and the picture",
+        10 * SECOND,
+        |seen| {
+            seen.first().is_some_and(|line| line == "DesktopAsks")
+                && seen.iter().any(|line| number(line).is_some())
+        },
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn without_the_service_both_end() {
     let folder = tempfile::tempdir().expect("a folder");
@@ -308,12 +372,7 @@ async fn without_the_service_both_end() {
     let port = view.port;
     introduce(&mut show, &mut view, port).await;
     are_connected(&mut show, &mut view).await;
-    // Its line closes, as when the service crashes.
-    let (_, nobody) = tokio::io::duplex(1);
-    let nobody: Box<dyn Line> = Box::new(nobody);
-    let (says, hears) = split(nobody);
-    show.says = BufReader::new(says).lines();
-    show.hears = hears;
+    show.loses_its_line();
     show.is_gone_within(SECOND).await;
     // Windows ends it at once, so nobody says goodbye.
     let why = if cfg!(windows) { "silent" } else { "stopped" };

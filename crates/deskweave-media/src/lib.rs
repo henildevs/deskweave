@@ -75,16 +75,27 @@ pub fn run(open: show::Open, view: fn(View)) {
     let key = base64(mine.public());
     mouth.say(&FromMedia::Key { key });
     let orders = ears.listen();
-    let ToMedia::View {
-        name,
-        colour,
-        scale,
-        dark,
-        words,
-        ..
-    } = first
-    else {
-        return mouth.say_end(block_on(show::session(socket, mine, orders, mouth, open)));
+    let (name, colour, scale, dark, words) = match first {
+        ToMedia::View {
+            name,
+            colour,
+            scale,
+            dark,
+            words,
+            ..
+        } => (name, colour, scale, dark, words),
+        ToMedia::Show { always, token, .. } => {
+            let open = move |ends, says| {
+                open(show::Begin {
+                    always,
+                    token,
+                    ends,
+                    says,
+                })
+            };
+            return mouth.say_end(block_on(show::session(socket, mine, orders, mouth, open)));
+        }
+        ToMedia::Peer { .. } | ToMedia::Stop => return mouth.say_end(End::Broken),
     };
     // The service has not looked at them.
     let Ok(words) = serde_json::from_value::<Words>(words) else {

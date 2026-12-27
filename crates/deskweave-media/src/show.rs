@@ -3,7 +3,8 @@
 //! The end whose screen is seen. The network has a thread of its own, this one, and the pictures another one.
 
 use std::net::UdpSocket;
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -21,6 +22,9 @@ use crate::way::{Way, call, read_from_view};
 
 /// If nobody sees the view for so long, the session is over.
 const HIDDEN: Duration = Duration::from_secs(30);
+
+/// A desktop that knows the token has its answer before that, and the view does not flicker.
+const REALLY_ASKS: Duration = Duration::from_secs(1);
 
 /// What takes the pictures. Its calls block, in a thread of their own.
 pub trait Source {
@@ -59,8 +63,21 @@ struct Streams {
 /// reason counts.
 pub type Ends = Box<dyn Fn(End) + Send + Sync>;
 
+/// Tells the service what the desktop does before the first picture: only `Desktop` and `Token`. It does not wait.
+pub type Says = Box<dyn Fn(FromMedia) + Send>;
+
+/// What a source needs to begin.
+pub struct Begin {
+    /// The person here has allowed it once and for all.
+    pub always: bool,
+    /// What the desktop gave for that the last time. A secret.
+    pub token: Option<String>,
+    pub ends: Ends,
+    pub says: Says,
+}
+
 /// Opened only when both ends know each other.
-pub type Open = fn(Ends) -> Result<Box<dyn Source>, End>;
+pub type Open = fn(Begin) -> Result<Box<dyn Source>, End>;
 
 /// What both threads need to know.
 struct Shared {
@@ -109,7 +126,7 @@ pub async fn session(
     mine: Mine,
     mut orders: Orders,
     mouth: &'static Mouth,
-    open: Open,
+    open: impl FnOnce(Ends, Says) -> Result<Box<dyn Source>, End> + Send + 'static,
 ) -> End {
     let peer = match orders.recv().await {
         Some(Ok(peer)) => peer,
@@ -146,7 +163,7 @@ async fn pictures(
     seen: bool,
     mut orders: Orders,
     mouth: &'static Mouth,
-    open: Open,
+    open: impl FnOnce(Ends, Says) -> Result<Box<dyn Source>, End> + Send + 'static,
     streams: &mut Streams,
 ) -> End {
     let connection = &way.connection;
@@ -164,7 +181,8 @@ async fn pictures(
         let ends = Box::new(move |end| {
             let _ = ends.try_send(end);
         });
-        let end = open(ends).and_then(|source| take_pictures(source, shared, &parts));
+        let says = says(mouth, parts.clone());
+        let end = open(ends, says).and_then(|source| take_pictures(source, shared, &parts));
         let _ = failed.blocking_send(end.map_or_else(|end| end, |never| match never {}));
     });
     tokio::select! {
@@ -174,6 +192,27 @@ async fn pictures(
         Some(end) = failure.recv() => end,
         _ = connection.closed() => End::Silent,
     }
+}
+
+/// To the service, and to the view that the desktop asks.
+fn says(mouth: &'static Mouth, view: Sender<Out>) -> Says {
+    let asks_now = Arc::new(AtomicBool::new(false));
+    Box::new(move |what| {
+        mouth.say(&what);
+        let FromMedia::Desktop { asks } = what else {
+            return;
+        };
+        asks_now.store(asks, Ordering::Relaxed);
+        if asks {
+            let (asks_now, view) = (Arc::clone(&asks_now), view.clone());
+            thread::spawn(move || {
+                thread::sleep(REALLY_ASKS);
+                if asks_now.load(Ordering::Relaxed) {
+                    let _ = view.blocking_send(Out::Note(Note::DesktopAsks));
+                }
+            });
+        }
+    })
 }
 
 pub(crate) enum Never {}
@@ -245,8 +284,8 @@ async fn write(
 ) -> End {
     let mut is_first = true;
     while let Some(new) = news.recv().await {
-        // Also when there is only to say why no picture comes: from now on somebody looks.
-        if std::mem::take(&mut is_first) {
+        // Also when there is only to say why no picture comes: from now on somebody looks. But not while the desktop asks.
+        if !matches!(new, Out::Note(Note::DesktopAsks)) && std::mem::take(&mut is_first) {
             mouth.say(&FromMedia::Drawing);
         }
         let small = match new {

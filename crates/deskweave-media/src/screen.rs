@@ -3,20 +3,31 @@
 //! The real screen as what takes the pictures.
 
 use crate::End;
-use crate::show::{Ends, Source};
+use crate::show::{Begin, Source};
 
 #[cfg(not(target_os = "linux"))]
-pub fn open(_: Ends) -> Result<Box<dyn Source>, End> {
+pub fn open(_: Begin) -> Result<Box<dyn Source>, End> {
     // macOS with 11f, Windows with 11g.
     Err(End::NothingToShow)
 }
 
 #[cfg(target_os = "linux")]
-pub fn open(_: Ends) -> Result<Box<dyn Source>, End> {
+pub fn open(begin: Begin) -> Result<Box<dyn Source>, End> {
+    let Begin {
+        always,
+        token,
+        ends,
+        says,
+    } = begin;
     let ask = Ask {
-        always: false,
-        token: None,
-        tell: Box::new(|_| {}),
+        always,
+        token,
+        tell: Box::new(move |told| match told {
+            Told::Asks(asks) => says(FromMedia::Desktop { asks }),
+            Told::Token(token) => says(FromMedia::Token { token }),
+            // Whoever takes the pictures may wait for the view just now.
+            Told::Ended(end) => ends(over(end)),
+        }),
     };
     let screen = Screen::open(ask).map_err(|why| match why {
         // A no to the desktop's question.
@@ -38,10 +49,11 @@ pub fn open(_: Ends) -> Result<Box<dyn Source>, End> {
 
 #[cfg(target_os = "linux")]
 use {
-    crate::capture::{Ask, End as Over, NotOpen, Screen},
+    crate::capture::{Ask, End as Over, NotOpen, Screen, Told},
     crate::message::Pointer,
     crate::show::New,
     crate::tiles::{Frame, Rect},
+    deskweave_core::screen_line::FromMedia,
     std::io::Write,
     std::os::fd::{AsFd, AsRawFd},
     std::thread::sleep,

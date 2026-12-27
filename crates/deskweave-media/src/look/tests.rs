@@ -417,7 +417,7 @@ async fn an_honest_end_is_never_too_fast() {
     });
     let tell: Tell = Arc::new(move |what| drop(new.send(what)));
     let open =
-        |_| Ok(Box::new(Restless(vec![0; 240 * 160 * 4], 0, Instant::now())) as Box<dyn Source>);
+        |_, _| Ok(Box::new(Restless(vec![0; 240 * 160 * 4], 0, Instant::now())) as Box<dyn Source>);
     tokio::select! {
         end = session(socket, mine, orders, mouth(), tell, (answers, said)) => panic!("{end:?}"),
         end = show::session(theirs, other, other_orders, mouth(), open) => panic!("{end:?}"),
