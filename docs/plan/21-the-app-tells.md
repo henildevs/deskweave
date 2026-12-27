@@ -244,7 +244,9 @@ down in the settings of the computer that is typed on.
 - **The desktop did not allow it.** GNOME up to 50 asks after each start and each unlock, without a name. When the question was closed, only the open app said why the mouse stays. Now
   a pop-up does, at most once after each start, and a line in the menu of the icon for as long as it is so. Both ask again when pressed. Nothing comes while the desktop asks, while
   mouse and keyboard are off, or while no computer is here that the mouse could go to. The service decides that in one place, from the same answer of the desktop that the app shows.
-- **GNOME shows the button only to who points at the pop-up,** so a click on its words does the same.
+- **GNOME shows the button only to who points at the pop-up,** so a click on its words does the same, and the words say so: "Click here to be asked again." Only where the desktop says
+  that a pop-up can be pressed.
+- **All pop-ups on Linux name the icon and the entry of the app.** Without them GNOME showed a grey sign, also with the package installed.
 - **"Not here"** says that a computer connects by itself "when Weave runs there": it may be on without Weave. On a phone no Weave runs, so its sentence stays.
 - **"Turn off for now"** lasts over a restart. The menu said that before.
 
