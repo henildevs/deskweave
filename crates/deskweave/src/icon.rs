@@ -1014,4 +1014,25 @@ mod tests {
         let strange = uri(Path::new("/a b/\u{e4}#?%.txt"));
         assert_eq!(strange, "file:///a%20b/%C3%A4%23%3F%25.txt");
     }
+
+    #[test]
+    fn that_the_mouse_stays_is_told_once() {
+        let mut icon = Icon::default();
+        let stays = |stays| View {
+            stays,
+            ..View::default()
+        };
+        let mut told = |now| {
+            icon.out.clear();
+            icon.update(stays(now));
+            let calls = icon.out.iter().map(|m| m.header());
+            let calls = calls.filter(|h| h.member().is_some_and(|m| m == "Notify"));
+            (calls.count(), icon.pop_ups[STAYS].is_some())
+        };
+        assert_eq!(told(false), (0, false));
+        assert_eq!(told(true), (1, true));
+        assert_eq!(told(true), (0, true), "nothing new");
+        assert_eq!(told(false), (0, false), "it is asking, or may go now");
+        assert_eq!(told(true), (0, false), "who said no again knows it");
+    }
 }

@@ -1118,6 +1118,11 @@ mod tests {
             (mgr.is_active(), mgr.sending.capture.is_open())
         }
 
+        fn stays(&self) -> bool {
+            self.rig.mgr.say_who_is_ready();
+            self.rig.mgr.stays.get()
+        }
+
         fn ready(&self) -> Option<Vec<String>> {
             self.rig.mgr.say_who_is_ready();
             self.rig.mgr.ready.borrow().clone()
@@ -1403,7 +1408,7 @@ mod tests {
     #[test]
     fn who_comes_and_goes_brings_one_question() {
         try_all(async {
-            let (mut home, _) = with_capture(false, |_| ()).await;
+            let (mut home, config) = with_capture(false, |_| ()).await;
             home.goes().await;
             home.later(LEFT_ASKS + ms(1000)).await;
             home.comes().await;
@@ -1416,15 +1421,23 @@ mod tests {
             // The answer is no: that counts, also for the next time.
             home.capture_begins().await;
             let no = || Capture::none(Reason::new("portal_refused", "no"));
+            assert!(!home.stays(), "it asks");
             home.rig.mgr.handle_ctl(KvmCtl::CaptureOpened(no())).await;
             for _ in 0..3 {
+                assert!(home.stays());
                 home.goes().await;
+                assert!(!home.stays(), "nobody is here to go to");
                 home.later(LEFT_ASKS + ms(1000)).await;
                 home.comes().await;
                 home.go_on("it opens", |home| home.has().0).await;
                 assert!(!home.rig.mgr.sending.opening);
                 assert_eq!(home.rig.mgr.status_json()["captureWhy"], "portal_refused");
             }
+            assert!(home.stays());
+            let send = false;
+            home.apply_all(KvmConfig { send, ..config }, Allowed::default())
+                .await;
+            assert!(!home.stays(), "nobody wants it");
         });
     }
 

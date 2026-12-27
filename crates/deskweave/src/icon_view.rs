@@ -708,6 +708,14 @@ mod tests {
         // An old menu cannot do what is not offered any more.
         assert_eq!(press(&View::default().menu(), GO_HOME), None);
 
+        #[cfg(target_os = "linux")]
+        {
+            view.stays = true;
+            let line = "The mouse stays here. Ask again".to_owned();
+            assert_eq!(does(&view)[0], (line, Press::AskAgain));
+            view.stays = false;
+        }
+
         (view.paused, view.pointer) = (true, Default::default());
         meant[2] = ("Turn on again".to_owned(), Press::Pause(false));
         assert_eq!(does(&view), meant[1..]);
