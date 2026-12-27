@@ -204,6 +204,33 @@ pub struct DeviceEntry {
 }
 
 impl DeviceEntry {
+    /// Only what never changes, and whether it is paired. It has no name yet.
+    fn new(id: &str, cert_der: &[u8], paired: bool) -> Self {
+        Self {
+            id: id.to_owned(),
+            name: String::new(),
+            device_type: String::new(),
+            protocol_version: 0,
+            paired,
+            pairing: PairingMachine::new(paired),
+            link: None,
+            peer_addr: None,
+            pings_received: 0,
+            cert_der: cert_der.to_vec(),
+            last_connected: None,
+            incoming_capabilities: HashSet::new(),
+            outgoing_capabilities: HashSet::new(),
+            request_ends: None,
+            no_pairing: None,
+            colours: None,
+            places: None,
+            told: None,
+            followed: None,
+            #[cfg(all(feature = "icon", not(target_os = "macos")))]
+            arrival: None,
+        }
+    }
+
     /// What a person is told, in the app and by the icon.
     pub fn is_connected(&self) -> bool {
         self.link.as_ref().is_some_and(|link| !link.is_cut())
@@ -317,23 +344,7 @@ impl Registry {
                     name: td.device_name.clone(),
                     device_type: td.device_type.clone(),
                     protocol_version: td.protocol_version,
-                    paired: true,
-                    pairing: PairingMachine::new(true),
-                    link: None,
-                    peer_addr: None,
-                    pings_received: 0,
-                    cert_der: td.cert_der.clone(),
-                    last_connected: None,
-                    incoming_capabilities: HashSet::new(),
-                    outgoing_capabilities: HashSet::new(),
-                    request_ends: None,
-                    no_pairing: None,
-                    colours: None,
-                    places: None,
-                    told: None,
-                    followed: None,
-                    #[cfg(all(feature = "icon", not(target_os = "macos")))]
-                    arrival: None,
+                    ..DeviceEntry::new(&td.device_id, &td.cert_der, true)
                 },
             );
         }
@@ -650,31 +661,9 @@ impl Registry {
             self.set_own_colour(&meta.id, None, None);
         }
 
-        let entry = self
-            .devices
-            .get_or_insert_with(meta.id.clone(), || DeviceEntry {
-                id: meta.id.clone(),
-                name: meta.name.clone(),
-                device_type: meta.device_type.clone(),
-                protocol_version: meta.protocol_version,
-                paired: is_paired,
-                pairing: PairingMachine::new(is_paired),
-                link: None,
-                peer_addr: None,
-                pings_received: 0,
-                cert_der: meta.cert_der.clone(),
-                last_connected: None,
-                incoming_capabilities: HashSet::new(),
-                outgoing_capabilities: HashSet::new(),
-                request_ends: None,
-                no_pairing: None,
-                colours: None,
-                places: None,
-                told: None,
-                followed: None,
-                #[cfg(all(feature = "icon", not(target_os = "macos")))]
-                arrival: None,
-            });
+        let entry = self.devices.get_or_insert_with(meta.id.clone(), || {
+            DeviceEntry::new(&meta.id, &meta.cert_der, is_paired)
+        });
 
         // Their yes was for the other certificate. Its link is gone, else this one was refused.
         if !is_paired && entry.cert_der != meta.cert_der {
