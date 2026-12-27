@@ -110,6 +110,7 @@ fn the_bar_has_the_colour_and_its_buttons() {
     assert_eq!(drawn(&scene, None)(ring.0, ring.1), 0x2b_0c04);
     scene.is_dark = true;
     assert_eq!(drawn(&scene, None)(0, 0), 0x8a_3a25);
+    assert_eq!(drawn(&scene, None)(18, 24), 0xff_e6dd);
 }
 
 /// It has no words, so it is drawn here.
@@ -290,4 +291,58 @@ fn the_other_pointer_lies_on_the_picture_and_nowhere_else() {
     scene.pointer = None;
     let at = drawn(&scene, Some(&white));
     assert_eq!(at(left + 10, top + 20), 0xff_ffff);
+}
+
+/// Whatever its size, its place and that of the picture: it is on the picture, or nowhere.
+#[test]
+fn the_other_pointer_never_leaves_the_picture() {
+    const ITS: u32 = 0x12_3456;
+    let sizes = [(1, 1), (100, 60), (601, 401), (1000, 1000)];
+    let sizes = sizes.map(|(width, height)| Picture {
+        pixels: vec![0; usize::from(width) * usize::from(height)],
+        ..picture(width, height)
+    });
+    let places = [
+        (0, 0),
+        (3, 3),
+        (500, 500),
+        (999, 0),
+        (0, 999),
+        (u16::MAX, u16::MAX),
+    ];
+    let mut seen = 0;
+    for picture in &sizes {
+        for (width, height) in [(1, 1), (30, 200), (WIDTH, HEIGHT)] {
+            for from in [(0, 0), (30, 30), (5000, 5000)] {
+                for (side, hot) in [(1, 0), (24, 0), (24, 23), (384, 0), (384, 383)] {
+                    for at in places {
+                        let shape = Shape {
+                            width: side,
+                            height: side,
+                            hot_x: hot,
+                            hot_y: hot,
+                            pixels: vec![0xff00_0000 | ITS; usize::from(side).pow(2)],
+                        };
+                        let scene = Scene {
+                            from,
+                            pointer: Some(at),
+                            shape: Some(shape),
+                            width,
+                            height,
+                            ..scene()
+                        };
+                        let dot = drawn(&scene, Some(picture));
+                        let area = face().place(&scene, picture).0;
+                        for (x, y) in (0..height).flat_map(|y| (0..width).map(move |x| (x, y))) {
+                            if dot(x, y) == ITS {
+                                assert!(area.has((x, y)), "{x}, {y} at {at:?} from {from:?}");
+                                seen += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(seen > 10_000, "{seen}");
 }

@@ -374,6 +374,10 @@ impl Sheet<'_> {
     fn pointer(&mut self, (left, top): (i32, i32), picture: Area, shape: &Shape) {
         let end = (left + i32::from(shape.width)).min(picture.x + picture.width);
         let start = left.max(picture.x);
+        // On a picture that is moved it can be beside the part that is seen.
+        if start >= end {
+            return;
+        }
         for (y, dots) in (top..).zip(shape.pixels.chunks_exact(shape.width.into())) {
             if !(picture.y..picture.y + picture.height).contains(&y) {
                 continue;
