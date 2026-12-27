@@ -529,10 +529,11 @@ impl MdnsService {
                 };
                 let ctx_clone = Rc::clone(&ctx);
                 crate::task::spawn(async move {
-                    let _slot = slot;
-                    if !link::call(&ctx_clone, sender_ip, connect_addr, &dev_id, proto, true).await
+                    if !link::call_announced(&ctx_clone, sender_ip, connect_addr, &dev_id, proto)
+                        .await
                     {
-                        link::call_again(&ctx_clone, sender_ip, connect_addr, &dev_id, proto).await;
+                        link::call_again(&ctx_clone, sender_ip, connect_addr, &dev_id, proto, slot)
+                            .await;
                     }
                 });
             }

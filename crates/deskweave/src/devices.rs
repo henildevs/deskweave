@@ -180,6 +180,8 @@ pub struct DeviceEntry {
     pub pairing: PairingMachine,
     pub link: Option<ActiveLink>,
     pub peer_addr: Option<SocketAddr>,
+    /// The port where it took our last call that became a link.
+    pub port: Option<u16>,
     pub pings_received: u64,
     pub cert_der: Vec<u8>,
     pub last_connected: Option<Instant>,
@@ -215,6 +217,7 @@ impl DeviceEntry {
             pairing: PairingMachine::new(paired),
             link: None,
             peer_addr: None,
+            port: None,
             pings_received: 0,
             cert_der: cert_der.to_vec(),
             last_connected: None,
@@ -669,6 +672,7 @@ impl Registry {
         if !is_paired && entry.cert_der != meta.cert_der {
             warn!("certificate changed for {}, it is not paired", meta.id);
             entry.pairing = PairingMachine::new(false);
+            entry.port = None;
             let old = std::mem::take(&mut entry.cert_der);
             self.may_believe.push((meta.id.clone(), old));
         }
@@ -1871,6 +1875,34 @@ mod tests {
         );
         assert!(registry.capabilities_for(&forged.1) == stranger);
         assert!(registry.capabilities_for(b"no certificate") == stranger);
+    }
+
+    #[test]
+    fn a_stranger_with_the_same_id_leaves_no_port_behind() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ours = identity::load_or_create(&tmp.path().join("a"), &tmp.path().join("b"));
+        let trust = TrustStore::load(tmp.path()).expect("load");
+        let mut registry = Registry::new(trust, &ours.expect("identity"), Rc::default());
+        for (cert, port) in [(1, None), (1, Some(1750)), (2, None)] {
+            let meta = LinkMeta {
+                id: ID.to_owned(),
+                name: "Laptop".to_owned(),
+                device_type: "laptop".to_owned(),
+                protocol_version: 8,
+                cert_der: vec![cert],
+                addr: "127.0.0.1:1716".parse().expect("address"),
+                ours: HERE,
+                incoming_capabilities: HashSet::new(),
+                outgoing_capabilities: HashSet::new(),
+                listed: Features::default().capabilities(None),
+                lane_keys: None,
+            };
+            registry.add_link(meta, unbounded_channel().0);
+            let device = registry.devices.get_mut(ID).expect("listed");
+            assert_eq!(device.port, port, "{cert}");
+            device.port = Some(1750);
+            device.link = None;
+        }
     }
 
     #[test]
