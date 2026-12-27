@@ -261,6 +261,10 @@ mod tests {
                 json!({ "now": { "number": 7, "device": "b", "shows": false, "stage": stage } });
             let said = shown(&desk).right.said;
             assert_eq!((&*said.sight.text, &*said.sight.press.text), (line, button));
+            assert_eq!(
+                said.sight.press.of, "close 7 b",
+                "Stop is for who sees this screen"
+            );
             assert_eq!(said.see.text, "", "one at a time");
         }
         // Without the right, or while the other one does not allow it, there is nothing to press.

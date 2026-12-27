@@ -571,7 +571,11 @@ impl Known {
             (false, Stage::Begins) => (w::looks_at(name), w::A_MOMENT.into(), w::CANCEL),
             (false, Stage::On) => (w::looks_at(name), String::new(), w::CLOSE),
         };
-        problem(title, &text, it.press(button, "stop"))
+        problem(
+            title,
+            &text,
+            it.press(button, if it.shows { "stop" } else { "close" }),
+        )
     }
     fn question(&self) -> Question {
         let sight = self.sight.as_ref().filter(|it| it.shows);

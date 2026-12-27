@@ -213,7 +213,7 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
         "screen-asks",
         &[
             ALL,
-            ("Cancel", "Sight stop 7 mac"),
+            ("Cancel", "Sight close 7 mac"),
             SEND,
             FOLDER,
             OPEN,
@@ -261,7 +261,7 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
         "screen-looks",
         &[
             ALL,
-            ("Close", "Sight stop 7 mac"),
+            ("Close", "Sight close 7 mac"),
             SEND,
             FOLDER,
             OPEN,
