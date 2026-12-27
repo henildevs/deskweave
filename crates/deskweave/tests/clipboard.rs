@@ -376,8 +376,6 @@ pb.writeObjects($([item]));
 fn clipboard_command_and_cli_persist_config() {
     let tmp = DaemonGuard::new_temp();
     let cfg_dir = tmp.path().join("config");
-    let data_dir = tmp.path().join("data");
-    let rt_dir = tmp.path().join("runtime");
     fs::create_dir_all(&cfg_dir).expect("mkdir cfg");
     let cfg_path = cfg_dir.join("config.json");
     fs::write(
@@ -386,7 +384,7 @@ fn clipboard_command_and_cli_persist_config() {
     )
     .expect("write cfg");
 
-    let mut d = DaemonGuard::start_with_dirs(
+    let mut d = DaemonGuard::start_in(
         tmp,
         DaemonOptions {
             mdns: true,
@@ -394,9 +392,6 @@ fn clipboard_command_and_cli_persist_config() {
             allow: &["clipboard"],
             ..Default::default()
         },
-        cfg_dir.clone(),
-        data_dir.clone(),
-        rt_dir.clone(),
     );
 
     // Default off.
@@ -447,18 +442,11 @@ fn clipboard_command_and_cli_persist_config() {
     // Restart and confirm values survived (mdns: true prevents start_with_dirs from rewriting config.json).
     drop(peer);
     d.stop();
-    let tmp2 = DaemonGuard::new_temp();
-    let mut d2 = DaemonGuard::start_with_dirs(
-        tmp2,
-        DaemonOptions {
-            mdns: true,
-            mdns_port: Some(common::free_udp_port()),
-            ..Default::default()
-        },
-        cfg_dir.clone(),
-        data_dir,
-        rt_dir,
-    );
+    let mut d2 = d.again(DaemonOptions {
+        mdns: true,
+        mdns_port: Some(common::free_udp_port()),
+        ..Default::default()
+    });
     let q = clipboard_status(&d2);
     assert_eq!(q["sync"], true);
     if clipboard_mode().is_some() {

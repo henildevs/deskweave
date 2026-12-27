@@ -24,8 +24,8 @@ use deskweave::devices::LinkMsg;
 use deskweave::packet::Packet;
 use deskweave::payload::{self, OfferTarget, PayloadError, PayloadLimits, PayloadState};
 use deskweave::tls;
-use rustls::ServerConfig;
 use rustls::pki_types::CertificateDer;
+use rustls::{ClientConfig, ServerConfig};
 use serde_json::Map;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
@@ -33,18 +33,9 @@ use tokio::sync::mpsc;
 use tokio::task::{JoinHandle, LocalSet};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
+const HERE: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 const TINY_PNG: &[u8] = include_bytes!("fixtures/tiny.png");
 const TINY_PNG_SHA256: &str = "aef2b5ffc5462d700e5e2bd2cbc47c8ee88bd632eb0915864f06e541368db54b";
-
-fn hex_lower(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
-}
 
 fn deterministic_png_payload(len: usize) -> Vec<u8> {
     assert!(len >= PNG_SIGNATURE.len());
@@ -65,6 +56,41 @@ fn runtime() -> tokio::runtime::Runtime {
     runtime.enable_all().build().expect("a runtime")
 }
 
+fn runs<T>(test: impl Future<Output = T>) -> T {
+    runtime().block_on(LocalSet::new().run_until(test))
+}
+
+/// It fetches images at these ports.
+fn on_ports((port_min, port_max): (u16, u16)) -> DaemonOptions {
+    DaemonOptions {
+        payload_port_min: Some(port_min),
+        payload_port_max: Some(port_max),
+        allow: &["clipboard"],
+        ..Default::default()
+    }
+}
+
+fn listens(port: u16) -> std::net::TcpListener {
+    std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).expect("bind")
+}
+
+/// Says that an image of this size can be fetched there.
+fn image(name: &str, size: usize, port: u16) -> Packet {
+    let mut packet = Packet::clipboard_file(name);
+    packet.with_payload_info(size as u64, port);
+    packet
+}
+
+/// At most 1024 bytes, from the one with this certificate.
+async fn fetch(
+    cfg: &Arc<ClientConfig>,
+    from: &CertificateDer<'_>,
+    packet: &Packet,
+    limits: &PayloadLimits,
+) -> Result<Vec<u8>, PayloadError> {
+    payload::fetch(Arc::clone(cfg), HERE, from, packet, 1024, limits).await
+}
+
 fn limits((port_min, port_max): (u16, u16), timeout: Duration) -> PayloadLimits {
     PayloadLimits {
         port_min,
@@ -82,7 +108,7 @@ async fn offered(
 ) -> (JoinHandle<Result<(), PayloadError>>, Packet) {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let to = OfferTarget {
-        peer_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        peer_ip: HERE,
         cert_der: to.to_vec(),
         tx,
     };
@@ -108,26 +134,21 @@ fn read_vm_hwm(pid: u32) -> Option<String> {
 #[test]
 fn tiny_png_fixture_matches_plan_hash() {
     assert_eq!(TINY_PNG.len(), 98);
-    assert_eq!(hex_lower(&sha256(TINY_PNG)), TINY_PNG_SHA256);
+    let hash = sha256(TINY_PNG).map(|b| format!("{b:02x}")).concat();
+    assert_eq!(hash, TINY_PNG_SHA256);
     assert!(TINY_PNG.starts_with(PNG_SIGNATURE));
 }
 
 #[test]
 fn daemon_fetches_1mib_clipboard_payload_and_checks_sha256() {
     let (pmin, pmax) = pick_free_port_range(2);
-    let mut d = DaemonGuard::start(DaemonOptions {
-        payload_port_min: Some(pmin),
-        payload_port_max: Some(pmax),
-        allow: &["clipboard"],
-        ..Default::default()
-    });
+    let mut d = DaemonGuard::start(on_ports((pmin, pmax)));
 
     let peer = RawLinkPeer::connect_and_pair(&d, "aaaa1111111111111111111111111111", "PayloadPeer");
     let data = deterministic_png_payload(1_048_576);
     let expected_hash = sha256(&data);
 
-    let listener = std::net::TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, pmin))
-        .expect("bind payload server");
+    let listener = listens(pmin);
     let server_cfg = raw_server_cfg(peer.cert_der.clone(), peer.key_der.clone_key());
     let data_for_srv = data.clone();
     let srv_thread = thread::spawn(move || {
@@ -146,8 +167,7 @@ fn daemon_fetches_1mib_clipboard_payload_and_checks_sha256() {
         });
     });
 
-    let mut pkt = Packet::clipboard_file("1700000000001.png");
-    pkt.with_payload_info(data.len() as u64, pmin);
+    let pkt = image("1700000000001.png", data.len(), pmin);
     peer.send(&pkt);
 
     wait_until("daemon received 1 MiB image payload", || {
@@ -166,10 +186,8 @@ fn daemon_fetches_1mib_clipboard_payload_and_checks_sha256() {
     assert!(!d.stderr_text().contains("1700000000001.png"));
 
     // Also verify exact byte-for-byte SHA-256 through payload::fetch directly.
-    let rt = runtime();
-    let local = LocalSet::new();
     let limits = limits((pmin, pmax), Duration::from_secs(5));
-    let fetched = rt.block_on(local.run_until(async move {
+    let fetched = runs(async move {
         let (recv_cert, recv_key) = make_cert_with_cn("dddd1111111111111111111111111111");
         let (send_cert, send_key) = make_cert_with_cn("eeee1111111111111111111111111111");
         let send_srv =
@@ -179,7 +197,7 @@ fn daemon_fetches_1mib_clipboard_payload_and_checks_sha256() {
         let (offer, pkt) = offered(&state, &send_srv, &recv_cert, &data).await;
         let got = payload::fetch(
             recv_cli,
-            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            HERE,
             send_cert.as_ref(),
             &pkt,
             10 * 1024 * 1024,
@@ -189,7 +207,7 @@ fn daemon_fetches_1mib_clipboard_payload_and_checks_sha256() {
         .expect("fetch 1 MiB");
         offer.await.expect("join").expect("offer ok");
         got
-    }));
+    });
     assert_eq!(fetched.len(), 1_048_576);
     assert_eq!(sha256(&fetched), expected_hash);
 }
@@ -198,10 +216,8 @@ fn daemon_fetches_1mib_clipboard_payload_and_checks_sha256() {
 fn offer_delivers_tiny_png_and_rejects_wrong_and_stolen_certs() {
     let (pmin, pmax) = pick_free_port_range(4);
     let limits = limits((pmin, pmax), Duration::from_secs(5));
-    let rt = runtime();
-    let local = LocalSet::new();
 
-    rt.block_on(local.run_until(async move {
+    runs(async move {
         let (srv_cert, srv_key) = make_cert_with_cn("11110000111100001111000011110000");
         let (good_cert, good_key) = make_cert_with_cn("22220000222200002222000022220000");
         let (wrong_cert, wrong_key) = make_cert_with_cn("33330000333300003333000033330000");
@@ -213,16 +229,9 @@ fn offer_delivers_tiny_png_and_rejects_wrong_and_stolen_certs() {
             let (offer, pkt) = offered(&state, &srv_cfg, &good_cert, TINY_PNG).await;
             let cli_cfg =
                 tls::build_client_config(good_cert.clone(), good_key).expect("good client");
-            let got = payload::fetch(
-                cli_cfg,
-                IpAddr::V4(Ipv4Addr::LOCALHOST),
-                srv_cert.as_ref(),
-                &pkt,
-                1024,
-                &limits,
-            )
-            .await
-            .expect("fetch tiny.png");
+            let got = fetch(&cli_cfg, &srv_cert, &pkt, &limits)
+                .await
+                .expect("fetch tiny.png");
             assert_eq!(got, TINY_PNG);
             offer.await.expect("join").expect("offer ok");
         }
@@ -237,7 +246,7 @@ fn offer_delivers_tiny_png_and_rejects_wrong_and_stolen_certs() {
                 .expect("tcp");
             let mut got = Vec::new();
             if let Ok(mut tls_s) = TlsConnector::from(wrong_cli)
-                .connect(tls::peer_server_name(IpAddr::V4(Ipv4Addr::LOCALHOST)), tcp)
+                .connect(tls::peer_server_name(HERE), tcp)
                 .await
             {
                 let _ = tls_s.read_to_end(&mut got).await;
@@ -258,7 +267,7 @@ fn offer_delivers_tiny_png_and_rejects_wrong_and_stolen_certs() {
                 .await
                 .expect("tcp");
             let hs = TlsConnector::from(stolen_cli)
-                .connect(tls::peer_server_name(IpAddr::V4(Ipv4Addr::LOCALHOST)), tcp)
+                .connect(tls::peer_server_name(HERE), tcp)
                 .await;
             if let Ok(mut tls_s) = hs {
                 let mut got = Vec::new();
@@ -267,7 +276,7 @@ fn offer_delivers_tiny_png_and_rejects_wrong_and_stolen_certs() {
             }
             assert!(offer.await.expect("join").is_err());
         }
-    }));
+    });
 }
 
 #[test]
@@ -284,10 +293,8 @@ fn offer_closes_wrong_source_ip_and_serves_right_ip() {
 
     let (pmin, pmax) = pick_free_port_range(2);
     let limits = limits((pmin, pmax), Duration::from_secs(5));
-    let rt = runtime();
-    let local = LocalSet::new();
 
-    rt.block_on(local.run_until(async move {
+    runs(async move {
         let (srv_cert, srv_key) = make_cert_with_cn("44440000444400004444000044440000");
         let (good_cert, good_key) = make_cert_with_cn("55550000555500005555000055550000");
         let srv_cfg = tls::build_server_config(srv_cert.clone(), srv_key).expect("srv cfg");
@@ -312,29 +319,20 @@ fn offer_closes_wrong_source_ip_and_serves_right_ip() {
         assert_eq!(n, 0, "wrong source IP must receive 0 bytes and close");
 
         // Right source IP (127.0.0.1) still succeeds.
-        let got = payload::fetch(
-            cli_cfg,
-            IpAddr::V4(Ipv4Addr::LOCALHOST),
-            srv_cert.as_ref(),
-            &pkt,
-            1024,
-            &limits,
-        )
-        .await
-        .expect("right IP fetch");
+        let got = fetch(&cli_cfg, &srv_cert, &pkt, &limits)
+            .await
+            .expect("right IP fetch");
         assert_eq!(got, TINY_PNG);
         offer.await.expect("join").expect("offer ok");
-    }));
+    });
 }
 
 #[test]
 fn short_payload_errors_and_extra_bytes_are_stopped() {
     let (pmin, pmax) = pick_free_port_range(2);
     let limits = limits((pmin, pmax), Duration::from_secs(5));
-    let rt = runtime();
-    let local = LocalSet::new();
 
-    rt.block_on(local.run_until(async move {
+    runs(async move {
         let (srv_cert, srv_key) = make_cert_with_cn("66660000666600006666000066660000");
         let (cli_cert, cli_key) = make_cert_with_cn("77770000777700007777000077770000");
         let srv_cfg = tls::build_server_config(srv_cert.clone(), srv_key).expect("srv");
@@ -355,18 +353,10 @@ fn short_payload_errors_and_extra_bytes_are_stopped() {
                     .expect("write half");
                 tls_s.shutdown().await.expect("shutdown");
             });
-            let mut pkt = Packet::clipboard_file("short.png");
-            pkt.with_payload_info(TINY_PNG.len() as u64, pmin);
-            let err = payload::fetch(
-                Arc::clone(&cli_cfg),
-                IpAddr::V4(Ipv4Addr::LOCALHOST),
-                srv_cert.as_ref(),
-                &pkt,
-                1024,
-                &limits,
-            )
-            .await
-            .expect_err("short payload must error");
+            let pkt = image("short.png", TINY_PNG.len(), pmin);
+            let err = fetch(&cli_cfg, &srv_cert, &pkt, &limits)
+                .await
+                .expect_err("short payload must error");
             assert!(matches!(err, PayloadError::Truncated { .. }));
             task.await.expect("join");
         }
@@ -385,40 +375,25 @@ fn short_payload_errors_and_extra_bytes_are_stopped() {
                 let _ = tls_s.write_all(&extra).await;
                 let _ = tls_s.shutdown().await;
             });
-            let mut pkt = Packet::clipboard_file("extra.png");
-            pkt.with_payload_info(TINY_PNG.len() as u64, pmax);
-            let got = payload::fetch(
-                cli_cfg,
-                IpAddr::V4(Ipv4Addr::LOCALHOST),
-                srv_cert.as_ref(),
-                &pkt,
-                1024,
-                &limits,
-            )
-            .await
-            .expect("extra bytes trimmed at payloadSize");
+            let pkt = image("extra.png", TINY_PNG.len(), pmax);
+            let got = fetch(&cli_cfg, &srv_cert, &pkt, &limits)
+                .await
+                .expect("extra bytes trimmed at payloadSize");
             assert_eq!(got, TINY_PNG);
             task.await.expect("join");
         }
-    }));
+    });
 }
 
 /// A firewall may accept the connection and never tell the program behind it.
 #[test]
 fn a_silent_sender_is_reported() {
     let (pmin, pmax) = pick_free_port_range(1);
-    let d = DaemonGuard::start(DaemonOptions {
-        payload_port_min: Some(pmin),
-        payload_port_max: Some(pmax),
-        allow: &["clipboard"],
-        ..Default::default()
-    });
+    let d = DaemonGuard::start(on_ports((pmin, pmax)));
 
     let peer = RawLinkPeer::connect_and_pair(&d, "77770000777700007777000077770000", "SilentPeer");
-    let _listener =
-        std::net::TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, pmin)).expect("bind");
-    let mut pkt = Packet::clipboard_file("1.png");
-    pkt.with_payload_info(TINY_PNG.len() as u64, pmin);
+    let _listener = listens(pmin);
+    let pkt = image("1.png", TINY_PNG.len(), pmin);
     peer.send(&pkt);
 
     wait_until("a note about the firewall", || {
@@ -438,22 +413,15 @@ fn a_silent_sender_is_reported() {
 #[test]
 fn oversized_declaration_and_out_of_range_port_not_fetched() {
     let (pmin, pmax) = pick_free_port_range(2);
-    let mut d = DaemonGuard::start(DaemonOptions {
-        payload_port_min: Some(pmin),
-        payload_port_max: Some(pmax),
-        allow: &["clipboard"],
-        ..Default::default()
-    });
+    let mut d = DaemonGuard::start(on_ports((pmin, pmax)));
 
     let peer =
         RawLinkPeer::connect_and_pair(&d, "88880000888800008888000088880000", "OversizePeer");
-    let listener =
-        std::net::TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, pmin)).expect("bind");
+    let listener = listens(pmin);
     listener.set_nonblocking(true).expect("nonblocking");
 
     // 11 MiB exceeds default maxImageMB (10).
-    let mut pkt = Packet::clipboard_file("huge.png");
-    pkt.with_payload_info(11 * 1024 * 1024, pmin);
+    let pkt = image("huge.png", 11 * 1024 * 1024, pmin);
     peer.send(&pkt);
 
     let deadline = Instant::now() + Duration::from_millis(400);
@@ -473,17 +441,9 @@ fn oversized_declaration_and_out_of_range_port_not_fetched() {
     let (cli_cert, cli_key) = make_cert_with_cn("99991111999911119999111199991111");
     let cli_cfg = tls::build_client_config(cli_cert, cli_key).expect("cli");
     for bad_port in [0u16, 1738, 1765, 25000] {
-        let mut p = Packet::clipboard_file("port.png");
-        p.with_payload_info(TINY_PNG.len() as u64, bad_port);
+        let p = image("port.png", TINY_PNG.len(), bad_port);
         let err = rt
-            .block_on(payload::fetch(
-                Arc::clone(&cli_cfg),
-                IpAddr::V4(Ipv4Addr::LOCALHOST),
-                srv_cert.as_ref(),
-                &p,
-                1024,
-                &normal_limits,
-            ))
+            .block_on(fetch(&cli_cfg, &srv_cert, &p, &normal_limits))
             .expect_err("out-of-range port must be refused");
         assert!(matches!(err, PayloadError::InvalidPort(Some(x)) if x == bad_port));
     }
@@ -492,10 +452,8 @@ fn oversized_declaration_and_out_of_range_port_not_fetched() {
 #[test]
 fn offer_timeout_closes_listener_and_a_fifth_offer_waits() {
     let (pmin, pmax) = pick_free_port_range(5);
-    let rt = runtime();
-    let local = LocalSet::new();
 
-    rt.block_on(local.run_until(async move {
+    runs(async move {
         let (srv_cert, srv_key) = make_cert_with_cn("abab0000abab0000abab0000abab0000");
         let (cli_cert, _cli_key) = make_cert_with_cn("cdcd0000cdcd0000cdcd0000cdcd0000");
         let srv_cfg = tls::build_server_config(srv_cert, srv_key).expect("srv");
@@ -510,7 +468,7 @@ fn offer_timeout_closes_listener_and_a_fifth_offer_waits() {
                 Arc::clone(&srv_cfg),
                 &state,
                 OfferTarget {
-                    peer_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+                    peer_ip: HERE,
                     cert_der: cli_cert.as_ref().to_vec(),
                     tx,
                 },
@@ -554,7 +512,7 @@ fn offer_timeout_closes_listener_and_a_fifth_offer_waits() {
             let (tx5, mut rx5) = mpsc::unbounded_channel();
             let fifth = |newer: Pin<Box<dyn Future<Output = ()>>>| {
                 let to = OfferTarget {
-                    peer_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+                    peer_ip: HERE,
                     cert_der: cli_cert.to_vec(),
                     tx: tx5.clone(),
                 };
@@ -580,7 +538,7 @@ fn offer_timeout_closes_listener_and_a_fifth_offer_waits() {
             }
             assert_eq!(state.open_offers(), 0);
         }
-    }));
+    });
 }
 
 // Review fix, PR #12: the daemon, as the fetching side, must refuse a payload server whose
@@ -588,20 +546,14 @@ fn offer_timeout_closes_listener_and_a_fifth_offer_waits() {
 #[test]
 fn fetch_refuses_payload_server_with_other_valid_cert() {
     let (pmin, pmax) = pick_free_port_range(2);
-    let mut d = DaemonGuard::start(DaemonOptions {
-        payload_port_min: Some(pmin),
-        payload_port_max: Some(pmax),
-        allow: &["clipboard"],
-        ..Default::default()
-    });
+    let mut d = DaemonGuard::start(on_ports((pmin, pmax)));
 
     let peer = RawLinkPeer::connect_and_pair(&d, "bbbb1111111111111111111111111111", "PayloadPeer");
     let data = deterministic_png_payload(4096);
 
     // A different, self-consistent certificate (its own key), so only the pin can reject it.
     let (other_cert, other_key) = make_cert_with_cn("bbbb1111111111111111111111111111");
-    let listener = std::net::TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, pmin))
-        .expect("bind payload server");
+    let listener = listens(pmin);
     let server_cfg = raw_server_cfg(other_cert, other_key);
     let data_for_srv = data.clone();
     let srv_thread = thread::spawn(move || {
@@ -619,8 +571,7 @@ fn fetch_refuses_payload_server_with_other_valid_cert() {
         });
     });
 
-    let mut pkt = Packet::clipboard_file("1700000000003.png");
-    pkt.with_payload_info(data.len() as u64, pmin);
+    let pkt = image("1700000000003.png", data.len(), pmin);
     peer.send(&pkt);
     srv_thread.join().expect("server thread joined");
     thread::sleep(Duration::from_millis(500));
@@ -646,17 +597,15 @@ fn nothing_was_given_up(mut d: DaemonGuard) {
 fn turning_off_ends_a_running_transfer() {
     let (pmin, pmax) = pick_free_port_range(1);
     let d = DaemonGuard::start(DaemonOptions {
-        payload_port_min: Some(pmin),
-        payload_port_max: Some(pmax),
-        ..Default::default()
+        allow: &[],
+        ..on_ports((pmin, pmax))
     });
     let mut peer =
         RawLinkPeer::connect_and_pair(&d, "bbbb1111111111111111111111111111", "SlowPeer");
-    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, pmin)).expect("bind");
+    let listener = listens(pmin);
     for switch in ["clipboard-images", "clipboard"] {
         peer.choose(&d, "allow", &["clipboard-images"]);
-        let mut pkt = Packet::clipboard_file("slow.png");
-        pkt.with_payload_info(TINY_PNG.len() as u64, pmin);
+        let pkt = image("slow.png", TINY_PNG.len(), pmin);
         peer.send(&pkt);
         // The daemon starts its handshake, and gets no answer.
         let (mut conn, _) = listener.accept().expect("accept");
@@ -672,20 +621,14 @@ fn turning_off_ends_a_running_transfer() {
 #[test]
 fn denying_images_ends_a_transfer_also_if_another_device_keeps_them() {
     let (pmin, pmax) = pick_free_port_range(1);
-    let d = DaemonGuard::start(DaemonOptions {
-        payload_port_min: Some(pmin),
-        payload_port_max: Some(pmax),
-        allow: &["clipboard"],
-        ..Default::default()
-    });
+    let d = DaemonGuard::start(on_ports((pmin, pmax)));
     let keeps = RawLinkPeer::connect_and_pair(&d, "aaaa1111111111111111111111111111", "Keeps");
     let loses = RawLinkPeer::connect_and_pair(&d, "bbbb1111111111111111111111111111", "Loses");
-    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, pmin)).expect("bind");
+    let listener = listens(pmin);
     listener.set_nonblocking(true).expect("nonblocking");
     // The daemon starts its handshake, and gets no answer.
     let is_fetching = |peer: &RawLinkPeer| {
-        let mut pkt = Packet::clipboard_file("slow.png");
-        pkt.with_payload_info(TINY_PNG.len() as u64, pmin);
+        let pkt = image("slow.png", TINY_PNG.len(), pmin);
         peer.send(&pkt);
         let (conn, _) = common::until_some("the fetch", || listener.accept().ok());
         conn.set_nonblocking(false).expect("blocking");
@@ -704,17 +647,11 @@ fn denying_images_ends_a_transfer_also_if_another_device_keeps_them() {
 #[test]
 fn a_new_image_ends_the_fetch_of_the_last_one() {
     let (pmin, pmax) = pick_free_port_range(1);
-    let d = DaemonGuard::start(DaemonOptions {
-        payload_port_min: Some(pmin),
-        payload_port_max: Some(pmax),
-        allow: &["clipboard"],
-        ..Default::default()
-    });
+    let d = DaemonGuard::start(on_ports((pmin, pmax)));
     let peer = RawLinkPeer::connect_and_pair(&d, "bbbb1111111111111111111111111111", "SlowPeer");
-    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, pmin)).expect("bind");
+    let listener = listens(pmin);
     let mut fetches = [1, 2].map(|_| {
-        let mut pkt = Packet::clipboard_file("1.png");
-        pkt.with_payload_info(TINY_PNG.len() as u64, pmin);
+        let pkt = image("1.png", TINY_PNG.len(), pmin);
         peer.send(&pkt);
         let (conn, _) = listener.accept().expect("accept");
         conn.set_read_timeout(Some(Duration::from_millis(500)))
@@ -737,18 +674,13 @@ fn a_new_image_ends_the_fetch_of_the_last_one() {
 fn a_firewall_is_not_blamed_for_a_broken_connection() {
     let (pmin, pmax) = pick_free_port_range(1);
     let d = DaemonGuard::start(DaemonOptions {
-        payload_port_min: Some(pmin),
-        payload_port_max: Some(pmax),
         log_filter: Some("debug".to_owned()),
-        allow: &["clipboard"],
-        ..Default::default()
+        ..on_ports((pmin, pmax))
     });
 
     let peer = RawLinkPeer::connect_and_pair(&d, "77770000777700007777000077770000", "BrokenPeer");
-    let listener =
-        std::net::TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, pmin)).expect("bind");
-    let mut pkt = Packet::clipboard_file("1.png");
-    pkt.with_payload_info(TINY_PNG.len() as u64, pmin);
+    let listener = listens(pmin);
+    let pkt = image("1.png", TINY_PNG.len(), pmin);
     peer.send(&pkt);
     drop(listener.accept().expect("accept"));
 

@@ -291,6 +291,14 @@ impl DaemonGuard {
         Self::start_with_dirs(tmp, opts, config_dir, data_dir, runtime_dir)
     }
 
+    /// The next one in the same folders. This one has ended.
+    pub fn again(&mut self, opts: DaemonOptions) -> Self {
+        let tmp = std::mem::replace(&mut self.tmp, Self::new_temp());
+        let dirs = [&self.config_dir, &self.data_dir, &self.runtime_dir];
+        let [config, data, runtime] = dirs.map(Clone::clone);
+        Self::start_with_dirs(tmp, opts, config, data, runtime)
+    }
+
     pub fn socket_path(&self) -> PathBuf {
         paths::socket_in(&self.runtime_dir)
     }

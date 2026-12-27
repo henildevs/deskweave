@@ -4,6 +4,7 @@ mod common;
 
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
@@ -15,10 +16,12 @@ use common::{DaemonGuard, DaemonOptions, WAIT_TIMEOUT, wait_until};
 #[cfg(target_os = "linux")]
 use deskweave::limits::MAX_UNFINISHED;
 use deskweave::packet::{self, Packet};
+use rustls::ServerConfig;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
+use tokio_rustls::server::TlsStream;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 fn rt() -> tokio::runtime::Runtime {
@@ -27,6 +30,37 @@ fn rt() -> tokio::runtime::Runtime {
         .enable_time()
         .build()
         .expect("tokio rt")
+}
+
+type Tls = BufReader<TlsStream<TcpStream>>;
+
+/// Calls and says that it is `id`. Then the TLS handshake, with this certificate.
+async fn call(
+    daemon: &DaemonGuard,
+    id: &str,
+    cert: Arc<ServerConfig>,
+) -> std::io::Result<TlsStream<TcpStream>> {
+    let to = (Ipv4Addr::LOCALHOST, daemon.tcp_port);
+    let mut tcp = TcpStream::connect(to).await.expect("connect");
+    let plain = Packet::connection_identity(id, "Peer", Some((&daemon.device_id, 8)));
+    let plain = packet::encode(&plain);
+    tcp.write_all(&plain).await.expect("write");
+    TlsAcceptor::from(cert).accept(tcp).await
+}
+
+/// Inside of it: that it is `id`, and what the daemon says to that. It may be refused already.
+async fn greet(tls: TlsStream<TcpStream>, id: &str) -> (Tls, String) {
+    let (mut tls, mut line) = (BufReader::new(tls), String::new());
+    let own = Packet::encrypted_identity(id, "Peer", "desktop", &common::capabilities());
+    let _ = tls.write_all(&packet::encode(&own)).await;
+    let _ = tls.read_line(&mut line).await;
+    (tls, line)
+}
+
+async fn say(tls: &mut Tls, packet: &Packet) {
+    let packet = packet::encode(packet);
+    tls.write_all(&packet).await.expect("write");
+    tls.flush().await.expect("flush");
 }
 
 fn setup_paired() -> (DaemonGuard, String, CertificateDer<'static>) {
@@ -74,21 +108,9 @@ fn setup_paired() -> (DaemonGuard, String, CertificateDer<'static>) {
 #[test]
 fn stolen_cert_daemon_as_tls_client_fails_handshake() {
     let (a, b_id, b_cert_der) = setup_paired();
-    let ck = make_mismatched_certified_key(b_cert_der);
-    let acceptor = TlsAcceptor::from(raw_server_cfg_with(ck));
-    let target = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), a.tcp_port);
-    let a_id = a.device_id.clone();
-
-    let b_id_owned = b_id.clone();
-    rt().block_on(async move {
-        let mut tcp = TcpStream::connect(target).await.expect("connect A");
-        let id_pkt = Packet::connection_identity(&b_id_owned, "Beta", Some((&a_id, 8)));
-        tcp.write_all(&packet::encode(&id_pkt))
-            .await
-            .expect("write");
-        let res = acceptor.accept(tcp).await;
-        assert!(res.is_err(), "handshake must fail with wrong private key");
-    });
+    let stolen = raw_server_cfg_with(make_mismatched_certified_key(b_cert_der));
+    let res = rt().block_on(call(&a, &b_id, stolen));
+    assert!(res.is_err(), "handshake must fail with wrong private key");
 
     wait_until("A logs tls handshake failed", || {
         a.stderr_text().contains("tls handshake failed")
@@ -158,27 +180,12 @@ fn stolen_cert_daemon_as_tls_server_fails_handshake() {
 fn changed_certificate_is_refused() {
     let (a, b_id, _b_cert_der) = setup_paired();
     let (new_cert, new_key) = make_cert_with_cn(&b_id);
-    let acceptor = TlsAcceptor::from(raw_server_cfg(new_cert, new_key));
-    let target = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), a.tcp_port);
-    let a_id = a.device_id.clone();
-
-    let b_id_owned = b_id.clone();
-    rt().block_on(async move {
-        let mut tcp = TcpStream::connect(target).await.expect("connect");
-        let id_pkt = Packet::connection_identity(&b_id_owned, "Beta", Some((&a_id, 8)));
-        tcp.write_all(&packet::encode(&id_pkt))
-            .await
-            .expect("write");
-        if let Ok(mut tls) = acceptor.accept(tcp).await {
-            let enc =
-                Packet::encrypted_identity(&b_id_owned, "Beta", "desktop", &common::capabilities());
-            let _ = tls.write_all(&packet::encode(&enc)).await;
-            let mut buf = Vec::new();
-            let mut r = BufReader::new(tls);
-            let _ = r.read_until(b'\n', &mut buf).await;
-            buf.clear();
-            let _ = tokio::time::timeout(Duration::from_millis(500), r.read_until(b'\n', &mut buf))
-                .await;
+    rt().block_on(async {
+        if let Ok(tls) = call(&a, &b_id, raw_server_cfg(new_cert, new_key)).await {
+            let (mut tls, _) = greet(tls, &b_id).await;
+            let mut line = String::new();
+            let _ =
+                tokio::time::timeout(Duration::from_millis(500), tls.read_line(&mut line)).await;
         }
     });
 
@@ -190,30 +197,22 @@ fn changed_certificate_is_refused() {
 
 #[test]
 fn cn_mismatch_closes_connection() {
-    let a = DaemonGuard::start(DaemonOptions::default());
-    let claimed_id = "11111111111111111111111111111111";
-    let cert_id = "22222222222222222222222222222222";
-    let (cert, key) = make_cert_with_cn(cert_id);
-    let acceptor = TlsAcceptor::from(raw_server_cfg(cert, key));
-    let target = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), a.tcp_port);
-    let a_id = a.device_id.clone();
+    with_another_certificate_it_is_closed(FIRST, FIRST);
+}
 
-    rt().block_on(async move {
-        let mut tcp = TcpStream::connect(target).await.expect("connect");
-        let id_pkt = Packet::connection_identity(claimed_id, "Evil", Some((&a_id, 8)));
-        tcp.write_all(&packet::encode(&id_pkt))
-            .await
-            .expect("write");
-        let mut tls = acceptor.accept(tcp).await.expect("tls ok");
-        let enc =
-            Packet::encrypted_identity(claimed_id, "Evil", "desktop", &common::capabilities());
-        let _ = tls.write_all(&packet::encode(&enc)).await;
-        let mut reader = BufReader::new(tls);
-        let mut line = String::new();
-        let _ = reader.read_line(&mut line).await;
+const FIRST: &str = "11111111111111111111111111111111";
+const SECOND: &str = "22222222222222222222222222222222";
+
+/// It has the certificate of `SECOND`, calls as `plain`, and says inside of the encryption that it is `inside`.
+fn with_another_certificate_it_is_closed(plain: &str, inside: &str) {
+    let a = DaemonGuard::start(DaemonOptions::default());
+    let (cert, key) = make_cert_with_cn(SECOND);
+    rt().block_on(async {
+        let tls = call(&a, plain, raw_server_cfg(cert, key)).await;
+        let (mut tls, mut line) = greet(tls.expect("tls ok"), inside).await;
         line.clear();
         // A link that was taken would stay open for ever, so a long limit finds that, too.
-        let n = tokio::time::timeout(WAIT_TIMEOUT, reader.read_line(&mut line))
+        let n = tokio::time::timeout(WAIT_TIMEOUT, tls.read_line(&mut line))
             .await
             .expect("closed")
             .unwrap_or(0);
@@ -390,35 +389,7 @@ fn bad_device_id_closed_before_tls() {
 
 #[test]
 fn identity_switch_across_tls_closed() {
-    let a = DaemonGuard::start(DaemonOptions::default());
-    let id_x = "11111111111111111111111111111111";
-    let id_y = "22222222222222222222222222222222";
-    let (cert_y, key_y) = make_cert_with_cn(id_y);
-    let acceptor = TlsAcceptor::from(raw_server_cfg(cert_y, key_y));
-    let target = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), a.tcp_port);
-    let a_id = a.device_id.clone();
-
-    rt().block_on(async move {
-        let mut tcp = TcpStream::connect(target).await.expect("connect");
-        let id_pkt = Packet::connection_identity(id_x, "Switch", Some((&a_id, 8)));
-        tcp.write_all(&packet::encode(&id_pkt))
-            .await
-            .expect("write");
-        let mut tls = acceptor.accept(tcp).await.expect("tls ok");
-        let enc = Packet::encrypted_identity(id_y, "Switch", "desktop", &common::capabilities());
-        let _ = tls.write_all(&packet::encode(&enc)).await;
-        let mut reader = BufReader::new(tls);
-        let mut line = String::new();
-        let _ = reader.read_line(&mut line).await;
-        line.clear();
-        // A link that was taken would stay open for ever, so a long limit finds that, too.
-        let n = tokio::time::timeout(WAIT_TIMEOUT, reader.read_line(&mut line))
-            .await
-            .expect("closed")
-            .unwrap_or(0);
-        assert_eq!(n, 0);
-    });
-    assert!(a.devices_json().is_empty());
+    with_another_certificate_it_is_closed(FIRST, SECOND);
 }
 
 #[test]
@@ -426,30 +397,10 @@ fn unpaired_peer_ping_is_dropped() {
     let a = DaemonGuard::start(DaemonOptions::default());
     let peer_id = "33333333333333333333333333333333";
     let (cert, key) = make_cert_with_cn(peer_id);
-    let acceptor = TlsAcceptor::from(raw_server_cfg(cert, key));
-    let target = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), a.tcp_port);
-    let a_id = a.device_id.clone();
-
-    rt().block_on(async move {
-        let mut tcp = TcpStream::connect(target).await.expect("connect");
-        let id_pkt = Packet::connection_identity(peer_id, "Unpaired", Some((&a_id, 8)));
-        tcp.write_all(&packet::encode(&id_pkt))
-            .await
-            .expect("write");
-        let mut tls = acceptor.accept(tcp).await.expect("tls ok");
-        let enc =
-            Packet::encrypted_identity(peer_id, "Unpaired", "desktop", &common::capabilities());
-        tls.write_all(&packet::encode(&enc))
-            .await
-            .expect("write enc");
-        let mut reader = BufReader::new(&mut tls);
-        let mut line = String::new();
-        reader.read_line(&mut line).await.expect("read A enc");
-        let ping = Packet::ping(Some("sneaky"));
-        tls.write_all(&packet::encode(&ping))
-            .await
-            .expect("write ping");
-        tls.flush().await.expect("flush ping");
+    rt().block_on(async {
+        let tls = call(&a, peer_id, raw_server_cfg(cert, key)).await;
+        let (mut tls, _) = greet(tls.expect("tls ok"), peer_id).await;
+        say(&mut tls, &Packet::ping(Some("sneaky"))).await;
         tokio::time::sleep(Duration::from_millis(150)).await;
     });
 
@@ -511,87 +462,28 @@ fn pair_request_lockout_after_five_rejections() {
     let a = DaemonGuard::start(DaemonOptions::default());
     let peer_id = "44444444444444444444444444444444";
     let (cert, key) = make_cert_with_cn(peer_id);
-    let acceptor = TlsAcceptor::from(raw_server_cfg(cert, key));
-    let target = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), a.tcp_port);
-    let a_id = a.device_id.clone();
-    let a_rt = a.runtime_dir.clone();
-    let a_cfg = a.config_dir.clone();
-    let a_data = a.data_dir.clone();
-
-    rt().block_on(async move {
-        let mut tcp = TcpStream::connect(target).await.expect("connect");
-        let id_pkt = Packet::connection_identity(peer_id, "Spammer", Some((&a_id, 8)));
-        tcp.write_all(&packet::encode(&id_pkt))
-            .await
-            .expect("write");
-        let mut tls = acceptor.accept(tcp).await.expect("tls ok");
-        let enc =
-            Packet::encrypted_identity(peer_id, "Spammer", "desktop", &common::capabilities());
-        tls.write_all(&packet::encode(&enc))
-            .await
-            .expect("write enc");
-        let (rh, mut wh) = tokio::io::split(tls);
-        let mut reader = BufReader::new(rh);
-        let mut line = String::new();
-        reader.read_line(&mut line).await.expect("read A enc");
-
-        let cli = |args: &[&str]| {
-            std::process::Command::new(common::CLI_BIN)
-                .args(args)
-                .env("DESKWEAVE_RUNTIME_DIR", &a_rt)
-                .env("DESKWEAVE_CONFIG_DIR", &a_cfg)
-                .env("DESKWEAVE_DATA_DIR", &a_data)
-                .output()
-                .expect("run cli")
-        };
-
+    let is = |state: &str| {
+        a.find_device(peer_id)
+            .is_some_and(|d| d["pair_state"] == state)
+    };
+    rt().block_on(async {
+        let tls = call(&a, peer_id, raw_server_cfg(cert, key)).await;
+        let (mut tls, mut line) = greet(tls.expect("tls ok"), peer_id).await;
         for _ in 0..5 {
-            let req = Packet::pair_request(packet::now_secs());
-            wh.write_all(&packet::encode(&req))
-                .await
-                .expect("write req");
-            wh.flush().await.expect("flush req");
-
-            let mut seen = false;
-            for _ in 0..40 {
-                let out = cli(&["devices", "--json"]);
-                let text = String::from_utf8(out.stdout).expect("utf8");
-                let arr: Vec<serde_json::Value> = serde_json::from_str(text.trim()).expect("json");
-                if arr
-                    .iter()
-                    .any(|d| d["id"] == peer_id && d["pair_state"] == "requested_by_peer")
-                {
-                    seen = true;
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
-            assert!(seen, "expected requested_by_peer before lockout");
-
-            let out = cli(&["reject", peer_id]);
+            say(&mut tls, &Packet::pair_request(packet::now_secs())).await;
+            wait_until("a question", || is("requested_by_peer"));
+            let out = a.run_cli(&["reject", peer_id]);
             let error = String::from_utf8_lossy(&out.stderr);
             assert!(out.status.success(), "{}: {error}", out.status);
             line.clear();
             let _ =
-                tokio::time::timeout(Duration::from_millis(500), reader.read_line(&mut line)).await;
+                tokio::time::timeout(Duration::from_millis(500), tls.read_line(&mut line)).await;
         }
 
         // 6th request must be ignored by lockout.
-        let req = Packet::pair_request(packet::now_secs());
-        wh.write_all(&packet::encode(&req))
-            .await
-            .expect("write 6th req");
-        wh.flush().await.expect("flush 6th req");
+        say(&mut tls, &Packet::pair_request(packet::now_secs())).await;
         tokio::time::sleep(Duration::from_millis(150)).await;
-
-        let out = cli(&["devices", "--json"]);
-        let text = String::from_utf8(out.stdout).expect("utf8");
-        let arr: Vec<serde_json::Value> = serde_json::from_str(text.trim()).expect("json");
-        let dev = arr
-            .iter()
-            .find(|d| d["id"] == peer_id)
-            .expect("peer still connected");
-        assert_eq!(dev["pair_state"], "not_paired");
+        assert!(is("not_paired"));
     });
 }
 
@@ -613,25 +505,9 @@ fn a_locked_feature_is_not_advertised() {
     let data = tmp.path().join("data");
     let (cert, key) = common::peer::write_trusted(&data, peer_id, "desktop", Some(all));
     let a = DaemonGuard::start_in(tmp, opts);
-    let acceptor = TlsAcceptor::from(raw_server_cfg(cert, key));
-    let target = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), a.tcp_port);
-    let line = rt().block_on(async move {
-        let mut tcp = TcpStream::connect(target).await.expect("connect");
-        let id_pkt = Packet::connection_identity(peer_id, "Peer", None);
-        tcp.write_all(&packet::encode(&id_pkt))
-            .await
-            .expect("write");
-        let mut tls = acceptor.accept(tcp).await.expect("tls ok");
-        let enc = Packet::encrypted_identity(peer_id, "Peer", "desktop", &common::capabilities());
-        tls.write_all(&packet::encode(&enc))
-            .await
-            .expect("write enc");
-        let mut line = String::new();
-        BufReader::new(tls)
-            .read_line(&mut line)
-            .await
-            .expect("read enc");
-        line
+    let line = rt().block_on(async {
+        let tls = call(&a, peer_id, raw_server_cfg(cert, key)).await;
+        greet(tls.expect("tls ok"), peer_id).await.1
     });
     let theirs: serde_json::Value = serde_json::from_str(&line).expect("json");
     for list in ["incomingCapabilities", "outgoingCapabilities"] {

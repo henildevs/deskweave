@@ -403,6 +403,47 @@ mod tests {
         (a, b)
     }
 
+    impl PairingMachine {
+        /// The other device says this.
+        fn hears(&mut self, pair: bool, timestamp: Option<i64>) -> Vec<PairEffect> {
+            let (a, b) = fixture_keys();
+            self.on_pair_packet(pair, timestamp, NOW, false, &a, &b, NAME, ID)
+        }
+
+        fn pair(&mut self) -> Result<Vec<PairEffect>, BadStateError> {
+            let (a, b) = fixture_keys();
+            self.cmd_pair(NOW, &a, &b, NAME, ID, false)
+        }
+    }
+
+    /// We have asked, and nobody has answered yet.
+    fn requested() -> PairingMachine {
+        let mut m = PairingMachine::new(false);
+        m.pair().expect("pair");
+        m
+    }
+
+    /// The other device has asked.
+    fn requested_by_peer() -> PairingMachine {
+        let mut m = PairingMachine::new(false);
+        m.hears(true, Some(NOW));
+        m
+    }
+
+    /// The packets that go to the other device.
+    fn sent(fx: &[PairEffect]) -> Vec<(Option<bool>, Option<i64>)> {
+        let packets = fx.iter().filter_map(|e| match e {
+            PairEffect::Send(p) => Some((p.body_bool("pair"), p.body_i64("timestamp"))),
+            _ => None,
+        });
+        packets.collect()
+    }
+
+    fn logs(fx: &[PairEffect], text: &str) -> bool {
+        fx.iter()
+            .any(|e| matches!(e, PairEffect::LogInfo(s) if s.contains(text)))
+    }
+
     #[test]
     fn verification_code_vectors_and_order_independence() {
         let (a, b) = fixture_keys();
@@ -415,27 +456,21 @@ mod tests {
 
     #[test]
     fn rx_pair_true_when_requested_becomes_paired() {
-        let (a, b) = fixture_keys();
-        let mut m = PairingMachine::new(false);
-        let _ = m.cmd_pair(NOW, &a, &b, NAME, ID, false).expect("request");
+        let mut m = requested();
         assert_eq!(m.state(), PairState::Requested);
 
-        let fx = m.on_pair_packet(true, None, NOW, false, &a, &b, NAME, ID);
+        let fx = m.hears(true, None);
         assert_eq!(m.state(), PairState::Paired);
         assert!(m.verification().is_none());
         assert!(fx.contains(&PairEffect::SaveTrust));
         assert!(fx.contains(&PairEffect::ClearFailures));
-        assert!(
-            fx.iter()
-                .any(|e| matches!(e, PairEffect::LogInfo(s) if s.contains("paired with")))
-        );
+        assert!(logs(&fx, "paired with"));
     }
 
     #[test]
     fn rx_pair_true_when_requested_by_peer_is_ignored() {
         let (a, b) = fixture_keys();
-        let mut m = PairingMachine::new(false);
-        let _ = m.on_pair_packet(true, Some(NOW), NOW, false, &a, &b, NAME, ID);
+        let mut m = requested_by_peer();
         let code = m.verification().expect("code").to_owned();
 
         let fx = m.on_pair_packet(true, Some(NOW + 1), NOW + 1, false, &a, &b, NAME, ID);
@@ -446,55 +481,44 @@ mod tests {
 
     #[test]
     fn rx_pair_true_without_timestamp_when_paired_is_ignored() {
-        let (a, b) = fixture_keys();
         let mut m = PairingMachine::new(true);
-        let fx = m.on_pair_packet(true, None, NOW, false, &a, &b, NAME, ID);
+        let fx = m.hears(true, None);
         assert!(fx.is_empty());
         assert_eq!(m.state(), PairState::Paired);
     }
 
     #[test]
     fn rx_pair_true_with_timestamp_when_paired_unpairs_and_requests() {
-        let (a, b) = fixture_keys();
         let mut m = PairingMachine::new(true);
-        let fx = m.on_pair_packet(true, Some(NOW), NOW, false, &a, &b, NAME, ID);
+        let fx = m.hears(true, Some(NOW));
         assert_eq!(m.state(), PairState::RequestedByPeer);
         assert_eq!(m.verification(), Some("2824D91B"));
         assert!(fx.contains(&PairEffect::RemoveTrust));
         assert!(fx.contains(&PairEffect::StartTimer));
-        assert!(
-            fx.iter()
-                .any(|e| matches!(e, PairEffect::LogInfo(s) if s.contains("unpaired")))
-        );
-        assert!(
-            fx.iter()
-                .any(|e| matches!(e, PairEffect::LogInfo(s) if s.contains("pair request from")))
-        );
+        assert!(logs(&fx, "unpaired"));
+        assert!(logs(&fx, "pair request from"));
     }
 
     #[test]
     fn rx_pair_true_when_not_paired_without_timestamp_ignored() {
-        let (a, b) = fixture_keys();
         let mut m = PairingMachine::new(false);
-        let fx = m.on_pair_packet(true, None, NOW, false, &a, &b, NAME, ID);
+        let fx = m.hears(true, None);
         assert!(fx.is_empty());
         assert_eq!(m.state(), PairState::NotPaired);
     }
 
     #[test]
     fn rx_pair_true_clock_skew_boundaries() {
-        let (a, b) = fixture_keys();
-
         for delta in [MAX_CLOCK_SKEW_SECS, -MAX_CLOCK_SKEW_SECS] {
             let mut m = PairingMachine::new(false);
-            let fx = m.on_pair_packet(true, Some(NOW + delta), NOW, false, &a, &b, NAME, ID);
+            let fx = m.hears(true, Some(NOW + delta));
             assert_eq!(m.state(), PairState::RequestedByPeer, "delta={delta}");
             assert!(fx.contains(&PairEffect::StartTimer));
         }
 
         for delta in [MAX_CLOCK_SKEW_SECS + 1, -(MAX_CLOCK_SKEW_SECS + 1)] {
             let mut m = PairingMachine::new(false);
-            let fx = m.on_pair_packet(true, Some(NOW + delta), NOW, false, &a, &b, NAME, ID);
+            let fx = m.hears(true, Some(NOW + delta));
             assert_eq!(m.state(), PairState::NotPaired, "delta={delta}");
             assert!(fx.contains(&PairEffect::LogInfo(
                 "pairing refused: device clocks are out of sync".to_owned()
@@ -515,21 +539,15 @@ mod tests {
 
     #[test]
     fn rx_pair_false_when_not_paired_ignored() {
-        let (a, b) = fixture_keys();
         let mut m = PairingMachine::new(false);
-        assert!(
-            m.on_pair_packet(false, None, NOW, false, &a, &b, NAME, ID)
-                .is_empty()
-        );
+        assert!(m.hears(false, None).is_empty());
         assert_eq!(m.state(), PairState::NotPaired);
     }
 
     #[test]
     fn rx_pair_false_when_requested_stops_timer_no_failure() {
-        let (a, b) = fixture_keys();
-        let mut m = PairingMachine::new(false);
-        let _ = m.cmd_pair(NOW, &a, &b, NAME, ID, false).expect("pair");
-        let fx = m.on_pair_packet(false, None, NOW, false, &a, &b, NAME, ID);
+        let mut m = requested();
+        let fx = m.hears(false, None);
         assert_eq!(m.state(), PairState::NotPaired);
         assert!(m.verification().is_none());
         assert!(!fx.contains(&PairEffect::RecordFailure));
@@ -537,10 +555,8 @@ mod tests {
 
     #[test]
     fn rx_pair_false_when_requested_by_peer_records_failure() {
-        let (a, b) = fixture_keys();
-        let mut m = PairingMachine::new(false);
-        let _ = m.on_pair_packet(true, Some(NOW), NOW, false, &a, &b, NAME, ID);
-        let fx = m.on_pair_packet(false, None, NOW, false, &a, &b, NAME, ID);
+        let mut m = requested_by_peer();
+        let fx = m.hears(false, None);
         assert_eq!(m.state(), PairState::NotPaired);
         assert!(m.verification().is_none());
         assert!(fx.contains(&PairEffect::RecordFailure));
@@ -548,70 +564,48 @@ mod tests {
 
     #[test]
     fn rx_pair_false_when_paired_removes_trust() {
-        let (a, b) = fixture_keys();
         let mut m = PairingMachine::new(true);
-        let fx = m.on_pair_packet(false, None, NOW, false, &a, &b, NAME, ID);
+        let fx = m.hears(false, None);
         assert_eq!(m.state(), PairState::NotPaired);
         assert!(fx.contains(&PairEffect::RemoveTrust));
-        assert!(
-            fx.iter()
-                .any(|e| matches!(e, PairEffect::LogInfo(s) if s.contains("unpaired")))
-        );
+        assert!(logs(&fx, "unpaired"));
     }
 
     // --- Commands ---
 
     #[test]
     fn cmd_pair_all_states() {
-        let (a, b) = fixture_keys();
-
         // NotPaired -> Requested
         let mut m = PairingMachine::new(false);
-        let fx = m.cmd_pair(NOW, &a, &b, NAME, ID, false).expect("pair");
+        let fx = m.pair().expect("pair");
         assert_eq!(m.state(), PairState::Requested);
         assert_eq!(m.verification(), Some("2824D91B"));
         assert!(fx.contains(&PairEffect::StartTimer));
-        assert!(fx.iter().any(|e| matches!(
-            e,
-            PairEffect::Send(p) if p.body_bool("pair") == Some(true) && p.body_i64("timestamp") == Some(NOW)
-        )));
+        assert_eq!(sent(&fx), [(Some(true), Some(NOW))]);
 
         // Requested -> error
-        assert_eq!(
-            m.cmd_pair(NOW, &a, &b, NAME, ID, false),
-            Err(BadStateError("pairing already requested"))
-        );
+        assert_eq!(m.pair(), Err(BadStateError("pairing already requested")));
 
         // RequestedByPeer -> acts as accept
-        let mut m = PairingMachine::new(false);
-        let _ = m.on_pair_packet(true, Some(NOW), NOW, false, &a, &b, NAME, ID);
-        let fx = m
-            .cmd_pair(NOW, &a, &b, NAME, ID, false)
-            .expect("accept via pair");
+        let mut m = requested_by_peer();
+        let fx = m.pair().expect("accept via pair");
         assert_eq!(m.state(), PairState::Paired);
         assert!(fx.contains(&PairEffect::SaveTrust));
-        assert!(fx.iter().any(|e| matches!(
-            e,
-            PairEffect::Send(p) if p.body_bool("pair") == Some(true) && !p.body.contains_key("timestamp")
-        )));
+        assert_eq!(sent(&fx), [(Some(true), None)]);
 
         // Paired -> error
-        assert_eq!(
-            m.cmd_pair(NOW, &a, &b, NAME, ID, false),
-            Err(BadStateError("already paired"))
-        );
+        assert_eq!(m.pair(), Err(BadStateError("already paired")));
     }
 
     #[test]
     fn cmd_accept_all_states() {
-        let (a, b) = fixture_keys();
         let mut m = PairingMachine::new(false);
         assert_eq!(
             m.cmd_accept(NAME, ID),
             Err(BadStateError("no pairing request from this device"))
         );
 
-        let _ = m.cmd_pair(NOW, &a, &b, NAME, ID, false).expect("pair");
+        let _ = m.pair().expect("pair");
         assert_eq!(
             m.cmd_accept(NAME, ID),
             Err(BadStateError("no pairing request from this device"))
@@ -623,8 +617,7 @@ mod tests {
             Err(BadStateError("no pairing request from this device"))
         );
 
-        let mut m = PairingMachine::new(false);
-        let _ = m.on_pair_packet(true, Some(NOW), NOW, false, &a, &b, NAME, ID);
+        let mut m = requested_by_peer();
         let fx = m.cmd_accept(NAME, ID).expect("accept");
         assert_eq!(m.state(), PairState::Paired);
         assert!(m.verification().is_none());
@@ -633,7 +626,6 @@ mod tests {
 
     #[test]
     fn cmd_reject_all_states() {
-        let (a, b) = fixture_keys();
         let mut m = PairingMachine::new(false);
         assert_eq!(m.cmd_reject(), Err(BadStateError("no pairing in progress")));
 
@@ -641,19 +633,14 @@ mod tests {
         assert_eq!(m.cmd_reject(), Err(BadStateError("no pairing in progress")));
 
         // RequestedByPeer -> counts failure
-        let mut m = PairingMachine::new(false);
-        let _ = m.on_pair_packet(true, Some(NOW), NOW, false, &a, &b, NAME, ID);
+        let mut m = requested_by_peer();
         let fx = m.cmd_reject().expect("reject");
         assert_eq!(m.state(), PairState::NotPaired);
         assert!(fx.contains(&PairEffect::RecordFailure));
-        assert!(fx.iter().any(|e| matches!(
-            e,
-            PairEffect::Send(p) if p.body_bool("pair") == Some(false)
-        )));
+        assert_eq!(sent(&fx), [(Some(false), None)]);
 
         // Requested -> does not count failure
-        let mut m = PairingMachine::new(false);
-        let _ = m.cmd_pair(NOW, &a, &b, NAME, ID, false).expect("pair");
+        let mut m = requested();
         let fx = m.cmd_reject().expect("cancel");
         assert_eq!(m.state(), PairState::NotPaired);
         assert!(!fx.contains(&PairEffect::RecordFailure));
@@ -661,21 +648,19 @@ mod tests {
 
     #[test]
     fn cmd_unpair_all_states() {
-        let (a, b) = fixture_keys();
         let mut m = PairingMachine::new(false);
         assert_eq!(m.cmd_unpair(NAME, ID), Err(BadStateError("not paired")));
 
         // Our own request is taken back: a late yes does nothing, and a new request is a question.
-        let _ = m.cmd_pair(NOW, &a, &b, NAME, ID, false).expect("pair");
+        let _ = m.pair().expect("pair");
         let fx = m.cmd_unpair(NAME, ID).expect("take back");
         assert!(fx.iter().any(|e| matches!(e, PairEffect::Send(_))));
-        let _ = m.on_pair_packet(true, None, NOW, false, &a, &b, NAME, ID);
+        let _ = m.hears(true, None);
         assert_eq!(m.state(), PairState::NotPaired);
-        let _ = m.on_pair_packet(true, Some(NOW), NOW, false, &a, &b, NAME, ID);
+        let _ = m.hears(true, Some(NOW));
         assert_eq!(m.state(), PairState::RequestedByPeer);
 
-        let mut m = PairingMachine::new(false);
-        let _ = m.on_pair_packet(true, Some(NOW), NOW, false, &a, &b, NAME, ID);
+        let mut m = requested_by_peer();
         assert_eq!(m.cmd_unpair(NAME, ID), Err(BadStateError("not paired")));
 
         // Connected unpair sends pair: false and removes trust.
@@ -683,37 +668,24 @@ mod tests {
         let fx = m.cmd_unpair(NAME, ID).expect("unpair connected");
         assert_eq!(m.state(), PairState::NotPaired);
         assert!(fx.contains(&PairEffect::RemoveTrust));
-        assert!(fx.iter().any(|e| matches!(
-            e,
-            PairEffect::Send(p) if p.body_bool("pair") == Some(false)
-        )));
+        assert_eq!(sent(&fx), [(Some(false), None)]);
     }
 
     #[test]
     fn timeout_behaviour() {
-        let (a, b) = fixture_keys();
-
-        let mut m = PairingMachine::new(false);
-        let _ = m.cmd_pair(NOW, &a, &b, NAME, ID, false).expect("pair");
+        let mut m = requested();
         let fx = m.on_timeout();
         assert_eq!(m.state(), PairState::NotPaired);
         assert!(m.verification().is_none());
-        assert!(fx.iter().any(|e| matches!(
-            e,
-            PairEffect::Send(p) if p.body_bool("pair") == Some(false)
-        )));
+        assert_eq!(sent(&fx), [(Some(false), None)]);
         assert!(!fx.contains(&PairEffect::RecordFailure));
 
-        let mut m = PairingMachine::new(false);
-        let _ = m.on_pair_packet(true, Some(NOW), NOW, false, &a, &b, NAME, ID);
+        let mut m = requested_by_peer();
         let fx = m.on_timeout();
         assert_eq!(m.state(), PairState::NotPaired);
         assert!(m.verification().is_none());
         assert!(fx.contains(&PairEffect::RecordFailure));
-        assert!(fx.iter().any(|e| matches!(
-            e,
-            PairEffect::Send(p) if p.body_bool("pair") == Some(false)
-        )));
+        assert_eq!(sent(&fx), [(Some(false), None)]);
 
         let mut m = PairingMachine::new(true);
         assert!(m.on_timeout().is_empty());
@@ -722,14 +694,12 @@ mod tests {
 
     #[test]
     fn disconnect_resets_in_progress_pairing_without_sending() {
-        let (a, b) = fixture_keys();
-        let mut m = PairingMachine::new(false);
-        let _ = m.cmd_pair(NOW, &a, &b, NAME, ID, false).expect("pair");
+        let mut m = requested();
         m.on_disconnect();
         assert_eq!(m.state(), PairState::NotPaired);
         assert!(m.verification().is_none());
 
-        let _ = m.on_pair_packet(true, Some(NOW), NOW, false, &a, &b, NAME, ID);
+        let _ = m.hears(true, Some(NOW));
         m.on_disconnect();
         assert_eq!(m.state(), PairState::NotPaired);
         assert!(m.verification().is_none());

@@ -33,13 +33,6 @@ fn with_a_device(may: Value) -> DaemonGuard {
     DaemonGuard::start_in(tmp, slow())
 }
 
-/// The daemon starts anew in the same folders.
-#[cfg(feature = "files")]
-fn restart(d: &mut DaemonGuard) -> DaemonGuard {
-    let tmp = std::mem::replace(&mut d.tmp, DaemonGuard::new_temp());
-    DaemonGuard::start_in(tmp, DaemonOptions::default())
-}
-
 fn colours(peer: &RawLinkPeer) {
     let new = |name: &&'static str| Colour { name, picked: true }.packet();
     peer.send_together(&COLOURS[1..].iter().map(new).collect::<Vec<_>>());
@@ -209,7 +202,7 @@ fn after_a_crash_there_is_never_more_than_was_allowed() {
             choice == json!([]) || choice == json!(["files-receive"]),
             "{choice}"
         );
-        let mut d = restart(&mut d);
+        let mut d = d.again(DaemonOptions::default());
         let name = call(&d, "settings", json!({}))["name"].clone();
         assert!(name == "First" || name == "Second", "{name}");
         d.stop();

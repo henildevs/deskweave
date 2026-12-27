@@ -286,10 +286,6 @@ fn restart_keeps_pairing_with_pinned_cert() {
     let mut old = record();
     assert_eq!(old["lastAddress"], "127.0.0.1");
 
-    let a_cfg = a.config_dir.clone();
-    let a_data = a.data_dir.clone();
-    let a_rt = a.runtime_dir.clone();
-    let a_id = a.device_id.clone();
     let _ = a.stop();
 
     thread::sleep(Duration::from_millis(600));
@@ -297,14 +293,8 @@ fn restart_keeps_pairing_with_pinned_cert() {
     old.as_object_mut().expect("object").remove("lastAddress");
     fs::write(&trust_file, old.to_string()).expect("write");
 
-    let a2 = DaemonGuard::start_with_dirs(
-        DaemonGuard::new_temp(),
-        DaemonOptions::default(),
-        a_cfg,
-        a_data,
-        a_rt,
-    );
-    assert_eq!(a2.device_id, a_id);
+    let a2 = a.again(DaemonOptions::default());
+    assert_eq!(a2.device_id, a.device_id);
     connect_and_wait(&a2, &b);
 
     assert_eq!(
@@ -891,18 +881,11 @@ fn a_no_that_is_lost_with_the_link_is_said_again() {
         b.signal("-STOP");
         call(&a, no, args).expect("no");
         b.signal("-KILL");
-        let dirs = (
-            b.config_dir.clone(),
-            b.data_dir.clone(),
-            b.runtime_dir.clone(),
-        );
         wait_until("the link is gone", || {
             let device = a.find_device(&b.device_id);
             device.is_none_or(|d| d["connected"] == false)
         });
-        let tmp = DaemonGuard::new_temp();
-        let options = DaemonOptions::default();
-        let b2 = DaemonGuard::start_with_dirs(tmp, options, dirs.0, dirs.1, dirs.2);
+        let b2 = b.again(DaemonOptions::default());
         assert_eq!(state(&b2, &a.device_id), "paired", "it believes so");
         connect_again(&a, &b2);
         not_paired(&b2, &a.device_id);
