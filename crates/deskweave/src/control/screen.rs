@@ -3,14 +3,13 @@
 use std::rc::Rc;
 
 use deskweave_core::ipc::{self, ErrorCode};
-use deskweave_core::screen_line::{MAX_LINE, Words, are_whole};
-use serde::Deserialize;
+use deskweave_core::screen_line::MAX_LINE;
 use serde_json::Value;
 
 use super::{missing, with_warning};
 use crate::app::{AppState, not_saved};
 use crate::changes;
-use crate::features::Refusal;
+use crate::features::{Reason, Refusal};
 use crate::json::json;
 use crate::screen::{Answer, Desk, View};
 use crate::task::Boxed;
@@ -27,16 +26,19 @@ pub async fn screen_command(req: &ipc::Request, app: &AppState) -> Result<Value,
     let field = |name| (req.args.get(name)).ok_or_else(|| bad(&missing(name)));
     let number = || (field("number")?.as_u64()).ok_or_else(|| bad(&missing("number")));
     let id = || (field("id")?.as_str()).ok_or_else(|| bad(&missing("id")));
+    // The other computer chooses the number, so it alone does not say which question was read.
+    let answer = |answer| screen.answer(id()?, number()?, &answer);
     let mut saving = None;
+    let mut turns_on = false;
     match req.args.get("do").map(Value::as_str) {
         None => {}
         Some(Some("ask")) => screen.ask(id()?, view(field("scale")?, field("words")?)?)?,
         // The question is on the screen.
-        Some(Some("shown")) => screen.shown(number()?),
-        Some(Some("once")) => _ = screen.answer(number()?, &Answer::Once)?,
-        Some(Some("always")) => saving = screen.answer(number()?, &Answer::Always)?,
-        Some(Some("no")) => _ = screen.answer(number()?, &Answer::No)?,
-        Some(Some("stop")) => screen.stop_session(number()?),
+        Some(Some("shown")) => screen.shown(id()?, number()?),
+        Some(Some("once")) => _ = answer(Answer::Once)?,
+        Some(Some("always")) => (saving, turns_on) = (answer(Answer::Always)?, true),
+        Some(Some("no")) => _ = answer(Answer::No)?,
+        Some(Some("stop")) => saving = screen.stop_session(id()?, number()?),
         // It asks again the next time.
         Some(Some("forget")) => {
             let mut registry = app.link_ctx.registry.borrow_mut();
@@ -49,29 +51,28 @@ pub async fn screen_command(req: &ipc::Request, app: &AppState) -> Result<Value,
         Some(saving) => saving.await.err(),
         None => None,
     };
-    let warning = warning.map(|e| not_saved(false, &e)).transpose()?;
+    let warning = warning.map(|e| {
+        if !turns_on {
+            return not_saved(false, &e);
+        }
+        // Somebody looks already, so it is no refusal.
+        let text = format!("it asks again after a restart: {e}");
+        Ok(Reason::new("asks_again", text))
+    });
+    let warning = warning.transpose()?;
     Ok(with_warning(json!(screen.status()), warning))
 }
 
-/// What the app hands over for the view, if that can go to the other program as it is.
+/// What the app hands over for the view, if it has room on the line.
 fn view(scale: &Value, words: &Value) -> Result<View, Refusal> {
     let scale = scale.as_f64().filter(|scale| (0.5..=8.0).contains(scale));
-    let words = Words::deserialize(words).ok().filter(are_whole);
-    let size = |words: &Words| {
-        words
-            .values()
-            .map(|word| word.dots.len() + 100)
-            .sum::<usize>()
-    };
-    let words = words.filter(|words| size(words) <= MAX_LINE - REST_OF_LINE);
+    let has_room = words.to_string().len() <= MAX_LINE - REST_OF_LINE;
     let bad = || {
-        Refusal(
-            ErrorCode::BadArgs,
-            "these words cannot be shown".to_owned(),
-            None,
-        )
+        let text = "these words cannot be shown".to_owned();
+        Refusal(ErrorCode::BadArgs, text, None)
     };
-    let (scale, words) = scale.zip(words).ok_or_else(bad)?;
+    let scale = scale.filter(|_| has_room).ok_or_else(bad)?;
+    let words = words.clone();
     Ok(View { scale, words })
 }
 

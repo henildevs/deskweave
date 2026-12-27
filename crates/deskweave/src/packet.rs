@@ -252,16 +252,14 @@ impl Packet {
         Self::new(packet_type, body)
     }
 
-    /// About the attempt `number` to look at a screen, with the other fields in `body`.
+    /// About the attempt `number` to look at a screen. What is null in `body` is left out.
     #[cfg(feature = "screen")]
-    pub fn screen(
-        packet_type: &str,
-        what: &str,
-        number: u64,
-        mut body: Map<String, Value>,
-    ) -> Self {
-        body.insert("do".to_owned(), json!(what));
-        body.insert("number".to_owned(), json!(number));
+    pub fn screen(packet_type: &str, number: u64, mut body: Value) -> Self {
+        body["number"] = json!(number);
+        let body = match body {
+            Value::Object(map) => map.into_iter().filter(|(_, v)| !v.is_null()).collect(),
+            _ => Map::new(),
+        };
         Self::new(packet_type, body)
     }
 

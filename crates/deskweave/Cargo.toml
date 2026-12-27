@@ -46,7 +46,7 @@ icon = [
 ]
 
 # The other screen (plan 11). Not in `full` before it works on all three systems. It asks through the app, which `icon` opens.
-screen = ["icon", "windows-sys/Win32_System_SystemInformation"]
+screen = ["icon"]
 
 [dependencies]
 deskweave-core = { path = "../deskweave-core", version = "0.3.0" }
