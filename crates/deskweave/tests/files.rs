@@ -1365,6 +1365,26 @@ fn only_silence_ends_a_transfer() {
     assert_eq!(computer.wait_for("failed")["error"], error);
 }
 
+/// The sender may count a folder before its first byte, but not for ever.
+#[test]
+fn only_a_folder_may_be_silent_for_longer_at_first() {
+    let computer = Computer::start(&[SHORT_LIMIT, ("DESKWEAVE_FILES_FOLDER_WAIT_MS", "5000")]);
+    let other = computer.device(0);
+    for is_folder in [false, true] {
+        let start = Instant::now();
+        match is_folder {
+            false => other.announce("silent", 10),
+            true => other.announce_folder("silent", json!({}), -1),
+        }
+        let _silent = other.accept();
+        wait_until("it has failed", || {
+            let all = computer.transfers();
+            all.len() == 1 + usize::from(is_folder) && all[0]["state"] == "failed"
+        });
+        assert_eq!(start.elapsed() >= Duration::from_secs(5), is_folder);
+    }
+}
+
 #[test]
 fn only_the_ports_for_files_are_called() {
     let computer = Computer::start(&[]);
@@ -3844,13 +3864,12 @@ fn a_sender_that_stood_still_goes_on_or_says_so() {
 #[cfg(unix)]
 #[test]
 fn a_sender_that_stood_still_names_the_reason() {
-    let slow = ("DESKWEAVE_DISK_DELAY_MS", "13");
-    let computer = Computer::sending(&[slow, ("DESKWEAVE_PAYLOAD_TIMEOUT_MS", "3000")]);
+    let computer = Computer::sending(&FROM_A_CLOUD);
     let other = computer.device(0);
-    let folder = many_files(&computer.daemon.tmp.path().join("many"), 500, b"1");
+    let folder = many_files(&computer.daemon.tmp.path().join("cloud"), 1, b"1");
     let id = computer.send(&other.peer.id, &[folder]);
     let mut stream = other.fetch(&other.share_number(0));
-    stream.0.read_exact(&mut [0]).expect("it has begun");
+    stream.0.read_exact(&mut [0]).expect("a sign of life");
     signal(&computer.daemon, "-STOP");
     thread::sleep(Duration::from_secs(4));
     drop(stream);

@@ -412,8 +412,8 @@ The payload is a row of records. Numbers are little-endian. A name is a `u16` le
 - It writes into a hidden folder of its own (outside of Windows with the mode 0700), and never into a file or folder that is there
   already. No record makes a link. The free space is checked with what was announced, then every 16 MiB and
   every 1000 files and folders.
-- 30 s of silence from the sender end it, but before its first byte 5 minutes: after a break it counts the folder once more, behind the answer
-  to its question, and sends nothing meanwhile. The sender waits up to 5 minutes until the receiver takes more,
+- 30 s of silence from the sender end it, but before its first byte 5 minutes: after a break it counts each folder of the job once
+  more when the receiver has connected (and has answered, if that was a question), and sends nothing meanwhile. The sender waits up to 5 minutes until the receiver takes more,
   because a slow disk needs long for many small files.
 - To read a file can take minutes, if it is only in a cloud drive. So the sender always keeps the last 64 bytes back that it has read, and while the
   next ones do not come it sends one of them whenever nothing has gone out for 15 s. For the receiver these are bytes like all others, so older versions wait, too.
