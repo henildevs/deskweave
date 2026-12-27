@@ -90,6 +90,9 @@
 - GNOME and KDE ask whether Weave may capture the input only when a computer is connected that stands at an edge. After a lock with GNOME up to 50 the
   question comes when the screen is unlocked again.
 - With GNOME 46, changing the keyboard layout while Weave runs brings no new question of GNOME, also with four layouts or more.
+- On Linux: if you closed that question or said no, a message says why the mouse stays, at most once after each start of Weave. A click on it, or the
+  line "The mouse stays here. Ask again" in the menu of the icon, brings the question back. Before, only the open app said it.
+- The page of a computer that is not here says "It connects by itself when Weave runs there", as it may be on without Weave.
 
 **Which computer went, and which is back**
 
