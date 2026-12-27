@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 use log::{debug, info};
 use serde_json::json;
 use tokio::time::{sleep, timeout};
+use zbus::Message;
 use zbus::message::Flags;
-use zbus::{Message, MessageStream};
 
 use super::edge_portal::{CALL, PORTAL_ENDED, RELEASE, ask, read};
 use super::remote_desktop::{RemoteDesktop, Token};
@@ -91,7 +91,7 @@ fn gives(desktop: &str) -> bool {
 
 /// Whether it is locked, in the words of the desktop.
 pub(super) async fn ask_lock(
-    bus: &mut MessageStream,
+    bus: &mut dbus::Connection,
     is_gnome: bool,
     limit: Duration,
 ) -> Result<Message, String> {
@@ -109,12 +109,12 @@ pub(super) async fn ask_lock(
 }
 
 /// `None` if nobody can tell.
-pub(super) async fn is_locked(bus: &mut MessageStream, is_gnome: bool) -> Option<bool> {
+pub(super) async fn is_locked(bus: &mut dbus::Connection, is_gnome: bool) -> Option<bool> {
     let answer = ask_lock(bus, is_gnome, RELEASE).await;
     answer.ok()?.body().deserialize().ok()
 }
 
-async fn connect(bus: &Path) -> Option<MessageStream> {
+async fn connect(bus: &Path) -> Option<dbus::Connection> {
     timeout(RELEASE, dbus::connect(bus)).await.ok()?.ok()
 }
 

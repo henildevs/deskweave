@@ -1382,6 +1382,41 @@ mod pop_ups {
         assert!(desktop.closed().is_empty());
     }
 
+    /// At the login the bus can begin after Weave.
+    #[test]
+    fn a_bus_that_comes_late_gets_the_next_one() {
+        let mut desktop = Desktop::without_service();
+        desktop.stop_bus();
+        let daemon = start(&desktop);
+        let phone = Device::phone(&daemon, 1, "Phone");
+        phone.send(json!({ "id": 1, "title": "1" }));
+        let none = "pop-ups: none (there is no session bus)";
+        wait_until("the reason", || pop_ups(&daemon) == none);
+        desktop.start_bus();
+        desktop.start_service(GNOME, true);
+        phone.send(json!({ "id": 2, "title": "2" }));
+        desktop.wait_for(1);
+        assert_ne!(pop_ups(&daemon), none);
+    }
+
+    /// Nor does it look for one somewhere else.
+    #[test]
+    fn a_bus_that_is_no_socket_is_none() {
+        let odd = "the session bus is at an address that Weave cannot use";
+        for (address, why) in [
+            ("tcp:host=127.0.0.1,port=1", odd),
+            ("autolaunch:", odd),
+            ("", "there is no session bus"),
+        ] {
+            let daemon = super::start(&[("DBUS_SESSION_BUS_ADDRESS", address)]);
+            let phone = Device::phone(&daemon, 1, "Phone");
+            phone.send(json!({ "id": 1, "title": "1" }));
+            phone.sync();
+            let none = format!("pop-ups: none ({why})");
+            wait_until("the reason", || pop_ups(&daemon) == none);
+        }
+    }
+
     #[test]
     fn without_a_service_the_list_works() {
         let mut desktop = Desktop::without_service();
