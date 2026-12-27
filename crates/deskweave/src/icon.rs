@@ -1038,4 +1038,33 @@ mod tests {
         assert_eq!(told(false), (0, false), "it is asking, or may go now");
         assert_eq!(told(true), (0, false), "who said no again knows it");
     }
+
+    #[test]
+    fn a_click_on_it_asks_again_and_the_cross_does_not() {
+        let shows = ":1.9";
+        let tell = |member: &str, id: u32, what: Value<'static>| {
+            let signal = Message::signal(NOTIFICATIONS_PATH, NOTIFICATIONS, member);
+            build(signal.and_then(|m| m.sender(shows)), vec![id.into(), what]).expect("a signal")
+        };
+        let closed = tell("NotificationClosed", 7, 2u32.into());
+        for (message, asks) in [
+            (tell("ActionInvoked", 7, "default".into()), true),
+            (tell("ActionInvoked", 7, "again".into()), true),
+            (tell("ActionInvoked", 8, "default".into()), false),
+            (closed, false),
+        ] {
+            let mut icon = Icon::default();
+            icon.update(View {
+                stays: true,
+                ..View::default()
+            });
+            let pop_up = icon.pop_ups[STAYS].as_mut().expect("it is told");
+            (pop_up.shown, pop_up.is_sure) = (Some((7, shows.to_owned())), true);
+            icon.read(&message);
+            assert_eq!(
+                icon.wishes,
+                if asks { vec![Press::AskAgain] } else { vec![] }
+            );
+        }
+    }
 }
