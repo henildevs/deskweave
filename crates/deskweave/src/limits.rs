@@ -44,7 +44,7 @@ const GONE: [i32; 1] = [10038];
 pub const PAIR_FAIL_LIMIT: usize = 5;
 pub const PAIR_FAIL_WINDOW: Duration = Duration::from_secs(600);
 
-/// Limits repeated events per key to at most one per 500 ms.
+/// Limits repeated events per key to at most one per window: 500 ms, or what [`RateLimiter::every`] says.
 /// Tracks at most 1024 keys; when full, new keys are treated as limited.
 pub struct RateLimiter<K> {
     seen: HashMap<K, Instant>,
