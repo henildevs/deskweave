@@ -42,6 +42,10 @@ const START: usize = 16;
 const LONGEST: usize = 1024 * 1024;
 /// A desktop sends one, for the input.
 const MOST_HANDLES: usize = 16;
+/// So many messages are read without a pause. The socket never makes us wait while something is in it, and any program can
+/// send us more than we can read: all else on this thread would stand still. Not after each one: an answer that is here
+/// already must count, also if its time is over because we stood still ourselves.
+const IN_A_ROW: u8 = 8;
 /// An answer while we introduce ourselves.
 const LONGEST_LINE: usize = 512;
 
@@ -108,6 +112,8 @@ pub struct Connection {
     part: Vec<u8>,
     has: usize,
     handles: Vec<OwnedFd>,
+    /// How many were read since the others had their turn.
+    in_a_row: u8,
 }
 
 pub type Sender = Rc<Mutex<OwnedWriteHalf>>;
@@ -130,6 +136,7 @@ pub async fn connect(path: &Path) -> Result<Connection, Problem> {
         part: Vec::new(),
         has: 0,
         handles: Vec::new(),
+        in_a_row: 0,
     };
     let hello = to_bus("Hello", &()).map_err(|_| NO_BUS)?;
     send(&connection.to, &hello).await?;
@@ -193,13 +200,19 @@ pub async fn next(connection: &mut Connection) -> Result<Message, Problem> {
         part,
         has,
         handles,
+        in_a_row,
         ..
     } = connection;
     loop {
+        if *in_a_row == IN_A_ROW {
+            *in_a_row = 0;
+            tokio::task::yield_now().await;
+        }
         let start = part[..*has].first_chunk();
         let whole = start.map_or(Some(START), length).ok_or(LOST)?;
         if start.is_some() && *has == whole {
             *has = 0;
+            *in_a_row += 1;
             let message = Whole(std::mem::take(part), std::mem::take(handles));
             if let Ok(message) = message.read().await {
                 return Ok(message);
@@ -393,6 +406,36 @@ pub mod tests {
         }
         bus.write_all(good.data()).await.expect("write");
         assert_eq!(said(soon(&mut connection).await), Ok("good".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn a_flood_leaves_room_for_all_else() {
+        for is_good in [true, false] {
+            let (mut connection, mut bus) = greeted().await;
+            let mut message = signal("x").data().to_vec();
+            if !is_good {
+                message[1] = 0xff;
+            }
+            let last = signal("last");
+            let flood = [message.repeat(100), last.data().to_vec()].concat();
+            bus.write_all(&flood).await.expect("write");
+            // As the portal waits: the bus first, and the input beside it.
+            let (mut hand, mut input) = tokio::io::duplex(1024);
+            hand.write_all(&[0; 1024]).await.expect("write");
+            let mut moves = 0;
+            loop {
+                tokio::select! {
+                    biased;
+                    message = next(&mut connection) => {
+                        if said(message) == Ok("last".to_owned()) {
+                            break;
+                        }
+                    }
+                    _ = input.read_u8() => moves += 1,
+                }
+            }
+            assert!(moves >= 100 / usize::from(IN_A_ROW), "{is_good} {moves}");
+        }
     }
 
     #[tokio::test]
