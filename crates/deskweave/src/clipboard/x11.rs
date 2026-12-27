@@ -176,7 +176,7 @@ struct OutgoingIncr {
     target_type: Atom,
 }
 
-type Opening = Pin<Box<dyn Future<Output = Result<X11Backend, String>>>>;
+pub type Opening = Pin<Box<dyn Future<Output = Result<X11Backend, String>>>>;
 
 pub struct X11Backend {
     // Declared before `conn` so epoll deregisters before `conn` closes the socket.
@@ -205,10 +205,11 @@ pub struct X11Backend {
 }
 
 impl X11Backend {
-    pub fn open(image_cfg: SharedImageConfig) -> Result<Self, String> {
-        let connected = x_display::connect_now();
-        let connected = connected.map_err(|e| format!("X11 connect failed: {e}"))?;
-        Self::with(connected, image_cfg)
+    /// Waits for a display that stands still, and says at once if there is none.
+    pub fn open(image_cfg: SharedImageConfig) -> Opening {
+        Box::pin(x_display::open(move |connected| {
+            Self::with(connected, Arc::clone(&image_cfg))
+        }))
     }
 
     fn with(
@@ -380,12 +381,9 @@ impl X11Backend {
             // The display stood still. This waits until it goes on. Who sends something meanwhile ends the wait, and the
             // next one goes on with the same connection: a display that stands still has room for about 128.
             let image_cfg = &self.image_cfg;
-            let opening = self.opening.get_or_insert_with(|| {
-                let image_cfg = Arc::clone(image_cfg);
-                Box::pin(x_display::open(move |connected| {
-                    Self::with(connected, Arc::clone(&image_cfg))
-                }))
-            });
+            let opening = self
+                .opening
+                .get_or_insert_with(|| Self::open(Arc::clone(image_cfg)));
             match opening.await {
                 Ok(opened) => *self = opened,
                 Err(e) => {

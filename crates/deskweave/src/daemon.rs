@@ -421,7 +421,8 @@ async fn serve(
     crate::task::spawn(end_pairings(Rc::clone(&link_ctx.registry)));
     // Before anything that can make a link: a link announces itself to them once.
     #[cfg(feature = "clipboard")]
-    let clipboard = ClipboardController::start(user_cfg.clipboard, cfg.payload_limits, &link_ctx);
+    let clipboard =
+        ClipboardController::start(user_cfg.clipboard, cfg.payload_limits, &link_ctx).await;
     #[cfg(feature = "files")]
     let files = features
         .usable(features::FILES_RECEIVE)

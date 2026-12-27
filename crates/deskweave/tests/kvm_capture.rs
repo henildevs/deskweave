@@ -1459,6 +1459,45 @@ fn the_clipboard_goes_on_after_the_display_stood_still() {
     });
 }
 
+/// A login can take the display so long that Weave is there first.
+#[cfg(feature = "clipboard")]
+#[test]
+fn the_clipboard_comes_when_the_display_answers_late() {
+    if !mode_is("the display answers late", "x11") {
+        return;
+    }
+    let screen = Screen::new();
+    let way = Way::to(&screen);
+    way.is(Way::CLOSED);
+    let daemon = DaemonGuard::start(DaemonOptions {
+        x_display: Some(way.display.clone()),
+        allow: &["clipboard"],
+        ..DaemonOptions::default()
+    });
+    let peer = RawLinkPeer::connect_and_pair(&daemon, &"7".repeat(32), "Copies");
+    let status = || {
+        daemon
+            .ipc_call("clipboard", json!({}))
+            .result
+            .expect("status")
+    };
+    let waits = status();
+    assert_eq!(waits["backend"], "none");
+    assert_eq!(waits["reason"], "the X11 display has not answered yet");
+    // Longer than a call that waits for the display may take.
+    sleep(ms(7_000));
+    assert_eq!(status()["backend"], "none");
+    way.is(Way::OPEN);
+    wait_until("it is there", || status()["backend"] == "x11");
+    let clipboard = screen.conn.intern_atom(false, b"CLIPBOARD").expect("ask");
+    let clipboard = clipboard.reply().expect("an answer").atom;
+    peer.send(&Packet::clipboard("late"));
+    wait_until("it is copied", || {
+        let owner = screen.conn.get_selection_owner(clipboard).expect("ask");
+        owner.reply().expect("an answer").owner != x11rb::NONE
+    });
+}
+
 #[test]
 fn a_program_that_holds_the_x_server_stops_nothing() {
     if !mode_is("a_program_that_holds_the_x_server_stops_nothing", "x11") {

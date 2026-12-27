@@ -205,27 +205,6 @@ async fn open_with<C, T>(
     }
 }
 
-/// Like [`connect`], for who has to know it at once. A display that stands still is given up.
-#[cfg(feature = "clipboard")]
-pub fn connect_now() -> Result<(Display, usize), String> {
-    let display = parse_display(None).map_err(text)?;
-    let (number, screen) = (display.display, display.screen.into());
-    let mut why = "no address".to_owned();
-    for address in display.connect_instruction() {
-        match DefaultStream::connect(&address) {
-            Ok((socket, (family, address))) => {
-                let auth = get_auth(family, &address, number).ok().flatten();
-                let (name, data) = auth.unwrap_or_default();
-                let socket = Impatient::new(socket);
-                let conn = Display::connect_to_stream_with_auth_info(socket, screen, name, data);
-                return Ok((conn.map_err(text)?, screen));
-            }
-            Err(e) => why = e.to_string(),
-        }
-    }
-    Err(why)
-}
-
 /// The first words on a connection. Nothing in it blocks.
 pub async fn greet(
     socket: &mut (impl AsyncRead + AsyncWrite + Unpin),
