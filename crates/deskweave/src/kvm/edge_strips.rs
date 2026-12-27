@@ -42,7 +42,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{self
 use wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1;
 use wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1;
 
-use super::crossing::{PUSH_GAP, desktop, outer_edges, outward, position};
+use super::crossing::{PUSH_GAP, desktop, in_top_corner, outer_edges, outward, position};
 use super::lane::{EventKind, ScrollAxis};
 use super::receiver::{Edge, ScreenRect};
 use super::service::wait_deadline;
@@ -280,14 +280,24 @@ impl Strips {
         }
     }
 
+    /// The edge where the pointer is, and its pixel there.
+    fn at(&self) -> Option<(Edge, i32, i32)> {
+        let inside = self.desk.inside.as_ref()?;
+        let Place { rect, edge, .. } = self.desk.strip(inside.strip)?.place;
+        let (x, y) = (inside.at.0.floor() as i32, inside.at.1.floor() as i32);
+        Some((edge, rect.x.saturating_add(x), rect.y.saturating_add(y)))
+    }
+
     /// Where along the edge the pointer is, as in [`position`].
     pub fn place(&self) -> Option<f64> {
-        let inside = self.desk.inside.as_ref()?;
-        let rect = self.desk.strip(inside.strip)?.place;
-        let (x, y) = (inside.at.0.floor() as i32, inside.at.1.floor() as i32);
-        let (x, y) = (rect.rect.x.saturating_add(x), rect.rect.y.saturating_add(y));
-        let all = desktop(&self.desk.screens.rects());
-        Some(position(all, rect.edge, x, y))
+        let (edge, x, y) = self.at()?;
+        Some(position(desktop(&self.desk.screens.rects()), edge, x, y))
+    }
+
+    pub fn in_corner(&self) -> bool {
+        let screens = self.desk.screens.rects();
+        self.at()
+            .is_some_and(|(edge, x, y)| in_top_corner(&screens, edge, x.into(), y.into()))
     }
 
     /// Whether what is injected now would come to us.

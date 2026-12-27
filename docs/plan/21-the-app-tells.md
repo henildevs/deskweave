@@ -12,7 +12,7 @@ as a new user (26 December 2026). The look stays as it is (plan 06); what change
 | **21b** | Connecting leads to the first crossing on every system, asks on which side the other computer stands, and says before the desktop asks that it will |
 | **21c** | After sleep, another network or a restart the computers find each other alone, within seconds. When a part does not, one line says which |
 | **21d** | A word when files have arrived, and when some did not, also with the app closed |
-| **21e** | The pointer does not go over by accident, above all not in a game |
+| **21e** | The pointer does not go over by accident: first in the corners, later while a program fills the screen |
 | **21f** | Small things |
 | **21g** | A file that is on its way waits for a computer that is away for a while, and goes on |
 
@@ -165,12 +165,49 @@ Linux. A Mac gets nothing new outside the app: a message needs one more permissi
 
 ## 21e: no crossing by accident
 
-- While a program fills the screen, as a game does, the pointer stays. In the corners, where people aim at buttons, it stays, too.
-- A key that has to be held to go over exists already (`crossModifier` in `config.json`), but nothing in the app. As few switches as possible: first a
-  default that is right for nearly everybody, and at most one switch.
-- When the pointer stays for such a reason, the line on the map says it (21a). A wall without a word would be the old trouble again.
-- **Measured:** recorded movements, played again: of those that throw the pointer into a corner or an edge of a game none goes over; of those that mean
-  to go over none is lost, and none takes longer than today.
+**In the top corners a push has to last 0.4 seconds instead of 0.15.** The 60 pixels stay, and so does all the rest of the edge. It is no wall: who pushes on purpose goes over a
+quarter of a second later, also at the very top.
+
+- **Where:** the upper 80 pixels of the left and the right edge of each outer screen. There lies the button that closes a program: below the bar on GNOME (33 pixels, and
+  47 for the title), at the very top on Windows (32), beside the tabs in a browser. If the other computer is above, the outer 80 pixels of the top edge
+  of each outer screen. They are pixels as the desktop counts them. Where the scale is 200 % some count each pixel of the screen and do not tell the scale, so
+  it is a fourteenth of the height of the screen, if that is more: 154 pixels on a screen with 2160.
+- **Which place counts:** where the pointer would be now. GNOME and KDE tell only where it touched the edge, so what the hand moved along the edge since then is added. A slanted throw
+  at the button often touches the edge further down.
+- **Going home is never harder than today:** 60 pixels and 0.15 seconds, everywhere. The same goes for the hand that takes its own computer back at an edge.
+- **As today:** files that are dragged over. On GNOME nothing goes over beside the top bar in about half of the cases
+  (33 pixels, at both sides; at the left one because of "Hot Corner"): push a bit lower.
+- **Why time and not distance** (calculated with the rule of `crossing.rs`): 144 smooth throws against the edge, and 45 ways of pushing on a touchpad, with strokes of 100 to 450
+  pixels, 0.2 to 0.3 seconds long and 0.1 to 0.3 apart.
+
+| A push needs | Throws that go over | The same, up to 0.6 s long (96) | Touchpad: slowest | Touchpad: over 1 s |
+|---|---|---|---|---|
+| 60 pixels, 0.15 s (today) | 66 | 29 | 0.17 s | 0 of 45 |
+| 300 pixels, 0.15 s | 42 | 20 | 1.81 s | 8 |
+| **60 pixels, 0.4 s** | **12** | **0** | **0.67 s** | **0** |
+| 300 pixels, 0.5 s | 5 | 0 | 1.81 s | 12 |
+
+  If the hand pushes 20 pixels more after the throw, 58 of the 144 go over, and 132 today. With shorter strokes than these, or longer pauses, a touchpad can need about 2 seconds.
+- **The app:** no new switch and no new words.
+- **Not known:** real hands, nobody has recorded any. The two numbers stand at one place in the code and are tried by hand before a release.
+- **Measured:** 20 throws of 0.2 to 0.7 seconds at the button that closes a program, straight ones and slanted ones from the middle of the screen, and a click 20, 50 and 100 ms later.
+
+| | GNOME 46, 51 | KDE 6.8 | sway 1.9 | KDE 5.27, X11 |
+|---|---|---|---|---|
+| Straight throws that go over, of 20 | 10, now 0 or 1 | 10, now 0 | 9 or 10, now 0 or 1 | 12, now 1 |
+| Slanted ones | 10, now 3 | 9 or 10, now 1 | 9 or 10, now 1 | 11, now 1 |
+| Straight and 20 pixels more | 14, now 1 or 2 | 19, now 2 | 16, now 2 | 20, now 3 |
+| Slanted, the first click gets to the button | 0, now 17 (51) | 5, now 19 | 10 or 11, now 19 | not measured |
+| A steady push in the corner | 0.2 s, now 0.42 to 0.44 | 0.2, now 0.43 to 0.45 | 0.2, now 0.42 to 0.44 | 0.2, now 0.41 to 0.43 |
+| Touchpad, strokes of 200 pixels | 0.2 s, now 0.67 | 0.2, now 0.64 | 0.2, now 0.62 | 0.2, now 0.61 to 0.65 |
+| Touchpad, strokes of 60 pixels in 0.12 s | 0.5 s, now 2.7 | 0.5, now 1.3 | 0.5, now 1.25 | 0.5, now 1.0 to 1.3 |
+
+  Outside the corners nothing takes longer than before. After a straight throw that stays, each click closes the program (not measured on KDE 5.27 and X11). GNOME 46, 48 and 49 tell a program where the pointer is only when the mouse moves
+  again: there a slanted throw and a click without one more pixel of motion misses, and lands where it landed before. Windows and the Mac were not measured. The rule is the same code there.
+
+**A later step: while a program fills the screen,** the same longer push at its whole edge. Not on KDE: only a script of ours inside the desktop could tell there. GNOME tells it only for X11 programs. Weave asks
+beside the push and never waits: without an answer in 50 ms it is as today. It asks for the screen at that edge, not for the active program. A program that keeps the pointer, as many games do, holds
+it for good already (0 of 3 went over with GNOME 46, KDE and X11, 3 of 3 again afterwards).
 
 ## 21f: small things
 

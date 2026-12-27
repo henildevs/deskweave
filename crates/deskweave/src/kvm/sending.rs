@@ -13,7 +13,9 @@ use serde_json::{Value, json};
 use super::capture::{Capture, Captured, Watch};
 #[cfg(feature = "drag")]
 use super::carry::{self, Carry, Taken};
-use super::crossing::{ARRIVAL_INWARD_PX, CrossModifier, Crossing, Held, Step, outward};
+use super::crossing::{
+    ARRIVAL_INWARD_PX, CORNER_DWELL, CrossModifier, Crossing, DWELL, Held, Step, outward,
+};
 use super::drive::{Drive, Out};
 use super::keys::{Hotkey, KEY_ESC, KEY_SCROLL_LOCK, Keys, LocalMouse};
 use super::lane::{EventKind, LaneBody};
@@ -452,6 +454,7 @@ impl KvmManager {
                 edge,
                 outward,
                 position,
+                corner,
                 held,
             } => {
                 if self.sending.driven.is_some() && self.sending.capture.is_wayland() {
@@ -459,7 +462,9 @@ impl KvmManager {
                 } else if self.sending.driven.is_some() {
                     self.on_push_back(edge, outward, position, held, now).await;
                 } else if self.sending.driving.is_none() {
-                    self.on_push(edge, outward, position, held, now).await;
+                    let dwell = if corner { CORNER_DWELL } else { DWELL };
+                    self.on_push(edge, outward, position, dwell, held, now)
+                        .await;
                 }
             }
             Captured::AtBackEdge(place) => {
@@ -651,6 +656,7 @@ impl KvmManager {
         edge: Edge,
         outward: f64,
         position: Option<f64>,
+        dwell: Duration,
         mut held: Held,
         now: Instant,
     ) {
@@ -671,7 +677,8 @@ impl KvmManager {
         if self.drag_pushes(edge, outward, position, held, now).await {
             return;
         }
-        match self.sending.crossing.motion(edge, outward, held, now) {
+        let crossing = &mut self.sending.crossing;
+        match crossing.push(edge, outward, dwell, held, now) {
             Step::Pushing => {}
             Step::Idle => self.sending.capture.let_go(),
             Step::Cross => self.cross(edge, position, held, now).await,
@@ -1445,6 +1452,7 @@ mod tests {
                 edge,
                 outward,
                 position: Some(0.25),
+                corner: false,
                 held: Held::default(),
             })
             .await;
@@ -1458,6 +1466,26 @@ mod tests {
                 self.push_by(edge, 50.0).await;
                 self.now += Duration::from_millis(50);
             }
+        }
+
+        /// After so many ms of pushing it crosses.
+        async fn crosses_after(&mut self, corner: bool) -> Option<u32> {
+            self.now += Duration::from_secs(1);
+            for ms in (0..1000).step_by(50) {
+                let push = Captured::Push {
+                    edge: Edge::Right,
+                    outward: 50.0,
+                    position: Some(0.0),
+                    corner,
+                    held: Held::default(),
+                };
+                self.captured(push).await;
+                if self.state() != "home" {
+                    return Some(ms);
+                }
+                self.now += Duration::from_millis(50);
+            }
+            None
         }
 
         async fn key(&mut self, code: u16, pressed: bool) {
@@ -1614,6 +1642,7 @@ mod tests {
                     edge,
                     outward,
                     position,
+                    corner: false,
                     held,
                 })
                 .await;
@@ -1721,6 +1750,7 @@ mod tests {
                     edge: Edge::Right,
                     outward: 50.0,
                     position: Some(0.25),
+                    corner: false,
                     held: Held {
                         scroll_lock,
                         ..Held::default()
@@ -1747,6 +1777,7 @@ mod tests {
                     edge: Edge::Right,
                     outward: 1.0,
                     position: Some(0.25),
+                    corner: false,
                     held: Held {
                         scroll_lock: is_on,
                         ..Held::default()
@@ -2377,12 +2408,33 @@ mod tests {
                     edge,
                     outward,
                     position: Some(0.75),
+                    corner: self.state() == "driven", // the way home is never harder
                     held,
                 })
                 .await;
                 self.now += Duration::from_millis(50);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn only_who_leaves_home_through_a_top_corner_pushes_longer() {
+        for (corner, ms) in [(false, 150), (true, 400)] {
+            assert_eq!(Home::new().await.crosses_after(corner).await, Some(ms));
+        }
+        let mut h = Home::driven().await;
+        for _ in 0..4 {
+            h.captured(Captured::Push {
+                edge: Edge::Left,
+                outward: 50.0,
+                position: Some(0.0),
+                corner: true,
+                held: Held::default(),
+            })
+            .await;
+            h.now += Duration::from_millis(50);
+        }
+        assert_eq!(h.state(), "home", "0.15 s is enough for the way back");
     }
 
     // Issue 119.
@@ -2484,6 +2536,7 @@ mod tests {
                 edge: Edge::Left,
                 outward,
                 position: None,
+                corner: false,
                 held: free,
             })
             .await;
@@ -2508,6 +2561,7 @@ mod tests {
                 edge,
                 outward,
                 position: None,
+                corner: false,
                 held,
             })
             .await;
@@ -3147,6 +3201,7 @@ mod tests {
             edge,
             outward,
             position,
+            corner: false,
             held,
         })
         .await;
@@ -3366,6 +3421,7 @@ mod tests {
                     edge,
                     outward,
                     position,
+                    corner: false,
                     held,
                 };
                 self.home.captured(push).await;

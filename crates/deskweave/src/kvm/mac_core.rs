@@ -404,6 +404,7 @@ mod tests {
             edge: Edge::Right,
             outward,
             position,
+            corner: false,
             held: Held {
                 caps_lock: Some(false),
                 ..Held::default()
@@ -411,6 +412,13 @@ mod tests {
         };
         assert_eq!(go(moved(999.0, 250.0, (30, 1))), [push(30.0, Some(0.5))]);
         assert_eq!(go(moved(999.99, 500.0, (4, 1))), [push(4.0, Some(1.0))]);
+        for (y, is_corner) in [(0.0, true), (79.9, true), (80.0, false)] {
+            let told = go(moved(999.0, y, (4, 0)));
+            let [Captured::Push { corner, .. }] = &told[..] else {
+                panic!("{told:?}")
+            };
+            assert_eq!(*corner, is_corner, "{y}");
+        }
         // The first motion away ends the push, and the others say nothing.
         assert_eq!(go(moved(990.0, 250.0, (-9, 0))), [push(-9.0, None)]);
         assert_eq!(go(moved(980.0, 250.0, (-9, 0))), []);
@@ -491,6 +499,7 @@ mod tests {
             edge: Edge::Right,
             outward: 30.0,
             position: Some(0.5),
+            corner: false,
             held: Held {
                 button: true,
                 caps_lock: Some(false),

@@ -534,6 +534,17 @@ impl WaylandCapture {
         self.release();
     }
 
+    /// Whether the pointer is in a top corner.
+    fn in_corner(&self) -> bool {
+        match &self.inner {
+            #[cfg(feature = "kvm-portal")]
+            Inner::Portal(portal) => portal.in_corner(),
+            Inner::Strips(strips) => strips.in_corner(),
+            #[cfg(test)]
+            Inner::Pretended(_) => false,
+        }
+    }
+
     /// Where along the edge the pointer is.
     fn place(&self) -> Option<f64> {
         match &self.inner {
@@ -1103,6 +1114,12 @@ impl WaylandCapture {
                     self.mode = Mode::Pushing(edge, until);
                 }
                 let outward = outward(edge, dx, dy);
+                #[cfg(feature = "kvm-portal")]
+                if !self.held.button
+                    && let Inner::Portal(portal) = &mut self.inner
+                {
+                    portal.slides(dx, dy);
+                }
                 #[cfg(feature = "drag")]
                 let is_ending = self.drag.ending.is_some();
                 #[cfg(not(feature = "drag"))]
@@ -1113,6 +1130,7 @@ impl WaylandCapture {
                     // Who pulls files back does not want them to cross, unless their drag ends already.
                     position: (!self.held.button || outward >= 0.0 || is_ending)
                         .then(|| self.place().unwrap_or(0.5)),
+                    corner: self.in_corner(),
                     held: self.held,
                 });
             }
@@ -1168,6 +1186,7 @@ fn held_push(edge: Edge) -> Captured {
         edge,
         outward: -1.0,
         position: None,
+        corner: false,
         held: Held {
             button: true,
             ..Held::default()
@@ -1881,6 +1900,35 @@ mod tests {
 
     #[cfg(feature = "kvm-portal")]
     #[test]
+    fn a_slanted_push_gets_into_the_corner() {
+        use crate::kvm::edge_portal::tests::{ready, soon, try_all};
+        try_all(async {
+            for (files, corners) in [(false, [false, true]), (true, [false, false])] {
+                let (desk, portal) = ready("50.1").await;
+                let mut c = WaylandCapture::with(Inner::Portal(Box::new(portal)), None);
+                c.watch.open.push(Edge::Right);
+                c.is_pushed();
+                desk.says("Activated", 1, (1920.0, 120.0)).await;
+                let out = || Input::Motion { dx: 4.0, dy: -30.0 };
+                desk.sends(Some(1), &[out()]);
+                let Captured::Push { corner, .. } = soon(c.next()).await else {
+                    panic!("no push");
+                };
+                assert_eq!(corner, corners[0], "at 90");
+                c.held.button = files;
+                let Some(Captured::Push { corner, .. }) = c.push(Edge::Right, out()) else {
+                    panic!("no push");
+                };
+                assert_eq!(
+                    corner, corners[1],
+                    "at 60, or where the files came to the edge"
+                );
+            }
+        });
+    }
+
+    #[cfg(feature = "kvm-portal")]
+    #[test]
     fn the_pointer_leaves_and_comes_home_at_the_right_height() {
         use crate::kvm::edge_portal::tests::{motion, ready, soon, try_all};
         try_all(async {
@@ -2266,6 +2314,7 @@ mod tests {
             let Some(Captured::Push {
                 outward,
                 position,
+                corner: false,
                 held,
                 ..
             }) = c.push(Edge::Right, out(3.0))

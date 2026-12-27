@@ -490,12 +490,11 @@ holds changed copies of other people's packages, each with its licence and the r
     With our own capture on GNOME and KDE the portal tells it, and takes the place to come home to. On sway, labwc, KDE 5.27 and
     the like our strip tells it, too, but the pointer comes home where it left.
     GNOME has a line of its own at the right edge beside its top bar (33 px), which stops the pointer, and where several lines lie at one place it takes any
-    one of them, for as long as they are there. So we lay ours there 128 times, anew each time that Weave begins to use the permission, as when a computer connects. In about 1
-    of 130 cases GNOME's still comes first (9 of 1200 new starts on GNOME 46 and 51; with 64 lines 22 of 1200, with one about half): push a bit lower, and the next time the luck is new.
-    It is only one line where another screen goes further to the right: who comes in there from another computer passes that edge, and would stay at the second line. So if the
-    screen with the top bar has another one further to the right, and its own right edge beside the bar is open all the same, nothing goes over there in about
-    half of the cases. At the left edge the "Hot Corner" of GNOME has such a line, too, and in about half of the cases the pointer does not go over beside the
-    top bar there; often the overview opens. Many lines do not help there: the pointer would not come home. Below the top bar it always goes over, or turn off
+    one of them, for as long as they are there. So in about half of the cases nothing goes over beside the bar, anew each time that Weave begins to use the
+    permission, as when a computer connects: push a bit lower. Do not lay our line there many times to have more luck. With 128 of them it went over in all but 1 of 130 cases, but when a
+    screen goes while the pointer is away, GNOME 51 leaves the pointer where that screen was. On its way back it has to pass our lines, and each one takes it
+    anew: 1285 touches in 2.4 seconds, and it never got through. With one line it is one touch. At the left edge the "Hot Corner" of GNOME has such a line, too, and in about half of the cases the pointer does not go over beside the
+    top bar there; often the overview opens. Below the top bar it always goes over, or turn off
     "Hot Corner" in GNOME's settings (Multitasking).
   - On Wayland, keys that are held when control returns go to the program in front, because input
     cannot be held back after the capture ends.
@@ -514,6 +513,10 @@ holds changed copies of other people's packages, each with its licence and the r
     `hold` in `wayland_capture.rs`). What was pushed counts on for 0.6 s. With more than 60 ms between all motions nothing goes over; a slow mouse has
     8 ms. The first key or step of the wheel in the middle of a push is lost. A button that is pressed there does nothing until it is let go,
     for 3 s at most.
+  - In a top corner (`in_top_corner` in `crossing.rs`) a push has to last 0.4 s instead of 0.15, so that a hand that throws the pointer at the button that
+    closes a program stays here. Not on the way home, and not for files. On sway and its like the strip tells where the pointer is.
+    GNOME and KDE tell where it touched the edge and hold it there; what the hand moves along the edge meanwhile is added (`slides` in `edge_portal.rs`), and there it is
+    given back. KDE names a place that is one motion too far, sends this motion then, and can name one beyond the screen (seen with 6.8).
   - Who has to stay out after a hand here ended the control, and how long, is decided in one place for all systems (`Sending::refuses`, for each
     computer on its own). It goes only by how soon the hand has to do it again, and by how short the
     visit was, as Wayland does not tell whether the hand still moves. A wait is a

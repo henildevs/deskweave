@@ -720,6 +720,38 @@ fn capture_6_a_computer_that_does_not_accept() {
     desk.a.wait_free();
 }
 
+/// There lies the button that closes a program.
+#[test]
+fn a_push_in_the_top_corner_takes_longer() {
+    if !mode_is("a_push_in_the_top_corner", "x11") {
+        return;
+    }
+    let desk = Desk::new();
+    let took = |y| {
+        desk.a.put_pointer(WIDTH - 10, y);
+        // After coming home, and so that only the push is timed.
+        sleep(ms(700));
+        let start = Instant::now();
+        while desk.state() == "home" {
+            assert!(start.elapsed() < ms(10_000), "it is no wall");
+            desk.a.move_by(12, 0);
+            sleep(ms(8));
+        }
+        start.elapsed()
+    };
+    // A busy computer can make a push longer, but never shorter.
+    let is_quick = (0..5).any(|_| {
+        let took = took(HEIGHT / 2);
+        wait_until("B is driven", || status(&desk.driven)["state"] == "driven");
+        sleep(ms(550));
+        desk.push_back();
+        took < ms(400)
+    });
+    assert!(is_quick, "in the middle it takes as long");
+    let took = took(10);
+    assert!(took >= ms(400), "{took:?}");
+}
+
 /// Each push would hold the pointer for a second.
 #[test]
 fn the_edge_to_a_computer_that_may_not_be_controlled_stays_closed() {

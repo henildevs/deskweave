@@ -42,10 +42,10 @@
 - On KDE Plasma 5.27, what you type reaches your program again after a click at such an edge, and after you unlock the screen. Before, it was lost until you
   clicked into the program.
 
-**When your mouse is at a computer with GNOME**
+**At the edge of the screen**
 
-- With GNOME, the pointer now nearly always goes over the right edge beside the top bar, too. Before, it stopped there in about
-  half of the cases, until another computer connected again.
+- In the top corners of a screen, where the button lies that closes a program, the pointer goes over less easily by accident: there a push has to last 0.4
+  seconds instead of 0.15.
 
 **When you type on another computer**
 

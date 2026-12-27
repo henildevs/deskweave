@@ -1114,7 +1114,9 @@ fn sway_a_hand_drives_the_computer_beyond_the_edge() {
         assert_eq!(way, (-200.0, 50.0), "round {round}");
         let log = desk.log.lock().expect("log").clone();
         assert!(
-            log.iter().all(|l| l.starts_with("shown")),
+            // The answer to a question of ours can come late.
+            log.iter()
+                .all(|l| l.starts_with("shown") || l == "the compositor knows it"),
             "{round}: {log:?}"
         );
 
@@ -1585,6 +1587,42 @@ fn sway_a_held_button_stays_here() {
 }
 
 /// Such as a scroll bar or a close button there. Each thing comes once, and nothing goes to the other computer.
+/// There lies the button that closes a program.
+#[test]
+fn sway_in_the_top_corner_a_push_takes_longer() {
+    let Some(_guard) = alone("sway_in_the_top_corner") else {
+        return;
+    };
+    let mut desk = Desk::new(ONE);
+    desk.place("right");
+    let ms = Duration::from_millis;
+    let took = |desk: &mut Desk, y| {
+        desk.move_to(desk.size.0 - 10, y);
+        // After coming home, and so that only the push is timed.
+        std::thread::sleep(ms(700));
+        let start = Instant::now();
+        while desk.status()["state"] == "home" {
+            assert!(start.elapsed() < ms(10_000), "it is no wall");
+            desk.move_by(12.0, 0.0);
+            std::thread::sleep(ms(6));
+        }
+        start.elapsed()
+    };
+    // A busy computer can make a push longer, but never shorter.
+    let is_quick = (0..5).any(|_| {
+        let took = took(&mut desk, 300);
+        let enter = desk.peer.next_kvm();
+        let route = enter.body["route"].as_u64().expect("route");
+        let lane = json!({ "route": route });
+        desk.peer.say(packet::TYPE_KVM_LANE, lane);
+        desk.come_home(route, 0.4);
+        took < ms(400)
+    });
+    assert!(is_quick, "in the middle it takes as long");
+    let took = took(&mut desk, 10);
+    assert!(took >= ms(400), "{took:?}");
+}
+
 #[test]
 fn sway_an_edge_that_leads_somewhere_can_be_used() {
     let Some(_guard) = alone("sway_an_edge_that_leads") else {

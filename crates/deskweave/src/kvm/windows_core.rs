@@ -1040,6 +1040,7 @@ mod tests {
             edge: Edge::Right,
             outward,
             position,
+            corner: false,
             held,
         };
         assert_eq!(go(&mut core, (500, 250), (9, 0)), []);
@@ -1056,6 +1057,7 @@ mod tests {
             edge: Edge::Bottom,
             outward,
             position,
+            corner: false,
             held,
         };
         assert_eq!(go(&mut core, (0, 500), (1, 20)), [down(20.0, Some(0.0))]);

@@ -26,7 +26,7 @@ use x11rb::protocol::xproto::{
 use x11rb::protocol::{Event, randr};
 
 use super::capture::{Captured, Watch};
-use super::crossing::{Held, desktop, landing_point, outer_edges, position};
+use super::crossing::{Held, desktop, in_top_corner, landing_point, outer_edges, position};
 use super::lane::{EventKind, ScrollAxis};
 use super::receiver::{Edge, ScreenRect};
 use super::x11::{monitors, whole_screen};
@@ -738,6 +738,7 @@ impl X11Capture {
                 pointer.x,
                 pointer.y,
             )),
+            corner: in_top_corner(&self.monitors, edge, pointer.x.into(), pointer.y.into()),
             held: pointer.held,
         });
         Ok(())
