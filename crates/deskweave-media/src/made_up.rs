@@ -25,7 +25,7 @@ const HEIGHT: usize = 1080;
 const STEP: usize = 24;
 const TURN: usize = 30;
 /// For so long the display of `dark` is off.
-const DARK: Duration = Duration::from_secs(1);
+const DARK: Duration = Duration::from_secs(2);
 
 pub fn main() {
     run(|_| Ok(Box::new(MadeUp::new())), view);

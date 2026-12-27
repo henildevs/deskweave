@@ -19,6 +19,9 @@ use tokio::time::timeout;
 #[cfg(target_os = "linux")]
 #[path = "session/on_x11.rs"]
 mod on_x11;
+#[cfg(target_os = "linux")]
+#[path = "session/real.rs"]
+mod real;
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -42,7 +45,8 @@ impl End {
         Self::begin(role, moves, Some(seen), None, 1.0, json!({})).await
     }
 
-    /// With `seen` nothing is shown, but written there. `display`: another one than ours, on Linux.
+    /// With `seen` nothing is shown, but written there. `display`: another one than ours, on Linux. Without `moves` its real
+    /// screen is seen.
     async fn begin(
         role: Role,
         moves: &str,
@@ -64,14 +68,19 @@ impl End {
                     "DESKWEAVE_MEDIA_PROGRAM",
                     env!("CARGO_BIN_EXE_deskweave-media"),
                 );
-                std::env::set_var("MADE_UP", moves);
+                match moves {
+                    "" => std::env::remove_var("MADE_UP"),
+                    _ => std::env::set_var("MADE_UP", moves),
+                }
                 match &seen {
                     Some(file) => std::env::set_var("MADE_UP_VIEW", file),
                     None => std::env::remove_var("MADE_UP_VIEW"),
                 }
                 if let Some(display) = display {
-                    std::env::set_var("DISPLAY", display);
-                    std::env::remove_var("WAYLAND_DISPLAY");
+                    let is_x11 = display.starts_with(':');
+                    let (new, old) = if is_x11 { (0, 1) } else { (1, 0) };
+                    std::env::set_var(OURS[new], display);
+                    std::env::remove_var(OURS[old]);
                 }
             }
             let started = start(role, socket).expect("it starts");
@@ -96,7 +105,7 @@ impl End {
                 name: "Desk".to_owned(),
                 colour: "coral".to_owned(),
                 scale,
-                dark: std::env::var_os("DARK").is_some(),
+                dark: moves == "dark" || std::env::var_os("DARK").is_some(),
                 words,
                 socket: started.socket,
             },

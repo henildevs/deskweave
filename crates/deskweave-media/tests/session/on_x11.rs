@@ -25,6 +25,8 @@ pub const BAR: i16 = 48;
 const CORAL: u32 = 0xea_7f5f;
 /// A light one and a dark one.
 const CARDS: [u32; 2] = [0xfb_faf8, 0x1c_1e1f];
+/// The same of a dark view.
+const DARK_CORAL: u32 = 0x8a_3a25;
 
 const TAB: u32 = 0xff09;
 const ENTER: u32 = 0xff0d;
@@ -58,9 +60,9 @@ impl Drop for Desk {
 
 /// What the view looks like now.
 pub struct Look {
-    width: u16,
-    height: u16,
-    dots: Vec<u8>,
+    pub width: u16,
+    pub height: u16,
+    pub dots: Vec<u8>,
 }
 
 impl Look {
@@ -72,6 +74,14 @@ impl Look {
     /// The first tile of the picture has its number as its colour.
     fn number(&self) -> u32 {
         self.at(10, BAR + 10)
+    }
+
+    /// For whoever reads why a test failed.
+    fn what(&self) -> String {
+        let of_the = |word: &&&str| self.has_card(word);
+        let card = WORDS.iter().find(of_the);
+        let (width, height, first) = (self.width, self.height, self.number());
+        format!("{width}x{height}, {first:06x}, a card with {card:?}")
     }
 
     fn middle(&self) -> i16 {
@@ -247,7 +257,8 @@ impl Desk {
             if let Some(look) = self.look().filter(&is) {
                 return look;
             }
-            assert!(Instant::now() < end, "{what}");
+            let now = self.look().map(|look| look.what());
+            assert!(Instant::now() < end, "{what}: {now:?}");
             tokio::time::sleep(SECOND / 20).await;
         }
     }
@@ -421,4 +432,18 @@ async fn nothing_comes_while_nobody_can_see_it() {
     desk.conn.sync().expect("sync");
     let after = desk.goes_on().await;
     assert!(after < before + 20, "{before}, {after}");
+}
+
+#[tokio::test]
+async fn a_display_that_is_off_has_a_card_until_it_is_on() {
+    if !is_on("a_display_that_is_off_has_a_card_until_it_is_on") {
+        return;
+    }
+    let desk = Desk::new();
+    let _both = seen_on(&desk, "dark", straight).await;
+    let off = |look: &Look| look.has_card("screen_off");
+    let off = desk.shows("that it is off", 5 * SECOND, off).await;
+    assert_eq!(off.at(2, 2), DARK_CORAL);
+    desk.shows("no card", 10 * SECOND, Look::has_no_card).await;
+    desk.goes_on().await;
 }
