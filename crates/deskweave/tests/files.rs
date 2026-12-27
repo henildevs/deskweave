@@ -34,6 +34,9 @@ use serde_json::{Map, Value, json};
 /// For a test about the limit for silence. All others leave more time: a busy computer can stand still for
 /// longer than this, and that is silence, too.
 const SHORT_LIMIT: (&str, &str) = ("DESKWEAVE_PAYLOAD_TIMEOUT_MS", "1500");
+/// For a test that needs the end of that limit, but is not about it. The computer may stand still for some seconds, and
+/// it is still over before a test stops waiting.
+const LONGER_LIMIT: (&str, &str) = ("DESKWEAVE_PAYLOAD_TIMEOUT_MS", "5000");
 
 /// More than all buffers of a connection hold.
 const LONG: u64 = 64 << 20;
@@ -637,7 +640,7 @@ fn many_small_files_arrive_and_the_list_stays_short() {
 
 #[test]
 fn only_complete_files_are_kept() {
-    let computer = Computer::start(&[SHORT_LIMIT]);
+    let computer = Computer::start(&[LONGER_LIMIT]);
     let phone = computer.phone(0);
     let content = some_bytes(5000);
 
@@ -878,7 +881,7 @@ fn a_sender_that_stops_has_not_sent_everything() {
 #[test]
 fn a_receiver_that_goes_has_not_got_everything() {
     for case in ["no network", "killed"] {
-        let computer = Computer::sending(&[("DESKWEAVE_PAYLOAD_TIMEOUT_MS", "1000")]);
+        let computer = Computer::sending(&[LONGER_LIMIT]);
         let mut receiver = computer.device(0);
         // The second one is larger than what the system keeps on its way: that counts as sent (plan 21).
         let long = computer.long_file();
@@ -921,7 +924,9 @@ fn who_goes_on_after_a_failure_has_no_others_missing() {
         (&first["filesDone"], &first["files"]),
         (&json!(1), &json!(4))
     );
-    assert_eq!(computer.names(), ["a", "c", "d"]);
+    wait_until("only what is complete", || {
+        computer.names() == ["a", "c", "d"]
+    });
 }
 
 /// One of six fails, two later ones do not get through any more, and then all are sent once more. All are here then.
@@ -1374,16 +1379,16 @@ fn turning_off_does_not_wait_for_ever_for_the_disk() {
 /// A file that waits to be fetched can send on the link, too.
 #[test]
 fn a_change_ends_the_link_also_while_a_file_is_offered() {
-    let computer = Computer::sending(&[SHORT_LIMIT]);
+    let computer = Computer::sending(&[]);
     let phone = computer.device(0);
     computer.send(&phone.peer.id, &[&computer.file("a", b"content")]);
     phone.share_number(0);
     let start = Instant::now();
     let id = &phone.peer.id;
     computer.daemon.choose("deny", id, &["files-receive"]);
-    // Before the offer ends by itself, after 1.5 s.
+    // Before the offer ends by itself, after 20 s.
     while !phone.peer.is_closed() {
-        assert!(start.elapsed() < Duration::from_millis(700), "still open");
+        assert!(start.elapsed() < Duration::from_secs(10), "still open");
         thread::sleep(Duration::from_millis(20));
     }
 }
@@ -1413,7 +1418,7 @@ fn a_device_cannot_make_an_endless_queue() {
 /// A phone that says nothing holds up only itself.
 #[test]
 fn a_silent_device_does_not_hold_up_another() {
-    let computer = Computer::start(&[SHORT_LIMIT]);
+    let computer = Computer::start(&[LONGER_LIMIT]);
     let silent = computer.device(0);
     let other = computer.device(1);
     silent.announce("never", 1000);
@@ -1965,7 +1970,7 @@ fn a_folder_that_is_announced_again_arrives_once() {
 /// It has no connection, so nobody would notice that the news of it was lost.
 #[test]
 fn an_empty_file_that_may_be_lost_is_not_called_sent() {
-    let computer = Computer::sending(&[SHORT_LIMIT]);
+    let computer = Computer::sending(&[LONGER_LIMIT]);
     let mut phone = computer.phone(0);
     let paths = [("a", "a"), ("empty", ""), ("b", "b")];
     let paths = paths.map(|(name, content)| computer.file(name, content.as_bytes()));
@@ -2182,7 +2187,7 @@ fn what_is_cancelled_during_a_break_does_not_go_on_after_it() {
 
 #[test]
 fn another_transfer_is_welcome_after_a_cancel() {
-    let computer = Computer::start(&[SHORT_LIMIT]);
+    let computer = Computer::start(&[LONGER_LIMIT]);
     let phone = computer.device(0);
     let arrives = |name: &str, files: u64, bytes: u64| {
         let body = json!({ "filename": name, "numberOfFiles": files, "totalPayloadSize": bytes });
@@ -2196,7 +2201,7 @@ fn another_transfer_is_welcome_after_a_cancel() {
     let call = phone.accept();
     cancel();
     drop(call);
-    thread::sleep(Duration::from_millis(1600));
+    thread::sleep(Duration::from_millis(5100));
     arrives("later", 2, 2);
     cancel();
     // Other bytes, and another number of files.
@@ -2309,13 +2314,13 @@ fn an_empty_first_file_brings_the_others_after_a_cancel() {
 /// The sender still fetches the next file from a cloud drive, for longer than it may be silent.
 #[test]
 fn a_slow_file_does_not_come_after_a_cancel() {
-    let computer = Computer::start(&[SHORT_LIMIT]);
+    let computer = Computer::start(&[LONGER_LIMIT]);
     let phone = computer.device(0);
     phone.offer_as(1, -1, one_of(2, "a"));
     finish(phone.accept(), b"1");
     wait_until("the first file", || computer.names() == ["a"]);
     computer.cancel(&computer.transfers()[0]["id"]);
-    thread::sleep(Duration::from_millis(2100));
+    thread::sleep(Duration::from_millis(5600));
     phone.offer_as(2, 1, one_of(2, "cloud"));
     assert!(phone.is_refused());
     assert_eq!(computer.names(), ["a"]);
@@ -2787,7 +2792,7 @@ fn what_is_checked_before_a_slow_disk_is_checked_again_after_it() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_device_waits_while_the_system_has_no_files_left() {
-    let computer = Computer::sending(&[("DESKWEAVE_PAYLOAD_TIMEOUT_MS", "3000")]);
+    let computer = Computer::sending(&[LONGER_LIMIT]);
     let phone = computer.device(0);
     let path = computer.file("a", b"1");
     let id = computer.send(&phone.peer.id, &[&path]);
@@ -2803,7 +2808,11 @@ fn a_device_waits_while_the_system_has_no_files_left() {
     let share = phone.share_number(1);
     let was = computer.daemon.allow_open_files(3);
     let _incoming = phone.fetch(&share);
-    thread::sleep(Duration::from_millis(3500));
+    // Until then it could not answer a question either, so this looks into its log.
+    let gives_up = "failed: this computer has too many files open at once";
+    wait_until("it gives up", || {
+        computer.daemon.stderr_text().contains(gives_up)
+    });
     computer.daemon.allow_open_files(was);
     let error = computer.wait_for_failure(id);
     assert_eq!(error, "'a': this computer has too many files open at once");
@@ -2812,7 +2821,7 @@ fn a_device_waits_while_the_system_has_no_files_left() {
 /// `send && rm` must not delete a file that did not arrive.
 #[test]
 fn the_command_fails_if_a_file_was_not_sent() {
-    let computer = Computer::sending(&[SHORT_LIMIT]);
+    let computer = Computer::sending(&[LONGER_LIMIT]);
     let mut phone = computer.device(0);
     // Windows has no such name.
     let path = computer.file(["a\u{1b}[31m", "a"][usize::from(cfg!(windows))], b"1");
@@ -2973,7 +2982,7 @@ fn entries_go_where_the_desktop_keeps_its_files() {
 /// A firewall is named only if nobody took the connection.
 #[test]
 fn a_firewall_is_not_blamed_for_a_connection_that_came_about() {
-    let computer = Computer::sending(&[SHORT_LIMIT]);
+    let computer = Computer::sending(&[]);
     let phone = computer.device(0);
     phone.announce("a", 5);
     let (cert, key) = make_cert_with_cn(&phone.peer.id);
@@ -3004,7 +3013,7 @@ fn a_firewall_is_not_blamed_for_a_connection_that_came_about() {
 
 #[test]
 fn a_folder_arrives_complete_or_not_at_all() {
-    let computer = Computer::start(&[SHORT_LIMIT]);
+    let computer = Computer::start(&[LONGER_LIMIT]);
     let other = computer.device(0);
     let long = some_bytes(600_000);
     let whole = [
@@ -3146,7 +3155,7 @@ fn folders_that_would_fill_the_disk_are_refused() {
     let computer = Computer::start(&[
         ("DESKWEAVE_DISK_FREE_BYTES", &bytes),
         ("DESKWEAVE_DISK_FREE_FILES", &files),
-        SHORT_LIMIT, // what came before the disk said no is read, and then it waits for more
+        LONGER_LIMIT, // what came before the disk said no is read, and then it waits for more
     ]);
     let other = computer.device(0);
     let fails = || {
