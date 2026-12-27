@@ -24,7 +24,7 @@ unset DISPLAY WAYLAND_DISPLAY SWAYSOCK DBUS_SESSION_BUS_ADDRESS XDG_SESSION_TYPE
 desktop_test=(cargo test -p deskweave --locked)
 one_at_a_time=(-- --nocapture --test-threads=1)
 cargo test -p deskweave --test clipboard --test kvm --test kvm_capture --test icon --locked --no-run
-cargo test -p deskweave-media --lib --locked --no-run
+cargo test -p deskweave-media --lib --test session --locked --no-run
 
 printf 'xwayland disable\noutput * resolution 640x480\n' > "${OUT}/sway.conf"
 XDG_RUNTIME_DIR="$OUT" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 \
@@ -71,6 +71,8 @@ group drag-pop-up-x11 env DESKWEAVE_TEST_KVM=x11 \
 group kvm-capture-x11 env DESKWEAVE_TEST_KVM=x11 \
   "${desktop_test[@]}" --test kvm_capture -- --nocapture --test-threads=4
 group screen-x11 env DESKWEAVE_TEST_SCREEN=x11 cargo test -p deskweave-media --lib --locked -- --nocapture
+# What the view really shows. The other tests of `session` need no display and are in the job `minimal`.
+group view-x11 env DESKWEAVE_TEST_SCREEN=x11 cargo test -p deskweave-media --test session --locked on_x11:: -- --nocapture
 group screen-sway env DESKWEAVE_TEST_SCREEN=wayland \
   cargo test -p deskweave-media --lib --locked capture::wayland -- --nocapture --test-threads=3
 group screen-labwc env PATH="${OUT}/labwc:$PATH" DESKWEAVE_TEST_SCREEN=wayland \
