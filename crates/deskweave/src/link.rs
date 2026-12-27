@@ -393,11 +393,30 @@ pub async fn connect_outgoing(
     true
 }
 
+/// Who the other side is, as its first line says it. `what` is for the log.
+async fn first_packet<R: AsyncBufReadExt + Unpin>(
+    reader: &mut R,
+    what: &str,
+    addr: SocketAddr,
+) -> Option<Packet> {
+    let mut buf = Vec::new();
+    let line = read_line_limited(reader, &mut buf, packet::MAX_IDENTITY_LEN);
+    let wrong = match tokio::time::timeout(IDENTITY_TIMEOUT, line).await {
+        Ok(Ok(ReadLine::Line(line))) => match packet::decode(&line) {
+            Ok(packet) if packet.is_valid_identity() => return Some(packet),
+            Ok(_) => "is invalid".to_owned(),
+            Err(e) => format!("cannot be read: {e}"),
+        },
+        Ok(Ok(ReadLine::TooLarge)) => "is too large".to_owned(),
+        Ok(Ok(ReadLine::Eof)) => "did not come, the connection was closed".to_owned(),
+        Ok(Err(e)) => format!("did not come: {e}"),
+        Err(_elapsed) => "timed out".to_owned(),
+    };
+    debug!("{what} from {addr} {wrong}");
+    None
+}
+
 /// Handles an accepted TCP connection (we become the TLS client).
-#[expect(
-    clippy::too_many_lines,
-    reason = "one check after the other, each with its own line in the log"
-)]
 pub async fn handle_incoming(
     ctx: Rc<LinkContext>,
     stream: TcpStream,
@@ -408,43 +427,9 @@ pub async fn handle_incoming(
     configure_tcp(&stream);
     let mut reader = BufReader::new(stream);
 
-    let line = match tokio::time::timeout(
-        IDENTITY_TIMEOUT,
-        read_line_limited(&mut reader, &mut Vec::new(), packet::MAX_IDENTITY_LEN),
-    )
-    .await
-    {
-        Ok(Ok(ReadLine::Line(l))) => l,
-        Ok(Ok(ReadLine::TooLarge)) => {
-            debug!("incoming plain-text identity from {addr} too large");
-            return;
-        }
-        Ok(Ok(ReadLine::Eof)) => {
-            debug!("incoming connection from {addr} closed before identity");
-            return;
-        }
-        Ok(Err(e)) => {
-            debug!("incoming identity read error from {addr}: {e}");
-            return;
-        }
-        Err(_elapsed) => {
-            debug!("incoming plain-text identity from {addr} timed out");
-            return;
-        }
-    };
-
-    let pkt = match packet::decode(&line) {
-        Ok(p) => p,
-        Err(e) => {
-            debug!("incoming plain-text identity decode failed from {addr}: {e}");
-            return;
-        }
-    };
-
-    if !pkt.is_valid_identity() {
-        debug!("incoming plain-text identity invalid from {addr}");
+    let Some(pkt) = first_packet(&mut reader, "incoming plain-text identity", addr).await else {
         return;
-    }
+    };
 
     if let Some(target_id) = pkt.body_str("targetDeviceId")
         && target_id != ctx.identity.device_id
@@ -644,43 +629,10 @@ async fn run_after_tls(
         }
     }
 
-    let line = match tokio::time::timeout(
-        IDENTITY_TIMEOUT,
-        read_line_limited(&mut reader, &mut Vec::new(), packet::MAX_IDENTITY_LEN),
-    )
-    .await
-    {
-        Ok(Ok(ReadLine::Line(l))) => l,
-        Ok(Ok(ReadLine::TooLarge)) => {
-            debug!("encrypted identity from {addr} too large");
-            return;
-        }
-        Ok(Ok(ReadLine::Eof)) => {
-            debug!("connection from {addr} closed before encrypted identity");
-            return;
-        }
-        Ok(Err(e)) => {
-            debug!("encrypted identity read error from {addr}: {e}");
-            return;
-        }
-        Err(_elapsed) => {
-            debug!("encrypted identity from {addr} timed out");
-            return;
-        }
+    let Some(pkt) = first_packet(&mut reader, "encrypted identity", addr).await else {
+        return;
     };
     drop(place);
-
-    let pkt = match packet::decode(&line) {
-        Ok(p) => p,
-        Err(e) => {
-            debug!("encrypted identity decode failed from {addr}: {e}");
-            return;
-        }
-    };
-    if !pkt.is_valid_identity() {
-        debug!("encrypted identity invalid from {addr}");
-        return;
-    }
 
     let proto = pkt.protocol_version();
     if let Some((_, exp_proto)) = expected {
