@@ -250,6 +250,11 @@ down in the settings of the computer that is typed on.
 - **"Not here"** says that a computer connects by itself "when Weave runs there": it may be on without Weave. On a phone no Weave runs, so its sentence stays.
 - **"Turn off for now"** lasts over a restart. The menu said that before.
 
+## 21j: a name for a computer that is not here
+
+- **The pen** stood only on the page of a connected computer, and not during a pause. The service never asked for that: name and colour are saved here, and nothing is sent. Now the pen
+  is on the page of every paired device.
+
 ## Tests
 
 - **`state.rs`:** the rule, with each of its lines and which one wins; driven; the last page with the switch on, off and missing; the row

@@ -10,6 +10,7 @@
   does that only while another device is connected.
 - After a break that neither computer noticed, they find each other within 2 minutes, or within 10 if it took longer than half an hour. Before, they
   mostly stayed apart.
+- The pen for the name and the colour of a computer is there also while that computer is not connected, or while Weave is turned off for now.
 
 **Files say when they are there**
 

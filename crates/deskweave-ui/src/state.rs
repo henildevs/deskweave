@@ -405,7 +405,8 @@ fn page(known: &Known, open: &Open) -> View {
         (Open::Forget(_), Some(device)) => forget(device),
         (Open::Message(message), Some(device)) => answer(message, device),
         (_, Some(device)) => {
-            view.can_edit = known.is_here(device);
+            // Its name and colour are saved here, so it need not be here itself.
+            view.can_edit = true;
             one(known, device)
         }
         _ => Part::default(),
@@ -1847,7 +1848,8 @@ mod tests {
             known.paused = paused;
             let open = Open::Device(if paused { "mac" } else { "old" }.into());
             let view = view(&known, &open);
-            assert!(view.right.lines.is_empty() && !view.can_edit);
+            assert!(view.right.lines.is_empty());
+            assert!(view.can_edit, "its name is only for this computer");
             assert_eq!(view.right.said.tone, Tone::None);
             assert_eq!(view.right.said.send, Press::default());
             assert_eq!(view.bar.press.act == Act::Resume, paused);
