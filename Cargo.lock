@@ -988,6 +988,7 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",
+ "windows 0.62.2",
  "windows-sys 0.61.2",
  "winit",
  "x11rb 0.14.0",

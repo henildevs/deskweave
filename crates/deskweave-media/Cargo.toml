@@ -31,6 +31,14 @@ wayland-protocols-wlr = { version = "=0.3.12", features = ["client"] }
 x11rb = { version = "=0.14.0", default-features = false, features = ["damage", "randr", "shm", "xfixes", "xinput"] }
 
 [target.'cfg(windows)'.dependencies]
+# The same one as in the app.
+windows = { version = "=0.62.2", features = [
+    "Foundation", "Foundation_Collections", "Graphics", "Graphics_Capture", "Graphics_DirectX", "Graphics_DirectX_Direct3D11", "Win32_Devices_Display",
+    "Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi",
+    "Win32_Security", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_RemoteDesktop", "Win32_System_StationsAndDesktops",
+    "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture",
+    "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging",
+] }
 windows-sys = { version = "=0.61.2", features = ["Win32_Networking_WinSock", "Win32_System_ErrorReporting"] }
 
 [dev-dependencies]
@@ -38,6 +46,9 @@ windows-sys = { version = "=0.61.2", features = ["Win32_Networking_WinSock", "Wi
 deskweave = { path = "../deskweave", version = "0.3.0", default-features = false, features = ["screen"] }
 tempfile = "=3.27.0"
 tokio = { version = "=1.55.0", default-features = false, features = ["io-util", "net"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "=0.62.2", features = ["Win32_Graphics_Dwm", "Win32_System_ProcessStatus", "Win32_System_Shutdown", "Win32_UI_Input_KeyboardAndMouse"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # With the library of the system, as `winit` chooses it for the whole program. It behaves differently.
