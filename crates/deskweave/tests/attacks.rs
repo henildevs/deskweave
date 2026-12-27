@@ -266,6 +266,8 @@ fn as_long_as(mut packet: Packet, length: usize) -> Packet {
 /// All else is right, so nothing but the length can refuse it, and no limit of time.
 #[test]
 fn a_first_line_may_be_so_long_and_no_longer() {
+    // What a stranger can make Weave hold. docs/architecture.md says this number.
+    assert_eq!(packet::MAX_IDENTITY_LEN, 8192);
     for more in [0, 1] {
         // One for each call: soon after another call from the same address it would refuse this one for that.
         let a = DaemonGuard::start(DaemonOptions::default());
