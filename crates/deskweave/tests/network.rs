@@ -252,6 +252,16 @@ fn network_change_linux_announces_on_new_dummy_interface() {
     }
 }
 
+/// Also when a test fails.
+#[cfg(target_os = "linux")]
+struct Cleanup<F: Fn()>(F);
+#[cfg(target_os = "linux")]
+impl<F: Fn()> Drop for Cleanup<F> {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
 /// Docker and VPNs come and go, and the router renews our address, often each half hour. Nobody must hear of that, least of
 /// all a phone that sleeps.
 #[cfg(target_os = "linux")]
@@ -272,6 +282,10 @@ fn a_network_of_containers_sends_nothing_to_a_phone() {
     };
     const PHONE: &str = "00000000000000000000000000000078";
     // An adapter of ours, which is there from the start.
+    let _cleanup = Cleanup(|| {
+        let args = ["ip", "link", "del", "dw4"];
+        drop(std::process::Command::new("sudo").args(args).status());
+    });
     sudo("ip link add dw4 type dummy");
     sudo("ip addr add 10.74.0.1/24 dev dw4");
     sudo("ip link set dw4 up");
@@ -325,7 +339,6 @@ fn a_network_of_containers_sends_nothing_to_a_phone() {
     std::thread::sleep(Duration::from_secs(22));
     let later = packets() - with_ours;
     sudo(&format!("iptables -D {rule}"));
-    sudo("ip link del dw4");
     assert!(seen >= 2, "{seen} looks");
     assert_eq!(after, before);
     assert!(with_ours > after);
@@ -350,12 +363,6 @@ fn a_change_of_the_network_ends_a_link_that_the_other_side_has_given_up() {
         status.expect("run sudo").success()
     };
     const PHONE: &str = "00000000000000000000000000000077";
-    struct Cleanup<F: Fn()>(F);
-    impl<F: Fn()> Drop for Cleanup<F> {
-        fn drop(&mut self) {
-            (self.0)();
-        }
-    }
 
     let d = DaemonGuard::start(DaemonOptions {
         hears_network: true,

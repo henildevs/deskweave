@@ -372,16 +372,15 @@ fn a_lost_device_is_called_more_than_once() {
     assert_eq!(calls_within(17, &ear), 3);
 }
 
-/// It can say so only once, and just then a firewall there stops our own call.
+/// It can say so only once, and just then a firewall there keeps our own call waiting.
 #[test]
 fn a_lost_device_that_says_where_it_is_during_our_call_is_heard() {
-    let (d, _peer, _ear) = lost_device();
+    let (d, mut peer, ear) = lost_device();
+    let _waiting = next_call(&d, &mut peer, &ear);
     let there = TcpListener::bind(("127.0.0.1", 0)).expect("listen");
     there.set_nonblocking(true).expect("nonblocking");
     let port = there.local_addr().expect("address").port();
     let announcement = packet::encode(&Packet::udp_announcement(ID, "One", port));
-    // Our connection to it comes 0.3 s after the call, and half a second counts as one call.
-    thread::sleep(Duration::from_millis(500));
     let udp = UdpSocket::bind(("127.0.0.1", 0)).expect("bind");
     let sent = udp.send_to(&announcement, ("127.0.0.1", d.udp_port));
     sent.expect("send");
@@ -419,17 +418,7 @@ fn a_device_that_drops_each_link_is_not_called_in_a_storm() {
 #[test]
 fn a_call_to_the_last_address_does_not_say_whom_it_is_for() {
     let (d, mut peer, ear) = lost_device();
-    let address = ear.local_addr().expect("address");
-    let there = TcpListener::bind(address).expect("listen");
-    there.set_nonblocking(true).expect("nonblocking");
-    peer.connect_again(&d);
-    lose(&peer);
-    let mut call = None;
-    common::wait_for("a call", Duration::from_secs(20), || {
-        call = there.accept().ok();
-        call.is_some()
-    });
-    let (stream, _) = call.expect("a call");
+    let stream = next_call(&d, &mut peer, &ear);
     stream.set_nonblocking(false).expect("blocking");
     let mut said = String::new();
     std::io::BufReader::new(stream)
@@ -478,6 +467,20 @@ fn lost_device() -> (DaemonGuard, RawLinkPeer, UdpSocket) {
     lose(&peer);
     assert!((0..3).any(|_| ear.recv(&mut [0; 8192]).is_ok()), "a call");
     (d, peer, ear)
+}
+
+/// It is lost once more, and this is our connection to it. That waits for as long as the stream is kept, up to 5 s.
+fn next_call(d: &DaemonGuard, peer: &mut RawLinkPeer, ear: &UdpSocket) -> std::net::TcpStream {
+    let there = TcpListener::bind(ear.local_addr().expect("address")).expect("listen");
+    there.set_nonblocking(true).expect("nonblocking");
+    peer.connect_again(d);
+    lose(peer);
+    let mut call = None;
+    common::wait_for("a call", Duration::from_secs(20), || {
+        call = there.accept().ok();
+        call.is_some()
+    });
+    call.expect("a call").0
 }
 
 fn lose(peer: &RawLinkPeer) {
