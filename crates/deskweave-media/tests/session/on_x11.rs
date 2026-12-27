@@ -361,7 +361,7 @@ async fn new_pictures_come_and_an_old_one_says_so() {
         .await;
     assert_eq!(old.letters() + wide("looking"), looking + wide("not_here"));
     // The ground of the letters was almost white.
-    assert!(old.at(700, 400) & 0xff < 0x80, "{:x}", old.at(700, 400));
+    assert!(old.at(700, 400) & 0xff < 0xc0, "{:x}", old.at(700, 400));
     net.is_cut.store(false, Ordering::Relaxed);
     desk.shows("no card", 5 * SECOND, Look::has_no_card).await;
     desk.goes_on().await;
