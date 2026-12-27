@@ -23,7 +23,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use common::peer::*;
-use common::{DaemonGuard, DaemonOptions, Gate, free_ports, output, spawn, wait_until};
+use common::{DaemonGuard, DaemonOptions, Gate, free_ports, output, spawn, wait_for, wait_until};
 use deskweave::packet::{self, Capabilities, Packet};
 use deskweave_core::ipc::ErrorCode;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -34,6 +34,9 @@ use serde_json::{Map, Value, json};
 /// For a test about the limit for silence. All others leave more time: a busy computer can stand still for
 /// longer than this, and that is silence, too.
 const SHORT_LIMIT: (&str, &str) = ("DESKWEAVE_PAYLOAD_TIMEOUT_MS", "1500");
+/// For a test that needs the end of that limit, but is not about it. The computer may stand still for some seconds, and
+/// it is still over before a test stops waiting.
+const LONGER_LIMIT: (&str, &str) = ("DESKWEAVE_PAYLOAD_TIMEOUT_MS", "5000");
 
 /// More than all buffers of a connection hold.
 const LONG: u64 = 64 << 20;
@@ -469,6 +472,31 @@ impl Incoming {
         (content, ended)
     }
 
+    /// In how many pieces the content comes, until its end. One record of TLS after the other: on a busy
+    /// computer more than one can be here already.
+    fn pieces(&mut self) -> usize {
+        let (conn, sock) = (&mut self.0.conn, &mut self.0.sock);
+        let mut pieces = 0;
+        loop {
+            while conn.wants_write() {
+                conn.write_tls(sock).expect("write");
+            }
+            let mut record = vec![0; 5];
+            sock.read_exact(&mut record).expect("a record");
+            let len = u16::from_be_bytes([record[3], record[4]]);
+            record.resize(5 + usize::from(len), 0);
+            sock.read_exact(&mut record[5..]).expect("all of it");
+            conn.read_tls(&mut &record[..]).expect("read");
+            let state = conn.process_new_packets().expect("a good record");
+            let mut content = vec![0; state.plaintext_bytes_to_read()];
+            conn.reader().read_exact(&mut content).expect("content");
+            pieces += usize::from(!content.is_empty());
+            if state.peer_has_closed() {
+                return pieces;
+            }
+        }
+    }
+
     fn is_broken_off(&mut self) -> bool {
         let (content, ended) = self.rest();
         !ended && (content.len() as u64) < LONG
@@ -612,7 +640,7 @@ fn many_small_files_arrive_and_the_list_stays_short() {
 
 #[test]
 fn only_complete_files_are_kept() {
-    let computer = Computer::start(&[SHORT_LIMIT]);
+    let computer = Computer::start(&[LONGER_LIMIT]);
     let phone = computer.phone(0);
     let content = some_bytes(5000);
 
@@ -853,7 +881,7 @@ fn a_sender_that_stops_has_not_sent_everything() {
 #[test]
 fn a_receiver_that_goes_has_not_got_everything() {
     for case in ["no network", "killed"] {
-        let computer = Computer::sending(&[("DESKWEAVE_PAYLOAD_TIMEOUT_MS", "1000")]);
+        let computer = Computer::sending(&[LONGER_LIMIT]);
         let mut receiver = computer.device(0);
         // The second one is larger than what the system keeps on its way: that counts as sent (plan 21).
         let long = computer.long_file();
@@ -896,7 +924,9 @@ fn who_goes_on_after_a_failure_has_no_others_missing() {
         (&first["filesDone"], &first["files"]),
         (&json!(1), &json!(4))
     );
-    assert_eq!(computer.names(), ["a", "c", "d"]);
+    wait_until("only what is complete", || {
+        computer.names() == ["a", "c", "d"]
+    });
 }
 
 /// One of six fails, two later ones do not get through any more, and then all are sent once more. All are here then.
@@ -1349,16 +1379,16 @@ fn turning_off_does_not_wait_for_ever_for_the_disk() {
 /// A file that waits to be fetched can send on the link, too.
 #[test]
 fn a_change_ends_the_link_also_while_a_file_is_offered() {
-    let computer = Computer::sending(&[SHORT_LIMIT]);
+    let computer = Computer::sending(&[]);
     let phone = computer.device(0);
     computer.send(&phone.peer.id, &[&computer.file("a", b"content")]);
     phone.share_number(0);
     let start = Instant::now();
     let id = &phone.peer.id;
     computer.daemon.choose("deny", id, &["files-receive"]);
-    // Before the offer ends by itself, after 1.5 s.
+    // Before the offer ends by itself, after 20 s.
     while !phone.peer.is_closed() {
-        assert!(start.elapsed() < Duration::from_millis(700), "still open");
+        assert!(start.elapsed() < Duration::from_secs(10), "still open");
         thread::sleep(Duration::from_millis(20));
     }
 }
@@ -1388,7 +1418,7 @@ fn a_device_cannot_make_an_endless_queue() {
 /// A phone that says nothing holds up only itself.
 #[test]
 fn a_silent_device_does_not_hold_up_another() {
-    let computer = Computer::start(&[SHORT_LIMIT]);
+    let computer = Computer::start(&[LONGER_LIMIT]);
     let silent = computer.device(0);
     let other = computer.device(1);
     silent.announce("never", 1000);
@@ -1940,7 +1970,7 @@ fn a_folder_that_is_announced_again_arrives_once() {
 /// It has no connection, so nobody would notice that the news of it was lost.
 #[test]
 fn an_empty_file_that_may_be_lost_is_not_called_sent() {
-    let computer = Computer::sending(&[SHORT_LIMIT]);
+    let computer = Computer::sending(&[LONGER_LIMIT]);
     let mut phone = computer.phone(0);
     let paths = [("a", "a"), ("empty", ""), ("b", "b")];
     let paths = paths.map(|(name, content)| computer.file(name, content.as_bytes()));
@@ -2157,7 +2187,7 @@ fn what_is_cancelled_during_a_break_does_not_go_on_after_it() {
 
 #[test]
 fn another_transfer_is_welcome_after_a_cancel() {
-    let computer = Computer::start(&[SHORT_LIMIT]);
+    let computer = Computer::start(&[LONGER_LIMIT]);
     let phone = computer.device(0);
     let arrives = |name: &str, files: u64, bytes: u64| {
         let body = json!({ "filename": name, "numberOfFiles": files, "totalPayloadSize": bytes });
@@ -2171,7 +2201,7 @@ fn another_transfer_is_welcome_after_a_cancel() {
     let call = phone.accept();
     cancel();
     drop(call);
-    thread::sleep(Duration::from_millis(1600));
+    thread::sleep(Duration::from_millis(5100));
     arrives("later", 2, 2);
     cancel();
     // Other bytes, and another number of files.
@@ -2284,13 +2314,13 @@ fn an_empty_first_file_brings_the_others_after_a_cancel() {
 /// The sender still fetches the next file from a cloud drive, for longer than it may be silent.
 #[test]
 fn a_slow_file_does_not_come_after_a_cancel() {
-    let computer = Computer::start(&[SHORT_LIMIT]);
+    let computer = Computer::start(&[LONGER_LIMIT]);
     let phone = computer.device(0);
     phone.offer_as(1, -1, one_of(2, "a"));
     finish(phone.accept(), b"1");
     wait_until("the first file", || computer.names() == ["a"]);
     computer.cancel(&computer.transfers()[0]["id"]);
-    thread::sleep(Duration::from_millis(2100));
+    thread::sleep(Duration::from_millis(5600));
     phone.offer_as(2, 1, one_of(2, "cloud"));
     assert!(phone.is_refused());
     assert_eq!(computer.names(), ["a"]);
@@ -2762,7 +2792,7 @@ fn what_is_checked_before_a_slow_disk_is_checked_again_after_it() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_device_waits_while_the_system_has_no_files_left() {
-    let computer = Computer::sending(&[("DESKWEAVE_PAYLOAD_TIMEOUT_MS", "3000")]);
+    let computer = Computer::sending(&[LONGER_LIMIT]);
     let phone = computer.device(0);
     let path = computer.file("a", b"1");
     let id = computer.send(&phone.peer.id, &[&path]);
@@ -2778,7 +2808,11 @@ fn a_device_waits_while_the_system_has_no_files_left() {
     let share = phone.share_number(1);
     let was = computer.daemon.allow_open_files(3);
     let _incoming = phone.fetch(&share);
-    thread::sleep(Duration::from_millis(3500));
+    // Until then it could not answer a question either, so this looks into its log.
+    let gives_up = "failed: this computer has too many files open at once";
+    wait_until("it gives up", || {
+        computer.daemon.stderr_text().contains(gives_up)
+    });
     computer.daemon.allow_open_files(was);
     let error = computer.wait_for_failure(id);
     assert_eq!(error, "'a': this computer has too many files open at once");
@@ -2787,7 +2821,7 @@ fn a_device_waits_while_the_system_has_no_files_left() {
 /// `send && rm` must not delete a file that did not arrive.
 #[test]
 fn the_command_fails_if_a_file_was_not_sent() {
-    let computer = Computer::sending(&[SHORT_LIMIT]);
+    let computer = Computer::sending(&[LONGER_LIMIT]);
     let mut phone = computer.device(0);
     // Windows has no such name.
     let path = computer.file(["a\u{1b}[31m", "a"][usize::from(cfg!(windows))], b"1");
@@ -2948,7 +2982,7 @@ fn entries_go_where_the_desktop_keeps_its_files() {
 /// A firewall is named only if nobody took the connection.
 #[test]
 fn a_firewall_is_not_blamed_for_a_connection_that_came_about() {
-    let computer = Computer::sending(&[SHORT_LIMIT]);
+    let computer = Computer::sending(&[]);
     let phone = computer.device(0);
     phone.announce("a", 5);
     let (cert, key) = make_cert_with_cn(&phone.peer.id);
@@ -2979,7 +3013,7 @@ fn a_firewall_is_not_blamed_for_a_connection_that_came_about() {
 
 #[test]
 fn a_folder_arrives_complete_or_not_at_all() {
-    let computer = Computer::start(&[SHORT_LIMIT]);
+    let computer = Computer::start(&[LONGER_LIMIT]);
     let other = computer.device(0);
     let long = some_bytes(600_000);
     let whole = [
@@ -3121,7 +3155,7 @@ fn folders_that_would_fill_the_disk_are_refused() {
     let computer = Computer::start(&[
         ("DESKWEAVE_DISK_FREE_BYTES", &bytes),
         ("DESKWEAVE_DISK_FREE_FILES", &files),
-        SHORT_LIMIT, // what came before the disk said no is read, and then it waits for more
+        LONGER_LIMIT, // what came before the disk said no is read, and then it waits for more
     ]);
     let other = computer.device(0);
     let fails = || {
@@ -3483,18 +3517,38 @@ fn newest(daemon: &DaemonGuard) -> Value {
     status["transfers"][0].clone()
 }
 
+/// While its disk works, neither side may be silent for long. The signs are counted, and nobody waits for them with
+/// a short limit: a busy computer can stand still for seconds, and that is silence, too.
 #[test]
-fn a_disk_that_needs_longer_than_the_sender_waits() {
-    // Also for 256 files: without a sign of life after half a second it would fail.
-    let wait = ("DESKWEAVE_FILES_FOLDER_WAIT_MS", "3000");
-    let [a, b] = two_different_computers(&[wait], &[wait, ("DESKWEAVE_DISK_DELAY_MS", "13")]);
-    let start = Instant::now();
-    // Some seconds of work for the slow disk there.
-    let many = many_files(&a.tmp.path().join("many"), 400, b"1");
-    let out = a.run_cli(&["send", &b.device_id, &many]);
-    assert!(out.status.success(), "{out:?}");
-    assert!(start.elapsed() > Duration::from_secs(5), "it was not slow");
-    assert_eq!(names_in(&b.tmp.path().join("Downloads")), ["many"]);
+fn a_slow_disk_gives_signs_of_life() {
+    let computer = Computer::sending(&[
+        ("DESKWEAVE_DISK_DELAY_MS", "13"),
+        ("DESKWEAVE_FILES_FOLDER_WAIT_MS", "3000"), // a sign after 100 ms at the earliest
+    ]);
+    // One step of the disk for each file, and after half a second it stops for a sign. So it does at most 40 of them
+    // at once, and fewer if it is slower.
+    let (files, signs) = (120, 120 / 40);
+    let other = computer.device(0);
+    other.announce_folder("there", json!({}), -1);
+    let mut stream = other.accept();
+    let empty = (0..files).flat_map(|n| file(&n.to_string(), b"", 0));
+    let content: Vec<u8> = empty.chain(*b"E").collect();
+    stream.write_all(&content).expect("send");
+    stream.conn.send_close_notify();
+    stream.flush().expect("send the end");
+    let mut busy = Vec::new();
+    stream.read_to_end(&mut busy).expect("saved");
+    assert!(busy.len() >= signs, "{} signs", busy.len());
+
+    let here = many_files(&computer.daemon.tmp.path().join("here"), files, b"");
+    let id = computer.send(&other.peer.id, &[&here]);
+    let long = Duration::from_secs(60);
+    wait_for("it is counted", long, || !other.shares().is_empty());
+    let mut stream = other.fetch(&other.share_number(0));
+    let pieces = stream.pieces();
+    assert!(pieces >= signs, "{pieces} pieces");
+    assert!(stream.rest().1);
+    computer.wait_for_the_end(id);
 }
 
 /// The sender has sent all of it, also its end, and waits. What is stopped then is not saved.
@@ -3599,21 +3653,13 @@ fn a_folder_that_may_not_be_read_is_named_but_not_in_the_log() {
     assert!(!computer.daemon.stderr_text().contains("secret"));
 }
 
-/// Each disk needs longer for 256 files than the other side waits, so both have to give a sign of life
-/// before that. And what comes behind a folder does not have to wait for its disk, also not with the next
-/// command.
+/// What comes behind a folder does not have to wait for its disk, also not with the next command. The limits are the
+/// usual ones: `a_slow_disk_gives_signs_of_life` counts the signs.
 #[test]
 fn slow_disks_stop_neither_a_folder_nor_what_is_behind_it() {
-    // A file is one step for each disk: 256 of them take 3.3 s. The limits are not shorter, because a busy
-    // Mac can stand still for almost two seconds, and that is silence, too.
-    let [a, b] = two_computers(&[
-        ("DESKWEAVE_DISK_DELAY_MS", "13"),
-        ("DESKWEAVE_PAYLOAD_TIMEOUT_MS", "3000"),
-        ("DESKWEAVE_FILES_FOLDER_WAIT_MS", "3000"),
-    ]);
+    let [a, b] = two_computers(&[("DESKWEAVE_DISK_DELAY_MS", "13")]);
     let at = |name: &str| a.tmp.path().join(name);
-    // Empty files: others fill the buffer long before 256 of them are read.
-    let [p1, p2] = [("p1", 260), ("p2", 40)].map(|(name, files)| many_files(&at(name), files, b""));
+    let [p1, p2] = [("p1", 60), ("p2", 40)].map(|(name, files)| many_files(&at(name), files, b""));
     let [one, two] = ["one", "two"].map(|name| {
         fs::write(at(name), b"1").expect("write");
         at(name).display().to_string()
@@ -4279,6 +4325,27 @@ fn only_who_waits_for_it_hears_that_a_file_is_saved() {
     wait_until("nothing is left of it", || computer.names() == all);
 }
 
+/// The link breaks right behind an announcement. Its sender waits for the answer all the same.
+#[test]
+fn a_break_behind_an_announcement_takes_no_answer_away() {
+    let computer = Computer::start(&[]);
+    let mut other = computer.device(0);
+    // Only a file behind another one waits for a new link. A break seldom comes before the computer has looked at the
+    // announcement: the test for that is `an_announcement_says_whether_its_sender_waits`.
+    for n in 0..10 {
+        other.announce_of(10, &n.to_string(), 1);
+        if n > 0 {
+            other.peer.connect_again(&computer.daemon);
+        }
+        let mut stream = other.accept();
+        stream.write_all(b"1").expect("send content");
+        stream.conn.send_close_notify();
+        stream.flush().expect("send the end");
+        assert!(is_confirmed(&mut stream), "file {n}");
+    }
+    assert_eq!(computer.names().len(), 10);
+}
+
 /// All of the second file is on its way, but it has no name there yet. So it has not arrived.
 #[test]
 fn a_receiver_that_ends_before_the_name_has_not_got_the_file() {
@@ -4416,7 +4483,7 @@ fn a_part_of_a_file_does_not_arrive_however_its_sender_ends() {
             sender.announce(&name, 5);
             let _open = end_like(sender, b"hell", end);
             wait_until(&name, || computer.transfers()[0]["state"] == "failed");
-            assert!(computer.names().is_empty(), "{name}");
+            computer.wait_until_empty();
         }
     }
 }
