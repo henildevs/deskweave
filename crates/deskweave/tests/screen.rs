@@ -233,7 +233,8 @@ fn always_begins_when_the_app_is_there() {
     // Who closes the sign ends the picture.
     drop(first);
     hears(&peer, "end no_sign");
-    wait_until("the program is gone", || status(&daemon)["now"].is_null());
+    let is_gone = || wait_until("its end", || status(&daemon)["now"].is_null());
+    is_gone();
 
     let before = starts(&daemon);
     asks(&peer, 2);
@@ -250,6 +251,7 @@ fn always_begins_when_the_app_is_there() {
         daemon.find_device(ID).expect("listed").get("screenAlways"),
         None
     );
+    is_gone();
     asks(&peer, 3);
     hears(&peer, "no no");
 }
