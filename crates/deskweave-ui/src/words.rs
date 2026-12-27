@@ -1255,7 +1255,7 @@ pub fn of_the_view(it: &str) -> [(&'static str, String, String); 10] {
             HAS_TO_ANSWER.into(),
         ),
         line("waiting", A_MOMENT),
-        line("not_here", "Not here"),
+        line("not_here", NOT_HERE),
         (
             "screen_off",
             format!("The screen of {it_is} is off"),
