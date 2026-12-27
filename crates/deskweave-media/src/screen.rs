@@ -3,16 +3,16 @@
 //! The real screen as what takes the pictures.
 
 use crate::End;
-use crate::show::Source;
+use crate::show::{Ends, Source};
 
 #[cfg(not(target_os = "linux"))]
-pub fn open() -> Result<Box<dyn Source>, End> {
+pub fn open(_: Ends) -> Result<Box<dyn Source>, End> {
     // macOS with 11f, Windows with 11g.
     Err(End::NothingToShow)
 }
 
 #[cfg(target_os = "linux")]
-pub fn open() -> Result<Box<dyn Source>, End> {
+pub fn open(_: Ends) -> Result<Box<dyn Source>, End> {
     let screen = Screen::open().map_err(|NotThere(why)| {
         log(&why);
         End::NothingToShow

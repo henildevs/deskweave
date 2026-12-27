@@ -74,12 +74,12 @@ async fn against<F: Future<Output = ()>>(
     end.expect("it ends")
 }
 
-fn busy() -> Result<Box<dyn Source>, End> {
+fn busy(_: Ends) -> Result<Box<dyn Source>, End> {
     Ok(Box::new(Busy([0; 64 * 64 * 4], &TAKEN)))
 }
 
 /// So the numbers that a view can confirm do not depend on the moment.
-fn one_picture() -> Result<Box<dyn Source>, End> {
+fn one_picture(_: Ends) -> Result<Box<dyn Source>, End> {
     static OTHER: AtomicU32 = AtomicU32::new(0);
     struct One(Busy, bool);
     impl Source for One {
@@ -174,7 +174,7 @@ async fn the_reason_of_the_screen_goes_to_both() {
             heard.set(Some(End::from_show(said.error_code.into())));
         }
     };
-    let end = against(|| Err(End::NothingToShow), view).await;
+    let end = against(|_| Err(End::NothingToShow), view).await;
     assert_eq!(end, End::NothingToShow);
     assert_eq!(heard.get(), Some(End::NothingToShow));
 }
@@ -216,7 +216,27 @@ async fn the_last_size_comes_in_the_end() {
         }
         connection.close(End::Closed.number().into(), b"");
     };
-    let open = || Ok(Box::new(Sizes(0)) as Box<dyn Source>);
+    let open = |_| Ok(Box::new(Sizes(0)) as Box<dyn Source>);
     let end = timeout(Duration::from_secs(10), against(open, view));
     assert_eq!(end.await.expect("the last size"), End::Closed);
+}
+
+/// The computer is locked, say, while the thread that takes the pictures waits for the view, as nobody can see that.
+#[tokio::test]
+async fn the_screen_can_end_it_at_any_time() {
+    let open = |ends: Ends| {
+        thread::spawn(move || {
+            thread::sleep(Duration::from_secs(1));
+            ends(End::Permission);
+            ends(End::Broken);
+        });
+        static OTHER: AtomicU32 = AtomicU32::new(0);
+        Ok(Box::new(Busy([0; 64 * 64 * 4], &OTHER)) as Box<dyn Source>)
+    };
+    let view = async |mut stream: SendStream, connection: Connection| {
+        let _ = stream.write_all(&FromView::Seen(false).write()).await;
+        let _ = connection.closed().await;
+    };
+    let end = timeout(Duration::from_secs(3), against(open, view)).await;
+    assert_eq!(end.expect("at once"), End::Permission);
 }

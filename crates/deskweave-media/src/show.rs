@@ -55,8 +55,12 @@ struct Streams {
     lasting: Option<SendStream>,
 }
 
+/// Ends the session at once, from any thread and without waiting, also while nobody asks the source for anything. The first
+/// reason counts.
+pub type Ends = Box<dyn Fn(End) + Send + Sync>;
+
 /// Opened only when both ends know each other.
-pub type Open = fn() -> Result<Box<dyn Source>, End>;
+pub type Open = fn(Ends) -> Result<Box<dyn Source>, End>;
 
 /// What both threads need to know.
 struct Shared {
@@ -156,7 +160,11 @@ async fn pictures(
     let (parts, out) = channel(1);
     let (failed, mut failure) = channel(1);
     thread::spawn(move || {
-        let end = open().and_then(|source| take_pictures(source, shared, &parts));
+        let ends = failed.clone();
+        let ends = Box::new(move |end| {
+            let _ = ends.try_send(end);
+        });
+        let end = open(ends).and_then(|source| take_pictures(source, shared, &parts));
         let _ = failed.blocking_send(end.map_or_else(|end| end, |never| match never {}));
     });
     tokio::select! {

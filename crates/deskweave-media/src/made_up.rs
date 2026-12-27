@@ -27,7 +27,7 @@ const TURN: usize = 30;
 const DARK: Duration = Duration::from_secs(1);
 
 pub fn main() {
-    run(|| Ok(Box::new(MadeUp::new())), view);
+    run(|_| Ok(Box::new(MadeUp::new())), view);
 }
 
 #[derive(Clone, Copy, PartialEq)]
