@@ -153,7 +153,7 @@ impl Table {
             Ok(Started {
                 line: Box::new(ours),
                 socket: json!("the socket"),
-                process: sleeper(),
+                process: super::start::from_std(sleeper()),
             })
         };
         let screen = Screen::new(&registry, Box::new(start));

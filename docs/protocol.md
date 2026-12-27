@@ -530,6 +530,41 @@ programs exchange it by UDP, and here they only learn of each other. Only with t
 | After a question that nobody answered | the same, at most `5 min`. It never makes a longer wait after a no shorter |
 | After a question that ended in another way | the same from `5 s` on, at most `5 min`, with the word `closed`, so that nobody can open questions without end |
 
+### The way of the picture (UDP)
+
+Between the two programs `deskweave-media`, on the ports from `deskweave.screen.show` and `deskweave.screen.look`. Who looks listens there and sends one
+packet with the letter `W` first, for the firewalls. **Who is seen calls**: QUIC version 1, TLS 1.3 with raw public keys at both sides (RFC 7250), and ALPN
+`weave-screen`. Ed25519 for the keys, X25519 and AES-128-GCM, and nothing else. Each side takes only the key that came over the paired link. A call with another key fails and leaves the session as it was. Each call is answered with a Retry of QUIC
+first, and only the one address goes on.
+
+A message is its length (4 bytes), its kind (1 byte) and so many bytes of content, all in network order. Each part of a picture has a
+stream of its own; the rest goes through one lasting stream each way, which begins with the first message in it.
+
+| Kind | From | Content |
+|---|---|---|
+| `1` part | who is seen | up to `1 MiB`, one part. What is in it: `crates/deskweave-media/src/tiles.rs` |
+| `3` note | who is seen | `1`: the desktop asks, `2`: the network is slow, `3`: the computer is slow |
+| `4` got | who looks | number of a part that has arrived whole (4 bytes) |
+| `5` drawn | who looks | number of the newest picture that the view shows (4 bytes). Those before it count, too |
+| `6` seen | who looks | `1` if somebody can see the view, else `0`. The first message: only with it the two are connected |
+
+What breaks this ends the session, as does a number that was not sent or comes twice, a second lasting stream, or more than 4 notes in a second.
+
+**The end.** Who ends it resets a stream of its own, and the other end answers by closing the connection. Both do it with the
+number of the reason: `0` `closed`, `1` `stopped`, `2` `silent`, `3` `refused`, `4` `display_gone`, `5` `nothing_to_show`, `6` `permission`,
+`7` `broken`, `8` `version`. From who looks, `0`, `1` and `4` all mean `closed`, and any other one `broken`. From who is seen, `2`, `3` and `8`
+mean `broken`. Without an answer it is over after `300 ms`.
+
+| Limit | Value |
+|---|---|
+| One call, and all of them | `3 s`, `10 s` |
+| Calls at the same time | `8` from the address of the other computer, `8` from all others |
+| At rest | a PING of QUIC after `2 s` |
+| Silence | after `5 s` to `7 s` the picture counts as old, after `10 s` the session ends |
+| Parts at the same time | `32` |
+| Pictures that are not drawn | `2` |
+| The view cannot be seen | no new picture, and after `30 s` the end |
+
 ### Limits and timeouts
 
 | Limit | Value |

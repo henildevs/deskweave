@@ -113,6 +113,7 @@ jobs:
       - run: >-
           cargo hack --keep-going clippy -p deskweave --locked --feature-powerset --depth 2 --exclude-features default,full
           --all-targets --target ${{ matrix.target }} -- -D warnings
+      - run: cargo clippy -p deskweave-media --all-targets --locked --target ${{ matrix.target }} -- -D warnings
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: rust-toolchain.toml
@@ -142,7 +143,10 @@ jobs:
       # Not in `full` yet, so no other job on Linux has it.
       - run: cargo test -p deskweave --locked --features screen --lib --test screen --test allow --test features --test watch
       - run: DESKWEAVE_TEST_KVM=x11 xvfb-run -a cargo test -p deskweave --locked --features screen --test icon --test kvm -- sees_this_screen cannot_answer_it
+      - run: cargo test -p deskweave-media --locked
+      - run: cargo test -p deskweave-media --locked --test session -- --ignored
       - run: cargo build -p deskweave --release --locked --no-default-features
+      - run: cargo build -p deskweave-media --release --locked
       - run: scripts/budget.sh target/release minimal
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
@@ -560,6 +564,7 @@ jobs:
           DESKWEAVE_TEST_ICON=macos cargo test --test mac_icon --locked menu_bar -- --nocapture --test-threads=1 || failed=1
           exit "$failed"
       - run: cargo test --lib --locked --features screen screen
+      - run: cargo test -p deskweave-media --locked
       # The last test, as nothing unlocks the Mac again.
       - run: DESKWEAVE_TEST_LOCK=macos cargo test --test kvm --locked when_a_mac_locks -- --nocapture
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -633,7 +638,9 @@ jobs:
       - run: cargo clippy -p deskweave --all-targets --locked --no-default-features --features clipboard -- -D warnings
       - run: cargo clippy -p deskweave --all-targets --locked --no-default-features --features kvm -- -D warnings
       - run: cargo clippy -p deskweave --all-targets --locked --no-default-features --features screen -- -D warnings
+      - run: cargo clippy -p deskweave-media --all-targets --locked -- -D warnings
       - run: cargo build -p deskweave --release --locked --no-default-features --features $env:WINDOWS_FEATURES
+      - run: cargo build -p deskweave-media --release --locked
       - run: ./scripts/budget.ps1 target/release
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
@@ -659,6 +666,7 @@ jobs:
           key: ${{ hashFiles('Cargo.toml') }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ./scripts/windows-tests.ps1 "$env:WINDOWS_FEATURES,screen"
+      - run: cargo test -p deskweave-media --locked
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: rust-toolchain.toml

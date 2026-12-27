@@ -1,0 +1,572 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Both ends on this computer, started by the code of the service, with a made-up service and a made-up screen
+//! (`src/made_up.rs`). Between them there can be a network with a mind of its own.
+
+use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use deskweave::screen::start::{Line, Process, Role, start};
+use deskweave_core::screen_line::{FromMedia, ToMedia, VERSION};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf, split};
+use tokio::time::timeout;
+
+const SECOND: Duration = Duration::from_secs(1);
+
+/// One end, and what a service does with it.
+struct End {
+    says: tokio::io::Lines<BufReader<ReadHalf<Box<dyn Line>>>>,
+    hears: WriteHalf<Box<dyn Line>>,
+    process: Process,
+    key: String,
+    port: u16,
+    /// What the view has drawn.
+    seen: Option<PathBuf>,
+}
+
+/// What a program started by `start` gets from us goes through our own environment.
+static ENVIRONMENT: Mutex<()> = Mutex::new(());
+
+impl End {
+    async fn new(role: Role, moves: &str, folder: &tempfile::TempDir) -> Self {
+        let seen = folder.path().join(format!("seen-{role:?}"));
+        Self::begin(role, moves, Some(seen), 1.0, json!({})).await
+    }
+
+    /// With `seen` nothing is shown, but written there.
+    async fn begin(
+        role: Role,
+        moves: &str,
+        seen: Option<PathBuf>,
+        scale: f64,
+        words: Value,
+    ) -> Self {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a socket");
+        let port = socket.local_addr().expect("a port").port();
+        let started = {
+            let _alone = ENVIRONMENT.lock().unwrap_or_else(|e| e.into_inner());
+            // SAFETY: Nobody else in this program changes or reads the environment meanwhile, but through `std`.
+            unsafe {
+                std::env::set_var("DESKWEAVE_TEST_MODE", "1");
+                std::env::set_var(
+                    "DESKWEAVE_MEDIA_PROGRAM",
+                    env!("CARGO_BIN_EXE_deskweave-media"),
+                );
+                std::env::set_var("MADE_UP", moves);
+                match &seen {
+                    Some(file) => std::env::set_var("MADE_UP_VIEW", file),
+                    None => std::env::remove_var("MADE_UP_VIEW"),
+                }
+            }
+            start(role, socket).expect("it starts")
+        };
+        let (says, mut hears) = split(started.line);
+        let first = match role {
+            Role::Show => ToMedia::Show {
+                always: false,
+                socket: started.socket,
+            },
+            Role::View => ToMedia::View {
+                name: "Desk".to_owned(),
+                colour: "coral".to_owned(),
+                scale,
+                words,
+                socket: started.socket,
+            },
+        };
+        write(&mut hears, &first).await;
+        let mut end = Self {
+            says: BufReader::new(says).lines(),
+            hears,
+            process: started.process,
+            key: String::new(),
+            port,
+            seen,
+        };
+        let FromMedia::Key { key } = end.hear().await else {
+            panic!("the key is the first word");
+        };
+        end.key = key;
+        end
+    }
+
+    async fn hear(&mut self) -> FromMedia {
+        let line = timeout(20 * SECOND, self.says.next_line()).await;
+        let line = line
+            .expect("in time")
+            .expect("a line")
+            .expect("not the end");
+        serde_json::from_str(&line).expect("a word that we know")
+    }
+
+    async fn tell(&mut self, what: &ToMedia) {
+        write(&mut self.hears, what).await;
+    }
+
+    async fn meet(&mut self, port: u16, key: &str) {
+        let peer = ToMedia::Peer {
+            address: Ipv4Addr::LOCALHOST.into(),
+            port,
+            key: key.to_owned(),
+            version: VERSION,
+        };
+        self.tell(&peer).await;
+    }
+
+    async fn ends(&mut self) -> String {
+        loop {
+            if let FromMedia::Ended { why } = self.hear().await {
+                return why;
+            }
+        }
+    }
+
+    async fn is_gone_within(&mut self, limit: Duration) {
+        let gone = async {
+            while matches!(self.process.try_wait(), Ok(None)) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        timeout(limit, gone).await.expect("it ends by itself");
+    }
+
+    /// What the view has written, one word or two for each line.
+    fn seen(&self) -> Vec<String> {
+        let file = std::fs::read_to_string(self.seen.as_ref().expect("a view"));
+        let text = file.expect("a file");
+        text.lines().map(str::to_owned).collect()
+    }
+
+    async fn sees(&self, what: &str, limit: Duration, is: impl Fn(&[String]) -> bool) {
+        let end = Instant::now() + limit;
+        while !is(&self.seen()) {
+            assert!(Instant::now() < end, "{what}: {:?}", self.seen().last());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+/// No test leaves a program behind.
+impl Drop for End {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.try_wait();
+    }
+}
+
+async fn write(line: &mut WriteHalf<Box<dyn Line>>, what: &ToMedia) {
+    let mut text = serde_json::to_vec(what).expect("JSON");
+    text.push(b'\n');
+    line.write_all(&text).await.expect("it listens");
+    line.flush().await.expect("it listens");
+}
+
+fn number(line: &str) -> Option<u32> {
+    line.split(' ').next()?.parse().ok()
+}
+
+async fn both(moves: &str, folder: &tempfile::TempDir) -> (End, End) {
+    (
+        End::new(Role::Show, moves, folder).await,
+        End::new(Role::View, moves, folder).await,
+    )
+}
+
+/// Tells both of each other, with `port_of_view` in between for the one that calls.
+async fn introduce(show: &mut End, view: &mut End, port_of_view: u16) {
+    // As the plan has it: first the view knows.
+    view.meet(show.port, &show.key.clone()).await;
+    show.meet(port_of_view, &view.key.clone()).await;
+}
+
+async fn are_connected(show: &mut End, view: &mut End) {
+    for end in [show, view] {
+        assert_eq!(end.hear().await, FromMedia::Connected);
+        assert_eq!(end.hear().await, FromMedia::Drawing);
+    }
+}
+
+#[tokio::test]
+async fn pictures_arrive_until_somebody_stops_them() {
+    for stopped in [Role::Show, Role::View] {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (mut show, mut view) = both("typing", &folder).await;
+        let port = view.port;
+        introduce(&mut show, &mut view, port).await;
+        are_connected(&mut show, &mut view).await;
+        view.sees("ten letters", 10 * SECOND, |seen| seen.len() >= 10)
+            .await;
+        // Whoever is seen should not take that for a Stop of their own.
+        let (one, other, why) = match stopped {
+            Role::Show => (&mut show, &mut view, "stopped"),
+            Role::View => (&mut view, &mut show, "closed"),
+        };
+        one.tell(&ToMedia::Stop).await;
+        one.is_gone_within(SECOND).await;
+        assert_eq!(one.ends().await, "stopped");
+        assert_eq!(other.ends().await, why);
+        other.is_gone_within(SECOND).await;
+    }
+}
+
+#[tokio::test]
+async fn everything_that_scrolls_arrives_exactly() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (mut show, mut view) = both("scrolling", &folder).await;
+    let port = view.port;
+    introduce(&mut show, &mut view, port).await;
+    are_connected(&mut show, &mut view).await;
+    // The view compares each picture, and ends at a wrong one.
+    view.sees("many pictures", 60 * SECOND, |seen| seen.len() >= 8)
+        .await;
+    let numbers: Vec<_> = view.seen().iter().filter_map(|line| number(line)).collect();
+    assert!(numbers.is_sorted_by(|a, b| a < b), "{numbers:?}");
+}
+
+/// S7: without the other end, and before there is one.
+#[tokio::test]
+async fn stop_needs_nobody_else() {
+    let folder = tempfile::tempdir().expect("a folder");
+    for (role, is_known) in [
+        (Role::Show, false),
+        (Role::Show, true),
+        (Role::View, false),
+        (Role::View, true),
+    ] {
+        let mut end = End::new(role, "typing", &folder).await;
+        if is_known {
+            // Nobody is there.
+            end.meet(9, &end.key.clone()).await;
+        }
+        end.tell(&ToMedia::Stop).await;
+        end.is_gone_within(SECOND).await;
+        assert_eq!(end.ends().await, "stopped");
+    }
+}
+
+/// S7: the thread that should say goodbye never gets round to it.
+#[tokio::test]
+async fn a_view_that_hangs_ends_too() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (mut show, mut view) = both("hanging", &folder).await;
+    let port = view.port;
+    introduce(&mut show, &mut view, port).await;
+    for word in [FromMedia::Connected, FromMedia::Drawing] {
+        assert_eq!(show.hear().await, word);
+    }
+    tokio::time::sleep(SECOND).await;
+    view.tell(&ToMedia::Stop).await;
+    view.is_gone_within(SECOND).await;
+}
+
+#[tokio::test]
+async fn without_the_service_both_end() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (mut show, mut view) = both("typing", &folder).await;
+    let port = view.port;
+    introduce(&mut show, &mut view, port).await;
+    are_connected(&mut show, &mut view).await;
+    // Its line closes, as when the service crashes.
+    let (_, nobody) = tokio::io::duplex(1);
+    let nobody: Box<dyn Line> = Box::new(nobody);
+    let (says, hears) = split(nobody);
+    show.says = BufReader::new(says).lines();
+    show.hears = hears;
+    show.is_gone_within(SECOND).await;
+    // Windows ends it at once, so nobody says goodbye.
+    let why = if cfg!(windows) { "silent" } else { "stopped" };
+    assert_eq!(view.ends().await, why);
+}
+
+#[tokio::test]
+async fn a_strange_word_ends_the_session() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let mut show = End::new(Role::Show, "typing", &folder).await;
+    show.hears
+        .write_all(b"{\"do\":\"dance\"}\n")
+        .await
+        .expect("it listens");
+    show.hears.flush().await.expect("it listens");
+    assert_eq!(show.ends().await, "broken");
+    show.is_gone_within(SECOND).await;
+    // The service hands on what the app gave it.
+    for words in [json!("close"), json!({ "close": 5 })] {
+        let seen = Some(folder.path().join("seen"));
+        let mut view = End::begin(Role::View, "typing", seen, 1.0, words).await;
+        assert_eq!(view.ends().await, "broken");
+        view.is_gone_within(SECOND).await;
+    }
+}
+
+/// A stranger, or somebody who heard only half: refused, and the session is still there for the right one.
+#[tokio::test]
+async fn another_key_is_refused_and_uses_nothing_up() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (mut show, mut view) = both("typing", &folder).await;
+    let mut stranger = End::new(Role::Show, "typing", &folder).await;
+    view.meet(show.port, &show.key.clone()).await;
+    // It knows the key of the view, but the view does not know its own.
+    stranger.meet(view.port, &view.key.clone()).await;
+    tokio::time::sleep(2 * SECOND).await;
+    show.meet(view.port, &view.key.clone()).await;
+    are_connected(&mut show, &mut view).await;
+    assert_eq!(stranger.ends().await, "refused");
+    view.sees("some letters", 10 * SECOND, |seen| seen.len() >= 5)
+        .await;
+
+    // The other way round: whoever answers is not the one whom the service named. Nothing of the screen leaves.
+    let folder = tempfile::tempdir().expect("a folder");
+    let (mut show, mut view) = both("typing", &folder).await;
+    view.meet(show.port, &show.key.clone()).await;
+    show.meet(view.port, &show.key.clone()).await;
+    assert_eq!(
+        show.hear().await,
+        FromMedia::Ended {
+            why: "refused".to_owned()
+        }
+    );
+    assert_eq!(
+        view.hear().await,
+        FromMedia::Ended {
+            why: "silent".to_owned()
+        }
+    );
+    assert!(view.seen().is_empty());
+}
+
+/// S10.
+#[tokio::test]
+async fn when_the_cable_is_pulled_the_picture_is_old_and_then_it_ends() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (mut show, mut view) = both("still", &folder).await;
+    let net = Net::between(show.port, view.port, None);
+    introduce(&mut show, &mut view, net.port).await;
+    are_connected(&mut show, &mut view).await;
+    view.sees("the picture", 10 * SECOND, |seen| !seen.is_empty())
+        .await;
+    // At rest nothing is missing. The cable is pulled between two PINGs.
+    tokio::time::sleep(12 * SECOND + SECOND / 2).await;
+    assert_eq!(view.seen().len(), 1, "{:?}", view.seen());
+    net.is_cut.store(true, Ordering::Relaxed);
+    let cut = Instant::now();
+    view.sees("it is old", 9 * SECOND, |seen| {
+        seen.last().is_some_and(|s| s == "quiet true")
+    })
+    .await;
+    // The last byte came half a second before. It looks every 2 s.
+    let old = cut.elapsed();
+    assert!((4 * SECOND..7 * SECOND).contains(&old), "{old:?}");
+    assert_eq!(view.ends().await, "silent");
+    assert_eq!(show.ends().await, "silent");
+    let took = cut.elapsed();
+    assert!(
+        (7 * SECOND..10 * SECOND + SECOND / 2).contains(&took),
+        "{took:?}"
+    );
+}
+
+/// While more waits than may go out, and also if the first packets with it get lost, as on a weak Wi-Fi.
+#[tokio::test]
+async fn a_goodbye_always_arrives() {
+    let cases = [Role::Show, Role::View].map(|stopped| [(stopped, 0), (stopped, 60)]);
+    for (stopped, lost) in cases.into_iter().flatten() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (mut show, mut view) = both("film", &folder).await;
+        let net = Net::between(show.port, view.port, Some(300_000_000 / 8));
+        introduce(&mut show, &mut view, net.port).await;
+        are_connected(&mut show, &mut view).await;
+        view.sees("some pictures", 20 * SECOND, |seen| seen.len() >= 5)
+            .await;
+        let (one, other, why) = match stopped {
+            Role::Show => (&mut show, &mut view, "stopped"),
+            Role::View => (&mut view, &mut show, "closed"),
+        };
+        net.is_cut.store(lost > 0, Ordering::Relaxed);
+        one.tell(&ToMedia::Stop).await;
+        tokio::time::sleep(Duration::from_millis(lost)).await;
+        net.is_cut.store(false, Ordering::Relaxed);
+        let begin = Instant::now();
+        assert_eq!(other.ends().await, why);
+        assert!(begin.elapsed() < SECOND, "{:?}", begin.elapsed());
+        one.is_gone_within(SECOND).await;
+    }
+}
+
+/// The view gets everything, but what it says is lost. So nothing makes room behind the last picture.
+#[tokio::test]
+async fn a_goodbye_waits_for_no_answer() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (mut show, mut view) = both("film", &folder).await;
+    let net = Net::between(show.port, view.port, Some(300_000_000 / 8));
+    introduce(&mut show, &mut view, net.port).await;
+    are_connected(&mut show, &mut view).await;
+    view.sees("some pictures", 20 * SECOND, |seen| seen.len() >= 5)
+        .await;
+    net.is_deaf.store(true, Ordering::Relaxed);
+    tokio::time::sleep(SECOND / 5).await;
+    show.tell(&ToMedia::Stop).await;
+    let begin = Instant::now();
+    assert_eq!(view.ends().await, "stopped");
+    assert!(begin.elapsed() < SECOND, "{:?}", begin.elapsed());
+}
+
+/// S10: bytes come all the time, though no picture is complete for long.
+#[tokio::test]
+async fn a_large_picture_on_a_slow_way_is_no_silence() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (mut show, mut view) = both("still", &folder).await;
+    let net = Net::between(show.port, view.port, Some(100_000));
+    introduce(&mut show, &mut view, net.port).await;
+    let begin = Instant::now();
+    assert_eq!(view.hear().await, FromMedia::Connected);
+    let drawn = timeout(60 * SECOND, async {
+        while view.seen().iter().all(|line| number(line).is_none()) {
+            tokio::time::sleep(SECOND / 10).await;
+        }
+    });
+    drawn.await.expect("it arrives");
+    assert!(begin.elapsed() > 11 * SECOND, "{:?}", begin.elapsed());
+    assert!(!view.seen().iter().any(|line| line.starts_with("quiet")));
+}
+
+/// Two sentences for what really happens in a network: what is lost, and what waits.
+struct Net {
+    /// Whoever calls the view calls this.
+    port: u16,
+    is_cut: Arc<AtomicBool>,
+    /// Nothing comes back from the view.
+    is_deaf: Arc<AtomicBool>,
+}
+
+impl Net {
+    /// `rate`: bytes in a second to the view.
+    fn between(show: u16, view: u16, rate: Option<u64>) -> Self {
+        let bind = || Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a socket"));
+        let (front, back) = (bind(), bind());
+        let to = |port| SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let port = front.local_addr().expect("a port").port();
+        let is_cut = Arc::new(AtomicBool::new(false));
+        let is_deaf = Arc::new(AtomicBool::new(false));
+        for (from, out, target, rate, is_lost) in [
+            (front.clone(), back.clone(), to(view), rate, is_cut.clone()),
+            (back, front, to(show), None, is_deaf.clone()),
+        ] {
+            let is_cut = is_cut.clone();
+            thread::spawn(move || {
+                let mut packet = [0; 2000];
+                let mut free = Instant::now();
+                while let Ok((length, _)) = from.recv_from(&mut packet) {
+                    if is_cut.load(Ordering::Relaxed) || is_lost.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                    if let Some(rate) = rate {
+                        // Some systems wake it up late. It catches up on that.
+                        free = free.max(Instant::now() - SECOND / 10)
+                            + Duration::from_secs_f64(length as f64 / rate as f64);
+                        thread::sleep(free.saturating_duration_since(Instant::now()));
+                    }
+                    let _ = out.send_to(&packet[..length], target);
+                }
+            });
+        }
+        Self {
+            port,
+            is_cut,
+            is_deaf,
+        }
+    }
+}
+
+/// S13: neither a file with our memory, nor anything in the log.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn no_crash_leaves_a_picture_behind() {
+    let folder = tempfile::tempdir().expect("a folder");
+    for role in [Role::Show, Role::View] {
+        let end = End::new(role, "typing", &folder).await;
+        let limits = std::fs::read_to_string(format!("/proc/{}/limits", end.process.id()));
+        let limits = limits.expect("the limits");
+        let core = limits
+            .lines()
+            .find(|line| line.starts_with("Max core file size"));
+        let core: Vec<_> = core.expect("a line").split_whitespace().skip(4).collect();
+        assert_eq!(core[..2], ["0", "0"], "{role:?}");
+    }
+}
+
+/// For an hour on a machine of CI: `LASTS=3600 MADE_UP=scrolling GAP=2`. New pictures come all the time, each of them
+/// right, and neither end grows.
+#[tokio::test]
+#[ignore = "takes as long as LASTS says"]
+async fn nothing_stands_still() {
+    let number = |name, other| {
+        std::env::var(name).map_or(other, |text| text.parse::<u64>().expect("a number"))
+    };
+    let (lasts, gap) = (number("LASTS", 20), Duration::from_secs(number("GAP", 5)));
+    let moves = std::env::var("MADE_UP").unwrap_or_else(|_| "scrolling".to_owned());
+    let folder = tempfile::tempdir().expect("a folder");
+    let (mut show, mut view) = both(&moves, &folder).await;
+    let port = view.port;
+    introduce(&mut show, &mut view, port).await;
+    are_connected(&mut show, &mut view).await;
+    let begin = Instant::now();
+    let (mut last, mut size, mut early) = (begin, 0, None);
+    while begin.elapsed() < Duration::from_secs(lasts) {
+        tokio::time::sleep(SECOND / 10).await;
+        let file = view.seen.as_ref().expect("a view");
+        let now = std::fs::metadata(file).expect("a file").len();
+        if now > size {
+            (last, size) = (Instant::now(), now);
+        }
+        assert!(
+            last.elapsed() < gap,
+            "after {:?} no new picture",
+            begin.elapsed()
+        );
+        if early.is_none() && begin.elapsed() > Duration::from_secs(lasts / 10) {
+            early = Some((own_memory(&show), own_memory(&view)));
+        }
+    }
+    let late = (own_memory(&show), own_memory(&view));
+    let (early, seen) = (early.expect("it was measured"), view.seen());
+    let ages = seen
+        .iter()
+        .filter_map(|line| line.split(' ').nth(1)?.parse::<u64>().ok());
+    let mut ages: Vec<_> = ages.collect();
+    ages.sort_unstable();
+    println!(
+        "{} pictures, age in ms: half {}, 99 of 100 {}, all {}; memory in KiB: {early:?} {late:?}",
+        ages.len(),
+        ages[ages.len() / 2],
+        ages[ages.len() * 99 / 100],
+        ages[ages.len() - 1],
+    );
+    assert!(seen.iter().all(|line| !line.starts_with("quiet")));
+    for (early, late) in [(early.0, late.0), (early.1, late.1)] {
+        assert!(late < early + 8 * 1024, "{early} {late}");
+    }
+    show.tell(&ToMedia::Stop).await;
+    show.is_gone_within(SECOND).await;
+}
+
+/// In KiB. Only Linux tells it easily.
+#[cfg(target_os = "linux")]
+fn own_memory(end: &End) -> u64 {
+    let status = std::fs::read_to_string(format!("/proc/{}/status", end.process.id()));
+    let status = status.expect("it runs");
+    let line = status
+        .lines()
+        .find_map(|line| line.strip_prefix("RssAnon:"));
+    let number = line.expect("a line").trim().trim_end_matches(" kB");
+    number.parse().expect("a number")
+}
+
+#[cfg(not(target_os = "linux"))]
+fn own_memory(_: &End) -> u64 {
+    0
+}
