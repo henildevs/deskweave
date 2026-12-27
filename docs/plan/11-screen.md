@@ -79,7 +79,8 @@ sequenceDiagram
 - **The keys.** Each side makes a P-256 key with ring for one session. The services exchange the public halves over the paired link. Each side takes only this one key
   (RFC 7250, in rustls). B is the TLS client, although A asks: so B knows whom it talks to before the first picture leaves. A call that fails does not use the session up.
 - **The firewall.** The services open the UDP sockets, on the ports for files, and hand them over. Both ends send first (A one packet through the plain
-  socket, before `quinn` gets it), so that the answers come through where only outgoing packets are allowed. Neither was tried on Windows or macOS: **that is the first thing in 11b.** If it fails there, Windows asks once more, for `deskweave-media`.
+  socket, before `quinn` gets it), so that the answers come through where only outgoing packets are allowed. Tried on Windows Server 2025, Windows 11 and macOS 26 with rules that block: whoever sends first gets the answers.
+  Windows counts the socket as that of the service, so its question comes for the service only. macOS goes by the program that uses it.
 - **On a Mac** `deskweave-media` lies in a bundle of its own in `Contents/Helpers`, with a name of its own, as `deskweave-icon` does. macOS then asks for the permission of Weave,
   tried. `view` stands in the Dock, `show` does not.
 
@@ -106,7 +107,7 @@ This is the border between 11a and 11b. One line of JSON for each message, at mo
   `slow`, `weak`, `desktop_asks`, `waiting`. 0 is nothing, 15 is the full colour of the letters. `media` picks that colour. At most 2000 x 200 dots each. The service hands them on as they are, if they have room on the line; `media` checks them.
 - **The function** between the two parts, in `crates/deskweave/src/screen/start.rs`: `start(role: Role, socket: std::net::UdpSocket) -> Result<Started, NotThere>`. `Started` has the `line`, which reads and
   writes as tokio does, and the `process`, which can be killed and waited for. The caller opens the socket, so it knows the port for its `yes`, and sends the first line. `start` gives back what stands
-  there for `socket`; its shape belongs to 11b, as a number alone may not be enough on Windows. 11a puts `Err(NotThere)` there, and 11b replaces only this file.
+  there for `socket`; its shape belongs to 11b: on Linux and macOS the number of the descriptor, on Windows what `WSADuplicateSocketW` gives, in base64. 11a puts `Err(NotThere)` there, and 11b replaces only this file.
 - The types of the lines are in `crates/deskweave-core/src/screen_line.rs`. The tests of 11a put a made-up program behind the function, as those of `mac_icon.rs` do. The whole service takes one from
   `DESKWEAVE_MEDIA_PROGRAM`, in builds and in the mode for tests only.
 
@@ -140,25 +141,26 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
 | Part | its own number, the number of the picture, and in the last one how many parts it has; the first one also has width, height and scale. Then tiles: *copy*, *same colour*, *LZ4*, *half size* (11e) | 1 to 8192 each side and at most 40 million pixels, as for a picture in the clipboard; another size at most 4 times a second. Each tile gives exactly its size, all tiles of a picture together at most the pixels of the screen; else the session ends |
 | Pointer | place, or shape at most 384 x 384 with its hot spot inside | 200 a second |
 | Note | `desktop_asks`, `slow`, `weak` | 4 a second |
-| Alive | | |
 
 | From A | Content | Limit at B |
 |---|---|---|
 | Got | number of the part, as soon as it is there whole | a number that was not sent, or twice: the session ends |
 | Drawn | number of the picture. Only after the view has drawn it | |
-| Seen | the view is visible or not | |
-| Alive | | |
+| Seen | the view is visible or not. The first one also opens the lasting stream | |
 
 **The rule for sending.**
 
 - **Order.** Pictures are applied strictly by number, and only when all their parts are there. *Copy* always means the picture before.
-- **Way**: the shortest time from sending a part to its "Got" in the last 10 s in which something was sent, at most 200 ms. It begins with that of the connection itself.
+- **Way**: the shortest time from sending a part to its "Got" in the last 3 s in which something was sent, at most 200 ms. It begins with that of the connection itself. With 10 s, a way
+  that becomes ten times longer would hold pictures back for over 2 s; with 3 s it is 0.7 s. So that what waits because of us does not count as way, nothing goes out after 2 s
+  without a pause until all is there.
 - **Rate**: the bytes with a "Got", divided by the time in which something was under way, in stretches of at least 50 ms or one whole picture; a quarter of each new value. The clock
-  stands still while nothing is under way, so rest and typing do not pull it down. It begins at 20 Mbit/s and never falls below 1. B measures it alone.
+  stands still while nothing is under way, so rest does not pull it down. A stretch in which the rule held nothing back says only what was wanted, not what fits: it can raise the rate, but not lower it, unless it took 250 ms.
+  So typing does not pull it down. It begins at 20 Mbit/s and never falls below 1. B measures it alone.
 - **What may be under way**: a new part goes out only while the bytes without "Got" are less than *rate x (way + 25 ms)*. One part has at most *rate x 50 ms*, but may always have 16 KB, and one
   part may always be under way. Parts go out in the order of their numbers, not side by side.
 - **What may wait at the view**: at most two pictures without "Drawn". What changes meanwhile goes into the next one.
-- **Alive** goes both ways every 2 s if nothing else did. It is the only thing that is sent at rest, and only while a view is open. Silence means that no bytes came at all, not
+- **Alive** goes both ways every 2 s if nothing else did: the PING of QUIC, so it needs no message of ours. It is the only thing that is sent at rest, and only while a view is open. Silence means that no bytes came at all, not
   that no picture was completed. At both ends the network has a thread of its own, because on Windows moving a window can hold up everything else in it.
 
 ## What must hold
