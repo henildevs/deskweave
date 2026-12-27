@@ -103,8 +103,8 @@ This is the border between 11a and 11b. One line of JSON for each message, at mo
 | `show`: the first picture leaves. `view`: it is drawn | `{"say":"drawing"}` |
 | It is over | `{"say":"ended","why":"closed"}`, or `stopped`, `silent`, `refused`, `display_gone`, `nothing_to_show`, `permission`, `broken`, `version` |
 
-- **The words**, each `{"width":212,"height":28,"dots":"<base64>"}` with 4 bits for a dot, row by row, each row filled up to a whole byte: `name`, `looking`, `full_screen`, `close`, `leave`, `silent`,
-  `slow`, `weak`, `desktop_asks`, `waiting`. 0 is nothing, 15 is the full colour of the letters. `media` picks that colour. At most 2000 x 200 dots each. The service hands them on as they are, if they have room on the line; `media` checks them.
+- **The words**, each `{"width":212,"height":28,"dots":"<base64>"}` with 4 bits for a dot, row by row, each row filled up to a whole byte: `name`, `looking`, `close`, `silent`,
+  `slow`, `weak`, `desktop_asks`, `waiting`, `not_here`. The sentence on a card (`silent`, `desktop_asks`, `waiting`) has large letters, and a smaller and softer line below it if there is more to say. 0 is nothing, 15 is the full colour of the letters. `media` picks that colour. At most 2000 x 200 dots each. The service hands them on as they are, if they have room on the line; `media` checks them.
 - **The function** between the two parts, in `crates/deskweave/src/screen/start.rs`: `start(role: Role, socket: std::net::UdpSocket) -> Result<Started, NotThere>`. `Started` has the `line`, which reads and
   writes as tokio does, and the `process`, which can be killed and waited for. The caller opens the socket, so it knows the port for its `yes`, and sends the first line. `start` gives back what stands
   there for `socket`; its shape belongs to 11b: on Linux and macOS the number of the descriptor, on Windows what `WSADuplicateSocketW` gives, in base64. 11a puts `Err(NotThere)` there, and 11b replaces only this file.

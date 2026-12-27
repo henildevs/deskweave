@@ -19,8 +19,9 @@ const GAP: f64 = 8.0;
 /// Before the name, and between name and sentence.
 const BEFORE: f64 = 18.0;
 const BETWEEN: f64 = 12.0;
-/// Around the word of a button, and around the sentence on the card.
+/// Around the sign or the word of a button, and around the sentence on the card.
 const IN_BUTTON: f64 = 14.0;
+const SIGN: f64 = 18.0;
 const IN_CARD: f64 = 24.0;
 const ROUND: f64 = 8.0;
 const RING: f64 = 2.0;
@@ -164,12 +165,12 @@ impl Face {
     }
 
     pub fn button(&self, scene: &Scene, button: Button) -> Area {
-        let width = |name| self.words[name].width + 2 * self.dots(IN_BUTTON);
+        let around = 2 * self.dots(IN_BUTTON);
         let (gap, height) = (self.dots(GAP), self.dots(BUTTON));
-        let close = width("close");
+        let close = self.words["close"].width + around;
         let (width, right) = match button {
             Button::Close => (close, gap),
-            Button::FullScreen => (width(full_screen(scene)), close + 2 * gap),
+            Button::FullScreen => (self.dots(SIGN) + around, close + 2 * gap),
         };
         Area {
             x: scene.width - right - width,
@@ -292,20 +293,23 @@ impl Face {
                 REST
             };
             sheet.fill(inside, self.dots(ROUND), ink, share);
-            let word = match button {
-                Button::Close => "close",
-                Button::FullScreen => full_screen(scene),
-            };
-            sheet.word(area.x + self.dots(IN_BUTTON), area, &self.words[word], ink);
+            match button {
+                Button::Close => {
+                    let word = &self.words["close"];
+                    sheet.word(area.x + self.dots(IN_BUTTON), area, word, ink);
+                }
+                Button::FullScreen => {
+                    let size = self.dots(SIGN);
+                    let sign = Area {
+                        x: area.x + (area.width - size) / 2,
+                        y: area.y + (area.height - size) / 2,
+                        width: size,
+                        height: size,
+                    };
+                    sheet.corners(sign, scene.is_full, ink);
+                }
+            }
         }
-    }
-}
-
-fn full_screen(scene: &Scene) -> &'static str {
-    if scene.is_full {
-        "leave"
-    } else {
-        "full_screen"
     }
 }
 
@@ -351,6 +355,29 @@ impl Sheet<'_> {
             row[..left].fill(ground);
             row[left..right].copy_from_slice(&picture.pixels[start..start + right - left]);
             row[right..].fill(ground);
+        }
+    }
+
+    /// The sign for full screen: four corners, or with `inwards` those for the way back. Drawn in a square of 24, as the app
+    /// draws its signs, with round ends.
+    fn corners(&mut self, area: Area, inwards: bool, ink: u32) {
+        let one = area.width as f32 / 24.0;
+        // They meet at 8 from the middle, and are 5 long. Inwards at 3.
+        let meet = if inwards { 3.0 } else { 8.0 };
+        let line = |across: f32, along: f32| {
+            let beside = (3.0 - along).max(along - 8.0).max(0.0);
+            (across - meet).hypot(beside)
+        };
+        for y in area.y..area.y + area.height {
+            let (first, row) = self.row(y, area.x, area.x + area.width);
+            for (x, dot) in (first..).zip(row) {
+                let from_middle =
+                    |at: i32, start: i32| (((at - start) as f32 + 0.5) / one - 12.0).abs();
+                let (x, y) = (from_middle(x, area.x), from_middle(y, area.y));
+                let far = line(x, y).min(line(y, x));
+                let share = ((0.85 - far) * one + 0.5).clamp(0.0, 1.0);
+                *dot = mix(*dot, ink, (share * 255.0) as u32);
+            }
         }
     }
 
