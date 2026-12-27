@@ -273,12 +273,19 @@ async fn an_end_does_not_wait_until_the_answers_have_room() {
     let to_view = peer(&socket, &mine);
     let (says, said) = mailbox();
     let mouth = Box::leak(Box::new(Mouth::to(tempfile::tempfile().expect("a file"))));
+    // What is said before that does not go out.
+    let (tell, connected) = tokio::sync::oneshot::channel();
+    let tell = std::sync::Mutex::new(Some(tell));
     let session = session(
         socket,
         mine,
         orders,
         mouth,
-        Arc::new(|_| {}),
+        Arc::new(move |new| {
+            if let (News::Connected, Some(tell)) = (new, tell.lock().expect("ours").take()) {
+                let _ = tell.send(());
+            }
+        }),
         (says.clone(), said),
     );
     let other = async {
@@ -287,6 +294,7 @@ async fn an_end_does_not_wait_until_the_answers_have_room() {
         std::future::pending::<()>().await;
     };
     let view = async {
+        connected.await.expect("they meet");
         // 9 bytes each. The other end has room for 64 KB.
         for number in 0..8000 {
             let what = Say::Tell(FromView::Got(number));
