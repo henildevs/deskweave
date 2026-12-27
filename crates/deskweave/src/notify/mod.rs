@@ -13,7 +13,6 @@ pub mod clean;
 pub mod linux;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::IpAddr;
@@ -26,7 +25,7 @@ use deskweave_core::ipc::ErrorCode;
 use deskweave_core::paths;
 use log::{debug, warn};
 use rustls::ClientConfig;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 use tokio::net::TcpStream;
 use tokio::sync::{Notify, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
@@ -34,7 +33,9 @@ use tokio::task::{JoinHandle, JoinSet};
 use crate::changes::{self, Changes};
 use crate::devices::Registry;
 use crate::features::{self, Refusal};
+use crate::few::FewMap;
 use crate::fsutil;
+use crate::json::json;
 use crate::link::{CONNECT_TIMEOUT, LinkContext};
 use crate::packet::{self, Packet};
 use crate::payload::{self, PayloadLimits};
@@ -264,7 +265,7 @@ struct Store {
     /// The desktop's numbers of pop-ups without an entry.
     to_close: Vec<u32>,
     /// For each device, see `may_show`.
-    next_pop_up: HashMap<String, Instant>,
+    next_pop_up: FewMap<String, Instant>,
     /// See `Event::Service`.
     replies: bool,
     updates: bool,
@@ -400,7 +401,7 @@ impl Store {
             return;
         };
         let device = self.entries[at].device.clone();
-        let next = self.next_pop_up.entry(device).or_insert(now);
+        let next = self.next_pop_up.get_or_insert_with(device, || now);
         if applied.is_news && may_show(next, MAX_BURST, now) {
             self.entries[at].draw = Draw::Alert;
         } else {
@@ -480,7 +481,9 @@ impl Store {
                     continue;
                 };
                 // Only with a full account, so that updates never take the place of news.
-                let next = self.next_pop_up.entry(e.device.clone()).or_insert(now);
+                let next = self
+                    .next_pop_up
+                    .get_or_insert_with(e.device.clone(), || now);
                 if !may_show(next, 1, now) {
                     turn = Some(turn.map_or(*next, |turn| turn.min(*next)));
                     continue;
@@ -616,7 +619,7 @@ struct Running {
     limits: PayloadLimits,
     sync_step: Duration,
     /// For each device with a link. They end with the link.
-    tasks: HashMap<String, Tasks>,
+    tasks: FewMap<String, Tasks>,
     /// `None`: there is no desktop to show them.
     pop_ups: Option<JoinHandle<()>>,
     client_cfg: Arc<ClientConfig>,
@@ -672,7 +675,9 @@ impl Notifications {
         }
         let limits = running.limits;
         let port = payload::port_in_range(&packet, &limits);
-        let tasks = running.tasks.entry(device.to_owned()).or_default();
+        let tasks = running
+            .tasks
+            .get_or_insert_with(device.to_owned(), Default::default);
         while tasks.all.try_join_next().is_some() {}
         let call = peer_ip.zip(port.ok());
         let call = call.filter(|_| tasks.all.len() < MAX_TASKS);
@@ -735,7 +740,7 @@ impl Notifications {
             registry: Weak::new(),
             limits: PayloadLimits::default(),
             sync_step: SYNC_STEP,
-            tasks: HashMap::new(),
+            tasks: FewMap::default(),
             pop_ups: None,
             client_cfg,
             icons: PathBuf::new(),
@@ -848,7 +853,7 @@ pub async fn switch(ctx: &LinkContext, limits: PayloadLimits, on: bool) {
         task.abort();
     }
     let store = &mut registry.borrow_mut().notifications.store;
-    (store.to_close, store.next_pop_up) = (Vec::new(), HashMap::new());
+    (store.to_close, store.next_pop_up) = (Vec::new(), FewMap::default());
     remove(icons);
 }
 
@@ -880,7 +885,7 @@ fn start(ctx: &LinkContext, limits: PayloadLimits, icons: PathBuf) {
         registry: Rc::downgrade(&ctx.registry),
         limits,
         sync_step,
-        tasks: HashMap::new(),
+        tasks: FewMap::default(),
         pop_ups,
         client_cfg: Arc::clone(&ctx.client_cfg),
         icons,
@@ -1098,6 +1103,8 @@ impl Registry {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     fn packet(body: Value) -> Packet {

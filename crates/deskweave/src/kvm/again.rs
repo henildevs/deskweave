@@ -12,7 +12,6 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use log::{debug, info};
-use serde_json::json;
 use tokio::time::{sleep, timeout};
 use zbus::Message;
 use zbus::message::Flags;
@@ -24,6 +23,7 @@ use super::{Backend, KvmCtl, KvmManager, PeerState, body_u32, systems_here};
 use crate::dbus;
 use crate::features::Reason;
 use crate::identity::KvmConfig;
+use crate::json::json;
 use crate::packet::{self, Packet};
 
 /// So long an `enter` waits for the desktop. It needs 10 to 60 ms, and the other computer waits for 1 s.
@@ -519,12 +519,9 @@ impl KvmManager {
         let ready = (holds && self.pointer().0 == "home").then(|| {
             // Each only for the permission that is in use.
             let may = self.peers.iter().filter(|(id, peer)| {
-                is_active && peer.may_control()
-                    || is_open && peer.ways.takes_enter && is_placed(*id)
+                is_active && peer.may_control() || is_open && peer.ways.takes_enter && is_placed(id)
             });
-            let mut may: Vec<_> = may.map(|(id, _)| id.clone()).collect();
-            may.sort_unstable();
-            may
+            may.map(|(id, _)| id.clone()).collect::<Vec<_>>()
         });
         if *self.ready.borrow() != ready {
             self.ready.replace(ready);
@@ -588,6 +585,8 @@ mod tests {
     use super::super::remote_desktop::tests::{World, serve};
     use super::super::service::wait_deadline;
     use super::super::tests::{PEER, Rig};
+    use serde_json::json;
+
     use super::*;
     use crate::devices::Ways;
     use crate::features::{KVM_RECEIVE, KVM_SEND};
@@ -1235,7 +1234,7 @@ mod tests {
             let (mut arrivals, mut known) = (Arrivals::new(AWAY, 0), None);
             let start = arrivals.now();
             let mut is_told = |home: &Home, second: u64| {
-                let is_here = home.rig.mgr.peers.contains_key(PEER);
+                let is_here = home.rig.mgr.peers.has(PEER);
                 let mut computers = [(PEER, "Mac", is_here, &mut known)].into_iter();
                 let lost = <(String, u64)>::default();
                 arrivals.look(start + second * 1000, &mut computers, &lost, &|_| false);

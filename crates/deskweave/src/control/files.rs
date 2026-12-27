@@ -6,12 +6,13 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use deskweave_core::ipc::{self, ErrorCode};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::missing;
 use crate::app::{AppState, change_section};
 use crate::features::{self, Reason, Refusal};
 use crate::files::Files;
+use crate::json::json;
 
 /// The `files` command: changes the folder or cancels a transfer if asked to, and returns the status.
 pub async fn files_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal> {

@@ -4,10 +4,10 @@
 //! What the user's own keyboard and mouse ask of Deskweave itself while one computer drives
 //! another. Pure: no display, no clock, no I/O.
 
-use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use super::crossing::Held;
+use crate::few::FewMap;
 
 /// Two taps of Right Alt this close together bring the pointer home.
 pub const DOUBLE_TAP: Duration = Duration::from_millis(400);
@@ -67,9 +67,9 @@ enum RightAlt {
 pub struct Keys {
     /// Modifiers that were already down when watching began; which side is not known.
     before: u8,
-    modifiers: BTreeSet<u16>,
+    modifiers: FewMap<u16, ()>,
     /// Keys whose repeats and release belong to a hotkey.
-    used: BTreeSet<u16>,
+    used: FewMap<u16, ()>,
     right_alt: RightAlt,
     /// Not sent yet: with a second one it is no tap for the other computer.
     last_tap: Option<Instant>,
@@ -92,7 +92,7 @@ impl Keys {
     }
 
     fn held_modifiers(&self) -> u8 {
-        let held = self.modifiers.iter().map(|code| modifier_bit(*code));
+        let held = self.modifiers.keys().map(|code| modifier_bit(*code));
         held.fold(self.before, |bits, bit| bits | bit)
     }
 
@@ -103,18 +103,16 @@ impl Keys {
         pressed: bool,
         now: Instant,
     ) -> (Vec<(u16, bool)>, Option<Hotkey>) {
-        if self.used.contains(&code) {
+        if self.used.has(&code) {
             if !pressed {
-                self.used.remove(&code);
+                self.used.set(code, false);
             }
             return (Vec::new(), None);
         }
         let bit = modifier_bit(code);
         if bit != 0 {
-            if pressed {
-                self.modifiers.insert(code);
-            } else {
-                self.modifiers.remove(&code);
+            self.modifiers.set(code, pressed);
+            if !pressed {
                 self.before &= !bit;
             }
         }
@@ -125,7 +123,7 @@ impl Keys {
                 _ => None,
             };
             if hotkey.is_some() {
-                self.used.insert(code);
+                self.used.set(code, true);
                 return (Vec::new(), hotkey);
             }
         }
@@ -156,7 +154,7 @@ impl Keys {
     pub fn keep_escape(&mut self) -> bool {
         let keeps = self.held_modifiers() != CONTROL | ALT | SUPER;
         if keeps {
-            self.used.insert(KEY_ESC);
+            self.used.set(KEY_ESC, true);
         }
         keeps
     }
