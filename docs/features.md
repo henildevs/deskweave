@@ -548,6 +548,9 @@ asks and answers, but has no picture yet. It has two more words, for computers:
   also gone when you take away `screen-look`, unpair the computer or turn everything off for now, and when an administrator locks `screen-look`.
 - While the question is open, no other computer uses the mouse or keyboard here.
 - While somebody sees the screen, the icon says who and since when, and ends it. Without the icon the app says so, and has to stay open.
+- In the app: "See its screen" on the page of the other computer asks there. The answer counts only half a second after the question is
+  drawn, so that nobody says yes to something that has just come up. While somebody sees this screen, every page says who, with "Stop",
+  and on the map a small picture of this screen stands in the other one. If the app is the only sign, closing it asks once.
 - After a no, that computer can ask again in a minute, and then twice as long each time, up to an hour.
 
 ## Leaving features out of the program

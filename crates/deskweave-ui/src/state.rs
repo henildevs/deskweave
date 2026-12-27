@@ -345,13 +345,10 @@ pub struct View {
 pub fn view(known: &Known, open: &Open) -> View {
     let mut view = page(known, open);
     view.question = known.question();
-    view.sight = match open {
-        // There it stands on the page.
-        Open::Device(id) if known.sight.as_ref().is_some_and(|it| it.device == *id) => {
-            Problem::default()
-        }
-        _ => known.sight_says(),
-    };
+    // Unless it stands on the page.
+    if view.right.said.sight.title.is_empty() {
+        view.sight = known.sight_says();
+    }
     view.can_place = known.controls && !known.paused && !known.away;
     view.can_add = !known.away;
     let at = match (open, open.device()) {
@@ -547,11 +544,11 @@ impl Known {
     }
     /// The sign: who looks at whom, and the one press that ends it.
     fn sight_says(&self) -> Problem {
-        let sight = self.sight.as_ref();
-        let Some((it, device)) = sight.and_then(|it| Some((it, self.device(&it.device)?))) else {
+        let Some(it) = &self.sight else {
             return Problem::default();
         };
-        let name = &device.name;
+        // Who is not in the list any more is still said.
+        let name = self.device(&it.device).map_or("", |device| &device.name);
         let (title, text, button) = match (it.shows, it.stage) {
             // The question stands over everything.
             (true, Stage::Asks | Stage::Begins) => return Problem::default(),
@@ -811,6 +808,30 @@ fn received(device: &Device) -> Vec<Line> {
     }]
 }
 
+/// How far each file is.
+fn files(sending: &Sending) -> Vec<File> {
+    let all: u64 = sending.files.iter().filter_map(|f| f.1).sum();
+    let mut there = f64::from(sending.part) * all as f64;
+    let file = |(i, (name, size)): (usize, &(String, Option<u64>))| {
+        let bytes = size.unwrap_or(0);
+        // An empty file has no bytes that could fill its bar.
+        let part = if sending.files.len() == 1 {
+            sending.part
+        } else if i < sending.done {
+            1.0
+        } else {
+            (there / bytes.max(1) as f64).clamp(0.0, 1.0) as f32
+        };
+        there -= bytes as f64;
+        File {
+            name: name.into(),
+            size: size.map(w::size).unwrap_or_default().into(),
+            part,
+        }
+    };
+    sending.files.iter().enumerate().map(file).collect()
+}
+
 /// One device, everyday.
 fn one(known: &Known, device: &Device) -> Part {
     let name = w::shown(&device.name);
@@ -871,28 +892,6 @@ fn one(known: &Known, device: &Device) -> Part {
         };
         part.said.problem = problem(w::EMERGENCY, w::EMERGENCY_WHY, button);
     }
-    let files = |sending: &Sending| {
-        let all: u64 = sending.files.iter().filter_map(|f| f.1).sum();
-        let mut there = f64::from(sending.part) * all as f64;
-        let file = |(i, (name, size)): (usize, &(String, Option<u64>))| {
-            let bytes = size.unwrap_or(0);
-            // An empty file has no bytes that could fill its bar.
-            let part = if sending.files.len() == 1 {
-                sending.part
-            } else if i < sending.done {
-                1.0
-            } else {
-                (there / bytes.max(1) as f64).clamp(0.0, 1.0) as f32
-            };
-            there -= bytes as f64;
-            File {
-                name: name.into(),
-                size: size.map(w::size).unwrap_or_default().into(),
-                part,
-            }
-        };
-        sending.files.iter().enumerate().map(file).collect()
-    };
     if let Some(sending) = sending {
         part.files = files(sending);
         part.said.stop = press(w::STOP, Act::Stop);

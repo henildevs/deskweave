@@ -134,6 +134,10 @@ export component App inherits Window {
             height: self.min-height;
             visible: root.sight.title != "";
             sight: root.sight;
+            brief: root.height < 560px;
+            // It stands out from what lies under it.
+            ink: root.page == Page.pair ? Look.ink(root.left.tone)
+                : root.page == Page.side && root.narrow ? Look.ink(root.right.tone) : Look.plain;
         }
         says := Bar {
             x: root.m;

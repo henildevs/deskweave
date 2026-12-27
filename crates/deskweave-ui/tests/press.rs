@@ -235,6 +235,16 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
             ("Keys and help", "Keys "),
         ],
     ),
+    (
+        "screen-seen-pair",
+        &[
+            STOP,
+            BACK,
+            ("Computer", "Look "),
+            ("Phone", "Phone "),
+            ("Back", "Cancel "),
+        ],
+    ),
     ("screen-sign", &[ALL, STOP, SEND, FOLDER, OPEN, FORGET]),
     (
         "screen-leaves",
@@ -1725,7 +1735,7 @@ fn headings_and_buttons_of_both_halves_stand_in_line() {
             if c.view.page != Page::Pair {
                 continue;
             }
-            let above = [BACK.0, &c.view.bar.press.text];
+            let above = [BACK.0, &c.view.bar.press.text, &c.view.sight.press.text];
             let spots = &c.view.right.spots;
             let not_at_the_top = |b: &(String, Rect)| {
                 !above.contains(&&*b.0) && spots.iter().all(|s| s.press.text != b.0)

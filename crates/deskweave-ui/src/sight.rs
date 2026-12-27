@@ -199,6 +199,13 @@ mod tests {
                 .collect();
             assert!(seen.len() == 1 && seen[0].id == "b");
         }
+        // Neither who is away nor who is forgotten looks without a sign.
+        let mut desk = with("on", json!({ "shows": true, "since": "10:38" }));
+        desk.open = Open::Device("b".into());
+        desk.first()["connected"] = json!(false);
+        assert_eq!(shown(&desk).sight.title, w::sees("laptop"));
+        desk.all["devices"] = json!([]);
+        assert_eq!(shown(&desk).sight.title, w::sees(""));
         // It has not begun, so nothing says that it has.
         let desk = with("starts", json!({ "shows": true }));
         assert_eq!(shown(&desk).sight.title, "");

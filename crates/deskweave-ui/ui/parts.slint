@@ -23,9 +23,10 @@ export component Small inherits Words {
 // A sentence with a name in it. Three lines are enough for the longest one that can be read, and a name
 // of very wide letters does not push the buttons off the screen.
 component Naming inherits Words {
+    in property <int> lines: 3;
     font-weight: 650;
     wrap: word-wrap;
-    height: Math.min(self.preferred-height, self.font-size * 4);
+    height: Math.min(self.preferred-height, self.font-size * lines * 1.33);
     low: self.preferred-height > self.height + 0.5px;
 }
 
@@ -716,6 +717,8 @@ export component RowButton inherits Pressable {
 export component SightView inherits Rectangle {
     in property <Problem> sight;
     in property <Ink> ink: Look.plain;
+    // Little room: only who it is.
+    in property <bool> brief;
     property <color> on: ink.surface;
     background: ink.text;
     border-radius: 12px;
@@ -727,8 +730,8 @@ export component SightView inherits Rectangle {
         VerticalLayout {
             alignment: center;
             horizontal-stretch: 1;
-            Naming { text: root.sight.title; ink: root.on; }
-            if root.sight.text != "": Small { text: root.sight.text; ink: root.on; }
+            Naming { text: root.sight.title; ink: root.on; lines: brief ? 2 : 3; }
+            if root.sight.text != "" && !brief: Small { text: root.sight.text; ink: root.on; }
         }
         VerticalLayout {
             alignment: center;

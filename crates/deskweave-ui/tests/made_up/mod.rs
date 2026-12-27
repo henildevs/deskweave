@@ -147,6 +147,7 @@ fn looks(known: &mut Known, name: &str, it: &str) -> Open {
     match name {
         "screen-seen-map" | "screen-question" => Open::Map,
         "screen-seen-settings" => Open::Settings,
+        "screen-seen-pair" => Open::Pair(Step::Add),
         _ => Open::Device("mac".into()),
     }
 }
@@ -271,6 +272,7 @@ pub const NAMES: &[&str] = &[
     "screen-seen",
     "screen-seen-map",
     "screen-seen-settings",
+    "screen-seen-pair",
     "screen-sign",
     "screen-leaves",
     "screen-looks",
