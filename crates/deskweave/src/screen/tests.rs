@@ -327,6 +327,11 @@ on_the_clock! {
         assert!(t.room.held.get(), "the desktop may ask, too");
         program.says(r#"{"say":"drawing"}"#).await;
         assert!(!t.room.held.get());
+        // It may ask once more later.
+        program.says(r#"{"say":"desktop","asks":true}"#).await;
+        assert!(t.room.held.get());
+        program.says(r#"{"say":"desktop","asks":false}"#).await;
+        assert!(!t.room.held.get());
         sleep(s(3600)).await;
         assert_eq!(t.stage(), "on");
 
@@ -361,6 +366,10 @@ on_the_clock! {
         // Who asked goes away: there is nothing to answer any more.
         t.looks(json!({ "do": "end", "number": 1, "why": "closed" })).await;
         assert_eq!(why(t.screen.answer(1, &Answer::Once)), "over");
+        assert_eq!(t.sent(), ["asking"]);
+        // The same one again is an old one.
+        t.is_asked(1).await;
+        assert_eq!((t.sent(), t.stage().as_str()), (vec![], "none"));
         assert!(!t.room.held.get() && t.programs.borrow().is_empty());
     }
 }

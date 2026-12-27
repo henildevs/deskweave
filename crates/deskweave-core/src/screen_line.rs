@@ -116,6 +116,24 @@ pub enum FromMedia {
     Ended { why: String },
 }
 
+impl FromMedia {
+    /// The same as serde does it, in a tenth of the program.
+    pub fn read(line: &[u8]) -> Option<Self> {
+        let line: Value = serde_json::from_slice(line).ok()?;
+        let text = |name: &str| line[name].as_str().map(str::to_owned);
+        Some(match line["say"].as_str()? {
+            "key" => Self::Key { key: text("key")? },
+            "connected" => Self::Connected,
+            "desktop" => Self::Desktop {
+                asks: line["asks"].as_bool()?,
+            },
+            "drawing" => Self::Drawing,
+            "ended" => Self::Ended { why: text("why")? },
+            _ => return None,
+        })
+    }
+}
+
 pub fn base64(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
@@ -164,8 +182,18 @@ mod tests {
         ] {
             let read: FromMedia = serde_json::from_str(line).expect("a line");
             assert_eq!(serde_json::to_string(&read).expect("JSON"), line);
+            assert_eq!(FromMedia::read(line.as_bytes()), Some(read));
         }
-        assert!(serde_json::from_str::<FromMedia>(r#"{"say":"hello"}"#).is_err());
+        for wrong in [
+            "",
+            "[]",
+            "{}",
+            r#"{"say":"hello"}"#,
+            r#"{"say":"key"}"#,
+            r#"{"say":"desktop","asks":1}"#,
+        ] {
+            assert_eq!(FromMedia::read(wrong.as_bytes()), None, "{wrong}");
+        }
     }
 
     #[test]

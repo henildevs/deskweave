@@ -145,7 +145,7 @@ fn a_command_of_the_user_neither_answers_nor_sets_always() {
         "nobody has asked"
     );
     let made_up = screen(&daemon, json!({ "do": "allow", "id": ID }));
-    assert!(made_up.expect_err("unknown").contains("unknown variant"));
+    assert_eq!(made_up, Err("missing or invalid 'do'".to_owned()));
 }
 
 #[test]

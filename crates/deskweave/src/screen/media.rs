@@ -89,7 +89,7 @@ async fn hear(screen: &Rc<Screen>, number: u64, read: impl AsyncRead + Unpin) ->
     let mut line = Vec::new();
     loop {
         let message = match read_line_limited(&mut reader, &mut line, MAX_LINE).await {
-            Ok(ReadLine::Line(line)) => serde_json::from_slice(&line).ok(),
+            Ok(ReadLine::Line(line)) => FromMedia::read(&line),
             Ok(ReadLine::Eof | ReadLine::TooLarge) | Err(_) => None,
         };
         match message {
