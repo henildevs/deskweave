@@ -11,13 +11,13 @@ use std::time::Instant;
 
 use log::debug;
 use tokio::sync::Notify;
+use zbus::Message;
 use zbus::export::serde::Serialize;
 use zbus::message::{Flags, Type};
 use zbus::zvariant::{DynamicType, Value};
-use zbus::{Message, MessageStream};
 
 use super::{Event, Job, PopUp};
-use crate::dbus::{self, BUS_NAME, LOST, NO_BUS, Problem, TIMEOUT, bus_path, to_bus};
+use crate::dbus::{self, BUS_NAME, ENTRY, LOST, NO_BUS, Problem, TIMEOUT, bus_path, to_bus};
 use crate::devices::Registry;
 
 const NAME: &str = "org.freedesktop.Notifications";
@@ -127,7 +127,7 @@ async fn show(
 
 struct Bus {
     /// Everything that arrives, in order: an answer never overtakes a signal.
-    stream: MessageStream,
+    stream: dbus::Connection,
     /// `None`: not asked yet, or another one took over.
     service: Option<Service>,
     /// The numbers of the calls of `Notify` that were not answered in time.
@@ -204,7 +204,7 @@ impl Bus {
     }
 
     async fn send(&self, message: &Message) -> Result<(), Problem> {
-        dbus::send(&self.stream, message).await
+        dbus::send(&self.stream.to, message).await
     }
 
     fn read(&mut self, message: &Message) -> Option<Event> {
@@ -346,6 +346,7 @@ impl Bus {
             ("urgency", Value::U8(urgency(pop_up))),
             // Else one click makes GNOME close all of ours.
             ("resident", Value::Bool(true)),
+            ("desktop-entry", ENTRY.into()),
             // KDE Connect on this computer does not send it back to the phone.
             (
                 "x-kdeconnect-source-device",
@@ -355,7 +356,7 @@ impl Bus {
         if let Some(icon) = pop_up.icon.as_ref().and_then(|i| i.to_str()) {
             hints.insert("image-path", Value::from(icon));
         }
-        let (app, icon, expires) = (deskweave_core::name!(), "", -1);
+        let (app, icon, expires) = (deskweave_core::name!(), ENTRY, -1);
         let arguments = (
             app,
             pop_up.replaces,

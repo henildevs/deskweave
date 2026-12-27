@@ -180,7 +180,10 @@ pub const OLDER: &str = concat!(
 );
 pub const BOTH_DIFFER: &str = "They do not agree";
 pub fn differ_why(it: &str, there: &str, here: &str) -> String {
-    format!("{} says it is {there}. Here it is {here}.", apart(it))
+    format!("{} Here it is {here}.", says_it_is(it, there))
+}
+pub fn says_it_is(it: &str, there: &str) -> String {
+    format!("{} says it is {there}.", apart(it))
 }
 pub fn put_it(place: &str) -> String {
     format!("Put it {place}")
@@ -265,6 +268,10 @@ pub fn push_from_there(it: &str, edge: &str) -> String {
 }
 pub fn push_past(edge: &str) -> String {
     format!("Push the pointer past the {edge} edge of your screen.")
+}
+/// The mouse of the other computer has come over.
+pub fn is_here(it: &str) -> String {
+    format!("{} is here now", shown(it))
 }
 pub fn you_are_on(it: &str) -> String {
     format!("You are on {}", the(it))
@@ -393,8 +400,8 @@ pub fn come_back(edge: &str) -> String {
 pub fn on_there(it: &str) -> String {
     format!("Waits until {} allows it, too", the(it))
 }
-/// `no_network`: the reason is this computer, and stands on top.
-pub fn not_here(last: &str, no_network: bool) -> String {
+/// `no_network`: the reason is this computer, and stands on top. On a phone no Weave runs.
+pub fn not_here(last: &str, no_network: bool, is_phone: bool) -> String {
     let when = if last.is_empty() {
         String::new()
     } else {
@@ -402,8 +409,10 @@ pub fn not_here(last: &str, no_network: bool) -> String {
     };
     let then = if no_network {
         ""
-    } else {
+    } else if is_phone {
         " It connects by itself when it is back."
+    } else {
+        concat!(" It connects by itself when ", name!(), " runs there.")
     };
     format!("Not here.{when}{then}")
 }
@@ -561,6 +570,10 @@ pub fn choice(
         "drag without control" => ("Files over the edge", "Turn on “Mouse and keyboard” too"),
         "be-controlled" if on => ("Its mouse and keyboard", "It can control this computer"),
         "be-controlled" => ("Its mouse and keyboard", "Let it control this computer"),
+        "swap-control" if cfg!(target_os = "macos") => {
+            ("Ctrl works as Command", "Ctrl+C copies here, too")
+        }
+        "swap-control" => ("Command works as Ctrl", "Command+C copies here, too"),
         // Windows has no pop-ups for these yet (docs/plan/19-windows.md, part 10).
         "notifications" if cfg!(windows) => ("Notifications", "See them in this window"),
         "notifications" => ("Notifications", "See them on this computer"),
@@ -1124,14 +1137,6 @@ pub const NO_PANEL: &str = if cfg!(windows) {
 pub const ICON_BROKE: &str = "It broke. Turn it off and on again.";
 pub const ARRIVALS: &str = "Say who goes and comes back";
 pub const ARRIVALS_SHOWS: &str = "A short message about your computers";
-pub const SWAP_CONTROL: &str = if cfg!(target_os = "macos") {
-    "Swap Control and Command"
-} else if cfg!(windows) {
-    "Swap Ctrl and the Windows key"
-} else {
-    "Swap Ctrl and Super"
-};
-pub const FROM_OTHERS: &str = "When another computer types here";
 pub const KEYS: &str = "Keys and help";
 pub const HELP: &str = "Help";
 #[cfg(not(target_os = "macos"))]

@@ -4,6 +4,7 @@
 
 use serde_json::{Map, Value};
 
+use crate::features::IS_MAC;
 use crate::packet::{Packet, TYPE_COLOUR};
 
 pub const COLOURS: [&str; 6] = ["slate", "coral", "leaf", "sand", "sky", "plum"];
@@ -56,8 +57,12 @@ impl Colour {
         map
     }
 
+    /// For a paired device. It also hears whether this is a Mac, and nobody else does: the identity goes to everybody who
+    /// connects.
     pub fn packet(self) -> Packet {
-        Packet::new(TYPE_COLOUR, self.json())
+        let mut body = self.json();
+        body.insert("mac".to_owned(), IS_MAC.into());
+        Packet::new(TYPE_COLOUR, body)
     }
 
     /// What the computer `id` takes instead of this one, if a paired device has the same and the

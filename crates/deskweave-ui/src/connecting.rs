@@ -27,6 +27,12 @@ fn tick(turn: Instant) {
     });
 }
 
+/// The pointer is at this computer now, or its pointer is here.
+fn has_crossed(all: &Value, id: &str) -> bool {
+    let is = |state: &str| all["kvm"]["state"] == state;
+    all["kvm"]["device"] == id && (is("driving") || is("driven"))
+}
+
 impl Desk {
     pub(super) fn can_be_connected(&self) -> Option<Other> {
         self.found(|d| {
@@ -130,6 +136,8 @@ impl Desk {
             // It was answered on the other side, or here a moment ago.
             Where(it) if answers::place(all, &id) != Place::Nowhere => {
                 self.open = Open::Pair(There(it));
+                // The yes of the other side may be here already, and then nothing else comes that would look for it.
+                self.follow();
             }
             There(it) => {
                 let theirs = |word| answers::they_allow(&device, word) == Some(true);
@@ -141,12 +149,14 @@ impl Desk {
                     }
                 } else if theirs("control") && answers::is_on(&device, "control") {
                     self.open = Open::Pair(Try(it));
+                    // It may have come over already.
+                    self.follow();
                 } else if mouse || theirs("clipboard") || theirs("files") {
                     self.open = Open::Device(id);
                 }
             }
-            // While the other one is here, the page says how to take this computer back, and then goes on.
-            Try(it) if all["kvm"]["device"] == id && all["kvm"]["state"] == "driving" => {
+            // The other one may come over first. Then it works as well, and here stands how to take this computer back.
+            Try(it) if has_crossed(all, &id) => {
                 self.open = Open::Pair(Worked(it));
             }
             _ => {}
@@ -819,6 +829,19 @@ mod tests {
         }
     }
 
+    /// Who has answered before that is not waited for: no other news comes.
+    #[test]
+    fn it_goes_on_when_the_place_is_the_last_news() {
+        let mut device = asks("");
+        (device["paired"], device["pair_state"]) = (json!(true), json!("paired"));
+        device["features"] = json!({ "kvm-send": "on" });
+        device["theyAllow"] = json!(["kvm-send"]);
+        let mut desk = desk(Step::Where(other_one()), device);
+        desk.all["kvm"] = json!({ "state": "home", "neighbours": { "left": "b" } });
+        desk.follow();
+        assert!(matches!(&desk.open, Open::Pair(Step::Try(_))));
+    }
+
     #[test]
     fn a_request_does_not_replace_a_page_where_somebody_types() {
         let mut desk = desk(Step::Looking, asks("9B4F21C7"));
@@ -960,7 +983,7 @@ mod tests {
             // Somebody there was faster than we here.
             desk.all["kvm"]["neighbours"] = json!({ "left": "b" });
             desk.follow();
-            assert!(is(&desk, Step::There));
+            assert!(is(&desk, Step::Try));
         }
     }
 
@@ -1066,6 +1089,57 @@ mod tests {
         assert_eq!(line(&desk), "");
     }
 
+    /// Only its own page says it, quietly, and the button puts it there.
+    #[test]
+    fn a_place_that_only_the_other_side_knows_is_offered() {
+        let mut desk = beside_with(json!({ "kvm-send": "on" }));
+        desk.first()["offers"] = json!(["control"]);
+        desk.first()["theyAllow"] = json!(["kvm-send"]);
+        desk.all["features"] = json!({ "features": [{ "id": "kvm-send", "state": "on" }] });
+        let page = |desk: &Desk| {
+            view(&desk.known(), &Open::Device("b".into()))
+                .right
+                .said
+                .problem
+        };
+        let map = |desk: &Desk| {
+            let screen = view(&desk.known(), &Open::Map).devices;
+            let shelf = view(&desk.known(), &Open::Map).shelf;
+            let all = screen.into_iter().chain(shelf);
+            let it = all.into_iter().find(|s| s.id == "b").expect("on the map");
+            (it.line.to_string(), it.needs_you)
+        };
+        desk.all["kvm"] = json!({ "neighbours": {}, "told": { "b": "none" } });
+        let before = map(&desk);
+        assert_eq!(page(&desk).title, "");
+
+        desk.all["kvm"]["told"] = json!({ "b": "left" });
+        assert_eq!(map(&desk), before);
+        let offer = page(&desk);
+        assert!(!offer.press.main && offer.title == w::NO_PLACE);
+        assert!(
+            offer.text.ends_with(" says it is on the left."),
+            "{}",
+            offer.text
+        );
+        // Not while a pointer is away, not if this mouse may not go there, and not if nobody can place anything here.
+        for (path, value) in [
+            ("/kvm/state", json!("driving")),
+            ("/features/features/0/state", json!("locked")),
+            ("/devices/devices/0/features/kvm-send", json!("off")),
+        ] {
+            let all = desk.all.clone();
+            desk.all["kvm"]["state"] = json!("home");
+            *desk.all.pointer_mut(path).expect(path) = value;
+            assert_eq!(page(&desk).title, "", "{path}");
+            desk.all = all;
+        }
+        desk.open = Open::Device("b".into());
+        desk.act(offer.press.act, &offer.press.of);
+        assert_eq!(desk.tried, [("kvm", json!({ "places": { "left": "b" } }))]);
+        assert_eq!(page(&desk).title, "");
+    }
+
     /// Whoever reads it knows at once who says what, and the button says what it does.
     #[test]
     fn who_says_what_is_clear_in_all_directions() {
@@ -1102,31 +1176,57 @@ mod tests {
         }
     }
 
-    /// The other one may come over first. Then this page says how to get this computer back, and goes on after it.
+    /// Whoever goes over first, from here or from there: it works, and each side says how to get back.
     #[test]
-    fn a_guest_does_not_end_the_guide() {
-        let mut desk = beside_with(json!({ "kvm-send": "on", "kvm-receive": "on" }));
-        desk.first()["offers"] = json!(["control", "be-controlled"]);
-        desk.all["features"] = json!({ "features": [{ "id": "kvm-send", "state": "on" }] });
-        desk.open = Open::Pair(Step::Try(other_one()));
-        let title = |desk: &Desk| {
-            view(&desk.known(), &desk.shown())
-                .left
-                .said
-                .title
-                .to_string()
-        };
-        let kvm = |state: &str| json!({ "state": state, "device": "b", "neighbours": { "right": "b" }, "backend": "x11" });
-        for (state, says) in [("driven", w::DRIVEN), ("home", w::TRY)] {
+    fn the_first_crossing_is_the_end_on_both_sides() {
+        for (state, backend, title, way, button) in [
+            ("driving", "x11", w::you_are_on("MacBook"), w::COME_BACK, ""),
+            ("driven", "x11", w::is_here("MacBook"), w::DRIVEN_WHY, ""),
+            (
+                "driven",
+                "libei",
+                w::is_here("MacBook"),
+                w::DRIVEN_WAYLAND,
+                w::TURN_OFF,
+            ),
+        ] {
+            let mut desk = beside_with(json!({ "kvm-send": "on", "kvm-receive": "on" }));
+            desk.first()["offers"] = json!(["control", "be-controlled", "swap-control"]);
+            desk.first()["mac"] = json!(!cfg!(target_os = "macos"));
+            desk.first()["name"] = json!("MacBook");
+            desk.all["features"] = json!({ "features": [{ "id": "kvm-send", "state": "on" }] });
+            desk.open = Open::Pair(Step::Try(answers::other(&desk.all, "b")));
+            let kvm = |state: &str| json!({ "state": state, "device": "b", "neighbours": { "right": "b" }, "backend": backend });
+            desk.all["kvm"] = kvm("home");
+            desk.follow();
+            assert!(matches!(&desk.open, Open::Pair(Step::Try(_))));
+            // Another one is not it.
+            desk.all["kvm"] = kvm(state);
+            desk.all["kvm"]["device"] = json!("c");
+            desk.follow();
+            assert!(matches!(&desk.open, Open::Pair(Step::Try(_))));
+            // Also when it had come over before that page was there: then no other news comes.
+            desk.first()["theyAllow"] = json!(["kvm-send", "kvm-receive"]);
+            desk.open = Open::Pair(Step::There(answers::other(&desk.all, "b")));
             desk.all["kvm"] = kvm(state);
             desk.follow();
-            assert_eq!(title(&desk), says);
+            let page = view(&desk.known(), &desk.shown());
+            assert_eq!(
+                (&*page.right.said.title, &*page.right.said.text),
+                (&*title, way)
+            );
+            assert_eq!(page.left.said.title, w::TWO);
+            let buttons: Vec<_> = page.right.presses.iter().map(|p| p.text.as_str()).collect();
+            assert_eq!(
+                buttons,
+                [w::DONE, button]
+                    .into_iter()
+                    .filter(|b| !b.is_empty())
+                    .collect::<Vec<_>>()
+            );
+            let mut rows = page.left.lines.iter();
+            assert!(rows.any(|row| row.press.of == "swap-control on"), "{state}");
         }
-        desk.all["kvm"] = kvm("driving");
-        desk.follow();
-        assert!(desk.open == Open::Pair(Step::Worked(other_one())));
-        let right = view(&desk.known(), &desk.shown()).right.said;
-        assert_eq!(right.text, w::COME_BACK, "the way back");
     }
 
     /// A computer that may do this, and where it stands. The app knows of no connecting that was left.

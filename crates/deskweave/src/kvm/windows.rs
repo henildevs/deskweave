@@ -11,7 +11,10 @@ use std::time::{Duration, Instant};
 use log::warn;
 use tokio::task::JoinHandle;
 use windows_sys::Win32::Foundation::{LPARAM, POINT, RECT};
-use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
+use windows_sys::Win32::Graphics::Gdi::{
+    EnumDisplayMonitors, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MonitorFromPoint,
+};
+use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, GetKeyboardLayout, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE,
     KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MAPVK_VSC_TO_VK_EX,
@@ -197,6 +200,26 @@ pub(super) fn pointer() -> Option<(i32, i32)> {
     known.then_some((at.x, at.y))
 }
 
+/// Whether Windows can tell the scale of a screen. Asked when a pointer goes over: the library costs memory.
+pub(super) fn knows_scales() -> bool {
+    crate::windows_library::has_all(&["shcore.dll"], &[])
+}
+
+/// The scale of the screen at this place, see [`knows_scales`]. Windows moves its own pointer by so much more there.
+pub(super) fn scale_at((x, y): (i32, i32)) -> f64 {
+    let (mut dpi, mut same) = (0, 0);
+    // SAFETY: only numbers go over, and the two that are ours to write.
+    let result = unsafe {
+        let screen = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+        GetDpiForMonitor(screen, MDT_EFFECTIVE_DPI, &raw mut dpi, &raw mut same)
+    };
+    if result == 0 && dpi > 0 {
+        f64::from(dpi) / 96.0
+    } else {
+        1.0
+    }
+}
+
 /// The screens now, in real pixels: the programs say in their manifest that they know the scale of each. Asked anew
 /// each time, so that a screen that was moved or unplugged needs no handling.
 pub(super) fn screens() -> Vec<ScreenRect> {
@@ -244,6 +267,8 @@ pub struct WindowsBackend {
     caps_failed: Option<bool>,
     /// Only while another computer drives this one.
     pub watch: Option<Watch>,
+    /// What comes in counts scaled pixels.
+    pub is_scaled: bool,
 }
 
 /// Steps that Windows did not take.
@@ -316,8 +341,14 @@ impl WindowsBackend {
         let Some((x, y)) = pointer() else {
             return false;
         };
+        let scale = if self.is_scaled {
+            scale_at((x, y))
+        } else {
+            1.0
+        };
         let from = (f64::from(x) + self.part.0, f64::from(y) + self.part.1);
-        let to = walk(&screens(), from, (from.0 + dx, from.1 + dy));
+        let to = (from.0 + dx * scale, from.1 + dy * scale);
+        let to = walk(&screens(), from, to);
         let pixel = (to.0.floor(), to.1.floor());
         self.part = (to.0 - pixel.0, to.1 - pixel.1);
         let pixel = (pixel.0 as i32, pixel.1 as i32);

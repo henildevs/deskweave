@@ -344,7 +344,7 @@ in says so. Where something is changed but could not be saved, the answer has a 
 | `settings` | nothing or one of `name`, `colour`, `look`, `folder`, `icon`, `startAtLogin` | all settings (`control/settings.rs`) |
 | `clipboard` | [`sendConcealed`], [`show`] | the state of the clipboard, and with `show` its `text` |
 | `clipboard-picture` | | `last`, `bytes`, and then the picture, see above |
-| `kvm` | nothing or one of `place` (`device`, `edge`), `unplace`, `places`, `swapControl` | who drives whom, and where the computers stand (`control/kvm.rs`) |
+| `kvm` | nothing or one of `place` (`device`, `edge`), `unplace`, `places` | who drives whom, and where the computers stand (`control/kvm.rs`) |
 | `files` | [`cancel`: a number], [`folder`] | the transfers (`status` in `files/mod.rs`) |
 | `files-text` | | `text`, that a device shared last |
 | `send` | `id`, [`paths`], [`urls`], [`wait`] | `transfer`, its number. `wait`: true if the program says how it ends, false if it hears nothing of it. Else a pop-up does, unless the app is in front |
@@ -374,7 +374,7 @@ The milestone that first needs a library pins its exact version. These are the d
 | X.509 parsing | `rustls`, `x509-cert` | Public key from what rustls checks the signature with, subject CN with `x509-cert`; for pinning and the verification code |
 | Input capture and emulation | our own everywhere: on Wayland `zbus` and `reis` for GNOME and KDE, `wayland-client` with a virtual pointer and keyboard for sway and the like (plans 04e, 04f, 04g); `x11rb` on X11; `core-graphics` on macOS; `SendInput`, raw input and hooks on Windows, through `windows-sys` (plan 19) | X11 capture is missing upstream, so it is our own, with XFixes barriers and XInput 2 (plan 04b). |
 | Clipboard | Own backends on the daemon thread: `x11rb` (XFixes), `wayland-client` with ext/wlr data-control, `objc2-app-kit` on macOS. On Windows the calls of the system on a second thread, and `png` for bitmaps (plan 19) | `arboard` and `wl-clipboard-rs` start threads. GNOME's Mutter has no data-control, so GNOME uses the X11 backend through XWayland (plan 03). |
-| Notifications | `zbus`, straight to `org.freedesktop.Notifications` (Linux); none on macOS yet, although the app that they waited for is there since 0.1.0 | One version for the portals, the icon and this. `notify-rust` needs another one, so two D-Bus stacks, and pretends to be another app on macOS (plan 08). |
+| Notifications | our own connection to the session bus with the messages of `zbus` (plan 08), straight to `org.freedesktop.Notifications` (Linux); none on macOS yet, although the app that they waited for is there since 0.1.0 | One version for the portals, the icon and this. `notify-rust` needs another one, so two D-Bus stacks, and pretends to be another app on macOS (plan 08). |
 | Tray | our own `org.kde.StatusNotifierItem` and `com.canonical.dbusmenu` over `zbus` on Linux (plan 06d) | Inside `deskweaved`, on its thread. Can be turned off. `tray-icon` and `ksni` would bring a thread and more crates. On Windows `Shell_NotifyIconW`, from a hidden window on a second thread (plan 19). On a Mac `NSStatusItem` in a program of its own, because AppKit alone needs more memory than the daemon (plan 18b). |
 | Settings window | Slint, software renderer | Fallback if Intel macOS breaks: iced with tiny-skia |
 | Screen capture | `ashpd` + `pipewire` (Wayland), `x11rb` (X11), `screencapturekit` (macOS) | |
@@ -437,7 +437,7 @@ unless the plan says so.
 
 ## 11. Licence
 
-GPL-3.0-only, because parts still derive from TwinDesk (GPL-3.0-only), and the app uses Slint under that licence. New code is our own (`AGENTS.md`, issue #59). Every source file starts with
+GPL-3.0-only, because parts still derive from TwinDesk (GPL-3.0-only), and the app uses Slint under that licence. Parts of `pairing.rs`, `limits.rs`, `discovery.rs` and `link.rs` derive from KDE Connect (GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL). A file that derives from another program names it below its first line. New code is our own (`AGENTS.md`, issue #59). Every source file starts with
 `// SPDX-License-Identifier: GPL-3.0-only`. `deny.toml` keeps every dependency on a licence
 compatible with that. The window's font is under the SIL Open Font License; its source and licence
 stand in `crates/deskweave-ui/ui/font-license.txt`, which must go along with every package. `vendor/`
@@ -482,9 +482,13 @@ holds changed copies of other people's packages, each with its licence and the r
   until it is pressed on the other computer, the keypad sends arrows. If Weave is killed (`SIGKILL`) with a mouse button held, the button can stay pressed.
   The same if the right is taken away while the desktop stands still for longer than 2 s; what its socket has already still arrives if it goes on sooner. When the desktop ends, the app
   says so, and it stays off until `be-controlled` is allowed again or Weave starts.
-- **GNOME 46 can crash** when a keyboard layout is added or removed while another computer may control this one. That is an error of GNOME, also with other programs that
-  use its portal; 48, 50 and 51 do not have it (plan 04f). After a lock, and after Weave has ended, each new keyboard map can do it until
-  the user logs out: also other options of a layout, and the change to a fourth layout and back. Else changing between the layouts that are there is safe.
+- **GNOME 46 can crash** at a new keyboard map after a session that captured the input has ended, by a lock or with Weave, until the user logs out: when a layout is added
+  or removed, or an option changes, and at the change to a fourth layout and back, but not between two or three. While the session is open it is safe, and after a lock also
+  if only the permission to be controlled was in use. No order of our calls prevents it. That is an error of GNOME, with any program that captures through its portal;
+  48, 50 and 51 do not have it (plan 04f).
+  It can also crash when a screen goes or moves and the pointer's place is on no screen any more, if the pointer is on another computer then or was there before; after a
+  screen has gone, at the next window that opens. Weave's own question would be one, so it comes 10 s after somebody uses the mouse or the keyboard again (`Wait` in
+  `edge_portal.rs`), with the edges off meanwhile. Weave cannot always prevent the crash: not if only a key is pressed, or if another program opens a window first.
 - **Driving another computer (plan 04b):**
   - **How high the pointer goes over** is a number from 0 to 1 along the whole desktop, all screens together (`position` in `crossing.rs`), both ways.
     With our own capture on GNOME and KDE the portal tells it, and takes the place to come home to. On sway, labwc, KDE 5.27 and
@@ -562,8 +566,8 @@ holds changed copies of other people's packages, each with its licence and the r
     on GNOME from 50 on and on KDE Plasma 6, where the edges can be set again (`docs/plan/04e-own-capture.md`).
     **On GNOME 45 and 47 watching the edges is not possible** (plan 04g, step 2): 47 stands still when a second session begins. A GNOME that is newer than all that were tried is taken for the newest one.
     **Before GNOME 48** (tried on 46) a keyboard that comes anew is another layout, and the session goes on (a pointer that is away comes home, because the new keyboard says nothing before the next crossing); only a pointer that comes anew is another screen.
-    A session that is not needed any more is turned off (`Disable`) and not closed, and its connection stays as long as Weave runs, so that the layout can be changed
-    then. It cannot be used again. Each new one needs a yes of the user, so there are few: at most 28 KiB each here. While nobody is there the capture stays open: it shows no sign. Its edges stay set, too:
+    A session that is not needed any more is turned off (`Disable`) and not closed, and its connection stays until GNOME ends it, as at a lock, so that the layout can be changed
+    then. GNOME says a moment before that the capture is off, and that alone ends nothing. It cannot be used again. Each new one needs a yes of the user, so there are few: at most 28 KiB each here. While nobody is there the capture stays open: it shows no sign. Its edges stay set, too:
     after a list without edges a session takes nothing any more, also when they are set again (tried on 46, 0 of 30).
     On GNOME 51 a file or a text that is dragged to the edge can hang until the next click, with every way that was tried (`docs/plan/04g-own-capture-everywhere.md`).
   - **KDE Plasma 6 has our own capture** (plan 04g, step 1), through the same portal as GNOME. Plasma 6.3 does not say which edge the pointer touched, so it is the nearest one.

@@ -709,6 +709,8 @@ pub fn capabilities() -> Capabilities {
         label: None,
         colour: None,
         own_colour: None,
+        is_mac: None,
+        own_keys: true,
         last_seen: None,
         follows: false,
     };
@@ -743,6 +745,8 @@ pub fn save_device(
         label: None,
         colour: None,
         own_colour: None,
+        is_mac: None,
+        own_keys: true,
         last_seen: None,
         follows: false,
     };
