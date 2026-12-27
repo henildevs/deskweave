@@ -74,7 +74,8 @@ struct State {
     place: Option<(i32, i32)>,
     moved: bool,
     shape: Option<Shape>,
-    /// When somebody asked for something the last time.
+    /// When somebody asked for something the last time, or when something new came after all was fetched. Who sleeps until
+    /// the bell rings has asked long ago.
     asked: Instant,
     /// Nobody has, so the desktop draws nothing for us until somebody does.
     is_paused: bool,
@@ -123,6 +124,15 @@ impl Shared {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// For who fetches: nothing comes any more after the end.
+    fn lock_open(&self) -> Result<MutexGuard<'_, State>, End> {
+        let state = self.lock();
+        match &state.end {
+            Some(end) => Err(end.clone()),
+            None => Ok(state),
+        }
+    }
+
     fn ring(&self) {
         // It cannot be full: nobody rings so often.
         let _ = (&self.bell).write(&1_u64.to_ne_bytes());
@@ -148,6 +158,10 @@ impl Shared {
 impl State {
     /// Takes over what is in it. Gives back the buffer that is not needed any more.
     fn take(&mut self, new: New) -> Option<Number> {
+        // While it is paused only a person who looks counts, and no picture that was on its way.
+        if !self.is_paused && self.waits_since().is_none() {
+            self.asked = Instant::now();
+        }
         if let Some(pointer) = new.pointer {
             self.moved |= pointer.place != self.place;
             self.place = pointer.place;
@@ -258,10 +272,7 @@ impl Portal {
     /// Waits for nothing. The last call before each wait for the descriptor.
     pub fn news(&mut self) -> Result<News, End> {
         self.shared.silence();
-        let mut state = self.shared.lock();
-        if let Some(end) = state.end.take() {
-            return Err(end);
-        }
+        let mut state = self.shared.lock_open()?;
         state.asked = Instant::now();
         Ok(News {
             picture: state.waits.is_some(),
@@ -273,17 +284,14 @@ impl Portal {
     /// The newest picture, and where it is different from the one before. Without news it is the same one again, until the next
     /// one is wanted.
     pub fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
-        let mut state = self.shared.lock();
+        let mut state = self.shared.lock_open()?;
         // What `news` promised was thrown away if nobody came for it in time. Then the desktop has to draw again.
         while self.here.is_none() && state.waits.is_none() {
-            if let Some(end) = state.end.take() {
-                return Err(end);
-            }
             state.asked = Instant::now();
             self.shared.wake.notify_one();
             drop(state);
             self.shared.wait(NOBODY / 2);
-            state = self.shared.lock();
+            state = self.shared.lock_open()?;
         }
         self.changes.clear();
         if let Some(new) = state.waits.take() {
@@ -318,7 +326,7 @@ impl Portal {
     }
 
     pub fn pointer(&mut self) -> Result<Pointer, End> {
-        let mut state = self.shared.lock();
+        let mut state = self.shared.lock_open()?;
         (state.asked, state.moved) = (Instant::now(), false);
         let place = state.place.zip(state.size).and_then(|((x, y), size)| {
             let on = |at: i32, all: u16| u16::try_from(at).ok().filter(|at| *at < all);
@@ -584,8 +592,7 @@ fn reason_in(message: &Message, portal: &str, session: &str) -> Option<End> {
             .deserialize::<bool>()
             .ok()?
             .then_some(End::Locked),
-        // Any change of any display. GNOME goes on also when the one that is shown was switched off, and our stream has to go
-        // before it draws the next picture for us (tried with GNOME 46).
+        // Any change of any display: the picture could be of something else then.
         "MonitorsChanged" => Some(End::Gone),
         _ => None,
     }

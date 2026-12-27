@@ -187,7 +187,16 @@ async fn begins(
     let mut wish = Ask {
         always,
         token: token.map(ToOwned::to_owned),
-        tell: Box::new(move |what| told.say(format!("{what:?}"))),
+        tell: Box::new(move |what| {
+            let shown = format!("{what:?}");
+            match what {
+                Told::Token(token) => {
+                    assert_eq!(shown, "Token", "it is a secret");
+                    told.say(format!("Token({token:?})"));
+                }
+                _ => told.say(shown),
+            }
+        }),
     };
     let (bus, _there) = desktop(desk.clone()).await;
     let begun = begin(bus, &mut wish).await.map(|(session, _)| {
@@ -453,8 +462,37 @@ fn a_picture_that_is_fetched_too_late_comes_again() {
     });
     assert!(portal.grab().is_ok());
     desktop.join().expect("no panic");
-    // And the end comes through, too.
-    portal.want_picture();
+}
+
+#[test]
+fn nothing_comes_after_the_end() {
+    let shared = Arc::new(Shared::new().expect("a bell"));
+    let mut portal = looks(&shared);
+    shared.lock().take(New::black(0, SMALL, None));
+    assert!(portal.grab().is_ok());
+    shared.lock().take(New::black(1, SMALL, None));
     shared.lock().end = Some(End::Locked);
-    assert!(matches!(portal.grab(), Err(End::Locked)));
+    for _ in 0..2 {
+        assert!(matches!(portal.news(), Err(End::Locked)));
+        assert!(matches!(portal.grab(), Err(End::Locked)));
+        assert!(matches!(portal.pointer(), Err(End::Locked)));
+        portal.want_picture();
+    }
+}
+
+#[test]
+fn who_sleeps_until_the_bell_rings_is_not_nobody() {
+    let shared = Shared::new().expect("a bell");
+    let mut state = shared.lock();
+    let long_ago = Instant::now().checked_sub(NOBODY * 9).expect("a time");
+    let new = || New::black(0, SMALL, None);
+    state.asked = long_ago;
+    state.take(new());
+    let first = state.asked;
+    assert!(first > long_ago, "it counts from the first one");
+    state.take(new());
+    assert_eq!(state.asked, first, "and not from the others");
+    (state.waits, state.is_paused, state.asked) = (None, true, long_ago);
+    state.take(new());
+    assert_eq!(state.asked, long_ago, "one that was on its way");
 }

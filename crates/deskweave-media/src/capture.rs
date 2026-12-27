@@ -31,7 +31,7 @@ const LARGEST_POINTER: u16 = 384;
 pub struct NotThere(pub String);
 
 /// What the desktop does while the capture begins.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub enum Told {
     /// It may ask the person now, or has its answer.
     Asks(bool),
@@ -41,6 +41,17 @@ pub enum Told {
     /// The capture is over. The next `news()` says the same, but whoever fetches the pictures may be waiting for something else.
     /// Not each desktop tells it.
     Ended(End),
+}
+
+/// Without the token, so that it gets into no log.
+impl std::fmt::Debug for Told {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Asks(asks) => f.debug_tuple("Asks").field(asks).finish(),
+            Self::Token(_) => f.write_str("Token"),
+            Self::Ended(end) => f.debug_tuple("Ended").field(end).finish(),
+        }
+    }
 }
 
 /// How the capture begins on a desktop that asks the person itself.
