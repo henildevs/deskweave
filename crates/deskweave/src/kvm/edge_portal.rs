@@ -33,8 +33,7 @@ use super::remote_desktop::Token;
 use super::wayland_capture::{Input, Told};
 use crate::dbus::{self, BUS_NAME, Problem};
 use crate::features::Reason;
-use crate::task::spawn;
-use crate::task::wait_deadline;
+use crate::task::{spawn, wait_deadline};
 
 /// For each question that needs no answer of the user. The first one may have to start the portal.
 pub(super) const CALL: Duration = Duration::from_secs(10);

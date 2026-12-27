@@ -1446,7 +1446,7 @@ mod tests {
     use crate::trust::tests::device;
 
     const ID: &str = "0123456789abcdef0123456789abcdef";
-    /// An address that each computer has, and one of the examples in books, which none has.
+    /// One of the examples in books, which no computer has.
     const NOWHERE: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 1716);
 
     #[cfg(feature = "clipboard")]
