@@ -4,6 +4,7 @@
 //! (`docs/plan/11-screen.md`), and the words that the app draws for it. One line of JSON for each message.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
@@ -76,7 +77,7 @@ pub fn are_whole(words: &Words) -> bool {
 }
 
 /// To the program. The first line is `Show` or `View`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum ToMedia {
     Show {
@@ -110,7 +111,7 @@ pub enum ToMedia {
 }
 
 /// From the program.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "say", rename_all = "snake_case")]
 pub enum FromMedia {
     /// Its public key for this one time. The first line.
@@ -125,6 +126,31 @@ pub enum FromMedia {
     Drawing,
     /// One of [`ENDS`].
     Ended { why: String },
+}
+
+/// Only which line it is: whoever has the token could take pictures without a question, so it is in no log.
+impl fmt::Debug for ToMedia {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Show { .. } => "Show",
+            Self::View { .. } => "View",
+            Self::Peer { .. } => "Peer",
+            Self::Stop => "Stop",
+        })
+    }
+}
+
+impl fmt::Debug for FromMedia {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Key { .. } => "Key",
+            Self::Connected => "Connected",
+            Self::Desktop { .. } => "Desktop",
+            Self::Token { .. } => "Token",
+            Self::Drawing => "Drawing",
+            Self::Ended { .. } => "Ended",
+        })
+    }
 }
 
 impl FromMedia {
@@ -209,6 +235,14 @@ mod tests {
             );
         }
         assert!(view(r#""dark":1,"#).is_err());
+        let show = r#"{"do":"show","always":true,"token":"abc","socket":3}"#;
+        let show = serde_json::from_str::<ToMedia>(show).expect("a line");
+        let token = FromMedia::read(br#"{"say":"token","token":"abc"}"#).expect("a line");
+        assert_eq!(
+            format!("{show:?} {token:?}"),
+            "Show Token",
+            "it is in no log"
+        );
         for line in [
             r#"{"say":"key","key":"QUJD"}"#,
             r#"{"say":"connected"}"#,
