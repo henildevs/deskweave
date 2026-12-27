@@ -7,8 +7,9 @@ use std::io::ErrorKind;
 use std::os::fd::{AsFd as _, OwnedFd};
 use std::time::{Duration, Instant};
 
+use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
-use wayland_client::backend::WaylandError;
+use wayland_client::backend::{ReadEventsGuard, WaylandError};
 use wayland_client::protocol::wl_output::{self, WlOutput};
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle};
@@ -40,7 +41,7 @@ impl Displays {
         connection.display().get_registry(&queue.handle(), ());
         let socket = connection.as_fd().try_clone_to_owned().ok()?;
         // SAFETY: it owns the socket, and nobody takes it out.
-        let socket = unsafe { AsyncFd::register(socket) };
+        let socket = unsafe { AsyncFd::register_with_interest(socket, Interest::READABLE) };
         let mut displays = Self {
             queue,
             seen: Seen(Vec::new()),
@@ -52,19 +53,20 @@ impl Displays {
 
     /// Only who listens all the time knows when a display went.
     pub async fn listen(&mut self) -> ! {
-        while self.queue.dispatch_pending(&mut self.seen).is_ok() && self.queue.flush().is_ok() {
-            let Some(reads) = self.queue.prepare_read() else {
-                continue;
-            };
-            match reads.read() {
-                Ok(_) => {}
-                Err(WaylandError::Io(e)) if e.kind() == ErrorKind::WouldBlock => {
-                    match self.socket.readable().await {
-                        Ok(mut ready) => ready.clear_ready(),
-                        Err(_) => break,
-                    }
+        while let Ok(events) = self.queue.dispatch_pending(&mut self.seen)
+            && self.queue.flush().is_ok()
+        {
+            // Not each version of the library says it when there was nothing to read.
+            if events == 0 {
+                match self.socket.readable().await {
+                    Ok(mut ready) => ready.clear_ready(),
+                    Err(_) => break,
                 }
-                Err(_) => break,
+            }
+            match self.queue.prepare_read().map(ReadEventsGuard::read) {
+                None | Some(Ok(_)) => {}
+                Some(Err(WaylandError::Io(e))) if e.kind() == ErrorKind::WouldBlock => {}
+                Some(Err(_)) => break,
             }
         }
         std::future::pending().await
