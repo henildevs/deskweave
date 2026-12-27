@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The desktop tests on the newest desktops, in a container: GNOME, and sway. KDE has a script of its own, which always uses
 # the newest one. Usage: newest-desktops.sh gnome <folder of the programs>, or
-#   newest-desktops.sh sway <target/debug, with the tests in it as `clipboard`, `kvm`, `kvm_capture` and `icon`>. Needs Docker.
+#   newest-desktops.sh sway <target/debug, with the tests in it as `clipboard`, `kvm`, `kvm_capture`, `icon` and `deskweave_media`>. Needs Docker.
 set -euo pipefail
 # shellcheck source=scripts/fedora.sh
 . "$(dirname "$0")/fedora.sh"
@@ -39,12 +39,13 @@ useradd -m tester
 # The tests are built already, and there is no cargo here.
 cat > /usr/local/bin/cargo <<'X'
 #!/usr/bin/env bash
-# cargo test [--test <name>]... [filter] [-- <options>]
+# cargo test [--lib] [--test <name>]... [filter] [-- <options>]
 tests=() rest=()
 while (($#)); do
   case $1 in
     --no-run) exit ;;
     --test) tests+=("$2"); shift ;;
+    --lib) tests+=(deskweave_media) ;;
     -p) shift ;;
     test | --locked) ;;
     --) rest+=("${@:2}"); break ;;
