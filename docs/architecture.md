@@ -37,16 +37,13 @@ Minimum toolchain: Rust 1.101.0, pinned in `rust-toolchain.toml`.
 | `deskweave` | `crates/deskweave` | When run | Command-line control. Talks to the daemon over the control socket. |
 | `deskweave-ui` | `crates/deskweave-ui` | Only while the window is open | Slint UI, always built by itself (`-p deskweave-ui`). Exits when the window closes. Talks to the daemon over the control socket. |
 | `deskweave-icon` | `crates/deskweave` | Only on a Mac, while the icon is on (plan 18b) | The W in the menu bar and its menu. Started by the daemon. |
-| `deskweaved picture` | `crates/deskweave` (plan 11, not built yet) | Only while somebody looks at a screen, on both computers | The same file, started once more: capture, tiles, and the connection for the pictures. One process per session. |
-| `deskweave-ui` for a view | `crates/deskweave-ui` (plan 11, not built yet) | Only while this computer looks at another one | Shows the picture. No network, no keys. |
-| `deskweave-media` | `crates/deskweave-media` (later) | Only during a phone view | Codecs that nothing else needs. |
+| `deskweave-media` | `crates/deskweave-media` (plan 11, not built yet) | Only while somebody looks at a screen, on both computers; later also for a phone view | Takes the picture on one side and shows it on the other, with the connection between the two. One process per session. Started by the daemon. |
 
 Rules:
-- Heavy libraries (Slint, codecs) are **never linked into `deskweaved`**. That is
-  why the UI is a separate crate and binary. What a picture needs from the system (PipeWire, ScreenCaptureKit,
-  Direct3D) is loaded by its own process when it needs it.
-- The UI talks to the daemon over the control socket (section 6). Neither it nor a process for a picture
-  holds a key of the device. A `picture` process makes a key of its own for one session (plan 11).
+- Heavy libraries (Slint, QUIC, screen capture) are **never linked into `deskweaved`**. That is
+  why the UI and media are separate crates and binaries.
+- The UI talks to the daemon over the control socket (section 6), media over a private line. They hold
+  no keys of the device. Media makes a key of its own for each session (plan 11).
 - A program that people start uses the control socket. One that the daemon starts for one job gets a
   private line as its input and output, with one line of JSON for each message, and ends with it.
 - On a Mac, what the daemon starts counts as Weave: the icon has the permission of the daemon to move the
@@ -382,8 +379,8 @@ The milestone that first needs a library pins its exact version. These are the d
 | Tray | our own `org.kde.StatusNotifierItem` and `com.canonical.dbusmenu` over `zbus` on Linux (plan 06d) | Inside `deskweaved`, on its thread. Can be turned off. `tray-icon` and `ksni` would bring a thread and more crates. On Windows `Shell_NotifyIconW`, from a hidden window on a second thread (plan 19). On a Mac `NSStatusItem` in a program of its own, because AppKit alone needs more memory than the daemon (plan 18b). |
 | Settings window | Slint, software renderer | Fallback if Intel macOS breaks: iced with tiny-skia |
 | Screen capture | `x11rb` (X11), `wayland-client` (sway and the like), the portal over `zbus` with PipeWire loaded at runtime (GNOME, KDE), ScreenCaptureKit through `objc2` (macOS), Windows.Graphics.Capture | Plan 11 |
-| Pictures of a screen | our own changed tiles without loss, `lz4_flex` | Text stays exact, and there is no system library. H.264 only by the graphics card and later; none in software, no FFmpeg (plan 11) |
-| Way of the pictures | TLS 1.3 over TCP, as for files | `quinn` if real networks need it. `str0m` was the slowest in a trial and adds 3.4 MB (plan 11) |
+| Pictures of a screen | our own changed tiles without loss, `lz4_flex` (not 1.0.0, which is a few days old; at least the version with the repair of RUSTSEC-2026-0041) | Text stays exact, and there is no system library. H.264 only by the graphics card and later; none in software, no FFmpeg (plan 11) |
+| Way of the pictures | QUIC with `quinn`, `rustls` and `ring` | Heals losses where TCP stands still. Only in `deskweave-media`. `str0m` was the slowest in a trial and adds 3.4 MB (plan 11) |
 | Showing a screen | `winit` + `softbuffer` | A fifth of the processor time of Slint (plan 11) |
 | Audio | `cpal` + `opus` | |
 | Phone screen and apps | `adb_client` + bundled, pinned `scrcpy-server`; bundled `adb` only for wireless-debugging pairing | |
