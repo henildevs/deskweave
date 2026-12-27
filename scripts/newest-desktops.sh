@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The desktop tests on the newest desktops, in a container: GNOME, and sway. KDE has a script of its own, which always uses
 # the newest one. Usage: newest-desktops.sh gnome <folder of the programs>, or
-#   newest-desktops.sh sway <target/debug, with the tests in it as `clipboard`, `kvm`, `kvm_capture`, `icon` and `deskweave_media`>. Needs Docker.
+#   newest-desktops.sh sway <target/debug, with the programs, and the tests as `clipboard`, `kvm`, `kvm_capture`, `icon`, `deskweave_media` and `session`>. Needs Docker.
 set -euo pipefail
 # shellcheck source=scripts/fedora.sh
 . "$(dirname "$0")/fedora.sh"
@@ -33,7 +33,7 @@ if [[ $2 == gnome ]]; then
   exec runuser -u tester -- /scripts/gnome-desktop-test.sh /weave
 fi
 install sway labwc wlr-randr swaylock wl-clipboard dbus-daemon xorg-x11-server-Xvfb xclip xdotool setxkbmap xrandr xsetroot xprop xwininfo xterm procps-ng findutils util-linux \
-  shadow-utils mesa-dri-drivers xkeyboard-config
+  shadow-utils mesa-dri-drivers xkeyboard-config libxkbcommon-x11 libXcursor libXi
 rpm -q sway labwc wl-clipboard
 useradd -m tester
 # The tests are built already, and there is no cargo here.
