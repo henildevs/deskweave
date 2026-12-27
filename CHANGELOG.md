@@ -1,5 +1,12 @@
 # What is new in Weave
 
+## Next
+
+**On Linux with X11**
+
+- While the display of a computer stands still, your other devices and your files there go on at once. Before, everything waited for up to 5 seconds. And a
+  picture that came meanwhile and got lost can be sent again.
+
 ## 0.3.0
 
 **The same keys on a Mac and a PC**
