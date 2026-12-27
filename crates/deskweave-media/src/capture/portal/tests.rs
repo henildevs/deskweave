@@ -113,8 +113,9 @@ impl Desk {
             }
             "Start" => {
                 self.say("start");
-                let size = Options::from([("size", Value::from((1280, 720)))]);
-                let mut results = Options::from([("streams", vec![(42_u32, size)].into())]);
+                let size = Value::from((1280, 720));
+                let shown = Options::from([("size", size), ("mapping_id", "DP-1".into())]);
+                let mut results = Options::from([("streams", vec![(42_u32, shown)].into())]);
                 results.extend(self.token.map(|token| ("restore_token", token.into())));
                 (nothing, request("start", self.code, results))
             }
@@ -185,9 +186,11 @@ async fn begins(
         tell: Box::new(move |what| told.say(format!("{what:?}"))),
     };
     let (bus, _there) = desktop(desk.clone()).await;
-    let begun = begin(bus, &mut wish).await.map(|(session, _, node)| {
-        assert_eq!((session.path.as_str(), node), (SESSION, 42));
-        assert_eq!(session.logical, Some((1280, 720)));
+    let begun = begin(bus, &mut wish).await.map(|(session, _)| {
+        let shown = session.shown;
+        assert_eq!((session.path.as_str(), shown.node), (SESSION, 42));
+        assert_eq!(shown.logical, Some((1280, 720)));
+        assert_eq!(shown.name.as_deref(), Some("DP-1"));
     });
     let mut log = desk.log.lock().expect("a log").clone();
     log.retain(|one| one != "GetActive");

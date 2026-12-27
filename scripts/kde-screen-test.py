@@ -120,6 +120,13 @@ def main():
     display("Virtual-1.enable")
     time.sleep(1)
     look = begins(token)
+    display("Virtual-1.disable")  # the other one
+    wait("sign", sign)
+    stop_at_the_sign()
+    check("a stop is a stop, also when another display has just gone", look.says("end Stopped"), look.lines[-3:])
+    display("Virtual-1.enable")
+    time.sleep(1)
+    look = begins(token)
     display("Virtual-0.disable")
     check("a display that goes is not a stop", look.says("end Gone"), look.lines[-3:])
     display("Virtual-0.enable")

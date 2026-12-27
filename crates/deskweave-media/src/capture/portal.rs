@@ -320,12 +320,21 @@ impl Drop for Portal {
     }
 }
 
+/// The display that the person has chosen.
+struct Shown {
+    /// The number of its pictures at PipeWire.
+    node: u32,
+    logical: Logical,
+    /// As it is called on Wayland, if the desktop says it (KDE, since 2026).
+    name: Option<String>,
+}
+
 /// A session that the desktop has said yes to.
 struct Session {
     bus: dbus::Connection,
     portal: String,
     path: OwnedObjectPath,
-    logical: Logical,
+    shown: Shown,
 }
 
 async fn work(mut wish: Ask, shared: &Shared, tell: &mpsc::Sender<Result<Logical, NotOpen>>) {
@@ -336,16 +345,25 @@ async fn work(mut wish: Ask, shared: &Shared, tell: &mpsc::Sender<Result<Logical
         Err(e) => return drop(tell.send(Err(e))),
     };
     shared.lock().asked = Instant::now();
-    if tell.send(Ok(session.logical)).is_err() {
+    if tell.send(Ok(session.shown.logical)).is_err() {
         return;
     }
     let Session {
         mut bus,
         portal,
         path,
-        ..
+        shown,
     } = session;
-    let end = run(&mut bus, &portal, &path, stream, shared).await;
+    let listen = async {
+        match &mut displays {
+            Some(displays) => displays.listen().await,
+            None => std::future::pending().await,
+        }
+    };
+    let end = tokio::select! {
+        end = run(&mut bus, &portal, &path, stream, shared) => end,
+        never = listen => never,
+    };
     if let Err(mut end) = end {
         if !matches!(end, End::Locked | End::Gone) {
             end = reason(&mut bus, &portal, &path, end).await;
@@ -354,7 +372,7 @@ async fn work(mut wish: Ask, shared: &Shared, tell: &mpsc::Sender<Result<Logical
         if matches!(end, End::Stopped) && has_hung_up(&pipewire) {
             end = broken("PipeWire has ended");
         } else if matches!(end, End::Stopped)
-            && displays.as_mut().is_some_and(Displays::has_lost_one)
+            && displays.is_some_and(|mut all| all.has_just_lost(shown.name.as_deref()))
         {
             end = End::Gone;
         }
@@ -389,9 +407,10 @@ async fn open(wish: &mut Ask) -> Result<(Session, Stream, OwnedFd), NotOpen> {
     // First, so that nobody is asked for nothing.
     let pipewire = PipeWire::find()?;
     let bus = dbus::connect(&dbus::bus_path()?).await?;
-    let (session, file, node) = begin(bus, wish).await?;
+    let (session, file) = begin(bus, wish).await?;
     let connection = file.try_clone().map_err(text)?;
-    Ok((session, pipewire.stream(file, node)?, connection))
+    let stream = pipewire.stream(file, session.shown.node)?;
+    Ok((session, stream, connection))
 }
 
 /// KDE, and a GNOME that is new enough. On older GNOME the desktop draws the pointer into the picture, and also where nobody says
@@ -423,10 +442,7 @@ async fn is_beside(bus: &mut dbus::Connection) -> bool {
 }
 
 /// All that the desktop has to say yes to. Also gives the way to PipeWire, and the number of the pictures there.
-async fn begin(
-    mut bus: dbus::Connection,
-    wish: &mut Ask,
-) -> Result<(Session, OwnedFd, u32), NotOpen> {
+async fn begin(mut bus: dbus::Connection, wish: &mut Ask) -> Result<(Session, OwnedFd), NotOpen> {
     let portal = find_portal(&mut bus).await?;
     for own in [GNOME, KDE] {
         watch_name(&mut bus, own).await?;
@@ -487,7 +503,7 @@ async fn begin(
         let token = token.filter(|token| remembers && is_token(token));
         (wish.tell)(Told::Token(token.unwrap_or_default()));
     }
-    let (node, logical) = stream_in(&mut started).ok_or("the desktop gave no display")?;
+    let shown = shown_in(&mut started).ok_or("the desktop gave no display")?;
     let options = &(&path, Options::new());
     let remote = call(&portal, PATH, CAST, "OpenPipeWireRemote", options);
     let remote = ask(&mut bus, &remote, CALL).await?.body();
@@ -498,9 +514,9 @@ async fn begin(
         bus,
         portal,
         path,
-        logical,
+        shown,
     };
-    Ok((session, remote.into(), node))
+    Ok((session, remote.into()))
 }
 
 /// Nothing begins while it is locked, or while the desktop does not say it. Not each desktop knows.
@@ -582,8 +598,7 @@ fn is_token(token: &str) -> bool {
     (1..=LONGEST_TOKEN).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_graphic())
 }
 
-/// The number of the pictures at PipeWire, and how large the display is for programs.
-fn stream_in(started: &mut Results) -> Option<(u32, Logical)> {
+fn shown_in(started: &mut Results) -> Option<Shown> {
     let Value::Array(streams) = Value::from(started.remove("streams")?) else {
         return None;
     };
@@ -593,12 +608,18 @@ fn stream_in(started: &mut Results) -> Option<(u32, Logical)> {
     let [Value::U32(node), Value::Dict(more)] = stream.fields() else {
         return None;
     };
-    let size = more.iter().find(|(name, _)| **name == Value::from("size"));
-    let size = size.and_then(|(_, size)| match size {
-        Value::Value(size) => <(i32, i32)>::try_from(&**size).ok(),
-        _ => None,
-    });
-    Some((*node, size))
+    let said = |what: &str| {
+        let (_, said) = more.iter().find(|(name, _)| **name == Value::from(what))?;
+        match said {
+            Value::Value(said) => said.try_clone().ok(),
+            _ => None,
+        }
+    };
+    Some(Shown {
+        node: *node,
+        logical: said("size").and_then(|size| size.try_into().ok()),
+        name: said("mapping_id").and_then(|name| name.try_into().ok()),
+    })
 }
 
 /// Until nobody needs it any more, or the desktop ends it.
