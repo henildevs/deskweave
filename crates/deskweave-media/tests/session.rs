@@ -320,6 +320,8 @@ async fn it_ends_also_while_it_waits_for_a_picture() {
         introduce(&mut show, &mut view, port).await;
         are_connected(&mut show, &mut view).await;
         tokio::time::sleep(SECOND).await;
+        // It waits for the second one now.
+        assert!(view.seen().iter().all(|line| number(line) == Some(1)));
         let mut limit = SECOND;
         match how {
             "stop" => show.tell(&ToMedia::Stop).await,
@@ -330,9 +332,7 @@ async fn it_ends_also_while_it_waits_for_a_picture() {
                 limit = 12 * SECOND;
             }
         }
-        let since = Instant::now();
         show.is_gone_within(limit).await;
-        println!("{how}: {:?}", since.elapsed());
     }
 }
 
