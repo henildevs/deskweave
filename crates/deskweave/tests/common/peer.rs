@@ -295,6 +295,53 @@ impl RawLinkPeer {
         self.connect_again(daemon);
     }
 
+    pub fn offer_payload(
+        &self,
+        filename: &str,
+        bytes: Vec<u8>,
+        port: u16,
+    ) -> thread::JoinHandle<()> {
+        let (server, go_on) = self.offer_slow_payload(filename, bytes, port);
+        go_on.send(()).expect("the server waits");
+        server
+    }
+
+    /// Returns when the daemon is fetching it. The last byte goes out only when it is told to, and
+    /// never if the sender is dropped.
+    pub fn offer_slow_payload(
+        &self,
+        filename: &str,
+        bytes: Vec<u8>,
+        port: u16,
+    ) -> (thread::JoinHandle<()>, std::sync::mpsc::Sender<()>) {
+        use std::io::Write as _;
+
+        let (go_on, wait) = std::sync::mpsc::channel();
+        let (is_coming, comes) = std::sync::mpsc::channel();
+        let listener =
+            std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).expect("bind");
+        let (cert, key) = (self.cert_der.clone(), self.key_der.clone_key());
+        let size = bytes.len();
+        let h = thread::spawn(move || {
+            let call = listener.accept().expect("accept daemon").0;
+            let mut tls = answer_as(call, cert, key);
+            let (last, first) = bytes.split_last().expect("not empty");
+            tls.write_all(first).expect("write payload");
+            tls.flush().expect("flush payload");
+            is_coming.send(()).expect("somebody waits");
+            if wait.recv().is_ok() {
+                tls.write_all(&[*last]).expect("write the last byte");
+            }
+            tls.conn.send_close_notify();
+            let _ = tls.flush(); // the daemon hangs up as soon as it has the last byte
+        });
+        let mut pkt = Packet::clipboard_file(filename);
+        pkt.with_payload_info(size as u64, port);
+        self.send(&pkt);
+        comes.recv().expect("the daemon fetches it");
+        (h, go_on)
+    }
+
     /// The same device on a new link. The daemon takes one call in 500 ms.
     pub fn connect_again(&mut self, daemon: &DaemonGuard) {
         self.hang_up();

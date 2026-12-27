@@ -617,8 +617,9 @@ fn put(backend: &mut ClipboardBackend, sync: &RefCell<clipboard::Sync>, cmd: Cli
         sync.sync_enabled() && (!is_image || sync.images_enabled())
     };
     if backend.has_ended() {
-        // So the same text can be sent again.
-        sync.borrow_mut().last = None;
+        // So the same text or picture can be sent again.
+        let mut sync = sync.borrow_mut();
+        (sync.last, sync.last_image) = (None, None);
         return;
     }
     if !is_on {
