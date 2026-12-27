@@ -136,7 +136,8 @@ pub fn sent(to: &str, dropped: &Dropped) -> (String, String) {
         Some("folder_too_big") => "The folder is too big.",
         Some("too_much_open") => "Too much is open on this computer. Try again in a moment.",
         Some("peer_refused") => "It does not take files from here.",
-        Some("broken_off" | "not_taken" | "timeout") => BROKEN_OFF,
+        Some("broken_off" | "not_taken") => BROKEN_OFF,
+        Some("timeout") => "It took too long. Try again.",
         Some("unanswered") => "The connection broke off before the last answer.",
         Some("stopped_there") => "It was stopped there, or could not be saved.",
         Some("changed") => "A file has changed meanwhile.",
@@ -361,6 +362,7 @@ pub mod tests {
             ("is_folder", "It does not take folders."),
             ("too_many", "There were too many at once."),
             ("not_connected", "It is not connected."),
+            ("timeout", "It took too long. Try again."),
         ] {
             ours.error = Some(Reason::new(why, "x"));
             let body = format!("To Studio. {body}");

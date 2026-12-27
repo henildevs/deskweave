@@ -216,7 +216,7 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   the keepalive starts after 1 s instead of 30). A "no" ends the link. Silence ends it as late as always, so a phone that sleeps or a slow
   network loses nothing. While data of ours waits for an answer the system does not ask, it sends that data again. And every paired device without a link is called.
   An adapter of a container or a VPN does not count, unless the user has entered addresses of his own (`announceTo` in `config.json`), as they can lie
-  behind it. On Linux the kernel names the adapter of each event. Windows and macOS do not tell us, so there we wait for 3 more quiet
+  behind it. An address that the router renews does not count either. On Linux the kernel names the adapter of each event. Windows and macOS do not tell us, so there we wait for 3 more quiet
   seconds when our list of addresses is still the same, and then ask.
   A link always hears the device and its own end, also while the device takes nothing of what we write (`carry` in
   `link.rs`). What was said before the end gets one more second. The time limit for writing is as long as Linux waits by itself, so that
@@ -225,7 +225,9 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
 - **Who calls whom.** A call is an announcement to this one address, and 0.3 s later a TCP connection of ours (`call_device`), because a device
   that believes in a dead link does not listen to announcements, but a new link with the right key takes the place of the old one.
   When the link of a paired device broke, we call at once and after about 2, 14, 38, 62 and 74 s, until it is back (`LOST_CALLS`). When the
-  device ended it itself, or the link had lived for less than 2 s, our first call comes after 2 s. We also call who is missing when the app opens; when something is copied, the computers that may get it, but
+  device ended it itself, or the link had lived for less than 2 s, our first call comes after 2 s. When we ended it, because somebody changed
+  here what the device may do, we announce ourselves after 1.1 s, and the same calls follow until it is back: a device that has not noticed
+  the end yet does not listen, and a firewall here can stop its own calls. We also call who is missing when the app opens; when something is copied, the computers that may get it, but
   no phone (on a Mac only while another device is connected that gets the clipboard: macOS does not tell of a copy, and nobody
   looks for one then); and when a file is to go to a device, that one. At most every 5 s each. Otherwise nobody is called, and nothing runs on a clock, with one
   exception (`missing.rs`): a break in the middle of the network can be over without anybody noticing. So a computer whose link broke
@@ -372,7 +374,7 @@ The milestone that first needs a library pins its exact version. These are the d
 | X.509 parsing | `rustls`, `x509-cert` | Public key from what rustls checks the signature with, subject CN with `x509-cert`; for pinning and the verification code |
 | Input capture and emulation | our own everywhere: on Wayland `zbus` and `reis` for GNOME and KDE, `wayland-client` with a virtual pointer and keyboard for sway and the like (plans 04e, 04f, 04g); `x11rb` on X11; `core-graphics` on macOS; `SendInput`, raw input and hooks on Windows, through `windows-sys` (plan 19) | X11 capture is missing upstream, so it is our own, with XFixes barriers and XInput 2 (plan 04b). |
 | Clipboard | Own backends on the daemon thread: `x11rb` (XFixes), `wayland-client` with ext/wlr data-control, `objc2-app-kit` on macOS. On Windows the calls of the system on a second thread, and `png` for bitmaps (plan 19) | `arboard` and `wl-clipboard-rs` start threads. GNOME's Mutter has no data-control, so GNOME uses the X11 backend through XWayland (plan 03). |
-| Notifications | `zbus`, straight to `org.freedesktop.Notifications` (Linux); none on macOS yet, although the app that they waited for is there since 0.1.0 | One version for the portals, the icon and this. `notify-rust` needs another one, so two D-Bus stacks, and pretends to be another app on macOS (plan 08). |
+| Notifications | our own connection to the session bus with the messages of `zbus` (plan 08), straight to `org.freedesktop.Notifications` (Linux); none on macOS yet, although the app that they waited for is there since 0.1.0 | One version for the portals, the icon and this. `notify-rust` needs another one, so two D-Bus stacks, and pretends to be another app on macOS (plan 08). |
 | Tray | our own `org.kde.StatusNotifierItem` and `com.canonical.dbusmenu` over `zbus` on Linux (plan 06d) | Inside `deskweaved`, on its thread. Can be turned off. `tray-icon` and `ksni` would bring a thread and more crates. On Windows `Shell_NotifyIconW`, from a hidden window on a second thread (plan 19). On a Mac `NSStatusItem` in a program of its own, because AppKit alone needs more memory than the daemon (plan 18b). |
 | Settings window | Slint, software renderer | Fallback if Intel macOS breaks: iced with tiny-skia |
 | Screen capture | `ashpd` + `pipewire` (Wayland), `x11rb` (X11), `screencapturekit` (macOS) | |
@@ -480,9 +482,13 @@ holds changed copies of other people's packages, each with its licence and the r
   until it is pressed on the other computer, the keypad sends arrows. If Weave is killed (`SIGKILL`) with a mouse button held, the button can stay pressed.
   The same if the right is taken away while the desktop stands still for longer than 2 s; what its socket has already still arrives if it goes on sooner. When the desktop ends, the app
   says so, and it stays off until `be-controlled` is allowed again or Weave starts.
-- **GNOME 46 can crash** when a keyboard layout is added or removed while another computer may control this one. That is an error of GNOME, also with other programs that
-  use its portal; 48, 50 and 51 do not have it (plan 04f). After a lock, and after Weave has ended, each new keyboard map can do it until
-  the user logs out: also other options of a layout, and the change to a fourth layout and back. Else changing between the layouts that are there is safe.
+- **GNOME 46 can crash** at a new keyboard map after a session that captured the input has ended, by a lock or with Weave, until the user logs out: when a layout is added
+  or removed, or an option changes, and at the change to a fourth layout and back, but not between two or three. While the session is open it is safe, and after a lock also
+  if only the permission to be controlled was in use. No order of our calls prevents it. That is an error of GNOME, with any program that captures through its portal;
+  48, 50 and 51 do not have it (plan 04f).
+  It can also crash when a screen goes or moves and the pointer's place is on no screen any more, if the pointer is on another computer then or was there before; after a
+  screen has gone, at the next window that opens. Weave's own question would be one, so it comes 10 s after somebody uses the mouse or the keyboard again (`Wait` in
+  `edge_portal.rs`), with the edges off meanwhile. Weave cannot always prevent the crash: not if only a key is pressed, or if another program opens a window first.
 - **Driving another computer (plan 04b):**
   - **How high the pointer goes over** is a number from 0 to 1 along the whole desktop, all screens together (`position` in `crossing.rs`), both ways.
     With our own capture on GNOME and KDE the portal tells it, and takes the place to come home to. On sway, labwc, KDE 5.27 and
@@ -560,8 +566,8 @@ holds changed copies of other people's packages, each with its licence and the r
     on GNOME from 50 on and on KDE Plasma 6, where the edges can be set again (`docs/plan/04e-own-capture.md`).
     **On GNOME 45 and 47 watching the edges is not possible** (plan 04g, step 2): 47 stands still when a second session begins. A GNOME that is newer than all that were tried is taken for the newest one.
     **Before GNOME 48** (tried on 46) a keyboard that comes anew is another layout, and the session goes on (a pointer that is away comes home, because the new keyboard says nothing before the next crossing); only a pointer that comes anew is another screen.
-    A session that is not needed any more is turned off (`Disable`) and not closed, and its connection stays as long as Weave runs, so that the layout can be changed
-    then. It cannot be used again. Each new one needs a yes of the user, so there are few: at most 28 KiB each here. While nobody is there the capture stays open: it shows no sign. Its edges stay set, too:
+    A session that is not needed any more is turned off (`Disable`) and not closed, and its connection stays until GNOME ends it, as at a lock, so that the layout can be changed
+    then. GNOME says a moment before that the capture is off, and that alone ends nothing. It cannot be used again. Each new one needs a yes of the user, so there are few: at most 28 KiB each here. While nobody is there the capture stays open: it shows no sign. Its edges stay set, too:
     after a list without edges a session takes nothing any more, also when they are set again (tried on 46, 0 of 30).
     On GNOME 51 a file or a text that is dragged to the edge can hang until the next click, with every way that was tried (`docs/plan/04g-own-capture-everywhere.md`).
   - **KDE Plasma 6 has our own capture** (plan 04g, step 1), through the same portal as GNOME. Plasma 6.3 does not say which edge the pointer touched, so it is the nearest one.

@@ -11,10 +11,10 @@ use std::time::Instant;
 
 use log::debug;
 use tokio::sync::Notify;
+use zbus::Message;
 use zbus::export::serde::Serialize;
 use zbus::message::{Flags, Type};
 use zbus::zvariant::{DynamicType, Value};
-use zbus::{Message, MessageStream};
 
 use super::{Event, Job, PopUp};
 use crate::dbus::{self, BUS_NAME, ENTRY, LOST, NO_BUS, Problem, TIMEOUT, bus_path, to_bus};
@@ -127,7 +127,7 @@ async fn show(
 
 struct Bus {
     /// Everything that arrives, in order: an answer never overtakes a signal.
-    stream: MessageStream,
+    stream: dbus::Connection,
     /// `None`: not asked yet, or another one took over.
     service: Option<Service>,
     /// The numbers of the calls of `Notify` that were not answered in time.
@@ -204,7 +204,7 @@ impl Bus {
     }
 
     async fn send(&self, message: &Message) -> Result<(), Problem> {
-        dbus::send(&self.stream, message).await
+        dbus::send(&self.stream.to, message).await
     }
 
     fn read(&mut self, message: &Message) -> Option<Event> {

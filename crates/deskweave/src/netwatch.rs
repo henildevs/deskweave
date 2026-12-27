@@ -184,6 +184,8 @@ fn open_changes() -> io::Result<AsyncFd<OwnedFd>> {
 
 /// Whether one of these messages of the kernel is about an adapter that can lead to a device, not one of a container or
 /// a VPN. A route alone does not count: an adapter or an address comes or goes with it, or it is not for our networks.
+/// Nor does an address that is there: the router lends it for some time, and each time that is renewed, it is told again.
+/// A new one changes our list, and one that was away for a moment was told as gone.
 #[cfg(target_os = "linux")]
 fn is_ours(mut messages: &[u8]) -> bool {
     const NAME: u16 = 3; // `IFLA_IFNAME` and `IFA_LABEL`
@@ -193,7 +195,7 @@ fn is_ours(mut messages: &[u8]) -> bool {
         let len = number(&head[..4]) as usize;
         let start = match half(&head[4..6]) {
             libc::RTM_NEWLINK | libc::RTM_DELLINK => Some(32),
-            libc::RTM_NEWADDR | libc::RTM_DELADDR => Some(24),
+            libc::RTM_DELADDR => Some(24),
             _ => None,
         };
         let mut attributes = start.and_then(|start| messages.get(start..len));
@@ -363,12 +365,14 @@ mod tests {
     fn only_adapters_that_lead_to_a_device_count() {
         const NAME: u16 = 3;
         let link = |attributes| message(libc::RTM_NEWLINK, 16, attributes);
-        let address = |attributes| message(libc::RTM_NEWADDR, 8, attributes);
+        let address = |attributes| message(libc::RTM_DELADDR, 8, attributes);
         let docker = link(&[(NAME, "docker0")]);
         assert!(!is_ours(&docker));
         assert!(!is_ours(&address(&[(NAME, "tailscale0")])));
         assert!(!is_ours(&link(&[(NAME, "wlan0"), (11, "scan")])));
         assert!(!is_ours(&message(libc::RTM_NEWROUTE, 12, &[])));
+        let renewed = message(libc::RTM_NEWADDR, 8, &[(NAME, "wlan0")]);
+        assert!(!is_ours(&renewed));
         assert!(is_ours(&link(&[(NAME, "wlan0")])));
         // In a message about an address 11 is who has set it.
         assert!(is_ours(&address(&[(NAME, "wlan0"), (11, "x")])));
