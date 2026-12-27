@@ -29,6 +29,7 @@ something") instead of deciding.
 - If a part still follows TwinDesk's code closely, say so in the PR, and put this line under the
   SPDX header of the file:
   `// Derived from TwinDesk (GPL-3.0-only) @ <short sha>: <path>[, <path>]`
+  For another program the same with its name and licence, and its `SPDX-FileCopyrightText` lines below.
   Never remove such a line without a rewrite.
 - Add no dependency under the GPL.
 - TwinDesk features the plan does not ask for are out of scope, however easy they look.
