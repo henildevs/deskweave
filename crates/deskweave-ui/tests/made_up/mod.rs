@@ -209,6 +209,7 @@ pub const NAMES: &[&str] = &[
     "picture-unseen",
     "problem",
     "both-differ",
+    "place-there",
     "nothing-on",
     "paused",
     "paused-device",
@@ -379,6 +380,16 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
                 "both-differ" => mac(),
                 _ => Open::Pair(Step::Try(other())),
             }
+        }
+        "place-there" => {
+            let place = w::PLACES[0];
+            let mut offer = wrong(w::NO_PLACE, &w::put_it(place))?;
+            offer.text = w::says_it_is(it, place).into();
+            (offer.press.act, offer.press.of) = (Act::Place, "0".into());
+            offer.press.main = false;
+            keep(&mut known, &["mac", "phone"]);
+            (known.devices[0].place, known.devices[0].offer) = (Place::Nowhere, Some(offer));
+            mac()
         }
         "worked" | "back" => {
             known.at_login = Some(false);

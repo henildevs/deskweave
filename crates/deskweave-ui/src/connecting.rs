@@ -1089,6 +1089,57 @@ mod tests {
         assert_eq!(line(&desk), "");
     }
 
+    /// Only its own page says it, quietly, and the button puts it there.
+    #[test]
+    fn a_place_that_only_the_other_side_knows_is_offered() {
+        let mut desk = beside_with(json!({ "kvm-send": "on" }));
+        desk.first()["offers"] = json!(["control"]);
+        desk.first()["theyAllow"] = json!(["kvm-send"]);
+        desk.all["features"] = json!({ "features": [{ "id": "kvm-send", "state": "on" }] });
+        let page = |desk: &Desk| {
+            view(&desk.known(), &Open::Device("b".into()))
+                .right
+                .said
+                .problem
+        };
+        let map = |desk: &Desk| {
+            let screen = view(&desk.known(), &Open::Map).devices;
+            let shelf = view(&desk.known(), &Open::Map).shelf;
+            let all = screen.into_iter().chain(shelf);
+            let it = all.into_iter().find(|s| s.id == "b").expect("on the map");
+            (it.line.to_string(), it.needs_you)
+        };
+        desk.all["kvm"] = json!({ "neighbours": {}, "told": { "b": "none" } });
+        let before = map(&desk);
+        assert_eq!(page(&desk).title, "");
+
+        desk.all["kvm"]["told"] = json!({ "b": "left" });
+        assert_eq!(map(&desk), before);
+        let offer = page(&desk);
+        assert!(!offer.press.main && offer.title == w::NO_PLACE);
+        assert!(
+            offer.text.ends_with(" says it is on the left."),
+            "{}",
+            offer.text
+        );
+        // Not while a pointer is away, not if this mouse may not go there, and not if nobody can place anything here.
+        for (path, value) in [
+            ("/kvm/state", json!("driving")),
+            ("/features/features/0/state", json!("locked")),
+            ("/devices/devices/0/features/kvm-send", json!("off")),
+        ] {
+            let all = desk.all.clone();
+            desk.all["kvm"]["state"] = json!("home");
+            *desk.all.pointer_mut(path).expect(path) = value;
+            assert_eq!(page(&desk).title, "", "{path}");
+            desk.all = all;
+        }
+        desk.open = Open::Device("b".into());
+        desk.act(offer.press.act, &offer.press.of);
+        assert_eq!(desk.tried, [("kvm", json!({ "places": { "left": "b" } }))]);
+        assert_eq!(page(&desk).title, "");
+    }
+
     /// Whoever reads it knows at once who says what, and the button says what it does.
     #[test]
     fn who_says_what_is_clear_in_all_directions() {

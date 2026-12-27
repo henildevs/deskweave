@@ -654,7 +654,8 @@ export component SpotsView inherits Rectangle {
 export component ProblemView inherits Rectangle {
     in property <Problem> problem;
     in property <Ink> ink;
-    background: ink.note;
+    // A button that does not shine belongs to an offer: nothing is wrong. On the ground of a problem it could hardly be read.
+    background: problem.press.text != "" && !problem.press.main ? ink.card : ink.note;
     border-radius: 12px;
     FlexboxLayout {
         padding: 13px;

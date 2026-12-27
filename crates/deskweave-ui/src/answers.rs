@@ -283,22 +283,44 @@ pub fn is_asking(problem: &Problem) -> bool {
     w::why("portal_asks").is_some_and(|why| problem.title == why.0)
 }
 
-/// Somebody chose another place for it on the other side. While a pointer is away, a new place only waits.
+/// Somebody chose another place for it on the other side.
 fn differs(all: &Value, device: &Value) -> Option<Problem> {
+    let (here, there, press) = other_place(all, device)?;
+    let why = w::differ_why(&name(device), there, here?);
+    Some(Problem {
+        press,
+        ..say(w::BOTH_DIFFER, &why)
+    })
+}
+
+/// It has a place on the other side and none here, and this mouse may go over. Nothing is wrong, so its button does not shine.
+fn offer(all: &Value, device: &Value) -> Option<Problem> {
+    let (here, there, press) = other_place(all, device)?;
+    let misses = here.is_none() && is_on(device, "control");
+    misses.then(|| Problem {
+        press: Press {
+            main: false,
+            ..press
+        },
+        ..say(w::NO_PLACE, &w::says_it_is(&name(device), there))
+    })
+}
+
+/// The words for its place here, if it has one, and for the other place that it has told, with the button for that one. While
+/// a pointer is away, a new place only waits.
+fn other_place(all: &Value, device: &Value) -> Option<(Option<&'static str>, &'static str, Press)> {
     let (here, there) = (place(all, &text(&device["id"])), told(all, device));
     let is_away = ["driving", "driven"]
         .iter()
         .any(|state| all["kvm"]["state"] == *state);
-    if is_away || here == there || here == Place::Nowhere || there == Place::Nowhere {
+    if is_away || here == there || there == Place::Nowhere {
         return None;
     }
     let at = |place| PLACES.iter().position(|p| *p == place).unwrap_or(4);
     let words = |place| w::PLACES[at(place)];
-    let why = w::differ_why(&name(device), words(there), words(here));
-    Some(Problem {
-        press: press(&w::put_it(words(there)), Act::Place, &at(there).to_string()),
-        ..say(w::BOTH_DIFFER, &why)
-    })
+    let button = press(&w::put_it(words(there)), Act::Place, &at(there).to_string());
+    let here = (here != Place::Nowhere).then_some(words(here));
+    Some((here, words(there), button))
 }
 
 /// Where somebody chose on the other side that it stands, seen from here.
@@ -648,6 +670,7 @@ pub fn known(all: &Value, now: u64) -> Known {
                 // The link starts again just when the mouse is turned on, and the desktop asks then.
                 false => stops(all, device).filter(is_asking),
             },
+            offer: offer(all, device).filter(|_| is_here(device)),
             told: told(all, device),
             older: is_older(all, device),
             other_system: device["mac"] == !cfg!(target_os = "macos"),

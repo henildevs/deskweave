@@ -180,7 +180,10 @@ pub const OLDER: &str = concat!(
 );
 pub const BOTH_DIFFER: &str = "They do not agree";
 pub fn differ_why(it: &str, there: &str, here: &str) -> String {
-    format!("{} says it is {there}. Here it is {here}.", apart(it))
+    format!("{} Here it is {here}.", says_it_is(it, there))
+}
+pub fn says_it_is(it: &str, there: &str) -> String {
+    format!("{} says it is {there}.", apart(it))
 }
 pub fn put_it(place: &str) -> String {
     format!("Put it {place}")

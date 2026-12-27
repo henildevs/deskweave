@@ -152,6 +152,20 @@ fn two_choices_that_differ_move_nothing_until_one_gives_in() {
     wait_until("saved", || follows(&d, ID) == true);
     peer.send(&says("top", true));
     wait_until("it follows", || places(&d) == json!({ "top": ID }));
+    // That is no choice of anybody here.
+    wait_until("it was told", || {
+        heard(&peer).last() == Some(&json!({ "edge": "bottom", "chosen": false }))
+    });
+    let told = || kvm(&d, json!({}))["told"][ID].clone();
+    assert_eq!(told(), "top");
+    // Both agreed on that. Now it is an old word, and no other choice.
+    place(&d, ID, "bottom");
+    assert_eq!(told(), "none");
+    // Nobody wants it here, but it has a place for this one: the app can offer it.
+    kvm(&d, json!({ "unplace": ID }));
+    peer.send(&says("left", true));
+    is_read(&d, &peer);
+    assert_eq!((places(&d), told()), (json!({}), json!("left")));
 }
 
 /// Somebody moves it and moves it back at once. What the other one says to the first move comes late.
@@ -433,6 +447,8 @@ fn a_place_that_follows_waits_for_the_disk_and_nobody_else_does() {
     disk.wait();
     is_read(&d, &peer);
     assert_eq!(places(&d), json!({ "right": ID }), "it is not saved yet");
+    let told = kvm(&d, json!({}))["told"][ID].clone();
+    assert_eq!(told, json!(null), "it follows, so the two do not differ");
     // By the time it is saved, it is no longer true. So it does not count, and is not there after the next start.
     peer.send(&says("right", true));
     is_read(&d, &peer);
@@ -445,4 +461,41 @@ fn a_place_that_follows_waits_for_the_disk_and_nobody_else_does() {
     let config = fs::read_to_string(d.config_dir.join("config.json")).expect("read");
     let config: Value = serde_json::from_str(&config).expect("JSON");
     assert_eq!(config["kvm"]["neighbours"], json!({ "right": ID }));
+}
+
+/// Its desktop may take long to open the edges: this one takes the call and says nothing.
+#[cfg(target_os = "linux")]
+#[test]
+fn who_follows_says_so_before_its_desktop_has_opened_the_edges() {
+    let desktop = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = desktop.local_addr().expect("address").port();
+    let d = DaemonGuard::start(DaemonOptions {
+        allow: BOTH,
+        // The number of a display is its port without the first 6000.
+        x_display: Some(format!("127.0.0.1:{}", port - 6000)),
+        ..DaemonOptions::default()
+    });
+    let peer = RawLinkPeer::connect_and_pair(&d, ID, "Laptop");
+    peer.send(&says("left", true));
+    wait_until("it follows", || places(&d) == json!({ "left": ID }));
+    is_read(&d, &peer);
+    let answer = json!({ "edge": "right", "chosen": false });
+    assert_eq!(heard(&peer).last(), Some(&answer));
+}
+
+/// Both hear it, also when it is taken back.
+#[test]
+fn who_loses_its_place_to_another_one_hears_it_too() {
+    let d = start();
+    let first = RawLinkPeer::connect_and_pair(&d, ID, "Laptop");
+    let second = RawLinkPeer::connect_and_pair(&d, THIRD, "Tablet");
+    kvm(&d, json!({ "places": { "left": ID } }));
+    for (now, edges) in [(THIRD, ["none", "right"]), (ID, ["right", "none"])] {
+        kvm(&d, json!({ "places": { "left": now } }));
+        for (peer, edge) in [&first, &second].into_iter().zip(edges) {
+            is_read(&d, peer);
+            let told = json!({ "edge": edge, "chosen": true });
+            assert_eq!(heard(peer).last(), Some(&told));
+        }
+    }
 }
