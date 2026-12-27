@@ -462,3 +462,40 @@ fn a_place_that_follows_waits_for_the_disk_and_nobody_else_does() {
     let config: Value = serde_json::from_str(&config).expect("JSON");
     assert_eq!(config["kvm"]["neighbours"], json!({ "right": ID }));
 }
+
+/// Its desktop may take long to open the edges: this one takes the call and says nothing.
+#[cfg(target_os = "linux")]
+#[test]
+fn who_follows_says_so_before_its_desktop_has_opened_the_edges() {
+    let desktop = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = desktop.local_addr().expect("address").port();
+    let d = DaemonGuard::start(DaemonOptions {
+        allow: BOTH,
+        // The number of a display is its port without the first 6000.
+        x_display: Some(format!("127.0.0.1:{}", port - 6000)),
+        ..DaemonOptions::default()
+    });
+    let peer = RawLinkPeer::connect_and_pair(&d, ID, "Laptop");
+    peer.send(&says("left", true));
+    wait_until("it follows", || places(&d) == json!({ "left": ID }));
+    is_read(&d, &peer);
+    let answer = json!({ "edge": "right", "chosen": false });
+    assert_eq!(heard(&peer).last(), Some(&answer));
+}
+
+/// Both hear it, also when it is taken back.
+#[test]
+fn who_loses_its_place_to_another_one_hears_it_too() {
+    let d = start();
+    let first = RawLinkPeer::connect_and_pair(&d, ID, "Laptop");
+    let second = RawLinkPeer::connect_and_pair(&d, THIRD, "Tablet");
+    kvm(&d, json!({ "places": { "left": ID } }));
+    for (now, edges) in [(THIRD, ["none", "right"]), (ID, ["right", "none"])] {
+        kvm(&d, json!({ "places": { "left": now } }));
+        for (peer, edge) in [&first, &second].into_iter().zip(edges) {
+            is_read(&d, peer);
+            let told = json!({ "edge": edge, "chosen": true });
+            assert_eq!(heard(peer).last(), Some(&told));
+        }
+    }
+}

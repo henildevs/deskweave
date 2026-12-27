@@ -94,17 +94,14 @@ impl Side {
         self.agree();
     }
 
-    /// Somebody here has moved it, and it stood at this edge before. Returns what to say: always that it is a choice, also if
-    /// it fits. What the other one told last may be older than a move that is on its way there.
-    fn is_chosen(&mut self, before: Option<&str>) -> Told {
+    /// Somebody here has moved it, and it stood at this edge before.
+    fn is_chosen(&mut self, before: Option<&str>) {
         // Both agreed on that. It follows now, and until it says so nothing is known of a choice over there.
         if let Some(told) = self.told.as_mut().filter(|told| told.edge == before) {
             told.chosen = false;
         }
         self.follows = false;
-        let says = self.says();
         self.agree();
-        says
     }
 
     /// Where it has to go now, because somebody chose that over there.
@@ -151,8 +148,16 @@ impl Registry {
     /// Tells a device where this computer stands beside it, if it knows the packet.
     pub fn tell_place(&self, device: &str) {
         if let Some(side) = self.side(device) {
-            self.send_to_peer_if_capable(device, &side.says().packet());
+            self.tell(device, side, !side.follows);
         }
+    }
+
+    fn tell(&self, device: &str, side: Side, chosen: bool) {
+        let told = Told {
+            chosen,
+            ..side.says()
+        };
+        self.send_to_peer_if_capable(device, &told.packet());
     }
 
     pub(crate) fn on_place(&mut self, device: &str, pkt: &Packet) {
@@ -170,7 +175,6 @@ impl Registry {
             debug!("ignoring a place from {device}: too many");
             return;
         }
-        entry.told = Some(told);
         if let Some(mut side) = self.side(device) {
             side.hears(told);
             self.keep_side(device, side);
@@ -195,12 +199,12 @@ impl Registry {
             let Some(mut side) = self.side(&device) else {
                 continue;
             };
-            let says = match is_choice {
-                true => side.is_chosen(at(before, &device).as_deref()),
-                false => side.says(),
-            };
-            self.send_to_peer_if_capable(&device, &says.packet());
-            self.keep_side(&device, side);
+            if is_choice {
+                side.is_chosen(at(before, &device).as_deref());
+                self.keep_side(&device, side);
+            }
+            // Always that it is a choice, also if it fits: what the other one told last may be older than a move on its way there.
+            self.tell(&device, side, is_choice);
         }
         // An edge may be free now.
         self.placed.notify_one();
@@ -349,7 +353,11 @@ mod tests {
         fn choose(&self, i: usize, edge: Option<&'static str>) -> Self {
             let mut next = self.clone();
             let before = std::mem::replace(&mut next.sides[i].edge, edge);
-            let says = next.sides[i].is_chosen(before);
+            next.sides[i].is_chosen(before);
+            let says = Told {
+                chosen: true,
+                ..next.sides[i].says()
+            };
             next.tell(i, says);
             next
         }
