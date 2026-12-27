@@ -422,6 +422,24 @@ async fn a_goodbye_always_arrives() {
     }
 }
 
+/// The view gets everything, but what it says is lost. So nothing makes room behind the last picture.
+#[tokio::test]
+async fn a_goodbye_waits_for_no_answer() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (mut show, mut view) = both("film", &folder).await;
+    let net = Net::between(show.port, view.port, Some(300_000_000 / 8));
+    introduce(&mut show, &mut view, net.port).await;
+    are_connected(&mut show, &mut view).await;
+    view.sees("some pictures", 20 * SECOND, |seen| seen.len() >= 5)
+        .await;
+    net.is_deaf.store(true, Ordering::Relaxed);
+    tokio::time::sleep(SECOND / 5).await;
+    show.tell(&ToMedia::Stop).await;
+    let begin = Instant::now();
+    assert_eq!(view.ends().await, "stopped");
+    assert!(begin.elapsed() < SECOND, "{:?}", begin.elapsed());
+}
+
 /// S10: bytes come all the time, though no picture is complete for long.
 #[tokio::test]
 async fn a_large_picture_on_a_slow_way_is_no_silence() {
@@ -446,6 +464,8 @@ struct Net {
     /// Whoever calls the view calls this.
     port: u16,
     is_cut: Arc<AtomicBool>,
+    /// Nothing comes back from the view.
+    is_deaf: Arc<AtomicBool>,
 }
 
 impl Net {
@@ -456,16 +476,17 @@ impl Net {
         let to = |port| SocketAddr::from((Ipv4Addr::LOCALHOST, port));
         let port = front.local_addr().expect("a port").port();
         let is_cut = Arc::new(AtomicBool::new(false));
-        for (from, out, target, rate) in [
-            (front.clone(), back.clone(), to(view), rate),
-            (back, front, to(show), None),
+        let is_deaf = Arc::new(AtomicBool::new(false));
+        for (from, out, target, rate, is_lost) in [
+            (front.clone(), back.clone(), to(view), rate, is_cut.clone()),
+            (back, front, to(show), None, is_deaf.clone()),
         ] {
             let is_cut = is_cut.clone();
             thread::spawn(move || {
                 let mut packet = [0; 2000];
                 let mut free = Instant::now();
                 while let Ok((length, _)) = from.recv_from(&mut packet) {
-                    if is_cut.load(Ordering::Relaxed) {
+                    if is_cut.load(Ordering::Relaxed) || is_lost.load(Ordering::Relaxed) {
                         continue;
                     }
                     if let Some(rate) = rate {
@@ -478,7 +499,11 @@ impl Net {
                 }
             });
         }
-        Self { port, is_cut }
+        Self {
+            port,
+            is_cut,
+            is_deaf,
+        }
     }
 }
 
