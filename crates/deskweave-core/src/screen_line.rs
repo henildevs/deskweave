@@ -87,7 +87,8 @@ pub enum ToMedia {
         name: String,
         colour: String,
         scale: f64,
-        words: Words,
+        /// [`Words`], as the app gave them. Only the program looks whether they are whole.
+        words: Value,
         socket: Value,
     },
     /// The other end. Before it nothing is captured and nobody is let in.

@@ -1989,3 +1989,61 @@ mod dragged {
         assert!(loud < 14 || begin.elapsed() > Duration::from_secs(40));
     }
 }
+
+/// The icon says who looks and ends it, and while it is there the app may be closed.
+#[cfg(feature = "screen")]
+#[test]
+fn the_menu_says_who_sees_this_screen_and_stops_it() {
+    use common::looks::{self, answers, asks, hears, is_seen, status};
+
+    let desktop = Desktop::without_service();
+    let folder = DaemonGuard::new_temp();
+    let mut options = options(&desktop);
+    options.allow = &["screen-look"];
+    options.env.push(looks::media(folder.path()));
+    let daemon = DaemonGuard::start(options);
+    let mut panel = Panel::start(&desktop);
+    let id = "c".repeat(32);
+    let peer = RawLinkPeer::connect_and_pair(&daemon, &id, "Desk");
+    panel.wait_for_item("Connected: Desk");
+    let app = || Watcher::start(&daemon, json!({ "window": true })).expect("watch");
+
+    let mut window = app();
+    asks(&peer, 1);
+    answers(&daemon, &id, 1, "once");
+    is_seen(&daemon, &peer, 1);
+    panel.wait_for_item("Desk sees this screen");
+    assert_eq!(panel.hint(), "Another computer sees this screen");
+    assert_eq!(status(&daemon)["now"]["leaveOpen"], false);
+
+    // Turned off, or without a panel, the icon is no sign. The app is told, as it has to stay now.
+    let leave_open = |window: &mut Watcher, yes: bool| {
+        loop {
+            window.hears("screen");
+            if status(&daemon)["now"]["leaveOpen"] == yes {
+                break;
+            }
+        }
+        window.lines();
+    };
+    window.lines();
+    call(&daemon, "feature", json!({ "id": "icon", "on": false }));
+    leave_open(&mut window, true);
+    let mut messages = panel.messages();
+    call(&daemon, "feature", json!({ "id": "icon", "on": true }));
+    panel.wait_for_icon(&mut messages);
+    drop(messages);
+    leave_open(&mut window, false);
+    let released = panel.connection.release_name(WATCHER);
+    panel.runtime.block_on(released).expect("release");
+    leave_open(&mut window, true);
+    panel.take_name();
+    leave_open(&mut window, false);
+
+    drop(window);
+    panel.click("Stop showing it");
+    hears(&peer, "end stopped");
+    wait_until("it is gone", || {
+        !panel.labels().contains(&"Desk sees this screen".to_owned())
+    });
+}
