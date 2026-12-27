@@ -317,7 +317,8 @@ on_the_clock! {
         t.screen.answer(LAPTOP, 7, &Answer::Once).expect("a question");
 
         // The sign stands, and the other side has heard nothing yet.
-        assert_eq!(t.screen.seen_by().expect("a sign").0, LAPTOP);
+        let (device, since) = t.screen.seen_by().expect("a sign");
+        assert_eq!((&*device, since.is_some()), (LAPTOP, clock::now().is_some()));
         let mut program = t.program();
         assert_eq!(program.role, Role::Show);
         let first = r#"{"always":false,"do":"show","socket":"the socket"}"#;
@@ -458,8 +459,13 @@ on_the_clock! {
         program.names_its_key().await;
         sleep(s(12)).await;
         assert_eq!(t.sent(), ["asking", r#"yes "S0VZ""#, r#"end "silent""#]);
+        // They do, and there is no picture.
+        let program = t.is_seen(5).await;
+        sleep(s(17)).await;
+        assert_eq!(t.sent(), [r#"end "nothing_to_show""#]);
+        drop(program);
         // Nobody answers the desktop. Meanwhile nobody else moves the mouse.
-        let mut program = t.is_seen(5).await;
+        let mut program = t.is_seen(6).await;
         sleep(s(14)).await;
         program.says(r#"{"say":"desktop","asks":true}"#).await;
         sleep(s(59)).await;
@@ -468,7 +474,7 @@ on_the_clock! {
         assert_eq!(t.sent(), [r#"end "permission""#]);
         assert!(!t.room.held.get());
         // It says yes, and there is no picture. The time in which it asked does not count.
-        let mut program = t.is_seen(6).await;
+        let mut program = t.is_seen(7).await;
         for asks in [true, false] {
             program.says(&json!({ "say": "desktop", "asks": asks }).to_string()).await;
             sleep(s(14)).await;
@@ -644,6 +650,14 @@ on_the_clock! {
         t.screen.ask(LAPTOP, view()).expect("asks");
         t.gets(OTHER, TYPE_SCREEN_LOOK, json!({ "do": "ask", "number": 2, "version": 1 })).await;
         assert_eq!((t.stage(), t.sent()), ("asked".to_owned(), vec!["ask".to_owned()]));
+
+        // Nor does a third one with a lower ID take its place, as the asked one itself would.
+        t.shows(json!({ "do": "no", "number": 1, "why": "no" })).await;
+        t.comes(OTHER, &[TYPE_SCREEN_LOOK, TYPE_SCREEN_SHOW]);
+        t.screen.ask(OTHER, view()).expect("asks");
+        t.is_asked(9).await;
+        let now = t.screen.status().now.expect("our own question");
+        assert_eq!((&*now.device, &*now.stage), (OTHER, "asked"));
     }
 }
 
