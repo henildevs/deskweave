@@ -144,23 +144,8 @@ fn write_system_clipboard_png(mode: &str, png: &[u8]) {
             pipe_into("xclip", &args, png);
         }
         "wayland" => pipe_into("wl-copy", &["-t", "image/png"], png),
-        "macos" => {
-            let tmp = tempfile::Builder::new()
-                .suffix(".png")
-                .tempfile()
-                .expect("temp png");
-            fs::write(tmp.path(), png).expect("write temp png");
-            let path = tmp.path().to_string_lossy();
-            let script = format!(
-                r#"ObjC.import('AppKit');
-var d = $.NSData.dataWithContentsOfFile($( '{path}' ));
-var pb = $.NSPasteboard.generalPasteboard;
-pb.clearContents;
-pb.setDataForType(d, $.NSPasteboardTypePNG);
-"#
-            );
-            assert!(osascript(&script));
-        }
+        #[cfg(target_os = "macos")]
+        "macos" => set_macos_png(png, ""),
         other => panic!("unsupported clipboard mode: {other}"),
     }
 }
@@ -1095,8 +1080,9 @@ impl Drop for X11Owner {
     }
 }
 
+/// `text`: more that the board takes, as a line of the script.
 #[cfg(target_os = "macos")]
-fn set_macos_text_and_png(text: &str, png: &[u8]) {
+fn set_macos_png(png: &[u8], text: &str) {
     let tmp = tempfile::Builder::new()
         .suffix(".png")
         .tempfile()
@@ -1108,7 +1094,7 @@ fn set_macos_text_and_png(text: &str, png: &[u8]) {
 var d = $.NSData.dataWithContentsOfFile($( '{path}' ));
 var pb = $.NSPasteboard.generalPasteboard;
 pb.clearContents;
-pb.setStringForType($( '{text}' ), $.NSPasteboardTypeString);
+{text}
 pb.setDataForType(d, $.NSPasteboardTypePNG);
 "#
     );
@@ -1709,7 +1695,10 @@ fn text_wins_over_image() {
     #[cfg(target_os = "linux")]
     let _owner = X11Owner::start(&[("UTF8_STRING", sample.as_bytes()), ("image/png", TINY_PNG)]);
     #[cfg(target_os = "macos")]
-    set_macos_text_and_png(sample, TINY_PNG);
+    set_macos_png(
+        TINY_PNG,
+        &format!("pb.setStringForType($('{sample}'), $.NSPasteboardTypeString);"),
+    );
     #[cfg(windows)]
     by_windows::copy(&[
         (by_windows::format("PNG"), TINY_PNG),

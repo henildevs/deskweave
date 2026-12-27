@@ -1932,6 +1932,21 @@ fn kvm_macos_drives_beside_the_open_menu_of_the_icon() {
     drives_the_computer_at_its_edge(true);
 }
 
+/// Another computer at the right edge of this one, which watches it.
+#[cfg(target_os = "macos")]
+fn beside_a_mac(daemon: &DaemonGuard) -> PairedPeer {
+    let id = "6123456789abcdef0123456789abcdef";
+    let peer = PairedPeer::connect_and_pair(daemon, id);
+    let place = json!({ "place": { "device": id, "edge": "right" } });
+    let resp = daemon.ipc_call("kvm", place.as_object().expect("object").clone());
+    assert!(resp.ok, "{:?}", resp.error);
+    wait_until("the edge is watched", || {
+        let status = get_kvm_status(daemon);
+        status["capture"] == "macos" && status["state"] == "home"
+    });
+    peer
+}
+
 #[cfg(target_os = "macos")]
 fn drives_the_computer_at_its_edge(with_icon: bool) {
     use core_graphics::event::CGEventType as T;
@@ -1947,15 +1962,7 @@ fn drives_the_computer_at_its_edge(with_icon: bool) {
         env: common::mac_bar::shown_there(),
         ..DaemonOptions::default()
     });
-    let id = "6123456789abcdef0123456789abcdef";
-    let mut peer = PairedPeer::connect_and_pair(&daemon, id);
-    let place = json!({ "place": { "device": id, "edge": "right" } });
-    let resp = daemon.ipc_call("kvm", place.as_object().expect("object").clone());
-    assert!(resp.ok, "{:?}", resp.error);
-    wait_until("the edge is watched", || {
-        let status = get_kvm_status(&daemon);
-        status["capture"] == "macos" && status["state"] == "home"
-    });
+    let mut peer = beside_a_mac(&daemon);
 
     // The runner has one display.
     let bounds = core_graphics::display::CGDisplay::main().bounds();
@@ -2129,15 +2136,7 @@ fn the_pointer_comes_home_when_a_mac_locks() {
         allow: &["be-controlled", "control"],
         ..DaemonOptions::default()
     });
-    let id = "6123456789abcdef0123456789abcdef";
-    let mut peer = PairedPeer::connect_and_pair(&daemon, id);
-    let place = json!({ "place": { "device": id, "edge": "right" } });
-    let resp = daemon.ipc_call("kvm", place.as_object().expect("object").clone());
-    assert!(resp.ok, "{:?}", resp.error);
-    wait_until("the edge is watched", || {
-        let status = get_kvm_status(&daemon);
-        status["capture"] == "macos" && status["state"] == "home"
-    });
+    let mut peer = beside_a_mac(&daemon);
     let bounds = core_graphics::display::CGDisplay::main().bounds();
     let hands = Hands::new();
     hands.cross(&mut peer, (bounds.size.width, bounds.size.height));

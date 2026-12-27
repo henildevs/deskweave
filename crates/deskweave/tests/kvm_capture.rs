@@ -327,6 +327,24 @@ impl Desk {
         Self::with(Vec::new())
     }
 
+    /// The driven one reaches its display only through a way that can stand still.
+    fn with_a_way() -> (Self, Way) {
+        let (a, b) = (Screen::new(), Screen::new());
+        let way = Way::to(&b);
+        let on = |display: &str| DaemonOptions {
+            x_display: Some(display.to_owned()),
+            ..DaemonOptions::default()
+        };
+        let (driver, driven) = pair(on(&a.display), on(&way.display));
+        let desk = Desk {
+            a,
+            b,
+            driver,
+            driven,
+        };
+        (desk, way)
+    }
+
     /// With more variables for the driver.
     fn with(env: Vec<(&'static str, String)>) -> Self {
         let (a, b) = (Screen::new(), Screen::new());
@@ -1308,19 +1326,7 @@ fn a_display_that_stands_still_twice_does_not_keep_a_key_down() {
     if !mode_is("stands still twice", "x11") {
         return;
     }
-    let (a, b) = (Screen::new(), Screen::new());
-    let way = Way::to(&b);
-    let on = |display: &str| DaemonOptions {
-        x_display: Some(display.to_owned()),
-        ..DaemonOptions::default()
-    };
-    let (driver, driven) = pair(on(&a.display), on(&way.display));
-    let desk = Desk {
-        a,
-        b,
-        driver,
-        driven,
-    };
+    let (desk, way) = Desk::with_a_way();
     desk.drive_far();
     desk.a.key(KEY_A, true);
     wait_until("A is held", || desk.b.keys_held() == [KEY_A]);
@@ -1356,19 +1362,7 @@ fn a_display_that_does_not_answer_is_not_a_hand_here() {
     if !mode_is("does not answer", "x11") {
         return;
     }
-    let (a, b) = (Screen::new(), Screen::new());
-    let way = Way::to(&b);
-    let on = |display: &str| DaemonOptions {
-        x_display: Some(display.to_owned()),
-        ..DaemonOptions::default()
-    };
-    let (driver, driven) = pair(on(&a.display), on(&way.display));
-    let desk = Desk {
-        a,
-        b,
-        driver,
-        driven,
-    };
+    let (desk, way) = Desk::with_a_way();
     desk.drive_far();
     way.is(Way::DEAF);
     // The first key that it hears of.

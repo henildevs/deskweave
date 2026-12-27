@@ -775,14 +775,11 @@ fn a_sender_that_stops_is_told_with_what_is_here() {
     assert_eq!(shown.actions, ["show", "Show in folder"]);
 }
 
-/// The computer goes while it still gets a file. That is noticed only later, and it says why something is missing.
-#[test]
 #[cfg(feature = "files")]
-fn files_are_told_before_their_computer_has_gone() {
-    let desktop = Desktop::start(PLASMA);
+fn goes_while_it_gets_a_file(desktop: &Desktop) -> (DaemonGuard, RawLinkPeer) {
     // Longer than a computer has to be away here, as it is with the real times.
     let waits = [("DESKWEAVE_PAYLOAD_TIMEOUT_MS", "1000")];
-    let (daemon, mut peer) = with_files_and(&desktop, &waits);
+    let (daemon, mut peer) = with_files_and(desktop, &waits);
     let file = daemon.tmp.path().join("a.txt");
     fs::write(&file, "text").expect("write");
     call(&daemon, "send", json!({ "id": peer.id, "paths": [file] }));
@@ -791,6 +788,15 @@ fn files_are_told_before_their_computer_has_gone() {
         packets.iter().any(|p| p.packet_type == packet::TYPE_SHARE)
     });
     peer.hang_up();
+    (daemon, peer)
+}
+
+/// The computer goes while it still gets a file. That is noticed only later, and it says why something is missing.
+#[test]
+#[cfg(feature = "files")]
+fn files_are_told_before_their_computer_has_gone() {
+    let desktop = Desktop::start(PLASMA);
+    let (daemon, mut peer) = goes_while_it_gets_a_file(&desktop);
     desktop.wait_for(2);
     let gone = "\u{201c}Desk\u{201d} is not here any more";
     assert_eq!(titles(&desktop), ["1 file waits for Desk", gone]);
@@ -838,16 +844,7 @@ fn files_are_told_before_their_computer_has_gone() {
 #[cfg(feature = "files")]
 fn the_word_about_a_job_that_waits_goes_with_it() {
     let desktop = Desktop::start(PLASMA);
-    let waits = [("DESKWEAVE_PAYLOAD_TIMEOUT_MS", "1000")];
-    let (daemon, mut peer) = with_files_and(&desktop, &waits);
-    let file = daemon.tmp.path().join("a.txt");
-    fs::write(&file, "text").expect("write");
-    call(&daemon, "send", json!({ "id": peer.id, "paths": [file] }));
-    wait_until("the offer", || {
-        let packets = peer.packets.lock().expect("lock");
-        packets.iter().any(|p| p.packet_type == packet::TYPE_SHARE)
-    });
-    peer.hang_up();
+    let (daemon, _peer) = goes_while_it_gets_a_file(&desktop);
     let shown = desktop.wait_for(1);
     assert_eq!(shown.title, "1 file waits for Desk");
     let files = call(&daemon, "files", json!({}));
