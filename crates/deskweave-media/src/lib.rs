@@ -5,6 +5,8 @@
 
 pub mod capture;
 mod end;
+#[cfg(target_os = "linux")]
+mod fence;
 mod keys;
 mod line;
 pub mod look;
@@ -86,12 +88,14 @@ pub fn run(open: show::Open, view: fn(View)) {
         } => (name, colour, scale, dark, words),
         ToMedia::Show { always, token, .. } => {
             let open = move |ends, says| {
-                open(show::Begin {
+                let source = open(show::Begin {
                     always,
                     token,
                     ends,
                     says,
-                })
+                })?;
+                process::fence()?;
+                Ok(source)
             };
             return mouth.say_end(block_on(show::session(socket, mine, orders, mouth, open)));
         }

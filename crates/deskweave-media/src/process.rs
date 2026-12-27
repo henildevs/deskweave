@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! What holds for the whole process, before it does anything else.
+//! What holds for the whole process.
 
-/// Ends us with the service, and leaves nothing of the screen in a file if we crash.
+use crate::end::End;
+
+/// Before it does anything else. Ends us with the service, and leaves nothing of the screen in a file if we crash.
 #[cfg(target_os = "linux")]
 pub fn protect() {
     // SAFETY: plain calls with numbers. The signal comes when the thread ends that started us, and in the service that
@@ -51,4 +53,28 @@ fn no_core_dump() {
     };
     // SAFETY: `none` lives until the call returns.
     unsafe { libc::setrlimit(libc::RLIMIT_CORE, &raw const none) };
+}
+
+/// When everything is open, and before anything of the other computer is read. Without it there is no picture.
+#[cfg(target_os = "linux")]
+pub fn fence() -> Result<(), End> {
+    crate::fence::close().map_err(|e| {
+        log(&format!("no fence: {e}"));
+        End::Broken
+    })
+}
+
+/// Here there is none yet.
+#[cfg(not(target_os = "linux"))]
+#[expect(clippy::unnecessary_wraps, reason = "elsewhere it can fail")]
+pub fn fence() -> Result<(), End> {
+    Ok(())
+}
+
+/// To the log of the service, which hears it if somebody asked for that.
+#[cfg(target_os = "linux")]
+pub fn log(why: &str) {
+    use std::io::Write as _;
+    // `eprintln` would end the program if nobody can hear it.
+    let _ = writeln!(std::io::stderr(), "screen: {why}");
 }

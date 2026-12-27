@@ -51,21 +51,14 @@ pub fn open(begin: Begin) -> Result<Box<dyn Source>, End> {
 use {
     crate::capture::{Ask, End as Over, NotOpen, Screen, Told},
     crate::message::Pointer,
+    crate::process::log,
     crate::show::New,
     crate::tiles::{Frame, Rect},
     deskweave_core::screen_line::FromMedia,
-    std::io::Write,
     std::os::fd::{AsFd, AsRawFd},
     std::thread::sleep,
     std::time::{Duration, Instant},
 };
-
-/// To the log of the service, which hears it if somebody asked for that.
-#[cfg(target_os = "linux")]
-fn log(why: &str) {
-    // `eprintln` would end the program if nobody can hear it.
-    let _ = writeln!(std::io::stderr(), "screen: {why}");
-}
 
 /// A mouse can report 1000 times a second. More often than this nobody looks what is new, and the view takes no more
 /// than 200 news of the pointer in a second.

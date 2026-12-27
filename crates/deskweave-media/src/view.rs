@@ -23,12 +23,15 @@ use crate::end::End;
 use crate::look::{News, Say};
 use crate::message::{FromView, Note, Pointer};
 use crate::tiles::Decoder;
-use crate::{Mouth, View};
+use crate::{Mouth, View, process};
 use face::{Button, Face, Scene};
 
 /// Before the first picture says how large it is.
 const FIRST_SIZE: LogicalSize<f64> = LogicalSize::new(960.0, 600.0);
 const SMALLEST: LogicalSize<f64> = LogicalSize::new(420.0, 240.0);
+/// A larger screen may still come, and then there is memory for it.
+#[cfg(target_os = "linux")]
+const ROOM: (u32, u32) = (3840, 2160);
 /// So much of the screen it may take by itself.
 const OF_SCREEN: f64 = 0.9;
 /// Longer than the network needs to end.
@@ -165,7 +168,24 @@ impl App {
             window.set_decorations(false);
             self.is_title_bar = true;
         }
-        let surface = Surface::new(&Context::new(window.clone())?, window.clone())?;
+        let mut surface = Surface::new(&Context::new(window.clone())?, window.clone())?;
+        // Behind the fence X11 gives no more memory for a larger picture, and no other pointer. What is not used costs none.
+        #[cfg(target_os = "linux")]
+        if self.is_x11 {
+            let screens = events.available_monitors().map(|screen| {
+                let (at, size) = (screen.position(), screen.size());
+                let end = |at: i32, size: u32| size.saturating_add_signed(at);
+                (end(at.x, size.width), end(at.y, size.height))
+            });
+            let largest = screens.fold(ROOM, |most, end| (most.0.max(end.0), most.1.max(end.1)));
+            if let (Some(width), Some(height)) =
+                (largest.0.try_into().ok(), largest.1.try_into().ok())
+            {
+                surface.resize(width, height)?;
+            }
+            window.set_cursor(CursorIcon::Pointer);
+            window.set_cursor(CursorIcon::Default);
+        }
         let size = window.inner_size();
         self.screen = Some((window, surface));
         self.resize(size);
@@ -548,7 +568,12 @@ impl ApplicationHandler<News> for App {
             return;
         }
         match new {
-            News::Connected => {}
+            // Everything is open, and now comes what somebody else has made.
+            News::Connected => {
+                if let Err(end) = process::fence() {
+                    self.end(end);
+                }
+            }
             News::Part(bytes, _room) => self.part(bytes),
             News::Quiet(is) => {
                 self.is_quiet = is;
