@@ -1741,6 +1741,7 @@ mod tests {
     }
 
     /// The module looks at the announcement when the link is gone already.
+    #[cfg(feature = "files")]
     #[test]
     fn an_announcement_says_itself_what_its_sender_can_do() {
         let (saved, rest) = (packet::TYPE_SAVED, packet::TYPE_REST);
