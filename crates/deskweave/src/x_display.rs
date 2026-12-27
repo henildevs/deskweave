@@ -6,15 +6,18 @@ use std::fmt::Display as Text;
 use std::io::{self, ErrorKind, IoSlice};
 use std::os::fd::{AsFd, AsRawFd, RawFd};
 use std::os::unix::net::UnixStream as StdStream;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::unix::AsyncFd;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, Interest};
 use tokio::net::{TcpStream, UnixStream};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
-use x11rb::protocol::xproto::Setup;
+use x11rb::connection::RequestConnection as _;
+use x11rb::errors::ConnectionError;
+use x11rb::protocol::xproto::{ConnectionExt as _, Setup};
 use x11rb::reexports::x11rb_protocol::connect::Connect;
 use x11rb::reexports::x11rb_protocol::parse_display::{ConnectAddress, parse_display};
 use x11rb::reexports::x11rb_protocol::xauth::{Family, get_auth};
@@ -24,6 +27,9 @@ use x11rb::utils::RawFdContainer;
 /// The whole service stands still so long. A busy display takes a moment, too, so it is not shorter.
 pub const LONGEST: Duration = Duration::from_secs(5);
 
+/// A display that goes on answers within that, so nobody has to be woken for it.
+const AT_ONCE: Duration = Duration::from_millis(20);
+
 pub type Display = RustConnection<Impatient>;
 
 /// The socket of a display. `x11rb` waits in [`Stream::poll`] and nowhere else.
@@ -31,12 +37,36 @@ pub type Display = RustConnection<Impatient>;
 pub struct Impatient {
     socket: DefaultStream,
     gave_up: Arc<AtomicBool>,
+    /// Who waits for the socket only looks if something is there, see [`Self::look`].
+    asks_only: AtomicBool,
+    /// How long it may still be waited for, in microseconds. Events that come meanwhile do not make it longer.
+    left: AtomicU64,
 }
 
 impl Impatient {
     pub fn new(socket: DefaultStream) -> Self {
-        let gave_up = Arc::default();
-        Self { socket, gave_up }
+        Self {
+            socket,
+            gave_up: Arc::default(),
+            asks_only: AtomicBool::new(false),
+            left: AtomicU64::new(micros(LONGEST)),
+        }
+    }
+
+    /// The display is not given up in this, and waited for only so long.
+    fn look<T>(&self, limit: Duration, looks: impl FnOnce() -> T) -> T {
+        self.left.store(micros(limit), Relaxed);
+        self.asks_only.store(true, Relaxed);
+        let seen = looks();
+        self.asks_only.store(false, Relaxed);
+        self.goes_on();
+        seen
+    }
+
+    fn goes_on(&self) {
+        if !self.asks_only.load(Relaxed) {
+            self.left.store(micros(LONGEST), Relaxed);
+        }
     }
 
     /// Ends the connection. Half a request may be written, so nothing can follow it. Whoever waits for the socket hears
@@ -73,13 +103,22 @@ impl Stream for Impatient {
             events,
             revents: 0,
         };
-        let until = Instant::now() + LONGEST;
+        let start = Instant::now();
+        let limit = Duration::from_micros(self.left.load(Relaxed));
         loop {
-            let left = until.saturating_duration_since(Instant::now()).as_millis();
+            let left = limit.saturating_sub(start.elapsed());
             // SAFETY: it is one entry, and it lives until the call is over.
-            match unsafe { libc::poll(&raw mut socket, 1, left as libc::c_int) } {
+            let ready = unsafe { libc::poll(&raw mut socket, 1, left.as_millis() as libc::c_int) };
+            let left = micros(limit.saturating_sub(start.elapsed()));
+            self.left.store(left, Relaxed);
+            match ready {
                 0 => break,
-                1.. => return Ok(()),
+                1.. => {
+                    if socket.revents & libc::POLLOUT != 0 {
+                        self.goes_on();
+                    }
+                    return Ok(());
+                }
                 _ => {
                     let e = io::Error::last_os_error();
                     if e.kind() != ErrorKind::Interrupted {
@@ -87,6 +126,9 @@ impl Stream for Impatient {
                     }
                 }
             }
+        }
+        if self.asks_only.load(Relaxed) {
+            return Err(ErrorKind::WouldBlock.into());
         }
         self.give_up();
         Err(io::Error::new(
@@ -96,7 +138,12 @@ impl Stream for Impatient {
     }
 
     fn read(&self, buf: &mut [u8], fds: &mut Vec<RawFdContainer>) -> io::Result<usize> {
-        self.socket.read(buf, fds)
+        let read = self.socket.read(buf, fds)?;
+        // The library makes so much room only for one long answer, never for events.
+        if buf.len() > 4_096 {
+            self.goes_on();
+        }
+        Ok(read)
     }
 
     fn write(&self, buf: &[u8], fds: &mut Vec<RawFdContainer>) -> io::Result<usize> {
@@ -112,8 +159,76 @@ impl Stream for Impatient {
     }
 }
 
+const fn micros(time: Duration) -> u64 {
+    time.as_micros() as u64
+}
+
 fn text(e: impl Text) -> String {
     e.to_string()
+}
+
+/// Waits until the display has answered everything until now, for at most `limit`: then it is given up. Meanwhile the
+/// rest of Weave goes on. What asks the display after this has its answer at once.
+pub async fn answers(conn: &Display, limit: Duration) {
+    let answers = async {
+        // Without room for it, the question itself would hold everything.
+        has_room(conn).await;
+        let Ok(asked) = conn.get_input_focus() else {
+            return;
+        };
+        let has_answered = |limit| {
+            // Cut off while it reads, the library goes on there the next time. While it writes it would not.
+            let looks = || conn.wait_for_reply(asked.sequence_number());
+            let answer = conn.stream().look(limit, looks);
+            !matches!(answer, Err(ConnectionError::IoError(e)) if e.kind() == ErrorKind::WouldBlock)
+        };
+        until(conn, Interest::READABLE, has_answered).await;
+    };
+    within(conn, limit, answers).await;
+}
+
+/// Waits until there is room for one more event on the way to the display, for at most [`LONGEST`]. Meanwhile the rest of
+/// Weave goes on.
+#[cfg(feature = "kvm")]
+pub async fn room(conn: &Display) {
+    within(conn, LONGEST, has_room(conn)).await;
+}
+
+async fn has_room(conn: &Display) {
+    let socket = conn.stream();
+    let has_room = |limit| {
+        let room = socket.look(limit, || socket.poll(PollMode::Writable));
+        !matches!(room, Err(e) if e.kind() == ErrorKind::WouldBlock)
+    };
+    until(conn, Interest::WRITABLE, has_room).await;
+}
+
+/// After too long the display is given up.
+async fn within(conn: &Display, limit: Duration, waits: impl Future<Output = ()>) {
+    if tokio::time::timeout(limit, waits).await.is_err() {
+        conn.stream().give_up();
+    }
+}
+
+/// `is_so` looks for so long whether it is so.
+async fn until(conn: &Display, what: Interest, is_so: impl Fn(Duration) -> bool) {
+    if is_so(AT_ONCE) {
+        return;
+    }
+    let waits = async {
+        // Its owner may listen to the socket itself, and one number can be listened to only once.
+        let same = conn.stream().socket.as_fd().try_clone_to_owned()?;
+        // SAFETY: it owns the number, and nobody else closes that.
+        let socket = unsafe { AsyncFd::register_with_interest(same, what) }?;
+        loop {
+            // First this: what comes while we look counts again.
+            socket.ready(what).await?.clear_ready();
+            if is_so(Duration::ZERO) {
+                return io::Result::Ok(());
+            }
+        }
+    };
+    let _ = waits.await;
 }
 
 /// Connects to the display of `$DISPLAY`, and gives the number of its screen, too. One that stands still is waited for
@@ -179,7 +294,10 @@ async fn connect_alone(is_wanted: impl Fn() -> bool) -> Result<(Display, usize),
         match done {
             Ok((socket, setup)) => {
                 let conn = Display::for_connected_stream(Impatient::new(socket), setup);
-                return Ok((conn.map_err(text)?, display.screen.into()));
+                let conn = conn.map_err(text)?;
+                // It can greet, and stand still for all that is asked then.
+                answers(&conn, Duration::MAX).await;
+                return Ok((conn, display.screen.into()));
             }
             Err(e) => why = e.to_string(),
         }
@@ -262,6 +380,7 @@ pub async fn greet(
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::io::Write as _;
 
     use super::*;
 
@@ -273,6 +392,39 @@ mod tests {
             pause.as_secs()
         };
         assert_eq!([(); 6].map(|()| next()), [5, 10, 20, 40, 60, 60]);
+    }
+
+    /// Events come all the time, and what was asked is not answered.
+    #[test]
+    fn events_do_not_make_the_wait_longer() {
+        let (display, weave) = std::os::unix::net::UnixStream::pair().expect("a pair");
+        let sends = std::thread::spawn(move || {
+            while (&display).write_all(&[0; 32]).is_ok() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let (socket, _) = DefaultStream::from_unix_stream(weave).expect("a socket");
+        let socket = Impatient::new(socket);
+        let waits = |room: usize| {
+            let start = std::time::Instant::now();
+            while start.elapsed() < LONGEST * 3 / 2 {
+                if let Err(e) = socket.poll(PollMode::Readable) {
+                    return Some((e.kind(), start.elapsed()));
+                }
+                let _ = socket.read(&mut vec![0; room], &mut Vec::new());
+            }
+            None
+        };
+        assert_eq!(waits(4_097), None, "one long answer goes on");
+        let (why, after) = socket.look(AT_ONCE, || waits(4_096)).expect("an end");
+        assert_eq!(why, ErrorKind::WouldBlock);
+        assert!(after < AT_ONCE * 10, "{after:?}");
+        assert!(!socket.gave_up());
+        let (why, after) = waits(4_096).expect("an end");
+        assert_eq!(why, ErrorKind::TimedOut);
+        assert!(after > LONGEST / 2, "{after:?}");
+        assert!(socket.gave_up());
+        sends.join().expect("it ends");
     }
 
     /// One test, because the pause is one for all.

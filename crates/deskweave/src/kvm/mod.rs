@@ -443,10 +443,12 @@ impl Backend {
     }
 
     pub async fn shutdown(self) {
+        #[cfg(target_os = "linux")]
+        if let Self::X11(b) = self {
+            return b.shutdown().await;
+        }
         let closed = async {
             match self {
-                #[cfg(target_os = "linux")]
-                Self::X11(b) => b.shutdown(),
                 #[cfg(target_os = "linux")]
                 Self::Wayland(b) => b.shutdown().await,
                 #[cfg(windows)]
@@ -1242,6 +1244,20 @@ impl KvmManager {
             };
             if is_slow && !stays {
                 continue;
+            }
+            #[cfg(target_os = "linux")]
+            if let Backend::X11(b) = &self.backend {
+                let since = Instant::now();
+                b.is_ready_for(op).await;
+                for peer in self.peers.values_mut() {
+                    peer.receiver.did_not_listen(since.elapsed());
+                }
+                // Meanwhile somebody may have taken the right away. Then only what is down is let go.
+                let is_driving = |peer: &&PeerState| peer.receiver.active_route().is_some();
+                let mut drivers = self.peers.values().filter(is_driving);
+                if !op.lets_go() && drivers.any(|peer| peer.may.strong_count() == 0) {
+                    continue;
+                }
             }
             let since = Instant::now();
             let done = self.backend.apply(op);

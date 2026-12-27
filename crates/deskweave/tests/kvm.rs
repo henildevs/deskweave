@@ -64,6 +64,13 @@ fn get_kvm_status(daemon: &DaemonGuard) -> Value {
     resp.result.expect("kvm result")
 }
 
+/// Who stands still says so, and does not hold the test for ever.
+async fn soon<T>(what: &str, comes: impl Future<Output = T>) -> T {
+    let limit = Duration::from_secs(20);
+    let come = tokio::time::timeout(limit, comes).await;
+    come.unwrap_or_else(|_| panic!("{what} does not come"))
+}
+
 struct PairedPeer {
     id: String,
     cert: (CertificateDer<'static>, PrivateKeyDer<'static>),
@@ -149,7 +156,7 @@ impl PairedPeer {
             tcp.flush().await.expect("flush conn id");
 
             let acceptor = TlsAcceptor::from(server_cfg);
-            let tls = acceptor.accept(tcp).await.ok()?;
+            let tls = soon("the TLS of Weave", acceptor.accept(tcp)).await.ok()?;
 
             let mut exported = [0u8; lane::EXPORTER_LEN];
             tls.get_ref()
@@ -160,7 +167,8 @@ impl PairedPeer {
 
             let (read_half, mut writer) = tokio::io::split(tls);
             let mut reader = BufReader::new(read_half);
-            let read = reader.read_line(&mut String::new()).await;
+            let mut line = String::new();
+            let read = soon("the identity of Weave", reader.read_line(&mut line)).await;
             read.ok().filter(|n| *n > 0)?;
             starting();
             let enc_id =
