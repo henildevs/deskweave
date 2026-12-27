@@ -16,6 +16,7 @@ use tokio::task::JoinHandle;
 use super::{Allowed, KvmCtl, KvmManager, lane};
 use crate::devices::{KvmEvent, Registry};
 use crate::identity::KvmConfig;
+pub(crate) use crate::task::wait_deadline;
 
 /// How long turning something on waits for the backends. After it the status says "starting". Not longer: the dialog of
 /// the desktop is there by then, and the app says only after this what it is about.
@@ -117,6 +118,15 @@ impl KvmService {
         if let Some((stop_tx, task)) = task {
             drop(stop_tx);
             let _ = task.await;
+        }
+    }
+
+    /// While it holds, no other computer uses this one, but may do so again after it. Returns as soon as that counts.
+    #[cfg(feature = "screen")]
+    pub async fn hold(&self, on: bool) {
+        let (reply, counts) = oneshot::channel();
+        if self.ctl_tx.send(KvmCtl::Hold(on, reply)).is_ok() {
+            let _ = counts.await;
         }
     }
 
@@ -238,13 +248,6 @@ async fn recv_lane(sock: &Option<Rc<UdpSocket>>, buf: &mut [u8]) -> Option<(usiz
                 Err(_) => tokio::time::sleep(LANE_REST).await,
             }
         },
-        None => std::future::pending().await,
-    }
-}
-
-pub(crate) async fn wait_deadline(deadline: Option<Instant>) {
-    match deadline {
-        Some(at) => tokio::time::sleep_until(at.into()).await,
         None => std::future::pending().await,
     }
 }

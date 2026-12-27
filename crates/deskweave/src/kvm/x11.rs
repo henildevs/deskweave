@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Derived from TwinDesk (GPL-3.0-only) @ 1004343: linux-helper/src/inject.c
 
+use std::time::Duration;
+
 use log::debug;
 use x11rb::connection::Connection;
 use x11rb::errors::ReplyError;
@@ -10,7 +12,6 @@ use x11rb::protocol::xproto::{
     KEY_RELEASE_EVENT, KeyButMask, MOTION_NOTIFY_EVENT, Screen, Window,
 };
 use x11rb::protocol::xtest;
-use x11rb::wrapper::ConnectionExt as _;
 
 use super::crossing::landing_point;
 use super::receiver::{
@@ -291,6 +292,14 @@ impl X11Backend {
         Ok(None)
     }
 
+    /// Before [`Self::apply`]: waits for a display that stands still, without blocking. After too long that one fails.
+    pub async fn is_ready_for(&self, op: InjectOp) {
+        x_display::room(&self.conn).await;
+        if matches!(op, InjectOp::Warp { .. } | InjectOp::CapsLock { .. }) {
+            x_display::answers(&self.conn, x_display::LONGEST).await;
+        }
+    }
+
     /// Injects one operation. An error means the X connection is gone.
     pub fn apply(&mut self, op: InjectOp) -> Result<(), String> {
         match op {
@@ -337,9 +346,16 @@ impl X11Backend {
 
     /// Waits until the server has read everything. It can drop what it has not read when we
     /// disconnect, and then a key whose release was in there stays down.
-    pub fn shutdown(self) {
-        if let Err(e) = self.conn.sync() {
-            debug!("kvm x11: the last input may be lost: {e}");
+    pub async fn shutdown(self) {
+        // The task goes on when nobody waits for it any longer.
+        let read = crate::task::spawn(async move {
+            x_display::answers(&self.conn, Duration::MAX).await;
+        });
+        if tokio::time::timeout(x_display::LONGEST, read)
+            .await
+            .is_err()
+        {
+            debug!("kvm x11: the display has not read the last input yet");
         }
     }
 

@@ -466,6 +466,15 @@ async fn serve(
         None
     };
 
+    #[cfg(feature = "screen")]
+    let screen =
+        crate::screen::Screen::new(&link_ctx.registry, Box::new(crate::screen::start::start));
+    // What the administrator locks is allowed anew after that.
+    #[cfg(feature = "screen")]
+    if (features.check(crate::features::SCREEN_LOOK)).is_err() {
+        drop(link_ctx.registry.borrow_mut().trust.forget_always());
+    }
+
     let app = Rc::new(AppState {
         started: Instant::now(),
         config_dir,
@@ -500,7 +509,12 @@ async fn serve(
         kvm,
         #[cfg(feature = "notifications")]
         payload_limits: cfg.payload_limits,
+        #[cfg(feature = "screen")]
+        screen,
     });
+    #[cfg(feature = "screen")]
+    app.screen
+        .run(Box::new(crate::control::screen::Here(Rc::clone(&app))));
 
     let start_targets = current_targets(&app);
     if !start_targets.is_empty() {
@@ -648,6 +662,8 @@ async fn serve(
         }
     }
 
+    #[cfg(feature = "screen")]
+    app.screen.stop().await;
     #[cfg(feature = "kvm")]
     if let Ok(kvm) = &app.kvm {
         kvm.stop().await;

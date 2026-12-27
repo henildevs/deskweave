@@ -146,6 +146,15 @@ pub enum KvmEvent {
     },
 }
 
+/// For the picture of a screen, `screen/mod.rs`.
+#[cfg(feature = "screen")]
+pub enum ScreenEvent {
+    /// From this device, on this link.
+    Packet(String, u64, Packet),
+    /// This device has a new link, or none any more, or is not paired any more.
+    Link(String),
+}
+
 pub struct ActiveLink {
     pub id: u64,
     pub tx: UnboundedSender<LinkMsg>,
@@ -180,6 +189,8 @@ pub struct DeviceEntry {
     pub pairing: PairingMachine,
     pub link: Option<ActiveLink>,
     pub peer_addr: Option<SocketAddr>,
+    /// The port where it took our last call that became a link.
+    pub port: Option<u16>,
     pub pings_received: u64,
     pub cert_der: Vec<u8>,
     pub last_connected: Option<Instant>,
@@ -215,6 +226,7 @@ impl DeviceEntry {
             pairing: PairingMachine::new(paired),
             link: None,
             peer_addr: None,
+            port: None,
             pings_received: 0,
             cert_der: cert_der.to_vec(),
             last_connected: None,
@@ -315,11 +327,13 @@ pub struct Registry {
     /// asked or paired, so strangers cannot fill it.
     may_believe: Vec<(String, Vec<u8>)>,
     our_spki: Vec<u8>,
-    our_id: String,
+    pub(crate) our_id: String,
     clipboard_tx: Option<UnboundedSender<ClipboardEvent>>,
     /// Only while receiving or sending files is on.
     files_tx: Option<UnboundedSender<FilesEvent>>,
     kvm_tx: Option<UnboundedSender<KvmEvent>>,
+    #[cfg(feature = "screen")]
+    screen_tx: Option<UnboundedSender<ScreenEvent>>,
     #[cfg(feature = "notifications")]
     pub notifications: Notifications,
 }
@@ -381,6 +395,8 @@ impl Registry {
             clipboard_tx: None,
             files_tx: None,
             kvm_tx: None,
+            #[cfg(feature = "screen")]
+            screen_tx: None,
         }
     }
 
@@ -526,6 +542,18 @@ impl Registry {
         self.kvm_tx = Some(tx);
     }
 
+    #[cfg(feature = "screen")]
+    pub fn set_screen_tx(&mut self, tx: UnboundedSender<ScreenEvent>) {
+        self.screen_tx = Some(tx);
+    }
+
+    #[cfg(feature = "screen")]
+    fn tell_screen(&self, event: ScreenEvent) {
+        if let Some(tx) = &self.screen_tx {
+            let _ = tx.send(event);
+        }
+    }
+
     pub fn has_link(&self, device_id: &str) -> bool {
         self.devices
             .get(device_id)
@@ -669,6 +697,7 @@ impl Registry {
         if !is_paired && entry.cert_der != meta.cert_der {
             warn!("certificate changed for {}, it is not paired", meta.id);
             entry.pairing = PairingMachine::new(false);
+            entry.port = None;
             let old = std::mem::take(&mut entry.cert_der);
             self.may_believe.push((meta.id.clone(), old));
         }
@@ -726,6 +755,8 @@ impl Registry {
             }
             #[cfg(feature = "notifications")]
             self.notifications_ready(&meta.id);
+            #[cfg(feature = "screen")]
+            self.tell_screen(ScreenEvent::Link(meta.id.clone()));
             // The lane does not ask for each datagram, so only a device that may use it gets keys.
             let kvm = [features::KVM_RECEIVE, features::KVM_SEND];
             if kvm.iter().any(|id| self.allows(&meta.id, id))
@@ -842,6 +873,8 @@ impl Registry {
         self.changes.mark(changes::DEVICES);
         #[cfg(feature = "notifications")]
         self.notifications.link_lost(device_id);
+        #[cfg(feature = "screen")]
+        self.tell_screen(ScreenEvent::Link(device_id.to_owned()));
         if let Some(ref tx) = self.clipboard_tx {
             let _ = tx.send(ClipboardEvent::PeersChanged);
         }
@@ -946,6 +979,7 @@ impl Registry {
                             own_keys: true,
                             last_seen: None,
                             follows,
+                            always_sees: false,
                         };
                         let number = self.next_link_id; // each is used once
                         self.next_link_id += 1;
@@ -992,6 +1026,8 @@ impl Registry {
                             may_control: false,
                         });
                     }
+                    #[cfg(feature = "screen")]
+                    self.tell_screen(ScreenEvent::Link(device_id.to_owned()));
                 }
                 PairEffect::RecordFailure => {
                     if let Some(ip) = self
@@ -1199,6 +1235,10 @@ impl Registry {
                     });
                 }
             }
+            #[cfg(feature = "screen")]
+            packet::TYPE_SCREEN_LOOK | packet::TYPE_SCREEN_SHOW => {
+                self.tell_screen(ScreenEvent::Packet(device_id.to_owned(), link_id, pkt));
+            }
             _ => {}
         }
     }
@@ -1359,6 +1399,9 @@ impl Registry {
                 entry["ownColour"] = json!(true);
             }
             entry["mac"] = json!(device.is_mac);
+            if device.always_sees {
+                entry["screenAlways"] = json!(true);
+            }
             entry["pairedAt"] = json!(device.paired_at);
             entry["lastSeen"] = json!(device.last_seen);
         }
@@ -1417,6 +1460,8 @@ mod tests {
         clipboard: UnboundedReceiver<ClipboardEvent>,
         files: UnboundedReceiver<FilesEvent>,
         kvm: UnboundedReceiver<KvmEvent>,
+        #[cfg(feature = "screen")]
+        screen: UnboundedReceiver<ScreenEvent>,
         tmp: tempfile::TempDir,
     }
 
@@ -1438,6 +1483,12 @@ mod tests {
             registry.set_files_tx(Some(files_tx));
             let (kvm_tx, kvm) = unbounded_channel();
             registry.set_kvm_tx(kvm_tx);
+            #[cfg(feature = "screen")]
+            let screen = {
+                let (screen_tx, screen) = unbounded_channel();
+                registry.set_screen_tx(screen_tx);
+                screen
+            };
             #[cfg(feature = "notifications")]
             {
                 let config = tls::build_client_config(ours.cert_der, ours.key_der);
@@ -1466,6 +1517,8 @@ mod tests {
                 clipboard,
                 files,
                 kvm,
+                #[cfg(feature = "screen")]
+                screen,
                 tmp,
             }
         }
@@ -1481,6 +1534,8 @@ mod tests {
                 all.count()
             }
             let all = count(&mut self.clipboard) + count(&mut self.files) + count(&mut self.kvm);
+            #[cfg(feature = "screen")]
+            let all = all + count(&mut self.screen);
             #[cfg(feature = "notifications")]
             let all = {
                 let items = self.registry.notifications.status(false)["items"].clone();
@@ -1874,6 +1929,34 @@ mod tests {
     }
 
     #[test]
+    fn a_stranger_with_the_same_id_leaves_no_port_behind() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ours = identity::load_or_create(&tmp.path().join("a"), &tmp.path().join("b"));
+        let trust = TrustStore::load(tmp.path()).expect("load");
+        let mut registry = Registry::new(trust, &ours.expect("identity"), Rc::default());
+        for (cert, port) in [(1, None), (1, Some(1750)), (2, None)] {
+            let meta = LinkMeta {
+                id: ID.to_owned(),
+                name: "Laptop".to_owned(),
+                device_type: "laptop".to_owned(),
+                protocol_version: 8,
+                cert_der: vec![cert],
+                addr: "127.0.0.1:1716".parse().expect("address"),
+                ours: HERE,
+                incoming_capabilities: HashSet::new(),
+                outgoing_capabilities: HashSet::new(),
+                listed: Features::default().capabilities(None),
+                lane_keys: None,
+            };
+            registry.add_link(meta, unbounded_channel().0);
+            let device = registry.devices.get_mut(ID).expect("listed");
+            assert_eq!(device.port, port, "{cert}");
+            device.port = Some(1750);
+            device.link = None;
+        }
+    }
+
+    #[test]
     fn a_connection_saves_the_address_only_if_it_has_changed() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let ours = identity::load_or_create(&tmp.path().join("a"), &tmp.path().join("b"));
@@ -1897,6 +1980,7 @@ mod tests {
             own_keys: true,
             last_seen: None,
             follows: false,
+            always_sees: false,
         };
         trust.keep(phone).wait().expect("save");
         let mut registry = Registry::new(trust, &ours.expect("identity"), Rc::default());

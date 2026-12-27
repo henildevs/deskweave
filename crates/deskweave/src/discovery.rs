@@ -179,8 +179,7 @@ pub async fn listen_loop(socket: Rc<UdpSocket>, ctx: Rc<LinkContext>, tcp_port: 
         let ctx_clone = Rc::clone(&ctx);
 
         crate::task::spawn(async move {
-            let _slot = slot;
-            if link::call(&ctx_clone, sender_ip, connect_addr, &device_id, proto, true).await {
+            if link::call_announced(&ctx_clone, sender_ip, connect_addr, &device_id, proto).await {
                 return;
             }
             // Else two devices that both cannot be called would ask each other for ever. KDE
@@ -199,7 +198,7 @@ pub async fn listen_loop(socket: Rc<UdpSocket>, ctx: Rc<LinkContext>, tcp_port: 
                     debug!("failed to send reverse-connection announcement to {reverse_addr}: {e}");
                 }
             }
-            link::call_again(&ctx_clone, sender_ip, connect_addr, &device_id, proto).await;
+            link::call_again(&ctx_clone, sender_ip, connect_addr, &device_id, proto, slot).await;
         });
     }
 }

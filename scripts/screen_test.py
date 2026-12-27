@@ -33,8 +33,8 @@ class Look:
         last = lambda: next((line for line in reversed(self.lines) if line.startswith("secret")), None)
         return comes(lambda: last() == f"secret {area}", 3)
 
-    def end(self, how="end"):
-        self.process.stdin.write(how + "\n")
+    def order(self, what="end"):
+        self.process.stdin.write(what + "\n")
         self.process.stdin.flush()
 
     def gone(self):
@@ -75,13 +75,12 @@ def screen(answer, rectangle, sign, lock, rounds):
     check("the desktop draws for it", draws())
     check("no picture while nothing changes", look.pictures() <= before + 1, look.lines[-3:])
     for i in range(rounds):
-        look.end("wait 2500")
-        time.sleep(1.5)
-        check("nobody has asked for a second: the desktop draws nothing", not draws())
+        look.order("wait 3500")
+        time.sleep(0.3)
         rectangle(300, 200, 90 + i, 50)
-        time.sleep(0.2)
+        check("nobody fetches the picture: the desktop draws no more", comes(lambda: not draws(), 2.5))
         rectangle(30, 30, 90 + i, 50)  # both changes are in the next picture
-        check("a change during a pause arrives after it", look.shows((90 + i) * 50), look.lines[-3:])
+        check("a change during a pause arrives after it", look.says(f"secret {(90 + i) * 50}", 6), look.lines[-3:])
     # GNOME shows its sign for five seconds at least.
     time.sleep(max(0, look.since + 8 - time.monotonic()))
     check("the desktop shows its sign", sign())
@@ -99,7 +98,7 @@ def screen(answer, rectangle, sign, lock, rounds):
     look.gone()
     for _ in range(rounds):
         look = begins(token)
-        look.end()
+        look.order()
         check("it ends", look.says("closed"), look.lines[-3:])
     if not lock:
         log("left out: the lock")

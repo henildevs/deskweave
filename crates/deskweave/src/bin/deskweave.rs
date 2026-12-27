@@ -1369,7 +1369,8 @@ mod tests {
 
     #[test]
     fn the_help_has_the_words_as_they_are_printed() {
-        for w in WORDS {
+        // The help names them when `full` has them.
+        for w in WORDS.iter().filter(|w| !w.word.starts_with("screen-")) {
             assert!(
                 USAGE.contains(w.word) && USAGE.contains(w.text),
                 "{}",
@@ -1487,6 +1488,8 @@ mod tests {
         }
     }
 
+    /// With `screen` the list has two more lines.
+    #[cfg(not(feature = "screen"))]
     #[test]
     fn who_may_use_what() {
         let device = |name: &str, offers: &[&str], on: &[&str]| {

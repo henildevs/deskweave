@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use deskweave_core::name;
+use deskweave_core::screen_line::base64;
 use std::error::Error;
 use std::fmt;
 use std::fs;
@@ -142,6 +143,9 @@ pub struct Config {
     pub files: FilesConfig,
     pub kvm: KvmConfig,
     pub notifications: NotificationsConfig,
+    /// Whether anybody may use these. No settings: [`crate::features::Features::config`] fills them.
+    pub screen_look: bool,
+    pub screen_show: bool,
     /// The file, if it cannot be read. Then these are the defaults, and nothing can be saved.
     pub unread: Option<PathBuf>,
 }
@@ -161,6 +165,8 @@ impl Default for Config {
             files: FilesConfig::default(),
             kvm: KvmConfig::default(),
             notifications: NotificationsConfig::default(),
+            screen_look: false,
+            screen_show: false,
             unread: None,
         }
     }
@@ -276,17 +282,9 @@ fn der(tag: u8, parts: &[&[u8]]) -> Vec<u8> {
 
 /// The bytes as text, in lines of 64 characters.
 pub(crate) fn pem(what: &str, der: &[u8]) -> String {
-    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = format!("-----BEGIN {what}-----\n");
     for line in der.chunks(48) {
-        for three in line.chunks(3) {
-            let bits = three.iter().fold(0, |bits, b| bits << 8 | usize::from(*b));
-            let bits = bits << (8 * (3 - three.len()));
-            for n in 0..4 {
-                let digit = DIGITS[bits >> (18 - 6 * n) & 63] as char;
-                out.push(if n > three.len() { '=' } else { digit });
-            }
-        }
+        out += &base64(line);
         out.push('\n');
     }
     out + &format!("-----END {what}-----\n")
@@ -473,6 +471,8 @@ fn load_or_create_config(config_dir: &Path, device_id: &str) -> Result<Config, I
         files: parsed.files.clone(),
         kvm: parsed.kvm,
         notifications: parsed.notifications,
+        screen_look: false,
+        screen_show: false,
         unread: None,
     };
     if config.name.is_empty() {

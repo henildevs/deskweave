@@ -5,15 +5,15 @@
 //!
 //! Wayland knows no main display. We take the one at the upper left corner of the desk, and else the first one.
 //!
-//! Only on sway the pointer comes beside the picture. All others draw it into the picture: with labwc 0.9.3, asking for the
-//! look of the pointer does not go well together with a display that is switched off later.
+//! Only on sway, with the newer protocol, the pointer comes beside the picture. All others draw it into the picture.
 //!
 //! It is for a thread of its own: a desktop that stands still holds it up in [`Wayland::open`], and [`Wayland::grab`] waits
 //! for a picture that is asked for. After `open` it opens no file and no socket.
 //!
 //! A display that is dark to save power is still there, but there is no picture of it. With the older protocol the desktop
-//! refuses, so we ask again now and then. With the newer one it is just silent until the display is back. There we only know
-//! what it was in the beginning: only one program at a time may listen to that, and the others could switch nothing.
+//! refuses a new request, and we ask again now and then. One that waits already just goes on waiting, so at rest we do not
+//! notice it. With the newer one it is always silent until the display is back. There we only know what it was in the
+//! beginning: only one program at a time may listen to that, and the others could switch nothing.
 
 use std::io::ErrorKind;
 use std::os::fd::{AsFd, AsRawFd as _, BorrowedFd};
@@ -399,7 +399,7 @@ impl Wayland {
             powers.get_output_power(&main.output, &qh, ());
         }
         let way = match (state.copies.take(), state.sources.take(), state.wlr.take()) {
-            (Some(copies), Some(sources), _) => {
+            (Some(copies), Some(sources), wlr) => {
                 let source = sources.create_source(&main.output, &qh, ());
                 let is_beside = desktop(&conn).is_some_and(|name| name == "sway");
                 let options = match is_beside {
@@ -407,13 +407,26 @@ impl Wayland {
                     false => Options::PaintCursors,
                 };
                 let session = copies.create_session(&source, options, &qh, What::Screen);
-                state.screen.session = Some(session);
-                Way::Ext(Watched {
-                    source,
-                    copies,
-                    is_beside,
-                    pointer: None,
-                })
+                state.screen.session = Some(session.clone());
+                queue.roundtrip(&mut state).map_err(text)?;
+                match wlr {
+                    // A display that was always dark has no size here, on labwc 0.9.3 not even when it is back.
+                    Some(wlr) if state.screen.is_told && state.screen.size == (0, 0) => {
+                        session.destroy();
+                        source.destroy();
+                        state.screen = Stream {
+                            is_dark: true,
+                            ..Stream::default()
+                        };
+                        Way::Wlr(wlr)
+                    }
+                    _ => Way::Ext(Watched {
+                        source,
+                        copies,
+                        is_beside,
+                        pointer: None,
+                    }),
+                }
             }
             (_, _, Some(wlr)) => Way::Wlr(wlr),
             _ => return Err(LETS_NOBODY.into()),
@@ -494,6 +507,11 @@ impl Wayland {
             return Err(broken("the display was turned"));
         }
         let (width, height) = state.screen.size;
+        if state.screen.is_told && (width, height) == (0, 0) {
+            return Err(broken(
+                "the display is dark, and the desktop does not tell its size",
+            ));
+        }
         if state.screen.is_told && !fits(width, height) {
             return Err(broken(format!("a display of {width} x {height}")));
         }

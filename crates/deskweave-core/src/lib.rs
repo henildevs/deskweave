@@ -13,5 +13,6 @@ pub mod paths;
 pub mod pipe;
 #[cfg(all(target_os = "linux", feature = "dbus"))]
 pub mod portal;
+pub mod screen_line;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

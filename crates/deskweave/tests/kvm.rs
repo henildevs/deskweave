@@ -64,6 +64,13 @@ fn get_kvm_status(daemon: &DaemonGuard) -> Value {
     resp.result.expect("kvm result")
 }
 
+/// Who stands still says so, and does not hold the test for ever.
+async fn soon<T>(what: &str, comes: impl Future<Output = T>) -> T {
+    let limit = Duration::from_secs(20);
+    let come = tokio::time::timeout(limit, comes).await;
+    come.unwrap_or_else(|_| panic!("{what} does not come"))
+}
+
 struct PairedPeer {
     id: String,
     cert: (CertificateDer<'static>, PrivateKeyDer<'static>),
@@ -149,7 +156,7 @@ impl PairedPeer {
             tcp.flush().await.expect("flush conn id");
 
             let acceptor = TlsAcceptor::from(server_cfg);
-            let tls = acceptor.accept(tcp).await.ok()?;
+            let tls = soon("the TLS of Weave", acceptor.accept(tcp)).await.ok()?;
 
             let mut exported = [0u8; lane::EXPORTER_LEN];
             tls.get_ref()
@@ -160,7 +167,8 @@ impl PairedPeer {
 
             let (read_half, mut writer) = tokio::io::split(tls);
             let mut reader = BufReader::new(read_half);
-            let read = reader.read_line(&mut String::new()).await;
+            let mut line = String::new();
+            let read = soon("the identity of Weave", reader.read_line(&mut line)).await;
             read.ok().filter(|n| *n > 0)?;
             starting();
             let enc_id =
@@ -902,6 +910,65 @@ fn hold_key_a(peer: &mut PairedPeer, route: u32) {
     };
     peer.send_packet(&Packet::new(packet::TYPE_KVM_EVENTS, evs));
     wait_until("KEY_A is held on X11", || x11_key_pressed(30));
+}
+
+/// Who asks to see this screen must not answer itself: from the question on its keys press nothing here.
+#[cfg(all(target_os = "linux", feature = "screen"))]
+#[test]
+fn kvm_x11_who_asks_the_question_cannot_answer_it() {
+    if !require_specific("kvm_x11_question", "x11") {
+        return;
+    }
+    const ENTER: u16 = 28;
+    let _guard = KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let _x11 = x11rb::rust_connection::RustConnection::connect(None).expect("x11");
+    let mut daemon = DaemonGuard::start(DaemonOptions {
+        allow: &["be-controlled", "screen-look"],
+        ..DaemonOptions::default()
+    });
+    let mut peer = PairedPeer::connect_and_pair(&daemon, "6223456789abcdef0123456789abcdef");
+    let packet = |packet_type: &str, body: Value| {
+        Packet::new(packet_type, body.as_object().cloned().expect("a map"))
+    };
+    // It never lets go of the key, so a press that arrives is seen later, too.
+    let presses_enter = |peer: &mut PairedPeer, route: u32| {
+        let key = json!({ "seq": 2, "moveSeq": 0, "fence": [0, 0], "key": { "code": ENTER, "pressed": true } });
+        let events = json!({ "route": route, "events": [key] });
+        peer.send_packet(&packet(packet::TYPE_KVM_EVENTS, events));
+    };
+    peer.enter_and_get_lane_port(1, "left", 0.5);
+    hold_key_a(&mut peer, 1);
+    let look = |what: &str, number: u64| {
+        let body = json!({ "do": what, "number": number, "version": 1 });
+        packet(packet::TYPE_SCREEN_LOOK, body)
+    };
+    peer.send_packet(&look("ask", 1));
+    let stage = || {
+        let status = daemon.ipc_call("screen", Map::new()).result;
+        status.expect("a status")["now"]["stage"].clone()
+    };
+    wait_until("the question", || stage() == "question");
+    assert!(!x11_key_pressed(30), "what was held is let go");
+    let port = peer.udp_port();
+    for route in 1..30 {
+        presses_enter(&mut peer, route);
+        assert!(!x11_key_pressed(ENTER), "in visit {route}");
+        let enter =
+            json!({ "route": route + 1, "edge": "left", "position": 0.5, "lanePort": port });
+        peer.send_packet(&packet(packet::TYPE_KVM_ENTER, enter));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!x11_key_pressed(ENTER));
+    assert_eq!(stage(), "question");
+
+    // It closes the question, and may press again.
+    peer.send_packet(&look("end", 1));
+    wait_until("it is over", || stage().is_null());
+    let enter = json!({ "route": 90, "edge": "left", "position": 0.5, "lanePort": port });
+    peer.send_packet(&packet(packet::TYPE_KVM_ENTER, enter));
+    presses_enter(&mut peer, 90);
+    wait_until("the key is pressed", || x11_key_pressed(ENTER));
+    let _ = daemon.stop();
 }
 
 // Release everything also when the program ends: nobody else will.

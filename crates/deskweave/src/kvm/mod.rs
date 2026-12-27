@@ -145,6 +145,9 @@ pub enum KvmCtl {
     },
     /// The user wants the pointer back.
     GoHome,
+    /// See [`service::KvmService::hold`].
+    #[cfg(feature = "screen")]
+    Hold(bool, oneshot::Sender<()>),
     /// The backend that [`KvmManager::start_receiving`] opened in the background.
     BackendOpened(Backend),
     /// The desktop ended the control, or refused it. Whether it is locked, if that can be told.
@@ -443,10 +446,12 @@ impl Backend {
     }
 
     pub async fn shutdown(self) {
+        #[cfg(target_os = "linux")]
+        if let Self::X11(b) = self {
+            return b.shutdown().await;
+        }
         let closed = async {
             match self {
-                #[cfg(target_os = "linux")]
-                Self::X11(b) => b.shutdown(),
                 #[cfg(target_os = "linux")]
                 Self::Wayland(b) => b.shutdown().await,
                 #[cfg(windows)]
@@ -565,6 +570,9 @@ type FirstCrossing = Box<dyn FnOnce(&str)>;
 /// backend that injects, and the capture ([`sending`]).
 pub struct KvmManager {
     receive: bool,
+    /// Somebody here has to answer who may see this screen. Until then nobody comes in: it could be the one who asks.
+    #[cfg(feature = "screen")]
+    held: bool,
     /// See [`KvmConfig::swaps`].
     swaps: Vec<String>,
     backend: Backend,
@@ -614,6 +622,8 @@ impl KvmManager {
     pub fn new(ctl_tx: UnboundedSender<KvmCtl>, changes: Changes) -> Self {
         Self {
             receive: false,
+            #[cfg(feature = "screen")]
+            held: false,
             swaps: Vec::new(),
             backend: Backend::none("receive off"),
             opening: false,
@@ -714,6 +724,15 @@ impl KvmManager {
                 self.waiting.push(reply);
             }
             KvmCtl::GoHome => self.go_home("the user asked for it", None).await,
+            #[cfg(feature = "screen")]
+            KvmCtl::Hold(on, reply) => {
+                self.held = on;
+                if on {
+                    self.end_visits().await;
+                    self.check_driven().await;
+                }
+                let _ = reply.send(());
+            }
             KvmCtl::BackendOpened(backend) => {
                 self.on_backend_opened(backend).await;
                 #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
@@ -847,14 +866,19 @@ impl KvmManager {
         self.receive = false;
         #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
         self.not_again();
+        self.end_visits().await;
+        self.close_backend("receive off".to_owned()).await;
+        self.check_driven().await;
+    }
+
+    /// Nobody uses this computer any more, and nothing stays pressed.
+    async fn end_visits(&mut self) {
         // What waits for a desktop that hangs is not typed after the right was taken away.
         self.backend.forget_waiting();
         let ops = self.end_sessions();
         self.apply_ops(&ops).await;
         self.give_release().await;
         self.lets_go_at_home().await;
-        self.close_backend("receive off".to_owned()).await;
-        self.check_driven().await;
     }
 
     /// The daemon stops.
@@ -971,6 +995,14 @@ impl KvmManager {
     #[expect(clippy::too_many_lines, reason = "one arm for each kind of packet")]
     pub async fn handle_packet(&mut self, device_id: &str, pkt: Packet, at: Instant) {
         if self.on_driven_packet(device_id, &pkt).await {
+            return;
+        }
+        // Before a desktop is asked for its permission, too.
+        #[cfg(feature = "screen")]
+        if self.held && pkt.packet_type == packet::TYPE_KVM_ENTER {
+            let (no, route) = (packet::TYPE_KVM_RETURN, body_u32(&pkt, "route"));
+            let no = Packet::kvm(no, route.unwrap_or(0), json!({ "why": "not_now" }));
+            self.send_tls(device_id, no);
             return;
         }
         #[cfg(target_os = "macos")]
@@ -1242,6 +1274,20 @@ impl KvmManager {
             };
             if is_slow && !stays {
                 continue;
+            }
+            #[cfg(target_os = "linux")]
+            if let Backend::X11(b) = &self.backend {
+                let since = Instant::now();
+                b.is_ready_for(op).await;
+                for peer in self.peers.values_mut() {
+                    peer.receiver.did_not_listen(since.elapsed());
+                }
+                // Meanwhile somebody may have taken the right away. Then only what is down is let go.
+                let is_driving = |peer: &&PeerState| peer.receiver.active_route().is_some();
+                let mut drivers = self.peers.values().filter(is_driving);
+                if !op.lets_go() && drivers.any(|peer| peer.may.strong_count() == 0) {
+                    continue;
+                }
             }
             let since = Instant::now();
             let done = self.backend.apply(op);
@@ -1977,6 +2023,37 @@ pub(crate) mod tests {
         assert_eq!(rig.rec.take(), [key(false)]);
         assert_eq!(rig.ping(1).await, None);
         assert_eq!(rig.mgr.status_json()["lanePort"], 0);
+    }
+
+    /// Who asks to see this screen must not click on "Once".
+    #[cfg(feature = "screen")]
+    #[tokio::test]
+    async fn while_somebody_wants_the_screen_nobody_presses_anything() {
+        let mut rig = Rig::new().await;
+        rig.hold_key(1).await;
+        rig.sent();
+        let hold = async |rig: &mut Rig, on| {
+            let (reply, mut counts) = oneshot::channel();
+            rig.mgr.handle_ctl(KvmCtl::Hold(on, reply)).await;
+            counts.try_recv().expect("it counts");
+        };
+        hold(&mut rig, true).await;
+        assert_eq!(rig.rec.take(), [key(false)]);
+        rig.sent();
+        // In the session that was, and in a new one.
+        let press =
+            json!({"seq": 2, "moveSeq": 0, "fence": [0, 0], "key": {"code": 28, "pressed": true}});
+        rig.packet(
+            packet::TYPE_KVM_EVENTS,
+            json!({"route": 1, "events": [press]}),
+        )
+        .await;
+        rig.enter_and_press(2).await;
+        assert_eq!(rig.rec.take(), []);
+        let back = json!({ "route": 2, "why": "not_now" });
+        assert_eq!(rig.sent(), [("return".to_owned(), back)]);
+        hold(&mut rig, false).await;
+        rig.hold_key(3).await;
     }
 
     // TwinDesk tdfast-interop.js: two devices drive this one, each on its own lane.
