@@ -1678,6 +1678,7 @@ mod tests {
     }
 
     /// Its link can be gone before somebody looks at it.
+    #[cfg(feature = "files")]
     #[test]
     fn an_announcement_says_whether_its_sender_waits() {
         for waits in [true, false] {
