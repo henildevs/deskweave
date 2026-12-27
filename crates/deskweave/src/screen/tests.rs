@@ -472,7 +472,7 @@ on_the_clock! {
         sleep(s(59)).await;
         assert!(t.room.held.get());
         sleep(s(3)).await;
-        assert_eq!(t.sent(), [r#"end "permission" 60"#]);
+        assert_eq!(t.sent(), [r#"end "no_answer" 60"#]);
         assert!(!t.room.held.get());
         sleep(s(60)).await;
         // It says yes, and there is no picture. The time in which it asked does not count.
@@ -533,14 +533,50 @@ on_the_clock! {
 
 on_the_clock! {
     async fn a_no_to_the_desktop_is_a_no(t) {
-        drop(t.registry.borrow_mut().trust.set_always(LAPTOP, true));
-        t.is_asked(1).await;
-        t.program().says(r#"{"say":"ended","why":"permission"}"#).await;
-        sleep(s(2)).await;
-        t.is_asked(2).await;
-        let no = [r#"no "permission" 60"#, r#"no "permission" 58"#];
-        assert_eq!(t.sent(), ["asking", no[0], no[1]]);
-        assert!(t.programs.borrow().is_empty(), "the desktop is not asked again");
+        let sees = |t: &Table| {
+            let registry = t.registry.borrow();
+            registry.trust.get(LAPTOP).expect("paired").always_sees.is_some()
+        };
+        // `says`: what the program says after its key. Then who asks again hears `again`.
+        let asks = [r#"{"say":"desktop","asks":true}"#, r#"{"say":"desktop","asks":false}"#];
+        let ends = |why: &str| json!({ "say": "ended", "why": why }).to_string();
+        let mut number = 0;
+        for (says, waits, stays, again) in [
+            // Only macOS says no, and nobody was asked.
+            (vec![ends("permission")], 0, true, "asking"),
+            // It is locked, before or after the question.
+            (vec![ends("locked")], 0, true, "asking"),
+            (vec![asks[0].to_owned(), ends("locked")], 0, true, "asking"),
+            // Nobody answers, as with our own question.
+            (vec![asks[0].to_owned()], 61, true, r#"no "no_answer" 58"#),
+            // Somebody says no. It is the second time, so it waits twice as long.
+            (vec![asks[0].to_owned(), asks[1].to_owned(), ends("permission")], 0, false, r#"no "permission" 118"#),
+        ] {
+            drop(t.registry.borrow_mut().trust.set_always(LAPTOP, true));
+            number += 1;
+            t.is_asked(number).await;
+            let mut program = t.program();
+            program.names_its_key().await;
+            t.looks(json!({ "do": "key", "number": number, "port": 1740, "key": KEY })).await;
+            program.says(r#"{"say":"connected"}"#).await;
+            t.sent();
+            for line in &says {
+                program.says(line).await;
+            }
+            sleep(s(waits)).await;
+            assert_eq!(sees(&t), stays, "{says:?}");
+            let end = t.sent();
+            assert!(end.len() == 1 && end[0].starts_with("end "), "{end:?}");
+            drop(program);
+            sleep(if waits == 0 { s(2) } else { s(1) }).await;
+            number += 1;
+            t.is_asked(number).await;
+            assert_eq!(t.sent()[0], again, "{says:?}");
+            t.looks(json!({ "do": "end", "number": number, "why": "closed" })).await;
+            sleep(s(100)).await;
+            t.programs.borrow_mut().clear();
+            t.sent();
+        }
     }
 }
 

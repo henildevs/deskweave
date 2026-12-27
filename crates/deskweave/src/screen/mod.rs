@@ -145,6 +145,8 @@ struct Session {
     version: u32,
     /// It was allowed here, and the sign stands.
     seen: bool,
+    /// The desktop asked the person here, too.
+    was_asked: bool,
     /// The time on the clock then.
     since: Option<String>,
     view: Option<View>,
@@ -235,6 +237,7 @@ impl Session {
             always: false,
             version: VERSION,
             seen: false,
+            was_asked: false,
             since: None,
             view: None,
             other: None,
@@ -740,6 +743,7 @@ impl Screen {
                     (false, true) => None,
                 };
                 session.go(Stage::On { asks, drawn }, limit);
+                session.was_asked |= asks;
                 drop(state);
                 if asks {
                     self.hold(own);
@@ -764,11 +768,15 @@ impl Screen {
                     self.let_go();
                 }
             }
-            // Somebody has stopped it in the desktop, and means the same as with our "Stop".
-            (FromMedia::Ended { why }, _) if session.shows && why == "stopped" => {
-                let (device, number) = (session.device.clone(), session.number);
+            // Somebody has stopped it in the desktop, or said no to it, and means the same as with our "Stop". Without a
+            // question it is only the permission of macOS that is missing.
+            (FromMedia::Ended { why }, _)
+                if session.shows
+                    && (why == "stopped" || why == "permission" && session.was_asked) =>
+            {
+                let device = session.device.clone();
                 drop(state);
-                drop(self.stop_session(&device, number));
+                drop(self.not_now(&device, known(&why)));
             }
             (FromMedia::Ended { why }, _) => {
                 drop(state);
@@ -801,7 +809,7 @@ impl Screen {
             Some((Stage::Question { shown: None } | Stage::NoSign, _)) => "no_sign",
             Some((Stage::Question { .. }, _)) => "no_answer",
             Some((Stage::Starts, shows)) => NOTHING_COMES[usize::from(!shows)],
-            Some((Stage::On { asks: true, .. }, _)) => "permission",
+            Some((Stage::On { asks: true, .. }, _)) => "no_answer",
             Some((Stage::On { .. }, _)) => "nothing_to_show",
             _ => "silent",
         };
@@ -838,14 +846,21 @@ impl Screen {
             return None;
         }
         let seen = state.session(device, number, true)?.seen;
-        // It means "not now", so "Always" is over, too, and the next question waits as after a no.
-        if seen {
-            state.rest(device, "stopped");
+        drop(state);
+        self.not_now(device, if seen { "stopped" } else { "no" })
+    }
+
+    /// "Always" is over, too, and the next question waits as after a no.
+    fn not_now(&self, device: &str, why: &str) -> Option<Saving> {
+        let mut state = self.state.borrow_mut();
+        // Before that the end counts as a no by itself.
+        if state.now.as_ref().is_some_and(|s| s.seen) {
+            state.rest(device, why);
         }
         drop(state);
         let saving = self.registry.borrow_mut().trust.set_always(device, false);
         self.changes.mark(changes::DEVICES);
-        self.end(if seen { "stopped" } else { "no" }, true);
+        self.end(why, true);
         saving
     }
 
@@ -871,8 +886,8 @@ impl Screen {
         }
         info!("screen: the session with {} is over: {why}", session.device);
         let is_asked = session.shows && session.is_asked();
-        // "permission": a no as well, only to the desktop. "Always" must not bring its question up again and again.
-        if is_asked && !session.seen || session.shows && why == "permission" {
+        // The desktop may ask as well, and "Always" must not bring its question up again and again.
+        if is_asked && !session.seen || session.shows && why == "no_answer" {
             state.rest(&session.device, why);
         }
         if tell {

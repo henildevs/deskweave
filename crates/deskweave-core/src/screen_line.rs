@@ -14,7 +14,7 @@ pub const MAX_LINE: usize = 1024 * 1024;
 /// The highest version of the messages between the two ends that this Weave knows.
 pub const VERSION: u32 = 1;
 /// Why it is over, as the program says it, and as one computer tells the other.
-pub const ENDS: [&str; 9] = [
+pub const ENDS: [&str; 10] = [
     "closed",
     "stopped",
     "silent",
@@ -24,6 +24,7 @@ pub const ENDS: [&str; 9] = [
     "permission",
     "broken",
     "version",
+    "locked",
 ];
 /// What the view says. The app has the letters, so it draws each of them.
 pub const WORDS: [&str; 11] = [
