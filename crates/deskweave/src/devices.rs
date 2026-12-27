@@ -85,6 +85,11 @@ pub enum FilesEvent {
         packet: Packet,
         /// When it came: before or after files were let go here.
         at: Instant,
+        /// The link that it came on says that the sender waits until a file is saved. That link can be gone when somebody
+        /// looks at the packet.
+        is_awaited: bool,
+        /// And that it names the job of a file, and its place there.
+        has_job: bool,
     },
     /// The device may not send us files any more, or not get any. Also when it is unpaired.
     NotAllowed {
@@ -1164,11 +1169,16 @@ impl Registry {
             | packet::TYPE_FOLDER
             | packet::TYPE_REST => {
                 if let (Some(tx), Some(peer_ip)) = (&self.files_tx, peer_ip) {
+                    let device = self.devices.get(device_id);
+                    let lists =
+                        |name| device.is_some_and(|d| d.outgoing_capabilities.contains(name));
                     let _ = tx.send(FilesEvent::Packet {
                         device_id: device_id.to_owned(),
                         peer_ip,
                         packet: pkt,
                         at: Instant::now(),
+                        is_awaited: lists(packet::TYPE_SAVED),
+                        has_job: lists(packet::TYPE_REST),
                     });
                 } else {
                     debug!("files: ignoring a packet from {device_id}, files are off");
@@ -1753,6 +1763,31 @@ mod tests {
                 };
                 assert_eq!(ways.is_scaled, is_scaled, "{allow} {name}");
             }
+        }
+    }
+
+    /// The module looks at the announcement when the link is gone already.
+    #[cfg(feature = "files")]
+    #[test]
+    fn an_announcement_says_itself_what_its_sender_can_do() {
+        let (saved, rest) = (packet::TYPE_SAVED, packet::TYPE_REST);
+        for lists in [vec![], vec![saved], vec![saved, rest]] {
+            let sends = lists.iter().map(|&name| name.to_owned()).collect();
+            let mut probe = Probe::that_sends(sends, &[features::FILES_RECEIVE]);
+            let link = probe.registry.devices[ID].link.as_ref().expect("a link").id;
+            let packet = Packet::new(packet::TYPE_SHARE, serde_json::Map::new());
+            probe.registry.handle_packet(ID, link, packet, None);
+            probe.registry.remove_link(ID, link);
+            let says = std::iter::from_fn(|| probe.files.try_recv().ok()).find_map(|e| match e {
+                FilesEvent::Packet {
+                    is_awaited,
+                    has_job,
+                    ..
+                } => Some((is_awaited, has_job)),
+                _ => None,
+            });
+            let can = (lists.contains(&saved), lists.contains(&rest));
+            assert_eq!(says, Some(can), "{lists:?}");
         }
     }
 
