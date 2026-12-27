@@ -89,6 +89,7 @@ Rules, so that the D-Bus stack stays thin:
 - The connection ends, and begins again as after any loss, if nobody knows where the next message begins or if one says that it
   is longer than 128 MB, the most that the bus allows. A line of the greeting has 512 bytes at most.
 - After 16 pieces all else on the thread has its turn, also in the middle of a message.
+- The limit for the daemon on Linux goes down with this, from 4,755,456 to 4,456,448 bytes.
 - No `#[proxy]`: we send a call and read until its answer comes. So signals and answers are handled in the order in which they
   arrived. Nothing is read while nobody waits; what comes stays in the socket.
 - A signal counts only if its sender is the program that answered our last question: any program on
