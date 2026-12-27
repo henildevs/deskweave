@@ -535,20 +535,19 @@ async fn call_device(app: Rc<AppState>, device: String, address: SocketAddr) -> 
     let address = SocketAddr::new(address.ip().to_canonical(), port);
     let (claim, now) = ((device.clone(), address.ip()), Instant::now());
     let trusted = {
-        let mut registry = app.link_ctx.registry.borrow_mut();
-        // An event and a broken link can both ask for this call.
-        let is_called =
-            registry.has_link(&device) || registry.device_id_limiter.limited(claim.clone(), now);
+        let registry = app.link_ctx.registry.borrow();
+        // An event and a broken link can both ask for this call. It does not count as one for an announcement: the device may
+        // say in this moment where it is, maybe only once, while a firewall there keeps this call waiting.
+        let is_called = registry.has_link(&device)
+            || registry.device_id_limiter.recent(&claim, now)
+            || registry.our_calls.recent(&claim, now);
         let trusted = registry.trust.get(&device).filter(|_| !is_called);
         trusted.map(|trusted| trusted.protocol_version)
     };
     if let Some(version) = trusted {
         // Nothing was heard from there, and in another network a stranger can have this address.
         let (ctx, ip) = (&app.link_ctx, address.ip());
-        if !link::call(ctx, ip, address, &device, version, false).await {
-            // It may say in this moment where it is, maybe only once.
-            (ctx.registry.borrow_mut().device_id_limiter).forget(&claim, now);
-        }
+        link::call(ctx, ip, address, &device, version, false).await;
     }
     true
 }
