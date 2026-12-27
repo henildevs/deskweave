@@ -37,7 +37,7 @@ Minimum toolchain: Rust 1.101.0, pinned in `rust-toolchain.toml`.
 | `deskweave` | `crates/deskweave` | When run | Command-line control. Talks to the daemon over the control socket. |
 | `deskweave-ui` | `crates/deskweave-ui` | Only while the window is open | Slint UI, always built by itself (`-p deskweave-ui`). Exits when the window closes. Talks to the daemon over the control socket. |
 | `deskweave-icon` | `crates/deskweave` | Only on a Mac, while the icon is on (plan 18b) | The W in the menu bar and its menu. Started by the daemon. |
-| `deskweave-media` | `crates/deskweave-media` (plan 11, not built yet) | Only while somebody looks at a screen, on both computers; later also for a phone view | Takes the picture on one side and shows it on the other, with the connection between the two. One process per session. Started by the daemon. |
+| `deskweave-media` | `crates/deskweave-media` (plan 11, not in a release yet) | Only while somebody looks at a screen, on both computers; later also for a phone view | Takes the picture on one side and shows it on the other, with the connection between the two. One process per session. Started by the daemon. |
 
 Rules:
 - Heavy libraries (Slint, QUIC, screen capture) are **never linked into `deskweaved`**. That is

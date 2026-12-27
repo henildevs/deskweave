@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The way between the two ends: QUIC on the socket that the service opened. Whoever is seen calls, so it knows the other
+//! one before anything of its screen leaves.
+
+use std::any::Any;
+use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use quinn::congestion::{Controller, ControllerFactory};
+use quinn::{
+    AckFrequencyConfig, ClientConfig, Connection, ConnectionError, Endpoint, EndpointConfig,
+    IdleTimeout, RecvStream, SendStream, ServerConfig, TokioRuntime, TransportConfig,
+};
+use tokio::task::JoinSet;
+use tokio::time::{sleep, timeout};
+
+use crate::end::End;
+use crate::keys::Mine;
+use crate::line::Peer;
+use crate::message::{FromView, HEAD};
+use crate::tiles::LARGEST_PART;
+
+/// From the yes to the connection.
+const TIME_TO_CONNECT: Duration = Duration::from_secs(10);
+/// One call. The first ones may be lost, or come before the other end listens.
+const ONE_CALL: Duration = Duration::from_secs(3);
+const BEFORE_THE_NEXT_CALL: Duration = Duration::from_millis(200);
+/// Without a byte for so long the session is over.
+const SILENCE: Duration = Duration::from_secs(10);
+/// QUIC itself asks the other end after so long, if nothing else went out.
+const ALIVE: Duration = Duration::from_secs(2);
+/// For the goodbye to go out.
+const GOODBYE: Duration = Duration::from_millis(300);
+/// [`crate::pace`] decides how much is under way. So QUIC does not slow down at losses, which Wi-Fi always has.
+const WINDOW: u64 = 1_000_000;
+/// Calls that are answered at the same time: from the address that the service named, and from all others together.
+const CALLS: usize = 8;
+/// Parts that are on the way at the same time.
+pub const PARTS: usize = 32;
+
+/// The view that was let in, or the call that succeeded.
+pub struct Way {
+    endpoint: Endpoint,
+    pub connection: Connection,
+}
+
+/// For the side whose screen is seen. Also gives the lasting stream of the view, and whether anybody can see it: only
+/// when it has said so do both know each other.
+pub async fn call(
+    socket: UdpSocket,
+    mine: &Mine,
+    peer: Peer,
+) -> Result<(Way, RecvStream, bool), End> {
+    let crypto = mine.to_call(peer.key).map_err(|_| End::Broken)?;
+    let mut config = ClientConfig::new(Arc::new(crypto));
+    config.transport_config(transport(1, 64 * 1024));
+    let mut endpoint = open(socket, None)?;
+    endpoint.set_default_client_config(config);
+    let mut why = End::Silent;
+    let calls = async {
+        loop {
+            match timeout(ONE_CALL, one_call(&endpoint, peer.address)).await {
+                Ok(Ok(all)) => return all,
+                Ok(Err(e)) if is_another_key(&e) => why = End::Refused,
+                Ok(Err(_)) | Err(_) => {}
+            }
+            sleep(BEFORE_THE_NEXT_CALL).await;
+        }
+    };
+    let called = timeout(TIME_TO_CONNECT, calls).await;
+    let (connection, stream, seen) = called.map_err(|_| why)?;
+    let way = Way {
+        endpoint,
+        connection,
+    };
+    Ok((way, stream, seen))
+}
+
+async fn one_call(
+    endpoint: &Endpoint,
+    to: SocketAddr,
+) -> Result<(Connection, RecvStream, bool), ConnectionError> {
+    // The name is not used: a key says who it is.
+    let Ok(connecting) = endpoint.connect(to, "weave") else {
+        return Err(ConnectionError::LocallyClosed);
+    };
+    let connection = connecting.await?;
+    let mut stream = connection.accept_uni().await?;
+    match read_from_view(&mut stream).await {
+        Ok(FromView::Seen(is)) => Ok((connection, stream, is)),
+        _ => Err(connection
+            .close_reason()
+            .unwrap_or(ConnectionError::LocallyClosed)),
+    }
+}
+
+/// Another key than the one that the paired link named, at one end or the other.
+fn is_another_key(e: &ConnectionError) -> bool {
+    /// The first error of TLS in QUIC (RFC 9001, 4.8).
+    const TLS: u64 = 0x100;
+    let code = match e {
+        ConnectionError::TransportError(e) => e.code.into(),
+        ConnectionError::ConnectionClosed(e) => e.error_code.into(),
+        _ => return false,
+    };
+    (TLS..TLS + 0x100).contains(&code)
+}
+
+/// For the side that looks. A call that fails does not use up the session. Also gives our lasting stream.
+pub async fn answer(
+    socket: UdpSocket,
+    mine: &Mine,
+    peer: Peer,
+    seen: bool,
+) -> Result<(Way, SendStream), End> {
+    // Where only answers may come in, this makes theirs one. If it gets lost afterwards, that does not matter.
+    let _ = socket.send_to(b"W", for_socket(&socket, peer.address));
+    let crypto = mine.to_answer(peer.key).map_err(|_| End::Broken)?;
+    let mut config = ServerConfig::with_crypto(Arc::new(crypto));
+    config.transport_config(transport(PARTS as u32 * 2, 4 * 1024 * 1024));
+    config.max_incoming(CALLS * 2);
+    config.incoming_buffer_size(64 * 1024);
+    config.incoming_buffer_size_total(1024 * 1024);
+    let endpoint = open(socket, Some(config))?;
+    let answered = timeout(
+        TIME_TO_CONNECT,
+        first_good_call(&endpoint, peer.address.ip(), seen),
+    );
+    let (connection, stream) = answered.await.map_err(|_| End::Silent)??;
+    endpoint.set_server_config(None);
+    let way = Way {
+        endpoint,
+        connection,
+    };
+    Ok((way, stream))
+}
+
+async fn first_good_call(
+    endpoint: &Endpoint,
+    expected: IpAddr,
+    seen: bool,
+) -> Result<(Connection, SendStream), End> {
+    // Anybody in the network can call. That must not keep out the one who should.
+    let (mut theirs, mut others) = (JoinSet::new(), JoinSet::new());
+    loop {
+        tokio::select! {
+            incoming = endpoint.accept() => {
+                let incoming = incoming.ok_or(End::Broken)?;
+                let is_theirs = incoming.remote_address().ip().to_canonical() == expected.to_canonical();
+                let calls = if is_theirs { &mut theirs } else { &mut others };
+                if calls.len() < CALLS {
+                    calls.spawn(timeout(ONE_CALL, async move {
+                        let connection = incoming.accept().ok()?.await.ok()?;
+                        let mut stream = connection.open_uni().await.ok()?;
+                        stream.write_all(&FromView::Seen(seen).write()).await.ok()?;
+                        Some((connection, stream))
+                    }));
+                } else {
+                    incoming.ignore();
+                }
+            }
+            Some(done) = theirs.join_next() => if let Ok(Ok(Some(good))) = done { return Ok(good) },
+            Some(done) = others.join_next() => if let Ok(Ok(Some(good))) = done { return Ok(good) },
+        }
+    }
+}
+
+/// A socket for both kinds of addresses wants the long form of the short ones.
+fn for_socket(socket: &UdpSocket, to: SocketAddr) -> SocketAddr {
+    match (socket.local_addr(), to.ip()) {
+        (Ok(SocketAddr::V6(_)), IpAddr::V4(ip)) => {
+            SocketAddr::new(ip.to_ipv6_mapped().into(), to.port())
+        }
+        _ => to,
+    }
+}
+
+fn open(socket: UdpSocket, config: Option<ServerConfig>) -> Result<Endpoint, End> {
+    let ours = EndpointConfig::default();
+    Endpoint::new(ours, config, socket, Arc::new(TokioRuntime)).map_err(|_| End::Broken)
+}
+
+/// `streams` and `bytes`: what the other end may send before we have read it.
+fn transport(streams: u32, bytes: u32) -> Arc<TransportConfig> {
+    let mut acks = AckFrequencyConfig::default();
+    acks.max_ack_delay(Some(Duration::from_millis(2)))
+        .ack_eliciting_threshold(4u32.into());
+    let mut config = TransportConfig::default();
+    config
+        .max_concurrent_uni_streams(streams.into())
+        .max_concurrent_bidi_streams(0u32.into())
+        .datagram_receive_buffer_size(None)
+        .stream_receive_window(bytes.min((LARGEST_PART + HEAD) as u32).into())
+        .receive_window(bytes.into())
+        .send_window(4 * WINDOW)
+        .initial_rtt(Duration::from_millis(30))
+        .ack_frequency_config(Some(acks))
+        .keep_alive_interval(Some(ALIVE))
+        // The first PING after the last word of the other end starts this time once more.
+        .max_idle_timeout(IdleTimeout::try_from(SILENCE - ALIVE).ok())
+        // Measured like this: 64 KB at once from the card is what a weak Wi-Fi loses at once.
+        .enable_segmentation_offload(false)
+        .congestion_controller_factory(Arc::new(Fixed));
+    Arc::new(config)
+}
+
+impl Way {
+    /// Tells the other end why, and waits a moment until that is out. If that one was first, its reason counts.
+    pub async fn close(self, end: End) -> End {
+        let end = self
+            .connection
+            .close_reason()
+            .map_or(end, |e| why_closed(&e));
+        self.connection.close(end.number().into(), b"");
+        let _ = timeout(GOODBYE, self.endpoint.wait_idle()).await;
+        end
+    }
+}
+
+/// Why the connection is gone, as the other end said it.
+fn why_closed(e: &ConnectionError) -> End {
+    match e {
+        ConnectionError::ApplicationClosed(said) => End::from_number(said.error_code.into()),
+        ConnectionError::TimedOut | ConnectionError::Reset => End::Silent,
+        _ => End::Broken,
+    }
+}
+
+/// The next message of the view.
+pub async fn read_from_view(stream: &mut RecvStream) -> Result<FromView, End> {
+    let mut head = [0; HEAD];
+    let mut content = [0; FromView::LONGEST];
+    stream
+        .read_exact(&mut head)
+        .await
+        .map_err(|_| End::Broken)?;
+    let length = FromView::length(head).map_err(|_| End::Broken)?;
+    let content = &mut content[..length];
+    stream.read_exact(content).await.map_err(|_| End::Broken)?;
+    FromView::read(head, content).map_err(|_| End::Broken)
+}
+
+#[derive(Clone)]
+struct Fixed;
+
+impl ControllerFactory for Fixed {
+    fn build(self: Arc<Self>, _: Instant, _: u16) -> Box<dyn Controller> {
+        Box::new(Self)
+    }
+}
+
+impl Controller for Fixed {
+    fn on_congestion_event(&mut self, _: Instant, _: Instant, _: bool, _: u64) {}
+
+    fn on_mtu_update(&mut self, _: u16) {}
+
+    fn window(&self) -> u64 {
+        WINDOW
+    }
+
+    fn clone_box(&self) -> Box<dyn Controller> {
+        Box::new(Self)
+    }
+
+    fn initial_window(&self) -> u64 {
+        WINDOW
+    }
+
+    fn into_any(self: Box<Self>) -> Box<dyn Any> {
+        self
+    }
+}
