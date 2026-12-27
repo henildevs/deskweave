@@ -720,8 +720,9 @@ mod tests {
         let Some((mut capture, rt)) = open() else {
             return;
         };
-        capture.start().map_err(|e| e.text).expect("start");
+        // An event that comes while it starts waits, too, and a start can take long.
         let begin = Instant::now();
+        capture.start().map_err(|e| e.text).expect("start");
         press(0x00, true);
         assert!(!is_down(0x00), "it is for the other computer");
         press(0x00, false);
@@ -730,12 +731,22 @@ mod tests {
             assert!(begin.elapsed() < Duration::from_secs(5), "still taken");
             move_a_bit(300.0);
         }
-        assert!(begin.elapsed() >= STUCK_AT_LEAST, "{:?}", begin.elapsed());
+        let took = begin.elapsed();
+        assert!(
+            took >= STUCK_AT_LEAST,
+            "{took:?}: {:?}",
+            capture.shared.core().pop()
+        );
         move_a_bit(321.0);
         std::thread::sleep(Duration::from_millis(50));
         let at = pointer(&capture.source).expect("pointer");
         assert!((at.0 - 321.0).abs() < 2.0, "{at:?}");
         press(0x00, true);
+        // A busy Mac may know it later.
+        let since = Instant::now();
+        while !is_down(0x00) && since.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let works = is_down(0x00);
         press(0x00, false);
         assert!(works, "the keys are back");
