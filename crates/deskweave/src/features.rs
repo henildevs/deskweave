@@ -25,6 +25,9 @@ pub const FILES_SEND: &str = "files-send";
 pub const FILES_DRAG: &str = "files-drag";
 pub const KVM_RECEIVE: &str = "kvm-receive";
 pub const KVM_SEND: &str = "kvm-send";
+pub const SWAP_CONTROL: &str = "swap-control";
+/// What this computer tells the paired ones of its system: nothing else counts for the keys.
+pub const IS_MAC: bool = cfg!(target_os = "macos");
 pub const NOTIFICATIONS_RECEIVE: &str = "notifications-receive";
 
 pub struct Feature {
@@ -185,6 +188,18 @@ pub(crate) static FEATURES: &[Feature] = &[
         outgoing: KVM_DRIVE_TYPES,
         switch: |c| &mut c.kvm.send,
     },
+    // It needs no other one, although it does nothing alone: who turns it on must not allow by it that the device controls
+    // this computer.
+    Feature {
+        id: SWAP_CONTROL,
+        section: "kvm",
+        built: cfg!(feature = "kvm"),
+        global: false,
+        needs: &[],
+        incoming: &[],
+        outgoing: &[],
+        switch: |c| &mut c.kvm.swap_control,
+    },
     Feature {
         id: NOTIFICATIONS_RECEIVE,
         section: "notifications",
@@ -246,6 +261,12 @@ pub const WORDS: &[Word] = &[
         word: "be-controlled",
         text: "let it control the mouse and keyboard here",
         features: &[KVM_RECEIVE],
+        not_for: PHONES,
+    },
+    Word {
+        word: SWAP_CONTROL,
+        text: "swap Control and Command (Super) in what it types here",
+        features: &[SWAP_CONTROL],
         not_for: PHONES,
     },
     Word {
@@ -410,6 +431,8 @@ impl Features {
         config.kvm.neighbours.retain(|_, id| may_control(id));
         let may_drag = trust.iter().filter(|d| self.allows(d, FILES_DRAG));
         config.kvm.drags = may_drag.map(|d| d.device_id.clone()).collect();
+        let swaps = trust.iter().filter(|d| self.allows(d, SWAP_CONTROL));
+        config.kvm.swaps = swaps.map(|d| d.device_id.clone()).collect();
         config.kvm.paused = config.paused;
         config
     }
@@ -564,11 +587,15 @@ impl Features {
     }
 
     /// The words to offer for a device: what fits it, then what it was allowed though it does not
-    /// fit. This is no gate: its type is only what the device says of itself.
+    /// fit. This is no gate: its type is only what the device says of itself. Between two of the same system no key has to
+    /// be swapped, and where nobody may type neither.
     pub fn offers(&self, device: &TrustedDevice) -> Vec<&'static str> {
         let usable = WORDS.iter().filter(|w| self.choose(w.word, true).is_ok());
-        let (mut offers, other): (Vec<_>, Vec<_>) =
-            usable.partition(|w| !w.not_for.contains(&device.device_type.as_str()));
+        let (mut offers, other): (Vec<_>, Vec<_>) = usable.partition(|w| {
+            let is_idle = device.is_mac == Some(IS_MAC) || self.usable(KVM_RECEIVE).is_err();
+            !(w.word == SWAP_CONTROL && is_idle)
+                && !w.not_for.contains(&device.device_type.as_str())
+        });
         let is_allowed = |w: &&Word| w.features.iter().any(|id| has(device, id));
         offers.extend(other.into_iter().filter(is_allowed));
         offers.into_iter().map(|w| w.word).collect()
@@ -685,7 +712,7 @@ mod tests {
         assert_eq!(
             err.1,
             "unknown feature 'nope'; there are: clipboard, files, drag, control, \
-             be-controlled, notifications"
+             be-controlled, swap-control, notifications"
         );
     }
 
@@ -803,6 +830,40 @@ mod tests {
         assert_eq!(f.stored().kvm.neighbours.len(), 3, "the places are kept");
     }
 
+    #[test]
+    #[cfg(feature = "kvm")]
+    fn swapped_keys_bring_nothing_else_along() {
+        let f = features(&[]);
+        assert_eq!(f.choose(SWAP_CONTROL, true), Ok(vec![SWAP_CONTROL]));
+        let trust = paired(&[("a", &[SWAP_CONTROL]), ("b", &[KVM_RECEIVE])]);
+        let config = f.config(&trust).kvm;
+        assert_eq!((config.swaps, config.receive), (vec!["a".to_owned()], true));
+        let trust = paired(&[("a", &[SWAP_CONTROL])]);
+        assert!(!f.config(&trust).kvm.receive);
+        let locked = features(&[SWAP_CONTROL]);
+        assert!(locked.choose(SWAP_CONTROL, true).is_err());
+        assert!(locked.config(&trust).kvm.swaps.is_empty());
+        let nobody_types = features(&[KVM_RECEIVE]);
+        assert!(
+            !nobody_types
+                .offers(&device("a", &[]))
+                .contains(&SWAP_CONTROL)
+        );
+        // Between two of the same system it is only there to be taken away.
+        for (allow, is_mac, is_offered) in [
+            (&[][..], None, true),
+            (&[], Some(!IS_MAC), true),
+            (&[], Some(IS_MAC), false),
+            (&[SWAP_CONTROL], Some(IS_MAC), true),
+        ] {
+            let mut device = device("a", allow);
+            "laptop".clone_into(&mut device.device_type);
+            device.is_mac = is_mac;
+            let offers = f.offers(&device);
+            assert_eq!(offers.contains(&SWAP_CONTROL), is_offered, "{is_mac:?}");
+        }
+    }
+
     /// Nobody gets more than he allowed.
     #[test]
     fn dragged_files_are_a_choice_of_their_own() {
@@ -879,7 +940,14 @@ mod tests {
     #[cfg(all(feature = "drag", feature = "kvm-portal", target_os = "linux"))]
     fn a_device_is_offered_what_fits_it() {
         let phone = &["clipboard", "files", "notifications"][..];
-        let computer = &["clipboard", "files", "drag", "control", "be-controlled"][..];
+        let computer = &[
+            "clipboard",
+            "files",
+            "drag",
+            "control",
+            "be-controlled",
+            "swap-control",
+        ][..];
         let all: Vec<&str> = WORDS.iter().map(|w| w.word).collect();
         let offers = |f: &Features, kind: &str, allow: &[&str]| {
             let mut device = device("a", allow);
@@ -908,7 +976,7 @@ mod tests {
         // What is locked is not offered, also if it was allowed. Half of a word is.
         let locked = [FILES_SEND, CLIPBOARD, KVM_SEND];
         let offered = offers(&features(&locked), "laptop", &locked);
-        assert_eq!(offered, ["files", "be-controlled"]);
+        assert_eq!(offered, ["files", "be-controlled", "swap-control"]);
         let all_off = Features::new(Config::default(), Policy::AllOff);
         assert!(offers(&all_off, "tv", &all).is_empty());
     }

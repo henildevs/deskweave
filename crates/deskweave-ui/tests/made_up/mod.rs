@@ -32,7 +32,6 @@ pub fn known() -> Known {
         at_login: Some(true),
         icon: Some(true),
         arrivals: Some(true),
-        swap_control: Some(false),
         devices: vec![
             device("mac", "MacBook", Tone::Coral, Kind::Laptop, Place::Right),
             device("imac", "Studio iMac", Tone::Leaf, Kind::Screen, Place::Left),
@@ -60,6 +59,14 @@ pub fn known() -> Known {
         ],
         ..Known::default()
     }
+}
+
+/// It may type here, comes from another system, and nobody has chosen about its keys.
+fn types_here(device: &mut Device) {
+    device.other_system = true;
+    let its = device.choices.iter_mut().find(|c| c.0 == "be-controlled");
+    its.expect("a computer").1 = Switch::On;
+    device.choices.push(("swap-control", Switch::Off));
 }
 
 pub fn other() -> Other {
@@ -137,7 +144,8 @@ pub const NAMES: &[&str] = &[
     "there",
     "try",
     "try-refused",
-    "try-driven",
+    "worked-driven",
+    "worked-driven-wayland",
     "try-older",
     "try-differ",
     "worked",
@@ -162,6 +170,7 @@ pub const NAMES: &[&str] = &[
     "notes",
     "nobody",
     "device",
+    "device-keys",
     "device-left",
     "phone",
     "messages",
@@ -341,12 +350,19 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             known.devices[0].stops = Some(known_word("portal_refused", w::ASK_AGAIN));
             Open::Pair(Step::Try(other()))
         }
-        "try-driven" => {
+        "worked-driven" | "worked-driven-wayland" => {
             known.driven = "mac".into();
             let mut problem = wrong(w::DRIVEN, "")?;
             problem.text = w::DRIVEN_WHY.into();
+            if name == "worked-driven-wayland" {
+                problem.text = w::DRIVEN_WAYLAND.into();
+                problem.press.text = w::TURN_OFF.into();
+                problem.press.act = Act::Pause;
+            }
             known.devices[0].stops = Some(problem);
-            Open::Pair(Step::Try(other()))
+            known.at_login = Some(false);
+            types_here(&mut known.devices[0]);
+            Open::Pair(Step::Worked(other()))
         }
         "try-older" => {
             known.devices[0].older = true;
@@ -366,6 +382,7 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
         }
         "worked" | "back" => {
             known.at_login = Some(false);
+            types_here(&mut known.devices[0]);
             if name == "worked" {
                 known.pointer = other().id;
             }
@@ -468,6 +485,11 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             Open::Map
         }
         "device" => mac(),
+        // It may type here, and has other keys.
+        "device-keys" => {
+            types_here(&mut known.devices[0]);
+            mac()
+        }
         "device-left" => Open::Device("imac".into()),
         "phone" => Open::Device("phone".into()),
         "messages" => {

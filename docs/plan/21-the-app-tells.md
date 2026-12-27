@@ -15,6 +15,7 @@ as a new user (26 December 2026). The look stays as it is (plan 06); what change
 | **21e** | The pointer does not go over by accident: first in the corners, later while a program fills the screen |
 | **21f** | Small things |
 | **21g** | A file that is on its way waits for a computer that is away for a while, and goes on |
+| **21h** | Command+C copies on a PC, too, and Ctrl+C on a Mac |
 
 The order follows what people complain about most with programs of this kind. At the top, by far: "it says connected, but the pointer does not go
 over, and nothing says why", mostly because Scroll Lock was on. That is 21a. Each later part gets its details here before its code.
@@ -95,8 +96,8 @@ not said yes, "Try it", "That works". `connecting.rs` chooses the step, `pair()`
 - **Left in the middle:** while the app runs, a press on that computer on the map goes on where connecting was left. After "Later" or "Let me
   choose", or when the app was closed, a press opens its page. As long as nothing is on, or the mouse has no place, "Set it up" on that page
   leads back. So what is off on purpose never leads into the guide by itself.
-- **The first crossing:** the page "That works" says the way back on every system, with the key of that system. If the other one comes over first,
-  the page says how to get this computer back, and goes on afterwards.
+- **The first crossing:** the page "That works" says the way back on every system, with the key of that system. It ends on both, whoever goes over
+  first: where the other one has come to, the page says how to get this computer back.
 
 **Presses from opening the app to the first crossing,** the other computer already open and found; both sides counted, without the dialogs of the system:
 
@@ -224,6 +225,19 @@ Smallest first. **Measured** by the drawn tests, each with a situation of its ow
 ## 21g: a file waits for the computer
 
 Moved to plan 22 (`22-files-arrive.md`).
+
+## 21h: the same keys on a Mac and a PC
+
+Command+C from a Mac arrives on a PC as the Super or Windows key, so nothing is copied. The switch for it counted for all computers, was off, and stood far
+down in the settings of the computer that is typed on.
+
+- **A switch for each computer**, `swap-control`, like the other ones: on its page, with `allow` and `deny`, and an administrator can lock it. It allows nothing: who
+  turns it on does not let that computer type here by it.
+- **Offered once,** on the last page of connecting, in the card with "Start by itself". It is off until somebody wants it, as the two keys change places,
+  also in a terminal. Nothing pops up later.
+- **Only between a Mac and another system.** Each tells the paired ones whether it is a Mac, with its colour, and nobody else. From an older version nobody knows it: the switch is
+  there, the offer is not.
+- **Whoever had the old switch on** has it on for each computer that is paired at the first start.
 
 ## Tests
 

@@ -14,7 +14,7 @@ use crate::kvm::parse_edge;
 /// The `kvm` command: changes one setting if asked to, and returns the status.
 pub async fn kvm_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal> {
     let bad_args = |msg: &str| Refusal(ErrorCode::BadArgs, msg.to_owned(), None);
-    only(req, &["place", "unplace", "places", "swapControl"])?;
+    only(req, &["place", "unplace", "places"])?;
     let (place, unplace) = (req.args.get("place"), req.args.get("unplace"));
     if req.args.len() > 1 {
         return Err(bad_args("change one setting per request"));
@@ -87,18 +87,6 @@ pub async fn kvm_command(req: &ipc::Request, app: &AppState) -> Result<Value, Re
         })
         .await?;
     }
-    if let Some(on) = req.args.get("swapControl") {
-        let on = on.as_bool();
-        let on = on.ok_or_else(|| bad_args("'swapControl' must be true or false"))?;
-        if on {
-            app.features.check(features::KVM_RECEIVE)?;
-        }
-        warning = change_section(app, "kvm", on, &|config| {
-            config.kvm.swap_control = on;
-            Ok(())
-        })
-        .await?;
-    }
     let stopping = || Refusal(ErrorCode::BadState, "daemon is stopping".to_owned(), None);
     let mut status = kvm.status().await.ok_or_else(stopping)?;
     // Also the places of computers that we may not control now.
@@ -111,9 +99,6 @@ pub async fn kvm_command(req: &ipc::Request, app: &AppState) -> Result<Value, Re
     status["told"] = app.link_ctx.registry.borrow().told();
     // The app says so before it turns something on.
     status["asks"] = json!(crate::kvm::desktop_asks());
-    // Null: nobody can control this computer, so there is nothing to choose.
-    let may_receive = app.features.check(features::KVM_RECEIVE).is_ok();
-    status["swapControl"] = json!(may_receive.then_some(stored.swap_control));
     Ok(with_warning(status, warning))
 }
 

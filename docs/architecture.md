@@ -344,7 +344,7 @@ in says so. Where something is changed but could not be saved, the answer has a 
 | `settings` | nothing or one of `name`, `colour`, `look`, `folder`, `icon`, `startAtLogin` | all settings (`control/settings.rs`) |
 | `clipboard` | [`sendConcealed`], [`show`] | the state of the clipboard, and with `show` its `text` |
 | `clipboard-picture` | | `last`, `bytes`, and then the picture, see above |
-| `kvm` | nothing or one of `place` (`device`, `edge`), `unplace`, `places`, `swapControl` | who drives whom, and where the computers stand (`control/kvm.rs`) |
+| `kvm` | nothing or one of `place` (`device`, `edge`), `unplace`, `places` | who drives whom, and where the computers stand (`control/kvm.rs`) |
 | `files` | [`cancel`: a number], [`folder`] | the transfers (`status` in `files/mod.rs`) |
 | `files-text` | | `text`, that a device shared last |
 | `send` | `id`, [`paths`], [`urls`], [`wait`] | `transfer`, its number. `wait`: true if the program says how it ends, false if it hears nothing of it. Else a pop-up does, unless the app is in front |

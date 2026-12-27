@@ -17,6 +17,7 @@ deskweave feature off files                     # no device may use it any more
 | `drag` | send it files by dragging them over the edge (from a Mac, or from Linux with GNOME 46, 48, 49 or 50) | computers |
 | `control` | use this mouse and keyboard on it | computers |
 | `be-controlled` | let it control the mouse and keyboard **here** | computers |
+| `swap-control` | swap Control and Command (Super) in what it types here; allows nothing else | computers |
 | `notifications` | show its notifications here | phones |
 
 - A change counts at once and for good. The device is away for a second or two then: it has to
@@ -49,6 +50,7 @@ example `deskweave deny "My phone" clipboard-images`:
 | `files-drag` | takes files that you drag over the edge to the device; needs `files-send`, and `control` for the way there | `drag` |
 | `kvm-send` | moves the mouse and keyboard here over to the device | `control` |
 | `kvm-receive` | lets the device control the mouse and keyboard here | `be-controlled` |
+| `swap-control` | Control and Command (Super) change places in what the device types here; does nothing without `kvm-receive` | `swap-control` |
 | `notifications-receive` | receives the notifications of the device | `notifications` |
 | `mdns` | finds other devices on networks that filter broadcasts | none, see below |
 | `icon` | shows an icon in the panel of Linux or beside the clock of Windows, and who wants to connect | none, see below |
@@ -73,6 +75,7 @@ clipboard     MacBook (without clipboard-images), Kitchen laptop
 files         (off)
 control       MacBook
 be-controlled (off)
+swap-control  (off)
 mdns          (on)
 icon          (on)
 arrivals      (on)
@@ -486,10 +489,11 @@ To cross only while a key is held, set `"crossModifier"` in the `kvm` part of `c
 `control`, `alt`, `shift` or `super`, and restart Weave. On sway, labwc, KDE Plasma 5 and the like, what you type while the pointer lies at the edge
 then goes nowhere: the desktop says only to who has the keyboard whether that key is held.
 
-If Control and Command (on Linux Ctrl and Super) lie where you do not expect them when another
-computer types here, let them change places: in the settings of the window, or with
-`deskweave kvm swap-control on`. It is off by default, and it changes nothing for the keyboard of this
-computer.
+Command and Ctrl do the same, but they lie in different places on the keyboards of a Mac and a PC. So Command+C from a Mac arrives here as the Super or
+Windows key, and copies nothing. Turn on "Command works as Ctrl" on the page of the Mac ("Ctrl works as Command" on the page of a PC), or type
+`deskweave allow <device> swap-control`. Then the two keys change places in what that computer types here, left and right each. The app offers it once, at the
+end of connecting a Mac with a PC. It is off at first: in a terminal, Command+C then stops a program, as Ctrl+C does. The keyboard of this
+computer stays as it is.
 
 ## For administrators: locking features off
 

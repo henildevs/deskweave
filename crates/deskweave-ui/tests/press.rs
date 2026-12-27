@@ -142,7 +142,11 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
         "try-refused",
         &[BACK, ("Ask again", "Choice "), ("Later", "Done ")],
     ),
-    ("try-driven", &[BACK, ("Later", "Done ")]),
+    ("worked-driven", &[BACK, ("Done", "Done ")]),
+    (
+        "worked-driven-wayland",
+        &[BACK, ("Done", "Done "), ("Turn off", "Pause ")],
+    ),
     ("try-older", &[BACK, ("Skip", "Done ")]),
     (
         "try-differ",
@@ -199,6 +203,7 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ("nobody", &[]),
     ("paused", &[("Turn on again", "Resume ")]),
     ("device", &[ALL, SEND, FOLDER, FORGET]),
+    ("device-keys", &[ALL, SEND, FOLDER, FORGET]),
     ("device-left", &[ALL, SEND, FOLDER, FORGET_IMAC]),
     ("phone", &[ALL, SEND, FORGET_PHONE]),
     (
@@ -426,19 +431,27 @@ fn every_switch_and_icon_says_what_it_does() {
         let words = match c.name {
             "phone" | "messages" | "no-folders" => &["notifications", "clipboard", "files"][..],
             "what" | "what-asks" | "what-asks-gnome" => &["drag"],
+            "device-keys" => &[
+                "control",
+                "clipboard",
+                "files",
+                "drag",
+                "be-controlled",
+                "swap-control",
+            ],
             _ => &["control", "clipboard", "files", "drag", "be-controlled"],
         };
         let to = |state: &Switch| if *state == Switch::Off { "on" } else { "off" };
         let switches = match c.name {
             "settings" | "ready-about" | "ready-nobody" | "waits-at-edge" | "ready-asks"
-            | "driven-settings" | "no-panel" | "asked" => {
-                ["AtLogin ", "Icon ", "Arrivals ", "SwapControl "]
-                    .into_iter()
-                    .map(String::from)
-                    .collect()
-            }
+            | "driven-settings" | "no-panel" | "asked" => ["AtLogin ", "Icon ", "Arrivals "]
+                .into_iter()
+                .map(String::from)
+                .collect(),
             // Asked on the last page of connecting.
-            "worked" | "back" => vec!["AtLogin ".into()],
+            "worked" | "worked-driven" | "worked-driven-wayland" | "back" => {
+                vec!["AtLogin ".into(), "Choice swap-control on".into()]
+            }
             _ if states.is_empty() => vec![],
             _ => {
                 assert_eq!(states.len(), words.len(), "{}", c.what);

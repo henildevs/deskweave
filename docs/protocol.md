@@ -140,10 +140,11 @@ Accepted only from paired devices.
 |---|---|---|
 | `colour` | string | `slate`, `coral`, `leaf`, `sand`, `sky` or `plum`. The packet is ignored if it is anything else, and the log says only that. |
 | `picked` | boolean | Whether the user picked it. Missing or anything else: `false` |
+| `mac` | boolean | Whether the sender is a Mac. An older Weave does not send it, and ignores it. Then the app does not offer to swap Control and Command |
 
 - **Sent** only to a paired device with this type in its `incomingCapabilities`: KDE Connect and an older Weave never get
   one. So the type is listed for everybody, also before pairing, because the lists are read only when a link starts. The colour itself is
-  told only after pairing.
+  told only after pairing. So is `mac`: the identity goes to everybody who connects, and what system a computer has is no matter of theirs.
 - **When:** at the start of a link, after pairing, when it changes, and as the answer to a packet that said something new. What
   was known already gets no answer, so two computers become quiet. The answer is for the one that was not paired yet when
   the first packet came, and dropped it.

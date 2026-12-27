@@ -102,19 +102,16 @@ impl InjectOp {
             Self::Key { pressed: false, .. } | Self::Button { pressed: false, .. }
         )
     }
+}
 
-    /// Control and Command (Super) change places, left and right each.
-    pub fn with_swapped_control(mut self) -> Self {
-        if let Self::Key { code, .. } | Self::KeyRepeat { code } = &mut self {
-            *code = match *code {
-                29 => 125,
-                125 => 29,
-                97 => 126,
-                126 => 97,
-                other => other,
-            };
-        }
-        self
+/// Control and Command (Super) change places, left and right each.
+fn swapped(code: u16) -> u16 {
+    match code {
+        29 => 125,
+        125 => 29,
+        97 => 126,
+        126 => 97,
+        other => other,
     }
 }
 
@@ -232,6 +229,9 @@ pub struct Receiver {
     pressed_buttons: BTreeSet<u16>,
     pressed_keys: BTreeSet<u16>,
     last_heard: Option<Instant>,
+    /// Control and Command change places in what this computer types here. What is held was pressed as another key, so
+    /// all is let go before this changes.
+    pub swaps: bool,
 }
 
 const NO_MOTION: MoveTotals = MoveTotals {
@@ -258,6 +258,7 @@ impl Receiver {
             pressed_buttons: BTreeSet::new(),
             pressed_keys: BTreeSet::new(),
             last_heard: None,
+            swaps: false,
         }
     }
 
@@ -481,6 +482,7 @@ impl Receiver {
                 }
             }
             EventKind::Key { code, pressed } => {
+                let code = if self.swaps { swapped(code) } else { code };
                 let changed = if pressed {
                     self.pressed_keys.insert(code)
                 } else {
