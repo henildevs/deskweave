@@ -408,7 +408,7 @@ pub fn not_here(last: &str, no_network: bool) -> String {
     format!("Not here.{when}{then}")
 }
 pub const IS_WAITING: &str = "Waiting";
-pub const IS_AWAY: &str = "Waits for the device, up to a day";
+pub const IS_AWAY: &str = "Waits for up to a day";
 pub const MAY_COME: &str = "The rest may still come.";
 pub const IS_MOVING: &str = "On the way";
 pub const IS_COUNTING: &str = "Counting what is in it";
