@@ -19,7 +19,7 @@ pub enum End {
     /// Something came that a Weave does not send, or a part of the system failed.
     Broken,
     Version,
-    /// The desktop was locked, or is locked now. Nobody has said no.
+    /// The screen that was seen is locked now.
     Locked,
 }
 
