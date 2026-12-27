@@ -60,6 +60,8 @@ use super::small;
 pub use super::{End, News, NotThere, Pointer, Shape};
 use crate::tiles::{Frame, LARGEST, Rect, fits};
 
+/// Then there is still the portal.
+pub const LETS_NOBODY: &str = "the desktop lets nobody take its picture";
 /// So many refusals in a row, and the display is taken for dark. A few come when its size changes.
 const REFUSALS: u8 = 10;
 /// Then it is asked for a picture only so often.
@@ -371,6 +373,11 @@ impl Wayland {
         let mut state = State::default();
         conn.display().get_registry(&qh, ());
         queue.roundtrip(&mut state).map_err(text)?;
+        let is_let = state.copies.is_some() && state.sources.is_some() || state.wlr.is_some();
+        // Before anything about the display: there the portal has rules of its own.
+        if !is_let {
+            return Err(LETS_NOBODY.into());
+        }
         if let Some(places) = &state.places {
             for one in &mut state.outputs {
                 one.xdg = Some(places.get_xdg_output(&one.output, &qh, one.number));
@@ -409,7 +416,7 @@ impl Wayland {
                 })
             }
             (_, _, Some(wlr)) => Way::Wlr(wlr),
-            _ => return Err("the desktop lets nobody take its picture".into()),
+            _ => return Err(LETS_NOBODY.into()),
         };
         let mut new = Self {
             queue,

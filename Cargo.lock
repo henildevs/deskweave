@@ -955,12 +955,16 @@ dependencies = [
 name = "deskweave-media"
 version = "0.3.0"
 dependencies = [
+ "deskweave-core",
  "libc",
  "lz4_flex",
+ "tempfile",
+ "tokio",
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",
  "x11rb 0.14.0",
+ "zbus",
 ]
 
 [[package]]
