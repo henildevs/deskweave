@@ -1183,13 +1183,15 @@ fn with_fewer_rights(program: &std::path::Path, folder: &std::path::Path) -> std
     copy
 }
 
-/// Not a test of its own: with this variable it is the program of somebody else, a window until its input ends.
+/// Not a test of its own: with this variable it is the program of somebody else, a window until its input ends. The
+/// variable names a file that it writes when it is in front and asks for it no more.
 const PROGRAM: &str = "DESKWEAVE_TEST_PROGRAM";
 
 #[test]
 fn a_program_with_fewer_rights() {
-    if std::env::var_os(PROGRAM).is_some() {
+    if let Some(ready) = std::env::var_os(PROGRAM) {
         let _screen = Screen::open();
+        fs::write(ready, "").expect("write");
         let _ = std::io::stdin().read_line(&mut String::new());
     }
 }
@@ -1213,17 +1215,18 @@ fn ordinary_in_front(folder: &std::path::Path) -> std::process::Child {
     assert_ne!(done, 0, "in front is {}", front());
     drop(screen);
     let tests = std::env::current_exe().expect("this program");
+    let ready = folder.join("in-front");
     let ordinary = Command::new(with_fewer_rights(&tests, folder))
         .args(["--exact", "by_windows::a_program_with_fewer_rights"])
-        .env(PROGRAM, "1")
+        .env(PROGRAM, &ready)
         .stdin(std::process::Stdio::piped())
         // Its lines would get between those of the tests, which CI counts.
         .stdout(std::process::Stdio::null())
         .spawn()
         .expect("start");
-    wait_until("the ordinary program is in front", || {
-        in_front() == ordinary.id()
-    });
+    // Not only until it is in front: it may not have seen that yet, and would take the front from the next window.
+    wait_until("the ordinary program is in front", || ready.exists());
+    assert_eq!(in_front(), ordinary.id(), "in front is {}", front());
     ordinary
 }
 
