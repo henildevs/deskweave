@@ -40,6 +40,10 @@ const MAX_WAITING: usize = 16;
 /// A device may say this often that it is still busy, or it could keep a transfer for ever: that is more than a day.
 const MAX_BUSY: u32 = 10_000;
 
+/// After this computer has stood still, a time can be over before anybody has looked at the network. A timer that begins
+/// only then ends after such a look. `yield_now` does not promise that: something else can wake the task.
+const A_LOOK: Duration = Duration::from_millis(1);
+
 /// What is read from the disk while it is sent.
 pub(super) enum Content {
     File(Source),
@@ -640,9 +644,15 @@ impl Files {
                 }
                 tokio::time::sleep(self.limits.timeout / 2).await;
             };
+            // This computer can stand still itself, for longer than that.
+            let is_over = async {
+                let _ = tokio::time::timeout(self.folder_wait, is_gone).await;
+                tokio::time::sleep(A_LOOK).await;
+            };
             let read = tokio::select! {
+                biased; // the answer first, if both are there
                 read = stream.read(&mut busy) => read,
-                _ = tokio::time::timeout(self.folder_wait, is_gone) => break,
+                () = is_over => break,
             };
             match read {
                 Ok(0) => return Ok(None),

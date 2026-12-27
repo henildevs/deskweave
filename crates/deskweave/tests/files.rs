@@ -233,6 +233,20 @@ impl Computer {
     }
 }
 
+/// `-STOP`: it stands still, and this waits until it does. `-CONT`: it goes on.
+#[cfg(unix)]
+fn signal(daemon: &DaemonGuard, name: &str) {
+    let pid = daemon.pid().expect("pid").to_string();
+    let sent = output(Command::new("kill").args([name, &pid]));
+    assert!(sent.status.success(), "{sent:?}");
+    if name == "-STOP" {
+        wait_until("it stands still", || {
+            let state = output(Command::new("ps").args(["-o", "state=", "-p", &pid]));
+            state.stdout.trim_ascii_start().starts_with(b"T")
+        });
+    }
+}
+
 /// The word for a window that belongs to a text for people.
 fn why(error: &str) -> Option<&'static str> {
     let words = [
@@ -3651,16 +3665,7 @@ fn a_folder_that_is_stopped_together_with_its_end_leaves_nothing() {
         computer.wait_for("running")["bytesDone"] == content.len()
     });
     // It sleeps until both are there.
-    let pid = computer.daemon.pid().expect("pid").to_string();
-    let signal = |name: &str| {
-        let sent = output(Command::new("kill").args([name, &pid]));
-        assert!(sent.status.success(), "{sent:?}");
-    };
-    signal("-STOP");
-    wait_until("it sleeps", || {
-        let state = output(Command::new("ps").args(["-o", "state=", "-p", &pid]));
-        state.stdout.trim_ascii_start().starts_with(b"T")
-    });
+    signal(&computer.daemon, "-STOP");
     let socket = socket2::SockRef::from(&stream.sock);
     let reset = socket.set_linger(Some(Duration::ZERO));
     reset.expect("a reset at the end");
@@ -3673,7 +3678,7 @@ fn a_folder_that_is_stopped_together_with_its_end_leaves_nothing() {
     // It has arrived when something later has.
     let later = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
     TcpStream::connect(later.local_addr().expect("an address")).expect("connect");
-    signal("-CONT");
+    signal(&computer.daemon, "-CONT");
     let failed = computer.wait_for("failed");
     let error = failed["error"].as_str().expect("an error");
     assert!(error.contains("the folder is incomplete after"), "{error}");
@@ -3704,6 +3709,29 @@ fn a_folder_that_may_not_be_read_is_named_but_not_in_the_log() {
     assert!(error.contains("Permission denied"), "{error}");
     assert!(other.shares().is_empty());
     assert!(!computer.daemon.stderr_text().contains("secret"));
+}
+
+/// The sender stands still for longer than it waits for the answer, and the answer comes meanwhile.
+#[cfg(unix)]
+#[test]
+fn an_answer_that_came_while_the_sender_stood_still_counts() {
+    // Longer than a busy Mac needs between the end of a file and the signal.
+    let computer = Computer::sending(&[("DESKWEAVE_FILES_FOLDER_WAIT_MS", "3000")]);
+    let other = computer.device(0);
+    // It can be right by chance, so there are some of them.
+    for n in 0..4 {
+        let path = computer.file(&n.to_string(), b"1");
+        let id = computer.send(&other.peer.id, &[path]);
+        let mut stream = other.fetch(&other.share_number(n));
+        // Not `rest`: that answers at once.
+        stream.0.read_to_end(&mut Vec::new()).expect("the file");
+        signal(&computer.daemon, "-STOP");
+        thread::sleep(Duration::from_millis(3500));
+        stream.0.conn.send_close_notify();
+        stream.0.flush().expect("say that it is saved");
+        signal(&computer.daemon, "-CONT");
+        computer.wait_for_the_end(id);
+    }
 }
 
 /// What comes behind a folder does not have to wait for its disk, also not with the next command. The limits are the
