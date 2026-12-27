@@ -194,6 +194,19 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
 
 - **Windows goes on filming the desktop behind the lock** and behind the question for administrator rights. So we end it ourselves: at the notification of the
   session, and after a look at the desktop in front before each picture leaves. Nothing in the service does that today.
+- **GNOME and KDE** (11d, tried without a real screen on GNOME 46.2 and 51.2 and on KDE Plasma 6.8):
+  - We ask the portal for one display and for the pointer beside the picture. The pictures come from PipeWire, whose library is loaded at run time through about
+    ten functions of our own. The crate `pipewire` needs its headers and libclang to build, and every program linked with it needs the library to start.
+  - A picture lies in memory that the desktop shares with us, and is compared there without a copy. We do not take pictures that stay on the graphics card
+    (DMA-BUF): we need each point in memory anyway, and both desktops then offer shared memory by themselves. With a small Intel graphics card GNOME needed 9 % of a core for 30 pictures
+    a second of 1920 x 1080, and 2 % without us.
+  - **Nobody looks for a second: the desktop is told to stop drawing for us.** Its sign goes when the session ends, in less than 0.1 s, also when the program was killed. GNOME
+    shows its sign for at least 5 s from the beginning, so after a very short look it stays up to 4.8 s longer. No program can change that.
+  - The person can stop it at the sign of the desktop. That is our own Stop. It is told apart from a display that goes and from a portal or PipeWire that ends, which take nothing away.
+  - **On GNOME a display that goes dark by itself ends the session**, because GNOME locks at that moment. On KDE it does not.
+  - On GNOME every change of the displays ends it, another scale too, because the picture could be of something else then. A can press again at once. KDE says nothing about a change: another scale
+    counts from the next session on. And KDE squeezes a display that is turned by 90 degrees, so we refuse that one and say why.
+  - Both see a lock within 0.03 s. While GNOME moves its curtain, up to 0.3 s, pictures still come, but only of the curtain. While it is locked nobody can begin, also not with "Always".
 - **macOS already films while its second question is still open.** No picture leaves before it is answered; where no answer can be seen, the sign is there and says who looks.
 - The tests cannot reach: the way through System Settings, Retina, two real screens, a real graphics card, HDR, the lock on Windows 11, macOS 13 and 27. The owner tries what they have; the rest is
   named as not tried.
