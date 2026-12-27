@@ -87,7 +87,10 @@ mod linux {
                 Err(e) => return say(format!("end {e:?}")),
             };
             if news.pointer {
-                let pointer = screen.pointer().expect("the pointer");
+                let pointer = match screen.pointer() {
+                    Ok(pointer) => pointer,
+                    Err(e) => return say(format!("end {e:?}")),
+                };
                 if let Some(shape) = &pointer.shape {
                     let (hot, seen) = (
                         (shape.hot_x, shape.hot_y),
@@ -117,7 +120,10 @@ mod linux {
                 let parts = match coder.offer(Instant::now(), frame, changes) {
                     Offer::Later(at) => {
                         std::thread::sleep(at.saturating_duration_since(Instant::now()));
-                        let (frame, changes) = screen.grab().expect("a picture");
+                        let (frame, changes) = match screen.grab() {
+                            Ok(all) => all,
+                            Err(e) => return say(format!("end {e:?}")),
+                        };
                         coder.offer(Instant::now(), frame, changes)
                     }
                     offer => offer,

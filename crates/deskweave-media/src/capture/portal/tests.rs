@@ -9,6 +9,7 @@ use zbus::export::futures_core::Stream as _;
 use zbus::export::serde::Serialize;
 use zbus::zvariant::DynamicType;
 
+use super::super::pipewire::PointerNow;
 use super::*;
 
 const THEM: &str = ":1.7";
@@ -391,9 +392,18 @@ fn the_desktop_may_have_had_no_memory_left() {
     let mut memory = Memory::default();
     memory.back.push(at(0));
     memory.came(2, false, at(20));
+    assert_eq!(memory.patience(), Some(QUIET));
     assert!(std::mem::take(&mut memory.was_short));
+    // Also the first one after that can be missing.
+    for times in [2, 4, 8, 16, 32, 32] {
+        memory.begins();
+        assert_eq!(memory.patience(), Some(QUIET * times));
+    }
     memory.came(2, true, at(40));
-    assert!(!memory.was_short);
+    memory.has_begun();
+    assert_eq!(memory.patience(), None);
+    memory.begins();
+    assert_eq!(memory.patience(), Some(QUIET * 2));
 }
 
 const SMALL: Size = Size {
@@ -454,14 +464,32 @@ fn a_picture_that_is_fetched_too_late_comes_again() {
     let desktop = thread::spawn({
         let shared = Arc::clone(&shared);
         move || {
-            let runtime = tokio::runtime::Builder::new_current_thread().build();
-            runtime.expect("it").block_on(shared.wake.notified());
-            shared.lock().take(New::black(1, SMALL, None));
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build();
+            let woken = async {
+                tokio::time::timeout(Duration::from_secs(5), shared.wake.notified()).await
+            };
+            if runtime.expect("it").block_on(woken).is_ok() {
+                let mut new = New::black(1, SMALL, None);
+                new.pointer = Some(PointerNow {
+                    place: Some((3, 2)),
+                    shape: None,
+                });
+                shared.lock().take(new);
+            } else {
+                // So that the test fails and does not wait for ever.
+                shared.lock().end = Some(broken("nobody has woken the desktop"));
+            }
             shared.ring();
         }
     });
-    assert!(portal.grab().is_ok());
+    let fetched = portal.grab().map(|_| ());
+    assert_eq!(fetched, Ok(()));
     desktop.join().expect("no panic");
+    let rings = (&shared.bell).read(&mut [0; 8]).is_ok();
+    assert!(rings, "who sleeps now has to hear of the pointer");
+    assert!(portal.news().expect("news").pointer);
 }
 
 #[test]

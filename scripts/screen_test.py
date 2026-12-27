@@ -96,8 +96,10 @@ def screen(answer, rectangle, sign, lock, rounds, beside=True):
         check("nobody fetches the picture: the desktop draws no more", comes(lambda: not draws(), 2.5))
         rectangle(30, 30, 90 + i, 50)  # both changes are in the next picture
         check("a change during a pause arrives after it", look.says(f"secret {(90 + i) * 50}", 6), look.lines[-3:])
+    # Here GNOME names all of the screen as changed, and KDE all of the window. That the places of both changes count shows only the unit
+    # test `all_that_changed_since_the_last_fetch_counts`.
     for i in range(rounds):
-        for late, what in (400, "two changes before a fetch both count"), (1500, "a picture that is fetched too late comes again"):
+        for late, what in (400, "of two changes before a fetch the last one is seen"), (1500, "a picture that is fetched too late comes again"):
             rectangle(30, 30, 100 + i, 50)
             look.shows((100 + i) * 50)
             look.order(f"late {late}")

@@ -19,9 +19,11 @@ CLI_BIN="${1%/}/deskweave"
 ICON_BIN="${1%/}/deskweave-icon"  # only for a Mac
 WINDOW_BIN="${1%/}/deskweave-ui"
 LOOK_BIN="${1%/}/examples/look"
+MEDIA_BIN="${1%/}/deskweave-media"  # not in a release yet, so it lies only beside the smallest one
 BINS=("$DAEMON_BIN" "$CLI_BIN")
 if [[ "$(uname -s)" == "Darwin" ]]; then BINS+=("$ICON_BIN"); fi
 if [[ "$KIND" == "window" ]]; then BINS=("$DAEMON_BIN" "$WINDOW_BIN"); fi
+if [[ "$KIND" == "minimal" ]]; then BINS+=("$MEDIA_BIN"); fi
 if [[ "$KIND" == "window" && "$(uname -s)" == "Linux" ]]; then BINS+=("$LOOK_BIN"); fi
 for bin in "${BINS[@]}"; do
   [[ -x "$bin" ]] || { echo "error: missing executable ${bin}" >&2; exit 1; }
@@ -328,6 +330,9 @@ sleep 30
 
 check "\`deskweaved\` file size" "$(wc -c < "$DAEMON_BIN" | tr -d '[:space:]')" "<=" "$MAX_DAEMON_BYTES" bytes
 check "\`deskweave\` file size" "$(wc -c < "$CLI_BIN" | tr -d '[:space:]')" "<=" "$MAX_CLI_BYTES" bytes
+if [[ "$KIND" == "minimal" ]]; then
+  check "\`deskweave-media\` file size" "$(wc -c < "$MEDIA_BIN" | tr -d '[:space:]')" "<=" 3500000 bytes
+fi
 for name in $DAEMONS; do
   case "$name" in
     idle) when="idle" ;;

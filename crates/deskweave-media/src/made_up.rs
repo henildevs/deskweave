@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! A made-up screen for tests: `MADE_UP=typing`, `scrolling`, `film` or `still` chooses what moves on it. With `hanging` the view
+//! stops at the first picture. With `MADE_UP_VIEW=<file>` nothing is shown: each picture is compared with the one that was
+//! sent, and the file has a line for each: its number, and how old it was in ms.
+
+use std::fs::File;
+use std::io::Write;
+use std::sync::mpsc;
+use std::thread::sleep;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use deskweave_core::screen_line::FromMedia;
+use deskweave_media::look::{News, Say};
+use deskweave_media::message::FromView;
+use deskweave_media::show::Source;
+use deskweave_media::tiles::{Decoder, Frame, Picture, Rect};
+use deskweave_media::{End, View, run};
+
+const WIDTH: usize = 1920;
+const HEIGHT: usize = 1080;
+/// So many rows it scrolls each time, and after so many times it begins anew.
+const STEP: usize = 24;
+const TURN: usize = 30;
+
+pub fn main() {
+    run(|| Ok(Box::new(MadeUp::new())), view);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Moves {
+    /// Ten times a second a letter.
+    Typing,
+    /// Thirty times a second everything.
+    Scrolling,
+    /// Thirty times a second a quarter of it, and nothing makes that smaller.
+    Film,
+    Still,
+}
+
+struct MadeUp {
+    moves: Moves,
+    number: u32,
+    next: Instant,
+    /// All that comes along while it scrolls.
+    page: Vec<u8>,
+    pixels: Vec<u8>,
+    changed: Vec<Rect>,
+}
+
+impl MadeUp {
+    fn new() -> Self {
+        let moves = match std::env::var("MADE_UP").as_deref() {
+            Ok("scrolling") => Moves::Scrolling,
+            Ok("film") => Moves::Film,
+            Ok("still") => Moves::Still,
+            _ => Moves::Typing,
+        };
+        let rows = HEIGHT
+            + if moves == Moves::Scrolling {
+                TURN * STEP
+            } else {
+                0
+            };
+        let dots = (0..WIDTH * rows).flat_map(|n| text(n % WIDTH, n / WIDTH).to_le_bytes());
+        let page: Vec<u8> = dots.collect();
+        Self {
+            moves,
+            number: 0,
+            next: Instant::now(),
+            pixels: page[..WIDTH * HEIGHT * 4].to_vec(),
+            page,
+            changed: vec![rect(0, 0, WIDTH, HEIGHT)],
+        }
+    }
+
+    /// The first two tiles have one colour each: the number of the picture, and the time.
+    fn stamp(&mut self) {
+        for (tile, colour) in [(0, self.number), (1, clock())] {
+            for y in 0..64 {
+                for x in tile * 64..tile * 64 + 64 {
+                    self.pixels[(y * WIDTH + x) * 4..][..4].copy_from_slice(&colour.to_le_bytes());
+                }
+            }
+        }
+        self.changed.push(rect(0, 0, 128, 64));
+    }
+}
+
+/// How many rows of the page are above this picture.
+fn scrolled(number: u32) -> usize {
+    number as usize % TURN * STEP
+}
+
+/// Where in the picture the letter of this picture stands.
+fn letter(number: u32) -> (usize, usize) {
+    let number = number as usize;
+    (number * 10 % (WIDTH - 10), 128 + number / 191 * 20 % 800)
+}
+
+fn rect(left: usize, top: usize, right: usize, bottom: usize) -> Rect {
+    Rect {
+        x: left as u16,
+        y: top as u16,
+        width: (right - left) as u16,
+        height: (bottom - top) as u16,
+    }
+}
+
+/// Looks like lines of text to a coder: a few colours, and nothing that repeats.
+fn text(x: usize, y: usize) -> u32 {
+    let (line, column) = (y / 20, x / 10);
+    let letter = (line * 7919 + column * 104_729) ^ (line * column);
+    let is_ink = y % 20 > 5 && x % 10 > 1 && (letter >> (x % 5 + y % 7)) & 1 == 1;
+    if is_ink && letter % 6 > 0 {
+        0x20_2224
+    } else {
+        0xf4_f4f2
+    }
+}
+
+/// Another colour for each dot of each picture.
+fn grain(number: u32, x: usize, y: usize) -> u32 {
+    let mix = (number.wrapping_mul(31) ^ (y * WIDTH + x) as u32).wrapping_mul(0x9e37_79b1);
+    (mix ^ mix >> 15).wrapping_mul(0x85eb_ca6b) >> 8
+}
+
+/// In ms, as far as a colour has room.
+fn clock() -> u32 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    (since.expect("after 1970").as_millis() & 0xff_ffff) as u32
+}
+
+impl Source for MadeUp {
+    fn wait(&mut self) -> Result<(), End> {
+        let every = match self.moves {
+            _ if self.number == 0 => Duration::ZERO,
+            Moves::Typing => Duration::from_millis(100),
+            Moves::Scrolling | Moves::Film => Duration::from_nanos(1_000_000_000 / 30),
+            Moves::Still => Duration::from_secs(1_000_000),
+        };
+        sleep((self.next + every).saturating_duration_since(Instant::now()));
+        self.next = Instant::now();
+        Ok(())
+    }
+
+    fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
+        self.number += 1;
+        match self.moves {
+            Moves::Scrolling => {
+                let start = scrolled(self.number) * WIDTH * 4;
+                let page = &self.page[start..][..self.pixels.len()];
+                self.pixels.copy_from_slice(page);
+                self.changed = vec![rect(0, 0, WIDTH, HEIGHT)];
+            }
+            Moves::Film => {
+                for y in HEIGHT / 2..HEIGHT {
+                    for x in WIDTH / 2..WIDTH {
+                        let colour = grain(self.number, x, y).to_le_bytes();
+                        self.pixels[(y * WIDTH + x) * 4..][..4].copy_from_slice(&colour);
+                    }
+                }
+                self.changed = vec![rect(WIDTH / 2, HEIGHT / 2, WIDTH, HEIGHT)];
+            }
+            _ => {
+                let (x, y) = letter(self.number);
+                let pixel = (y * WIDTH + x) * 4;
+                self.pixels[pixel..pixel + 4].copy_from_slice(&0x00ff_0000_u32.to_le_bytes());
+                self.changed = vec![rect(x, y, x + 1, y + 1)];
+            }
+        }
+        self.stamp();
+        let frame = Frame::new(WIDTH as u16, HEIGHT as u16, 120, WIDTH * 4, &self.pixels);
+        Ok((frame.expect("it fits"), &self.changed))
+    }
+}
+
+fn view(view: View) {
+    let file = std::env::var_os("MADE_UP_VIEW").expect("a file");
+    see_nothing(view, File::create(file).expect("a file"));
+}
+
+fn see_nothing(mut view: View, mut file: File) {
+    let (tell, news) = mpsc::channel();
+    let hangs = std::env::var("MADE_UP").is_ok_and(|moves| moves == "hanging");
+    view.begin(move |new| {
+        if hangs && matches!(new, News::Part(..)) {
+            sleep(Duration::MAX);
+        }
+        let _ = tell.send(new);
+    });
+    let mut decoder = Decoder::new();
+    let mut is_first = true;
+    for new in news {
+        match new {
+            News::Part(bytes, _room) => {
+                let Some(drawn) = decoder.take(Instant::now(), bytes).expect("a good part") else {
+                    continue;
+                };
+                let picture = decoder.picture().expect("it is there");
+                let number = picture.pixels[0];
+                let age = clock().wrapping_sub(picture.pixels[64]) & 0xff_ffff;
+                check(picture, number);
+                writeln!(file, "{number} {age}").expect("room on the disk");
+                if std::mem::take(&mut is_first) {
+                    view.mouth.say(&FromMedia::Drawing);
+                }
+                let _ = view
+                    .says
+                    .try_send(Say::Tell(FromView::Drawn(drawn.picture)));
+            }
+            News::Quiet(is) => writeln!(file, "quiet {is}").expect("room on the disk"),
+            News::Note(note) => writeln!(file, "{note:?}").expect("room on the disk"),
+            News::Connected => {}
+        }
+    }
+    // The thread of the network ends the program.
+    sleep(Duration::MAX);
+}
+
+/// Some places of each picture, all over it.
+fn check(picture: &Picture, number: u32) {
+    assert_eq!(
+        (picture.width, picture.height),
+        (WIDTH as u16, HEIGHT as u16)
+    );
+    let moves = std::env::var("MADE_UP");
+    let is = |name| moves.as_deref() == Ok(name);
+    let (is_scrolling, is_film) = (is("scrolling"), is("film"));
+    let rows = if is_scrolling { scrolled(number) } else { 0 };
+    if !is_scrolling && !is_film {
+        let (x, y) = letter(number);
+        assert_eq!(picture.pixels[y * WIDTH + x], 0xff_0000, "letter {number}");
+    }
+    for place in (WIDTH * 64..WIDTH * HEIGHT).step_by(997) {
+        let (x, y) = (place % WIDTH, place / WIDTH);
+        let is = picture.pixels[place];
+        let should = if is_film && x >= WIDTH / 2 && y >= HEIGHT / 2 {
+            grain(number, x, y)
+        } else {
+            text(x, y + rows)
+        };
+        assert!(
+            is == should || (!is_scrolling && is == 0xff_0000),
+            "{number}: {x}, {y}"
+        );
+    }
+}
