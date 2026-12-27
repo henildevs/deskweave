@@ -577,7 +577,7 @@ async fn the_view_draws_all_that_comes() {
 }
 
 /// The real view, for a desktop in a container: `WORDS` is a file with the words, `LASTS` a time in seconds. Without them
-/// it shows itself only for a moment.
+/// it shows itself only for a moment. With an empty `MADE_UP` it shows the display `SHOWN`.
 #[tokio::test]
 #[ignore = "opens a view on this desktop"]
 async fn the_view_shows_itself() {
@@ -587,8 +587,9 @@ async fn the_view_shows_itself() {
     let words = words.map(|text| serde_json::from_str(&text).expect("words"));
     let scale = from("SCALE").map_or(1.0, |scale| scale.parse().expect("a number"));
     let lasts = from("LASTS").map_or(1, |lasts| lasts.parse().expect("a number"));
-    let folder = tempfile::tempdir().expect("a folder");
-    let mut show = End::new(Role::Show, &moves, &folder).await;
+    let shown = from("SHOWN");
+    let show = End::begin(Role::Show, &moves, None, shown.as_deref(), 1.0, json!({}));
+    let mut show = show.await;
     let mut view = End::begin(
         Role::View,
         &moves,
