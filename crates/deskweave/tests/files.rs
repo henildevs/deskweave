@@ -486,13 +486,27 @@ impl Device<'_> {
         stream
     }
 
-    /// Lets the first of these files arrive, and breaks off at the second one.
-    fn breaks_off_after_one(&self, files: &[String]) -> u64 {
+    /// Lets the first of these files arrive, and a part of the second one.
+    fn takes_more_than_one(&self, files: &[String]) -> (u64, Incoming) {
         let id = self.computer.send(&self.peer.id, files);
         assert!(self.fetch(&self.share_number(0)).rest().1);
         wait_until("the second", || self.shares().len() > 1);
-        // A part of it has left.
-        self.fetch(&self.shares()[1]).read(1);
+        let mut second = self.fetch(&self.shares()[1]);
+        second.read(1);
+        (id, second)
+    }
+
+    /// The question comes at once, as the device is still there.
+    fn breaks_off_after_one(&self, files: &[String]) -> u64 {
+        self.takes_more_than_one(files).0
+    }
+
+    /// The link ends first. Otherwise the question may go out on it and be lost, and the next one comes only when the
+    /// time to connect is over.
+    fn goes_after_one(&mut self, files: &[String]) -> u64 {
+        let (id, second) = self.takes_more_than_one(files);
+        self.hang_up();
+        drop(second);
         id
     }
 
@@ -5146,8 +5160,7 @@ fn what_waits_for_a_device_can_be_stopped_here() {
     let computer = Computer::sending(&[]);
     let mut other = computer.one_that_asks(0);
     let files = three_files(&computer);
-    let id = other.breaks_off_after_one(&files);
-    other.hang_up();
+    let id = other.goes_after_one(&files);
     wait_until("it waits", || computer.transfer(id)["why"] == "away");
     computer.cancel(id);
     let stopped = computer.transfer(id);
@@ -5211,8 +5224,7 @@ fn a_file_that_has_changed_is_not_sent_after_a_break() {
     let computer = Computer::sending(&[]);
     let mut other = computer.one_that_asks(0);
     let files = three_files(&computer);
-    let id = other.breaks_off_after_one(&files);
-    other.hang_up();
+    let id = other.goes_after_one(&files);
     fs::write(&files[1], b"something else").expect("write");
     other.peer.connect_again(&computer.daemon);
     let error = computer.wait_for_failure(id);
@@ -5244,16 +5256,28 @@ fn a_folder_goes_on_after_a_break_if_it_is_still_the_same() {
     assert!(error.contains("it has changed"), "{error}");
 }
 
+/// Also if the question went out on a link that was ending already.
 #[test]
 fn a_job_does_not_wait_for_ever() {
-    let limit = [("DESKWEAVE_FILES_REST_WAIT_MS", "1000")];
-    let computer = Computer::sending(&limit);
-    let mut other = computer.one_that_asks(0);
-    let files = three_files(&computer);
-    let id = other.breaks_off_after_one(&files);
-    other.hang_up();
-    let error = computer.wait_for_failure(id);
-    assert!(error.contains("did not come back"), "{error}");
+    let limits = [
+        ("DESKWEAVE_FILES_REST_WAIT_MS", "1000"),
+        ("DESKWEAVE_PAYLOAD_TIMEOUT_MS", "3000"),
+    ];
+    for is_asked in [false, true] {
+        let computer = Computer::sending(&limits);
+        let mut other = computer.one_that_asks(0);
+        let files = three_files(&computer);
+        let id = if is_asked {
+            let id = other.breaks_off_after_one(&files);
+            other.question(0);
+            other.hang_up();
+            id
+        } else {
+            other.goes_after_one(&files)
+        };
+        let error = computer.wait_for_failure(id);
+        assert!(error.contains("did not come back"), "{error}");
+    }
 }
 
 /// The device decides when it answers. It must not get what was not there when somebody chose the folder.
@@ -5421,8 +5445,7 @@ fn a_lost_answer_is_asked_for() {
 fn a_device_that_cannot_be_asked_any_more_ends_the_job() {
     let computer = Computer::sending(&[]);
     let mut other = computer.one_that_asks(0);
-    let id = other.breaks_off_after_one(&three_files(&computer));
-    other.hang_up();
+    let id = other.goes_after_one(&three_files(&computer));
     other
         .peer
         .lists
