@@ -955,6 +955,9 @@ version = "0.3.0"
 dependencies = [
  "libc",
  "lz4_flex",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-wlr",
  "x11rb 0.14.0",
 ]
 
