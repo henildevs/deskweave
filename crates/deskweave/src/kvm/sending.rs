@@ -2370,6 +2370,19 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_wrong_scale_of_the_other_computer_is_held_in_its_limits() {
+        let scales = [json!(0), json!(-2), json!("3"), json!(1000)];
+        for (scale, want) in scales.into_iter().zip([1.0, 1.0, 1.0, 5.0]) {
+            let mut h = Home::new().await;
+            links(&mut h, true).await;
+            let enter = json!({"route": 1, "edge": "left", "position": 0.5, "scale": scale});
+            h.rig.packet(packet::TYPE_KVM_ENTER, enter).await;
+            let driven = h.rig.mgr.sending.driven.as_ref().expect("driven");
+            assert_eq!(driven.hand.to_bits(), f64::to_bits(want), "{scale}");
+        }
+    }
+
     /// 60 pixels of the hand and never more, whatever the two scales are, and also with an older Weave.
     #[tokio::test]
     async fn the_way_home_is_as_long_for_the_hand_at_each_scale() {
