@@ -12,7 +12,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Instant;
 
-use crate::limits::{Claim, RATE_LIMIT_WINDOW};
+use crate::limits::{Claim, MAX_TRACKED_KEYS, RATE_LIMIT_WINDOW};
 
 /// A call between a device and us. Whoever makes a link of it keeps this until the link is there, or the call has ended.
 pub struct Call {
@@ -46,7 +46,10 @@ impl Calls {
             start: now,
             is_taken: Cell::new(false),
         });
-        self.0.push(Rc::clone(&call));
+        // The limits before this let far fewer calls through. Whatever they do one day, this list stays small.
+        if self.0.len() < MAX_TRACKED_KEYS {
+            self.0.push(Rc::clone(&call));
+        }
         call
     }
 
@@ -274,7 +277,13 @@ mod tests {
                         let ours = calls_of_ours.find(|c| c.names_it == names_it);
                         let goes_on = match self.kinds[caller] {
                             Kind::New if has_link => Some(false),
-                            Kind::New => calls.take(IDS[caller], ours.expect("it goes on")),
+                            Kind::New => {
+                                let ours = ours.expect("it goes on");
+                                let goes_on = calls.take(IDS[caller], ours);
+                                // From here on `At::Taken` stands for it.
+                                assert_eq!(ours.is_taken.get(), goes_on == Some(true));
+                                goes_on
+                            }
                             Kind::Old | Kind::Phone => Some(true),
                         };
                         match goes_on {
