@@ -6,6 +6,8 @@
 
 - After sleep, a break of the Wi-Fi, another address or a restart of the router, your computers find each other again within a few seconds. Before, it could take
   more than a minute, and with a new address it always did.
+- After you change what a computer may do, it is there again within a few seconds, also behind a firewall. Before, the two could stay apart if the other one
+  was busy just then.
 - When one of your computers is missing, Weave looks for it as soon as you open the app, copy something, or send it a file. On a Mac, copying
   does that only while another device is connected.
 - After a break that neither computer noticed, they find each other within 2 minutes, or within 10 if it took longer than half an hour. Before, they
@@ -25,6 +27,8 @@
   Both computers need this version for that. Weave says "Arrived" only then, and "Sent" to a phone or an older version, which do not say whether they
   saved a file.
 - If that folder is not there any more, "Show in folder" says so.
+- A folder also arrives when a file in it is only in a cloud drive and takes minutes to fetch. Before, the other computer gave up after 30 seconds, and the
+  folder was missing. Only the computer that sends needs this version for that.
 - When a computer goes in the middle of a file, you hear first that the file did not arrive, and then that the computer is not here any more. Before, it was
   often the other way round.
 - When the connection breaks off, for example because a laptop was closed, the missing files go on by themselves once the other computer is back, for up

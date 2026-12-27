@@ -12,7 +12,7 @@ use tokio_rustls::client::TlsStream;
 use super::{Entry, Files, In, Job, Offer, Progress, Reason, State, Transfer, What};
 use super::{new_batch, number_of_files, total_bytes};
 use crate::changes;
-use crate::packet::{self, Packet};
+use crate::packet::Packet;
 
 /// The answers. A proper end without one means: this file is here.
 pub(super) const GO_ON: u8 = 1;
@@ -44,6 +44,25 @@ pub(super) struct Place {
 }
 
 impl Place {
+    /// What the packet says about its job, if its sender can answer for one. An error: it is a question that makes no
+    /// sense.
+    pub(super) fn of(packet: &Packet, has_job: bool) -> Result<Option<Self>, ()> {
+        let is_question = packet.body_bool("rest") == Some(true);
+        let place = packet
+            .body_i64("place")
+            .and_then(|place| u64::try_from(place).ok());
+        let place = packet.body_i64("job").zip(place);
+        match place.filter(|_| has_job) {
+            Some((job, place)) => Ok(Some(Self {
+                job,
+                place,
+                question: is_question.then(|| (number_of_files(packet), total_bytes(packet))),
+            })),
+            None if is_question => Err(()),
+            None => Ok(None),
+        }
+    }
+
     /// It begins a job.
     pub(super) fn is_first(&self) -> bool {
         self.place == 0 && !self.is_question()
@@ -181,29 +200,6 @@ impl State {
 }
 
 impl Files {
-    /// What the packet says about its job. An error: it is a question that makes no sense.
-    pub(super) fn place(
-        &self,
-        device: &str,
-        packet: &Packet,
-        has_answer: bool,
-    ) -> Result<Option<Place>, ()> {
-        let is_question = packet.body_bool("rest") == Some(true);
-        let place = packet
-            .body_i64("place")
-            .and_then(|place| u64::try_from(place).ok());
-        let place = packet.body_i64("job").zip(place);
-        match place.filter(|_| has_answer && self.lists(device, packet::TYPE_REST)) {
-            Some((job, place)) => Ok(Some(Place {
-                job,
-                place,
-                question: is_question.then(|| (number_of_files(packet), total_bytes(packet))),
-            })),
-            None if is_question => Err(()),
-            None => Ok(None),
-        }
-    }
-
     /// Tells the sender that this one is not wanted, and forgets the one before it.
     pub(super) fn refuse(state: &mut State, mut offer: Offer, ip: IpAddr) {
         offer.refuse(ip);
