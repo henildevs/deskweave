@@ -375,6 +375,34 @@ impl Backend {
         let _ = on;
     }
 
+    /// From now on a step counts scaled pixels, or real ones. The scale that counts on X11 is the one of this moment.
+    fn count_scaled(&mut self, is_scaled: bool) {
+        #[cfg(target_os = "linux")]
+        if let Self::X11(b) = self {
+            b.count_scaled(is_scaled);
+        }
+        #[cfg(windows)]
+        if let Self::Windows(b) = self {
+            b.is_scaled = is_scaled && windows::knows_scales();
+        }
+        #[cfg(test)]
+        if let Self::Recording(r) = self {
+            r.is_scaled.set(is_scaled);
+        }
+        let _ = is_scaled;
+    }
+
+    /// How far a step that came in goes at an edge where the capture sees it: only on X11.
+    fn scale(&self) -> f64 {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::X11(b) => b.scale(),
+            #[cfg(test)]
+            Self::Recording(r) if r.is_scaled.get() => r.scale.get(),
+            _ => 1.0,
+        }
+    }
+
     /// What [`Self::listen`] hears, and that the desktop ended it (Wayland).
     async fn next_here(&mut self) -> Captured {
         #[cfg(target_os = "linux")]
@@ -1026,6 +1054,7 @@ impl KvmManager {
                 self.apply_ops(&ops).await;
                 self.sending.capture.comes_in(edge, position);
                 self.on_driven(device_id, edge, now).await;
+                self.set_hand(pkt.body.get("scale").and_then(Value::as_f64));
                 // The backend may have failed.
                 self.check_driven().await;
                 return;
@@ -1331,6 +1360,9 @@ pub(crate) mod tests {
         pub hindrance: Rc<RefCell<Option<Reason>>>,
         pub no_mouse: Rc<Cell<bool>>,
         pub listens: Rc<Cell<bool>>,
+        pub is_scaled: Rc<Cell<bool>>,
+        /// That of its screen, for what counts scaled pixels.
+        pub scale: Rc<Cell<f64>>,
     }
 
     impl Recorder {
@@ -1377,6 +1409,8 @@ pub(crate) mod tests {
         link_tx: UnboundedSender<LinkMsg>,
         /// The devices may drive as long as this is there.
         pub may: Rc<()>,
+        /// The next link is one to a device that counts scaled pixels, too.
+        pub is_scaled: bool,
         link_rx: UnboundedReceiver<LinkMsg>,
     }
 
@@ -1398,6 +1432,7 @@ pub(crate) mod tests {
                 peer_sock,
                 link_tx,
                 may: Rc::new(()),
+                is_scaled: false,
                 link_rx,
             };
             rig.link(PEER, keys()).await;
@@ -1418,6 +1453,7 @@ pub(crate) mod tests {
             let ways = Ways {
                 takes_enter,
                 may_control: true,
+                is_scaled: self.is_scaled,
             };
             self.link_as(device, keys, ways).await;
         }

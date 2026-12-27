@@ -6,7 +6,7 @@ use x11rb::connection::Connection;
 use x11rb::errors::ReplyError;
 use x11rb::protocol::randr;
 use x11rb::protocol::xproto::{
-    BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ConnectionExt as _, KEY_PRESS_EVENT,
+    AtomEnum, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ConnectionExt as _, KEY_PRESS_EVENT,
     KEY_RELEASE_EVENT, KeyButMask, MOTION_NOTIFY_EVENT, Screen, Window,
 };
 use x11rb::protocol::xtest;
@@ -31,6 +31,26 @@ pub(super) fn whole_screen(screen: &Screen) -> ScreenRect {
         width: u32::from(screen.width_in_pixels),
         height: u32::from(screen.height_in_pixels),
     }
+}
+
+/// X11 itself knows no scale. Its desktops tell theirs here, for the size of letters.
+pub(super) fn scale(conn: &Display, root: Window) -> f64 {
+    let (name, kind) = (AtomEnum::RESOURCE_MANAGER, AtomEnum::STRING);
+    let settings = conn.get_property(false, root, name, kind, 0, 1 << 14);
+    let settings = settings.ok().and_then(|settings| settings.reply().ok());
+    settings.map_or(1.0, |settings| scale_in(&settings.value))
+}
+
+fn scale_in(settings: &[u8]) -> f64 {
+    let mut lines = settings.split(|byte| *byte == b'\n');
+    let dpi = lines.find_map(|line| line.strip_prefix(b"Xft.dpi:"));
+    let digits = dpi.unwrap_or_default().trim_ascii_start();
+    let digits = digits.iter().take_while(|byte| byte.is_ascii_digit());
+    // The whole part is enough. To read a decimal number costs 10 KB.
+    let dpi = digits.fold(0_u32, |dpi, digit| {
+        dpi.saturating_mul(10).saturating_add((digit - b'0').into())
+    });
+    (f64::from(dpi) / 96.0).clamp(1.0, 5.0)
 }
 
 /// All monitors, or the whole `screen` as one where the server does not tell them.
@@ -63,6 +83,8 @@ pub struct X11Backend {
     lets_go: Vec<(u8, u8)>,
     root: Window,
     screen: ScreenRect,
+    /// So many pixels for each that comes in.
+    scale: f64,
     rem_x: f64,
     rem_y: f64,
     scroll: ScrollAccum,
@@ -103,6 +125,7 @@ impl X11Backend {
             lets_go: lets_go.to_vec(),
             root,
             screen: screen_rect,
+            scale: 1.0,
             rem_x: 0.0,
             rem_y: 0.0,
             scroll: ScrollAccum::new(),
@@ -132,6 +155,18 @@ impl X11Backend {
         let lets_go = self.lets_go;
         drop(self.conn);
         x_display::open(|connected| Self::with(connected, &lets_go)).await
+    }
+
+    /// See [`super::Backend::count_scaled`].
+    pub fn count_scaled(&mut self, is_scaled: bool) {
+        self.scale = match is_scaled {
+            true => scale(&self.conn, self.root),
+            false => 1.0,
+        };
+    }
+
+    pub fn scale(&self) -> f64 {
+        self.scale
     }
 
     /// Queues one XTest event; [`Self::flush`] sends it.
@@ -260,7 +295,7 @@ impl X11Backend {
     pub fn apply(&mut self, op: InjectOp) -> Result<(), String> {
         match op {
             InjectOp::Warp { edge, position } => self.warp(edge, position)?,
-            InjectOp::Move { dx, dy } => self.move_rel(dx, dy)?,
+            InjectOp::Move { dx, dy } => self.move_rel(dx * self.scale, dy * self.scale)?,
             InjectOp::Button { code, pressed } => {
                 let Some(btn) = evdev_button_to_x11(code) else {
                     debug!("kvm: ignoring an unmapped button");
@@ -312,5 +347,31 @@ impl X11Backend {
         self.scroll.clear();
         self.rem_x = 0.0;
         self.rem_y = 0.0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scale_in;
+
+    #[test]
+    fn the_scale_of_a_desktop_is_that_of_its_letters() {
+        for (settings, scale) in [
+            ("Xft.antialias:\t1\nXft.dpi:\t192\nXcursor.size:\t48\n", 2.0),
+            ("Xft.dpi: 144", 1.5),
+            ("Xft.dpi:\t96\n", 1.0),
+            // Nobody makes everything smaller than that, and nobody else's number makes the pointer leap.
+            ("Xft.dpi:\t72\n", 1.0),
+            ("Xft.dpi:\t99999\n", 5.0),
+            ("Xft.dpi:\tmany\n", 1.0),
+            ("Xft.dpi:\t144.5\n", 1.5),
+            ("Xft.dpi:\t-192\n", 1.0),
+            ("Xft.dpi:", 1.0),
+            ("*Xft.dpi:\t192\n", 1.0),
+            ("", 1.0),
+        ] {
+            let got = scale_in(settings.as_bytes());
+            assert_eq!(got.to_bits(), f64::to_bits(scale), "{settings:?}");
+        }
     }
 }

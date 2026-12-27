@@ -47,6 +47,8 @@ pub const TYPE_KVM_LOCK: &str = "deskweave.kvm.lock";
 pub const TYPE_KVM_PING: &str = "deskweave.kvm.ping";
 pub const TYPE_KVM_PONG: &str = "deskweave.kvm.pong";
 pub const TYPE_KVM_PLACE: &str = "deskweave.kvm.place";
+/// Only in the lists, never sent: "A step of the pointer counts scaled pixels." So it is if both have it.
+pub const TYPE_KVM_SCALED: &str = "deskweave.kvm.scaled";
 
 /// The packet types that we list in our identity packet.
 #[derive(Clone, PartialEq, Eq)]

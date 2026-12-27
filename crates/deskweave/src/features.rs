@@ -52,6 +52,7 @@ const KVM_DRIVE_TYPES: &[&str] = &[
     packet::TYPE_KVM_LOCK,
     packet::TYPE_KVM_PING,
     packet::TYPE_KVM_PLACE,
+    packet::TYPE_KVM_SCALED,
 ];
 /// What the driven computer answers.
 const KVM_DRIVEN_TYPES: &[&str] = &[
@@ -60,6 +61,8 @@ const KVM_DRIVEN_TYPES: &[&str] = &[
     packet::TYPE_KVM_PONG,
     // Both send it, and both take it.
     packet::TYPE_KVM_PLACE,
+    // Both have it.
+    packet::TYPE_KVM_SCALED,
 ];
 
 pub(crate) static FEATURES: &[Feature] = &[
@@ -977,12 +980,14 @@ mod tests {
             "deskweave.kvm.lock",
             "deskweave.kvm.ping",
             "deskweave.kvm.place",
+            "deskweave.kvm.scaled",
         ];
         let driven = [
             "deskweave.kvm.lane",
             "deskweave.kvm.return",
             "deskweave.kvm.pong",
             "deskweave.kvm.place",
+            "deskweave.kvm.scaled",
         ];
         if find(KVM_RECEIVE).expect("feature").built {
             incoming.extend(drive);

@@ -70,8 +70,8 @@ Sent by both sides immediately after the TLS handshake completes.
 | `deviceName` | string | Must be non-empty after sanitizing |
 | `deviceType` | string | Always `"desktop"` from Weave in this milestone |
 | `protocolVersion` | integer | Must match any pre-TLS `protocolVersion` |
-| `incomingCapabilities` | array of string | `["kdeconnect.ping", "deskweave.colour", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "kdeconnect.share.request", "kdeconnect.share.request.update", "deskweave.files.folder", "deskweave.files.saved", "deskweave.files.rest", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "deskweave.kvm.place", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "kdeconnect.notification"]` |
-| `outgoingCapabilities` | array of string | `["kdeconnect.ping", "deskweave.colour", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "kdeconnect.share.request", "deskweave.files.folder", "deskweave.files.saved", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "deskweave.kvm.place", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "kdeconnect.notification.request", "kdeconnect.notification.reply", "kdeconnect.notification.action"]` |
+| `incomingCapabilities` | array of string | `["kdeconnect.ping", "deskweave.colour", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "kdeconnect.share.request", "kdeconnect.share.request.update", "deskweave.files.folder", "deskweave.files.saved", "deskweave.files.rest", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "deskweave.kvm.place", "deskweave.kvm.scaled", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "kdeconnect.notification"]` |
+| `outgoingCapabilities` | array of string | `["kdeconnect.ping", "deskweave.colour", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "kdeconnect.share.request", "deskweave.files.folder", "deskweave.files.saved", "deskweave.files.rest", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "deskweave.kvm.place", "deskweave.kvm.scaled", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "kdeconnect.notification.request", "kdeconnect.notification.reply", "kdeconnect.notification.action"]` |
 
 #### Capability lists
 
@@ -573,6 +573,15 @@ The feature `kvm-receive` takes `enter`, `leave`, `events`, `move`, `lock` and `
 `lane`, `return` and `pong`. The feature `kvm-send` is the other way round. Whoever may use one of the two sends and takes
 `place`. See "Capability lists".
 
+**How far a step goes (`deskweave.kvm.scaled`).** The name stands only in the two lists; no such packet is ever sent. If both
+computers have it in their lists, `dx` and `dy` count scaled pixels, both ways: at 200 % one of them is two pixels of the
+screen. So the pointer goes as far over there as at home, counted in what a screen shows. If one of them does not have it, the
+steps count as they always did: in real pixels on Windows, X11 and GNOME 46, and scaled ones elsewhere. The sender takes the scale of
+the moment in which its pointer goes over, on Windows that of the main screen, where its pointer waits. The receiver on Windows takes
+that of the screen under the pointer. X11 has one scale for all screens, `Xft.dpi` divided by 96, or 1 if the desktop does not set
+it. The sender tells its scale in `enter`. The receiver counts the push that leads the pointer home at its edge in steps times that
+scale, so that it is never longer for the hand than with undivided steps.
+
 ### Place packet (`deskweave.kvm.place`)
 
 `{"edge": "left", "chosen": true}`: "I stand at the left edge of your screen". So two computers stand opposite each other after one answer.
@@ -612,7 +621,7 @@ The feature `kvm-receive` takes `enter`, `leave`, `events`, `move`, `lock` and `
 
 | Packet | Body | Meaning |
 |---|---|---|
-| `deskweave.kvm.enter` | `{"route": u32, "edge": "left"\|"right"\|"top"\|"bottom", "position": 0.0..1.0, "lanePort": u16, "files": u32, "capsLock": bool}` | Sender's pointer enters this screen at the given edge and fraction. `route` is higher than in any earlier `enter` on this link. `lanePort` is the sender's UDP lane port. Replaces any previous active route from the same sender (releasing held input first). `files` only if files are dragged along, see below. `capsLock` only if the sender knows whether its Caps Lock is on: the receiver may then make its own the same, before anything is typed. It is told once; the key itself goes over like any other. Without the field, or with something else than `true` or `false` in it, nothing is changed. |
+| `deskweave.kvm.enter` | `{"route": u32, "edge": "left"\|"right"\|"top"\|"bottom", "position": 0.0..1.0, "lanePort": u16, "files": u32, "capsLock": bool, "scale": f64}` | Sender's pointer enters this screen at the given edge and fraction. `route` is higher than in any earlier `enter` on this link. `lanePort` is the sender's UDP lane port. Replaces any previous active route from the same sender (releasing held input first). `files` only if files are dragged along, see below. `capsLock` only if the sender knows whether its Caps Lock is on: the receiver may then make its own the same, before anything is typed. It is told once; the key itself goes over like any other. Without the field, or with something else than `true` or `false` in it, nothing is changed. `scale` only if the sender divides its steps, see "How far a step goes": by so much. |
 | `deskweave.kvm.leave` | `{"route": u32}` | Ends the active session for `route` and releases every pressed key and button for it. |
 | `deskweave.kvm.events` | `{"route": u32, "events": [Event...]}` | JSON-form events. Every event is sent here, also while the UDP lane works. |
 | `deskweave.kvm.move` | `{"route": u32, "moveSeq": u32, "dx": f64, "dy": f64}` | Move number and running motion totals since `enter`, used while the UDP lane is unavailable. |
