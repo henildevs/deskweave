@@ -437,7 +437,7 @@ unless the plan says so.
 
 ## 11. Licence
 
-GPL-3.0-only, because parts still derive from TwinDesk (GPL-3.0-only), and the app uses Slint under that licence. New code is our own (`AGENTS.md`, issue #59). Every source file starts with
+GPL-3.0-only, because parts still derive from TwinDesk (GPL-3.0-only), and the app uses Slint under that licence. Parts of `pairing.rs`, `limits.rs`, `discovery.rs` and `link.rs` derive from KDE Connect (GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL). A file that derives from another program names it below its first line. New code is our own (`AGENTS.md`, issue #59). Every source file starts with
 `// SPDX-License-Identifier: GPL-3.0-only`. `deny.toml` keeps every dependency on a licence
 compatible with that. The window's font is under the SIL Open Font License; its source and licence
 stand in `crates/deskweave-ui/ui/font-license.txt`, which must go along with every package. `vendor/`

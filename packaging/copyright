@@ -1,5 +1,13 @@
 @NAME@ (deskweave)
 Source: https://github.com/henildevs/deskweave
 Licence: GPL-3.0-only, below.
+Parts of the code are derived from:
+  TwinDesk, https://github.com/InukaAsith/TwinDesk
+    Licence: GPL-3.0-only
+  KDE Connect, https://invent.kde.org/network/kdeconnect-kde
+    Copyright: 2013 Albert Vaca <albertvaka@gmail.com>
+    Copyright: 2015 Albert Vaca Cintora <albertvaka@gmail.com>
+    Copyright: 2023 Albert Vaca <albertvaka@gmail.com>
+    Licence: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 Libraries in the programs: licences.txt. The font of the window, and the W of the icon: font-license.txt.
 

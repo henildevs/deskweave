@@ -822,6 +822,17 @@ jobs:
           path: target/interop
       - run: chmod +x target/interop/*
       - run: scripts/newest-desktops.sh gnome target/interop
+      # The tests ask the second place only when the first does not answer. So nobody would notice that an image is gone there.
+      - name: Does the second place have each image?
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          . scripts/fedora.sh
+          images=$(grep -rhoE '[a-z]+@sha256:[0-9a-f]{64}' scripts .github | sort -u)
+          [ -n "$images" ]
+          for image in $images; do
+            echo "$image"
+            timeout 60 docker manifest inspect "$SECOND/$image" > /dev/null || { sleep 20; timeout 60 docker manifest inspect "$SECOND/$image" > /dev/null; }
+          done
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: rust-toolchain.toml
