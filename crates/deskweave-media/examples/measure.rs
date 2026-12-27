@@ -43,8 +43,9 @@ mod linux {
             events: libc::POLLIN,
             revents: 0,
         };
+        let time = time.as_nanos().div_ceil(1_000_000) as i32;
         // SAFETY: it is one entry, and it lives until the call is over.
-        unsafe { libc::poll(&raw mut socket, 1, time.as_millis() as i32) };
+        unsafe { libc::poll(&raw mut socket, 1, time) };
     }
 
     fn ms(time: Duration) -> f64 {
