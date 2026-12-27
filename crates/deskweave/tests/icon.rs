@@ -2013,6 +2013,11 @@ fn the_menu_says_who_sees_this_screen_and_stops_it() {
     answers(&daemon, &id, 1, "once");
     is_seen(&daemon, &peer, 1);
     panel.wait_for_item("Desk sees this screen");
+    let since = status(&daemon)["now"]["since"].clone();
+    // A container may have no time zone, and then there is no time.
+    let next = since.as_str().map(|since| format!("Since {since}"));
+    let next = next.unwrap_or_else(|| "Stop showing it".to_owned());
+    assert_eq!(panel.labels()[1], next);
     assert_eq!(panel.hint(), "Another computer sees this screen");
     assert_eq!(status(&daemon)["now"]["leaveOpen"], false);
 
@@ -2041,9 +2046,30 @@ fn the_menu_says_who_sees_this_screen_and_stops_it() {
     leave_open(&mut window, false);
 
     drop(window);
-    panel.click("Stop showing it");
+    let stop = panel.wait_for_item("Stop showing it");
+    panel.event(stop, "clicked");
     hears(&peer, "end stopped");
-    wait_until("it is gone", || {
-        !panel.labels().contains(&"Desk sees this screen".to_owned())
+    let is_gone = || {
+        wait_until("it is gone", || {
+            !panel.labels().contains(&"Desk sees this screen".to_owned())
+        });
+    };
+    is_gone();
+
+    // The menu stays open a moment longer than the session with "Always". It still means that device.
+    let other = "d".repeat(32);
+    let peer = RawLinkPeer::connect_and_pair(&daemon, &other, "Other");
+    let _window = app();
+    asks(&peer, 1);
+    answers(&daemon, &other, 1, "always");
+    is_seen(&daemon, &peer, 1);
+    let stop = panel.wait_for_item("Stop showing it");
+    peer.send(&looks::look(1, json!({ "do": "end", "why": "closed" })));
+    is_gone();
+    wait_until("the other one is gone, too", || {
+        status(&daemon)["now"].is_null()
     });
+    panel.event(stop, "clicked");
+    asks(&peer, 2);
+    hears(&peer, "no stopped");
 }

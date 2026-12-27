@@ -1,5 +1,22 @@
 # What is new in Weave
 
+## Next
+
+**When a computer comes back**
+
+- In some networks it took much longer than usual until two computers that had lost each other were connected again. Now it takes a second or two there,
+  too.
+
+**On Linux with X11**
+
+- While the display of a computer stands still, your other devices and your files there go on at once. Before, everything waited for up to 5 seconds. And a
+  picture that came meanwhile and got lost can be sent again.
+
+**On sway and labwc**
+
+- Two mouse buttons pressed at the same moment at an edge that leads to another computer both work. Before, on sway neither arrived, or one stayed
+  pressed until the next click.
+
 ## 0.3.0
 
 **The same keys on a Mac and a PC**

@@ -317,7 +317,8 @@ on_the_clock! {
         t.screen.answer(LAPTOP, 7, &Answer::Once).expect("a question");
 
         // The sign stands, and the other side has heard nothing yet.
-        assert_eq!(t.screen.seen_by().expect("a sign"), LAPTOP);
+        let (device, since) = t.screen.seen_by().expect("a sign");
+        assert_eq!((&*device, since.is_some()), (LAPTOP, clock::now().is_some()));
         let mut program = t.program();
         assert_eq!(program.role, Role::Show);
         let first = r#"{"always":false,"do":"show","socket":"the socket"}"#;
@@ -340,10 +341,10 @@ on_the_clock! {
         sleep(s(3600)).await;
         assert_eq!(t.stage(), "on");
 
-        t.screen.stop_session(LAPTOP, 6);
-        t.screen.stop_session(OTHER, 7);
+        t.screen.close(LAPTOP, 7);
+        drop(t.screen.stop_device(OTHER));
         assert_eq!(t.stage(), "on", "that was another one");
-        t.screen.stop_showing();
+        drop(t.screen.stop_device(LAPTOP));
         assert_eq!(t.sent(), [r#"end "stopped" 60"#]);
         assert_eq!((t.stage().as_str(), t.why().as_str()), ("ends", "stopped"));
         assert!(t.screen.seen_by().is_some(), "it may still take pictures");
@@ -458,8 +459,13 @@ on_the_clock! {
         program.names_its_key().await;
         sleep(s(12)).await;
         assert_eq!(t.sent(), ["asking", r#"yes "S0VZ""#, r#"end "silent""#]);
+        // They do, and there is no picture.
+        let program = t.is_seen(5).await;
+        sleep(s(17)).await;
+        assert_eq!(t.sent(), [r#"end "nothing_to_show""#]);
+        drop(program);
         // Nobody answers the desktop. Meanwhile nobody else moves the mouse.
-        let mut program = t.is_seen(5).await;
+        let mut program = t.is_seen(6).await;
         sleep(s(14)).await;
         program.says(r#"{"say":"desktop","asks":true}"#).await;
         sleep(s(59)).await;
@@ -468,7 +474,7 @@ on_the_clock! {
         assert_eq!(t.sent(), [r#"end "permission""#]);
         assert!(!t.room.held.get());
         // It says yes, and there is no picture. The time in which it asked does not count.
-        let mut program = t.is_seen(6).await;
+        let mut program = t.is_seen(7).await;
         for asks in [true, false] {
             program.says(&json!({ "say": "desktop", "asks": asks }).to_string()).await;
             sleep(s(14)).await;
@@ -644,7 +650,79 @@ on_the_clock! {
         t.screen.ask(LAPTOP, view()).expect("asks");
         t.gets(OTHER, TYPE_SCREEN_LOOK, json!({ "do": "ask", "number": 2, "version": 1 })).await;
         assert_eq!((t.stage(), t.sent()), ("asked".to_owned(), vec!["ask".to_owned()]));
+
+        // Nor does a third one with a lower ID take its place, as the asked one itself would.
+        t.shows(json!({ "do": "no", "number": 1, "why": "no" })).await;
+        t.comes(OTHER, &[TYPE_SCREEN_LOOK, TYPE_SCREEN_SHOW]);
+        t.screen.ask(OTHER, view()).expect("asks");
+        t.is_asked(9).await;
+        let now = t.screen.status().now.expect("our own question");
+        assert_eq!((&*now.device, &*now.stage), (OTHER, "asked"));
     }
+}
+
+on_the_clock! {
+    /// Between what somebody saw and the press the session may have ended, and the next one begun.
+    async fn stop_counts_also_when_it_comes_late(t) {
+        let sees = |t: &Table| t.registry.borrow().trust.get(LAPTOP).expect("paired").always_sees;
+        for (number, late, sent) in [
+            (10, "ends", vec![]),
+            (20, "none", vec![]),
+            (30, "starts", vec![r#"asking"#, r#"no "stopped" 60"#]),
+        ] {
+            drop(t.registry.borrow_mut().trust.set_always(LAPTOP, true));
+            t.is_asked(number).await;
+            let program = t.program();
+            assert_eq!(t.stage(), "starts");
+            t.looks(json!({ "do": "end", "number": number, "why": "closed" })).await;
+            if late != "ends" {
+                sleep(s(2)).await;
+            }
+            t.sent();
+            if late == "starts" {
+                t.is_asked(number + 1).await;
+            }
+            assert_eq!(t.stage(), late);
+            // Pressed twice it is still one stop.
+            drop(t.screen.stop_device(LAPTOP));
+            drop(t.screen.stop_device(LAPTOP));
+            assert!(!sees(&t), "{late}");
+            assert_eq!(t.sent(), sent);
+            drop(program);
+            sleep(s(2)).await;
+            t.is_asked(number + 2).await;
+            assert_eq!((t.stage().as_str(), t.sent()), ("none", vec![r#"no "stopped" 58"#.to_owned()]));
+            sleep(s(4000)).await;
+        }
+        // Our own look at it goes on.
+        t.screen.ask(LAPTOP, view()).expect("asks");
+        drop(t.screen.stop_device(LAPTOP));
+        assert_eq!(t.stage(), "asked");
+        t.screen.close(LAPTOP, 1);
+        assert_eq!(t.stage(), "none");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_other_end_shortens_the_wait_after_a_no() {
+    let mut state = State::default();
+    for wait in [60, 120, 240, 480, 960, 1920, 3600] {
+        state.rest(LAPTOP, "no");
+        assert_eq!(state.rests(LAPTOP), Some(wait));
+        sleep(s(wait)).await;
+    }
+    state.rest(LAPTOP, "closed");
+    assert_eq!(
+        (state.rests(LAPTOP), state.rests[LAPTOP].why),
+        (Some(3600), "no")
+    );
+    // A stop counts more than an end that nobody here has chosen.
+    state.rest(OTHER, "closed");
+    state.rest(OTHER, "stopped");
+    assert_eq!(
+        (state.rests(OTHER), state.rests[OTHER].why),
+        (Some(60), "stopped")
+    );
 }
 
 on_the_clock! {
@@ -657,13 +735,13 @@ on_the_clock! {
             assert_eq!(t.stage(), "starts");
             // A yes ended the waiting of before.
             let wait = if number == 2 { 60 } else { wait };
-            let saving = t.screen.stop_session(LAPTOP, number);
+            let saving = t.screen.stop_device(LAPTOP);
             saving.expect("no always").wait().expect("saved");
             assert!(!t.registry.borrow().trust.get(LAPTOP).expect("paired").always_sees);
             assert_eq!(t.sent(), ["asking".to_owned(), format!("no \"stopped\" {wait}")]);
             sleep(s(2)).await;
             t.is_asked(number + 10).await;
-            assert_eq!((t.stage().as_str(), t.sent()), ("none", vec![format!("no \"no\" {}", wait - 2)]));
+            assert_eq!((t.stage().as_str(), t.sent()), ("none", vec![format!("no \"stopped\" {}", wait - 2)]));
             sleep(s(wait)).await;
             t.goes(LAPTOP);
             t.comes(LAPTOP, &[TYPE_SCREEN_LOOK, TYPE_SCREEN_SHOW]);
@@ -912,7 +990,7 @@ async fn stop_works_within_a_second() {
         sleep(ms(1)).await;
         let _program = t.is_seen(1).await;
         let since = std::time::Instant::now();
-        t.screen.stop_session(LAPTOP, 1);
+        drop(t.screen.stop_device(LAPTOP));
         while t.stage() != "none" {
             sleep(ms(5)).await;
         }
@@ -937,4 +1015,15 @@ async fn stop_works_within_a_second() {
         );
     };
     LocalSet::new().run_until(test).await;
+}
+
+#[test]
+fn the_clock_has_two_numbers() {
+    let Some(now) = clock::now() else {
+        // Some containers have none.
+        return assert!(!std::path::Path::new("/etc/localtime").exists());
+    };
+    let (hour, minute) = now.split_once(':').expect("two numbers");
+    let is_below = |text: &str, end: u8| text.len() == 2 && text.parse().is_ok_and(|n: u8| n < end);
+    assert!(is_below(hour, 24) && is_below(minute, 60), "{now}");
 }

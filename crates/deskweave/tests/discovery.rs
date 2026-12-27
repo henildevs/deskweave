@@ -7,7 +7,7 @@ use std::net::{Ipv4Addr, Shutdown, SocketAddrV4, TcpListener, TcpStream, UdpSock
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::peer::{RawLinkPeer, make_cert_with_cn, matching_ck, raw_client_cfg};
+use common::peer::{RawLinkPeer, make_cert_with_cn, matching_ck, raw_client_cfg, write_trusted};
 use common::{DaemonGuard, DaemonOptions, free_udp_port, wait_until};
 use deskweave::limits::{MAX_CALLS_PER_SENDER, PAIR_FAIL_LIMIT, RATE_LIMIT_WINDOW};
 use deskweave::packet::{self, Packet};
@@ -555,6 +555,25 @@ fn announcements_cannot_make_us_flood_an_address_with_calls() {
     assert!((1..=most).contains(&calls), "{calls} calls");
 }
 
+/// The calls that have come by now.
+fn come(listener: &TcpListener) -> impl Iterator<Item = TcpStream> {
+    std::iter::from_fn(|| {
+        let (call, _) = listener.accept().ok()?;
+        call.set_nonblocking(true).expect("nonblocking");
+        Some(call)
+    })
+}
+
+fn is_open(call: &mut TcpStream) -> bool {
+    loop {
+        match call.read(&mut [0; 1024]) {
+            Ok(0) => return false,
+            Ok(_) => {}
+            Err(e) => return e.kind() == ErrorKind::WouldBlock,
+        }
+    }
+}
+
 /// Made-up devices with one address, and nobody has to answer our calls. `announce` gets the ID and
 /// the port of each. A call counts until it ends, and not any longer.
 fn only_a_few_calls_stay_open(devices: u64, time: Duration, announce: impl Fn(&str, u16)) {
@@ -563,21 +582,11 @@ fn only_a_few_calls_stay_open(devices: u64, time: Duration, announce: impl Fn(&s
     let port = listener.local_addr().expect("address").port();
     // We never answer, so each call ends by itself after a while. On a slow computer the first ones
     // end before the last announcement, and others may take their place.
-    let is_open = |call: &mut TcpStream| loop {
-        match call.read(&mut [0; 1024]) {
-            Ok(0) => return false,
-            Ok(_) => {}
-            Err(e) => return e.kind() == ErrorKind::WouldBlock,
-        }
-    };
     let (mut calls, mut most) = (Vec::new(), 0);
     for n in 0..devices {
         announce(&format!("{n:032}"), port);
         thread::sleep(time / u32::try_from(devices).expect("small"));
-        while let Ok((call, _)) = listener.accept() {
-            call.set_nonblocking(true).expect("nonblocking");
-            calls.push(call);
-        }
+        calls.extend(come(&listener));
         calls.retain_mut(is_open);
         most = most.max(calls.len());
     }
@@ -715,6 +724,269 @@ fn a_repeated_call_is_refused_also_from_a_lower_id() {
     panic!("this computer is too slow for the test");
 }
 
+type Own = (CertificateDer<'static>, PrivateKeyDer<'static>);
+
+fn copy_of((cert, key): &Own) -> Own {
+    (cert.clone(), key.clone_key())
+}
+
+impl Pair {
+    /// The device takes this call, and later the link ends.
+    fn had_link(&self, call: TcpStream, own: &Own) {
+        let linked = link(call, &self.id, copy_of(own));
+        self.daemon.wait_for_link(&self.id);
+        drop(linked);
+        self.daemon.wait_for_the_end_of_the_link(&self.id);
+        // Earlier the daemon would not listen to the next announcement.
+        thread::sleep(deskweave::limits::RATE_LIMIT_WINDOW);
+    }
+}
+
+/// Paired devices that have each taken a call somewhere, and have no link any more. With where that was, and what they
+/// prove their names with.
+fn known_devices(ids: &[char], options: DaemonOptions) -> (Pair, Vec<(TcpListener, Own)>) {
+    let (tmp, udp_port) = (DaemonGuard::new_temp(), free_udp_port());
+    let ids: Vec<_> = ids.iter().map(|id| id.to_string().repeat(32)).collect();
+    let trust = |id| write_trusted(&tmp.path().join("data"), id, "desktop", Some(json!([])));
+    let own: Vec<_> = ids.iter().map(|id| trust(id)).collect();
+    let options = DaemonOptions {
+        udp_port: udp_port.to_string(),
+        ..options
+    };
+    let mut pair = Pair {
+        daemon: DaemonGuard::start_in(tmp, options),
+        udp_port,
+        id: String::new(),
+    };
+    let had_link = |(id, own)| {
+        pair.id = id;
+        let there = pair.announce();
+        pair.had_link(Pair::answer(&there), &own);
+        (there, own)
+    };
+    let devices = ids.into_iter().zip(own).map(had_link).collect();
+    (pair, devices)
+}
+
+fn known_device(id: char) -> (Pair, TcpListener, Own) {
+    let (pair, mut devices) = known_devices(&[id], DaemonOptions::default());
+    let (there, own) = devices.remove(0);
+    (pair, there, own)
+}
+
+/// It announces a port that does not answer. Two calls in a second go to the right one: if those that wait took all places,
+/// it would be four in nine seconds.
+fn is_called_all_the_time(there: &TcpListener, announce: impl Fn(u16)) {
+    let silent = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = silent.local_addr().expect("address").port();
+    let mut calls = 0;
+    common::wait_for("twelve calls", Duration::from_secs(12), || {
+        announce(port);
+        calls += usize::from(there.accept().is_ok());
+        calls == 12
+    });
+}
+
+#[test]
+fn a_paired_device_is_also_called_where_it_took_the_last_call() {
+    let (pair, there, _) = known_device('z');
+    let udp = UdpSocket::bind("127.0.0.1:0").expect("bind");
+    is_called_all_the_time(&there, |port| {
+        let announcement = packet::encode(&Packet::udp_announcement(&pair.id, "Peer", port));
+        let sent = udp.send_to(&announcement, ("127.0.0.1", pair.udp_port));
+        sent.expect("announce");
+    });
+}
+
+#[cfg(feature = "mdns")]
+#[test]
+fn a_paired_device_in_mdns_is_also_called_where_it_took_the_last_call() {
+    let mdns_port = free_udp_port();
+    let options = DaemonOptions {
+        mdns: true,
+        mdns_port: Some(mdns_port),
+        ..DaemonOptions::default()
+    };
+    let (pair, devices) = known_devices(&['z'], options);
+    let udp = UdpSocket::bind("127.0.0.1:0").expect("bind");
+    is_called_all_the_time(&devices[0].0, |port| {
+        let answer = deskweave::mdns::build_response(&pair.id, "Peer", "desktop", port, &[], 120);
+        let sent = udp.send_to(&answer, ("127.0.0.1", mdns_port));
+        sent.expect("announce");
+    });
+}
+
+#[test]
+fn only_the_port_of_the_last_call_to_this_device_counts() {
+    for (its, other) in [(0, 1), (1, 0)] {
+        let (mut pair, devices) = known_devices(&['y', 'z'], DaemonOptions::default());
+        pair.id = ["y", "z"][its].repeat(32);
+        let there = pair.announce();
+        pair.had_link(Pair::answer(&there), &devices[its].1);
+        let not_there = [&devices[its].0, &devices[other].0];
+        let _ = not_there.map(|port| come(port).count());
+        let new = pair.announce();
+        drop(Pair::answer(&new));
+        drop(Pair::answer(&there));
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(not_there.map(|port| come(port).count()), [0, 0]);
+    }
+}
+
+/// Whoever says at another address that he is the device does not learn its port, nor make us call there.
+#[cfg(target_os = "linux")]
+#[test]
+fn at_another_address_a_paired_device_is_called_only_where_it_says() {
+    let (pair, there, _) = known_device('z');
+    let port = there.local_addr().expect("address").port();
+    let same_port = TcpListener::bind((ELSEWHERE.0, port)).expect("bind");
+    same_port.set_nonblocking(true).expect("nonblocking");
+    let called = pair.announce_from(&UdpSocket::bind(ELSEWHERE).expect("bind"), false);
+    drop(Pair::answer(&called));
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(come(&same_port).count(), 0);
+}
+
+/// Another program can be at one of the two ports. It takes our call first, and then says nothing.
+#[test]
+fn who_takes_our_call_with_another_certificate_does_not_end_the_right_one() {
+    let (pair, there, own) = known_device('z');
+    let other = make_cert_with_cn(&pair.id);
+    let silent = pair.announce();
+    let mut tls = take_call(Pair::answer(&silent), other);
+    let right = Pair::answer(&there);
+    tls.conn.complete_io(&mut tls.sock).expect("handshake");
+    pair.daemon.wait_for_log("certificate changed for");
+    let _link = link(right, &pair.id, own);
+    pair.daemon.wait_for_link(&pair.id);
+}
+
+/// The call to a port without an answer ends later than the other one becomes the link.
+#[test]
+fn a_device_that_has_a_link_is_not_asked_to_call_back() {
+    let (pair, there, own) = known_device('z');
+    let udp = UdpSocket::bind("127.0.0.1:0").expect("bind");
+    udp.set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("read timeout");
+    let _silent = pair.announce_from(&udp, false);
+    let _link = link(Pair::answer(&there), &pair.id, own);
+    assert!(udp.recv(&mut [0; 8192]).is_err());
+}
+
+/// The first calls to a new port and to the last one end after 1.5 s.
+#[test]
+fn a_paired_device_at_a_new_port_may_answer_the_second_call_late() {
+    let (pair, _there, own) = known_device('0');
+    let new = pair.announce();
+    let _first = Pair::answer(&new);
+    let second = Pair::answer(&new);
+    thread::sleep(Duration::from_millis(1800));
+    let _link = link(second, &pair.id, own);
+    pair.daemon.wait_for_link(&pair.id);
+}
+
+fn silent_port() -> (TcpListener, u16) {
+    let silent = TcpListener::bind("127.0.0.1:0").expect("bind");
+    silent.set_nonblocking(true).expect("nonblocking");
+    let port = silent.local_addr().expect("address").port();
+    (silent, port)
+}
+
+/// Also with the second calls, which come when the first have failed.
+#[test]
+fn only_a_few_calls_to_a_paired_device_stay_open() {
+    let (pair, _there, _) = known_device('0');
+    let (silent, port) = silent_port();
+    let announcement = packet::encode(&Packet::udp_announcement(&pair.id, "Peer", port));
+    let udp = UdpSocket::bind("127.0.0.1:0").expect("bind");
+    let (mut calls, mut most) = (Vec::new(), 0);
+    for _ in 0..9 {
+        let sent = udp.send_to(&announcement, ("127.0.0.1", pair.udp_port));
+        sent.expect("announce");
+        // A call ends after 1.5 s, and the second one would come 1.1 s later. With this pause no announcement is so new
+        // then that it alone is a reason against the second one.
+        thread::sleep(Duration::from_millis(950));
+        calls.extend(come(&silent));
+        calls.retain_mut(is_open);
+        most = most.max(calls.len());
+    }
+    assert!((1..=MAX_CALLS_PER_SENDER).contains(&most), "{most} calls");
+}
+
+/// Made-up devices, all with this port.
+#[cfg(feature = "mdns")]
+fn announce_made_up(mdns_port: u16, port: u16) {
+    let udp = UdpSocket::bind("127.0.0.1:0").expect("bind");
+    for n in 1..=MAX_CALLS_PER_SENDER {
+        let id = format!("{n:032}");
+        let answer = deskweave::mdns::build_response(&id, "Peer", "phone", port, &[], 120);
+        let sent = udp.send_to(&answer, ("127.0.0.1", mdns_port));
+        sent.expect("announce");
+    }
+}
+
+#[cfg(feature = "mdns")]
+#[test]
+fn a_second_call_needs_a_place_too() {
+    let mdns_port = free_udp_port();
+    let options = DaemonOptions {
+        mdns: true,
+        mdns_port: Some(mdns_port),
+        ..DaemonOptions::default()
+    };
+    let (pair, _devices) = known_devices(&['0'], options);
+    let its = pair.announce();
+    let _first = Pair::answer(&its);
+    // It ends after 1.5 s, and the second one would come 1.1 s later.
+    thread::sleep(Duration::from_millis(1700));
+    let (silent, port) = silent_port();
+    announce_made_up(mdns_port, port);
+    thread::sleep(Duration::from_millis(1800));
+    assert_eq!(come(&silent).count(), MAX_CALLS_PER_SENDER);
+    assert_eq!(come(&its).count(), 0);
+}
+
+/// Until it ends, and not only for the 500 ms that each call counts.
+#[cfg(feature = "mdns")]
+#[test]
+fn a_second_call_keeps_its_place() {
+    let mdns_port = free_udp_port();
+    let options = DaemonOptions {
+        mdns: true,
+        mdns_port: Some(mdns_port),
+        ..DaemonOptions::default()
+    };
+    let (pair, _devices) = known_devices(&['0'], options);
+    let its = pair.announce();
+    let _calls = [Pair::answer(&its), Pair::answer(&its)];
+    thread::sleep(Duration::from_millis(700));
+    let (silent, port) = silent_port();
+    announce_made_up(mdns_port, port);
+    let mut calls = Vec::new();
+    wait_until("the calls to the others", || {
+        calls.extend(come(&silent));
+        calls.len() >= MAX_CALLS_PER_SENDER - 1
+    });
+    thread::sleep(Duration::from_millis(300));
+    calls.extend(come(&silent));
+    assert_eq!(calls.len(), MAX_CALLS_PER_SENDER - 1);
+}
+
+/// Only a paired device gives its place back while it waits for the second call.
+#[cfg(feature = "mdns")]
+#[test]
+fn made_up_devices_keep_their_places_until_the_second_call() {
+    let (pair, mdns_port) = Pair::with_mdns('z');
+    let (closed, port) = silent_port();
+    drop(closed);
+    announce_made_up(mdns_port, port);
+    // Each call counts for 500 ms, also if it has ended.
+    thread::sleep(Duration::from_millis(700));
+    let its = pair.announce();
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(come(&its).count(), 0);
+}
+
 #[test]
 fn a_device_that_is_calling_is_not_called_back() {
     let pair = Pair::new('0');
@@ -745,12 +1017,11 @@ fn connect_from_elsewhere(pair: &Pair) -> TcpStream {
     call
 }
 
-/// Takes a call of the daemon as the device `id`. The link is open as long as the returned value.
-fn link(
+/// Takes a call of the daemon. The first use starts TLS.
+fn take_call(
     mut call: TcpStream,
-    id: &str,
-    (cert, key): (CertificateDer<'static>, PrivateKeyDer<'static>),
-) -> impl Read + use<> {
+    (cert, key): Own,
+) -> rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
     call.set_nonblocking(false).expect("blocking");
     call.set_read_timeout(Some(Duration::from_secs(5)))
         .expect("read timeout");
@@ -761,7 +1032,12 @@ fn link(
     let name = deskweave::tls::peer_server_name(call.peer_addr().expect("address").ip());
     let config = raw_client_cfg(matching_ck(cert, key));
     let tls = rustls::ClientConnection::new(config, name).expect("tls");
-    let mut tls = rustls::StreamOwned::new(tls, call);
+    rustls::StreamOwned::new(tls, call)
+}
+
+/// Takes a call of the daemon as the device `id`. The link is open as long as the returned value.
+fn link(call: TcpStream, id: &str, own: Own) -> impl Read + use<> {
+    let mut tls = take_call(call, own);
     let kind = "phone\u{1b}"; // the daemon cleans it
     let identity = Packet::encrypted_identity(id, "Peer", kind, &common::capabilities());
     tls.write_all(&packet::encode(&identity)).expect("identity");
@@ -778,7 +1054,7 @@ fn a_device_with_two_addresses_gets_one_link() {
     let second = pair.announce_from(&UdpSocket::bind(ELSEWHERE).expect("bind"), false);
     let call = Pair::answer(&first);
     let its_call = connect_from_elsewhere(&pair);
-    let _link = link(call, &pair.id, (own.0.clone(), own.1.clone_key()));
+    let _link = link(call, &pair.id, copy_of(&own));
     assert!(pair.is_refused_after_tls(its_call, own));
     thread::sleep(Duration::from_millis(1000));
     assert!(second.accept().is_err());
@@ -905,6 +1181,6 @@ fn a_device_behind_a_router_gets_one_link() {
         .expect("announce");
     let call = Pair::answer(&listener);
     let its_call = pair.connect();
-    let _link = link(call, &pair.id, (own.0.clone(), own.1.clone_key()));
+    let _link = link(call, &pair.id, copy_of(&own));
     assert!(pair.is_refused_after_tls(its_call, own));
 }

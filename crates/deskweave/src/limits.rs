@@ -5,7 +5,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
-use std::hash::Hash;
 use std::io::{self, ErrorKind};
 use std::net::IpAddr;
 use std::rc::{Rc, Weak};
@@ -49,61 +48,43 @@ pub const PAIR_FAIL_WINDOW: Duration = Duration::from_secs(600);
 /// Limits repeated events per key to at most one per window: 500 ms, or what [`RateLimiter::every`] says.
 /// Tracks at most 1024 keys; when full, new keys are treated as limited.
 pub struct RateLimiter<K> {
-    seen: HashMap<K, Instant>,
-    last_cleanup: Option<Instant>,
+    /// In the order they came. Few enough for a list: even a full one is read in 1 to 2 microseconds, and it is less code.
+    seen: Vec<(K, Instant)>,
     window: Duration,
-    max_keys: usize,
 }
 
-impl<K: Eq + Hash> Default for RateLimiter<K> {
+impl<K: Eq> Default for RateLimiter<K> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<K: Eq + Hash> RateLimiter<K> {
+impl<K: Eq> RateLimiter<K> {
     pub fn new() -> Self {
         Self::every(RATE_LIMIT_WINDOW)
     }
 
     pub fn every(window: Duration) -> Self {
-        Self {
-            seen: HashMap::new(),
-            last_cleanup: None,
-            window,
-            max_keys: MAX_TRACKED_KEYS,
-        }
+        let seen = Vec::new();
+        Self { seen, window }
     }
 
     /// Returns `true` if `key` should be dropped/ignored right now.
     pub fn limited(&mut self, key: K, now: Instant) -> bool {
-        let should_cleanup = match self.last_cleanup {
-            None => true,
-            Some(prev) => now.saturating_duration_since(prev) >= self.window,
-        };
-        if should_cleanup {
-            let window = self.window;
-            self.seen
-                .retain(|_, ts| now.saturating_duration_since(*ts) < window);
-            self.last_cleanup = Some(now);
+        let is_old = |at: Instant| now.saturating_duration_since(at) >= self.window;
+        let old = self.seen.partition_point(|(_, at)| is_old(*at));
+        self.seen.drain(..old);
+        let is_limited = self.recent(&key, now) || self.seen.len() >= MAX_TRACKED_KEYS;
+        if !is_limited {
+            self.seen.push((key, now));
         }
-
-        if self.recent(&key, now) {
-            return true;
-        }
-
-        if !self.seen.contains_key(&key) && self.seen.len() >= self.max_keys {
-            return true;
-        }
-
-        self.seen.insert(key, now);
-        false
+        is_limited
     }
 
     /// Whether `key` was let through less than one window ago. Counts as no event itself.
     pub fn recent(&self, key: &K, now: Instant) -> bool {
-        let last = self.seen.get(key);
-        last.is_some_and(|last| now.saturating_duration_since(*last) < self.window)
+        let last = self.seen.iter().find(|(seen, _)| seen == key);
+        last.is_some_and(|(_, at)| now.saturating_duration_since(*at) < self.window)
     }
 }
 

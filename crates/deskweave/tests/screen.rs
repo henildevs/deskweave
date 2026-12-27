@@ -10,7 +10,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::thread;
 use std::time::Duration;
 
-use common::looks::{self, answers, asks, heard, hears, is_seen, screen, status};
+use common::looks::{self, answers, asks, heard, hears, is_seen, look, screen, status};
 use common::peer::RawLinkPeer;
 use common::put_program::put_program;
 use common::watcher::Watcher;
@@ -61,14 +61,14 @@ fn the_question_opens_the_app_and_a_yes_has_nothing_to_show_yet() {
     wait_until("the app", || starts(&daemon) == 1);
     wait_until("asking", || heard(&peer) == ["asking"]);
     let now = &status(&daemon)["now"];
-    let expected = json!({ "device": ID, "leaveOpen": true, "number": 1, "shows": true, "seen": false, "stage": "question" });
+    let expected = json!({ "device": ID, "leaveOpen": true, "number": 1, "shows": true, "seen": false, "since": null, "stage": "question" });
     assert_eq!(*now, expected);
 
     let mut app = app(&daemon);
     let once = json!({ "do": "once", "id": ID, "number": 1 });
     assert_eq!(screen(&daemon, once), Err("too_early".to_owned()));
     // The number alone is not enough: the other computer chooses it.
-    for what in ["shown", "once", "always", "no", "stop"] {
+    for what in ["shown", "once", "always", "no", "stop", "close"] {
         let without = screen(&daemon, json!({ "do": what, "number": 1 }));
         assert_eq!(without, Err("missing or invalid 'id'".to_owned()), "{what}");
     }
@@ -140,8 +140,8 @@ fn it_asks_only_with_the_right_and_words_that_fit() {
             .any(|p| p.packet_type == TYPE_SCREEN_LOOK && p.body_str("do") == Some("ask"))
     };
     wait_until("the question", is_asked);
-    let stop = json!({ "do": "stop", "id": ID, "number": 1 });
-    screen(&daemon, stop).expect("closed");
+    let close = json!({ "do": "close", "id": ID, "number": 1 });
+    screen(&daemon, close).expect("closed");
 
     peer.choose(&daemon, "deny", &["screen-show"]);
     assert_eq!(
@@ -244,7 +244,7 @@ fn always_begins_when_the_app_is_there() {
     is_seen(&daemon, &peer, 2);
 
     // Stop means "not now", so the next time is a question again.
-    let stop = json!({ "do": "stop", "id": ID, "number": 2 });
+    let stop = json!({ "do": "stop", "id": ID });
     assert_eq!(screen(&daemon, stop).expect("stopped").get("warning"), None);
     hears(&peer, "end stopped");
     assert_eq!(
@@ -253,7 +253,27 @@ fn always_begins_when_the_app_is_there() {
     );
     is_gone();
     asks(&peer, 3);
-    hears(&peer, "no no");
+    hears(&peer, "no stopped");
+}
+
+/// The other side was a moment faster, and the sign was still to be seen.
+#[test]
+fn stop_counts_also_when_it_comes_late() {
+    let daemon = with(true);
+    let peer = RawLinkPeer::connect_and_pair(&daemon, ID, "Laptop");
+    let _app = app(&daemon);
+    asks(&peer, 1);
+    answers(&daemon, ID, 1, "always");
+    is_seen(&daemon, &peer, 1);
+    peer.send(&look(1, json!({ "do": "end", "why": "closed" })));
+    wait_until("its end", || status(&daemon)["now"].is_null());
+    screen(&daemon, json!({ "do": "stop", "id": ID })).expect("stopped");
+    assert_eq!(
+        daemon.find_device(ID).expect("listed").get("screenAlways"),
+        None
+    );
+    asks(&peer, 2);
+    hears(&peer, "no stopped");
 }
 
 #[test]
@@ -293,7 +313,7 @@ fn an_always_that_cannot_be_saved_says_so() {
     let warning = warning.to_string();
     assert!(warning.contains("asks again after a restart"), "{warning}");
     is_seen(&daemon, &peer, 1);
-    let stop = json!({ "do": "stop", "id": ID, "number": 1 });
+    let stop = json!({ "do": "stop", "id": ID });
     let warning = screen(&daemon, stop).expect("stopped")["warning"].to_string();
     assert!(warning.contains("on again after a restart"), "{warning}");
 }

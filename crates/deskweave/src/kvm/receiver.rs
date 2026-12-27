@@ -302,6 +302,11 @@ impl Receiver {
         }
     }
 
+    /// So long nobody listened here, so the sender was not silent.
+    pub fn did_not_listen(&mut self, time: Duration) {
+        self.last_heard = self.last_heard.map(|at| at + time);
+    }
+
     /// Starts a new route for this sender, releasing any previously pressed keys and buttons first.
     /// `None` if `route` is not newer than every earlier one on this link.
     pub fn on_enter(

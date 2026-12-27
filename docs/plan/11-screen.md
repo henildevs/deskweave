@@ -31,7 +31,7 @@ Nothing of this is built yet.
 | Heavy parts of a system (PipeWire, ScreenCaptureKit, Direct3D) | Only in `deskweave-media`, PipeWire loaded at run time | Without PipeWire everything else still works |
 | Several at once | One session on a computer, in one direction. Everybody else hears "busy" | |
 | Which display | The main one, until 11h lets people choose. Where the desktop or macOS lets the person choose, that one | |
-| Screen switched off, sleep | Looking keeps no screen on | |
+| Screen switched off, sleep | Looking keeps no screen on. A display that only goes dark does not end the session: it goes on when the display is back. A reads that it is dark where we can know it. On sway and labwc that is only sure for somebody who connects while it is dark: if it goes dark later, we often cannot see that, and the last picture stays | |
 | Phones | No | |
 
 **Why not TLS over TCP, which we have.** Time from a change until it is there, in ms, median / 95 % / worst, with made-up pictures of about 10 Mbit/s:
@@ -109,7 +109,9 @@ This is the border between 11a and 11b. One line of JSON for each message, at mo
   writes as tokio does, and the `process`, which can be killed and waited for. The caller opens the socket, so it knows the port for its `yes`, and sends the first line. `start` gives back what stands
   there for `socket`; its shape belongs to 11b: on Linux and macOS the number of the descriptor, on Windows what `WSADuplicateSocketW` gives, in base64. 11a puts `Err(NotThere)` there, and 11b replaces only this file.
 - The types of the lines are in `crates/deskweave-core/src/screen_line.rs`. The tests of 11a put a made-up program behind the function, as those of `mac_icon.rs` do. The whole service takes one from
-  `DESKWEAVE_MEDIA_PROGRAM`, in builds and in the mode for tests only.
+  `DESKWEAVE_MEDIA_PROGRAM`, in debug builds and in the mode for tests only.
+- "Since 10:38" is the clock of this computer at that moment. `unsafe` is allowed for it in `screen/clock.rs`, which asks the system for the time in its zone. If the zone cannot be read,
+  there is no time rather than a wrong one.
 
 ## The packets on the paired link
 
@@ -185,7 +187,7 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
 | S4 | "Always" is set only as the answer to an open question. The page of the computer shows it and can only take it away. No command of `deskweave` sets it or answers | |
 | S5 | The sign is there before the first picture. It counts as there if the panel shows our icon, or the app is open. If the icon is not shown, the app is the sign: after the yes it says "Leave this open while MacBook looks", minimised is enough, and closing it asks once and then ends the picture. If neither works: `no_sign`, no picture | no icon; the app killed. If the service is killed, the capture ends within 1 s |
 | S6 | Nobody looks: no sign, no process, no permission in use. A view that is hidden, where the system says so, stops the capture at once. After 30 s the session ends, and A has to press again | GNOME's own sign stays 5 s |
-| S7 | Stop works within 1 s without network and without the view: else the process is killed. At the computer that is seen it means "not now": "Always" is over for the other one, and it waits as after a no, so the next time is a question again. Closing the view, a lost link, sleep and the end of the service leave "Always" as it is | an end that never answers; one that asks again without a pause after Stop |
+| S7 | Stop works within 1 s without network and without the view: else the process is killed. At the computer that is seen it means "not now": "Always" is over for the other one, and it waits as after a no, so the next time is a question again. It goes by the computer and not by the session, so it counts also when that has just ended. Closing the view, a lost link, sleep and the end of the service leave "Always" as it is | an end that never answers; one that asks again without a pause after Stop |
 | S8 | **A lock, another user, logout or sleep always ends the session** within 1 s. After the unlock A presses again, and "always" answers without a question. Where nothing tells us about a lock (sway, some lockers on X11), the lock screen itself may be seen, but never what is behind it | each desktop, and the list in `scripts/x11-lockers.sh` |
 | S9 | Unpaired, forbidden, turned off, or the link lost or replaced: it ends, and the sentence says which. With the first three "always" and the token of the desktop are forgotten ("turned off": everything off for now). A changed policy counts after a restart, as everywhere | while it runs, and after a restart |
 | S10 | Silence: after 5 to 7 s the picture gets darker and says so, after 10 s it ends | cable pulled; a large picture on a slow way must not end it |
@@ -228,7 +230,7 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
 | App, Linux | 9.7 MB | + 0.15 MB |
 | `deskweave-media` on disk | 3.13 MB on Linux with X11, sway and labwc | at most 3.5 MB, about 1.5 MB more in each download. The limit of the Windows installer goes from 4 to 5.5 MiB in 11g, for this |
 | Its memory, 1920 x 1080 | | 40 MB of its own at each end. Capture and coder on X11 need 19 of them |
-| Its processor time at B, 30 pictures a second at 1920 x 1080 | | X11, capture and tiles together, of one core: typing 2 %, scrolling 20 %, moving a window 25 %, a video of 800 x 600 25 %. Measured with our profile: 0.7, about 19, 21 and 20 %, on a fast core. Sending and encrypting comes on top; Wayland is measured with its own part. `lz4_flex` is built for speed, not for size |
+| Its processor time at B, 30 pictures a second at 1920 x 1080 | | X11, capture and tiles together, of one core: typing 2 %, scrolling 20 %, moving a window 25 %, a video of 800 x 600 25 %. Measured with our profile: 0.7, about 19, 21 and 20 %, on a fast core. Sending and encrypting comes on top. On sway and labwc the same: typing at most 0.8, scrolling at most 21 %, 19 MB of memory. `lz4_flex` is built for speed, not for size |
 | At rest while somebody looks | | one small packet every 2 s |
 
 A build without the feature stays as small as today.

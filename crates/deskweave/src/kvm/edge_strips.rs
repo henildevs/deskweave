@@ -182,11 +182,16 @@ struct Desk {
     hand: Option<ZwlrVirtualPointerV1>,
     /// Until when the strips let the pointer through.
     open: Option<Instant>,
-    /// The buttons that were given on and whose release has not come here.
+    /// The buttons that were pressed on a strip and wait to be given on.
+    pressed: Vec<u32>,
+    pressed_at: u32,
+    /// The buttons that were given on and that the mouse has not let go here.
     given: Vec<u32>,
-    /// The time of what was given on last. It is 1 ms before that of the mouse, whose times never go back. So if it comes
+    /// Whether it is unknown yet what came of that: the pointer leaves the strip, or they come back.
+    is_given: bool,
+    /// The times of what was given on. They are 1 ms before those of the mouse, whose times never go back. So if it comes
     /// here again, it is known.
-    ours: Option<u32>,
+    ours: Vec<u32>,
     pointer: Option<(WlPointer, ZwpRelativePointerV1)>,
     keyboard: Option<WlKeyboard>,
     /// One see-through pixel, for all strips.
@@ -345,6 +350,10 @@ impl Strips {
                 self.desk.arrange();
                 continue;
             }
+            // The desktop leaves the pointer where a button is held, so what is pressed until then has to go together.
+            if !self.desk.is_given {
+                self.desk.give_pressed();
+            }
             flush(&self.conn)?;
             let limit = self.desk.back.or(self.desk.limit());
             let open = self.desk.open;
@@ -390,8 +399,11 @@ impl Desk {
             hands: None,
             hand: None,
             open: None,
+            pressed: Vec::new(),
+            pressed_at: 0,
             given: Vec::new(),
-            ours: None,
+            is_given: false,
+            ours: Vec::new(),
             pointer: None,
             keyboard: None,
             pixel: None,
@@ -572,6 +584,13 @@ impl Desk {
 
     /// The pointer is not on a surface of ours any more.
     fn left(&mut self) {
+        // The first button has let the pointer go. The others may be up again, which was told to the program. So they are
+        // let go at once, or they would stay pressed.
+        for button in self.pressed.clone() {
+            self.give_button(self.pressed_at, button, false);
+        }
+        self.given.clear();
+        self.is_given = false;
         self.inside = None;
         self.over();
     }
@@ -801,45 +820,71 @@ impl Desk {
 
     fn close(&mut self) {
         self.open = None;
+        // What was given on before the last has come here by now, or never will.
+        self.ours.truncate(1);
         for strip in &self.strips {
             strip.surface.set_input_region(None);
             strip.surface.commit();
         }
     }
 
+    /// So few are ever on their way at once.
+    fn remember(&mut self, ours: u32) {
+        self.ours.truncate(7);
+        self.ours.insert(0, ours);
+    }
+
     /// Whether the pointer only rests at the edge: what it does is for the program there.
     fn is_resting(&self) -> bool {
-        self.back.is_none() && self.taken.as_ref().is_none_or(|t| !t.has_crossed)
+        // A push that ended before it crossed was never away, so while the desktop works that off, it is the same.
+        (self.back.is_none() || self.rests.is_some())
+            && self.taken.as_ref().is_none_or(|t| !t.has_crossed)
     }
 
     /// A button on the strip. The program gets the press from us and the release from the mouse itself, so what is dragged
     /// from the edge goes on.
     fn give_button(&mut self, time: u32, button: u32, is_pressed: bool) {
-        if !is_pressed {
-            // It was let go before the desktop heard of us, so nobody else would let it go in the program.
-            if let Some(at) = self.given.iter().position(|given| *given == button)
-                && let Some(hand) = &self.hand
-            {
-                hand.button(time, button, ButtonState::Released);
-                hand.frame();
-                self.given.swap_remove(at);
+        if is_pressed {
+            if self.is_resting() {
+                self.pressed.push(button);
+                self.pressed_at = time;
             }
             return;
         }
-        let ours = time.wrapping_sub(1);
-        if self.is_resting()
+        if self.pressed.contains(&button) {
+            self.give_pressed();
+        }
+        // It was let go before the desktop heard of us, so nobody else would let it go in the program.
+        if let Some(at) = self.given.iter().position(|given| *given == button)
+            && let Some(hand) = &self.hand
+        {
+            hand.button(time, button, ButtonState::Released);
+            hand.frame();
+            self.given.swap_remove(at);
+        }
+    }
+
+    fn give_pressed(&mut self) {
+        let pressed = std::mem::take(&mut self.pressed);
+        let ours = self.pressed_at.wrapping_sub(1);
+        // It may have crossed since.
+        if !pressed.is_empty()
+            && self.is_resting()
             && let Some(hand) = self.let_through()
         {
-            // The desktop leaves the pointer where a button is held, so it is let go before.
-            hand.button(ours, button, ButtonState::Released);
-            hand.frame();
-            look(hand, ours);
-            hand.button(ours, button, ButtonState::Pressed);
-            hand.frame();
-            self.ours = Some(ours);
-            if !self.given.contains(&button) {
-                self.given.push(button);
+            // So all are let go before.
+            for button in &pressed {
+                hand.button(ours, *button, ButtonState::Released);
+                hand.frame();
             }
+            look(hand, ours);
+            for button in &pressed {
+                hand.button(ours, *button, ButtonState::Pressed);
+                hand.frame();
+            }
+            self.remember(ours);
+            self.given.extend(pressed);
+            self.is_given = true;
         }
     }
 
@@ -858,7 +903,7 @@ impl Desk {
                     hand.frame();
                 }
             }
-            self.ours = Some(ours);
+            self.remember(ours);
         }
     }
 
@@ -914,12 +959,19 @@ impl Desk {
                 state: WEnum::Value(state),
                 ..
             } => {
-                if self.ours == Some(time) {
-                    // Let go by us, for the program: it has it now, and the mouse lets it go there.
-                    self.given.retain(|given| *given != button);
+                let pressed = state == ButtonState::Pressed;
+                if self.ours.contains(&time) {
+                    // Another one was pressed here before the desktop heard of us, so it came back. Now both can go.
+                    let at = self.given.iter().position(|given| *given == button);
+                    self.is_given &= !pressed;
+                    if let Some(at) = at.filter(|_| pressed) {
+                        self.given.swap_remove(at);
+                        if !self.pressed.is_empty() {
+                            self.pressed.insert(0, button);
+                        }
+                    }
                     return;
                 }
-                let pressed = state == ButtonState::Pressed;
                 self.give_button(time, button, pressed);
                 if let Some(input) = Input::button(button, pressed) {
                     self.input(input);
@@ -947,7 +999,7 @@ impl Desk {
             }
             E::Frame => {
                 let turned = std::mem::take(&mut self.wheel);
-                if self.ours != Some(self.turned_at) {
+                if !self.ours.contains(&self.turned_at) {
                     self.give_wheel(turned);
                 }
                 let axes = [ScrollAxis::Vertical, ScrollAxis::Horizontal];
