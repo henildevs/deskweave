@@ -252,6 +252,92 @@ fn the_menu_turns_everything_off_and_on_again() {
     assert!(!paused());
 }
 
+/// The portal of a desktop that says no each time it is asked whether the mouse may go.
+#[cfg(feature = "kvm-portal")]
+struct SaysNo(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+#[cfg(feature = "kvm-portal")]
+#[zbus::interface(name = "org.freedesktop.portal.InputCapture")]
+impl SaysNo {
+    fn create_session(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] bus: &zbus::Connection,
+        _parent: &str,
+        _options: HashMap<String, OwnedValue>,
+    ) -> ObjectPath<'static> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let request = "/org/freedesktop/portal/desktop/request/1/weave";
+        let (bus, asks) = (bus.clone(), header.sender().expect("a name").to_owned());
+        tokio::spawn(async move {
+            tokio::time::sleep(A_MOMENT).await;
+            let no = (1_u32, HashMap::<&str, Value>::new());
+            let part = "org.freedesktop.portal.Request";
+            bus.emit_signal(Some(asks), request, part, "Response", &no)
+                .await
+                .expect("a no");
+        });
+        ObjectPath::from_static_str_unchecked(request)
+    }
+}
+
+/// One message for each start, and after it the line in the menu. Both ask again.
+#[cfg(feature = "kvm-portal")]
+#[test]
+fn a_no_of_the_desktop_is_told_once_and_a_click_asks_again() {
+    let desktop = Desktop::start(PLASMA);
+    desktop.knows("org.freedesktop.portal.Desktop");
+    let asked = std::sync::Arc::default();
+    let portal = SaysNo(std::sync::Arc::clone(&asked));
+    let asked = || asked.load(std::sync::atomic::Ordering::Relaxed);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let _portal = runtime.block_on(async {
+        zbus::connection::Builder::address(desktop.address().as_str())
+            .and_then(|b| b.serve_at("/org/freedesktop/portal/desktop", portal))
+            .and_then(|b| b.name("org.freedesktop.portal.Desktop"))
+            .expect("a portal")
+            .build()
+            .await
+            .expect("the bus")
+    });
+    let mut options = options(&desktop);
+    options.allow = &["control"];
+    options.env.push(("XDG_CURRENT_DESKTOP", "KDE".to_owned()));
+    options.wayland_display = Some("nowhere".to_owned());
+    let daemon = DaemonGuard::start(options);
+    let panel = Panel::start(&desktop);
+    let peer = RawLinkPeer::connect_and_pair(&daemon, &"c".repeat(32), "Desk");
+    let placed = daemon.run_cli(&["kvm", "place", &peer.id, "right"]);
+    assert!(placed.status.success(), "{placed:?}");
+
+    let line = "The mouse stays here. Ask again";
+    let is_told = || {
+        let shown = desktop.shown();
+        shown.into_iter().find(|s| s.title.contains("mouse stays"))
+    };
+    wait_until("it is told", || is_told().is_some());
+    panel.wait_for_item(line);
+    let first = asked();
+    desktop.press(is_told().expect("the message").id, "default");
+    wait_until("the click asks again", || asked() == first + 1);
+    let count = desktop.shown().len();
+    let icon = |on: bool| call(&daemon, "settings", json!({ "icon": on }));
+    icon(false);
+    drop(panel);
+    icon(true);
+    let panel = Panel::start(&desktop);
+    panel.wait_for_item(line);
+    panel.click(line);
+    wait_until("the line asks again", || asked() == first + 2);
+    panel.wait_for_item(line);
+    thread::sleep(A_MOMENT);
+    assert_eq!(desktop.shown().len(), count, "it is told once");
+}
+
 /// The library of GNOME and others asks for the menu itself too, which is number 0.
 #[test]
 fn each_part_of_the_menu_can_be_asked_for() {

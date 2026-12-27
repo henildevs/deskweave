@@ -52,6 +52,9 @@
 
 - In the top corners of a screen, where the button lies that closes a program, the pointer goes over less easily by accident: there a push has to last 0.4
   seconds instead of 0.15.
+- With GNOME 46 (Ubuntu 24.04), when a screen is unplugged while your pointer is on another computer, the question whether Weave may capture the input comes
+  about ten seconds after you move the mouse again, and not at once. The same after GNOME's own keys that end the capture (Super+Shift+Escape).
+- On GNOME 46 Weave no longer keeps a connection to the desktop for each time that you locked the screen.
 
 **When you type on another computer**
 
@@ -68,9 +71,27 @@
 **On Linux with X11**
 
 - A display that stands still holds up Weave for a few seconds only. Then your other devices go on, and this computer can be controlled again when the
-  display is back.
+  display is back. If the display is slow while you log in, Weave does not wait for it, and copy and paste begins when it answers.
 - A window that you drag from another computer is let go when you let go of the button. With some window managers it was not, because they stop all other
   programs during a drag.
+
+**The same keys on a Mac and a PC**
+
+- Command+C copies on a PC, too, when you type there from a Mac, and Ctrl+C on a Mac from a PC. The switch for it is now on the page of each computer, and the
+  app offers it once, at the end of connecting. It is off until you want it. If you had "Swap Ctrl and Super" on, it stays on for each computer that you
+  have now. In a terminal: `deskweave allow <device> swap-control` in place of `deskweave kvm swap-control on`.
+- For this, paired computers tell each other whether they are a Mac. Others in the network do not hear it.
+
+**Connecting two computers**
+
+- Connecting no longer stays at "Waiting for you" when the other computer had answered a moment before.
+- If only the other computer knows where the two stand, the page of that computer says so here and offers to put it there. Before, your mouse could not go
+  over, and nothing said why. This is so for computers that you placed on one side only, before 0.2.3.
+- After you move a computer, the app no longer says for a moment that the two do not agree.
+
+**Smaller on Linux**
+
+- The service of Weave on Linux is 400 KB smaller, a twelfth of its size. Nothing is missing.
 
 ## 0.2.3
 
@@ -83,6 +104,11 @@
 - GNOME and KDE ask whether Weave may capture the input only when a computer is connected that stands at an edge. After a lock with GNOME up to 50 the
   question comes when the screen is unlocked again.
 - With GNOME 46, changing the keyboard layout while Weave runs brings no new question of GNOME, also with four layouts or more.
+- On Linux: if you closed that question or said no, a message says why the mouse stays, at most once after each start of Weave. It says that a click helps. That, or the
+  line "The mouse stays here. Ask again" in the menu of the icon, brings the question back. Before, only the open app said it.
+- On Linux: the icon of Weave stands beside all its messages. Before, GNOME showed a grey sign there. A click on a message that has nothing of its own to
+  do opens Weave with GNOME.
+- The page of a computer that is not here says "It connects by itself when Weave runs there", as it may be on without Weave.
 
 **Which computer went, and which is back**
 

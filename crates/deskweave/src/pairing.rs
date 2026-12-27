@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
+// Derived from KDE Connect (GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL) @ bf3a4a0f: core/backends/pairinghandler.cpp, core/pairstate.h
+// SPDX-FileCopyrightText: 2015 Albert Vaca Cintora <albertvaka@gmail.com>
+// SPDX-FileCopyrightText: 2023 Albert Vaca <albertvaka@gmail.com>
 
 use ring::digest::{Context, SHA256};
 

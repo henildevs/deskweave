@@ -2003,7 +2003,11 @@ fn open_backend() -> (tokio::runtime::Runtime, deskweave::clipboard::Backend) {
     let mut rt = tokio::runtime::Builder::new_current_thread();
     let rt = rt.enable_all().build().expect("runtime");
     let images = Arc::new(std::sync::atomic::AtomicUsize::new(1000));
-    let backend = rt.block_on(async { Backend::open(images, Tasks::default()) });
+    let backend = tokio::task::LocalSet::new().block_on(&rt, async {
+        let mut backend = Backend::open(images, Tasks::default());
+        backend.opened().await;
+        backend
+    });
     (rt, backend)
 }
 

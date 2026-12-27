@@ -486,13 +486,27 @@ impl Device<'_> {
         stream
     }
 
-    /// Lets the first of these files arrive, and breaks off at the second one.
-    fn breaks_off_after_one(&self, files: &[String]) -> u64 {
+    /// Lets the first of these files arrive, and a part of the second one.
+    fn takes_more_than_one(&self, files: &[String]) -> (u64, Incoming) {
         let id = self.computer.send(&self.peer.id, files);
         assert!(self.fetch(&self.share_number(0)).rest().1);
         wait_until("the second", || self.shares().len() > 1);
-        // A part of it has left.
-        self.fetch(&self.shares()[1]).read(1);
+        let mut second = self.fetch(&self.shares()[1]);
+        second.read(1);
+        (id, second)
+    }
+
+    /// The question comes at once, as the device is still there.
+    fn breaks_off_after_one(&self, files: &[String]) -> u64 {
+        self.takes_more_than_one(files).0
+    }
+
+    /// The link ends first. Otherwise the question may go out on it and be lost, and the next one comes only when the
+    /// time to connect is over.
+    fn goes_after_one(&mut self, files: &[String]) -> u64 {
+        let (id, second) = self.takes_more_than_one(files);
+        self.hang_up();
+        drop(second);
         id
     }
 
@@ -1363,6 +1377,26 @@ fn only_silence_ends_a_transfer() {
     phone.announce("not even a port", 10);
     wait_until("one more failure", || computer.transfers().len() == 3);
     assert_eq!(computer.wait_for("failed")["error"], error);
+}
+
+/// The sender may count a folder before its first byte, but not for ever.
+#[test]
+fn only_a_folder_may_be_silent_for_longer_at_first() {
+    let computer = Computer::start(&[SHORT_LIMIT, ("DESKWEAVE_FILES_FOLDER_WAIT_MS", "5000")]);
+    let other = computer.device(0);
+    for is_folder in [false, true] {
+        let start = Instant::now();
+        match is_folder {
+            false => other.announce("silent", 10),
+            true => other.announce_folder("silent", json!({}), -1),
+        }
+        let _silent = other.accept();
+        wait_until("it has failed", || {
+            let all = computer.transfers();
+            all.len() == 1 + usize::from(is_folder) && all[0]["state"] == "failed"
+        });
+        assert_eq!(start.elapsed() >= Duration::from_secs(5), is_folder);
+    }
 }
 
 #[test]
@@ -3815,15 +3849,17 @@ fn a_folder_of_many_short_waits_arrives() {
 #[test]
 fn a_sender_that_stood_still_goes_on_or_says_so() {
     let limit = ("DESKWEAVE_PAYLOAD_TIMEOUT_MS", "3000");
-    let slow = ("DESKWEAVE_DISK_DELAY_MS", "13");
+    // Not many short waits: a Mac makes 45 ms of 13, and to count the folder must not take longer than the limit.
+    let slow = ("DESKWEAVE_DISK_CLOUD_MS", "2500");
     let busy = ("DESKWEAVE_FILES_FOLDER_WAIT_MS", "300");
     for there in [&[busy][..], &[busy, limit]] {
         let [a, b] = two_different_computers(&[slow, limit], there);
-        let folder = many_files(&a.tmp.path().join("many"), 150, &[b'1'; 20_000]);
+        let folder = many_files(&a.tmp.path().join("cloud"), 2, b"1");
         thread::scope(|scope| {
             let sending = scope.spawn(|| a.run_cli(&["send", &b.device_id, &folder]));
-            wait_until("some of it is sent", || {
-                newest(&a)["bytesDone"].as_u64() > Some(1_500_000)
+            // The first sign has gone out then, and an answer has come: busy.
+            wait_until("it reads the second one", || {
+                newest(&a)["bytesDone"].as_u64() > Some(0)
             });
             signal(&a, "-STOP");
             thread::sleep(Duration::from_secs(5));
@@ -3836,6 +3872,24 @@ fn a_sender_that_stood_still_goes_on_or_says_so() {
             assert_eq!(says_so, there.contains(&limit), "{log}");
         });
     }
+}
+
+/// To a device that cannot be asked for the rest. `wait_for_failure` compares the reason, which the app has words for.
+#[cfg(unix)]
+#[test]
+fn a_sender_that_stood_still_names_the_reason() {
+    let computer = Computer::sending(&FROM_A_CLOUD);
+    let other = computer.device(0);
+    let folder = many_files(&computer.daemon.tmp.path().join("cloud"), 1, b"1");
+    let id = computer.send(&other.peer.id, &[folder]);
+    let mut stream = other.fetch(&other.share_number(0));
+    stream.0.read_exact(&mut [0]).expect("a sign of life");
+    signal(&computer.daemon, "-STOP");
+    thread::sleep(Duration::from_secs(4));
+    drop(stream);
+    signal(&computer.daemon, "-CONT");
+    let error = computer.wait_for_failure(id);
+    assert!(error.contains("took too long to read this here"), "{error}");
 }
 
 #[test]
@@ -4887,9 +4941,10 @@ fn a_question_waits_for_the_old_try() {
     assert_eq!(answer_to(&mut other.asks((8, 0), 1, "c")), Answer::No);
 }
 
+/// The sender counts it once more behind the answer, and that may take longer than the limit for silence.
 #[test]
 fn a_folder_begins_again_as_a_whole() {
-    let computer = Computer::start(&[]);
+    let computer = Computer::start(&[("DESKWEAVE_PAYLOAD_TIMEOUT_MS", "3000")]);
     let other = computer.one_that_asks(0);
     let body = |is_question: bool| {
         json!({ "name": "photos", "entries": 1, "bytes": 1, "numberOfFiles": 1, "job": 7, "place": 0,
@@ -4903,6 +4958,7 @@ fn a_folder_begins_again_as_a_whole() {
     other.send(packet::TYPE_FOLDER, body(true), Some(-1));
     let mut stream = other.accept();
     assert_eq!(answer_to(&mut stream), Answer::GoOn);
+    thread::sleep(Duration::from_secs(4));
     let all = [file("x", b"1", 0), b"E".to_vec()].concat();
     stream.write_all(&all).expect("all of it");
     stream.conn.send_close_notify();
@@ -5104,8 +5160,7 @@ fn what_waits_for_a_device_can_be_stopped_here() {
     let computer = Computer::sending(&[]);
     let mut other = computer.one_that_asks(0);
     let files = three_files(&computer);
-    let id = other.breaks_off_after_one(&files);
-    other.hang_up();
+    let id = other.goes_after_one(&files);
     wait_until("it waits", || computer.transfer(id)["why"] == "away");
     computer.cancel(id);
     let stopped = computer.transfer(id);
@@ -5169,8 +5224,7 @@ fn a_file_that_has_changed_is_not_sent_after_a_break() {
     let computer = Computer::sending(&[]);
     let mut other = computer.one_that_asks(0);
     let files = three_files(&computer);
-    let id = other.breaks_off_after_one(&files);
-    other.hang_up();
+    let id = other.goes_after_one(&files);
     fs::write(&files[1], b"something else").expect("write");
     other.peer.connect_again(&computer.daemon);
     let error = computer.wait_for_failure(id);
@@ -5202,16 +5256,28 @@ fn a_folder_goes_on_after_a_break_if_it_is_still_the_same() {
     assert!(error.contains("it has changed"), "{error}");
 }
 
+/// Also if the question went out on a link that was ending already.
 #[test]
 fn a_job_does_not_wait_for_ever() {
-    let limit = [("DESKWEAVE_FILES_REST_WAIT_MS", "1000")];
-    let computer = Computer::sending(&limit);
-    let mut other = computer.one_that_asks(0);
-    let files = three_files(&computer);
-    let id = other.breaks_off_after_one(&files);
-    other.hang_up();
-    let error = computer.wait_for_failure(id);
-    assert!(error.contains("did not come back"), "{error}");
+    let limits = [
+        ("DESKWEAVE_FILES_REST_WAIT_MS", "1000"),
+        ("DESKWEAVE_PAYLOAD_TIMEOUT_MS", "3000"),
+    ];
+    for is_asked in [false, true] {
+        let computer = Computer::sending(&limits);
+        let mut other = computer.one_that_asks(0);
+        let files = three_files(&computer);
+        let id = if is_asked {
+            let id = other.breaks_off_after_one(&files);
+            other.question(0);
+            other.hang_up();
+            id
+        } else {
+            other.goes_after_one(&files)
+        };
+        let error = computer.wait_for_failure(id);
+        assert!(error.contains("did not come back"), "{error}");
+    }
 }
 
 /// The device decides when it answers. It must not get what was not there when somebody chose the folder.
@@ -5379,8 +5445,7 @@ fn a_lost_answer_is_asked_for() {
 fn a_device_that_cannot_be_asked_any_more_ends_the_job() {
     let computer = Computer::sending(&[]);
     let mut other = computer.one_that_asks(0);
-    let id = other.breaks_off_after_one(&three_files(&computer));
-    other.hang_up();
+    let id = other.goes_after_one(&three_files(&computer));
     other
         .peer
         .lists

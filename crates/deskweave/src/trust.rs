@@ -36,6 +36,11 @@ pub struct TrustedDevice {
     pub colour: Option<&'static str>,
     /// Its own one, as it told us last.
     pub own_colour: Option<Colour>,
+    /// It told so, together with its colour. An older version does not.
+    pub is_mac: Option<bool>,
+    /// Whether its keys change places is its own choice. Not in a record of an older version: there one switch counted for
+    /// all, see `take_over_switches`.
+    pub own_keys: bool,
     /// When it was last connected, in seconds.
     pub last_seen: Option<i64>,
     /// Nobody here has chosen where it stands, or both said the same last. So its place follows what it tells. Not
@@ -76,6 +81,10 @@ struct TrustRecord<'a> {
     colour: Option<&'a str>,
     #[serde(rename = "ownColour", skip_serializing_if = "Option::is_none")]
     own_colour: Option<Map<String, Value>>,
+    #[serde(rename = "mac", skip_serializing_if = "Option::is_none")]
+    is_mac: Option<bool>,
+    #[serde(rename = "ownKeys")]
+    own_keys: bool,
     #[serde(rename = "lastSeen", skip_serializing_if = "Option::is_none")]
     last_seen: Option<i64>,
     #[serde(rename = "placeFollows")]
@@ -199,6 +208,8 @@ impl TrustStore {
                     .filter(|label| !label.is_empty()),
                 colour: colour::named(&rec["colour"]),
                 own_colour: rec["ownColour"].as_object().and_then(Colour::read),
+                is_mac: rec["mac"].as_bool(),
+                own_keys: rec["ownKeys"] == true,
                 last_seen: rec["lastSeen"].as_i64(),
                 follows: rec["placeFollows"] == true,
                 device_id: device_id.clone(),
@@ -341,6 +352,8 @@ impl TrustStore {
             label: dev.label.as_deref(),
             colour: dev.colour,
             own_colour: dev.own_colour.map(Colour::json),
+            is_mac: dev.is_mac,
+            own_keys: dev.own_keys,
             last_seen: dev.last_seen,
             follows: dev.follows,
         };
@@ -391,6 +404,8 @@ pub(crate) mod tests {
             label: None,
             colour: None,
             own_colour: None,
+            is_mac: None,
+            own_keys: true,
             last_seen: None,
             follows: false,
         }
@@ -443,6 +458,8 @@ pub(crate) mod tests {
                 own_colour: Colour::read(
                     &serde_json::from_str(r#"{"colour": "sky", "picked": true}"#).unwrap(),
                 ),
+                is_mac: Some(true),
+                own_keys: true,
                 last_seen: Some(1797865999),
                 follows: true,
             })
@@ -474,6 +491,7 @@ pub(crate) mod tests {
         assert_eq!(dev.protocol_version, 8);
         assert_eq!(dev.paired_at, 1797865371);
         assert_eq!(dev.cert_der, cert_der.as_ref());
+        assert_eq!(dev.is_mac, Some(true));
         assert_eq!(dev.last_address, Some(Ipv4Addr::new(10, 0, 0, 7)));
         assert_eq!(
             (dev.shown_name(), dev.last_seen),

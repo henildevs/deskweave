@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Derived from TwinDesk (GPL-3.0-only) @ 1004343: shared/pairfail.js
+// Derived from KDE Connect (GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL) @ bf3a4a0f: core/backends/lan/lanlinkprovider.cpp
+// SPDX-FileCopyrightText: 2013 Albert Vaca <albertvaka@gmail.com>
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};

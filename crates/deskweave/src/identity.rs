@@ -75,8 +75,12 @@ pub struct KvmConfig {
     /// Edge to device ID.
     pub neighbours: BTreeMap<String, String>,
     pub cross_modifier: String,
-    /// Control and Command (Super) change places in what another computer types here.
+    /// Control and Command (Super) change places in what another computer types here. In a file it is of a version in which
+    /// one switch counted for all.
     pub swap_control: bool,
+    /// For these devices. No setting, as `drags`.
+    #[serde(skip)]
+    pub swaps: Vec<String>,
     /// The devices that may get dragged files. No setting: [`crate::features::Features::config`] fills it.
     #[serde(skip)]
     pub drags: Vec<String>,
@@ -93,6 +97,7 @@ impl Default for KvmConfig {
             neighbours: BTreeMap::new(),
             cross_modifier: "none".to_owned(),
             swap_control: false,
+            swaps: Vec::new(),
             drags: Vec::new(),
             paused: false,
         }

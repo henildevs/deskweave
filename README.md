@@ -25,6 +25,7 @@ Screens and sound come later.
 - Want to help? People and coding agents read [AGENTS.md](AGENTS.md) first.
 - On a Mac, `scripts/mac-app.sh` builds `Weave.app` and puts it into Applications. It gets Rust from [rustup.rs](https://rustup.rs) if it is missing.
 - [TwinDesk](https://github.com/InukaAsith/TwinDesk) is the reference for the features. Weave is a new implementation, not a fork: [more](docs/twindesk-reference.md).
+- Weave speaks the protocol of [KDE Connect](https://invent.kde.org/network/kdeconnect-kde). Parts of the code for finding and pairing devices are derived from its source.
 
 </details>
 

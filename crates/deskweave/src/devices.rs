@@ -444,7 +444,10 @@ impl Registry {
             types.any(|t| device.incoming_capabilities.contains(*t))
         };
         let words = features::WORDS.iter().filter(|w| {
-            w.features.iter().any(|id| ids.contains(id)) && !w.features.iter().any(takes)
+            // Nothing is sent for that one.
+            w.word != features::SWAP_CONTROL
+                && w.features.iter().any(|id| ids.contains(id))
+                && !w.features.iter().any(takes)
         });
         words.map(|w| w.word).collect()
     }
@@ -642,7 +645,7 @@ impl Registry {
         }
         if !meta.incoming_capabilities.contains(packet::TYPE_COLOUR) {
             // It went back to an older version, so what it told once holds no more.
-            self.set_own_colour(&meta.id, None);
+            self.set_own_colour(&meta.id, None, None);
         }
 
         let entry = self
@@ -949,6 +952,8 @@ impl Registry {
                             label: None,
                             colour: None,
                             own_colour: None,
+                            is_mac: None,
+                            own_keys: true,
                             last_seen: None,
                             follows,
                         };
@@ -1219,7 +1224,9 @@ impl Registry {
             debug!("ignoring a colour from {device_id} that we do not know");
             return;
         };
-        let is_new = |device: &TrustedDevice| device.own_colour != Some(own);
+        let is_mac = pkt.body.get("mac").and_then(Value::as_bool);
+        let now = (Some(own), is_mac);
+        let is_new = |device: &TrustedDevice| (device.own_colour, device.is_mac) != now;
         if !self.trust.get(device_id).is_some_and(is_new) {
             return;
         }
@@ -1230,7 +1237,7 @@ impl Registry {
             debug!("ignoring a colour from {device_id}: too many");
             return;
         }
-        self.set_own_colour(device_id, Some(own));
+        self.set_own_colour(device_id, Some(own), is_mac);
         // It may have dropped ours, before its user said yes. What is not new gets no answer, so this ends.
         self.tell_colour(device_id);
     }
@@ -1258,12 +1265,15 @@ impl Registry {
     }
 
     /// Keeps what a paired device told, or that it tells none.
-    fn set_own_colour(&mut self, device_id: &str, own: Option<Colour>) {
+    fn set_own_colour(&mut self, device_id: &str, own: Option<Colour>, is_mac: Option<bool>) {
         let device = self.trust.get(device_id);
-        let Some(mut device) = device.filter(|d| d.own_colour != own).cloned() else {
+        let Some(mut device) = device
+            .filter(|d| (d.own_colour, d.is_mac) != (own, is_mac))
+            .cloned()
+        else {
             return;
         };
-        device.own_colour = own;
+        (device.own_colour, device.is_mac) = (own, is_mac);
         self.trust.remember(device);
         self.changes.mark(changes::DEVICES);
         self.coloured.notify_one();
@@ -1358,6 +1368,7 @@ impl Registry {
             if device.own_colour.is_some() {
                 entry["ownColour"] = json!(true);
             }
+            entry["mac"] = json!(device.is_mac);
             entry["pairedAt"] = json!(device.paired_at);
             entry["lastSeen"] = json!(device.last_seen);
         }
@@ -1632,13 +1643,16 @@ mod tests {
 
     /// Every type of every feature, both ways: with all other features it does not pass, and with
     /// only its own one it does. A new feature is in here by itself. Only `drag` sends what one that it
-    /// needs may send as well, so it looks at its own right in `Files::send_dragged`.
+    /// needs may send as well, so it looks at its own right in `Files::send_dragged`. `swap-control` lets nothing pass: it
+    /// is only about our keys.
     #[tokio::test(flavor = "current_thread")]
     async fn nothing_passes_that_is_not_allowed() {
         // Notifications ask the phone again from a task.
         let local = tokio::task::LocalSet::new();
         let _in_it = local.enter();
-        for feature in FEATURES.iter().filter(|f| f.built && !f.global) {
+        let has_types =
+            |f: &&features::Feature| f.built && !f.global && f.id != features::SWAP_CONTROL;
+        for feature in FEATURES.iter().filter(has_types) {
             let id = feature.id;
             assert!(
                 !feature.incoming.is_empty() || !feature.outgoing.is_empty(),
@@ -1889,6 +1903,8 @@ mod tests {
             label: None,
             colour: None,
             own_colour: None,
+            is_mac: None,
+            own_keys: true,
             last_seen: None,
             follows: false,
         };
