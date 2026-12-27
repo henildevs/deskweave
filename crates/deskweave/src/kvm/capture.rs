@@ -365,10 +365,10 @@ impl Capture {
     }
 
     /// Gives all input back, with the pointer at `position` of `edge` where the system allows it.
-    pub fn stop(&mut self, edge: Edge, position: f64) {
+    pub async fn stop(&mut self, edge: Edge, position: f64) {
         match self {
             #[cfg(target_os = "linux")]
-            Self::X11(c) => c.stop(edge, position),
+            Self::X11(c) => c.stop(edge, position).await,
             #[cfg(target_os = "linux")]
             Self::Wayland(c) => c.stop(position),
             #[cfg(target_os = "macos")]
@@ -452,7 +452,7 @@ impl Capture {
     pub async fn close(self) {
         match self {
             #[cfg(target_os = "linux")]
-            Self::X11(c) => c.close(),
+            Self::X11(c) => c.close().await,
             #[cfg(target_os = "linux")]
             Self::Wayland(c) => c.close().await,
             #[cfg(target_os = "macos")]

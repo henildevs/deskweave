@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the clipboard and input tests on private displays: X11 (Xvfb) and Wayland (headless sway and labwc).
+# Runs the clipboard, input and screen tests on private displays: X11 (Xvfb) and Wayland (headless sway and labwc).
 # The groups run side by side; each one's output is printed when all are done.
 set -euo pipefail
 
@@ -24,6 +24,7 @@ unset DISPLAY WAYLAND_DISPLAY SWAYSOCK DBUS_SESSION_BUS_ADDRESS XDG_SESSION_TYPE
 desktop_test=(cargo test -p deskweave --locked)
 one_at_a_time=(-- --nocapture --test-threads=1)
 cargo test -p deskweave --test clipboard --test kvm --test kvm_capture --test icon --locked --no-run
+cargo test -p deskweave-media --lib --locked --no-run
 
 printf 'xwayland disable\noutput * resolution 640x480\n' > "${OUT}/sway.conf"
 XDG_RUNTIME_DIR="$OUT" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 \
@@ -69,6 +70,11 @@ group drag-pop-up-x11 env DESKWEAVE_TEST_KVM=x11 \
 # Each of these tests starts its own two displays, so they do not have to wait for each other.
 group kvm-capture-x11 env DESKWEAVE_TEST_KVM=x11 \
   "${desktop_test[@]}" --test kvm_capture -- --nocapture --test-threads=4
+group screen-x11 env DESKWEAVE_TEST_SCREEN=x11 cargo test -p deskweave-media --lib --locked -- --nocapture
+group screen-sway env DESKWEAVE_TEST_SCREEN=wayland \
+  cargo test -p deskweave-media --lib --locked capture::wayland -- --nocapture --test-threads=3
+group screen-labwc env PATH="${OUT}/labwc:$PATH" DESKWEAVE_TEST_SCREEN=wayland \
+  cargo test -p deskweave-media --lib --locked capture::wayland -- --nocapture --test-threads=3
 group wayland env XDG_RUNTIME_DIR="$OUT" WAYLAND_DISPLAY="$WL_SOCK" SWAYSOCK="$SWAY_SOCK" \
   DESKWEAVE_TEST_CLIPBOARD=wayland DESKWEAVE_TEST_KVM=wayland \
   "${desktop_test[@]}" --test clipboard --test kvm --test kvm_capture "${one_at_a_time[@]}" --skip sway_

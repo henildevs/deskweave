@@ -115,9 +115,12 @@ From TwinDesk `SECURITY.md` and KDE Connect `core/backends/lan/lanlinkprovider.c
   not got a link: everybody can use the ID of another device. An announcement counts for the
   address that sent it, also if an mDNS answer names another one. A call of ours that fails is
   followed by one more within the same limits, after 1.1 s, or 2.2 s if our ID is the lower
-  one.
+  one, unless the device has announced itself again or called us by then. It goes only to the address and port of the
+  announcement.
 - Announcements cause at most 4 calls of ours at the same time for each sender, and 32 in total. A
-  call counts until its TLS handshake ends, and for at least 500 ms. We call an address in an mDNS
+  call counts until its TLS handshake ends, and for at least 500 ms. If a paired device announces another port than
+  the one where it took our last call, both are called, for at most 1.5 s, and that
+  counts as one call: so it can be 8 connections for a sender, and 64 in total. We call an address in an mDNS
   answer only if it is that of the sender or a private one.
 - At most 42 unpaired links in total (KDE Connect's limit). An unpaired link may stay open so
   a phone can ask to pair later; this is why TwinDesk's 70 s rule is not used.

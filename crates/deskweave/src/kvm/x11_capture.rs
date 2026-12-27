@@ -436,7 +436,11 @@ impl X11Capture {
         Ok(grab.reply().map_err(text)?.status == GrabStatus::SUCCESS)
     }
 
-    pub fn stop(&mut self, edge: Edge, position: f64) {
+    pub async fn stop(&mut self, edge: Edge, position: f64) {
+        if self.driving() {
+            // The other computer hears meanwhile that the pointer is home.
+            x_display::answers(&self.conn, x_display::LONGEST).await;
+        }
         if let Some(grab) = &mut self.grab
             && grab.release_by.is_none()
         {
@@ -853,7 +857,7 @@ impl X11Capture {
 
     /// Gives everything back, but what is still held only when it is let go (see [`Self::stop`]).
     /// The server does the rest when the connection closes.
-    pub fn close(mut self) {
+    pub async fn close(mut self) {
         if self.driving() {
             self.end_grab();
         }
@@ -861,16 +865,10 @@ impl X11Capture {
         if self.grab.is_some() {
             crate::task::spawn(async move {
                 while self.grab.is_some() && self.step().await.is_ok() {}
-                self.sync();
+                x_display::answers(&self.conn, x_display::LONGEST).await;
             });
         } else {
-            self.sync();
-        }
-    }
-
-    fn sync(&self) {
-        if let Err(e) = x11rb::wrapper::ConnectionExt::sync(&self.conn) {
-            debug!("kvm: X11: {e}");
+            x_display::answers(&self.conn, x_display::LONGEST).await;
         }
     }
 }
