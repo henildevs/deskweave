@@ -252,7 +252,8 @@ fn network_change_linux_announces_on_new_dummy_interface() {
     }
 }
 
-/// Docker and VPNs come and go. Nobody must hear of that, least of all a phone that sleeps.
+/// Docker and VPNs come and go, and the router renews our address, often each half hour. Nobody must hear of that, least of
+/// all a phone that sleeps.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_network_of_containers_sends_nothing_to_a_phone() {
@@ -270,6 +271,10 @@ fn a_network_of_containers_sends_nothing_to_a_phone() {
         String::from_utf8_lossy(&output.stdout).into_owned()
     };
     const PHONE: &str = "00000000000000000000000000000078";
+    // An adapter of ours, which is there from the start.
+    sudo("ip link add dw4 type dummy");
+    sudo("ip addr add 10.74.0.1/24 dev dw4");
+    sudo("ip link set dw4 up");
     let d = DaemonGuard::start(DaemonOptions {
         hears_network: true,
         ..DaemonOptions::default()
@@ -307,8 +312,12 @@ fn a_network_of_containers_sends_nothing_to_a_phone() {
     };
     std::thread::sleep(Duration::from_secs(3));
     let before = packets();
-    come_and_go("docker7", 3);
-    let (after, looks) = (packets(), looks());
+    come_and_go("docker7", 2);
+    let seen = looks();
+    sudo("ip addr change 10.74.0.1/24 dev dw4 valid_lft 3600 preferred_lft 3600");
+    common::wait_until("a look at the renewed address", || looks() > seen);
+    std::thread::sleep(Duration::from_secs(2));
+    let after = packets();
     // So that this count can fail.
     come_and_go("dw3", 1);
     let with_ours = packets();
@@ -316,7 +325,8 @@ fn a_network_of_containers_sends_nothing_to_a_phone() {
     std::thread::sleep(Duration::from_secs(22));
     let later = packets() - with_ours;
     sudo(&format!("iptables -D {rule}"));
-    assert!(looks >= 3, "{looks} looks");
+    sudo("ip link del dw4");
+    assert!(seen >= 2, "{seen} looks");
     assert_eq!(after, before);
     assert!(with_ours > after);
     assert!(later <= 1, "{later} packets later");
