@@ -24,10 +24,13 @@ const WORD: &[&str] = &["notifications"];
 const KEY: &str = "0|org.example.chat|7|null|10123";
 
 fn start(env: &[(&'static str, &str)]) -> DaemonGuard {
+    // On a slow computer, a phone is not asked again in the middle of a test, except where that is what is tried.
+    let later = ("DESKWEAVE_NOTIFY_SYNC_MS", "600000");
+    let env = std::iter::once(&later).chain(env);
     DaemonGuard::start(DaemonOptions {
         allow: WORD,
         log_filter: Some("trace".to_owned()),
-        env: env.iter().map(|(k, v)| (*k, (*v).to_owned())).collect(),
+        env: env.map(|(k, v)| (*k, (*v).to_owned())).collect(),
         ..Default::default()
     })
 }
