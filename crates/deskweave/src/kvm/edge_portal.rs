@@ -3195,6 +3195,23 @@ pub(super) mod tests {
         });
     }
 
+    #[tokio::test]
+    async fn a_call_with_far_too_long_an_answer_ends_with_an_error() {
+        let (mut connection, mut bus) = dbus::tests::greeted().await;
+        let call = dbus::to_bus("GetId", &()).expect("a call");
+        let answer = Message::method_return(&call.header()).expect("an answer");
+        let answer = answer.sender(BUS_NAME).expect("a sender");
+        let answer = answer.build(&"x".repeat(2_000_000)).expect("build");
+        let bus = tokio::io::AsyncWriteExt::write_all(&mut bus, answer.data());
+        // It does not wait until its time is over.
+        let asked = ask(&mut connection, &call, Duration::from_secs(600));
+        let both = async { tokio::join!(asked, bus) };
+        let (asked, sent) = timeout(dbus::TIMEOUT, both).await.expect("an end");
+        sent.expect("write");
+        let refused = "the desktop refused: org.freedesktop.DBus.Error.LimitsExceeded";
+        assert_eq!(asked.map(|_| ()), Err(refused.to_owned()));
+    }
+
     #[test]
     fn a_shell_that_does_not_answer_is_not_another_desktop() {
         try_all(async {

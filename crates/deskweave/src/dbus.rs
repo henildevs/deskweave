@@ -38,26 +38,35 @@ const NOT_OURS: Problem = concat!(
 
 /// The part of each message that says how long it is.
 const START: usize = 16;
-/// Far more than anything that we ask for. The bus allows 128 MB.
+/// Far more than anything that we ask for. Any program can send us a longer one. We throw it away: without the connection the
+/// input of a portal would end.
 const LONGEST: usize = 1024 * 1024;
-/// A desktop sends one, for the input.
+/// The bus allows no longer one.
+const LONGEST_OF_ALL: usize = 128 * 1024 * 1024;
+/// A desktop sends one, for the input. A message with more is thrown away, too.
 const MOST_HANDLES: usize = 16;
-/// So many messages are read without a pause. The socket never makes us wait while something is in it, and any program can
-/// send us more than we can read: all else on this thread would stand still. Not after each one: an answer that is here
-/// already must count, also if its time is over because we stood still ourselves.
-const IN_A_ROW: u8 = 8;
+/// The most that is read at once.
+const PIECE: usize = 8 * 1024;
+/// So many pieces are read without a pause. A short message is two: its start and the rest. The socket never makes us wait
+/// while something is in it, and any program can send us more than we can read: all else on this thread would stand still.
+/// Not after each one: an answer that is here already must count, also if its time is over because we stood still ourselves.
+const IN_A_ROW: u8 = 16;
 /// An answer while we introduce ourselves.
 const LONGEST_LINE: usize = 512;
 
 /// Where the session bus is, if it is a Unix socket.
 pub fn bus_path() -> Result<PathBuf, Problem> {
-    if let Some(addresses) = std::env::var_os("DBUS_SESSION_BUS_ADDRESS") {
+    path_in(|name| std::env::var_os(name))
+}
+
+fn path_in(environment: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, Problem> {
+    if let Some(addresses) = environment("DBUS_SESSION_BUS_ADDRESS") {
         return match addresses.is_empty() {
             true => Err(NO_BUS),
             false => find(addresses.as_bytes()),
         };
     }
-    let folder = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    let folder = environment("XDG_RUNTIME_DIR").map(PathBuf::from);
     let folder = folder.or_else(|| Some(format!("/run/user/{}", this_user().ok()?).into()));
     Ok(folder.ok_or(NO_BUS)?.join("bus"))
 }
@@ -110,9 +119,10 @@ pub struct Connection {
     pub name: String,
     /// A message that is not here as a whole. Who waits for it may stop to wait.
     part: Vec<u8>,
+    /// How much of it has arrived. That can be more than we keep.
     has: usize,
     handles: Vec<OwnedFd>,
-    /// How many were read since the others had their turn.
+    /// How many pieces were read since the others had their turn.
     in_a_row: u8,
 }
 
@@ -178,8 +188,8 @@ async fn say(socket: &mut UnixStream, line: &str, wanted: &str) -> Result<(), Pr
     }
 }
 
-/// How long the message is that begins so. `None`: this is not a message, or it is too long.
-fn length(start: &[u8; START]) -> Option<usize> {
+/// Where the body of the message begins that begins so, and where it ends. `None`: this is not a message.
+fn length(start: &[u8; START]) -> Option<(usize, usize)> {
     let number = |at: usize| {
         let bytes = start[at..at + 4].try_into().expect("four");
         match start[0] {
@@ -189,8 +199,9 @@ fn length(start: &[u8; START]) -> Option<usize> {
         }
     };
     let (body, fields) = (number(4)? as usize, number(12)? as usize);
-    let all = START.checked_add(fields)?.checked_next_multiple_of(8)?;
-    all.checked_add(body).filter(|all| *all <= LONGEST)
+    let head = START.checked_add(fields)?.checked_next_multiple_of(8)?;
+    let whole = head.checked_add(body)?;
+    (whole <= LONGEST_OF_ALL).then_some((head, whole))
 }
 
 /// If nobody waits for it any more, nothing is lost.
@@ -204,30 +215,61 @@ pub async fn next(connection: &mut Connection) -> Result<Message, Problem> {
         ..
     } = connection;
     loop {
+        let start = part.first_chunk().filter(|_| *has >= START);
+        let lengths = start.map_or(Some((START, START)), length);
+        let (head, whole) = lengths.ok_or(LOST)?;
+        let is_too_much = whole > LONGEST || handles.len() > MOST_HANDLES;
+        if start.is_some() && *has == whole {
+            *has = 0;
+            let mut message = Whole(std::mem::take(part), std::mem::take(handles));
+            let message = match is_too_much {
+                // `zbus` would make room for all of it.
+                true if head > LONGEST => None,
+                true => {
+                    message.0.truncate(head);
+                    // No body.
+                    message.0[4..8].fill(0);
+                    message.read().await.ok().as_ref().and_then(refusal)
+                }
+                false => message.read().await.ok(),
+            };
+            if let Some(message) = message {
+                return Ok(message);
+            }
+            log::debug!("a message from the session bus was thrown away");
+            continue;
+        }
         if *in_a_row == IN_A_ROW {
             *in_a_row = 0;
             tokio::task::yield_now().await;
         }
-        let start = part[..*has].first_chunk();
-        let whole = start.map_or(Some(START), length).ok_or(LOST)?;
-        if start.is_some() && *has == whole {
-            *has = 0;
-            *in_a_row += 1;
-            let message = Whole(std::mem::take(part), std::mem::take(handles));
-            if let Ok(message) = message.read().await {
-                return Ok(message);
-            }
-            log::debug!("the session bus sent a message that cannot be read");
-            continue;
-        }
-        part.resize(whole, 0);
-        let (n, more) = from.recvmsg(&mut part[*has..]).await.map_err(|_| LOST)?;
+        // What is too much goes over itself behind the head, and that says whose answer it is.
+        let kept = match is_too_much {
+            true if head > LONGEST => START,
+            true => head,
+            false => whole,
+        };
+        let at = kept.min(*has);
+        let left = if at < kept { kept } else { whole } - *has;
+        part.resize(at + left.min(PIECE), 0);
+        let (n, more) = from.recvmsg(&mut part[at..]).await.map_err(|_| LOST)?;
+        *in_a_row += 1;
         *has += n;
         handles.extend(more);
-        if n == 0 || handles.len() > MOST_HANDLES {
+        handles.truncate(MOST_HANDLES + 1);
+        if n == 0 {
             return Err(LOST);
         }
     }
+}
+
+/// Who waits for an answer that we threw away need not wait until its time is over.
+fn refusal(head: &Message) -> Option<Message> {
+    let header = head.header();
+    let (sender, to) = (header.sender()?, header.reply_serial()?);
+    let refusal = Message::error(&header, "org.freedesktop.DBus.Error.LimitsExceeded").ok()?;
+    let refusal = refusal.sender(sender).ok()?.reply_serial(Some(to));
+    refusal.build(&()).ok()
 }
 
 /// A message that has arrived, for `zbus` to take apart.
@@ -311,13 +353,30 @@ pub mod tests {
         }
     }
 
-    async fn greeted() -> (Connection, UnixStream) {
-        let (connection, bus) = greets(true).await;
+    #[test]
+    fn without_an_address_the_bus_is_in_the_folder_of_the_user() {
+        let path = |given: &[(&str, &str)]| {
+            path_in(|name| {
+                let value = given.iter().find(|(known, _)| *known == name);
+                value.map(|(_, value)| value.into())
+            })
+        };
+        let address = "DBUS_SESSION_BUS_ADDRESS";
+        let folder = ("XDG_RUNTIME_DIR", "/folder");
+        assert_eq!(path(&[(address, "unix:path=/a"), folder]), Ok("/a".into()));
+        assert_eq!(path(&[(address, ""), folder]), Err(NO_BUS));
+        assert_eq!(path(&[folder]), Ok("/folder/bus".into()));
+        let user = this_user().expect("user");
+        assert_eq!(path(&[]), Ok(format!("/run/user/{user}/bus").into()));
+    }
+
+    pub async fn greeted() -> (Connection, UnixStream) {
+        let (connection, bus) = greets(Some(true)).await;
         (connection.expect("a connection"), bus)
     }
 
-    /// A bus that greets us, or refuses only the last step. Then it does what the test wants.
-    async fn greets(gives_name: bool) -> (Result<Connection, Problem>, UnixStream) {
+    /// A bus that greets us, or refuses only the last step, or is silent then. After that it does what the test wants.
+    async fn greets(gives_name: Option<bool>) -> (Result<Connection, Problem>, UnixStream) {
         let folder = tempfile::tempdir().expect("folder");
         let path = folder.path().join("bus");
         let listener = UnixListener::bind(&path).expect("bind");
@@ -337,6 +396,9 @@ pub mod tests {
             let n = bus.read(&mut hello).await.expect("read");
             let hello = Whole(hello[..n].to_vec(), Vec::new()).read().await;
             let hello = hello.expect("a message");
+            let Some(gives_name) = gives_name else {
+                return bus;
+            };
             let answer = match gives_name {
                 true => Message::method_return(&hello.header()),
                 false => Message::error(&hello.header(), "a.b.LimitsExceeded"),
@@ -448,7 +510,7 @@ pub mod tests {
         };
         for bad in [
             changed(0, b"x"),
-            changed(4, &1_100_000_u32.to_ne_bytes()),
+            changed(4, &(128 * 1024 * 1024_u32).to_ne_bytes()),
             changed(4, &[0xff; 4]),
             changed(12, &[0xff; 4]),
         ] {
@@ -480,10 +542,77 @@ pub mod tests {
         let one = OwnedFd::from(handles.remove(0));
         std::io::Write::write_all(&mut std::os::unix::net::UnixStream::from(one), b"x").expect("w");
         std::io::Read::read_exact(&mut &theirs, &mut [0]).expect("it is the same socket");
-        to.send_message(&with(MOST_HANDLES + 1))
-            .await
-            .expect("send");
-        assert!(matches!(soon(&mut connection).await, Err(LOST)));
+        // Those of a message that is too much are closed, and the next message arrives.
+        let long = (Fd::from(ours.as_fd()), "x".repeat(2 * LONGEST));
+        let long = Message::signal("/a", "a.b", "C").and_then(|signal| signal.build(&long));
+        let long = long.expect("build");
+        let too_many = with(MOST_HANDLES + 1);
+        drop((message, handles));
+        let bus = async {
+            for message in [&long, &too_many, &signal("after")] {
+                to.send_message(message).await.expect("send");
+            }
+        };
+        let (after, ()) = tokio::join!(soon(&mut connection), bus);
+        assert_eq!(said(after), Ok("after".to_owned()));
+        drop((long, too_many, ours));
+        theirs.set_nonblocking(true).expect("set");
+        let end = std::io::Read::read(&mut &theirs, &mut [0]);
+        assert_eq!(end.expect("nobody holds the other end"), 0);
+    }
+
+    #[tokio::test]
+    async fn a_long_message_is_thrown_away_and_an_answer_becomes_a_refusal() {
+        let (mut connection, mut bus) = greeted().await;
+        let (call, long) = (to_bus("GetId", &()).expect("a call"), "x".repeat(LONGEST));
+        let answer = Message::method_return(&call.header()).expect("an answer");
+        let answer = answer.sender(BUS_NAME).expect("a sender").build(&long);
+        // The start says that the head alone is longer than we keep.
+        let mut head = vec![0; 3 * LONGEST];
+        head[..4].copy_from_slice(&signal("").data()[..4]);
+        let fields = u32::try_from(head.len() - START).expect("short");
+        head[12..16].copy_from_slice(&fields.to_ne_bytes());
+        let all = [
+            signal(&long).data(),
+            &head[..],
+            answer.expect("build").data(),
+            signal("after").data(),
+        ]
+        .concat();
+        let hears = async {
+            let refusal = soon(&mut connection).await.expect("a refusal");
+            assert_eq!(refusal.message_type(), Type::Error);
+            let header = refusal.header();
+            let serial = call.primary_header().serial_num();
+            assert_eq!(header.reply_serial(), Some(serial));
+            assert_eq!(header.sender().map(|s| s.as_str()), Some(BUS_NAME));
+            assert_eq!(said(soon(&mut connection).await), Ok("after".to_owned()));
+        };
+        let (sent, ()) = tokio::join!(bus.write_all(&all), hears);
+        sent.expect("write");
+    }
+
+    #[tokio::test]
+    async fn the_others_have_their_turn_within_a_long_message() {
+        // A long body, and a long head.
+        for (at, length) in [(4, LONGEST - 1024), (4, 100 * LONGEST), (12, 60 * LONGEST)] {
+            let (mut connection, bus) = greeted().await;
+            let mut message = signal("x").data().to_vec();
+            let number = u32::try_from(length).expect("short").to_ne_bytes();
+            message[at..at + 4].copy_from_slice(&number);
+            message.resize(LONGEST / 2, 0);
+            // As much as the socket takes. It never says that it is empty before all of that is read.
+            bus.writable().await.expect("writable");
+            let sent = bus.try_write(&message).expect("write");
+            assert!(sent > PIECE * usize::from(IN_A_ROW), "{sent}");
+            tokio::select! {
+                biased;
+                _ = next(&mut connection) => panic!("it is not here as a whole"),
+                () = std::future::ready(()) => {}
+            }
+            assert!(connection.has < sent, "{length} {}", connection.has);
+            assert!(length < LONGEST || connection.part.len() < 2 * PIECE);
+        }
     }
 
     /// The clock of the test jumps when all wait.
@@ -511,8 +640,20 @@ pub mod tests {
                 assert!(!is_long || start.elapsed() < TIMEOUT, "{stays}");
             }
         }
-        assert_eq!(greets(false).await.0.map(|_| ()), Err(NO_BUS));
+        for gives_name in [Some(false), None] {
+            let greets = timeout(TIMEOUT * 4, greets(gives_name)).await;
+            let (connection, _bus) = greets.expect("it still waits for its name");
+            assert_eq!(connection.map(|_| ()), Err(NO_BUS), "{gives_name:?}");
+        }
         let nobody = connect(Path::new("/nobody/is/here")).await;
         assert_eq!(nobody.map(|_| ()), Err(NO_BUS));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_bus_that_does_not_read_is_lost() {
+        let (connection, _bus) = greeted().await;
+        let long = signal(&"x".repeat(LONGEST));
+        let sent = timeout(TIMEOUT * 4, send(&connection.to, &long)).await;
+        assert_eq!(sent.expect("it still waits for the bus"), Err(LOST));
     }
 }

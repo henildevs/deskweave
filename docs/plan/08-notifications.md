@@ -84,8 +84,11 @@ Rules, so that the D-Bus stack stays thin:
 - The address: the first socket (`unix:path`, `unix:abstract`) in `DBUS_SESSION_BUS_ADDRESS` that is there, or else
   `$XDG_RUNTIME_DIR/bus`. With another kind of address there is no bus for us, and the log says so.
 - The greeting: `EXTERNAL` with the number of our user, then file handles, then `Hello`. Each step has 3 s.
-- Limits: 1 MB for a message, 16 file handles in one, 512 bytes for a line of the greeting. Past them the connection ends, and
-  begins again as after any loss. A message that cannot be read is left out.
+- Limits: 1 MB for a message and 16 file handles in one. A message past them is read in pieces of 8 KB and thrown away, and its
+  handles are closed. If it was the answer to a call, the call ends with an error. A message that cannot be read is left out.
+- The connection ends, and begins again as after any loss, if nobody knows where the next message begins or if one says that it
+  is longer than 128 MB, the most that the bus allows. A line of the greeting has 512 bytes at most.
+- After 16 pieces all else on the thread has its turn, also in the middle of a message.
 - No `#[proxy]`: we send a call and read until its answer comes. So signals and answers are handled in the order in which they
   arrived. Nothing is read while nobody waits; what comes stays in the socket.
 - A signal counts only if its sender is the program that answered our last question: any program on
