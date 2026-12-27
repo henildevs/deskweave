@@ -52,6 +52,11 @@
 - When you hold AltGr while the pointer goes over the edge, it counts for the next key: AltGr+Q gives @ on a German keyboard. Before, it gave q. With
   GNOME, sway, labwc and KDE Plasma 5.27 you still have to press it again there.
 
+**Between screens that show things in different sizes**
+
+- The pointer goes as far on the other computer as at home, also if one of the two is set to 150 % or 200 %. Before, it went up to twice as far or
+  half as far with Windows, with X11 and with GNOME 46. Both computers need this version for that. With an older one everything stays as it was.
+
 **On Linux with X11**
 
 - A display that stands still holds up Weave for a few seconds only. Then your other devices go on, and this computer can be controlled again when the

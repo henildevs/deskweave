@@ -15,8 +15,10 @@ fn main() {
             (false, true) => &["user32"],
             (false, false) => &[],
         };
+        // The scale of a screen.
+        let scale = has("KVM").then_some("api-ms-win-shcore-scaling-l1-1-1");
         if !late.is_empty() {
-            for library in late {
+            for library in late.iter().copied().chain(scale) {
                 println!("cargo:rustc-link-arg-bin=deskweaved=/DELAYLOAD:{library}.dll");
             }
             println!("cargo:rustc-link-arg-bin=deskweaved=delayimp.lib");

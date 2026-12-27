@@ -105,6 +105,8 @@ pub struct Ways {
     pub takes_enter: bool,
     /// It may control this computer, and can.
     pub may_control: bool,
+    /// Between the two of us a step of the pointer counts scaled pixels.
+    pub is_scaled: bool,
 }
 
 pub enum KvmEvent {
@@ -735,12 +737,16 @@ impl Registry {
                 && let Some(ref tx) = self.kvm_tx
             {
                 let enter = packet::TYPE_KVM_ENTER;
-                let sends_enter = |d: &DeviceEntry| d.outgoing_capabilities.contains(enter);
+                let sends = |what: &str| {
+                    let device = self.devices.get(&meta.id);
+                    device.is_some_and(|d| d.outgoing_capabilities.contains(what))
+                };
                 let _ = tx.send(KvmEvent::PeerReady {
                     ways: Ways {
                         takes_enter: self.peer_accepts_packet(&meta.id, enter),
-                        may_control: self.allows(&meta.id, features::KVM_RECEIVE)
-                            && self.devices.get(&meta.id).is_some_and(sends_enter),
+                        may_control: self.allows(&meta.id, features::KVM_RECEIVE) && sends(enter),
+                        // Who has it has it in both lists.
+                        is_scaled: sends(packet::TYPE_KVM_SCALED),
                     },
                     device_id: meta.id,
                     peer_ip: meta.addr.ip().to_canonical(),
@@ -1636,9 +1642,11 @@ mod tests {
                 // Either of the two sends and takes the place.
                 let kvm = [features::KVM_SEND, features::KVM_RECEIVE];
                 let is_kvm = kvm.contains(&id) && kvm.iter().any(|id| allow.contains(id));
-                let is_place = |t: &str| is_kvm && t == packet::TYPE_KVM_PLACE;
-                // One is only a name in the lists, and nobody hears it.
-                let heard = |t: &&&str| **t != packet::TYPE_SAVED;
+                let shared = [packet::TYPE_KVM_PLACE, packet::TYPE_KVM_SCALED];
+                let is_place = |t: &str| is_kvm && shared.contains(&t);
+                // Two are only names in the lists, and nobody hears them.
+                let names = [packet::TYPE_SAVED, packet::TYPE_KVM_SCALED];
+                let heard = |t: &&&str| !names.contains(*t);
                 for packet_type in feature.incoming.iter().filter(heard) {
                     let passes = passes || is_place(packet_type);
                     let hears = probe.hears(packet_type);
@@ -1724,6 +1732,24 @@ mod tests {
                 panic!("not ready")
             };
             assert_eq!(ways.may_control, may, "{allow:?} {speaks_it}");
+        }
+    }
+
+    /// An older Weave does not name it.
+    #[cfg(feature = "kvm")]
+    #[test]
+    fn steps_count_scaled_pixels_only_with_a_device_that_says_so() {
+        for allow in ["kvm-receive", "kvm-send"] {
+            for (name, is_scaled) in [
+                (packet::TYPE_KVM_SCALED, true),
+                (packet::TYPE_KVM_ENTER, false),
+            ] {
+                let mut probe = Probe::that_sends([name.to_owned()].into(), &[allow]);
+                let Ok(KvmEvent::PeerReady { ways, .. }) = probe.kvm.try_recv() else {
+                    panic!("not ready")
+                };
+                assert_eq!(ways.is_scaled, is_scaled, "{allow} {name}");
+            }
         }
     }
 
