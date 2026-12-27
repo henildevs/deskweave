@@ -939,13 +939,10 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             "They may have been cancelled there.",
         ),
         // Of the command `screen`.
-        "not_allowed" => (
+        "not_allowed" => ("It is turned off here", ITS_SCREEN_FIRST),
+        "not_there" => (
             "It does not allow it",
             "Turn on “This screen” there. An older version does not have it.",
-        ),
-        "not_there" => (
-            "This computer cannot show it",
-            concat!("A part of ", name!(), " is missing. Install it again."),
         ),
         "busy" => (
             "Only one at a time",
@@ -1153,7 +1150,8 @@ pub fn ended(
         "nothing_to_show" | "permission" | "broken" | "version" if shows => {
             ("This screen was not shown".into(), "")
         }
-        _ if shows => return None,
+        // A device that is not paired any more has no page.
+        _ if shows || why == "unpaired" => return None,
         "closed" => {
             let title = format!("{it} was asked just now");
             return again.map(|_| (title, ask_again(again)));
@@ -1178,6 +1176,12 @@ pub fn ended(
             "Somebody looks at a screen there already.",
         ),
         "off" => (format!("{it} does not allow it"), "Turn it on there first."),
+        "not_there" => (
+            format!("{it} does not allow it any more"),
+            "Turn it on there first.",
+        ),
+        "forbidden" => ("It was turned off here".into(), ITS_SCREEN_FIRST),
+        "paused" => (concat!(name!(), " was off here").into(), CAN_LOOK_AGAIN),
         "no_sign" => (
             format!(concat!(name!(), " is closed on {}"), it),
             "Open it there, then try again.",
@@ -1192,10 +1196,24 @@ pub fn ended(
             "The versions do not fit".into(),
             concat!("Both computers need the same version of ", name!(), "."),
         ),
-        _ => ("The picture ended".into(), "You can look again."),
+        "lost" | "refused" => ("The connection ended".into(), CAN_LOOK_AGAIN),
+        BEFORE_A_YES => (
+            "The connection ended before an answer".into(),
+            "You can ask again.",
+        ),
+        "display_gone" => (
+            format!("The screen of {it} is not there any more"),
+            CAN_LOOK_AGAIN,
+        ),
+        // It ended, and nobody knows more, such as with "broken".
+        _ => ("The picture ended".into(), CAN_LOOK_AGAIN),
     };
     Some((title, text.into()))
 }
+/// For [`ended`]: the connection broke while it was only asked.
+pub const BEFORE_A_YES: &str = "before_a_yes";
+const CAN_LOOK_AGAIN: &str = "You can look again.";
+const ITS_SCREEN_FIRST: &str = "Turn on “Its screen” for it first.";
 const MACOS_FIRST: &str = "macOS has to allow it first";
 const MACOS_THERE: &str = concat!(
     "There, turn on ",

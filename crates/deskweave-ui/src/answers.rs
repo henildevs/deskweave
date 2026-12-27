@@ -439,7 +439,11 @@ pub fn ended(last: &Value, devices: &[Device]) -> Option<(String, Problem)> {
     let device = devices.iter().find(|d| last["device"] == d.id)?;
     let is_mac = device.other_system != cfg!(target_os = "macos");
     let (shows, again) = (last["shows"] == true, last["again"].as_u64());
-    let (title, line) = w::ended(&text(&last["why"]), &device.name, shows, is_mac, again)?;
+    let why = match last["why"].as_str()? {
+        "lost" | "broken" if last["asked"] == true => w::BEFORE_A_YES,
+        why => why,
+    };
+    let (title, line) = w::ended(why, &device.name, shows, is_mac, again)?;
     Some((device.id.clone(), say(&title, &line)))
 }
 

@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use deskweave_core::ipc::{ErrorCode, ScreenEnd, ScreenNow, ScreenStatus};
 use deskweave_core::name;
-use deskweave_core::screen_line::{ENDS, FromMedia, ToMedia, VERSION, is_base64};
+use deskweave_core::screen_line::{ENDS, FromMedia, LOST, NOES, ToMedia, VERSION, is_base64};
 use log::{debug, info};
 use serde_json::Value;
 use tokio::sync::Notify;
@@ -64,17 +64,6 @@ const AFTER_END: Duration = Duration::from_secs(5);
 const LONGEST_AFTER_END: Duration = Duration::from_secs(300);
 /// Both a key of P-256 with its frame and one for the curves of tomorrow fit.
 const MAX_KEY: usize = 200;
-/// Why there is no picture: what who is seen says before a yes, next to [`ENDS`].
-const NOES: [&str; 7] = [
-    "no",
-    "no_answer",
-    "busy",
-    "locked",
-    "off",
-    "no_sign",
-    "no_view",
-];
-
 /// The program for `Role::Show` or `Role::View` does not start.
 const NOTHING_COMES: [&str; 2] = ["nothing_to_show", "no_view"];
 
@@ -206,6 +195,14 @@ fn known(why: &str) -> &'static str {
     all.into_iter()
         .find(|name| *name == why)
         .unwrap_or("broken")
+}
+
+/// The app has a sentence for each word of these lists, and for no other one.
+fn is_listed(why: &str) -> bool {
+    NOES.iter()
+        .chain(&ENDS)
+        .chain(&LOST)
+        .any(|name| *name == why)
 }
 
 fn link_id(registry: &Registry, device: &str) -> Option<u64> {
@@ -899,6 +896,7 @@ impl Screen {
             return;
         }
         info!("screen: the session with {} is over: {why}", session.device);
+        debug_assert!(is_listed(why), "{why}");
         let is_asked = session.shows && session.is_asked();
         // The desktop may ask as well, and "Always" must not bring its question up again and again.
         if is_asked && !session.seen || session.shows && why == "no_answer" {
@@ -913,6 +911,7 @@ impl Screen {
             number: session.number,
             device: session.device.clone(),
             shows: session.shows,
+            asked: matches!(session.stage, Stage::Asked | Stage::Waits),
             why: why.to_owned(),
             again: None,
         });
@@ -944,6 +943,7 @@ impl Screen {
         if now.is_none()
             && let Some(last) = last
         {
+            debug_assert!(is_listed(why), "{why}");
             why.clone_into(&mut last.why);
             self.changes.mark(changes::SCREEN);
         }
@@ -967,7 +967,7 @@ impl Screen {
         if registry.trust.get(device).is_none() {
             "unpaired"
         } else if registry.features.is_paused() {
-            "off"
+            "paused"
         } else if !registry.allows(device, right) {
             "forbidden"
         } else if !shows

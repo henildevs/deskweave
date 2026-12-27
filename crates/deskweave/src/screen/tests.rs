@@ -1032,7 +1032,7 @@ on_the_clock! {
                 drop(registry.trust.deny(LAPTOP, &[features::SCREEN_LOOK]));
                 registry.close_outdated_link(LAPTOP).expect("other lists");
             }),
-            ("off", |t| {
+            ("paused", |t| {
                 let registry = &mut *t.registry.borrow_mut();
                 pause(registry, true);
                 registry.close_outdated_link(LAPTOP).expect("other lists");
@@ -1048,7 +1048,7 @@ on_the_clock! {
             if !t.registry.borrow().has_link(LAPTOP) {
                 t.comes(LAPTOP, &[TYPE_SCREEN_LOOK, TYPE_SCREEN_SHOW]);
             }
-            if ["off", "unpaired"].contains(&expected) {
+            if ["paused", "unpaired"].contains(&expected) {
                 drop(t.registry.borrow_mut().trust.set_allowed(LAPTOP, &BOTH, true));
                 t.comes(LAPTOP, &[TYPE_SCREEN_LOOK, TYPE_SCREEN_SHOW]);
             }
