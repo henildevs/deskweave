@@ -1209,7 +1209,7 @@ fn ask_again(seconds: Option<u64>) -> String {
 
 /// The sentences of the view, each with the line below it, by the names of the private line. All are drawn here, as only the
 /// app has the letters for every language.
-pub fn of_the_view(it: &str) -> [(&'static str, String, String); 10] {
+pub fn of_the_view(it: &str) -> [(&'static str, String, String); 11] {
     let it_is = apart(it);
     let line = |name, title: &str| (name, title.to_owned(), String::new());
     [
@@ -1231,6 +1231,7 @@ pub fn of_the_view(it: &str) -> [(&'static str, String, String); 10] {
             HAS_TO_ANSWER.into(),
         ),
         line("waiting", A_MOMENT),
+        line("screen_off", &format!("The screen of {it_is} is off")),
     ]
 }
 

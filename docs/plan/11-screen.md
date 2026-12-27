@@ -104,7 +104,7 @@ This is the border between 11a and 11b. One line of JSON for each message, at mo
 | It is over. `stopped` from `show`: somebody stopped it in the desktop, which is the same as "Stop" here. `permission`: a no to the desktop, which waits as a no here | `{"say":"ended","why":"closed"}`, or `stopped`, `silent`, `refused`, `display_gone`, `nothing_to_show`, `permission`, `broken`, `version` |
 
 - **The words**, each `{"width":212,"height":28,"dots":"<base64>"}` with 4 bits for a dot, row by row, each row filled up to a whole byte: `name`, `looking`, `full_screen`, `close`, `leave`, `silent`,
-  `slow`, `weak`, `desktop_asks`, `waiting`. 0 is nothing, 15 is the full colour of the letters. `media` picks that colour. At most 2000 x 200 dots each. The service hands them on as they are, if they have room on the line; `media` checks them.
+  `slow`, `weak`, `desktop_asks`, `waiting`, `screen_off`. 0 is nothing, 15 is the full colour of the letters. `media` picks that colour. At most 2000 x 200 dots each. The service hands them on as they are, if they have room on the line; `media` checks them.
 - **The function** between the two parts, in `crates/deskweave/src/screen/start.rs`: `start(role: Role, socket: std::net::UdpSocket) -> Result<Started, NotThere>`. `Started` has the `line`, which reads and
   writes as tokio does, and the `process`, which can be killed and waited for. The caller opens the socket, so it knows the port for its `yes`, and sends the first line. `start` gives back what stands
   there for `socket`; its shape belongs to 11b, as a number alone may not be enough on Windows. 11a puts `Err(NotThere)` there, and 11b replaces only this file.
