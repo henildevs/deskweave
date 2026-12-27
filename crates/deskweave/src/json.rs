@@ -7,7 +7,9 @@ use serde::Serialize;
 use serde_json::Value;
 
 #[inline(never)]
-pub fn value<T: Serialize + ?Sized>(from: &T) -> Value {
+pub fn value<T: Serialize>(from: &T) -> Value {
+    // An empty `{}` in a `json!` is a block for Rust, and would be null.
+    const { assert!(size_of::<T>() > 0, "nothing is in it") };
     serde_json::to_value(from).expect("each key is text")
 }
 

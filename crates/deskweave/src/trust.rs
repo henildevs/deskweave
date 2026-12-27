@@ -564,6 +564,20 @@ pub(crate) mod tests {
         let reload = || choice(&TrustStore::load(tmp.path()).expect("reload"));
         assert_eq!(reload(), list(&[]), "always written");
 
+        let two = ["a", "b"].map(|one| store.ask(&id, &[one]).expect("paired"));
+        for saving in two {
+            saving.wait().expect("saved");
+        }
+        assert_eq!(
+            reload(),
+            list(&["a", "b"]),
+            "the second does not lose the first"
+        );
+        ["a", "b"]
+            .iter()
+            .for_each(|one| store.answer(&id, &[one], true));
+        assert_eq!(choice(&store), list(&["a", "b"]));
+
         store.set_allowed(&id, &["a", "b"], true).expect("allow");
         store.set_allowed(&id, &["b", "c"], true).expect("allow");
         assert_eq!(choice(&store), list(&["a", "b", "c"]), "each once");

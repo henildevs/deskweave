@@ -672,6 +672,18 @@ mod tests {
         );
     }
 
+    #[test]
+    fn held_events_come_in_the_order_they_were_sent() {
+        let mut r = Receiver::new();
+        enter(&mut r, 1, Instant::now());
+        let late = [(5, false), (3, true)].map(|(seq, on)| key_ev(seq, NO_MOTION, 30, on));
+        assert!(r.on_events(1, &late, Via::Lane).is_empty());
+        assert_eq!(
+            r.on_events(1, &[key_ev(7, NO_MOTION, 31, true)], Via::Tls),
+            [key(30, true), key(30, false), key(31, true)]
+        );
+    }
+
     // TwinDesk inputlane.js: "a click never overtakes a move, and a move never overtakes a click".
     #[test]
     fn a_move_waits_for_the_click_before_it_and_never_rewinds() {
