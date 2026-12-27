@@ -1,11 +1,18 @@
 # What is new in Weave
 
-## Next
+## 0.3.0
+
+**The same keys on a Mac and a PC**
+
+- Command+C copies on a PC, too, when you type there from a Mac, and Ctrl+C on a Mac from a PC. The switch for it is now on the page of each computer, and the
+  app offers it once, at the end of connecting. It is off until you want it. If you had "Swap Ctrl and Super" on, it stays on for each computer that you
+  have now. In a terminal: `deskweave allow <device> swap-control` in place of `deskweave kvm swap-control on`.
+- For this, paired computers tell each other whether they are a Mac. Others in the network do not hear it.
 
 **When a computer comes back**
 
-- After sleep, a break of the Wi-Fi, another address or a restart of the router, your computers find each other again within a few seconds. Before, it could take
-  more than a minute, and with a new address it always did.
+- After sleep, a break of the Wi-Fi, another address or a restart of the router, your computers find each other again within a few seconds. Before, it could
+  take more than a minute, and with a new address it always did.
 - After you change what a computer may do, it is there again within a few seconds, also behind a firewall. Before, the two could stay apart if the other one
   was busy just then.
 - When one of your computers is missing, Weave looks for it as soon as you open the app, copy something, or send it a file. On a Mac, copying
@@ -13,16 +20,18 @@
 - After a break that neither computer noticed, they find each other within 2 minutes, or within 10 if it took longer than half an hour. Before, they
   mostly stayed apart.
 - The pen for the name and the colour of a computer is there also while that computer is not connected, or while Weave is turned off for now.
+- The page of a computer that is not here says "It connects by itself when Weave runs there", as it may be on without Weave.
 
 **Files say when they are there**
 
-- On Linux and Windows a short message says when files have come, from a computer or a phone: "3 files are in Downloads". On Linux it has "Show in folder",
-  on Windows a press on it opens the app. Before, only files that you dragged over the edge of a Linux computer had one. It also comes when files did not arrive or were not sent, with the reason, also for those from the menu of the file
-  manager. While the app is in front it stays away, and it never names a file, as it can stand on a locked screen.
+- On Linux and Windows a short message says when files have come, from a computer or a phone: "3 files are in Downloads". On Linux it has "Show in folder", on
+  Windows a press on it opens the app. Before, only files that you dragged over the edge of a Linux computer had one. It also comes when files did not arrive
+  or were not sent, with the reason, also for those from the menu of the file manager. While the app is in front it stays away, and it never names a file, as
+  it can stand on a locked screen.
 - The map says it, too, on every system: "3 files arrived" stands for ten seconds below the computer they came from, where their progress was. Before,
   only the page of that device showed them.
-- A sender that stops in the middle no longer counts as if all had arrived. On every system the app says it, and on Linux and Windows the message, too: "2 of 5 files
-  arrived", how many have not come, and why.
+- A sender that stops in the middle no longer counts as if all had arrived. On every system the app says it, and on Linux and Windows the message, too: "2 of
+  5 files arrived", how many have not come, and why.
 - A program that sends fifty files one after the other gives one message at the end, not fifty.
 - A sent file counts only when the other computer has saved it. Before, it counted as soon as it was on its way, also when the disk over there was full.
   Both computers need this version for that. Weave says "Arrived" only then, and "Sent" to a phone or an older version, which do not say whether they
@@ -30,8 +39,8 @@
 - If that folder is not there any more, "Show in folder" says so.
 - A folder also arrives when a file in it is only in a cloud drive and takes minutes to fetch. Before, the other computer gave up after 30 seconds, and the
   folder was missing. Only the computer that sends needs this version for that.
-- The page of a device names the folder where files from it are saved, and "Open" shows what is in it. This is there while the list of files from it is empty: the list
-  begins anew with each start of Weave. Before, the page said nothing then.
+- The page of a device names the folder where files from it are saved, and "Open" shows what is in it. This is there while the list of files from it is empty:
+  the list begins anew with each start of Weave. Before, the page said nothing then.
 - When a computer goes in the middle of a file, you hear first that the file did not arrive, and then that the computer is not here any more. Before, it was
   often the other way round.
 - When the connection breaks off, for example because a laptop was closed, the missing files go on by themselves once the other computer is back, for up
@@ -39,20 +48,18 @@
   computers need this version, and the sending one must not be restarted.
   While the app is not in front, a message says so once on Linux and Windows: "3 files wait for Desk". Another one says when they have arrived.
 
-**When your mouse is at a computer with sway, labwc, KDE Plasma 5.27 or a similar desktop**
+**Between screens that show things in different sizes**
 
-- The pointer goes over the edge at the height where you push it. Before, it always arrived in the middle.
-- On older versions of sway (1.9, as in Ubuntu 24.04) the pointer comes home every time. Before, it often did not, and what you typed for the
-  other computer went to the program here.
-- When the screen is locked while your pointer is at the other computer, the mouse and the keyboard are here again, and the other computer knows it.
-- What you move while you hold a mouse button stays here.
-- You can click, scroll and drag at an edge that leads to another computer, such as a scroll bar there. Before, nothing of that arrived.
-- When another app keeps the keyboard for itself, such as an open menu, the pointer comes back, and Weave says why.
-- On KDE Plasma 5.27, what you type reaches your program again after a click at such an edge, and after you unlock the screen. Before, it was lost until you
-  clicked into the program.
+- The pointer goes as far on the other computer as at home, also if one of the two is set to 150 % or 200 %. Before, it went up to twice as far or
+  half as far with Windows, with X11 and with GNOME 46. Both computers need this version for that. With an older one everything stays as it was.
 
 **At the edge of the screen**
 
+- On Linux: if you closed the question whether Weave may capture the input, or said no, a message says why the mouse stays, at most once after each start of
+  Weave. It says that a click helps. That, or the line "The mouse stays here. Ask again" in the menu of the icon, brings the question back. Before, only the
+  open app said it.
+- On Linux: the icon of Weave stands beside all its messages. Before, GNOME showed a grey sign there. A click on a message that has nothing of its own to
+  do opens Weave with GNOME.
 - In the top corners of a screen, where the button lies that closes a program, the pointer goes over less easily by accident: there a push has to last 0.4
   seconds instead of 0.15.
 - With GNOME 46 (Ubuntu 24.04), when a screen is unplugged while your pointer is on another computer, the question whether Weave may capture the input comes
@@ -66,10 +73,24 @@
 - When you hold AltGr while the pointer goes over the edge, it counts for the next key: AltGr+Q gives @ on a German keyboard. Before, it gave q. With
   GNOME, sway, labwc and KDE Plasma 5.27 you still have to press it again there.
 
-**Between screens that show things in different sizes**
+**Connecting two computers**
 
-- The pointer goes as far on the other computer as at home, also if one of the two is set to 150 % or 200 %. Before, it went up to twice as far or
-  half as far with Windows, with X11 and with GNOME 46. Both computers need this version for that. With an older one everything stays as it was.
+- Connecting no longer stays at "Waiting for you" when the other computer had answered a moment before.
+- If only the other computer knows where the two stand, the page of that computer says so here and offers to put it there. Before, your mouse could not go
+  over, and nothing said why. This is so for computers that you placed on one side only, before 0.2.3.
+- After you move a computer, the app no longer says for a moment that the two do not agree.
+
+**When your mouse is at a computer with sway, labwc, KDE Plasma 5.27 or a similar desktop**
+
+- The pointer goes over the edge at the height where you push it. Before, it always arrived in the middle.
+- On older versions of sway (1.9, as in Ubuntu 24.04) the pointer comes home every time. Before, it often did not, and what you typed for the
+  other computer went to the program here.
+- When the screen is locked while your pointer is at the other computer, the mouse and the keyboard are here again, and the other computer knows it.
+- What you move while you hold a mouse button stays here.
+- You can click, scroll and drag at an edge that leads to another computer, such as a scroll bar there. Before, nothing of that arrived.
+- When another app keeps the keyboard for itself, such as an open menu, the pointer comes back, and Weave says why.
+- On KDE Plasma 5.27, what you type reaches your program again after a click at such an edge, and after you unlock the screen. Before, it was lost until you
+  clicked into the program.
 
 **On Linux with X11**
 
@@ -78,23 +99,10 @@
 - A window that you drag from another computer is let go when you let go of the button. With some window managers it was not, because they stop all other
   programs during a drag.
 
-**The same keys on a Mac and a PC**
+**Smaller**
 
-- Command+C copies on a PC, too, when you type there from a Mac, and Ctrl+C on a Mac from a PC. The switch for it is now on the page of each computer, and the
-  app offers it once, at the end of connecting. It is off until you want it. If you had "Swap Ctrl and Super" on, it stays on for each computer that you
-  have now. In a terminal: `deskweave allow <device> swap-control` in place of `deskweave kvm swap-control on`.
-- For this, paired computers tell each other whether they are a Mac. Others in the network do not hear it.
-
-**Connecting two computers**
-
-- Connecting no longer stays at "Waiting for you" when the other computer had answered a moment before.
-- If only the other computer knows where the two stand, the page of that computer says so here and offers to put it there. Before, your mouse could not go
-  over, and nothing said why. This is so for computers that you placed on one side only, before 0.2.3.
-- After you move a computer, the app no longer says for a moment that the two do not agree.
-
-**Smaller on Linux**
-
-- The service of Weave on Linux is 400 KB smaller, a twelfth of its size. Nothing is missing.
+- The service of Weave, the part that always runs, is an eighth smaller on Linux (4.3 MB instead of 4.9), and a twentieth on Windows and on a Mac. Nothing is
+  missing.
 
 ## 0.2.3
 
@@ -107,11 +115,6 @@
 - GNOME and KDE ask whether Weave may capture the input only when a computer is connected that stands at an edge. After a lock with GNOME up to 50 the
   question comes when the screen is unlocked again.
 - With GNOME 46, changing the keyboard layout while Weave runs brings no new question of GNOME, also with four layouts or more.
-- On Linux: if you closed that question or said no, a message says why the mouse stays, at most once after each start of Weave. It says that a click helps. That, or the
-  line "The mouse stays here. Ask again" in the menu of the icon, brings the question back. Before, only the open app said it.
-- On Linux: the icon of Weave stands beside all its messages. Before, GNOME showed a grey sign there. A click on a message that has nothing of its own to
-  do opens Weave with GNOME.
-- The page of a computer that is not here says "It connects by itself when Weave runs there", as it may be on without Weave.
 
 **Which computer went, and which is back**
 
