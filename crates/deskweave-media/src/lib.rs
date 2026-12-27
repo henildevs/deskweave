@@ -33,6 +33,8 @@ pub struct View {
     pub name: String,
     pub colour: String,
     pub scale: f64,
+    /// The desktop here is dark.
+    pub dark: bool,
     pub words: Words,
     pub mouth: &'static Mouth,
     pub says: tokio::sync::mpsc::Sender<Say>,
@@ -77,6 +79,7 @@ pub fn run(open: show::Open, view: fn(View)) {
         name,
         colour,
         scale,
+        dark,
         words,
         ..
     } = first
@@ -98,6 +101,7 @@ pub fn run(open: show::Open, view: fn(View)) {
         name,
         colour,
         scale,
+        dark,
         words,
         mouth,
         says,

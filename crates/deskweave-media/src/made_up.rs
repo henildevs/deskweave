@@ -14,7 +14,7 @@ use deskweave_core::screen_line::FromMedia;
 use deskweave_media::capture::Shape;
 use deskweave_media::look::{News, Say};
 use deskweave_media::message::{FromView, Pointer};
-use deskweave_media::show::Source;
+use deskweave_media::show::{New, Source};
 use deskweave_media::tiles::{Decoder, Frame, Picture, Rect};
 use deskweave_media::{End, View, run};
 
@@ -23,6 +23,8 @@ const HEIGHT: usize = 1080;
 /// So many rows it scrolls each time, and after so many times it begins anew.
 const STEP: usize = 24;
 const TURN: usize = 30;
+/// For so long the display of `dark` is off.
+const DARK: Duration = Duration::from_secs(1);
 
 pub fn main() {
     run(|| Ok(Box::new(MadeUp::new())), view);
@@ -44,6 +46,8 @@ struct MadeUp {
     number: u32,
     next: Instant,
     has_pointed: bool,
+    /// Whether the display is off, the next one last.
+    dark: Vec<bool>,
     /// All that comes along while it scrolls.
     page: Vec<u8>,
     pixels: Vec<u8>,
@@ -71,6 +75,10 @@ impl MadeUp {
             number: 0,
             next: Instant::now(),
             has_pointed: false,
+            dark: match std::env::var("MADE_UP").as_deref() {
+                Ok("dark") => vec![false, true],
+                _ => Vec::new(),
+            },
             pixels: page[..WIDTH * HEIGHT * 4].to_vec(),
             page,
             changed: vec![rect(0, 0, WIDTH, HEIGHT)],
@@ -135,7 +143,11 @@ fn clock() -> u32 {
 }
 
 impl Source for MadeUp {
-    fn wait(&mut self) -> Result<bool, End> {
+    fn wait(&mut self) -> Result<New, End> {
+        if let Some(is_off) = self.dark.pop() {
+            sleep(if is_off { Duration::ZERO } else { DARK });
+            return Ok(New::ScreenOff(is_off));
+        }
         let every = match self.moves {
             _ if self.number == 0 => Duration::ZERO,
             Moves::Typing => Duration::from_millis(100),
@@ -144,7 +156,7 @@ impl Source for MadeUp {
         };
         sleep((self.next + every).saturating_duration_since(Instant::now()));
         self.next = Instant::now();
-        Ok(true)
+        Ok(New::Picture)
     }
 
     fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {

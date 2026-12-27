@@ -21,9 +21,9 @@ static TAKEN: AtomicU32 = AtomicU32::new(0);
 struct Busy([u8; 64 * 64 * 4], &'static AtomicU32);
 
 impl Source for Busy {
-    fn wait(&mut self) -> Result<bool, End> {
+    fn wait(&mut self) -> Result<New, End> {
         thread::sleep(Duration::from_millis(5));
-        Ok(true)
+        Ok(New::Picture)
     }
 
     fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
@@ -83,11 +83,11 @@ fn one_picture() -> Result<Box<dyn Source>, End> {
     static OTHER: AtomicU32 = AtomicU32::new(0);
     struct One(Busy, bool);
     impl Source for One {
-        fn wait(&mut self) -> Result<bool, End> {
+        fn wait(&mut self) -> Result<New, End> {
             if std::mem::replace(&mut self.1, true) {
                 thread::sleep(Duration::from_secs(3600));
             }
-            Ok(true)
+            Ok(New::Picture)
         }
 
         fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
@@ -186,12 +186,12 @@ async fn the_last_size_comes_in_the_end() {
     const WIDTHS: [u16; 8] = [64, 128, 64, 128, 64, 128, 64, 192];
     struct Sizes(usize);
     impl Source for Sizes {
-        fn wait(&mut self) -> Result<(), End> {
+        fn wait(&mut self) -> Result<New, End> {
             if self.0 == WIDTHS.len() {
                 thread::sleep(Duration::from_secs(3600));
             }
             self.0 += 1;
-            Ok(())
+            Ok(New::Picture)
         }
 
         fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {

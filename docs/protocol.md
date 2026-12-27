@@ -544,7 +544,7 @@ stream of its own; the rest goes through one lasting stream each way, which begi
 |---|---|---|
 | `1` part | who is seen | up to `1 MiB`, one part. What is in it: `crates/deskweave-media/src/tiles.rs` |
 | `2` place | who is seen | where the pointer is in the picture: x and y (2 bytes each), or nothing while it is elsewhere |
-| `3` note | who is seen | `1`: the desktop asks, `2`: the network is slow, `3`: the computer is slow |
+| `3` note | who is seen | `1`: the desktop asks, `2`: the network is slow, `3`: the computer is slow, `4`: the display is off to save power, `5`: it is on again |
 | `4` got | who looks | number of a part that has arrived whole (4 bytes) |
 | `5` drawn | who looks | number of the newest picture that the view shows (4 bytes). Those before it count, too |
 | `6` seen | who looks | `1` if somebody can see the view, else `0`. The first message: only with it the two are connected |

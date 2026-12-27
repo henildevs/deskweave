@@ -91,7 +91,7 @@ This is the border between 11a and 11b. One line of JSON for each message, at mo
 | To media | Example |
 |---|---|
 | the first line, `show` | `{"do":"show","always":false,"socket":...}` |
-| the first line, `view` | `{"do":"view","name":"MacBook","colour":"coral","scale":1.5,"words":{...},"socket":...}` |
+| the first line, `view` | `{"do":"view","name":"MacBook","colour":"coral","scale":1.5,"dark":false,"words":{...},"socket":...}` |
 | The other end. Before it nothing is captured and nobody is let in | `{"do":"peer","address":"192.0.2.7","port":1720,"key":"<base64>","version":1}` |
 | Stop | `{"do":"stop"}` |
 
@@ -100,11 +100,11 @@ This is the border between 11a and 11b. One line of JSON for each message, at mo
 | My public key. The first line, within 5 s | `{"say":"key","key":"<base64>"}` |
 | Both ends know each other | `{"say":"connected"}` |
 | The desktop or macOS asks the person, or has its answer. While it asks, S3 holds | `{"say":"desktop","asks":true}` |
-| `show`: the first picture leaves. `view`: it is drawn | `{"say":"drawing"}` |
+| `show`: the first picture leaves. `view`: it is drawn. Or both know that the display is off | `{"say":"drawing"}` |
 | It is over | `{"say":"ended","why":"closed"}`, or `stopped`, `silent`, `refused`, `display_gone`, `nothing_to_show`, `permission`, `broken`, `version` |
 
 - **The words**, each `{"width":212,"height":28,"dots":"<base64>"}` with 4 bits for a dot, row by row, each row filled up to a whole byte: `name`, `looking`, `full_screen`, `close`, `leave`, `silent`,
-  `slow`, `weak`, `desktop_asks`, `waiting`. 0 is nothing, 15 is the full colour of the letters. `media` picks that colour. At most 2000 x 200 dots each. The service hands them on as they are, if they have room on the line; `media` checks them.
+  `slow`, `weak`, `desktop_asks`, `waiting`, `screen_off`. 0 is nothing, 15 is the full colour of the letters. `media` picks that colour. At most 2000 x 200 dots each. The service hands them on as they are, if they have room on the line; `media` checks them.
 - **The function** between the two parts, in `crates/deskweave/src/screen/start.rs`: `start(role: Role, socket: std::net::UdpSocket) -> Result<Started, NotThere>`. `Started` has the `line`, which reads and
   writes as tokio does, and the `process`, which can be killed and waited for. The caller opens the socket, so it knows the port for its `yes`, and sends the first line. `start` gives back what stands
   there for `socket`; its shape belongs to 11b: on Linux and macOS the number of the descriptor, on Windows what `WSADuplicateSocketW` gives, in base64. 11a puts `Err(NotThere)` there, and 11b replaces only this file.
@@ -142,7 +142,7 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
 |---|---|---|
 | Part | its own number, the number of the picture, and in the last one how many parts it has; the first one also has width, height and scale. Then tiles: *copy*, *same colour*, *LZ4*, *half size* (11e) | 1 to 8192 each side and at most 40 million pixels, as for a picture in the clipboard; another size at most 4 times a second. Each tile gives exactly its size, all tiles of a picture together at most the pixels of the screen; else the session ends |
 | Pointer | place, or shape at most 384 x 384 with its hot spot inside | 200 a second |
-| Note | `desktop_asks`, `slow`, `weak` | 4 a second |
+| Note | `desktop_asks`, `slow`, `weak`, the display is off, it is on again | 4 a second |
 
 | From A | Content | Limit at B |
 |---|---|---|

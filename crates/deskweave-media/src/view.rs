@@ -65,6 +65,7 @@ fn run(view: &mut View) -> Result<(), End> {
         face,
         scene: Scene {
             has_bar: true,
+            is_dark: view.dark,
             ..Scene::default()
         },
         decoder: Decoder::new(),
@@ -73,6 +74,8 @@ fn run(view: &mut View) -> Result<(), End> {
         screen: None,
         new: None,
         is_quiet: false,
+        is_off: false,
+        is_drawing: false,
         is_covered: false,
         is_seen: true,
         is_title_bar: false,
@@ -108,6 +111,10 @@ struct App {
     /// The number of a picture that is complete, but not drawn.
     new: Option<u32>,
     is_quiet: bool,
+    /// The other display, to save power.
+    is_off: bool,
+    /// The service knows that there is something to see.
+    is_drawing: bool,
     is_covered: bool,
     is_seen: bool,
     /// The desktop gives none, so our bar moves and closes the view, and its edges change the size.
@@ -142,7 +149,6 @@ impl App {
             window.set_decorations(false);
             self.is_title_bar = true;
         }
-        self.scene.is_dark = window.theme() == Some(Theme::Dark);
         let surface = Surface::new(&Context::new(window.clone())?, window.clone())?;
         let size = window.inner_size();
         self.screen = Some((window, surface));
@@ -216,6 +222,7 @@ impl App {
         let picture = self.decoder.picture();
         (self.scene.says, self.scene.card) = match (self.is_quiet, picture) {
             (true, _) => ("", Some("silent")),
+            (false, _) if self.is_off => ("", Some("screen_off")),
             (false, Some(_)) => (self.state, None),
             (false, None) => ("", Some(self.before)),
         };
@@ -239,12 +246,18 @@ impl App {
             Ok(None) => {}
             Ok(Some(drawn)) => {
                 self.new = Some(drawn.picture);
+                self.is_there();
                 if is_first {
-                    self.mouth.say(&FromMedia::Drawing);
                     self.fit();
                 }
                 self.redraw();
             }
+        }
+    }
+
+    fn is_there(&mut self) {
+        if !std::mem::replace(&mut self.is_drawing, true) {
+            self.mouth.say(&FromMedia::Drawing);
         }
     }
 
@@ -485,6 +498,11 @@ impl ApplicationHandler<News> for App {
                     Note::DesktopAsks => self.before = "desktop_asks",
                     Note::Slow => self.state = "slow",
                     Note::Weak => self.state = "weak",
+                    Note::ScreenOff => {
+                        self.is_off = true;
+                        self.is_there();
+                    }
+                    Note::ScreenOn => self.is_off = false,
                 }
                 self.redraw();
             }

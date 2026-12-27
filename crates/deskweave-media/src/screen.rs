@@ -22,6 +22,7 @@ pub fn open() -> Result<Box<dyn Source>, End> {
         next: Instant::now(),
         next_pointer: Instant::now(),
         place: None,
+        is_dark: false,
     }))
 }
 
@@ -29,6 +30,7 @@ pub fn open() -> Result<Box<dyn Source>, End> {
 use {
     crate::capture::{End as Over, NotThere, Screen},
     crate::message::Pointer,
+    crate::show::New,
     crate::tiles::{Frame, Rect},
     std::io::Write,
     std::os::fd::{AsFd, AsRawFd},
@@ -55,26 +57,36 @@ struct Real {
     next_pointer: Instant,
     /// As the view knows it.
     place: Option<Option<(u16, u16)>>,
+    is_dark: bool,
 }
 
 #[cfg(target_os = "linux")]
 impl Source for Real {
-    fn wait(&mut self) -> Result<bool, End> {
+    fn wait(&mut self) -> Result<New, End> {
         self.screen.want_picture();
         loop {
             sleep(self.next.saturating_duration_since(Instant::now()));
             self.next = Instant::now() + TURN;
             let news = self.screen.news().map_err(over)?;
-            if news.picture || news.pointer {
-                return Ok(news.picture);
+            if news.is_dark != self.is_dark {
+                self.is_dark = news.is_dark;
+                return Ok(New::ScreenOff(news.is_dark));
             }
+            if news.picture {
+                return Ok(New::Picture);
+            }
+            if news.pointer {
+                return Ok(New::Pointer);
+            }
+            // Some desktops have to be asked whether the display is on again.
+            let limit = news.again.map_or(-1, |time| time.as_millis() as i32 + 1);
             let mut socket = libc::pollfd {
                 fd: self.screen.as_fd().as_raw_fd(),
                 events: libc::POLLIN,
                 revents: 0,
             };
             // SAFETY: it is one entry, and it lives until the call is over. An error is only another turn.
-            unsafe { libc::poll(&raw mut socket, 1, -1) };
+            unsafe { libc::poll(&raw mut socket, 1, limit) };
         }
     }
 

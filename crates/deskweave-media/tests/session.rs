@@ -75,6 +75,7 @@ impl End {
                 name: "Desk".to_owned(),
                 colour: "coral".to_owned(),
                 scale,
+                dark: std::env::var_os("DARK").is_some(),
                 words,
                 socket: started.socket,
             },
@@ -342,6 +343,24 @@ async fn another_key_is_refused_and_uses_nothing_up() {
         }
     );
     assert!(view.seen().is_empty());
+}
+
+/// Then there is no picture, but it goes on, and the service hears at once that somebody looks.
+#[tokio::test]
+async fn a_screen_that_is_off_is_no_end() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (mut show, mut view) = both("dark", &folder).await;
+    let port = view.port;
+    introduce(&mut show, &mut view, port).await;
+    assert_eq!(show.hear().await, FromMedia::Connected);
+    assert_eq!(show.hear().await, FromMedia::Drawing);
+    view.sees("that it is off", 10 * SECOND, |seen| seen == ["ScreenOff"])
+        .await;
+    view.sees("the picture", 10 * SECOND, |seen| {
+        seen.get(1).is_some_and(|line| line == "ScreenOn")
+            && seen.iter().any(|line| number(line).is_some())
+    })
+    .await;
 }
 
 /// S10.

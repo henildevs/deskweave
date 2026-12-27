@@ -31,6 +31,9 @@ pub enum Note {
     Slow,
     /// The computer is slow.
     Weak,
+    /// Switched off to save power. No picture comes until it is on again.
+    ScreenOff,
+    ScreenOn,
 }
 
 /// From the side whose screen is seen: what comes after the first bytes of a message.
@@ -72,8 +75,14 @@ impl Note {
             1 => Ok(Self::DesktopAsks),
             2 => Ok(Self::Slow),
             3 => Ok(Self::Weak),
+            4 => Ok(Self::ScreenOff),
+            5 => Ok(Self::ScreenOn),
             _ => Err(Strange),
         }
+    }
+
+    pub fn write(self) -> Vec<u8> {
+        [&head(NOTE, 1)[..], &[self as u8 + 1]].concat()
     }
 }
 
@@ -261,7 +270,6 @@ mod tests {
         }
         let longest = FromShow::read(part_head(LARGEST_PART));
         assert_eq!(longest, Ok(FromShow::Part(LARGEST_PART)));
-        assert_eq!((Note::read(0), Note::read(4)), (Err(Strange), Err(Strange)));
     }
 
     fn arrow() -> Shape {
@@ -272,6 +280,18 @@ mod tests {
             hot_y: 1,
             pixels: (0..6).map(|n| 0xff01_0203 + n).collect(),
         }
+    }
+
+    #[test]
+    fn every_note_comes_back() {
+        use Note::*;
+        for note in [DesktopAsks, Slow, Weak, ScreenOff, ScreenOn] {
+            let bytes = note.write();
+            let (head, content) = bytes.split_first_chunk().expect("a head");
+            assert_eq!(FromShow::read(*head), Ok(FromShow::Note));
+            assert_eq!(Note::read(content[0]), Ok(note));
+        }
+        assert_eq!((Note::read(0), Note::read(6)), (Err(Strange), Err(Strange)));
     }
 
     #[test]

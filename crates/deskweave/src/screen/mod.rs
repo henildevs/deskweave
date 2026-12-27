@@ -682,6 +682,7 @@ impl Screen {
                 name: device.shown_name().to_owned(),
                 colour: device.shown_colour().unwrap_or_default().to_owned(),
                 scale,
+                dark: false,
                 words,
                 socket,
             },

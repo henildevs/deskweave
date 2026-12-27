@@ -26,7 +26,7 @@ pub const ENDS: [&str; 9] = [
     "version",
 ];
 /// What the view says. The app has the letters, so it draws each of them.
-pub const WORDS: [&str; 10] = [
+pub const WORDS: [&str; 11] = [
     "name",
     "looking",
     "full_screen",
@@ -37,6 +37,7 @@ pub const WORDS: [&str; 10] = [
     "weak",
     "desktop_asks",
     "waiting",
+    "screen_off",
 ];
 /// More than the longest sentence needs on a screen of 4K.
 const MAX_WIDTH: u32 = 2000;
@@ -87,6 +88,9 @@ pub enum ToMedia {
         name: String,
         colour: String,
         scale: f64,
+        /// The desktop of who looks is dark.
+        #[serde(default)]
+        dark: bool,
         /// [`Words`], as the app gave them. Only the program looks whether they are whole.
         words: Value,
         socket: Value,
