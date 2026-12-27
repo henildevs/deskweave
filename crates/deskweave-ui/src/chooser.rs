@@ -56,8 +56,7 @@ fn open(path: &std::path::Path, inside: bool) -> std::io::Result<std::fs::File> 
 }
 
 /// Something else in the place of a folder is not the folder.
-#[cfg(unix)]
-fn is_there(path: &std::path::Path, inside: bool) -> bool {
+pub fn is_there(path: &std::path::Path, inside: bool) -> bool {
     if inside { path.is_dir() } else { path.exists() }
 }
 
@@ -261,14 +260,15 @@ mod tests {
                 .success()
         );
         let limit = std::time::Instant::now() + Duration::from_secs(30);
-        while !mark.exists() {
+        let read = || fs::read_to_string(&mark).unwrap_or_default();
+        while !read().ends_with('\n') {
             assert!(
                 std::time::Instant::now() < limit,
                 "it does not start at all"
             );
             sleep(Duration::from_millis(100));
         }
-        assert_eq!(fs::read_to_string(&mark).expect("read"), "x\n");
+        assert_eq!(read(), "x\n");
         fs::remove_dir_all(&at).expect("removed");
     }
 }

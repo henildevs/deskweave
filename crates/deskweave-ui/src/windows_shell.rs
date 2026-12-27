@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! What the window asks of Windows: its dialog for files, its Explorer, and where things are on the screen.
-use crate::chooser::Chosen;
+use crate::chooser::{Chosen, is_there};
 use crate::drag::Hand;
 use deskweave_ui::App;
 use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -83,6 +83,9 @@ fn ask(title: &str, folder: bool, owner: HWND) -> Result<Vec<PathBuf>> {
 /// `then` hears if it did not work, and whether the file is there.
 pub fn reveal(path: PathBuf, inside: bool, then: impl FnOnce(bool) + Send + 'static) {
     std::thread::spawn(move || {
+        if !is_there(&path, inside) {
+            return then(false);
+        }
         let shown = with_shell(|| {
             if inside {
                 let name = HSTRING::from(path.as_os_str());
@@ -107,7 +110,7 @@ pub fn reveal(path: PathBuf, inside: bool, then: impl FnOnce(bool) + Send + 'sta
             }
         });
         if shown.is_err() {
-            then(path.exists());
+            then(is_there(&path, inside));
         }
     });
 }

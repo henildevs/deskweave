@@ -260,10 +260,11 @@ fn explorer() {
     let me = std::env::current_exe().expect("a path");
     let (tell, hear) = channel();
     let gone = me.with_file_name("not there");
-    for inside in [false, true] {
+    // The last one is there, but no folder.
+    for (path, inside) in [(&gone, false), (&gone, true), (&me, true)] {
         let tell = tell.clone();
         let then = move |is_there| tell.send(is_there).expect("we wait");
-        chooser::reveal(gone.clone(), inside, then);
+        chooser::reveal(path.clone(), inside, then);
         assert_eq!(hear.recv_timeout(Duration::from_secs(30)), Ok(false));
     }
 
