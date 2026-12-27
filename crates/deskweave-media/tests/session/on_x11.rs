@@ -356,12 +356,15 @@ async fn new_pictures_come_and_an_old_one_says_so() {
     desk.goes_on().await;
 
     net.is_cut.store(true, Ordering::Relaxed);
+    let cut = tokio::time::Instant::now();
     let old = desk
         .shows("that it is old", 9 * SECOND, |look| look.has_card("silent"))
         .await;
     assert_eq!(old.letters() + wide("looking"), looking + wide("not_here"));
     // The ground of the letters was almost white.
     assert!(old.at(700, 400) & 0xff < 0xc0, "{:x}", old.at(700, 400));
+    // It gets old after 7 s at the latest, and has to come back also from there.
+    tokio::time::sleep_until(cut + 7 * SECOND + SECOND * 3 / 4).await;
     net.is_cut.store(false, Ordering::Relaxed);
     desk.shows("no card", 5 * SECOND, Look::has_no_card).await;
     desk.goes_on().await;

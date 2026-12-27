@@ -27,7 +27,7 @@ use crate::way::{Over, PARTS, answer};
 
 /// After so long without a byte the picture says that it is old.
 const QUIET: Duration = Duration::from_secs(5);
-/// How often that is looked at. At rest something comes just as often.
+/// How often that is looked at. At rest something comes more often.
 const LOOK: Duration = Duration::from_secs(2);
 /// While it is old, so that it is not for longer than it has to be.
 const LOOK_AGAIN: Duration = Duration::from_millis(250);
