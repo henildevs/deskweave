@@ -7,6 +7,7 @@ mod app;
 mod arrivals;
 #[cfg(target_os = "macos")]
 mod autorelease;
+pub mod calls;
 pub mod changes;
 #[cfg(feature = "clipboard")]
 pub mod clipboard;

@@ -540,7 +540,7 @@ async fn call_device(app: Rc<AppState>, device: String, address: SocketAddr) -> 
         // say in this moment where it is, maybe only once, while a firewall there keeps this call waiting.
         let is_called = registry.has_link(&device)
             || registry.device_id_limiter.recent(&claim, now)
-            || registry.our_calls.recent(&claim, now);
+            || registry.calls.ours(&claim, now).0;
         let trusted = registry.trust.get(&device).filter(|_| !is_called);
         trusted.map(|trusted| trusted.protocol_version)
     };

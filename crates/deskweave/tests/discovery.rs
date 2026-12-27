@@ -291,6 +291,29 @@ fn of_two_crossed_calls_the_one_from_the_lower_id_stays() {
     wait_until("a warning", || higher.log_has(FAILED));
 }
 
+/// On a slow way the device can have taken both calls. The caller of the weaker one decides, and we do not say who we are on
+/// ours before that.
+#[test]
+fn a_call_of_ours_that_was_taken_ends_for_the_one_of_the_device() {
+    for (id, theirs_stays) in [('0', true), ('0', false), ('z', true), ('z', false)] {
+        let pair = Pair::new(id);
+        let own = make_cert_with_cn(&pair.id);
+        let our_call = pair.daemon_calls();
+        if id == 'z' {
+            // So long the daemon refuses a weaker call for its own.
+            thread::sleep(RATE_LIMIT_WINDOW + Duration::from_millis(50));
+        }
+        let mut its_call = pair.connect();
+        assert!(pair.is_accepted(&mut its_call, true));
+        if !theirs_stays {
+            drop(its_call);
+            wait_until("the end of its call", || pair.log_has(FAILED));
+        }
+        let came = link(our_call, &pair.id, own).read(&mut [0; 1]);
+        assert_eq!(matches!(came, Ok(1)), !theirs_stays, "{id}: {came:?}");
+    }
+}
+
 /// The firewall of the device ends our calls. Then its own call is the only one that can work.
 #[test]
 fn after_a_failed_call_the_device_may_call_at_once() {
@@ -727,8 +750,10 @@ fn link(
     mut call: TcpStream,
     id: &str,
     (cert, key): (CertificateDer<'static>, PrivateKeyDer<'static>),
-) -> impl Sized + use<> {
+) -> impl Read + use<> {
     call.set_nonblocking(false).expect("blocking");
+    call.set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("read timeout");
     let mut byte = [0; 1];
     while byte != *b"\n" {
         call.read_exact(&mut byte).expect("the daemon's identity");

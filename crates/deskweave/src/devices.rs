@@ -13,6 +13,7 @@ use tokio::sync::OwnedSemaphorePermit;
 use tokio::sync::mpsc::{UnboundedSender, WeakUnboundedSender};
 use tokio::sync::{Notify, oneshot, watch};
 
+use crate::calls::Calls;
 use crate::changes::{self, Changes};
 use crate::colour::{self, Colour};
 use crate::features::{self, COMPUTERS, Features};
@@ -272,12 +273,9 @@ pub struct Registry {
     known_ip_limiter: RateLimiter<IpAddr>,
     pub device_id_limiter: RateLimiter<Claim>,
     pub announced_calls: AnnouncedCalls,
-    /// Our own calls that have not failed.
-    pub our_calls: RateLimiter<Claim>,
-    /// Those of them that did not say whom they are for.
-    pub our_unnamed_calls: RateLimiter<Claim>,
-    /// Only calls from the device, and of these not the refused half of two crossed calls. The one
-    /// above also counts our calls to it.
+    pub calls: Calls,
+    /// Only calls from the device, and of these not the refused half of two crossed calls. `device_id_limiter`
+    /// also counts our calls to it.
     pub incoming_id_limiter: RateLimiter<Claim>,
     pub pair_failures: PairFailures,
     /// Our requests to be called back that no link has followed: the same limit is good for them.
@@ -359,8 +357,7 @@ impl Registry {
             known_ip_limiter: RateLimiter::new(),
             device_id_limiter: RateLimiter::new(),
             announced_calls: AnnouncedCalls::default(),
-            our_calls: RateLimiter::new(),
-            our_unnamed_calls: RateLimiter::new(),
+            calls: Calls::default(),
             incoming_id_limiter: RateLimiter::new(),
             pair_failures: PairFailures::new(),
             call_backs: PairFailures::new(),
