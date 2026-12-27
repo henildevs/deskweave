@@ -1,0 +1,864 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! See the other screen (`docs/plan/11-screen.md`): who asks, who answers, and the sign while somebody looks. One session
+//! at a time, in one direction. The picture itself is the work of another program, tied to this one by a line.
+
+mod clock;
+mod media;
+pub mod start;
+#[cfg(test)]
+mod tests;
+
+use std::cell::{OnceCell, RefCell};
+use std::net::UdpSocket;
+use std::rc::Rc;
+use std::time::Duration;
+
+use deskweave_core::ipc::{ErrorCode, ScreenEnd, ScreenNow, ScreenStatus};
+use deskweave_core::screen_line::{ENDS, FromMedia, ToMedia, VERSION, Words, is_base64};
+use log::{debug, info};
+use serde_json::{Map, Value};
+use tokio::sync::Notify;
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
+
+use crate::changes::{self, Changes};
+use crate::devices::{Registry, ScreenEvent};
+use crate::features::{self, Refusal};
+use crate::few::FewMap;
+use crate::json::json;
+use crate::packet::{
+    PAYLOAD_PORT_MAX, PAYLOAD_PORT_MIN, Packet, TYPE_SCREEN_LOOK, TYPE_SCREEN_SHOW,
+};
+use crate::saving::Saving;
+use crate::task::{self, Boxed};
+use media::Media;
+use start::{NotThere, Role, Started};
+
+/// "asking" comes at once, so without it nobody is there.
+const ANSWERS: Duration = Duration::from_secs(5);
+/// The app may start first.
+const APP_OPENS: Duration = Duration::from_secs(10);
+/// Somebody has to read and decide.
+const QUESTION: Duration = Duration::from_secs(30);
+/// A press that was meant for what stood there before does not count.
+const TOO_EARLY: Duration = Duration::from_millis(500);
+/// The program names its key.
+const STARTS: Duration = Duration::from_secs(5);
+/// The two programs find each other.
+const CONNECTS: Duration = Duration::from_secs(10);
+/// The desktop or macOS asks, too, and somebody has to look for the answer.
+const DESKTOP: Duration = Duration::from_secs(60);
+/// All of the above at the other computer, before its yes.
+const WAITS: Duration = Duration::from_secs(50);
+/// After a no the next question waits so long, and each time twice as long.
+const AFTER_NO: Duration = Duration::from_secs(60);
+/// After a question that ended by itself. Who asks can do that, too, so many of them have to stop as well.
+const AFTER_END: Duration = Duration::from_secs(5);
+const LONGEST_REST: Duration = Duration::from_secs(3600);
+/// Both a key of P-256 with its frame and one for the curves of tomorrow fit.
+const MAX_KEY: usize = 200;
+/// Why there is no picture: what who is seen says before a yes, next to [`ENDS`].
+const NOES: [&str; 5] = ["no", "busy", "locked", "off", "no_sign"];
+
+/// What the service has to do here for a session.
+pub trait Desk {
+    fn app_is_open(&self) -> bool;
+    fn icon_is_shown(&self) -> bool;
+    /// Or brings it to the front.
+    fn open_app(&self);
+    /// While it holds, no other computer uses this one. Done when that counts.
+    fn hold_mouse(&self, on: bool) -> Boxed<()>;
+}
+
+/// [`start::start`], or what a test puts there.
+pub type Start = Box<dyn Fn(Role, UdpSocket) -> Result<Started, NotThere>>;
+
+pub enum Answer {
+    Once,
+    Always,
+    No,
+}
+
+/// What the app gives for the view that opens here.
+pub struct View {
+    pub scale: f64,
+    pub words: Words,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Stage {
+    /// We ask. Nothing came back yet.
+    Asked,
+    /// Somebody there has to answer.
+    Waits,
+    /// It may always look, but without a sign it does not begin.
+    NoSign,
+    /// `held`: no other computer can answer. `shown`: since when people see it.
+    Question { held: bool, shown: Option<Instant> },
+    /// The program starts.
+    Starts,
+    /// The two programs look for each other.
+    Connects,
+    /// They are connected.
+    On,
+    /// It is over, but the program is not gone.
+    Ends,
+}
+
+struct Session {
+    /// Given by who looks.
+    number: u64,
+    device: String,
+    /// The other one sees this screen, or wants to.
+    shows: bool,
+    /// Its link when it began. With another one it is over.
+    link: Option<u64>,
+    stage: Stage,
+    /// Until then the next thing has to happen.
+    limit: Option<Instant>,
+    always: bool,
+    /// The highest version that both know.
+    version: u32,
+    /// The time on the clock when it was allowed here.
+    since: Option<String>,
+    view: Option<View>,
+    /// The port and the key of the other program.
+    other: Option<(u16, String)>,
+    port: u16,
+    media: Option<Media>,
+}
+
+/// So long nobody is asked again.
+struct Rest {
+    until: Instant,
+    time: Duration,
+}
+
+#[derive(Default)]
+struct State {
+    now: Option<Session>,
+    last: Option<ScreenEnd>,
+    /// The number of our newest attempt.
+    number: u64,
+    /// The newest attempt of each device on its link.
+    heard: FewMap<String, u64>,
+    rests: FewMap<String, Rest>,
+    /// Of the newest program.
+    program: Option<JoinHandle<()>>,
+}
+
+pub struct Screen {
+    registry: Rc<RefCell<Registry>>,
+    changes: Changes,
+    start: Start,
+    desk: OnceCell<Box<dyn Desk>>,
+    state: RefCell<State>,
+    /// The limit or the sign may be another one now.
+    again: Notify,
+    events: RefCell<Option<UnboundedReceiver<ScreenEvent>>>,
+}
+
+fn refuse(why: &'static str, text: &str) -> Refusal {
+    Refusal(ErrorCode::BadState, text.to_owned(), Some(why))
+}
+
+fn after(time: Duration) -> Option<Instant> {
+    Some(Instant::now() + time)
+}
+
+/// What the other computer or the program says, if we know it.
+fn known(why: &str) -> &'static str {
+    let all = NOES.into_iter().chain(ENDS);
+    all.into_iter()
+        .find(|name| *name == why)
+        .unwrap_or("broken")
+}
+
+fn link_id(registry: &Registry, device: &str) -> Option<u64> {
+    let device = registry.devices.get(device)?;
+    device.link.as_ref().map(|link| link.id)
+}
+
+/// The first free port of those that the firewall lets in for files.
+fn open_socket(registry: &Registry, device: &str, packet_type: &str) -> Option<(UdpSocket, u16)> {
+    let ip = registry.link_for(device, packet_type)?.ours.ip();
+    let mut ports = PAYLOAD_PORT_MIN..=PAYLOAD_PORT_MAX;
+    ports.find_map(|port| Some((UdpSocket::bind((ip, port)).ok()?, port)))
+}
+
+impl Session {
+    fn new(number: u64, device: &str, shows: bool, stage: Stage, limit: Duration) -> Self {
+        Self {
+            number,
+            device: device.to_owned(),
+            shows,
+            link: None,
+            stage,
+            limit: after(limit),
+            always: false,
+            version: VERSION,
+            since: None,
+            view: None,
+            other: None,
+            port: 0,
+            media: None,
+        }
+    }
+
+    fn go(&mut self, stage: Stage, limit: Option<Duration>) {
+        self.stage = stage;
+        self.limit = limit.and_then(after);
+    }
+
+    /// Before our yes, or theirs.
+    fn is_asked(&self) -> bool {
+        matches!(
+            self.stage,
+            Stage::Asked | Stage::Waits | Stage::NoSign | Stage::Question { .. } | Stage::Starts
+        )
+    }
+
+    fn tell(&self, message: ToMedia) {
+        if let Some(media) = &self.media {
+            media.tell(message);
+        }
+    }
+}
+
+impl State {
+    /// The session of this number with this device, unless it is over.
+    fn session(&mut self, device: &str, number: u64, shows: bool) -> Option<&mut Session> {
+        let now = self.now.as_mut();
+        now.filter(|s| {
+            s.device == device && s.number == number && s.shows == shows && s.stage != Stage::Ends
+        })
+    }
+
+    /// The seconds until this device may ask again.
+    fn rests(&self, device: &str) -> Option<u64> {
+        let left = self.rests.get(device)?.until - Instant::now();
+        (!left.is_zero()).then_some((left + Duration::from_millis(999)).as_secs())
+    }
+
+    fn rest(&mut self, device: &str, least: Duration) {
+        let now = Instant::now();
+        let before = self.rests.get(device);
+        let before = before.filter(|rest| now < rest.until + LONGEST_REST);
+        let time = before.map_or(least, |rest| (rest.time * 2).max(least));
+        let time = time.min(LONGEST_REST);
+        let until = now + time;
+        self.rests.insert(device.to_owned(), Rest { until, time });
+    }
+}
+
+impl Screen {
+    pub fn new(registry: &Rc<RefCell<Registry>>, start: Start) -> Rc<Self> {
+        let (tx, events) = unbounded_channel();
+        registry.borrow_mut().set_screen_tx(tx);
+        let changes = registry.borrow().changes.clone();
+        Rc::new(Self {
+            registry: Rc::clone(registry),
+            changes,
+            start,
+            desk: OnceCell::new(),
+            state: RefCell::default(),
+            again: Notify::new(),
+            events: RefCell::new(Some(events)),
+        })
+    }
+
+    pub fn run(self: &Rc<Self>, desk: Box<dyn Desk>) {
+        let _ = self.desk.set(desk);
+        let Some(mut events) = self.events.take() else {
+            return;
+        };
+        let screen = Rc::clone(self);
+        task::spawn(async move {
+            loop {
+                let limit = screen.state.borrow().now.as_ref().and_then(|s| s.limit);
+                tokio::select! {
+                    event = events.recv() => match event {
+                        Some(ScreenEvent::Packet(device, packet)) => screen.on_packet(&device, &packet),
+                        Some(ScreenEvent::Link(device)) => screen.on_link(&device),
+                        None => return,
+                    },
+                    () = screen.again.notified() => {}
+                    () = task::wait_deadline(limit.map(Instant::into_std)) => screen.on_limit(),
+                }
+                screen.look_at_sign();
+            }
+        });
+    }
+
+    fn desk(&self) -> &dyn Desk {
+        &**self.desk.get().expect("it runs")
+    }
+
+    /// The app is open or closed, or the icon is seen or not.
+    pub fn sign_changed(&self) {
+        self.again.notify_one();
+    }
+
+    fn changed(&self) {
+        self.changes.mark(changes::SCREEN);
+        self.again.notify_one();
+    }
+
+    pub fn status(&self) -> ScreenStatus {
+        let state = self.state.borrow();
+        let now = state.now.as_ref().map(|s| ScreenNow {
+            number: s.number,
+            device: s.device.clone(),
+            shows: s.shows,
+            stage: match s.stage {
+                Stage::Asked => "asked",
+                Stage::Waits => "waits",
+                Stage::Question { held: true, .. } => "question",
+                Stage::NoSign | Stage::Question { .. } | Stage::Starts | Stage::Connects => {
+                    "starts"
+                }
+                Stage::On => "on",
+                Stage::Ends => "ends",
+            }
+            .to_owned(),
+            since: s.since.clone(),
+            leave_open: s.shows && !self.desk().icon_is_shown(),
+        });
+        let last = state.last.clone();
+        ScreenStatus { now, last }
+    }
+
+    /// Who sees this screen, and since when.
+    pub fn seen_by(&self) -> Option<(String, String)> {
+        let state = self.state.borrow();
+        let now = state.now.as_ref().filter(|s| s.shows)?;
+        Some((now.device.clone(), now.since.clone()?))
+    }
+
+    fn send(&self, session: &Session, what: &str, body: &[(&str, Value)]) -> bool {
+        let packet_type = if session.shows {
+            TYPE_SCREEN_SHOW
+        } else {
+            TYPE_SCREEN_LOOK
+        };
+        self.send_as(packet_type, &session.device, session.number, what, body)
+    }
+
+    fn send_as(
+        &self,
+        t: &str,
+        device: &str,
+        number: u64,
+        what: &str,
+        body: &[(&str, Value)],
+    ) -> bool {
+        let body = body.iter().map(|(name, v)| ((*name).to_owned(), v.clone()));
+        let packet = Packet::screen(t, what, number, body.collect::<Map<_, _>>());
+        let registry = self.registry.borrow();
+        registry.send_to_peer_if_capable(device, &packet)
+    }
+
+    /// This computer wants to see the screen of `device`.
+    pub fn ask(&self, device: &str, view: View) -> Result<(), Refusal> {
+        {
+            let registry = self.registry.borrow();
+            let name = registry.shown_name(device).unwrap_or(device);
+            if !registry.allows(device, features::SCREEN_SHOW) {
+                let text = format!(
+                    "{name} is not asked for its screen. To allow it, type:  \
+                     deskweave allow {device} {}",
+                    features::SCREEN_SHOW
+                );
+                return Err(refuse("not_allowed", &text));
+            }
+            if !registry.has_link(device) {
+                return Err(refuse("not_connected", &format!("{name} is not connected")));
+            }
+            if !registry.peer_accepts_packet(device, TYPE_SCREEN_LOOK) {
+                let text = format!("{name} does not allow it, or has an older Weave");
+                return Err(refuse("not_there", &text));
+            }
+        }
+        let mut state = self.state.borrow_mut();
+        if state.now.is_some() {
+            return Err(refuse("busy", "one screen at a time"));
+        }
+        state.number += 1;
+        let mut session = Session::new(state.number, device, false, Stage::Asked, ANSWERS);
+        session.view = Some(view);
+        session.link = link_id(&self.registry.borrow(), device);
+        if !self.send(&session, "ask", &[("version", json!(VERSION))]) {
+            return Err(refuse("not_connected", "it is not connected any more"));
+        }
+        (state.now, state.last) = (Some(session), None);
+        drop(state);
+        self.changed();
+        Ok(())
+    }
+
+    fn on_packet(self: &Rc<Self>, device: &str, packet: &Packet) {
+        let Some(number) = packet.body.get("number").and_then(Value::as_u64) else {
+            return debug!("screen: a packet without a number from {device}");
+        };
+        let shows = packet.packet_type == TYPE_SCREEN_LOOK;
+        let what = packet.body_str("do").unwrap_or_default();
+        if shows && what == "ask" {
+            return self.on_ask(device, number, packet);
+        }
+        let mut state = self.state.borrow_mut();
+        let Some(session) = state.session(device, number, shows) else {
+            return debug!("screen: {what} from {device} comes too late");
+        };
+        let field = |name| packet.body.get(name).and_then(Value::as_u64);
+        match (what, session.stage) {
+            ("asking", Stage::Asked) => {
+                let version = field("version").and_then(|v| u32::try_from(v).ok());
+                session.version = version.unwrap_or(0).min(VERSION);
+                session.go(Stage::Waits, Some(WAITS));
+                let is_new_enough = session.version > 0;
+                drop(state);
+                if !is_new_enough {
+                    self.end("version", true);
+                }
+                self.changed();
+            }
+            ("yes", Stage::Waits) | ("key", Stage::Connects) if session.other.is_none() => {
+                let port = field("port").and_then(|p| u16::try_from(p).ok());
+                let key = packet.body_str("key").filter(|key| is_key(key));
+                let (Some(port @ 1..), Some(key)) = (port, key) else {
+                    drop(state);
+                    return self.end("broken", true);
+                };
+                session.other = Some((port, key.to_owned()));
+                if shows {
+                    self.name_the_other(session);
+                } else {
+                    drop(state);
+                    self.begin(Role::View);
+                }
+            }
+            ("no" | "end", _) => {
+                let why = known(packet.body_str("why").unwrap_or_default());
+                let again = field("again").filter(|_| !shows);
+                drop(state);
+                self.end(why, false);
+                if let Some(last) = &mut self.state.borrow_mut().last {
+                    last.again = again;
+                }
+            }
+            _ => {
+                drop(state);
+                self.end("broken", true);
+            }
+        }
+    }
+
+    /// `device` wants to see this screen.
+    fn on_ask(self: &Rc<Self>, device: &str, number: u64, packet: &Packet) {
+        let no = |why: &str, more: &[(&str, Value)]| {
+            let body = [&[("why", json!(why))][..], more].concat();
+            self.send_as(TYPE_SCREEN_SHOW, device, number, "no", &body);
+        };
+        let mut state = self.state.borrow_mut();
+        if number <= state.heard.get(device).copied().unwrap_or(0) {
+            return debug!("screen: an old question from {device}");
+        }
+        state.heard.insert(device.to_owned(), number);
+        if let Some(now) = &state.now {
+            // Both asked at the same moment. The other one decides in the same way.
+            if now.stage != Stage::Asked || now.device != device {
+                return no("busy", &[]);
+            }
+            if *self.registry.borrow().our_id < *device {
+                return;
+            }
+            state.now = None;
+        }
+        if let Some(again) = state.rests(device) {
+            return no("no", &[("again", json!(again))]);
+        }
+        let version = packet.body.get("version").and_then(Value::as_u64);
+        if version.unwrap_or(0) == 0 {
+            return no("broken", &[]);
+        }
+        let always = (self.registry.borrow().trust.get(device)).is_some_and(|d| d.always_sees);
+        let stage = if always {
+            Stage::NoSign
+        } else {
+            Stage::Question {
+                held: false,
+                shown: None,
+            }
+        };
+        let mut session = Session::new(number, device, true, stage, APP_OPENS);
+        session.always = always;
+        session.link = link_id(&self.registry.borrow(), device);
+        self.send(&session, "asking", &[("version", json!(VERSION))]);
+        (state.now, state.last) = (Some(session), None);
+        drop(state);
+        info!("screen: {device} wants to see this screen");
+        let has_sign = self.desk().icon_is_shown() || self.desk().app_is_open();
+        if !always || !has_sign {
+            self.desk().open_app();
+        }
+        self.hold(number);
+        self.changed();
+    }
+
+    /// Who asks must not answer itself, so its mouse waits, as that of all others.
+    fn hold(self: &Rc<Self>, number: u64) {
+        let (screen, holds) = (Rc::clone(self), self.desk().hold_mouse(true));
+        task::spawn(async move {
+            holds.await;
+            if let Some(session) = &mut screen.state.borrow_mut().now
+                && session.number == number
+                && let Stage::Question { held, .. } = &mut session.stage
+            {
+                *held = true;
+            }
+            screen.changed();
+        });
+    }
+
+    fn let_go(&self) {
+        task::spawn(self.desk().hold_mouse(false));
+    }
+
+    /// The question is on the screen.
+    pub fn shown(&self, number: u64) {
+        if let Some(session) = &mut self.state.borrow_mut().now
+            && session.number == number
+            && let Stage::Question {
+                held: true,
+                shown: shown @ None,
+            } = &mut session.stage
+        {
+            *shown = Some(Instant::now());
+            session.limit = after(QUESTION);
+        }
+        self.again.notify_one();
+    }
+
+    /// Of a person at this computer. Gives back what is still to be saved.
+    pub fn answer(
+        self: &Rc<Self>,
+        number: u64,
+        answer: &Answer,
+    ) -> Result<Option<Saving>, Refusal> {
+        let device = {
+            let mut state = self.state.borrow_mut();
+            let session = state.now.as_mut().filter(|s| s.number == number);
+            let Some((session, Stage::Question { shown, .. })) = session.map(|s| {
+                let stage = s.stage;
+                (s, stage)
+            }) else {
+                return Err(refuse("over", "nobody asks any more"));
+            };
+            if shown.is_none_or(|at| at.elapsed() < TOO_EARLY) {
+                return Err(refuse("too_early", "the question has just come"));
+            }
+            session.always = matches!(answer, Answer::Always);
+            session.device.clone()
+        };
+        if matches!(answer, Answer::No) {
+            self.end("no", true);
+            return Ok(None);
+        }
+        self.state.borrow_mut().rests.remove(&device);
+        let mut saving = None;
+        if matches!(answer, Answer::Always) {
+            saving = self.registry.borrow_mut().trust.set_always(&device, true);
+            self.changes.mark(changes::DEVICES);
+        }
+        self.begin(Role::Show);
+        Ok(saving)
+    }
+
+    /// It is allowed, on both sides for `View`: the program can start.
+    fn begin(self: &Rc<Self>, role: Role) {
+        let is_started = {
+            let mut state = self.state.borrow_mut();
+            let Some(session) = &mut state.now else {
+                return;
+            };
+            if role == Role::Show {
+                session.since = Some(clock::now());
+            }
+            session.go(Stage::Starts, Some(STARTS));
+            let started = self.start_program(role, session);
+            started.map(|program| state.program = Some(program))
+        };
+        // The sign stands before anything can be seen.
+        self.changed();
+        if is_started.is_err() {
+            self.end("nothing_to_show", true);
+        }
+    }
+
+    fn start_program(
+        self: &Rc<Self>,
+        role: Role,
+        session: &mut Session,
+    ) -> Result<JoinHandle<()>, NotThere> {
+        let registry = self.registry.borrow();
+        let packet_type = if session.shows {
+            TYPE_SCREEN_SHOW
+        } else {
+            TYPE_SCREEN_LOOK
+        };
+        let device = registry.trust.get(&session.device).ok_or(NotThere)?;
+        let socket = open_socket(&registry, &session.device, packet_type);
+        let (socket, port) = socket.ok_or(NotThere)?;
+        let started = (self.start)(role, socket)?;
+        session.port = port;
+        let socket = started.socket.clone();
+        let first = match session.view.take() {
+            Some(View { scale, words }) => ToMedia::View {
+                name: device.shown_name().to_owned(),
+                colour: device.shown_colour().unwrap_or_default().to_owned(),
+                scale,
+                words,
+                socket,
+            },
+            None => ToMedia::Show {
+                always: session.always,
+                socket,
+            },
+        };
+        let (media, program) = media::tie(self, session.number, started);
+        media.tell(first);
+        session.media = Some(media);
+        Ok(program)
+    }
+
+    /// The program hears where the other end is, and which key it has.
+    fn name_the_other(&self, session: &Session) {
+        let registry = self.registry.borrow();
+        let link = registry.devices.get(&session.device);
+        let link = link.and_then(|device| device.link.as_ref());
+        if let (Some(link), Some((port, key))) = (link, &session.other) {
+            session.tell(ToMedia::Peer {
+                address: link.addr.ip().to_canonical(),
+                port: *port,
+                key: key.clone(),
+                version: session.version,
+            });
+        }
+    }
+
+    /// A word of the program of session `number`.
+    fn on_media(self: &Rc<Self>, number: u64, message: FromMedia) {
+        let mut state = self.state.borrow_mut();
+        let session = state.now.as_mut();
+        let Some(session) = session.filter(|s| s.number == number && s.stage != Stage::Ends) else {
+            return;
+        };
+        match (message, session.stage) {
+            (FromMedia::Key { key }, Stage::Starts) if is_key(&key) => {
+                session.go(Stage::Connects, Some(CONNECTS));
+                let what = if session.shows { "yes" } else { "key" };
+                let body = [("port", json!(session.port)), ("key", json!(key))];
+                self.send(session, what, &body);
+                if !session.shows {
+                    self.name_the_other(session);
+                }
+            }
+            (FromMedia::Connected, Stage::Connects) => {
+                // Now a desktop may ask. At the other end the picture comes when it comes.
+                let limit = session.shows.then_some(DESKTOP);
+                session.go(Stage::On, limit);
+            }
+            (FromMedia::Desktop { asks }, Stage::On) if session.shows => {
+                session.limit = after(DESKTOP).filter(|_| asks);
+                drop(state);
+                if asks {
+                    self.hold(number);
+                } else {
+                    self.let_go();
+                }
+            }
+            (FromMedia::Drawing, Stage::On) => {
+                session.limit = None;
+                if session.shows {
+                    self.let_go();
+                }
+            }
+            (FromMedia::Ended { why }, _) => {
+                drop(state);
+                self.end(known(&why), true);
+            }
+            _ => {
+                drop(state);
+                self.end("broken", true);
+            }
+        }
+        self.changed();
+    }
+
+    /// The program of session `number` is gone.
+    fn program_gone(&self, number: u64) {
+        self.state
+            .borrow_mut()
+            .now
+            .take_if(|s| s.number == number && s.stage == Stage::Ends);
+        self.changed();
+    }
+
+    fn on_limit(&self) {
+        let why = match self.state.borrow().now.as_ref().map(|s| (s.stage, s.shows)) {
+            Some((Stage::Question { shown: None, .. } | Stage::NoSign, _)) => "no_sign",
+            Some((Stage::Question { .. }, _)) => "no",
+            Some((Stage::Starts, true)) => "nothing_to_show",
+            Some((Stage::Starts, false)) => "broken",
+            Some((Stage::On, _)) => "permission",
+            _ => "silent",
+        };
+        self.end(why, true);
+    }
+
+    /// Without a sign nobody sees this screen.
+    fn look_at_sign(self: &Rc<Self>) {
+        let is_open = self.desk().app_is_open();
+        let has_sign = is_open || self.desk().icon_is_shown();
+        let state = self.state.borrow();
+        let now = state.now.as_ref().filter(|s| s.shows);
+        let Some((stage, has_begun)) = now.map(|s| (s.stage, s.since.is_some())) else {
+            return;
+        };
+        drop(state);
+        match stage {
+            Stage::NoSign if has_sign => self.begin(Role::Show),
+            // Who closes the question says no.
+            Stage::Question { shown: Some(_), .. } if !is_open => self.end("no", true),
+            Stage::Ends => {}
+            _ if has_begun && !has_sign => self.end("no_sign", true),
+            _ => {}
+        }
+    }
+
+    /// A person at this computer ends it, at either side.
+    pub fn stop_session(&self, number: u64) {
+        let now = self
+            .state
+            .borrow()
+            .now
+            .as_ref()
+            .map(|s| (s.number, s.shows));
+        if let Some((_, shows)) = now.filter(|(n, _)| *n == number) {
+            self.end(if shows { "stopped" } else { "closed" }, true);
+        }
+    }
+
+    /// The one way in which a session ends. `tell`: the other computer does not know it yet.
+    fn end(&self, why: &str, tell: bool) {
+        let mut state = self.state.borrow_mut();
+        let Some(mut session) = state.now.take() else {
+            return;
+        };
+        if session.stage == Stage::Ends {
+            state.now = Some(session);
+            return;
+        }
+        info!("screen: the session with {} is over: {why}", session.device);
+        let mut again = None;
+        if session.shows && session.is_asked() && session.since.is_none() {
+            let time = if why == "no" { AFTER_NO } else { AFTER_END };
+            state.rest(&session.device, time);
+            again = state.rests(&session.device);
+        }
+        if tell {
+            let what = if session.shows && session.is_asked() {
+                "no"
+            } else {
+                "end"
+            };
+            let mut body = vec![("why", json!(why))];
+            body.extend(again.map(|again| ("again", json!(again))));
+            self.send(&session, what, &body);
+        }
+        state.last = Some(ScreenEnd {
+            number: session.number,
+            device: session.device.clone(),
+            shows: session.shows,
+            why: why.to_owned(),
+            again: None,
+        });
+        if session.shows {
+            self.let_go();
+        }
+        // Until the program is gone the sign stays.
+        if session.media.take().is_some() {
+            session.go(Stage::Ends, None);
+            state.now = Some(session);
+        }
+        drop(state);
+        self.changed();
+    }
+
+    /// It has a new link, or none, or is not paired any more.
+    fn on_link(&self, device: &str) {
+        let mut state = self.state.borrow_mut();
+        state.heard.remove(device);
+        let now = state.now.as_ref().filter(|s| s.device == device);
+        let now = now.map(|session| (session.shows, session.link));
+        // It came back, and only its new lists say why it went.
+        let last = state.last.as_mut();
+        let last = last.filter(|last| last.device == device && last.why == "lost" && !last.shows);
+        let why = self.why_lost(device, now.is_some_and(|(shows, _)| shows));
+        let link = link_id(&self.registry.borrow(), device);
+        // The news of the link that it began with can come after it.
+        let is_over = now.is_some_and(|(_, began)| began != link || why != "lost");
+        if now.is_none()
+            && let Some(last) = last
+        {
+            why.clone_into(&mut last.why);
+            self.changes.mark(changes::SCREEN);
+        }
+        if why == "unpaired" {
+            state.rests.remove(device);
+        }
+        drop(state);
+        if is_over {
+            self.end(why, false);
+        }
+    }
+
+    /// Why nobody sees the screen any more, now that the link of `device` is another one.
+    fn why_lost(&self, device: &str, shows: bool) -> &'static str {
+        let registry = self.registry.borrow();
+        let right = if shows {
+            features::SCREEN_LOOK
+        } else {
+            features::SCREEN_SHOW
+        };
+        if registry.trust.get(device).is_none() {
+            "unpaired"
+        } else if registry.features.is_paused() {
+            "off"
+        } else if !registry.allows(device, right) {
+            "forbidden"
+        } else if !shows
+            && registry.has_link(device)
+            && !registry.peer_accepts_packet(device, TYPE_SCREEN_LOOK)
+        {
+            "not_there"
+        } else {
+            "lost"
+        }
+    }
+
+    /// The service stops. Nothing goes on that takes a picture.
+    pub async fn stop(&self) {
+        self.end("closed", true);
+        let program = self.state.borrow_mut().program.take();
+        if let Some(program) = program {
+            let _ = program.await;
+        }
+    }
+}
+
+fn is_key(key: &str) -> bool {
+    (1..=MAX_KEY).contains(&key.len()) && is_base64(key)
+}

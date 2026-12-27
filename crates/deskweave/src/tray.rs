@@ -64,6 +64,8 @@ pub fn start(app: &Rc<AppState>, shutdown: &Rc<Notify>, is_test: bool) -> Option
             let mut view = view(&app);
             if view.is_none() {
                 app.tray.shown.set(None); // when it is on again, there is a new answer
+                #[cfg(feature = "screen")]
+                app.screen.sign_changed();
             }
             #[cfg(not(target_os = "macos"))]
             look_who_is_here(&app, view.as_mut(), away);
@@ -72,6 +74,8 @@ pub fn start(app: &Rc<AppState>, shutdown: &Rc<Notify>, is_test: bool) -> Option
         let shown = |shown| {
             if app.tray.shown.replace(Some(shown)) != Some(shown) {
                 changes.mark(changes::SETTINGS);
+                #[cfg(feature = "screen")]
+                app.screen.sign_changed();
             }
         };
         icon::run(&changes, view, press, stops, shown, wait).await;
@@ -284,7 +288,7 @@ fn window_program() -> Option<PathBuf> {
     program.is_file().then_some(program)
 }
 
-fn open_window(app: &Rc<AppState>) {
+pub fn open_window(app: &Rc<AppState>) {
     #[cfg(target_os = "macos")]
     if let Some(open) = window_program().and_then(|program| double_click(&program)) {
         start_window(app, open);

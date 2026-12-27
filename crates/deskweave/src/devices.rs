@@ -323,7 +323,7 @@ pub struct Registry {
     /// asked or paired, so strangers cannot fill it.
     may_believe: Vec<(String, Vec<u8>)>,
     our_spki: Vec<u8>,
-    our_id: String,
+    pub(crate) our_id: String,
     clipboard_tx: Option<UnboundedSender<ClipboardEvent>>,
     /// Only while receiving or sending files is on.
     files_tx: Option<UnboundedSender<FilesEvent>>,
@@ -1394,6 +1394,9 @@ impl Registry {
                 entry["ownColour"] = json!(true);
             }
             entry["mac"] = json!(device.is_mac);
+            if device.always_sees {
+                entry["screenAlways"] = json!(true);
+            }
             entry["pairedAt"] = json!(device.paired_at);
             entry["lastSeen"] = json!(device.last_seen);
         }

@@ -12,13 +12,15 @@ use tokio::sync::{Notify, watch};
 
 use crate::json::json;
 
-pub const TOPICS: [&str; 6] = [
+pub const TOPICS: [&str; 6 + cfg!(feature = "screen") as usize] = [
     "devices",
     "files",
     "clipboard",
     "kvm",
     "notifications",
     "settings",
+    #[cfg(feature = "screen")]
+    "screen",
 ];
 pub const DEVICES: usize = 0;
 pub const FILES: usize = 1;
@@ -26,6 +28,8 @@ pub const CLIPBOARD: usize = 2;
 pub const KVM: usize = 3;
 pub const NOTIFICATIONS: usize = 4;
 pub const SETTINGS: usize = 5;
+#[cfg(feature = "screen")]
+pub const SCREEN: usize = 6;
 
 /// So a transfer costs at most four lines a second.
 const PAUSE: Duration = Duration::from_millis(250);
@@ -126,8 +130,7 @@ mod tests {
             }
             let mut lines = BufReader::new(theirs).lines();
             let mut line = async || lines.next_line().await.expect("read").expect("a line");
-            let all =
-                r#"{"changed":["devices","files","clipboard","kvm","notifications","settings"]}"#;
+            let all = json!({ "changed": TOPICS }).to_string();
             assert_eq!(line().await, all);
             assert_eq!(line().await, r#"{"changed":["files","kvm"]}"#);
             assert!(timeout(3 * PAUSE, line()).await.is_err(), "a third line");

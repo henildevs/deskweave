@@ -291,6 +291,27 @@ impl TrustStore {
         Some(self.write(device, Turn::First))
     }
 
+    /// Whether this device sees the screen here without a question. `None`: that is so already, or it is not paired.
+    #[cfg(feature = "screen")]
+    pub fn set_always(&mut self, device_id: &str, on: bool) -> Option<Saving> {
+        let device = self.devices.get_mut(device_id)?;
+        if device.always_sees == on {
+            return None;
+        }
+        device.always_sees = on;
+        let device = self.devices.get(device_id)?;
+        Some(self.write(device, Turn::First))
+    }
+
+    /// While everything is off, or the administrator has locked it: then somebody has to answer again after that.
+    #[cfg(feature = "screen")]
+    pub fn forget_always(&mut self) -> Vec<Saving> {
+        let ids: Vec<String> = self.devices.keys().cloned().collect();
+        ids.iter()
+            .filter_map(|id| self.set_always(id, false))
+            .collect()
+    }
+
     /// It was here until now. Only in memory: a device that leaves must not wait for the disk.
     pub fn seen(&mut self, device_id: &str) {
         if let Some(device) = self.devices.get_mut(device_id) {

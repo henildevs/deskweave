@@ -85,6 +85,8 @@ pub struct AppState {
     pub kvm: Result<KvmService, Refusal>,
     #[cfg(feature = "notifications")]
     pub payload_limits: PayloadLimits,
+    #[cfg(feature = "screen")]
+    pub screen: Rc<crate::screen::Screen>,
 }
 
 pub fn current_targets(app: &AppState) -> Vec<SocketAddr> {
@@ -330,13 +332,18 @@ pub async fn set_paused(app: &Rc<AppState>, paused: bool) -> Result<Option<Reaso
         let config = store();
         let saving = paused.then(|| save_section(&app.config_dir, &config, "paused"));
         app.features.store(config);
+        #[cfg(feature = "screen")]
+        let forgets = paused.then(|| _registry.trust.forget_always());
         // If it is on again before the modules hear of it, what was copied meanwhile must not go out.
         #[cfg(feature = "clipboard")]
         {
             app.clipboard.forget();
             _registry.changes.mark(changes::CLIPBOARD);
         }
-        saving.into_iter().collect()
+        let savings = saving.into_iter();
+        #[cfg(feature = "screen")]
+        let savings = savings.chain(forgets.into_iter().flatten());
+        savings.collect()
     };
     if !paused {
         app.missing.borrow_mut().go_on(Instant::now());
@@ -346,7 +353,7 @@ pub async fn set_paused(app: &Rc<AppState>, paused: bool) -> Result<Option<Reaso
 }
 
 /// What cannot be saved is not turned on. Turning off works, with a warning.
-fn not_saved(turns_on: bool, error: &std::io::Error) -> Result<Reason, Refusal> {
+pub fn not_saved(turns_on: bool, error: &std::io::Error) -> Result<Reason, Refusal> {
     if turns_on {
         let msg = format!("cannot save it: {error}");
         return Err(Refusal(ErrorCode::BadState, msg, Some("not_saved")));

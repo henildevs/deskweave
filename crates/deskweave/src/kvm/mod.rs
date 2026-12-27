@@ -145,6 +145,9 @@ pub enum KvmCtl {
     },
     /// The user wants the pointer back.
     GoHome,
+    /// See [`service::KvmService::hold`].
+    #[cfg(feature = "screen")]
+    Hold(bool, oneshot::Sender<()>),
     /// The backend that [`KvmManager::start_receiving`] opened in the background.
     BackendOpened(Backend),
     /// The desktop ended the control, or refused it. Whether it is locked, if that can be told.
@@ -565,6 +568,9 @@ type FirstCrossing = Box<dyn FnOnce(&str)>;
 /// backend that injects, and the capture ([`sending`]).
 pub struct KvmManager {
     receive: bool,
+    /// Somebody here has to answer who may see this screen. Until then nobody comes in: it could be the one who asks.
+    #[cfg(feature = "screen")]
+    held: bool,
     /// See [`KvmConfig::swaps`].
     swaps: Vec<String>,
     backend: Backend,
@@ -614,6 +620,8 @@ impl KvmManager {
     pub fn new(ctl_tx: UnboundedSender<KvmCtl>, changes: Changes) -> Self {
         Self {
             receive: false,
+            #[cfg(feature = "screen")]
+            held: false,
             swaps: Vec::new(),
             backend: Backend::none("receive off"),
             opening: false,
@@ -714,6 +722,15 @@ impl KvmManager {
                 self.waiting.push(reply);
             }
             KvmCtl::GoHome => self.go_home("the user asked for it", None).await,
+            #[cfg(feature = "screen")]
+            KvmCtl::Hold(on, reply) => {
+                self.held = on;
+                if on {
+                    self.end_visits().await;
+                    self.check_driven().await;
+                }
+                let _ = reply.send(());
+            }
             KvmCtl::BackendOpened(backend) => {
                 self.on_backend_opened(backend).await;
                 #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
@@ -847,14 +864,19 @@ impl KvmManager {
         self.receive = false;
         #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
         self.not_again();
+        self.end_visits().await;
+        self.close_backend("receive off".to_owned()).await;
+        self.check_driven().await;
+    }
+
+    /// Nobody uses this computer any more, and nothing stays pressed.
+    async fn end_visits(&mut self) {
         // What waits for a desktop that hangs is not typed after the right was taken away.
         self.backend.forget_waiting();
         let ops = self.end_sessions();
         self.apply_ops(&ops).await;
         self.give_release().await;
         self.lets_go_at_home().await;
-        self.close_backend("receive off".to_owned()).await;
-        self.check_driven().await;
     }
 
     /// The daemon stops.
@@ -971,6 +993,14 @@ impl KvmManager {
     #[expect(clippy::too_many_lines, reason = "one arm for each kind of packet")]
     pub async fn handle_packet(&mut self, device_id: &str, pkt: Packet, at: Instant) {
         if self.on_driven_packet(device_id, &pkt).await {
+            return;
+        }
+        // Before a desktop is asked for its permission, too.
+        #[cfg(feature = "screen")]
+        if self.held && pkt.packet_type == packet::TYPE_KVM_ENTER {
+            let (no, route) = (packet::TYPE_KVM_RETURN, body_u32(&pkt, "route"));
+            let no = Packet::kvm(no, route.unwrap_or(0), json!({ "why": "not_now" }));
+            self.send_tls(device_id, no);
             return;
         }
         #[cfg(target_os = "macos")]
