@@ -2,7 +2,8 @@
 
 //! A made-up screen for tests: `MADE_UP=typing`, `scrolling`, `film` or `still` chooses what moves on it. With `hanging` the view
 //! stops at the first picture. With `MADE_UP_VIEW=<file>` nothing is shown: each picture is compared with the one that was
-//! sent, and the file has a line for each: its number, and how old it was in ms.
+//! sent, and the file has a line for each: its number, and how old it was in ms. Whoever is seen writes a line for each picture
+//! that is taken.
 
 use std::fs::File;
 use std::io::Write;
@@ -24,7 +25,7 @@ const HEIGHT: usize = 1080;
 const STEP: usize = 24;
 const TURN: usize = 30;
 /// For so long the display of `dark` is off.
-const DARK: Duration = Duration::from_secs(1);
+const DARK: Duration = Duration::from_secs(2);
 
 pub fn main() {
     run(|_| Ok(Box::new(MadeUp::new())), view);
@@ -52,6 +53,7 @@ struct MadeUp {
     page: Vec<u8>,
     pixels: Vec<u8>,
     changed: Vec<Rect>,
+    taken: Option<File>,
 }
 
 impl MadeUp {
@@ -82,6 +84,7 @@ impl MadeUp {
             pixels: page[..WIDTH * HEIGHT * 4].to_vec(),
             page,
             changed: vec![rect(0, 0, WIDTH, HEIGHT)],
+            taken: std::env::var_os("MADE_UP_VIEW").map(|file| File::create(file).expect("a file")),
         }
     }
 
@@ -161,6 +164,9 @@ impl Source for MadeUp {
 
     fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
         self.number += 1;
+        if let Some(file) = &mut self.taken {
+            writeln!(file, "{}", self.number).expect("room on the disk");
+        }
         match self.moves {
             Moves::Scrolling => {
                 let start = scrolled(self.number) * WIDTH * 4;
