@@ -22,11 +22,12 @@ use x11rb::protocol::shm::{self, ConnectionExt as _};
 use x11rb::protocol::xfixes::{self, ConnectionExt as _, CursorNotifyMask};
 use x11rb::protocol::xinput::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{
-    Atom, ConnectionExt as _, ImageFormat, ImageOrder, Rectangle, Screen, VisualClass, Window,
+    Atom, ChangeWindowAttributesAux, ConnectionExt as _, EventMask, ImageFormat, ImageOrder,
+    Rectangle, Screen, VisualClass, Window,
 };
 use x11rb::rust_connection::RustConnection;
 
-use crate::tiles::{Frame, LARGEST, Rect};
+use crate::tiles::{Frame, LARGEST, MOST_PIXELS, Rect};
 
 /// 100 %: X11 itself knows no other scale.
 const SCALE: u16 = 120;
@@ -138,8 +139,10 @@ impl Shared {
     }
 
     fn bytes(&self) -> &[u8] {
-        // SAFETY: the memory is there as long as `self`. The display writes only between a request and its answer, and
-        // `X11::fetch` waits for that, with `X11` borrowed so that nobody has these bytes.
+        // SAFETY: the memory is there as long as `self`. The display writes for us only between a request and its answer, and
+        // `X11::fetch` waits for that, with `X11` borrowed so that nobody has these bytes. Another program of the same
+        // display could have it write there at any time, by the number of the segment. It gains nothing: it can draw on the
+        // screen anyway, and whoever reads here takes any byte and never counts on finding the same one again.
         unsafe { std::slice::from_raw_parts(self.at.as_ptr().cast(), self.length) }
     }
 }
@@ -221,6 +224,11 @@ impl X11 {
             .or(monitors.first())
             .ok_or("no display")?;
         let (name, area) = (main.name, place(main));
+        // An older Xwayland has no such extension.
+        let words = conn.get_atom_name(name).map_err(|e| text(e.into()))?;
+        if words.reply().map_err(text)?.name.starts_with(b"XWAYLAND") {
+            return Err("this is Xwayland".into());
+        }
         let (damage, region) = (
             conn.generate_id().map_err(|e| e.to_string())?,
             conn.generate_id().map_err(|e| e.to_string())?,
@@ -230,6 +238,9 @@ impl X11 {
             let layout =
                 NotifyMask::SCREEN_CHANGE | NotifyMask::CRTC_CHANGE | NotifyMask::OUTPUT_CHANGE;
             conn.randr_select_input(root, layout)?.check()?;
+            // Of `xrandr --setmonitor` only this tells.
+            let aux = ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY);
+            conn.change_window_attributes(root, &aux)?.check()?;
             conn.xfixes_create_region(region, &[])?.check()?;
             conn.damage_create(damage, root, ReportLevel::NON_EMPTY)?
                 .check()?;
@@ -268,7 +279,10 @@ impl X11 {
     }
 
     fn fits(&self) -> bool {
-        (1..=LARGEST).contains(&self.area.width) && (1..=LARGEST).contains(&self.area.height)
+        let (width, height) = (self.area.width, self.area.height);
+        (1..=LARGEST).contains(&width)
+            && (1..=LARGEST).contains(&height)
+            && usize::from(width) * usize::from(height) <= MOST_PIXELS
     }
 
     fn stride(&self) -> usize {
@@ -316,7 +330,9 @@ impl X11 {
                 Event::DamageNotify(_) => self.changed = true,
                 Event::XinputRawMotion(_) => self.moved = true,
                 Event::XfixesCursorNotify(_) => self.new_shape = true,
-                Event::RandrScreenChangeNotify(_) | Event::RandrNotify(_) => self.layout = true,
+                Event::RandrScreenChangeNotify(_)
+                | Event::RandrNotify(_)
+                | Event::ConfigureNotify(_) => self.layout = true,
                 _ => {}
             }
         }
@@ -335,7 +351,8 @@ impl X11 {
             let resized = (area.width, area.height) != (self.area.width, self.area.height);
             if resized || (area.x, area.y) != (self.area.x, self.area.y) {
                 self.area = area;
-                self.all = true;
+                // The pointer has another place on it now.
+                (self.all, self.moved) = (true, true);
             }
             if !self.fits() {
                 return Err(End::Broken(format!("now {} x {}", area.width, area.height)));
@@ -462,6 +479,7 @@ impl X11 {
         let mut shape = None;
         if std::mem::take(&mut self.new_shape) {
             let image = self.conn.xfixes_get_cursor_image()?.reply()?;
+            // One that only gets other colours keeps its number, and is not told again.
             if self.shape.replace(image.cursor_serial) != Some(image.cursor_serial) {
                 shape = Some(small(
                     (image.width, image.height),

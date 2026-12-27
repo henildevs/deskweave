@@ -22,6 +22,10 @@ use crate::tiles::{Coder, Decoder, Offer};
 const WIDTH: u16 = 640;
 const HEIGHT: u16 = 480;
 const RED: u32 = 0xff_0000;
+const NOTHING: News = News {
+    picture: false,
+    pointer: false,
+};
 
 fn is_on(test: &str) -> bool {
     let is = std::env::var("DESKWEAVE_TEST_SCREEN").as_deref() == Ok("x11");
@@ -135,6 +139,36 @@ impl Desk {
         window
     }
 
+    /// A pointer of 16 x 16, all blue.
+    fn cursor(&self, hot_x: u16, hot_y: u16) -> u32 {
+        let id = || self.conn.generate_id().expect("id");
+        let (shape, cursor, pen) = (id(), id(), id());
+        let (conn, blue) = (&self.conn, u16::MAX);
+        conn.create_pixmap(1, shape, self.root, 16, 16)
+            .expect("shape");
+        let aux = CreateGCAux::new().foreground(1);
+        conn.create_gc(pen, shape, &aux).expect("pen");
+        let (x, y, width, height) = (0, 0, 16, 16);
+        let all = Rectangle {
+            x,
+            y,
+            width,
+            height,
+        };
+        conn.poly_fill_rectangle(shape, pen, &[all]).expect("draw");
+        conn.create_cursor(cursor, shape, shape, 0, 0, blue, 0, 0, 0, hot_x, hot_y)
+            .expect("cursor");
+        cursor
+    }
+
+    fn set_cursor(&self, window: Window, cursor: u32) {
+        let aux = ChangeWindowAttributesAux::new().cursor(cursor);
+        self.conn
+            .change_window_attributes(window, &aux)
+            .expect("set");
+        self.conn.sync().expect("sync");
+    }
+
     fn put_pointer(&self, x: i16, y: i16) {
         xtest::fake_input(&self.conn, MOTION_NOTIFY_EVENT, 0, 0, self.root, x, y, 0).expect("move");
         self.conn.sync().expect("sync");
@@ -181,6 +215,13 @@ impl Desk {
             .expect("ask")
             .check()
             .expect("monitor");
+    }
+
+    fn no_monitor(&self, name: &str) {
+        let atom = self.conn.intern_atom(false, name.as_bytes());
+        let name = atom.expect("ask").reply().expect("atom").atom;
+        let gone = randr::delete_monitor(&self.conn, self.root, name);
+        gone.expect("ask").check().expect("it was there");
     }
 
     /// Another mode for the only display, or none.
@@ -278,7 +319,7 @@ impl Both {
         Self { coder, decoder }
     }
 
-    fn step(&mut self, desk: &Desk, x11: &mut X11) -> Vec<Rect> {
+    fn send(&mut self, x11: &mut X11) -> Vec<Rect> {
         let (frame, changes) = x11.grab().expect("a picture");
         let changes = changes.to_vec();
         let mut offer = self.coder.offer(Instant::now(), frame, &changes);
@@ -292,6 +333,11 @@ impl Both {
                 .take(Instant::now(), part.bytes)
                 .expect("a good part");
         }
+        changes
+    }
+
+    fn step(&mut self, desk: &Desk, x11: &mut X11) -> Vec<Rect> {
+        let changes = self.send(x11);
         let picture = self.decoder.picture().expect("a picture");
         let area = x11.area;
         assert_eq!((picture.width, picture.height), (area.width, area.height));
@@ -364,6 +410,76 @@ fn every_change_arrives_exactly_with_and_without_shared_memory() {
     }
 }
 
+/// Somebody draws, scrolls, opens windows and moves the pointer all the time, also while a picture is fetched. When that
+/// ends, the view has the last state of everything.
+#[test]
+fn nothing_is_lost_while_somebody_draws() {
+    if !is_on("while somebody draws") {
+        return;
+    }
+    for more in [&[][..], &["-extension", "MIT-SHM"]] {
+        let desk = Desk::new(more);
+        let mut x11 = desk.look();
+        let mut both = Both::new();
+        let (mut place, mut fetched) = (None, 0);
+        let cursors = [desk.cursor(3, 5), desk.cursor(6, 7)];
+        let version = desk.conn.xfixes_query_version(5, 0).expect("ask");
+        version.reply().expect("XFixes");
+        for round in 0..30 {
+            std::thread::scope(|threads| {
+                let drawer = threads.spawn(|| {
+                    let start = Instant::now();
+                    let mut turn: u32 = round * 7919;
+                    while start.elapsed() < ms(25) {
+                        turn += 1;
+                        let (x, y) = ((turn * 37 % 600) as i16, (turn * 53 % 440) as i16);
+                        let (root, pen) = (desk.root, desk.pen);
+                        let colour = turn.wrapping_mul(0x01_0305) & 0xff_ffff;
+                        desk.fill(root, colour, x, y, 30, 20);
+                        desk.conn
+                            .copy_area(root, root, pen, 0, 9, 0, 0, WIDTH, HEIGHT - 9)
+                            .expect("scroll");
+                        let window = desk.window(turn & 0xffff, y, x % 400, 60, 40);
+                        if turn.is_multiple_of(2) {
+                            desk.conn.destroy_window(window).expect("close");
+                        }
+                        desk.set_cursor(root, cursors[turn as usize / 2 % 2]);
+                        desk.put_pointer(x, y);
+                    }
+                });
+                while !drawer.is_finished() {
+                    let news = x11.news().expect("news");
+                    if news.pointer {
+                        place = x11.pointer().expect("pointer").place;
+                    }
+                    if news.picture {
+                        both.send(&mut x11);
+                        fetched += 1;
+                    }
+                }
+            });
+            // Now all news of it are here.
+            x11.conn.sync().expect("sync");
+            while x11.news().expect("news") != NOTHING {
+                place = x11.pointer().expect("pointer").place;
+                both.send(&mut x11);
+            }
+            let picture = both.decoder.picture().expect("a picture");
+            assert!(
+                picture.pixels == colours(&desk.truth(x11.area)),
+                "round {round}"
+            );
+            let real = desk.conn.query_pointer(desk.root).expect("ask");
+            let real = real.reply().expect("pointer");
+            assert_eq!(place, Some((real.root_x as u16, real.root_y as u16)));
+            let real = desk.conn.xfixes_get_cursor_image().expect("ask");
+            let real = real.reply().expect("pointer");
+            assert_eq!(x11.shape, Some(real.cursor_serial), "round {round}");
+        }
+        println!("{fetched} pictures while somebody drew");
+    }
+}
+
 #[test]
 fn at_rest_nothing_comes() {
     if !is_on("at rest") {
@@ -376,12 +492,7 @@ fn at_rest_nothing_comes() {
     x11.grab().expect("a picture");
     x11.pointer().expect("pointer");
     // What was on its way while we fetched.
-    while x11.news().expect("news")
-        != (News {
-            picture: false,
-            pointer: false,
-        })
-    {
+    while x11.news().expect("news") != NOTHING {
         x11.grab().expect("a picture");
         x11.pointer().expect("pointer");
     }
@@ -415,33 +526,7 @@ fn the_pointer_comes_beside_the_picture() {
 
     // A window with a pointer of its own: 16 x 16, all blue, held at 3, 5.
     let window = desk.window(0, 200, 200, 50, 50);
-    let (shape, cursor) = (
-        desk.conn.generate_id().expect("id"),
-        desk.conn.generate_id().expect("id"),
-    );
-    let pen = desk.conn.generate_id().expect("id");
-    desk.conn
-        .create_pixmap(1, shape, desk.root, 16, 16)
-        .expect("shape");
-    let aux = CreateGCAux::new().foreground(1);
-    desk.conn.create_gc(pen, shape, &aux).expect("pen");
-    let all = Rectangle {
-        x: 0,
-        y: 0,
-        width: 16,
-        height: 16,
-    };
-    desk.conn
-        .poly_fill_rectangle(shape, pen, &[all])
-        .expect("draw");
-    let blue = (0, 0, u16::MAX);
-    desk.conn
-        .create_cursor(cursor, shape, shape, blue.0, blue.1, blue.2, 0, 0, 0, 3, 5)
-        .expect("cursor");
-    let aux = x11rb::protocol::xproto::ChangeWindowAttributesAux::new().cursor(cursor);
-    desk.conn
-        .change_window_attributes(window, &aux)
-        .expect("set");
+    desk.set_cursor(window, desk.cursor(3, 5));
     desk.put_pointer(220, 220);
     let end = Instant::now() + ms(5000);
     let new = loop {
@@ -460,6 +545,11 @@ fn the_pointer_comes_beside_the_picture() {
         pixels: vec![0xff00_00ff; 256],
     };
     assert_eq!(new, blue);
+    // Nor is a move forgotten that is told while a picture is fetched.
+    desk.put_pointer(230, 230);
+    x11.grab().expect("a picture");
+    assert!(x11.news().expect("news").pointer);
+    x11.pointer().expect("pointer");
     // The same one is not told twice.
     x11.new_shape = true;
     assert_eq!(x11.pointer().expect("pointer").shape, None);
@@ -476,6 +566,43 @@ fn the_pointer_comes_beside_the_picture() {
     assert!(!decoder.picture().expect("there").pixels.contains(&0xff));
 }
 
+/// It moves and changes just while we ask for it.
+#[test]
+fn the_last_place_and_look_of_the_pointer_arrive() {
+    if !is_on("the last place") {
+        return;
+    }
+    let desk = Desk::new(&[]);
+    let cursors = [desk.cursor(3, 5), desk.cursor(6, 7)];
+    let version = desk.conn.xfixes_query_version(5, 0).expect("ask");
+    version.reply().expect("XFixes");
+    let mut x11 = desk.look();
+    let mut place = None;
+    for round in 0..1000 {
+        std::thread::scope(|threads| {
+            let mover = threads.spawn(|| {
+                for turn in 0..3 {
+                    desk.set_cursor(desk.root, cursors[(round + turn) % 2]);
+                    desk.put_pointer((round % 600) as i16, turn as i16 * 9);
+                }
+            });
+            while !mover.is_finished() {
+                if x11.news().expect("news").pointer {
+                    place = x11.pointer().expect("pointer").place;
+                }
+            }
+        });
+        x11.conn.sync().expect("sync");
+        while x11.news().expect("news").pointer {
+            place = x11.pointer().expect("pointer").place;
+        }
+        assert_eq!(place, Some((round as u16 % 600, 18)), "round {round}");
+        let real = desk.conn.xfixes_get_cursor_image().expect("ask");
+        let real = real.reply().expect("pointer");
+        assert_eq!(x11.shape, Some(real.cursor_serial), "round {round}");
+    }
+}
+
 #[test]
 fn a_pointer_that_is_too_large_becomes_smaller() {
     let pixels: Vec<u32> = (0..1000 * 500).collect();
@@ -485,6 +612,8 @@ fn a_pointer_that_is_too_large_becomes_smaller() {
     assert_eq!(shape.pixels.len(), 334 * 167);
     assert_eq!(shape.pixels[..2], [0, 3]);
     assert_eq!(shape.pixels[334], 3000);
+    let shape = small((1000, 500), (500, 250), &pixels);
+    assert_eq!((shape.hot_x, shape.hot_y), (166, 83));
     let same = small((2, 2), (9, 1), &[1, 2, 3, 4]);
     assert_eq!(
         (same.hot_x, same.hot_y, same.pixels),
@@ -555,12 +684,38 @@ fn only_the_main_display_is_shown() {
         width: 340,
         height: 400,
     };
-    desk.monitor("left", true, left, vec![output]);
+    x11.pointer().expect("pointer");
+    desk.no_monitor("left");
     desk.monitor("right", false, right, vec![]);
-    x11.layout = true;
-    assert!(x11.news().expect("news").picture);
-    both.step(&desk, &mut x11);
+    desk.monitor("left", true, left, vec![output]);
+    wait(&mut x11, "the new place", |news| news.picture);
+    assert!(x11.news().expect("news").pointer);
     assert_eq!((x11.area.x, x11.area.width), (0, 340));
+    both.step(&desk, &mut x11);
+
+    // It is away for a moment, as while the desktop sets up its displays.
+    std::thread::scope(|threads| {
+        desk.no_monitor("right");
+        threads.spawn(|| {
+            sleep(ms(50));
+            desk.monitor("right", false, right, vec![]);
+        });
+        x11.layout = true;
+        x11.news().expect("it is there again");
+    });
+}
+
+#[test]
+fn rows_near_each_other_are_fetched_together() {
+    let rect = |y, height| Rect {
+        x: 0,
+        y,
+        width: 1,
+        height,
+    };
+    // One inside another, one near, one far away.
+    let changes = [rect(200, 1), rect(0, 100), rect(10, 5), rect(110, 10)];
+    assert_eq!(bands(&changes), [(0, 120), (200, 201)]);
 }
 
 #[test]
@@ -575,6 +730,10 @@ fn another_size_is_shown_and_no_display_is_the_end() {
         let mut x11 = desk.look();
         let mut both = Both::new();
         both.step(&desk, &mut x11);
+        let first = match &x11.memory {
+            Memory::Shared(shared) => Some(shared.segment),
+            Memory::Own(_) => None,
+        };
         for (width, height) in [(320, 200), (639, 477), (64, 480)] {
             desk.set_mode(Some((width, height)));
             desk.fill(desk.root, RED, 3, 3, 30, 30);
@@ -585,6 +744,10 @@ fn another_size_is_shown_and_no_display_is_the_end() {
                 wait(&mut x11, "the new size", |news| news.picture);
                 both.step(&desk, &mut x11);
             }
+        }
+        if let Some(first) = first {
+            let again = x11.conn.shm_detach(first).expect("ask").check();
+            assert!(again.is_err(), "the display still has the old memory");
         }
         // Smaller, and nobody reads the news first.
         desk.set_mode(Some((100, 100)));
@@ -628,6 +791,7 @@ fn a_display_that_does_not_fit_is_refused() {
     }
     for (more, why) in [
         (&["-screen", "0", "640x480x16"][..], "a screen with 16 bits"),
+        (&["-screen", "0", "640x480x30"], "a screen with 30 bits"),
         (&["-extension", "DAMAGE"], "DAMAGE"),
         (&["-extension", "XFIXES"], "XFIXES"),
     ] {
@@ -635,6 +799,24 @@ fn a_display_that_does_not_fit_is_refused() {
         let said = look(&desk.display).err().expect("refused");
         println!("{more:?}: {said}");
         assert!(more[0] == "-extension" || said == why, "{said}");
+    }
+    // The displays of an old Xwayland have such names. With the real one it is tried by hand.
+    for (name, (width, height), why) in [
+        ("XWAYLAND0", (WIDTH, HEIGHT), "this is Xwayland"),
+        ("large", (8000, 5001), "a display of 8000 x 5001"),
+        ("long", (8193, 1), "a display of 8193 x 1"),
+    ] {
+        let desk = Desk::new(&[]);
+        let (x, y) = (0, 0);
+        let area = Rectangle {
+            x,
+            y,
+            width,
+            height,
+        };
+        desk.monitor(name, true, area, vec![]);
+        let said = look(&desk.display).err();
+        assert_eq!(said.as_deref(), Some(why));
     }
 }
 
