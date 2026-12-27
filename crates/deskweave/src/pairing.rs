@@ -128,6 +128,18 @@ impl PairingMachine {
     ) -> Vec<PairEffect> {
         let mut effects = Vec::new();
         if wants_pair {
+            if self.state == PairState::Paired {
+                if timestamp.is_none() {
+                    // Ignore accept from a device we already trust.
+                    return effects;
+                }
+                self.state = PairState::NotPaired;
+                self.verification = None;
+                effects.push(PairEffect::RemoveTrust);
+                effects.push(PairEffect::LogInfo(format!(
+                    "unpaired \"{peer_name}\" ({peer_id})"
+                )));
+            }
             match self.state {
                 PairState::Requested if self.confirm => {
                     effects.push(PairEffect::StartTimer);
@@ -148,39 +160,30 @@ impl PairingMachine {
                 PairState::RequestedByPeer | PairState::AcceptedByPeer => {
                     // Ignore second request before the first timed out.
                 }
-                PairState::Paired => {
+                PairState::NotPaired | PairState::Paired => {
                     let Some(ts) = timestamp else {
-                        // Ignore accept from a device we already trust.
                         return effects;
                     };
-                    self.state = PairState::NotPaired;
-                    self.verification = None;
-                    effects.push(PairEffect::RemoveTrust);
+                    if ts.abs_diff(now_secs) > MAX_CLOCK_SKEW_SECS as u64 {
+                        effects.push(PairEffect::ClocksDiffer);
+                        effects.push(PairEffect::LogInfo(
+                            "pairing refused: device clocks are out of sync".to_owned(),
+                        ));
+                        return effects;
+                    }
+                    if peer_locked {
+                        effects.push(PairEffect::LogDebug(format!(
+                            "ignoring pair request from locked out address for {peer_id}"
+                        )));
+                        return effects;
+                    }
+                    let code = verification_code(our_spki, peer_spki, ts);
+                    self.state = PairState::RequestedByPeer;
+                    effects.push(PairEffect::StartTimer);
                     effects.push(PairEffect::LogInfo(format!(
-                        "unpaired \"{peer_name}\" ({peer_id})"
+                        "pair request from \"{peer_name}\" ({peer_id}) code {code}"
                     )));
-                    self.handle_pair_request_not_paired(
-                        Some(ts),
-                        now_secs,
-                        peer_locked,
-                        our_spki,
-                        peer_spki,
-                        peer_name,
-                        peer_id,
-                        &mut effects,
-                    );
-                }
-                PairState::NotPaired => {
-                    self.handle_pair_request_not_paired(
-                        timestamp,
-                        now_secs,
-                        peer_locked,
-                        our_spki,
-                        peer_spki,
-                        peer_name,
-                        peer_id,
-                        &mut effects,
-                    );
+                    self.verification = Some(code);
                 }
             }
         } else {
@@ -209,44 +212,6 @@ impl PairingMachine {
             }
         }
         effects
-    }
-
-    // Explicit parameters keep the pairing state machine pure and free of external types.
-    #[allow(clippy::too_many_arguments)]
-    fn handle_pair_request_not_paired(
-        &mut self,
-        timestamp: Option<i64>,
-        now_secs: i64,
-        peer_locked: bool,
-        our_spki: &[u8],
-        peer_spki: &[u8],
-        peer_name: &str,
-        peer_id: &str,
-        effects: &mut Vec<PairEffect>,
-    ) {
-        let Some(ts) = timestamp else {
-            return;
-        };
-        if ts.abs_diff(now_secs) > MAX_CLOCK_SKEW_SECS as u64 {
-            effects.push(PairEffect::ClocksDiffer);
-            effects.push(PairEffect::LogInfo(
-                "pairing refused: device clocks are out of sync".to_owned(),
-            ));
-            return;
-        }
-        if peer_locked {
-            effects.push(PairEffect::LogDebug(format!(
-                "ignoring pair request from locked out address for {peer_id}"
-            )));
-            return;
-        }
-        let code = verification_code(our_spki, peer_spki, ts);
-        self.state = PairState::RequestedByPeer;
-        self.verification = Some(code.clone());
-        effects.push(PairEffect::StartTimer);
-        effects.push(PairEffect::LogInfo(format!(
-            "pair request from \"{peer_name}\" ({peer_id}) code {code}"
-        )));
     }
 
     pub fn cmd_pair(

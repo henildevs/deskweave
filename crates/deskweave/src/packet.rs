@@ -5,7 +5,9 @@ use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
+
+use crate::json::json;
 
 pub const PROTOCOL_VERSION: u16 = 8;
 pub const MAX_IDENTITY_LEN: usize = 8192;
@@ -403,6 +405,8 @@ pub fn sanitize_name(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use std::collections::BTreeSet;
 

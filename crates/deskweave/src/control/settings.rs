@@ -3,8 +3,8 @@
 use std::path::Path;
 use std::rc::Rc;
 
-use deskweave_core::ipc::{self, ErrorCode, Response};
-use serde_json::{Value, json};
+use deskweave_core::ipc::{self, ErrorCode};
+use serde_json::Value;
 
 use super::{missing, with_warning};
 use crate::app::{
@@ -17,12 +17,13 @@ use crate::features::{self, Refusal};
 #[cfg(feature = "icon")]
 use crate::icon_view::Seen;
 use crate::identity;
+use crate::json::json;
 use crate::netif;
 use crate::packet;
 use crate::saving::{self, Turn};
 
 /// The `status` command: this computer, its addresses, and what runs.
-pub fn status_command(req: &ipc::Request, app: &AppState) -> Response {
+pub fn status(app: &AppState) -> Value {
     let uptime_ms = u64::try_from(app.started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let ranked = netif::rank(
         app.adapters.borrow().clone(),
@@ -61,8 +62,7 @@ pub fn status_command(req: &ipc::Request, app: &AppState) -> Response {
             .unread
             .map(|file| file.display().to_string()),
     };
-    let result = serde_json::to_value(status).expect("Status serialization cannot fail");
-    ipc::ok(req.id, result)
+    json!(status)
 }
 
 /// The `feature` command: takes a feature from all devices, or turns a global one on or off.

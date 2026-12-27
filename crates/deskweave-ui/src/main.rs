@@ -939,13 +939,24 @@ impl Desk {
                     self.send(rest.to, rest.files, true);
                 }
             }
-            Act::Reveal => {
+            Act::Reveal | Act::Inside => {
                 let path = PathBuf::from(of);
-                let folder = path.parent().unwrap_or(&path).to_string_lossy();
-                let lies = w::lies_in(&folder);
-                chooser::reveal(path, |is_there| {
+                let inside = act == Act::Inside;
+                let folder = path.parent().filter(|_| !inside).unwrap_or(&path);
+                let folder = folder.to_string_lossy();
+                let lies = match inside {
+                    true => w::they_lie_in(&folder),
+                    false => w::lies_in(&folder),
+                };
+                chooser::reveal(path, inside, move |is_there| {
                     let text = if is_there { lies } else { w::GONE.into() };
-                    in_window(|desk| desk.say(text));
+                    in_window(move |desk| {
+                        desk.say(text);
+                        // Files go to another folder now, and the page names it.
+                        if inside && !is_there {
+                            desk.look_at("files");
+                        }
+                    });
                 });
             }
             Act::Copied if of == "hide" => self.hide(),

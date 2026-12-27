@@ -3,7 +3,6 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
@@ -13,12 +12,14 @@ use log::debug;
 #[cfg(not(windows))]
 use log::warn;
 use ring::digest;
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::sync::{oneshot, watch};
 use tokio::task::{AbortHandle, JoinSet};
 
 use crate::changes::{self, Changes};
+use crate::few::FewMap;
 use crate::identity::DEFAULT_MAX_IMAGE_MB;
+use crate::json::json;
 use crate::packet::{self, Packet};
 #[cfg(target_os = "linux")]
 use crate::task::Boxed;
@@ -184,7 +185,7 @@ pub struct Sync {
     /// How often a device has sent something.
     came: u32,
     /// Why the last image from or to a device did not arrive, for `deskweave clipboard`.
-    pub notes: BTreeMap<String, String>,
+    pub notes: FewMap<String, String>,
     pub changes: Changes,
 }
 
@@ -221,7 +222,7 @@ impl Sync {
             current: NOTHING,
             picture: Weak::new(),
             came: 0,
-            notes: BTreeMap::new(),
+            notes: FewMap::default(),
             changes: Changes::default(),
         }
     }

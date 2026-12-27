@@ -125,6 +125,8 @@ pub struct Device {
     pub other_system: bool,
     /// The last files that came from it.
     pub received: Vec<Line>,
+    /// The folder where files from it are saved. Empty if it may send none now.
+    pub saves: String,
     /// What has just come. It is not in `received` yet.
     pub arrived: Vec<Line>,
     /// The same in a few words, for the map.
@@ -407,7 +409,8 @@ fn page(known: &Known, open: &Open) -> View {
         (Open::Forget(_), Some(device)) => forget(device),
         (Open::Message(message), Some(device)) => answer(message, device),
         (_, Some(device)) => {
-            view.can_edit = known.is_here(device);
+            // Its name and colour are saved here, so it need not be here itself.
+            view.can_edit = !known.away;
             one(known, device)
         }
         _ => Part::default(),
@@ -673,13 +676,33 @@ fn answer(message: &Message, device: &Device) -> Part {
     part
 }
 
+/// The files that came from a device, or while there are none: where they are saved.
+fn received(device: &Device) -> Vec<Line> {
+    let folder = device.saves.as_str();
+    // The list begins anew with each start of Weave, and the files are still there.
+    if !device.received.is_empty() || !device.arrived.is_empty() || folder.is_empty() {
+        return device.received.clone();
+    }
+    // A whole disk has no name.
+    let name = std::path::Path::new(folder).file_name();
+    let name = name.map_or(folder.into(), |name| name.to_string_lossy());
+    vec![Line {
+        icon: "folder".into(),
+        press: Press {
+            of: folder.into(),
+            ..press(w::OPEN, Act::Inside)
+        },
+        ..line(&w::file(&name), w::SAVED_HERE, LineKind::Button)
+    }]
+}
+
 /// One device, everyday.
 fn one(known: &Known, device: &Device) -> Part {
     let name = w::shown(&device.name);
     let said = |title, text: String| {
         let mut part = said(title, text);
         part.copied.clone_from(&device.copied);
-        part.received.clone_from(&device.received);
+        part.received = received(device);
         part.arrived.clone_from(&device.arrived);
         part.said.picture = known.picture.clone();
         part
@@ -1436,13 +1459,14 @@ mod tests {
     #[test]
     fn nothing_is_offered_that_cannot_work() {
         let mut known = known();
-        assert!(view(&known, &Open::Map).can_add);
+        let mac = Open::Device("mac".into());
+        assert!(view(&known, &Open::Map).can_add && view(&known, &mac).can_edit);
         known.away = true;
+        assert!(!view(&known, &mac).can_edit, "nobody would hear the name");
         assert!(!view(&known, &Open::Map).can_add && !view(&known, &Open::Map).can_place);
         // An administrator turned everything off.
         known.devices[0].choices.clear();
-        let mac = view(&known, &Open::Device("mac".into())).right;
-        assert_eq!(mac.said.text, w::JUST_CONNECTED);
+        assert_eq!(view(&known, &mac).right.said.text, w::JUST_CONNECTED);
         for no_files in [false, true] {
             known.no_files = no_files;
             let lines = view(&known, &Open::Settings).right.lines;
@@ -1855,7 +1879,8 @@ mod tests {
             known.paused = paused;
             let open = Open::Device(if paused { "mac" } else { "old" }.into());
             let view = view(&known, &open);
-            assert!(view.right.lines.is_empty() && !view.can_edit);
+            assert!(view.right.lines.is_empty());
+            assert!(view.can_edit, "its name is only for this computer");
             assert_eq!(view.right.said.tone, Tone::None);
             assert_eq!(view.right.said.send, Press::default());
             assert_eq!(view.bar.press.act == Act::Resume, paused);
@@ -1866,6 +1891,25 @@ mod tests {
             };
             assert_eq!((is_gone("mac"), is_gone("old")), (false, !paused));
         }
+    }
+
+    #[test]
+    fn the_folder_is_there_while_no_file_is_in_the_list() {
+        let mut known = known();
+        let rows = |known: &Known| view(known, &Open::Device("mac".into())).right.received;
+        assert_eq!(known.devices[0].id, "mac");
+        assert!(rows(&known).is_empty(), "it may send none");
+        for (folder, name) in [("/home/me/Downloads", "Downloads"), ("/", "/")] {
+            known.devices[0].saves = folder.into();
+            let row = rows(&known).remove(0);
+            assert_eq!((row.name.as_str(), row.press.act), (name, Act::Inside));
+            assert_eq!(row.press.of, folder);
+        }
+        let file = || vec![line("a.pdf", "", LineKind::Button)];
+        known.devices[0].received = file();
+        assert_eq!(rows(&known), file(), "the list has its own way there");
+        (known.devices[0].received, known.devices[0].arrived) = (vec![], file());
+        assert!(rows(&known).is_empty(), "it is on top");
     }
 
     #[test]

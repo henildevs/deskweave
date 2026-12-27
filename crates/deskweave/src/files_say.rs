@@ -93,8 +93,7 @@ pub fn ended(from: &str, dropped: &Dropped) -> (String, String) {
         return (title, body);
     }
     let title = match (files, done) {
-        (1, _) => format!("{all} did not arrive"),
-        (_, 0) => format!("The {all} did not arrive"),
+        (1, _) | (_, 0) => none(files, &all, true),
         // More came than the sender had said.
         _ => format!("Not all of the {all} arrived"),
     };
@@ -151,12 +150,21 @@ pub fn sent(to: &str, dropped: &Dropped) -> (String, String) {
     let title = match dropped.files {
         1 if error.why == Some("unanswered") => format!("Not sure if {all} arrived"),
         _ if error.why == Some("unanswered") => format!("Not sure if all {all} arrived"),
-        1 => format!("{all} was not sent"),
-        _ if dropped.done == 0 => format!("The {all} were not sent"),
+        files if files == 1 || dropped.done == 0 => none(files, &all, false),
         _ if dropped.is_confirmed => format!("{} of {all} arrived", dropped.done),
         _ => format!("Not all of the {all} were sent"),
     };
     (title, format!("To {to}. {why}"))
+}
+
+/// The title when `all` of it did not get there.
+pub fn none(files: u64, all: &str, comes: bool) -> String {
+    match (files, comes) {
+        (1, true) => format!("{all} did not arrive"),
+        (_, true) => format!("The {all} did not arrive"),
+        (1, false) => format!("{all} was not sent"),
+        (_, false) => format!("The {all} were not sent"),
+    }
 }
 
 pub const BROKEN_OFF: &str = "The connection broke off, or it was stopped there.";

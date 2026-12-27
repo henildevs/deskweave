@@ -101,7 +101,7 @@ orange on the other one.
 - **If two paired computers have the same colour,** one of them takes a free one by itself: the one whose colour nobody picked. If that does not
   decide it, the ID does. There are six colours, so with more than six computers two may look the same.
 - **A phone, and a computer with another program or an older Weave,** cannot tell a colour. Each app gives them a free one, and you can
-  change it in the app under "Name and colour". The other computers do not learn that.
+  change it in the app under "Name and colour", also while it is not connected. The other computers do not learn that.
   This computer never takes a colour that you gave to one of them, unless you pick it.
 - A colour that you chose earlier for a computer counts until that computer has this version, too.
 
@@ -200,6 +200,8 @@ in the KDE Connect app of your phone, or on the other computer.
 
 - Files go to your Downloads folder, or to the one you choose with `deskweave files folder <path>`.
   If that folder is gone (a drive that is unplugged), they go to Downloads meanwhile.
+  The app lists the last files on the page of the device they came from. That list begins anew with each start of Weave. While it is empty, the
+  page names the folder instead, and "Open" shows what is in it.
 - **Nothing is ever opened by itself**, and nothing pops up yet. `deskweave files` lists what came.
 - A file never replaces another one: the second `photo.jpg` becomes `photo 2.jpg`.
 - On Windows some names are changed, because Windows would hide their ending or treat them in a special way:

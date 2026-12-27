@@ -7,9 +7,10 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
-use serde_json::json;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{Notify, watch};
+
+use crate::json::json;
 
 pub const TOPICS: [&str; 6] = [
     "devices",

@@ -482,7 +482,8 @@ fn lost_device() -> (DaemonGuard, RawLinkPeer, UdpSocket) {
 }
 
 fn lost(id: &str) -> (DaemonGuard, RawLinkPeer, UdpSocket) {
-    let ear = UdpSocket::bind(("127.0.0.1", 0)).expect("bind");
+    // `next_call` listens there, too.
+    let ear = UdpSocket::bind(("127.0.0.1", common::free_udp_port())).expect("bind");
     ear.set_read_timeout(Some(Duration::from_secs(3)))
         .expect("timeout");
     let d = DaemonGuard::start(DaemonOptions {

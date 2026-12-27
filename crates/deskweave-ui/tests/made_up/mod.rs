@@ -20,6 +20,7 @@ pub fn known() -> Known {
         ],
         folders: kind != Kind::Phone,
         added: "on 3 May".into(),
+        saves: "/home/me/Downloads".into(),
         ..Device::default()
     };
     Known {
@@ -731,6 +732,8 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
         }
         "paused" | "paused-device" => {
             known.paused = true;
+            // As from the daemon: nobody may send files then.
+            known.devices.iter_mut().for_each(|d| d.saves.clear());
             if name == "paused" { Open::Map } else { mac() }
         }
         "settings" => Open::Settings,

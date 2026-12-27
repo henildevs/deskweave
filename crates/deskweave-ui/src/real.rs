@@ -27,13 +27,17 @@ impl Desk {
 }
 
 /// Tells the other process that something was reached, or waits for that.
+fn meet(what: &str) -> std::path::PathBuf {
+    Path::new(&std::env::var("MEET").expect("set")).join(what)
+}
+
 fn tell(what: &str, text: &str) {
-    let file = Path::new(&std::env::var("MEET").expect("set")).join(what);
+    let file = meet(what);
     fs::write(file.with_extension("new"), text).expect("written");
     fs::rename(file.with_extension("new"), file).expect("renamed");
 }
 fn wait_for(what: &str) -> String {
-    let file = Path::new(&std::env::var("MEET").expect("set")).join(what);
+    let file = meet(what);
     let end = Instant::now() + Duration::from_secs(90);
     loop {
         match fs::read_to_string(&file) {
@@ -213,6 +217,9 @@ fn one() {
         });
         let arrived = home.with_file_name("b").join("Downloads/a b.txt");
         assert_eq!(fs::read_to_string(arrived).expect("it is there"), "hello");
+        until("where files from it are saved", |d| {
+            d.it().is_some_and(|it| it.saves.ends_with("/Downloads"))
+        });
         tell("send me", "");
         let received = |d: &Desk| d.it().map_or(Vec::new(), |it| it.received);
         until("a file came in", move |d| received(d).len() == 1);
@@ -277,9 +284,11 @@ fn one() {
             d.picture.as_ref().is_some_and(|(_, fit, _)| fit.0 > 0) && !d.fetches
         });
         press(Act::Settings, "");
-        choose(&["run"]);
+        let stick = home.join("Stick");
+        fs::create_dir(&stick).expect("created");
+        choose(&["Stick"]);
         press(Act::Folder, "");
-        until("another folder", |d| d.known().folder.ends_with("/a/run"));
+        until("another folder", |d| d.known().folder.ends_with("/a/Stick"));
         choose(&[]);
         press(Act::Folder, "");
 
@@ -352,6 +361,26 @@ fn one() {
         press(Act::Resume, "start");
         until("it runs again", |d| d.it().is_some_and(|it| it.here));
         assert_ne!(pid, daemon_pid());
+        until("its list is empty, and the folder is still known", |d| {
+            d.it()
+                .is_some_and(|it| it.received.is_empty() && it.saves.ends_with("/a/Stick"))
+        });
+        // This desktop still shows nothing. Then it does, and then the folder is gone.
+        let saves = look(|d| d.it().expect("it is here").saves);
+        let lie: &str = Box::leak(w::they_lie_in(&saves).into_boxed_str());
+        press(Act::Inside, &saves);
+        until("it says where they are", move |d| {
+            d.bar.as_ref().is_some_and(|bar| bar.text == lie)
+        });
+        fs::remove_file(meet("shows nothing")).expect("removed");
+        press(Act::Inside, &saves);
+        assert_eq!(wait_for("inside"), saves);
+        fs::remove_dir(&stick).expect("deleted");
+        press(Act::Inside, &saves);
+        until("it is gone, and files go to another one", |d| {
+            d.bar.as_ref().is_some_and(|bar| bar.text == w::GONE)
+                && d.it().is_some_and(|it| it.saves.ends_with("/a/Downloads"))
+        });
 
         // Forget, and take it back; then forget.
         press(Act::Open, &id);
@@ -775,22 +804,37 @@ impl Folders {
         #[zbus(header)] call: zbus::message::Header<'_>,
         #[zbus(connection)] bus: &zbus::Connection,
     ) -> zbus::zvariant::OwnedObjectPath {
+        self.show("shown", file, &call, bus).await
+    }
+
+    async fn open_file(
+        &self,
+        _parent: String,
+        file: zbus::zvariant::OwnedFd,
+        _options: HashMap<String, zbus::zvariant::OwnedValue>,
+        #[zbus(header)] call: zbus::message::Header<'_>,
+        #[zbus(connection)] bus: &zbus::Connection,
+    ) -> zbus::zvariant::OwnedObjectPath {
+        self.show("inside", file, &call, bus).await
+    }
+}
+
+impl Folders {
+    async fn show(
+        &self,
+        what: &str,
+        file: zbus::zvariant::OwnedFd,
+        call: &zbus::message::Header<'_>,
+        bus: &zbus::Connection,
+    ) -> zbus::zvariant::OwnedObjectPath {
         use std::os::fd::AsRawFd;
         let file = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).expect("a file");
-        let how = match self.0.with_file_name("shows nothing").exists() {
-            true => 2,
-            false => {
-                fs::write(&self.0, file.to_string_lossy().as_bytes()).expect("written");
-                0
-            }
-        };
-        answer(
-            &call,
-            bus,
-            HashMap::<&str, zbus::zvariant::Value>::new(),
-            how,
-        )
-        .await
+        let shows = !self.0.join("shows nothing").exists();
+        if shows {
+            fs::write(self.0.join(what), file.to_string_lossy().as_bytes()).expect("written");
+        }
+        let nothing = HashMap::<&str, zbus::zvariant::Value>::new();
+        answer(call, bus, nothing, if shows { 0 } else { 2 }).await
     }
 }
 
@@ -855,7 +899,7 @@ fn two_computers() {
     let stranger = zbus::block_on(stranger.build()).expect("connected");
     STRANGER.set(stranger).expect("only once");
     let portal = Portal(folder.join("meet/choose"));
-    let folders = Folders(folder.join("meet/shown"));
+    let folders = Folders(folder.join("meet"));
     let portal = zbus::connection::Builder::address(address.trim())
         .and_then(|b| b.name("org.freedesktop.portal.Desktop"))
         .and_then(|b| b.serve_at("/org/freedesktop/portal/desktop", portal))

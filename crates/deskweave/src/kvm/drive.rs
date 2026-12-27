@@ -4,15 +4,16 @@
 //! The sending side while it drives another computer: what goes out, on which path and when, and
 //! when to give up. Pure: no display, no clock, no I/O.
 
-use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::crossing::Held;
 use super::keys::{Hotkey, Keys, repeats};
 use super::lane::{EventKind, InputEvent, LaneBody};
 use super::receiver::MoveTotals;
+use crate::few::FewMap;
+use crate::json::json;
 use crate::packet::{self, Packet};
 
 /// Moves go out at most this often, the first at once.
@@ -63,7 +64,7 @@ pub struct Drive {
 
     last_event: u32,
     keys: Keys,
-    held: BTreeSet<u16>,
+    held: FewMap<u16, ()>,
     repeat: Option<(u16, Instant)>,
 }
 
@@ -89,7 +90,7 @@ impl Drive {
             resends: 0,
             last_event: 0,
             keys: Keys::new(held),
-            held: BTreeSet::new(),
+            held: FewMap::default(),
             repeat: None,
         }
     }
@@ -171,13 +172,8 @@ impl Drive {
     }
 
     fn send_key(&mut self, code: u16, pressed: bool, now: Instant, out: &mut Vec<Out>) {
-        let changed = if pressed {
-            self.held.insert(code)
-        } else {
-            // Also a key that was already down before the pointer crossed.
-            self.held.remove(&code)
-        };
-        if !changed {
+        // Nor a key that was already down before the pointer crossed.
+        if !self.held.set(code, pressed) {
             return;
         }
         if pressed {

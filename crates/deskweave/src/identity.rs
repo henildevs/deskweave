@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use deskweave_core::name;
-use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 use std::fs;
@@ -20,6 +19,7 @@ use x509_cert::der::Encode;
 use x509_cert::time::Time;
 
 use crate::colour::Colour;
+use crate::few::FewMap;
 use crate::{fsutil, packet, tls};
 
 pub const DEVICE_TYPE: &str = "desktop";
@@ -73,7 +73,7 @@ pub struct KvmConfig {
     pub receive: bool,
     pub send: bool,
     /// Edge to device ID.
-    pub neighbours: BTreeMap<String, String>,
+    pub neighbours: FewMap<String, String>,
     pub cross_modifier: String,
     /// Control and Command (Super) change places in what another computer types here. In a file it is of a version in which
     /// one switch counted for all.
@@ -94,7 +94,7 @@ impl Default for KvmConfig {
         Self {
             receive: false,
             send: false,
-            neighbours: BTreeMap::new(),
+            neighbours: FewMap::default(),
             cross_modifier: "none".to_owned(),
             swap_control: false,
             swaps: Vec::new(),

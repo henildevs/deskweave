@@ -342,6 +342,24 @@ impl Desk {
         Self::with(Vec::new())
     }
 
+    /// The driven one reaches its display only through a way that can stand still.
+    fn with_a_way() -> (Self, Way) {
+        let (a, b) = (Screen::new(), Screen::new());
+        let way = Way::to(&b);
+        let on = |display: &str| DaemonOptions {
+            x_display: Some(display.to_owned()),
+            ..DaemonOptions::default()
+        };
+        let (driver, driven) = pair(on(&a.display), on(&way.display));
+        let desk = Desk {
+            a,
+            b,
+            driver,
+            driven,
+        };
+        (desk, way)
+    }
+
     /// With more variables for the driver.
     fn with(env: Vec<(&'static str, String)>) -> Self {
         let (a, b) = (Screen::new(), Screen::new());
@@ -493,14 +511,15 @@ fn a_place_that_follows_waits_until_the_pointer_is_home() {
     desk.drive();
     desk.a.key(KEY_A, true);
     wait_until("the key arrives", || desk.b.keys_held() == [KEY_A]);
+    let told = || status(&desk.driver)["told"][idb].clone();
+    assert_eq!(told(), "right");
     // Somebody at B chooses another place, at B's own mouse.
     kvm(
         &desk.driven,
         json!({ "place": { "device": ida, "edge": "top" } }),
     );
-    wait_until("it was told", || {
-        status(&desk.driver)["told"][idb] == "bottom"
-    });
+    // Null: it will follow.
+    wait_until("it was told", || told().is_null());
     sleep(ms(300));
     assert_eq!(places(&desk.driver), json!({ "right": idb }));
     assert_eq!(
@@ -540,8 +559,11 @@ fn a_guest_is_not_sent_home_by_a_place_that_follows() {
         json!({ "route": 1, "edge": "left", "position": 0.5, "lanePort": 0 }),
     );
     wait_until("it is driven", || status(&d)["state"] == "driven");
+    let told = || status(&d)["told"][&peer.id].clone();
+    assert_eq!(told(), "left");
     send("place", json!({ "edge": "right", "chosen": true }));
-    wait_until("it was told", || status(&d)["told"][&peer.id] == "right");
+    // Null: it will follow.
+    wait_until("it was told", || told().is_null());
     sleep(ms(300));
     assert_eq!(
         (&status(&d)["state"], places()),
@@ -1429,19 +1451,7 @@ fn a_display_that_stands_still_twice_does_not_keep_a_key_down() {
     if !mode_is("stands still twice", "x11") {
         return;
     }
-    let (a, b) = (Screen::new(), Screen::new());
-    let way = Way::to(&b);
-    let on = |display: &str| DaemonOptions {
-        x_display: Some(display.to_owned()),
-        ..DaemonOptions::default()
-    };
-    let (driver, driven) = pair(on(&a.display), on(&way.display));
-    let desk = Desk {
-        a,
-        b,
-        driver,
-        driven,
-    };
+    let (desk, way) = Desk::with_a_way();
     desk.drive_far();
     desk.a.key(KEY_A, true);
     wait_until("A is held", || desk.b.keys_held() == [KEY_A]);
@@ -1477,19 +1487,7 @@ fn a_display_that_does_not_answer_is_not_a_hand_here() {
     if !mode_is("does not answer", "x11") {
         return;
     }
-    let (a, b) = (Screen::new(), Screen::new());
-    let way = Way::to(&b);
-    let on = |display: &str| DaemonOptions {
-        x_display: Some(display.to_owned()),
-        ..DaemonOptions::default()
-    };
-    let (driver, driven) = pair(on(&a.display), on(&way.display));
-    let desk = Desk {
-        a,
-        b,
-        driver,
-        driven,
-    };
+    let (desk, way) = Desk::with_a_way();
     desk.drive_far();
     way.is(Way::DEAF);
     // The first key that it hears of.
