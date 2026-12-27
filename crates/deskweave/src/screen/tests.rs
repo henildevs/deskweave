@@ -700,7 +700,11 @@ async fn stop_works_within_a_second() {
         // The service stops in the same way.
         let _program = t.is_seen(2).await;
         t.screen.stop().await;
-        assert_eq!(t.stage(), "none");
+        t.is_asked(3).await;
+        assert_eq!(
+            (t.stage(), t.sent().pop()),
+            ("none".to_owned(), Some(r#"no "busy""#.to_owned()))
+        );
     };
     LocalSet::new().run_until(test).await;
 }

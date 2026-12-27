@@ -15,6 +15,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use deskweave_core::ipc::{ErrorCode, ScreenEnd, ScreenNow, ScreenStatus};
+use deskweave_core::name;
 use deskweave_core::screen_line::{ENDS, FromMedia, ToMedia, VERSION, Words, is_base64};
 use log::{debug, info};
 use serde_json::{Map, Value};
@@ -147,6 +148,8 @@ struct State {
     rests: FewMap<String, Rest>,
     /// Of the newest program.
     program: Option<JoinHandle<()>>,
+    /// The service stops, and begins nothing.
+    stops: bool,
 }
 
 pub struct Screen {
@@ -182,10 +185,13 @@ fn link_id(registry: &Registry, device: &str) -> Option<u64> {
 }
 
 /// The first free port of those that the firewall lets in for files.
-fn open_socket(registry: &Registry, device: &str, packet_type: &str) -> Option<(UdpSocket, u16)> {
-    let ip = registry.link_for(device, packet_type)?.ours.ip();
+fn open_socket(registry: &Registry, session: &Session) -> Option<(UdpSocket, u16)> {
+    let mut ours = registry.link_for(&session.device, session.says())?.ours;
     let mut ports = PAYLOAD_PORT_MIN..=PAYLOAD_PORT_MAX;
-    ports.find_map(|port| Some((UdpSocket::bind((ip, port)).ok()?, port)))
+    ports.find_map(|port| {
+        ours.set_port(port);
+        Some((UdpSocket::bind(ours).ok()?, port))
+    })
 }
 
 impl Session {
@@ -210,6 +216,15 @@ impl Session {
     fn go(&mut self, stage: Stage, limit: Option<Duration>) {
         self.stage = stage;
         self.limit = limit.and_then(after);
+    }
+
+    /// The type of what we send in it.
+    fn says(&self) -> &'static str {
+        if self.shows {
+            TYPE_SCREEN_SHOW
+        } else {
+            TYPE_SCREEN_LOOK
+        }
     }
 
     /// Before our yes, or theirs.
@@ -338,12 +353,7 @@ impl Screen {
     }
 
     fn send(&self, session: &Session, what: &str, body: &[(&str, Value)]) -> bool {
-        let packet_type = if session.shows {
-            TYPE_SCREEN_SHOW
-        } else {
-            TYPE_SCREEN_LOOK
-        };
-        self.send_as(packet_type, &session.device, session.number, what, body)
+        self.send_as(session.says(), &session.device, session.number, what, body)
     }
 
     fn send_as(
@@ -377,12 +387,12 @@ impl Screen {
                 return Err(refuse("not_connected", &format!("{name} is not connected")));
             }
             if !registry.peer_accepts_packet(device, TYPE_SCREEN_LOOK) {
-                let text = format!("{name} does not allow it, or has an older Weave");
+                let text = format!("{name} does not allow it, or has an older {}", name!());
                 return Err(refuse("not_there", &text));
             }
         }
         let mut state = self.state.borrow_mut();
-        if state.now.is_some() {
+        if state.now.is_some() || state.stops {
             return Err(refuse("busy", "one screen at a time"));
         }
         state.number += 1;
@@ -466,6 +476,9 @@ impl Screen {
             return debug!("screen: an old question from {device}");
         }
         state.heard.insert(device.to_owned(), number);
+        if state.stops {
+            return no("busy", &[]);
+        }
         if let Some(now) = &state.now {
             // Both asked at the same moment. The other one decides in the same way.
             if now.stage != Stage::Asked || now.device != device {
@@ -603,13 +616,8 @@ impl Screen {
         session: &mut Session,
     ) -> Result<JoinHandle<()>, NotThere> {
         let registry = self.registry.borrow();
-        let packet_type = if session.shows {
-            TYPE_SCREEN_SHOW
-        } else {
-            TYPE_SCREEN_LOOK
-        };
         let device = registry.trust.get(&session.device).ok_or(NotThere)?;
-        let socket = open_socket(&registry, &session.device, packet_type);
+        let socket = open_socket(&registry, session);
         let (socket, port) = socket.ok_or(NotThere)?;
         let started = (self.start)(role, socket)?;
         session.port = port;
@@ -707,7 +715,12 @@ impl Screen {
     }
 
     fn on_limit(&self) {
-        let why = match self.state.borrow().now.as_ref().map(|s| (s.stage, s.shows)) {
+        let state = self.state.borrow();
+        // It may be another session than the one that was waited for.
+        let now = state.now.as_ref();
+        let now = now.filter(|s| s.limit.is_some_and(|limit| limit <= Instant::now()));
+        let why = match now.map(|s| (s.stage, s.shows)) {
+            None => return,
             Some((Stage::Question { shown: None, .. } | Stage::NoSign, _)) => "no_sign",
             Some((Stage::Question { .. }, _)) => "no",
             Some((Stage::Starts, true)) => "nothing_to_show",
@@ -715,6 +728,7 @@ impl Screen {
             Some((Stage::On, _)) => "permission",
             _ => "silent",
         };
+        drop(state);
         self.end(why, true);
     }
 
@@ -859,7 +873,11 @@ impl Screen {
     /// The service stops. Nothing goes on that takes a picture.
     pub async fn stop(&self) {
         self.end("closed", true);
-        let program = self.state.borrow_mut().program.take();
+        let program = {
+            let mut state = self.state.borrow_mut();
+            state.stops = true;
+            state.program.take()
+        };
         if let Some(program) = program {
             let _ = program.await;
         }
