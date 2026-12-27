@@ -69,12 +69,14 @@ impl End {
         let first = match role {
             Role::Show => ToMedia::Show {
                 always: false,
+                token: None,
                 socket: started.socket,
             },
             Role::View => ToMedia::View {
                 name: "Desk".to_owned(),
                 colour: "coral".to_owned(),
                 scale,
+                dark: false,
                 words,
                 socket: started.socket,
             },
