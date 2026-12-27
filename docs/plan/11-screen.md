@@ -173,6 +173,14 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
 
   On a clean network with 50 Mbit/s a page that scrolls comes 83 instead of 72 times in 20 s, in the middle after 0.31 s as before, but the slowest 1 % after 0.47 to 0.52 instead of 0.34 s. Typing stays at 6 ms.
   More than 75 ms would let a letter beside a film wait longer. 11e may measure a middle way instead of the shortest one, and need less.
+- **What this reserve costs**: a network that can hold little loses what does not fit. Measured for an hour with `delay 20ms loss 2% 25% rate 50mbit limit 200`, one session that types and one that scrolls:
+
+  | Reserve | Lost packets | Typing, 99 of 100 | Typing, slowest | Pictures while scrolling |
+  |---|---|---|---|---|
+  | 25 ms | 1 in 17 | 64 ms | 0.25 s | 9,579 |
+  | **75 ms** | 1 in 4 | 127 ms | 0.55 s | 10,878 |
+
+  That also hits everything else on the network. So 11e has to change the rule before `screen` comes into `full`. First to try: a reserve that follows the room there is, and gets smaller as soon as losses or the way grow.
 - **What may wait at the view**: at most two pictures without "Drawn". What changes meanwhile goes into the next one.
 - **Alive** goes both ways every 2 s if nothing else did: the PING of QUIC, so it needs no message of ours. It is the only thing that is sent at rest, and only while a view is open. Silence means that no bytes came at all, not
   that no picture was completed. At both ends the network has a thread of its own, because on Windows moving a window can hold up everything else in it.
@@ -218,7 +226,7 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
 
 ## Switches
 
-- Cargo feature `screen`. **Not in `full` until 11g is done**, so no release has half of it, and until then the installers do not contain `deskweave-media`. CI builds and tests it from 11a on.
+- Cargo feature `screen`. **Not in `full` until 11g is done and 11e has met its conditions for losses and for the mouse**, so no release has half of it, and until then the installers do not contain `deskweave-media`. CI builds and tests it from 11a on.
 - Two rights for each device, **off as all others**: `screen-look` (it may ask to see this screen) and `screen-show` (this computer may ask to see its screen). The administrator can lock both.
 - "Always" is a mark beside the right, never set by default. It is saved without a new link, because a changed right closes the link, and with it the session just allowed.
 
@@ -243,9 +251,9 @@ A build without the feature stays as small as today.
 | **11b** | All three: `crates/deskweave-media`, and one new file in the service that starts it and hands the socket over (tried first). Keys, QUIC, every end, the view with its bar, a made-up picture. No other file of the service until 11a is in | S7, S10, S13, and the rule for sending on a slow way. An hour of running without a standstill |
 | **11c** | Linux: X11 (DAMAGE, MIT-SHM), sway and labwc (`ext-image-copy-capture`, else `wlr-screencopy`). Tiles, the rule for sending, pointer, fence | A pattern of one-pixel lines arrives exactly. S8, S14. With 5 % loss and with bursts no change comes later than 1 s while somebody types or scrolls, and 1.5 s if the whole screen is new. The mouse of Weave is not slower while a window moves in the view |
 | **11d** | GNOME and KDE: portal, its token, PipeWire loaded at run time | The desktop asks as often as the table says. Its sign goes when nobody looks |
-| **11e** | Fit to the view, scaled screens, full screen, change of size; busy tiles at half size, fewer pictures on a slow way or computer, and the sentence why | 125 %, 150 %, 200 %, a large screen on a small laptop; 5 Mbit/s stays usable |
+| **11e** | Fit to the view, scaled screens, full screen, change of size; busy tiles at half size, fewer pictures on a slow way or computer, and the sentence why | 125 %, 150 %, 200 %, a large screen on a small laptop; 5 Mbit/s stays usable. On the line of the hour run (`limit 200`, see the reserve) no more than 1 packet in 17 is lost, the wobbling Wi-Fi keeps about its 29 pictures in 10 s, and the mouse of Weave stays quick beside a picture that scrolls on such a line |
 | **11f** | macOS: chooser, permission, sandbox | S8; the permission survives an update |
-| **11g** | Windows: capture, lock, fence. Then `screen` comes into `full` and `deskweave-media` into the installers | A lock and another desktop in front end the picture within 1 s |
+| **11g** | Windows: capture, lock, fence. Then, and only when 11e has met its conditions for losses and for the mouse, `screen` comes into `full` and `deskweave-media` into the installers | A lock and another desktop in front end the picture within 1 s |
 | **11h** | Choosing one of several displays, also rotated ones and those left of zero | |
 | **11i** | The graphics card for large moving parts | A film on the whole screen, both have it |
 | **11j** | Using the other computer from here: a plan of its own | |
