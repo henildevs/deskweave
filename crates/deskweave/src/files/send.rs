@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use deskweave_core::ipc::ErrorCode;
 use log::{info, warn};
@@ -39,6 +39,9 @@ const MAX_FILES: usize = 10_000;
 const MAX_WAITING: usize = 16;
 /// A device may say this often that it is still busy, or it could keep a transfer for ever: that is more than a day.
 const MAX_BUSY: u32 = 10_000;
+/// So many bytes that were read stay here until more is. While a file in a cloud drive is fetched, they go out one by one: the
+/// other side gives up after 30 s without a byte.
+const KEPT: usize = 64;
 
 /// After this computer has stood still, a time can be over before anybody has looked at the network. A timer that begins
 /// only then ends after such a look. `yield_now` does not promise that: something else can wake the task.
@@ -584,6 +587,7 @@ impl Files {
         if matches!(content, Content::Folder(_)) {
             may_take_long(&stream);
         }
+        let (mut kept, mut last_sent) = (Vec::with_capacity(KEPT), Instant::now());
         loop {
             let result;
             let read = move || {
@@ -593,16 +597,49 @@ impl Files {
                 };
                 Ok((buffer, content, result)) // in this order, as in `copy`
             };
-            (buffer, content, result) = disk::run(Some(guard.clone()), read).await?;
+            let mut read = pin!(disk::run(Some(guard.clone()), read));
+            (buffer, content, result) = loop {
+                // Many short reads in a row are silence, too.
+                let since = if kept.is_empty() {
+                    Instant::now()
+                } else {
+                    last_sent
+                };
+                let sign_at = since + self.limits.timeout / 2;
+                let read = tokio::time::timeout_at(sign_at.into(), read.as_mut()).await;
+                // The other side does not know why, so it is said here.
+                if last_sent.elapsed() >= self.limits.timeout && has_hung_up(&mut stream).await {
+                    let text =
+                        "it took too long to read this here, so the device gave up. Send it again.";
+                    return Err(Reason::new("timeout", text));
+                }
+                if let Ok(read) = read {
+                    break read?;
+                }
+                if !kept.is_empty() {
+                    in_time(wait, stream.write(&kept[..1])).await?;
+                    kept.remove(0);
+                    last_sent = Instant::now();
+                }
+            };
             let (in_files, is_last) = result.map_err(|e| match &content {
                 Content::File(_) => cannot_read(e),
                 Content::Folder(walk) => self.cannot_walk(id, walk, e),
             })?;
-            let mut rest = &buffer[..];
-            while !rest.is_empty() {
-                let sent = in_time(wait, stream.write(rest)).await?;
-                rest = &rest[sent..];
+            // These bytes and those that stayed before go out, but for the last ones.
+            let stays = if is_last { 0 } else { KEPT };
+            let out = (kept.len() + buffer.len()).saturating_sub(stays);
+            let old = out.min(kept.len());
+            let (new, later) = buffer.split_at(out - old);
+            for mut rest in [&kept[..old], new] {
+                while !rest.is_empty() {
+                    let sent = in_time(wait, stream.write(rest)).await?;
+                    rest = &rest[sent..];
+                    last_sent = Instant::now();
+                }
             }
+            kept.drain(..old);
+            kept.extend(later);
             // Not the records of a folder.
             if let Some(batch) = self.state.borrow_mut().batch(id) {
                 batch.bytes_done += in_files;
@@ -689,6 +726,13 @@ fn only_our_limit(socket: &socket2::SockRef<'_>) {
     if let Err(e) = socket.set_tcp_user_timeout(None) {
         warn!("files: the limit of the system stays: {e}");
     }
+}
+
+/// Whether the device has closed it. It may have said before that it is busy.
+async fn has_hung_up(stream: &mut TlsStream<TcpStream>) -> bool {
+    let mut busy = [0; 64];
+    let is_over = async { while matches!(stream.read(&mut busy).await, Ok(1..)) {} };
+    tokio::time::timeout(A_LOOK, is_over).await.is_ok()
 }
 
 /// Fails if the device takes nothing for too long.
