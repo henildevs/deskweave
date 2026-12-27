@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The end that looks, as far as the network goes. It has a thread of its own, because on Windows moving a view can hold
+//! up everything else in that one's thread.
+
+use std::net::UdpSocket;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use deskweave_core::screen_line::FromMedia;
+use quinn::{Connection, RecvStream, SendStream};
+use tokio::sync::mpsc::{Receiver, Sender, channel};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::task::JoinSet;
+use tokio::time::sleep;
+
+use crate::end::End;
+use crate::keys::Mine;
+use crate::line::{Mouth, Orders};
+use crate::message::{FromShow, FromView, HEAD, Note};
+use crate::show::{Never, last_order};
+use crate::tiles::part_number;
+use crate::way::{Over, PARTS, answer};
+
+/// After so long without a byte the picture says that it is old.
+const QUIET: Duration = Duration::from_secs(5);
+/// How often that is looked at. At rest something comes just as often.
+const LOOK: Duration = Duration::from_secs(2);
+/// While it is old, so that it is not for longer than it has to be.
+const LOOK_AGAIN: Duration = Duration::from_millis(250);
+/// Notes in a second.
+const NOTES: u32 = 4;
+/// Answers that wait to go out. Far more than there can be parts under way.
+const ANSWERS: usize = 1024;
+
+/// For the view.
+pub enum News {
+    Connected,
+    /// The content of a part. While it is held, no other one can take its room.
+    Part(Vec<u8>, OwnedSemaphorePermit),
+    Note(Note),
+    /// Nothing comes any more, or it does again.
+    Quiet(bool),
+}
+
+/// From the view.
+pub enum Say {
+    Tell(FromView),
+    End(End),
+}
+
+pub type Tell = Arc<dyn Fn(News) + Send + Sync>;
+
+/// What the view says goes through this.
+pub fn mailbox() -> (Sender<Say>, Receiver<Say>) {
+    channel(ANSWERS)
+}
+
+pub async fn session(
+    socket: UdpSocket,
+    mine: Mine,
+    mut orders: Orders,
+    mouth: &'static Mouth,
+    tell: Tell,
+    (answers, mut says): (Sender<Say>, Receiver<Say>),
+) -> End {
+    let mut seen = true;
+    let answered = {
+        let closed = async {
+            loop {
+                match says.recv().await {
+                    Some(Say::Tell(FromView::Seen(is))) => seen = is,
+                    Some(Say::Tell(_)) => {}
+                    Some(Say::End(end)) => return end,
+                    None => return End::Closed,
+                }
+            }
+        };
+        let answered = async {
+            let peer = orders.recv().await.unwrap_or(Err(End::Stopped))?;
+            tokio::select! {
+                answered = answer(socket, &mine, peer, true) => answered,
+                end = last_order(&mut orders) => Err(end),
+            }
+        };
+        tokio::select! {
+            answered = answered => answered,
+            end = closed => Err(end),
+        }
+    };
+    let (way, mut stream) = match answered {
+        Ok(all) => all,
+        Err(end) => return end,
+    };
+    mouth.say(&FromMedia::Connected);
+    tell(News::Connected);
+    if !seen {
+        let _ = answers.try_send(Say::Tell(FromView::Seen(false)));
+    }
+    // They have to stay until the goodbye has arrived: that somebody stops to read is a mistake, and might be heard first.
+    let mut streams = JoinSet::new();
+    let end = tokio::select! {
+        end = last_order(&mut orders) => end,
+        end = read(&way.connection, &mut streams, &tell, &answers) => end,
+        end = write(&mut stream, says) => end,
+        never = listen_for_silence(&way.connection, &tell) => match never {},
+        _ = way.connection.closed() => End::Silent,
+    };
+    way.close(end, Some(stream)).await
+}
+
+/// A part, and its room.
+type Read = Result<(Vec<u8>, OwnedSemaphorePermit), Over>;
+
+async fn read(
+    connection: &Connection,
+    streams: &mut JoinSet<Read>,
+    tell: &Tell,
+    answers: &Sender<Say>,
+) -> End {
+    let room = Arc::new(Semaphore::new(PARTS));
+    let lasting = Arc::new(AtomicBool::new(false));
+    loop {
+        // First the room, then the stream: the network holds back what we cannot take.
+        let next = async {
+            let permit = room.clone().acquire_owned().await.ok()?;
+            Some((connection.accept_uni().await.ok()?, permit))
+        };
+        tokio::select! {
+            next = next => {
+                let Some((stream, permit)) = next else {
+                    return End::Broken;
+                };
+                let (lasting, tell) = (lasting.clone(), tell.clone());
+                streams.spawn(async move {
+                    Ok((read_stream(stream, &lasting, &tell).await?, permit))
+                });
+            }
+            Some(done) = streams.join_next() => {
+                let (bytes, permit) = match done {
+                    Ok(Ok(part)) => part,
+                    Ok(Err(over)) => return over.answer(connection),
+                    Err(_) => return End::Broken,
+                };
+                let Some(number) = part_number(&bytes) else {
+                    return End::Broken;
+                };
+                // If they pile up, the other end sends more and more, but does not hear our answers.
+                if answers.try_send(Say::Tell(FromView::Got(number))).is_err() {
+                    return End::Broken;
+                }
+                tell(News::Part(bytes, permit));
+            }
+        }
+    }
+}
+
+/// A part, whole. Or the one stream that lasts: then it only returns when something is wrong.
+async fn read_stream(
+    mut stream: RecvStream,
+    lasting: &AtomicBool,
+    tell: &Tell,
+) -> Result<Vec<u8>, Over> {
+    let over = |e| Over::new(&e, End::from_show);
+    let mut head = [0; HEAD];
+    stream.read_exact(&mut head).await.map_err(over)?;
+    if let FromShow::Part(length) = FromShow::read(head).map_err(|_| End::Broken)? {
+        let mut bytes = vec![0; length];
+        stream.read_exact(&mut bytes).await.map_err(over)?;
+        // And nothing after it.
+        return match stream.read(&mut head).await {
+            Ok(None) => Ok(bytes),
+            _ => Err(End::Broken.into()),
+        };
+    }
+    if lasting.swap(true, Ordering::Relaxed) {
+        return Err(End::Broken.into());
+    }
+    let (mut second, mut count) = (Instant::now(), 0);
+    while let Ok(FromShow::Note) = FromShow::read(head) {
+        let mut byte = [0];
+        stream.read_exact(&mut byte).await.map_err(over)?;
+        if second.elapsed() >= Duration::from_secs(1) {
+            (second, count) = (Instant::now(), 0);
+        }
+        count += 1;
+        if count > NOTES {
+            break;
+        }
+        tell(News::Note(Note::read(byte[0]).map_err(|_| End::Broken)?));
+        stream.read_exact(&mut head).await.map_err(over)?;
+    }
+    Err(End::Broken.into())
+}
+
+async fn write(stream: &mut SendStream, mut says: Receiver<Say>) -> End {
+    loop {
+        match says.recv().await {
+            Some(Say::Tell(what)) => {
+                if stream.write_all(&what.write()).await.is_err() {
+                    return End::Broken;
+                }
+            }
+            Some(Say::End(end)) => return end,
+            None => return End::Closed,
+        }
+    }
+}
+
+/// After twice that time the connection itself ends.
+async fn listen_for_silence(connection: &Connection, tell: &Tell) -> Never {
+    let (mut heard, mut since, mut is_quiet) = (0, Instant::now(), false);
+    loop {
+        let until_old = QUIET.saturating_sub(since.elapsed());
+        sleep(until_old.clamp(LOOK_AGAIN, LOOK)).await;
+        // Only what the other end has really sent: it counts after it was decrypted.
+        let frames = connection.stats().frame_rx;
+        let now = frames.stream + frames.acks + frames.ping;
+        if now != heard {
+            (heard, since) = (now, Instant::now());
+        }
+        let quiet = since.elapsed() >= QUIET;
+        if quiet != is_quiet {
+            is_quiet = quiet;
+            tell(News::Quiet(quiet));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
