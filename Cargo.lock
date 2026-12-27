@@ -950,6 +950,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "deskweave-media"
+version = "0.3.0"
+dependencies = [
+ "libc",
+ "lz4_flex",
+ "x11rb 0.14.0",
+]
+
+[[package]]
 name = "deskweave-ui"
 version = "0.3.0"
 dependencies = [
@@ -2521,6 +2530,12 @@ dependencies = [
  "lyon_geom",
  "num-traits",
 ]
+
+[[package]]
+name = "lz4_flex"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f56455fff36934a9500d69062aec1c77037179b6f0669e4d5d6b72b84722d6a3"
 
 [[package]]
 name = "memchr"
