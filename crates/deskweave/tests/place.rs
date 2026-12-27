@@ -152,6 +152,20 @@ fn two_choices_that_differ_move_nothing_until_one_gives_in() {
     wait_until("saved", || follows(&d, ID) == true);
     peer.send(&says("top", true));
     wait_until("it follows", || places(&d) == json!({ "top": ID }));
+    // That is no choice of anybody here.
+    wait_until("it was told", || {
+        heard(&peer).last() == Some(&json!({ "edge": "bottom", "chosen": false }))
+    });
+    let told = || kvm(&d, json!({}))["told"][ID].clone();
+    assert_eq!(told(), "top");
+    // Both agreed on that. Now it is an old word, and no other choice.
+    place(&d, ID, "bottom");
+    assert_eq!(told(), "none");
+    // Nobody wants it here, but it has a place for this one: the app can offer it.
+    kvm(&d, json!({ "unplace": ID }));
+    peer.send(&says("left", true));
+    is_read(&d, &peer);
+    assert_eq!((places(&d), told()), (json!({}), json!("left")));
 }
 
 /// Somebody moves it and moves it back at once. What the other one says to the first move comes late.
@@ -433,6 +447,8 @@ fn a_place_that_follows_waits_for_the_disk_and_nobody_else_does() {
     disk.wait();
     is_read(&d, &peer);
     assert_eq!(places(&d), json!({ "right": ID }), "it is not saved yet");
+    let told = kvm(&d, json!({}))["told"][ID].clone();
+    assert_eq!(told, json!(null), "it follows, so the two do not differ");
     // By the time it is saved, it is no longer true. So it does not count, and is not there after the next start.
     peer.send(&says("right", true));
     is_read(&d, &peer);

@@ -147,8 +147,9 @@ async fn change_section_as(
         }
     }
     app.features.store(config);
-    if also == "kvm" {
-        app.link_ctx.registry.borrow_mut().places_chosen(&places);
+    if section == "kvm" {
+        let mut registry = app.link_ctx.registry.borrow_mut();
+        registry.places_changed(&places, also == section);
     }
     let slow = apply_settings(app, &[also], turns_on).await;
     drop(one_at_a_time);

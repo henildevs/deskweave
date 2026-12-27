@@ -78,6 +78,9 @@
 **Connecting two computers**
 
 - Connecting no longer stays at "Waiting for you" when the other computer had answered a moment before.
+- If only the other computer knows where the two stand, the page of that computer says so here and offers to put it there. Before, your mouse could not go
+  over, and nothing said why. This is so for computers that you placed on one side only, before 0.2.3.
+- After you move a computer, the app no longer says for a moment that the two do not agree.
 
 ## 0.2.3
 

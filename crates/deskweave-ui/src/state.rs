@@ -115,6 +115,8 @@ pub struct Device {
     pub problem: Option<Problem>,
     /// What of that keeps the mouse from going over, or is about it. While connecting nothing else is said.
     pub stops: Option<Problem>,
+    /// It has no place here, but a computer over there knows one. Only its page says so.
+    pub offer: Option<Problem>,
     /// Where somebody at the other one has put this one, seen from here.
     pub told: Place,
     /// It cannot be told where it stands.
@@ -715,7 +717,13 @@ fn one(known: &Known, device: &Device) -> Part {
         ..line(&m.title, m.text.replace('\n', " "), LineKind::Button)
     };
     part.messages = device.message.iter().map(message).collect();
-    part.said.problem = device.problem.clone().unwrap_or_default();
+    let offer = device.offer.as_ref().filter(|_| known.controls);
+    part.said.problem = device
+        .problem
+        .as_ref()
+        .or(offer)
+        .cloned()
+        .unwrap_or_default();
     if device.emergency {
         let button = Press {
             of: "control on".into(),

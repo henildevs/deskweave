@@ -592,7 +592,7 @@ scale, so that it is never longer for the hand than with undivided steps.
   edge, nothing happens until the edge is free.
 - **It gives no right.** It is sent and taken only while the other one may use `kvm-send` or `kvm-receive`. Without that, and with a
   lock of the administrator on both features, it is not listed and is dropped. An older version does not list it: it is told nothing.
-- **When:** at the start of a link, and when the place of the receiver changes at the sender. There is no answer to it as such.
+- **When:** at the start of a link, and when the place of the receiver changes at the sender, in the same step. There is no answer to it as such.
 - **Who follows whom:** each side keeps one mark for the other one, `placeFollows` in its trust file. Only a packet with
   `chosen` moves anybody, and only at a side that follows.
 
@@ -604,9 +604,11 @@ scale, so that it is never longer for the hand than with undivided steps.
   | Both choose at the same moment, and it does not fit | chosen: nothing moves | chosen: nothing moves |
   | Then somebody chooses here what was told | follows | follows, as it hears that it fits |
   | Both choose what the other one had told, at the same moment | follows, and it does not fit: nothing moves | the same |
+  | One takes the other away, and that one places it at the same moment, or both do so without a link | chosen, no place | chosen, and its place stays |
 
-  So once both agree, the next choice counts, on whichever side it is made. An app can say that two choices differ: the
-  service gives it what was told, in `told` of the command `kvm`.
+  So once both agree, the next choice counts, on whichever side it is made. An app can say that two choices differ, and offer the place
+  that only the other side has: the service gives it what was told, in `told` of the command `kvm`. It is null as long as nothing was
+  told, or while the place follows. What both had agreed on is `none` there after a new choice, until the other side answers.
 - **`none` with `chosen`** takes the place away at a side that follows. That is no choice there, so it follows the next one, too.
 - **Paired with an older version:** its trust files have no mark. That counts as chosen, so no old place moves by itself. An older version ignores the field.
 - **Not now:** while a pointer is away or a guest is here, a place waits until everybody is home. The place of one device follows at most 6 times in a minute, and
