@@ -4284,8 +4284,8 @@ fn only_who_waits_for_it_hears_that_a_file_is_saved() {
 fn a_break_behind_an_announcement_takes_no_answer_away() {
     let computer = Computer::start(&[]);
     let mut other = computer.device(0);
-    // Only a file behind another one waits for a new link. And not each break comes before the computer has looked at the
-    // announcement, so there are some of them.
+    // Only a file behind another one waits for a new link. A break seldom comes before the computer has looked at the
+    // announcement: the test for that is `an_announcement_says_whether_its_sender_waits`.
     for n in 0..10 {
         other.announce_of(10, &n.to_string(), 1);
         if n > 0 {

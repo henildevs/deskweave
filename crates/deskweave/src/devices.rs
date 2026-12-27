@@ -1677,6 +1677,24 @@ mod tests {
         }
     }
 
+    /// Its link can be gone before somebody looks at it.
+    #[test]
+    fn an_announcement_says_whether_its_sender_waits() {
+        for waits in [true, false] {
+            let lists = waits.then(|| packet::TYPE_SAVED.to_owned());
+            let allow = [features::FILES_RECEIVE];
+            let mut probe = Probe::that_sends(lists.into_iter().collect(), &allow);
+            let link = probe.registry.devices[ID].link.as_ref().expect("a link").id;
+            let share = Packet::new(packet::TYPE_SHARE, serde_json::Map::new());
+            probe.registry.handle_packet(ID, link, share, None);
+            probe.registry.remove_link(ID, link);
+            let Ok(FilesEvent::Packet { is_awaited, .. }) = probe.files.try_recv() else {
+                panic!("not heard")
+            };
+            assert_eq!(is_awaited, waits);
+        }
+    }
+
     /// Its packets may wait in the queue of the module, so that must know it at once.
     #[cfg(feature = "kvm")]
     #[test]
