@@ -2,6 +2,11 @@
 
 ## Next
 
+**When a computer comes back**
+
+- In some networks it took much longer than usual until two computers that had lost each other were connected again. Now it takes a second or two there,
+  too.
+
 **On Linux with X11**
 
 - While the display of a computer stands still, your other devices and your files there go on at once. Before, everything waited for up to 5 seconds. And a
