@@ -419,6 +419,28 @@ pub struct New {
     pub pointer: Option<PointerNow>,
 }
 
+#[cfg(test)]
+impl New {
+    /// A picture that is all black.
+    pub fn black(number: u64, size: Size, changes: Option<Vec<Rect>>) -> Self {
+        let stride = usize::from(size.width) * 4;
+        let length = stride * usize::from(size.height);
+        let (_, memory) = Anonymous::new(length).expect("memory");
+        let picture = Picture {
+            memory: Arc::new(memory),
+            size,
+            stride,
+            at: 0..length,
+        };
+        Self {
+            number: Number(number),
+            picture: Some(picture),
+            changes,
+            pointer: None,
+        }
+    }
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct PointerNow {
     /// `None`: it is not on this display, or hidden.

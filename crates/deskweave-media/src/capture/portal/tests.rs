@@ -97,6 +97,10 @@ impl Desk {
                 *self.pointer.lock().expect("a mode") = pointer.and_then(Result::ok);
                 let stays = wish.get("persist_mode");
                 let stays = stays.map_or(0, |how| how.downcast_ref::<u32>().expect("a number"));
+                let types = wish.get("types").map(|types| types.downcast_ref());
+                assert_eq!(types, Some(Ok(1_u32)), "only displays, no apps");
+                let many = wish.get("multiple").map(|many| many.downcast_ref());
+                assert_eq!(many, Some(Ok(false)));
                 self.say(format!("select, stays {stays}, token {token:?}"));
                 if self.knows_no_token && token.is_some() {
                     self.say("select");
@@ -381,4 +385,76 @@ fn the_desktop_may_have_had_no_memory_left() {
     assert!(std::mem::take(&mut memory.was_short));
     memory.came(2, true, at(40));
     assert!(!memory.was_short);
+}
+
+const SMALL: Size = Size {
+    width: 9,
+    height: 5,
+};
+
+fn looks(shared: &Arc<Shared>) -> Portal {
+    Portal {
+        shared: Arc::clone(shared),
+        here: None,
+        changes: Vec::new(),
+        logical: None,
+        scale: None,
+        thread: None,
+    }
+}
+
+#[test]
+fn all_that_changed_since_the_last_fetch_counts() {
+    let shared = Arc::new(Shared::new().expect("a bell"));
+    let mut portal = looks(&shared);
+    let mut fetch = |all: Vec<New>| {
+        portal.want_picture();
+        for new in all {
+            shared.lock().take(new);
+        }
+        portal.grab().expect("a picture").1.to_vec()
+    };
+    let rect = |x, width| Rect {
+        x,
+        y: 0,
+        width,
+        height: 5,
+    };
+    let new = |x| New::black(0, SMALL, Some(vec![rect(x, 1)]));
+    assert_eq!(fetch(vec![new(1)]), [rect(0, 9)], "the first is all new");
+    assert_eq!(fetch(vec![new(1), new(2)]), [rect(1, 1), rect(2, 1)]);
+    assert_eq!(fetch(vec![new(3)]), [rect(3, 1)]);
+    let unknown = New::black(0, SMALL, None);
+    assert_eq!(fetch(vec![new(1), unknown, new(2)]), [rect(0, 9)]);
+    let small = Size { width: 8, ..SMALL };
+    let small = New::black(0, small, Some(vec![rect(1, 1)]));
+    assert_eq!(fetch(vec![new(1), small]), [rect(0, 8)]);
+}
+
+#[test]
+fn a_picture_that_is_fetched_too_late_comes_again() {
+    let shared = Arc::new(Shared::new().expect("a bell"));
+    let mut portal = looks(&shared);
+    shared.lock().take(New::black(0, SMALL, None));
+    assert!(portal.news().expect("news").picture);
+    // As `Flow::switch` does it when nobody comes.
+    {
+        let mut state = shared.lock();
+        (state.waits, state.is_paused) = (None, true);
+    }
+    let desktop = thread::spawn({
+        let shared = Arc::clone(&shared);
+        move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().build();
+            runtime.expect("it").block_on(shared.wake.notified());
+            shared.lock().take(New::black(1, SMALL, None));
+            shared.ring();
+        }
+    });
+    assert!(portal.grab().is_ok());
+    desktop.join().expect("no panic");
+    // And the end comes through, too.
+    portal.want_picture();
+    shared.lock().end = Some(End::Locked);
+    assert!(matches!(portal.grab(), Err(End::Locked)));
 }

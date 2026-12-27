@@ -127,6 +127,22 @@ impl Shared {
         // It cannot be full: nobody rings so often.
         let _ = (&self.bell).write(&1_u64.to_ne_bytes());
     }
+
+    /// Until it rings, but only for so long.
+    fn wait(&self, limit: Duration) {
+        let mut bell = libc::pollfd {
+            fd: self.bell.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: it is one entry, and it lives until the call is over.
+        unsafe { libc::poll(&raw mut bell, 1, limit.as_millis() as i32) };
+        self.silence();
+    }
+
+    fn silence(&self) {
+        let _ = (&self.bell).read(&mut [0; 8]);
+    }
 }
 
 impl State {
@@ -241,7 +257,7 @@ impl Portal {
 
     /// Waits for nothing. The last call before each wait for the descriptor.
     pub fn news(&mut self) -> Result<News, End> {
-        let _ = (&self.shared.bell).read(&mut [0; 8]);
+        self.shared.silence();
         let mut state = self.shared.lock();
         if let Some(end) = state.end.take() {
             return Err(end);
@@ -258,6 +274,17 @@ impl Portal {
     /// one is wanted.
     pub fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
         let mut state = self.shared.lock();
+        // What `news` promised was thrown away if nobody came for it in time. Then the desktop has to draw again.
+        while self.here.is_none() && state.waits.is_none() {
+            if let Some(end) = state.end.take() {
+                return Err(end);
+            }
+            state.asked = Instant::now();
+            self.shared.wake.notify_one();
+            drop(state);
+            self.shared.wait(NOBODY / 2);
+            state = self.shared.lock();
+        }
         self.changes.clear();
         if let Some(new) = state.waits.take() {
             let everywhere = Rect {
