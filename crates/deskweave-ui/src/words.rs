@@ -397,8 +397,8 @@ pub fn come_back(edge: &str) -> String {
 pub fn on_there(it: &str) -> String {
     format!("Waits until {} allows it, too", the(it))
 }
-/// `no_network`: the reason is this computer, and stands on top.
-pub fn not_here(last: &str, no_network: bool) -> String {
+/// `no_network`: the reason is this computer, and stands on top. On a phone no Weave runs.
+pub fn not_here(last: &str, no_network: bool, is_phone: bool) -> String {
     let when = if last.is_empty() {
         String::new()
     } else {
@@ -406,6 +406,8 @@ pub fn not_here(last: &str, no_network: bool) -> String {
     };
     let then = if no_network {
         ""
+    } else if is_phone {
+        " It connects by itself when it is back."
     } else {
         concat!(" It connects by itself when ", name!(), " runs there.")
     };

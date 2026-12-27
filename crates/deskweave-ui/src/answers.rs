@@ -943,9 +943,20 @@ mod tests {
 
     #[test]
     fn not_here() {
-        let side = side(&all(), "away");
-        assert_eq!(side.said.text, w::not_here("2 hours ago", false));
-        assert!(side.lines.is_empty());
+        let mut all = all();
+        let away = side(&all, "away");
+        assert_eq!(away.said.text, w::not_here("2 hours ago", false, false));
+        assert!(away.lines.is_empty());
+        assert!(
+            away.said.text.contains("when Weave runs"),
+            "it may not run there"
+        );
+        all["devices"]["devices"][0]["type"] = json!("phone");
+        let text = side(&all, "away").said.text;
+        assert!(
+            !text.contains("when Weave runs"),
+            "it does not run on a phone"
+        );
     }
 
     #[test]
@@ -972,8 +983,8 @@ mod tests {
         assert_eq!(view.bar.text, w::NO_NETWORK);
         // The reason stands on top, and only there.
         assert_eq!(view.right.said.problem.title, "");
-        assert_eq!(view.right.said.text, w::not_here("", true));
-        assert_ne!(view.right.said.text, w::not_here("", false));
+        assert_eq!(view.right.said.text, w::not_here("", true, false));
+        assert_ne!(view.right.said.text, w::not_here("", false, false));
         assert!(view.devices[1..].iter().all(|d| d.gone));
 
         all["devices"]["devices"] = json!([]);
