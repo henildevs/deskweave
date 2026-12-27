@@ -51,7 +51,7 @@ const UNKNOWN_CMD_LIMIT: usize = 64;
 const MAX_WATCHERS: usize = 4;
 /// The commands of the features that can be left out of a build, each with the feature that the answer
 /// names then. In a build with the feature its own arm in `handle_command` comes first.
-const LEFT_OUT: [(&str, &str); 8] = [
+const LEFT_OUT: [(&str, &str); 7] = [
     ("send", features::FILES_SEND),
     ("files", features::FILES_RECEIVE),
     ("files-text", features::FILES_RECEIVE),
@@ -59,7 +59,6 @@ const LEFT_OUT: [(&str, &str); 8] = [
     ("clipboard-picture", features::CLIPBOARD_IMAGES),
     ("kvm", features::KVM_RECEIVE),
     ("notifications", features::NOTIFICATIONS_RECEIVE),
-    ("screen", features::SCREEN_LOOK),
 ];
 
 fn answer(id: u64, result: Result<Value, Refusal>) -> Response {

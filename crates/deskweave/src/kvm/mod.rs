@@ -2009,6 +2009,37 @@ pub(crate) mod tests {
         assert_eq!(rig.mgr.status_json()["lanePort"], 0);
     }
 
+    /// Who asks to see this screen must not click on "Once".
+    #[cfg(feature = "screen")]
+    #[tokio::test]
+    async fn while_it_is_held_nobody_presses_anything() {
+        let mut rig = Rig::new().await;
+        rig.hold_key(1).await;
+        rig.sent();
+        let hold = async |rig: &mut Rig, on| {
+            let (reply, mut counts) = oneshot::channel();
+            rig.mgr.handle_ctl(KvmCtl::Hold(on, reply)).await;
+            counts.try_recv().expect("it counts");
+        };
+        hold(&mut rig, true).await;
+        assert_eq!(rig.rec.take(), [key(false)]);
+        rig.sent();
+        // In the session that was, and in a new one.
+        let press =
+            json!({"seq": 2, "moveSeq": 0, "fence": [0, 0], "key": {"code": 28, "pressed": true}});
+        rig.packet(
+            packet::TYPE_KVM_EVENTS,
+            json!({"route": 1, "events": [press]}),
+        )
+        .await;
+        rig.enter_and_press(2).await;
+        assert_eq!(rig.rec.take(), []);
+        let back = json!({ "route": 2, "why": "not_now" });
+        assert_eq!(rig.sent(), [("return".to_owned(), back)]);
+        hold(&mut rig, false).await;
+        rig.hold_key(3).await;
+    }
+
     // TwinDesk tdfast-interop.js: two devices drive this one, each on its own lane.
     #[tokio::test]
     async fn two_senders_do_not_disturb_each_other() {

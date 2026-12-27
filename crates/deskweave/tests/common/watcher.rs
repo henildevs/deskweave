@@ -14,13 +14,15 @@ use serde_json::{Value, json};
 
 use super::{DaemonGuard, WAIT_TIMEOUT};
 
-const TOPICS: [&str; 6] = [
+const TOPICS: [&str; 6 + cfg!(feature = "screen") as usize] = [
     "devices",
     "files",
     "clipboard",
     "kvm",
     "notifications",
     "settings",
+    #[cfg(feature = "screen")]
+    "screen",
 ];
 /// Longer than the pause between two lines. Only for lines that must not come: on a slow computer a
 /// test may miss one, but it never fails for it.
