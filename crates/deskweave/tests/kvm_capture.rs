@@ -493,14 +493,15 @@ fn a_place_that_follows_waits_until_the_pointer_is_home() {
     desk.drive();
     desk.a.key(KEY_A, true);
     wait_until("the key arrives", || desk.b.keys_held() == [KEY_A]);
+    let told = || status(&desk.driver)["told"][idb].clone();
+    assert_eq!(told(), "right");
     // Somebody at B chooses another place, at B's own mouse.
     kvm(
         &desk.driven,
         json!({ "place": { "device": ida, "edge": "top" } }),
     );
-    wait_until("it was told", || {
-        status(&desk.driver)["told"][idb] == "bottom"
-    });
+    // Null: it will follow.
+    wait_until("it was told", || told().is_null());
     sleep(ms(300));
     assert_eq!(places(&desk.driver), json!({ "right": idb }));
     assert_eq!(
@@ -540,8 +541,11 @@ fn a_guest_is_not_sent_home_by_a_place_that_follows() {
         json!({ "route": 1, "edge": "left", "position": 0.5, "lanePort": 0 }),
     );
     wait_until("it is driven", || status(&d)["state"] == "driven");
+    let told = || status(&d)["told"][&peer.id].clone();
+    assert_eq!(told(), "left");
     send("place", json!({ "edge": "right", "chosen": true }));
-    wait_until("it was told", || status(&d)["told"][&peer.id] == "right");
+    // Null: it will follow.
+    wait_until("it was told", || told().is_null());
     sleep(ms(300));
     assert_eq!(
         (&status(&d)["state"], places()),
