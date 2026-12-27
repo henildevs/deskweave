@@ -87,22 +87,27 @@ sequenceDiagram
 
 This is the border between 11a and 11b. One line of JSON for each message, at most 1 MiB. An unknown word ends the session.
 
-| To media | With |
+| To media | Example |
 |---|---|
-| `show` | the first line: number of the socket, `always` or not |
-| `view` | the first line: number of the socket, name and colour of the computer, the words as pictures |
-| `peer` | address, port and public key of the other end. Before it nothing is captured and nobody is let in |
-| `stop` | |
+| the first line, `show` | `{"do":"show","always":false,"socket":...}` |
+| the first line, `view` | `{"do":"view","name":"MacBook","colour":"coral","scale":1.5,"words":{...},"socket":...}` |
+| The other end. Before it nothing is captured and nobody is let in | `{"do":"peer","address":"192.0.2.7","port":1720,"key":"<base64>","version":1}` |
+| Stop | `{"do":"stop"}` |
 
-| From media | With |
+| From media | Example |
 |---|---|
-| `key` | my public key. The first line, within 5 s |
-| `connected` | |
-| `desktop` | `asks` or `answered`: the desktop or macOS is asking the person. While it asks, S3 holds |
-| `drawing` | `show`: the first picture leaves. `view`: it is drawn |
-| `ended` | `closed`, `stopped`, `silent`, `refused`, `display_gone`, `nothing_to_show`, `permission`, `broken`, `version` |
+| My public key. The first line, within 5 s | `{"say":"key","key":"<base64>"}` |
+| Both ends know each other | `{"say":"connected"}` |
+| The desktop or macOS asks the person, or has its answer. While it asks, S3 holds | `{"say":"desktop","asks":true}` |
+| `show`: the first picture leaves. `view`: it is drawn | `{"say":"drawing"}` |
+| It is over | `{"say":"ended","why":"closed"}`, or `stopped`, `silent`, `refused`, `display_gone`, `nothing_to_show`, `permission`, `broken`, `version` |
 
-In the service one function starts an end, hears its words and ends it. The tests of 11a put a made-up program behind it, as those of `mac_icon.rs` do.
+- **The words**, each `{"width":212,"height":28,"dots":"<base64>"}` with 4 bits for a dot, row by row, each row filled up to a whole byte: `name`, `looking`, `full_screen`, `close`, `leave`, `silent`,
+  `slow`, `weak`, `desktop_asks`, `waiting`. 0 is nothing, 15 is the full colour of the letters. `media` picks that colour. At most 2000 x 200 dots each.
+- **The function** between the two parts, in `crates/deskweave/src/screen/start.rs`: `start(role: Role, socket: std::net::UdpSocket) -> Result<Started, NotThere>`. `Started` has the `line`, which reads and
+  writes as tokio does, and the `process`, which can be killed and waited for. The caller opens the socket, so it knows the port for its `yes`, and sends the first line. `start` gives back what stands
+  there for `socket`; its shape belongs to 11b, as a number alone may not be enough on Windows. 11a puts `Err(NotThere)` there, and 11b replaces only this file.
+- The types of the lines are in `crates/deskweave-core/src/screen_line.rs`. The tests of 11a put a made-up program behind the function, as those of `mac_icon.rs` do.
 
 ## The packets on the paired link
 
@@ -137,7 +142,7 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
 
 | From A | Content | Limit at B |
 |---|---|---|
-| Got | number of the part, as soon as it is there whole, and the time since the part before | never raises the rate above what was sent |
+| Got | number of the part, as soon as it is there whole | a number that was not sent, or twice: the session ends |
 | Drawn | number of the picture. Only after the view has drawn it | |
 | Seen | the view is visible or not | |
 | Alive | | |
@@ -145,10 +150,11 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
 **The rule for sending.**
 
 - **Order.** Pictures are applied strictly by number, and only when all their parts are there. *Copy* always means the picture before.
-- **Way**: the shortest time from sending a part to its "Got". The last known one stays valid; it begins with that of the connection itself.
-- **Rate**: bytes by the time between arriving parts, never by the time of one part, as that includes the way. Only while the limit below was reached can it fall or rise, a quarter of
-  each new value; so typing does not pull it down. It begins at 20 Mbit/s.
-- **What may be under way**: a new part goes out only while the bytes without "Got" are less than *rate x (way + 25 ms)*. One part has at most *rate x 50 ms*. One part may always be under way.
+- **Way**: the shortest time from sending a part to its "Got" in the last 10 s in which something was sent, at most 200 ms. It begins with that of the connection itself.
+- **Rate**: the bytes with a "Got", divided by the time in which something was under way, in stretches of at least 50 ms or one whole picture; a quarter of each new value. The clock
+  stands still while nothing is under way, so rest and typing do not pull it down. It begins at 20 Mbit/s and never falls below 1. B measures it alone.
+- **What may be under way**: a new part goes out only while the bytes without "Got" are less than *rate x (way + 25 ms)*. One part has at most *rate x 50 ms*, but may always have 16 KB, and one
+  part may always be under way. Parts go out in the order of their numbers, not side by side.
 - **What may wait at the view**: at most two pictures without "Drawn". What changes meanwhile goes into the next one.
 - **Alive** goes both ways every 2 s if nothing else did. It is the only thing that is sent at rest, and only while a view is open. Silence means that no bytes came at all, not
   that no picture was completed. At both ends the network has a thread of its own, because on Windows moving a window can hold up everything else in it.
