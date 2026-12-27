@@ -35,6 +35,8 @@ struct Room {
     /// How often the app was asked to come.
     calls: Cell<u32>,
     held: Cell<bool>,
+    /// The program for the picture does not start.
+    has_no_program: Cell<bool>,
     /// So long it takes until no other computer uses this one.
     holds_after: Cell<Duration>,
 }
@@ -139,7 +141,12 @@ impl Table {
         registry.borrow_mut().our_id = "bbbbbbbbbbbbbbbbffffffffffffffff".to_owned();
         let programs = Rc::<RefCell<Vec<Program>>>::default();
         let made = Rc::clone(&programs);
+        let room = Rc::<Room>::default();
+        let here = Rc::clone(&room);
         let start = move |role, _socket| {
+            if here.has_no_program.get() {
+                return Err(NotThere);
+            }
             let (ours, theirs) = tokio::io::duplex(1 << 20);
             let line = BufReader::new(theirs);
             made.borrow_mut().push(Program { role, line });
@@ -150,7 +157,6 @@ impl Table {
             })
         };
         let screen = Screen::new(&registry, Box::new(start));
-        let room = Rc::<Room>::default();
         room.has_icon.set(true);
         screen.run(Box::new(Rc::clone(&room)));
         let (_, link) = unbounded_channel();
@@ -417,6 +423,9 @@ on_the_clock! {
         for number in 1..100 {
             t.is_asked(number).await;
             asked += u32::from(t.stage() == "question");
+            if number == 2 {
+                assert_eq!(t.sent(), ["asking", r#"no "closed" 4"#], "nobody here has said no");
+            }
             t.looks(json!({ "do": "end", "number": number, "why": "closed" })).await;
             sleep(s(1)).await;
         }
@@ -704,6 +713,21 @@ on_the_clock! {
             assert_eq!(t.why(), "broken", "{port} {key}");
         }
         assert!(t.programs.borrow().is_empty());
+    }
+}
+
+on_the_clock! {
+    /// The other computer can show its screen, so it is not blamed.
+    async fn it_says_that_this_computer_has_no_view(t) {
+        for (number, has_no_program) in [(1, true), (2, false)] {
+            t.room.has_no_program.set(has_no_program);
+            t.screen.ask(LAPTOP, view()).expect("asks");
+            t.shows(json!({ "do": "asking", "number": number, "version": 1 })).await;
+            t.shows(json!({ "do": "yes", "number": number, "port": 1741, "key": KEY })).await;
+            // It starts, and names no key.
+            sleep(s(6)).await;
+            assert_eq!((t.sent(), t.why().as_str()), (vec!["ask".to_owned(), r#"end "no_view""#.to_owned()], "no_view"));
+        }
     }
 }
 

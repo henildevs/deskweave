@@ -554,7 +554,7 @@ asks and answers, but has no picture yet. It has two more words, for computers:
 - "Stop" means "not now": "Always" is over for that computer, too, and it is asked about again the next time. When the other side
   closes its view, or the connection is lost, "Always" stays.
 - After a no or a stop, that computer can ask again in a minute, and then twice as long each time, up to an hour. If nobody answered,
-  it is at most five minutes.
+  it is at most five minutes, unless a no before has made it longer.
 
 ## Leaving features out of the program
 

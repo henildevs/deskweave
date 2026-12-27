@@ -510,7 +510,7 @@ programs exchange it by UDP, and here they only learn of each other. Only with t
   an `ask` that is not higher than the last one.
 - **`version`** is the highest version of the messages between the two programs that a side knows. The lower one counts.
 - **`key`** is a public key in base64, at most `200` letters, made for this one time.
-- **`why`** with `no`: `no`, `no_answer` (nobody answered the question), `stopped`, `busy`, `locked`, `off`, `no_sign`, and what the program says:
+- **`why`** with `no`: `no`, `no_answer` (nobody answered the question), `closed` (who asks was just here and went again), `stopped`, `busy`, `locked`, `off`, `no_sign`, and what the program says:
   `nothing_to_show`, `permission`, `broken`. With `end`: `closed` (who looks), `stopped` (who is seen, or its service ends), `silent`, `refused`,
   `display_gone`, `nothing_to_show`, `no_view` (the program of who looks does not start), `permission`, `no_answer` (to the question of the desktop), `locked`, `broken`, `version`, `no_sign`. An unknown one counts as `broken`, and no text of the other computer is shown.
 - **One session at a time** on a computer, in one direction. Everybody else hears `busy`. If both ask at the same moment, the request
@@ -527,8 +527,8 @@ programs exchange it by UDP, and here they only learn of each other. Only with t
 | From there to the first picture | `15 s`, then `nothing_to_show` |
 | A question of the desktop or of macOS, which does not count for that | `60 s`, then `no_answer` |
 | After a no, also to the desktop there, and after a stop where the screen is seen | `60 s`, and twice as long each time, at most `1 h`. An hour after that, or with a yes, it begins anew |
-| After a question that nobody answered | the same, at most `5 min` |
-| After a question that ended in another way | the same from `5 s` on, at most `5 min`, so that nobody can open questions without end |
+| After a question that nobody answered | the same, at most `5 min`. It never makes a longer wait after a no shorter |
+| After a question that ended in another way | the same from `5 s` on, at most `5 min`, with the word `closed`, so that nobody can open questions without end |
 
 ### Limits and timeouts
 

@@ -160,7 +160,7 @@ struct Session {
 struct Rest {
     until: Instant,
     time: Duration,
-    /// "no", "stopped", "permission" or "no_answer".
+    /// "no", "stopped", "permission", "no_answer" or "closed".
     why: &'static str,
 }
 
@@ -302,7 +302,8 @@ impl State {
             "stopped" => ("stopped", AFTER_NO, LONGEST_REST),
             "permission" => ("permission", AFTER_NO, LONGEST_REST),
             "no_answer" => ("no_answer", AFTER_NO, LONGEST_AFTER_END),
-            _ => ("no_answer", AFTER_END, LONGEST_AFTER_END),
+            // Most often who asked has closed it, so nobody here is blamed.
+            _ => ("closed", AFTER_END, LONGEST_AFTER_END),
         };
         let now = Instant::now();
         let before = self.rests.get(device);

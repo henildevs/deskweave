@@ -312,6 +312,13 @@ mod tests {
                 "You can ask again in 4 minutes.",
             ),
             ("stopped", None, "laptop does not show it any more", ""),
+            // Who has closed its own question can only ask again a moment later.
+            (
+                "closed",
+                Some(4),
+                "laptop was asked just now",
+                "You can ask again in a minute.",
+            ),
             (
                 "no_answer",
                 Some(3600),

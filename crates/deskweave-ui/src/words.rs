@@ -1149,7 +1149,10 @@ pub fn ended(
             ("This screen was not shown".into(), "")
         }
         _ if shows => return None,
-        "closed" => return None,
+        "closed" => {
+            let title = format!("{it} was asked just now");
+            return again.map(|_| (title, ask_again(again)));
+        }
         "no" => return Some((format!("{it} said no"), ask_again(again))),
         "no_answer" => return Some((format!("Nobody at {it} answered"), ask_again(again))),
         "stopped" if again.is_some() => {
