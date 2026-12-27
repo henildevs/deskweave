@@ -77,6 +77,14 @@ def screen(answer, rectangle, sign, lock, rounds, beside=True):
     # One is the clock of the desktop.
     check("the desktop draws for it", draws())
     check("no picture while nothing changes", look.pictures() <= before + 1, look.lines[-3:])
+    # `look` sleeps until something comes. The first picture has all of the screen, and so has one after a pause.
+    whole, places = look.has("picture").split("[")[1], []
+    for i in range(4):
+        time.sleep(1.5)
+        rectangle(100, 100, 130 + i, 50)
+        check("a change after a rest arrives", look.shows((130 + i) * 50), look.lines[-3:])
+        places.append(look.last("picture").split("[")[1])
+    check("a rest is no pause", any(place != whole for place in places), places)
     for i in range(rounds):
         look.order("wait 3500")
         time.sleep(0.3)
