@@ -37,13 +37,13 @@ Minimum toolchain: Rust 1.101.0, pinned in `rust-toolchain.toml`.
 | `deskweave` | `crates/deskweave` | When run | Command-line control. Talks to the daemon over the control socket. |
 | `deskweave-ui` | `crates/deskweave-ui` | Only while the window is open | Slint UI, always built by itself (`-p deskweave-ui`). Exits when the window closes. Talks to the daemon over the control socket. |
 | `deskweave-icon` | `crates/deskweave` | Only on a Mac, while the icon is on (plan 18b) | The W in the menu bar and its menu. Started by the daemon. |
-| `deskweave-media` | `crates/deskweave-media` (later) | Only during a screen, audio or phone-view session | Capture, codecs, WebRTC, rendering. One process per session. |
+| `deskweave-media` | `crates/deskweave-media` (plan 11, not built yet) | Only while somebody looks at a screen, on both computers; later also for a phone view | Takes the picture on one side and shows it on the other, with the connection between the two. One process per session. Started by the daemon. |
 
 Rules:
-- Heavy libraries (Slint, wgpu, codecs, WebRTC) are **never linked into `deskweaved`**. That is
+- Heavy libraries (Slint, QUIC, screen capture) are **never linked into `deskweaved`**. That is
   why the UI and media are separate crates and binaries.
-- The UI and media processes talk to the daemon over the control socket (section 6). They hold
-  no keys. The daemon gives a media process only the session keys it needs.
+- The UI talks to the daemon over the control socket (section 6), media over a private line. They hold
+  no keys of the device. Media makes a key of its own for each session (plan 11).
 - A program that people start uses the control socket. One that the daemon starts for one job gets a
   private line as its input and output, with one line of JSON for each message, and ends with it.
 - On a Mac, what the daemon starts counts as Weave: the icon has the permission of the daemon to move the
@@ -378,10 +378,10 @@ The milestone that first needs a library pins its exact version. These are the d
 | Notifications | our own connection to the session bus with the messages of `zbus` (plan 08), straight to `org.freedesktop.Notifications` (Linux); none on macOS yet, although the app that they waited for is there since 0.1.0 | One version for the portals, the icon and this. `notify-rust` needs another one, so two D-Bus stacks, and pretends to be another app on macOS (plan 08). |
 | Tray | our own `org.kde.StatusNotifierItem` and `com.canonical.dbusmenu` over `zbus` on Linux (plan 06d) | Inside `deskweaved`, on its thread. Can be turned off. `tray-icon` and `ksni` would bring a thread and more crates. On Windows `Shell_NotifyIconW`, from a hidden window on a second thread (plan 19). On a Mac `NSStatusItem` in a program of its own, because AppKit alone needs more memory than the daemon (plan 18b). |
 | Settings window | Slint, software renderer | Fallback if Intel macOS breaks: iced with tiny-skia |
-| Screen capture | `ashpd` + `pipewire` (Wayland), `x11rb` (X11), `screencapturekit` (macOS) | |
-| Video | `gpu-video` (MIT folder only), with `openh264` loaded at runtime as fallback | H.264 by default; no FFmpeg |
-| Media transport | `str0m` | Sans-IO WebRTC, plain UDP socket. Open: by itself it encrypts with `aws-lc-rs`, which section 4.2 rules out. Plan 11 decides. |
-| Rendering | `winit` + `wgpu` | |
+| Screen capture | `x11rb` (X11), `wayland-client` (sway and the like), the portal over `zbus` with PipeWire loaded at runtime (GNOME, KDE), ScreenCaptureKit through `objc2` (macOS), Windows.Graphics.Capture | Plan 11 |
+| Pictures of a screen | our own changed tiles without loss, `lz4_flex` (not 1.0.0, which is a few days old; at least the version with the repair of RUSTSEC-2026-0041) | Text stays exact, and there is no system library. H.264 only by the graphics card and later; none in software, no FFmpeg (plan 11) |
+| Way of the pictures | QUIC with `quinn`, `rustls` and `ring` | Heals losses where TCP stands still. Only in `deskweave-media`. `str0m` was the slowest in a trial and adds 3.4 MB (plan 11) |
+| Showing a screen | `winit` + `softbuffer` | A fifth of the processor time of Slint (plan 11) |
 | Audio | `cpal` + `opus` | |
 | Phone screen and apps | `adb_client` + bundled, pinned `scrcpy-server`; bundled `adb` only for wireless-debugging pairing | |
 
@@ -413,7 +413,7 @@ that came from another device and that a program here has pasted as a bitmap sta
 copies something else, because Windows keeps it there: 33 MB for a 4K screen, 160 MB at most.
 
 Long-term targets the budgets move toward: daemon idle under 10 MB on Linux and 25 MB on macOS;
-settings window under 30 MB; nothing at all for the media process while no session runs.
+settings window under 30 MB; no process at all for pictures while no session runs.
 
 ## 10. Testing
 
