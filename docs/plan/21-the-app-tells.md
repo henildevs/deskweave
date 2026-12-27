@@ -250,6 +250,21 @@ down in the settings of the computer that is typed on.
 - **"Not here"** says that a computer connects by itself "when Weave runs there": it may be on without Weave. On a phone no Weave runs, so its sentence stays.
 - **"Turn off for now"** lasts over a restart. The menu said that before.
 
+## 21j: a name for a computer that is not here
+
+- **The pen** stood only on the page of a connected computer, and not during a pause. The service never asked for that: name and colour are saved here, and nothing is sent. Now the pen
+  is on the page of every paired device, except while the service itself does not run: nobody would save the name.
+
+## 21k: where files from a device are saved
+
+- **After a restart of Weave** the list "Received" is empty, as it is in memory only (07), and the page did not say any more where the files are. Now it has one row there: the
+  name of the folder, "Files from it are saved here", and "Open".
+- **Only while the list is empty,** as each file in it has its own way to the folder, and only for a device that may send files now. Not when they are off, locked by the
+  administrator or during a pause.
+- **The folder is the one that the service names:** if the chosen one is gone, that is Downloads. If the folder goes between the look and the press, the app says "It is not there any more."
+  and the row names the folder that is taken instead.
+- Nothing new is saved. Whether the list itself should last is a decision of its own, as it needs names of files on the disk.
+
 ## Tests
 
 - **`state.rs`:** the rule, with each of its lines and which one wins; driven; the last page with the switch on, off and missing; the row

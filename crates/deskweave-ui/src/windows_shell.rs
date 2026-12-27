@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! What the window asks of Windows: its dialog for files, its Explorer, and where things are on the screen.
-use crate::chooser::Chosen;
+use crate::chooser::{Chosen, is_there};
 use crate::drag::Hand;
 use deskweave_ui::App;
 use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -26,9 +26,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::{
     FOS_ALLOWMULTISELECT, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PICKFOLDERS, FileOpenDialog,
     IFileOpenDialog, SHOpenFolderAndSelectItems, SHParseDisplayName, SIGDN_FILESYSPATH,
+    ShellExecuteW,
 };
-use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
-use windows::core::{HSTRING, Result};
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, SW_SHOWNORMAL};
+use windows::core::{Error, HSTRING, Result, w};
 
 /// In a thread of its own: `does` may wait for the user, or for an Explorer that hangs.
 fn with_shell<T>(does: impl FnOnce() -> Result<T>) -> Result<T> {
@@ -80,9 +81,24 @@ fn ask(title: &str, folder: bool, owner: HWND) -> Result<Vec<PathBuf>> {
 }
 
 /// `then` hears if it did not work, and whether the file is there.
-pub fn reveal(path: PathBuf, then: impl FnOnce(bool) + Send + 'static) {
+pub fn reveal(path: PathBuf, inside: bool, then: impl FnOnce(bool) + Send + 'static) {
     std::thread::spawn(move || {
+        if !is_there(&path, inside) {
+            return then(false);
+        }
         let shown = with_shell(|| {
+            if inside {
+                let name = HSTRING::from(path.as_os_str());
+                // SAFETY: The names live until the call is done. "explore" opens a folder, and starts no program.
+                let done =
+                    unsafe { ShellExecuteW(None, w!("explore"), &name, None, None, SW_SHOWNORMAL) };
+                // By its documentation.
+                return if done.0 as usize > 32 {
+                    Ok(())
+                } else {
+                    Err(Error::from_thread())
+                };
+            }
             let mut item = null_mut();
             // SAFETY: The name lives until the call is done; `item` takes what is freed below, once.
             unsafe {
@@ -94,7 +110,7 @@ pub fn reveal(path: PathBuf, then: impl FnOnce(bool) + Send + 'static) {
             }
         });
         if shown.is_err() {
-            then(path.exists());
+            then(is_there(&path, inside));
         }
     });
 }

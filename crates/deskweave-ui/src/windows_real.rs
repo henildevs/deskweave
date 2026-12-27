@@ -260,12 +260,24 @@ fn explorer() {
     let me = std::env::current_exe().expect("a path");
     let (tell, hear) = channel();
     let gone = me.with_file_name("not there");
-    chooser::reveal(gone, move |is_there| tell.send(is_there).expect("we wait"));
-    assert_eq!(hear.recv_timeout(Duration::from_secs(30)), Ok(false));
+    // The last one is there, but no folder.
+    for (path, inside) in [(&gone, false), (&gone, true), (&me, true)] {
+        let tell = tell.clone();
+        let then = move |is_there| tell.send(is_there).expect("we wait");
+        chooser::reveal(path.clone(), inside, then);
+        assert_eq!(hear.recv_timeout(Duration::from_secs(30)), Ok(false));
+    }
 
-    chooser::reveal(me.clone(), |_| panic!("the Explorer did not come"));
     let folder = me.parent().and_then(Path::file_name).expect("a name");
-    let folder = folder.to_string_lossy().into_owned();
+    comes(me.clone(), false, &folder.to_string_lossy());
+    let own = me.with_file_name("files that came");
+    std::fs::create_dir_all(&own).expect("a folder");
+    comes(own, true, "files that came");
+}
+
+/// The Explorer shows this folder.
+fn comes(path: PathBuf, inside: bool, folder: &str) {
+    chooser::reveal(path, inside, |_| panic!("the Explorer did not come"));
     let window = at_last("the folder in the Explorer", || {
         let mut window = HWND::default();
         loop {
@@ -275,7 +287,7 @@ fn explorer() {
                 window = FindWindowExW(None, Some(window), wide!("CabinetWClass"), None).ok()?;
                 GetWindowTextW(window, &mut title)
             };
-            if String::from_utf16_lossy(&title[..length as usize]).contains(&folder) {
+            if String::from_utf16_lossy(&title[..length as usize]).contains(folder) {
                 return Some(window);
             }
         }
