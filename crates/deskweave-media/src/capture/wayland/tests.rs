@@ -664,6 +664,14 @@ fn another_size_and_scale_are_shown_and_no_display_is_the_end() {
             }
         }
     };
+    let mut large = desk.look();
+    desk.display(&name, &["--custom-mode", "8200x16", "--scale", "1"]);
+    let over = end(&mut large);
+    assert!(
+        matches!(&over, End::Broken(why) if why.contains("a display of 8200 x 16")),
+        "{over:?}"
+    );
+    desk.display(&name, &["--custom-mode", "600x300"]);
     let mut other = desk.look();
     desk.display(&name, &["--transform", "90"]);
     let over = end(&mut other);
