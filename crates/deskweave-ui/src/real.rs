@@ -284,11 +284,11 @@ fn one() {
             d.picture.as_ref().is_some_and(|(_, fit, _)| fit.0 > 0) && !d.fetches
         });
         press(Act::Settings, "");
-        let stick = home.join("stick");
+        let stick = home.join("Stick");
         fs::create_dir(&stick).expect("created");
-        choose(&["stick"]);
+        choose(&["Stick"]);
         press(Act::Folder, "");
-        until("another folder", |d| d.known().folder.ends_with("/a/stick"));
+        until("another folder", |d| d.known().folder.ends_with("/a/Stick"));
         choose(&[]);
         press(Act::Folder, "");
 
@@ -363,7 +363,7 @@ fn one() {
         assert_ne!(pid, daemon_pid());
         until("its list is empty, and the folder is still known", |d| {
             d.it()
-                .is_some_and(|it| it.received.is_empty() && it.saves.ends_with("/a/stick"))
+                .is_some_and(|it| it.received.is_empty() && it.saves.ends_with("/a/Stick"))
         });
         // This desktop still shows nothing. Then it does, and then the folder is gone.
         let saves = look(|d| d.it().expect("it is here").saves);
