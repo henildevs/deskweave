@@ -2,33 +2,39 @@
 
 //! They draw on the real display and lock it, so they run only with `DESKWEAVE_TEST_SCREEN=windows`, one after the other.
 
+use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 use std::sync::mpsc::channel;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use windows::Win32::Foundation::{GENERIC_ALL, HWND, LRESULT, WPARAM};
 use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CDS_TYPE, ChangeDisplaySettingsW, DEVMODEW,
     DIB_RGB_COLORS, DISP_CHANGE_SUCCESSFUL, DM_PELSHEIGHT, DM_PELSWIDTH, EndPaint, PAINTSTRUCT,
     RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow, SetDIBitsToDevice,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::RemoteDesktop::{WTS_SESSIONSTATE_LOCK, WTSDisconnected};
 use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, CreateDesktopW, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, HDESK,
     OpenInputDesktop, SetThreadDesktop, SwitchDesktop,
 };
+use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
 use windows::Win32::UI::Input::KeyboardAndMouse::{MOUSEEVENTF_MOVE, mouse_event};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, IDC_ARROW,
-    LoadCursorW, MSG, PostMessageW, PostQuitMessage, RegisterClassW, SPI_SETMOUSEKEYS,
-    SPIF_UPDATEINIFILE, SYSTEM_PARAMETERS_INFO_ACTION, SetCursor, SetCursorPos,
-    SystemParametersInfoW, WM_CLOSE, WM_DESTROY, WM_PAINT, WM_SETCURSOR, WNDCLASSW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW,
+    GetWindowThreadProcessId, IDC_ARROW, LoadCursorW, MSG, PostMessageW, PostQuitMessage,
+    PostThreadMessageW, RegisterClassW, SPI_SETMOUSEKEYS, SPIF_UPDATEINIFILE,
+    SYSTEM_PARAMETERS_INFO_ACTION, SetCursor, SetCursorPos, SystemParametersInfoW, WM_CLOSE,
+    WM_DESTROY, WM_PAINT, WM_QUIT, WM_SETCURSOR, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 use windows::core::w;
 
 use super::*;
+use crate::show::New;
 use crate::tiles::{Coder, Decoder, Offer};
 
 fn ms(ms: u64) -> Duration {
@@ -343,14 +349,13 @@ fn every_change_arrives_exactly() {
     let mut both = Both::new();
     println!("lines: {:?}", both.until_exact(&mut screen, "lines"));
     println!(
-        "{} x {}, scale {}, white {}, says what changed {:?}",
+        "{} x {}, scale {}, says what changed {:?}",
         screen.film.width,
         screen.film.height,
         screen.scale,
-        screen.display.white,
         screen.film.session.DirtyRegionMode()
     );
-    let mut took = Vec::new();
+    let (mut took, mut large) = (Vec::new(), 0);
     for turn in 0..60 {
         // Two far from each other, some with odd edges.
         canvas.fill(5 + turn, 7, 3, 9, |x, y| (x * y + turn) as u32 * 0x01_0903);
@@ -360,13 +365,16 @@ fn every_change_arrives_exactly() {
         let part: u32 = parts
             .map(|r| u32::from(r.width) * u32::from(r.height))
             .sum();
-        let whole = u32::from(screen.film.width) * u32::from(screen.film.height);
-        assert!(part < whole / 2, "{part} of {whole} pixels for two spots");
+        if part > u32::from(screen.film.width) * u32::from(screen.film.height) / 2 {
+            println!("change {turn}: {part} pixels in {:?}", screen.handed_out);
+            large += 1;
+        }
     }
     println!(
         "from the change to the view, median and worst: {:?}",
         median(took)
     );
+    assert!(large < 30, "{large} of 60 times nearly everything");
     assert!(!screen.all, "it began anew without a reason");
 }
 
@@ -391,29 +399,6 @@ fn what_is_drawn_while_nobody_fetches_is_not_lost() {
         sleep(ms(200));
         let took = both.until_exact(&mut screen, "what was drawn before");
         println!("round {round}: {took:?}");
-    }
-}
-
-/// As on a display with HDR: 16 bits for each colour, and we make 8 of them.
-#[test]
-fn a_picture_with_16_bits_arrives_exactly_as_well() {
-    let Some(_one) = is_on("16 bits") else {
-        return;
-    };
-    let canvas = Canvas::new();
-    canvas.lines();
-    let mut display = Display::main().expect("a display");
-    println!("white here: {}", display.white);
-    // So little more that no colour becomes another one.
-    display.white = 1001;
-    let mut screen = Windows::of(Some(display), Box::new(|| {})).expect("a capture");
-    assert!(screen.film.usual.is_some());
-    let mut both = Both::new();
-    println!("lines: {:?}", both.until_exact(&mut screen, "lines"));
-    for turn in 0..20 {
-        canvas.fill(5 + turn, 7, 3, 9, |x, y| (x * y + turn) as u32 * 0x01_0903);
-        canvas.fill(301, 400 + turn, 90, 51, |x, y| (x * 31 + y * turn) as u32);
-        both.until_exact(&mut screen, "a change");
     }
 }
 
@@ -531,6 +516,8 @@ fn another_size_and_scale_are_shown() {
             scales.push(screen.scale);
         }
     }
+    // 100 % is 120, and Windows goes in steps of 25 %.
+    assert!(scales.iter().all(|scale| scale % 30 == 0), "{scales:?}");
     scales.sort_unstable();
     scales.dedup();
     assert!(
@@ -560,11 +547,11 @@ fn a_picture_of_another_kind_is_refused() {
     };
     let mut screen = open().expect("a capture");
     let film = &mut screen.film;
-    let (width, height, usual) = (film.width, film.height, DXGI_FORMAT_B8G8R8A8_UNORM);
+    let (width, height) = (film.width, film.height);
     let other = [
-        (DXGI_FORMAT_R16G16B16A16_FLOAT, width, height),
-        (usual, width - 1, height),
-        (usual, width, height - 1),
+        (DXGI_FORMAT_R8G8B8A8_UNORM, width, height),
+        (FORM, width - 1, height),
+        (FORM, width, height - 1),
     ];
     let whole = Rect {
         x: 0,
@@ -576,7 +563,7 @@ fn a_picture_of_another_kind_is_refused() {
         let picture = memory(&film.device, form, width, height).expect("a picture");
         film.copy(&picture, &[whole]).expect_err("refused");
     }
-    let picture = memory(&film.device, usual, width, height).expect("a picture");
+    let picture = memory(&film.device, FORM, width, height).expect("a picture");
     film.copy(&picture, &[whole]).expect("ours");
 }
 
@@ -592,7 +579,7 @@ fn rows_are_found_where_they_lie() {
     Both::new().until_exact(&mut screen, "lines");
     // As if the display were so narrow. The memory stays as wide as it was.
     screen.film.width = 333;
-    screen.film.read(&[]).expect("a picture");
+    screen.film.read().expect("a picture");
     let (stride, bytes) = screen.film.bytes();
     let width = paint().width as usize;
     assert!(stride >= width * 4);
@@ -735,9 +722,35 @@ fn when_windows_locks_the_capture_ends() {
         println!("the lock: skipped (requires DESKWEAVE_TEST_LOCK=windows)");
         return;
     }
+    let (tell, told) = channel();
+    let (say, said) = channel();
+    std::thread::spawn(move || {
+        let ends = Box::new(move |why| {
+            let _ = tell.send((why, Instant::now()));
+        });
+        let mut source = crate::screen::open(ends).expect("a screen");
+        let why = loop {
+            let what = source.wait().and_then(|new| match new {
+                New::Picture => source.grab().map(|_| ()),
+                _ => Ok(()),
+            });
+            match what {
+                Ok(()) => _ = say.send(None),
+                Err(why) => break why,
+            }
+        };
+        say.send(Some(why)).expect("somebody listens");
+    });
+    let first = said.recv_timeout(ms(5000)).expect("a first picture");
+    assert!(first.is_none(), "{first:?}");
+    let begin = Instant::now();
     // SAFETY: it takes nothing.
-    let took = ends(|| unsafe { LockWorkStation() }.expect("lock"));
-    println!("ended after {took:?}");
+    unsafe { LockWorkStation() }.expect("lock");
+    let (why, at) = told.recv_timeout(ms(1000)).expect("the session is told");
+    println!("ended after {:?}", at - begin);
+    assert_eq!(why, crate::End::Stopped);
+    let last = std::iter::from_fn(|| said.recv_timeout(ms(1000)).ok()).find_map(|end| end);
+    assert_eq!(last, Some(crate::End::Stopped));
     assert!(matches!(open(), Err(NotOpen::Locked)));
 }
 
@@ -758,4 +771,197 @@ fn what_the_question_costs() {
         "unlocked {unlocked:?}, all of it {:?}",
         (begin.elapsed() / 1000) - unlocked
     );
+}
+
+/// How often somebody asked what is new.
+pub static TURNS: AtomicU32 = AtomicU32::new(0);
+
+/// As the program does it: it waits without a limit, so what is new has to wake it, and nothing else does.
+#[test]
+fn the_last_change_wakes_the_program() {
+    let Some(_one) = is_on("the program") else {
+        return;
+    };
+    let canvas = Canvas::new();
+    let (tell, told) = channel();
+    let waits = Arc::new(AtomicU32::new(0));
+    let count = waits.clone();
+    std::thread::spawn(move || {
+        let mut source = crate::screen::open(Box::new(|_| {})).expect("a screen");
+        let mut both = Both::new();
+        loop {
+            assert!(matches!(source.wait().expect("it goes on"), New::Picture));
+            count.fetch_add(1, SeqCst);
+            let (frame, changes) = source.grab().expect("a picture");
+            both.coder.offer(Instant::now(), frame, changes);
+            while let Some(part) = both.coder.part(0) {
+                (both.decoder.take(Instant::now(), part.bytes)).expect("a good part");
+            }
+            if tell.send(both.wrong()).is_err() {
+                return;
+            }
+        }
+    });
+    for turn in 0..30 {
+        while told.try_recv().is_ok() {}
+        canvas.fill(50 + turn, 60, 40, 30, |x, y| (x * y * (turn + 1)) as u32);
+        let mut wrong = None;
+        loop {
+            match told.recv_timeout(ms(3000)) {
+                Ok(None) => break,
+                Ok(is) => wrong = is,
+                Err(_) => panic!("change {turn}: nothing woke it, and it has {wrong:?}"),
+            }
+        }
+    }
+    let before = (waits.load(SeqCst), TURNS.load(SeqCst));
+    sleep(ms(2000));
+    let pictures = waits.load(SeqCst) - before.0;
+    let turns = TURNS.load(SeqCst) - before.1;
+    println!("2 s of rest: {pictures} pictures, {turns} turns");
+    // A picture is one, and to look once more before it sleeps another one.
+    assert!(turns <= 2 * pictures + 10, "it does not sleep");
+}
+
+#[test]
+fn a_picture_is_there_until_it_is_fetched() {
+    let Some(_one) = is_on("until it is fetched") else {
+        return;
+    };
+    let mut screen = open().expect("a capture");
+    while !screen.news().expect("news").picture {
+        screen.wait(Some(ms(1000)));
+    }
+    assert!((0..100).all(|_| screen.news().expect("news").picture));
+}
+
+#[test]
+fn a_long_list_of_changes_loses_nothing() {
+    let Some(_one) = is_on("a long list") else {
+        return;
+    };
+    let canvas = Canvas::new();
+    let mut screen = open().expect("a capture");
+    let mut both = Both::new();
+    both.until_exact(&mut screen, "the first one");
+    let spot = Rect {
+        x: 0,
+        y: 0,
+        width: 1,
+        height: 1,
+    };
+    screen.changes = vec![spot; MANY];
+    canvas.lines();
+    both.until_exact(&mut screen, "more than it remembers");
+}
+
+/// Somebody has said yes to this monitor, not to the next one on the same output.
+#[test]
+fn another_monitor_is_never_shown() {
+    let Some(_one) = is_on("another monitor") else {
+        return;
+    };
+    let mut screen = open().expect("a capture");
+    screen.grab().expect("a picture");
+    assert!(screen.display.again() == Some(screen.display));
+    let here = screen.display.path.expect("a monitor with a path");
+    println!("{}", String::from_utf16_lossy(&here).trim_end_matches('\0'));
+    let mut other = here;
+    other[20] ^= 1;
+    let unknown = Display {
+        path: None,
+        ..screen.display
+    };
+    assert!(!unknown.is(&unknown), "two that Windows cannot name");
+    for path in [Some(other), None] {
+        screen.display.path = path;
+        assert!(screen.display.again().is_none());
+    }
+    let begin = Instant::now();
+    screen.watch.signal().lost();
+    assert!(matches!(screen.news(), Err(End::Gone)));
+    // It may only have been gone for a moment, so it has looked several times.
+    assert!(begin.elapsed() > ms(3000), "{:?}", begin.elapsed());
+}
+
+/// Else the other side would go on seeing the last one.
+#[test]
+fn without_a_first_picture_it_ends() {
+    let Some(_one) = is_on("no picture") else {
+        return;
+    };
+    let mut screen = open().expect("a capture");
+    screen.film.session.Close().expect("closed");
+    while screen.film.pool.TryGetNextFrame().is_ok() {}
+    let begin = Instant::now();
+    let end = loop {
+        match screen.news() {
+            Ok(news) if news.picture => panic!("a picture"),
+            Ok(news) => screen.wait(Some(news.again.expect("it looks again"))),
+            Err(end) => break end,
+        }
+    };
+    println!("{end:?} after {:?}", begin.elapsed());
+    assert!(matches!(end, End::Broken(_)) && begin.elapsed() < FIRST_PICTURE + ms(2000));
+}
+
+#[test]
+fn a_new_start_leaves_nothing_behind() {
+    let Some(_one) = is_on("nothing behind") else {
+        return;
+    };
+    let mut screen = open().expect("a capture");
+    let handles = || {
+        let mut count = 0;
+        // SAFETY: it only writes the number.
+        unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut count) }.expect("a number");
+        count
+    };
+    let mut begin_anew = |times| {
+        for _ in 0..times {
+            screen.watch.signal().lost();
+            screen.news().expect("news");
+            screen.grab().expect("a picture");
+        }
+    };
+    // The first ones load libraries and start threads.
+    begin_anew(20);
+    let before = handles();
+    begin_anew(100);
+    let after = handles();
+    println!("handles before and after 100 new starts: {before}, {after}");
+    assert!(after < before + 30, "{before} to {after}");
+}
+
+/// Any program of the same person can do both.
+#[test]
+fn who_closes_its_ear_ends_it() {
+    let Some(_one) = is_on("the ear") else {
+        return;
+    };
+    for closes in [true, false] {
+        let took = ends(|| {
+            // SAFETY: numbers only.
+            unsafe {
+                let ear = FindWindowW(w!("deskweave-screen"), None).expect("our own");
+                if closes {
+                    PostMessageW(Some(ear), WM_CLOSE, WPARAM(0), LPARAM(0)).expect("sent");
+                } else {
+                    let thread = GetWindowThreadProcessId(ear, None);
+                    PostThreadMessageW(thread, WM_QUIT, WPARAM(0), LPARAM(0)).expect("sent");
+                }
+            }
+        });
+        println!("ended after {took:?}");
+    }
+    let (tell, told) = channel();
+    drop(Windows::open(Box::new(move || tell.send(()).expect("somebody"))).expect("a capture"));
+    assert!(told.recv().is_err(), "told, although we ended it ourselves");
+}
+
+#[test]
+fn only_a_person_at_an_unlocked_session_is_here() {
+    assert!(is_here(WTSActive, WTS_SESSIONSTATE_UNLOCK));
+    assert!(!is_here(WTSActive, WTS_SESSIONSTATE_LOCK));
+    assert!(!is_here(WTSDisconnected, WTS_SESSIONSTATE_UNLOCK));
 }

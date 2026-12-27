@@ -214,8 +214,10 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
   session, and after a look at the desktop in front before each picture leaves. Nothing in the service does that today.
   Locked, another person, Remote Desktop connected or disconnected, logged out, asleep, another desktop in front: each of them ends it for good. A dark display does not.
 - **Windows: what does not end it.** Another size or scale, a new start of what draws the desktop, HDR on or off, a second display that comes or goes: the capture begins anew by itself.
-  If the shared display itself is gone for about 4 s, it ends.
-- **Windows with HDR:** the picture is taken with 16 bits for each colour, and the white of a page becomes the usual white. What is brighter is white, too.
+  It stays with the monitor for which somebody has said yes, and never goes to another one by itself. If this monitor is gone for about 4 s, the capture ends.
+  So it can end, too, when the displays change between "duplicate" and "extend".
+- **Windows with HDR:** the picture is taken with the usual 8 bits for each colour, and Windows itself makes them. The slider for the brightness of ordinary colours
+  changes nothing in the picture. How very bright colours look on a real HDR display is still to be seen by a person.
 - **macOS already films while its second question is still open.** No picture leaves before it is answered; where no answer can be seen, the sign is there and says who looks.
 - The tests cannot reach: the way through System Settings, Retina, two real screens, a real graphics card, HDR, the lock on Windows 11, macOS 13 and 27. The owner tries what they have; the rest is
   named as not tried.
@@ -234,7 +236,7 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
 | App, Linux | 9.7 MB | + 0.15 MB |
 | `deskweave-media` on disk | 3.13 MB on Linux with X11, sway and labwc | at most 3.5 MB, about 1.5 MB more in each download. The limit of the Windows installer goes from 4 to 5.5 MiB in 11g, for this |
 | Its memory, 1920 x 1080 | | 40 MB of its own at each end. Capture and coder on X11 need 19 of them |
-| Its processor time at B, 30 pictures a second at 1920 x 1080 | | X11, capture and tiles together, of one core: typing 2 %, scrolling 20 %, moving a window 25 %, a video of 800 x 600 25 %. Measured with our profile: 0.7, about 19, 21 and 20 %, on a fast core. Sending and encrypting comes on top. On sway and labwc the same: typing at most 0.8, scrolling at most 21 %, 19 MB of memory. Windows Server 2025 without a graphics card, four runs: typing 0.9 to 1.9 %, scrolling 19 to 23 %, moving a window 14 to 16 %, only the mouse 0.3 to 1.2 %, 20 MB of its own memory and 55 with the libraries of Windows. `lz4_flex` is built for speed, not for size |
+| Its processor time at B, 30 pictures a second at 1920 x 1080 | | X11, capture and tiles together, of one core: typing 2 %, scrolling 20 %, moving a window 25 %, a video of 800 x 600 25 %. Measured with our profile: 0.7, about 19, 21 and 20 %, on a fast core. Sending and encrypting comes on top. On sway and labwc the same: typing at most 0.8, scrolling at most 21 %, 19 MB of memory. Windows Server 2025 without a graphics card, on five machines: typing 0.3 to 3.7 %, scrolling 19 to 32 %, moving a window 11 to 22 %, only the mouse 0.3 to 1.6 %, 20 MB of its own memory and 55 with the libraries of Windows. `lz4_flex` is built for speed, not for size |
 | At rest while somebody looks | | one small packet every 2 s |
 
 A build without the feature stays as small as today.

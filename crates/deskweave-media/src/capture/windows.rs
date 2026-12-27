@@ -9,7 +9,6 @@
 //!
 //! It is for a thread of its own.
 
-mod bright;
 mod watch;
 
 use std::slice;
@@ -33,16 +32,16 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11Device4, ID3D11DeviceContext, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_SAMPLE_DESC,
+    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
-    MONITORINFOEXW, MonitorFromPoint,
+    DISPLAY_DEVICEW, EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR,
+    MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MONITORINFOEXW, MonitorFromPoint,
 };
 use windows::Win32::System::RemoteDesktop::{
-    WTS_CURRENT_SESSION, WTS_SESSIONSTATE_UNLOCK, WTSActive, WTSFreeMemory, WTSINFOEXW,
-    WTSQuerySessionInformationW, WTSSessionInfoEx,
+    WTS_CONNECTSTATE_CLASS, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_UNLOCK, WTSActive, WTSFreeMemory,
+    WTSINFOEXW, WTSQuerySessionInformationW, WTSSessionInfoEx,
 };
 use windows::Win32::System::StationsAndDesktops::{
     GetThreadDesktop, GetUserObjectInformationW, UOI_IO,
@@ -56,7 +55,8 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
     SetProcessDpiAwarenessContext,
 };
-use windows::core::{BOOL, Error, Interface, PWSTR, Result as Answer, factory};
+use windows::Win32::UI::WindowsAndMessaging::EDD_GET_DEVICE_INTERFACE_NAME;
+use windows::core::{BOOL, Error, Interface, PCWSTR, PWSTR, Result as Answer, factory};
 
 pub use super::{End, News, NotOpen, Pointer};
 use crate::tiles::{Frame, Rect, fits};
@@ -66,8 +66,11 @@ use watch::{Signal, Watch};
 const BUFFERS: i32 = 2;
 /// So many places are remembered while nobody fetches the picture.
 const MANY: usize = 1000;
-/// Windows always makes a first picture, also of a display on which nothing changes.
+/// Windows always makes a first picture, also of a display on which nothing changes. If none comes, the look ends: else
+/// the other side would go on seeing an old one.
 const FIRST_PICTURE: Duration = Duration::from_secs(5);
+/// Ordinary colours, also on a display with HDR: there Windows itself makes them.
+const FORM: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
 /// After a change of the displays or a new start of the graphics driver not everything is there at once.
 const LOOK_AGAIN: [Duration; 5] = [
     Duration::ZERO,
@@ -113,22 +116,26 @@ fn is_unlocked() -> bool {
         let info = answer.0.cast::<WTSINFOEXW>();
         let is = size as usize >= size_of::<WTSINFOEXW>() && (*info).Level == 1 && {
             let session = (*info).Data.WTSInfoExLevel1;
-            session.SessionState == WTSActive
-                && session.SessionFlags as u32 == WTS_SESSIONSTATE_UNLOCK
+            is_here(session.SessionState, session.SessionFlags as u32)
         };
         WTSFreeMemory(info.cast());
         is
     }
 }
 
-/// A display, by the name that stays when the displays are set up anew.
+/// A session without a person at it can be unlocked.
+fn is_here(state: WTS_CONNECTSTATE_CLASS, flags: u32) -> bool {
+    state == WTSActive && flags == WTS_SESSIONSTATE_UNLOCK
+}
+
+/// A display, known by its monitor: `\\.\DISPLAY2` is only an output, and another monitor can be on it a moment later.
 #[derive(Clone, Copy, PartialEq)]
 struct Display {
     monitor: HMONITOR,
+    /// The output and the path of the monitor on it.
     name: [u16; 32],
+    path: Option<[u16; 128]>,
     area: RECT,
-    /// How bright a white page is, see [`bright`].
-    white: u32,
 }
 
 impl Display {
@@ -146,11 +153,13 @@ impl Display {
         is_there.as_bool().then_some(Self {
             monitor,
             name: info.szDevice,
+            path: path(&info.szDevice),
             area: info.monitorInfo.rcMonitor,
-            white: bright::white(&info.szDevice),
         })
     }
 
+    /// The same monitor on the same output, after the displays were set up anew. Never another one, and none if Windows does
+    /// not tell which monitor it is: somebody has said yes to this one only.
     fn again(self) -> Option<Self> {
         extern "system" fn one(monitor: HMONITOR, _: HDC, _: *mut RECT, all: LPARAM) -> BOOL {
             // SAFETY: it is the list below, and it is used only while the call lasts.
@@ -162,7 +171,11 @@ impl Display {
         let _ =
             unsafe { EnumDisplayMonitors(None, None, Some(one), LPARAM(&raw mut all as isize)) };
         let mut all = all.into_iter().filter_map(Self::of);
-        all.find(|display| display.name == self.name)
+        all.find(|now| self.is(now))
+    }
+
+    fn is(&self, now: &Self) -> bool {
+        self.path.is_some() && (self.name, self.path) == (now.name, now.path)
     }
 
     /// In 120ths, as the parts want it. Windows counts in 96ths.
@@ -176,19 +189,31 @@ impl Display {
     }
 }
 
+/// Names the monitor itself, and where it is connected.
+fn path(name: &[u16; 32]) -> Option<[u16; 128]> {
+    let mut monitor = DISPLAY_DEVICEW {
+        cb: size_of::<DISPLAY_DEVICEW>() as u32,
+        ..Default::default()
+    };
+    let (name, how) = (PCWSTR(name.as_ptr()), EDD_GET_DEVICE_INTERFACE_NAME);
+    // SAFETY: the name ends with a 0, and `cb` says how much there is to write into.
+    let is_there = unsafe { EnumDisplayDevicesW(name, 0, &raw mut monitor, how) };
+    (is_there.as_bool() && monitor.DeviceID[0] != 0).then_some(monitor.DeviceID)
+}
+
 /// Windows takes pictures of a display, until this is gone.
 struct Film {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
+    /// Kept until the next film has its own: with the last one Windows ends its connection to what makes the pictures, and leaves
+    /// a handle behind each time.
+    _item: GraphicsCaptureItem,
     /// The picture as it was last, where the processor can read it.
     memory: ID3D11Texture2D,
-    form: DXGI_FORMAT,
     /// While the processor reads there: the first byte, and how many lie from one row to the next.
     mapped: Option<(*const u8, usize)>,
-    /// Only for a display with HDR: how to make 8 bits of 16, and the picture with 8.
-    usual: Option<(Vec<u8>, Vec<u8>)>,
     width: u16,
     height: u16,
 }
@@ -197,11 +222,6 @@ impl Film {
     /// `size` if it is known better than by the display itself.
     fn start(display: Display, size: Option<SizeInt32>, signal: &Arc<Signal>) -> Answer<Self> {
         let (device, context) = device()?;
-        // Else a driver that starts anew leaves us waiting for a picture.
-        if let Ok(device) = device.cast::<ID3D11Device4>() {
-            // SAFETY: the event lives as long as `signal`, which `Windows` keeps longer than each film.
-            let _ = unsafe { device.RegisterDeviceRemovedEvent(signal.event()) };
-        }
         // SAFETY: the calls take what the ones before them gave.
         let (item, for_pool) = unsafe {
             let items = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
@@ -217,20 +237,8 @@ impl Film {
         if !fits(width.into(), height.into()) {
             return Err(not_ours());
         }
-        let is_bright = display.white != bright::USUAL;
-        let (for_windows, form) = if is_bright {
-            let form = DXGI_FORMAT_R16G16B16A16_FLOAT;
-            (DirectXPixelFormat::R16G16B16A16Float, form)
-        } else {
-            let form = DXGI_FORMAT_B8G8R8A8_UNORM;
-            (DirectXPixelFormat::B8G8R8A8UIntNormalized, form)
-        };
-        let usual = is_bright.then(|| {
-            let bytes = usize::from(width) * usize::from(height) * 4;
-            (bright::table(display.white), vec![0; bytes])
-        });
-        let pool =
-            Direct3D11CaptureFramePool::CreateFreeThreaded(&for_pool, for_windows, BUFFERS, size)?;
+        let form = DirectXPixelFormat::B8G8R8A8UIntNormalized;
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&for_pool, form, BUFFERS, size)?;
         let arrived = signal.clone();
         pool.FrameArrived(&TypedEventHandler::new(move |_, _| {
             arrived.wake();
@@ -244,17 +252,21 @@ impl Film {
         let session = pool.CreateCaptureSession(&item)?;
         // Where this Windows cannot say what changed, everything is compared.
         let _ = session.SetDirtyRegionMode(GraphicsCaptureDirtyRegionMode::ReportOnly);
-        let memory = memory(&device, form, width, height)?;
+        let memory = memory(&device, FORM, width, height)?;
+        // Else a driver that starts anew leaves us waiting for a picture.
+        if let Ok(device) = device.cast::<ID3D11Device4>() {
+            // SAFETY: the event lives as long as `signal`, which `Windows` keeps longer than each film with its device.
+            let _ = unsafe { device.RegisterDeviceRemovedEvent(signal.event()) };
+        }
         session.StartCapture()?;
         Ok(Self {
             device,
             context,
             pool,
             session,
+            _item: item,
             memory,
-            form,
             mapped: None,
-            usual,
             width,
             height,
         })
@@ -295,7 +307,7 @@ impl Film {
         // SAFETY: it only writes what the picture is.
         unsafe { picture.GetDesc(&mut is) };
         // Direct3D says nothing about a copy that cannot be: it just does not happen.
-        if is.Format != self.form
+        if is.Format != FORM
             || is.SampleDesc.Count != 1
             || is.Width < self.width.into()
             || is.Height < self.height.into()
@@ -330,51 +342,28 @@ impl Film {
         }
     }
 
-    /// Waits until all is copied, and makes it ready for `bytes`. `changes`: what was copied since the last time.
-    fn read(&mut self, changes: &[Rect]) -> Answer<()> {
+    /// Waits until all is copied, and makes it ready for `bytes`.
+    fn read(&mut self) -> Answer<()> {
         self.give_back();
         let mut map = D3D11_MAPPED_SUBRESOURCE::default();
         // SAFETY: it only writes where the bytes are.
         unsafe { (self.context).Map(&self.memory, 0, D3D11_MAP_READ, 0, Some(&raw mut map)) }?;
         self.mapped = Some((map.pData.cast_const().cast(), map.RowPitch as usize));
-        let pixel = if self.usual.is_some() { 8 } else { 4 };
-        if map.pData.is_null() || (map.RowPitch as usize) < usize::from(self.width) * pixel {
+        if map.pData.is_null() || (map.RowPitch as usize) < usize::from(self.width) * 4 {
             return Err(not_ours());
         }
-        let Some((table, mut usual)) = self.usual.take() else {
-            return Ok(());
-        };
-        let (from_next, to_next) = (map.RowPitch as usize, usize::from(self.width) * 4);
-        let bytes = self.mapped_bytes(8);
-        for part in changes {
-            let (left, right) = (usize::from(part.x), usize::from(part.x + part.width));
-            for y in usize::from(part.y)..usize::from(part.y + part.height) {
-                let from = &bytes[y * from_next..][left * 8..right * 8];
-                bright::convert(&table, from, &mut usual[y * to_next..][left * 4..right * 4]);
-            }
-        }
-        self.usual = Some((table, usual));
         Ok(())
     }
 
-    /// The rows of the memory, with so many bytes for each pixel. Empty before `read`.
-    fn mapped_bytes(&self, pixel: usize) -> &[u8] {
+    /// All rows of the picture, and how many bytes lie from one to the next. None before `read`.
+    fn bytes(&self) -> (usize, &[u8]) {
         let Some((start, stride)) = self.mapped else {
-            return &[];
+            return (0, &[]);
         };
-        let length = stride * (usize::from(self.height) - 1) + usize::from(self.width) * pixel;
+        let length = stride * (usize::from(self.height) - 1) + usize::from(self.width) * 4;
         // SAFETY: the memory was made with this many rows, `stride` bytes apart, and `read` has seen that a row fits in
         // there. It stays until it is given back, which needs `&mut self`.
-        unsafe { slice::from_raw_parts(start, length) }
-    }
-
-    /// All rows of the picture, and how many bytes lie from one to the next.
-    fn bytes(&self) -> (usize, &[u8]) {
-        match (&self.usual, self.mapped) {
-            (Some((_, usual)), _) => (usize::from(self.width) * 4, usual),
-            (None, Some((_, stride))) => (stride, self.mapped_bytes(4)),
-            (None, None) => (0, &[]),
-        }
+        (stride, unsafe { slice::from_raw_parts(start, length) })
     }
 }
 
@@ -393,6 +382,10 @@ fn not_ours() -> Error {
         windows::Win32::Foundation::E_UNEXPECTED,
         "a picture of another kind",
     )
+}
+
+fn no_picture() -> End {
+    End::Broken("Windows makes no picture".into())
 }
 
 /// The part of a length that lies between 0 and `all`.
@@ -458,8 +451,9 @@ pub struct Windows {
     watch: Watch,
     display: Display,
     scale: u16,
-    /// Our memory does not have the whole picture yet.
+    /// Our memory does not have the whole picture yet, and since when.
     all: bool,
+    since: Instant,
     /// A picture came that was not handed out yet, and what is different in it.
     came: bool,
     changes: Vec<Rect>,
@@ -494,6 +488,7 @@ impl Windows {
             display,
             scale: display.scale().unwrap_or(120),
             all: true,
+            since: Instant::now(),
             came: false,
             changes: Vec::new(),
             handed_out: Vec::new(),
@@ -510,13 +505,24 @@ impl Windows {
 
     /// What came. Does not wait, but after a change of the displays or a new start of the driver it begins anew.
     pub fn news(&mut self) -> Result<News, End> {
+        #[cfg(test)]
+        tests::TURNS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if self.watch.signal().is_over() {
             return Err(End::Locked);
         }
         self.fetch()?;
+        let is_dark = self.watch.signal().is_dark();
+        if is_dark {
+            self.since = Instant::now();
+        }
+        let is_late = self.all && !is_dark;
+        if is_late && self.since.elapsed() > FIRST_PICTURE {
+            return Err(no_picture());
+        }
         Ok(News {
             picture: self.came,
-            is_dark: self.watch.signal().is_dark(),
+            is_dark,
+            again: is_late.then_some(FIRST_PICTURE),
             ..News::default()
         })
     }
@@ -529,7 +535,7 @@ impl Windows {
             self.fetch()?;
             if !self.all {
                 self.handed_out.append(&mut self.changes);
-                match self.film.read(&self.handed_out) {
+                match self.film.read() {
                     Ok(()) => break,
                     // The next `fetch` begins anew.
                     Err(_) if self.film.is_lost() => {}
@@ -538,7 +544,7 @@ impl Windows {
             }
             self.look()?;
             if begin.elapsed() > FIRST_PICTURE {
-                return Err(End::Broken("Windows makes no picture".into()));
+                return Err(no_picture());
             }
             self.wait(Some(LOOK_AGAIN[1]));
         }
@@ -580,7 +586,6 @@ impl Windows {
             match self.display.again() {
                 Some(now)
                     if now.monitor == self.display.monitor
-                        && now.white == self.display.white
                         && size(now.area) == size(self.display.area) =>
                 {
                     self.display = now;
@@ -636,7 +641,7 @@ impl Windows {
     }
 
     fn start_again(&mut self, size: Option<SizeInt32>) -> Result<(), End> {
-        (self.all, self.came) = (true, false);
+        (self.all, self.came, self.since) = (true, false, Instant::now());
         self.changes.clear();
         self.handed_out.clear();
         let _ = self.film.session.Close();

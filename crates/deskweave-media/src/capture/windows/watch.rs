@@ -17,7 +17,7 @@ use windows::Win32::System::Power::{POWERBROADCAST_SETTING, RegisterPowerSetting
 use windows::Win32::System::RemoteDesktop::{
     NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
 };
-use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
+use windows::Win32::System::SystemServices::GUID_SESSION_DISPLAY_STATUS;
 use windows::Win32::System::Threading::{
     CreateEventW, GetCurrentThreadId, INFINITE, SetEvent, WaitForSingleObject,
 };
@@ -25,9 +25,9 @@ use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, DispatchMessageW,
     EVENT_SYSTEM_DESKTOPSWITCH, GetMessageW, MSG, PBT_APMSUSPEND, PBT_POWERSETTINGCHANGE,
-    PostThreadMessageW, RegisterClassW, WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT, WM_DISPLAYCHANGE,
-    WM_DWMCOMPOSITIONCHANGED, WM_ENDSESSION, WM_POWERBROADCAST, WM_QUIT, WM_WTSSESSION_CHANGE,
-    WNDCLASSW, WS_POPUP, WTS_SESSION_UNLOCK,
+    PostThreadMessageW, RegisterClassW, WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT, WM_DESTROY,
+    WM_DISPLAYCHANGE, WM_DWMCOMPOSITIONCHANGED, WM_ENDSESSION, WM_POWERBROADCAST, WM_QUIT,
+    WM_WTSSESSION_CHANGE, WNDCLASSW, WS_POPUP, WTS_SESSION_UNLOCK,
 };
 use windows::core::{Error, Result as Answer, w};
 
@@ -147,6 +147,8 @@ impl Watch {
                     DispatchMessageW(&raw const message);
                 }
                 let _ = WTSUnRegisterSessionNotification(window);
+                // Nobody listens any more. If it was not us who ended it, a lock would not be heard.
+                self::tell(Signal::end);
             }
         });
         let number = told.recv().unwrap_or_else(|_| Err(Error::empty()))?;
@@ -164,6 +166,8 @@ impl Watch {
 
 impl Drop for Watch {
     fn drop(&mut self) {
+        // From here on there is nobody to be told.
+        self.signal.is_over.store(true, SeqCst);
         // SAFETY: the thread has a queue, as it has a window.
         let _ = unsafe { PostThreadMessageW(self.number, WM_QUIT, WPARAM(0), LPARAM(0)) };
         if let Some(thread) = self.thread.take() {
@@ -203,8 +207,9 @@ unsafe fn listen() -> Answer<HWND> {
         )?;
         WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION)?;
         let place = HANDLE(window.0);
-        // It answers at once how it is now. Not knowing it changes nothing but a sentence.
-        let screen = &GUID_CONSOLE_DISPLAY_STATE;
+        // Of this session: with Remote Desktop the display of the computer itself can be dark. It answers at once how it is now.
+        // Not knowing it changes nothing but a sentence.
+        let screen = &GUID_SESSION_DISPLAY_STATUS;
         let _ = RegisterPowerSettingNotification(place, screen, DEVICE_NOTIFY_WINDOW_HANDLE);
         let what = EVENT_SYSTEM_DESKTOPSWITCH;
         let hook = SetWinEventHook(
@@ -233,11 +238,13 @@ extern "system" fn hear(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRE
         // Locked, another person, Remote Desktop, logged out. After each of them somebody else can sit there.
         WM_WTSSESSION_CHANGE if word != WTS_SESSION_UNLOCK => tell(Signal::end),
         WM_ENDSESSION if word != 0 => tell(Signal::end),
+        // Any program of this person can close our window, and then we hear nothing any more.
+        WM_DESTROY => tell(Signal::end),
         WM_POWERBROADCAST if word == PBT_APMSUSPEND => tell(Signal::end),
         WM_POWERBROADCAST if word == PBT_POWERSETTINGCHANGE => {
             // SAFETY: Windows puts it there for this message.
             let new = unsafe { &*(l.0 as *const POWERBROADCAST_SETTING) };
-            if new.PowerSetting == GUID_CONSOLE_DISPLAY_STATE {
+            if new.PowerSetting == GUID_SESSION_DISPLAY_STATUS {
                 // 0 is off, 1 on and 2 less bright.
                 tell(|s| {
                     s.is_dark.store(new.Data[0] == 0, SeqCst);
@@ -281,6 +288,7 @@ mod tests {
             (WM_POWERBROADCAST, PBT_APMSUSPEND, true),
             (WM_ENDSESSION, 1, true),
             (WM_ENDSESSION, 0, false),
+            (WM_DESTROY, 0, true),
             (WM_DISPLAYCHANGE, 32, false),
             (WM_DWMCOMPOSITIONCHANGED, 0, false),
         ] {
@@ -304,6 +312,27 @@ mod tests {
             }
             assert_eq!(signal.is_new_layout(), message == WM_DISPLAYCHANGE);
             assert_eq!(signal.was_lost(), message == WM_DWMCOMPOSITIONCHANGED);
+        }
+    }
+    #[test]
+    fn it_knows_whether_the_display_is_dark() {
+        let signal = Arc::new(Signal::new(Box::new(|| {})).expect("an event"));
+        SIGNAL.with(|ours| ours.set(signal.clone())).ok();
+        // Dark, light, and less bright.
+        for (new, dark) in [(0, true), (1, false), (2, false)] {
+            let setting = POWERBROADCAST_SETTING {
+                PowerSetting: GUID_SESSION_DISPLAY_STATUS,
+                DataLength: 4,
+                Data: [new],
+            };
+            let (word, place) = (WPARAM(PBT_POWERSETTINGCHANGE as usize), &raw const setting);
+            hear(
+                HWND::default(),
+                WM_POWERBROADCAST,
+                word,
+                LPARAM(place as isize),
+            );
+            assert_eq!(signal.is_dark(), dark, "{new}");
         }
     }
 }
