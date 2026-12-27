@@ -76,7 +76,7 @@ sequenceDiagram
 - **The service of B** decides, asks, shows the sign, and starts and ends `show`. **The service of A** starts and ends `view`.
 - Service and `deskweave-media` are tied by a private line, one line of JSON for each message, as `mac_icon.rs` does it. When the service ends, a thread of its own in
   `deskweave-media` hears the end of the line and stops the process. On Linux also `PR_SET_PDEATHSIG`, on Windows a job object that kills on close.
-- **The keys.** Each side makes a P-256 key with ring for one session. The services exchange the public halves over the paired link. Each side takes only this one key
+- **The keys.** Each side makes an Ed25519 key with ring for one session. The services exchange the public halves over the paired link. Each side takes only this one key
   (RFC 7250, in rustls). B is the TLS client, although A asks: so B knows whom it talks to before the first picture leaves. A call that fails does not use the session up.
 - **The firewall.** The services open the UDP sockets, on the ports for files, and hand them over. Both ends send first (A one packet through the plain
   socket, before `quinn` gets it), so that the answers come through where only outgoing packets are allowed. Tried on Windows Server 2025, Windows 11 and macOS 26 with rules that block: whoever sends first gets the answers.

@@ -980,6 +980,7 @@ dependencies = [
  "quinn",
  "ring",
  "rustls",
+ "rustls-webpki",
  "serde_json",
  "tempfile",
  "tokio",

@@ -534,7 +534,7 @@ programs exchange it by UDP, and here they only learn of each other. Only with t
 
 Between the two programs `deskweave-media`, on the ports from `deskweave.screen.show` and `deskweave.screen.look`. Who looks listens there and sends one
 packet with the letter `W` first, for the firewalls. **Who is seen calls**: QUIC version 1, TLS 1.3 with raw public keys at both sides (RFC 7250), and ALPN
-`weave-screen`. Each side takes only the key that came over the paired link. A call with another key fails and leaves the session as it was.
+`weave-screen`. Ed25519 for the keys, X25519 and AES-128-GCM, and nothing else. Each side takes only the key that came over the paired link. A call with another key fails and leaves the session as it was.
 
 A message is its length (4 bytes), its kind (1 byte) and so many bytes of content, all in network order. Each part of a picture has a
 stream of its own; the rest goes through one lasting stream each way, which begins with the first message in it.
