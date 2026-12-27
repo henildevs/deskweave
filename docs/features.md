@@ -437,6 +437,8 @@ GNOME up to 50 asks again whether Weave may capture the input after each lock an
 From 51 on it asks once, if you leave "Remember this selection" ticked: after that Weave
 starts, and comes back after a lock, without a question. When nobody may control this computer any more, Weave forgets that permission, on KDE as well: GNOME or KDE asks again when you allow it the next time. KDE and sway let a computer be controlled while it is locked, too.
 KDE Plasma asks after each start, too. A new one (tried on 6.8.4) does not ask again if you tick "Allow the application to do this without asking next time" in the question.
+If that question was closed or answered with no, the mouse stays on this computer. A pop-up says so, at most once after each start of Weave, and the menu of Weave's icon
+has the line "The mouse stays here. Ask again" while a computer is connected that the mouse could go to. A click on either brings the question back. Nothing asks again by itself.
 When GNOME or KDE Plasma 6 locks the screen, also by itself, the pointer comes home. It goes over the edge again after the unlock.
 
 In its bar at the top, GNOME shows an orange sign for sharing as long as Weave may use the mouse and the keyboard of this computer: while another computer is connected that may control it,
