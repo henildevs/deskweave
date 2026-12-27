@@ -392,9 +392,18 @@ fn the_desktop_may_have_had_no_memory_left() {
     let mut memory = Memory::default();
     memory.back.push(at(0));
     memory.came(2, false, at(20));
+    assert_eq!(memory.patience(), Some(QUIET));
     assert!(std::mem::take(&mut memory.was_short));
+    // Also the first one after that can be missing.
+    for times in [2, 4, 8, 16, 32, 32] {
+        memory.begins();
+        assert_eq!(memory.patience(), Some(QUIET * times));
+    }
     memory.came(2, true, at(40));
-    assert!(!memory.was_short);
+    memory.has_begun();
+    assert_eq!(memory.patience(), None);
+    memory.begins();
+    assert_eq!(memory.patience(), Some(QUIET * 2));
 }
 
 const SMALL: Size = Size {

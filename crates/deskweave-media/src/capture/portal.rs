@@ -723,6 +723,8 @@ struct Memory {
     back: Vec<Instant>,
     /// It may have been too little.
     was_short: bool,
+    /// So often it was switched on, and no picture came.
+    tries: u32,
 }
 
 impl Memory {
@@ -732,12 +734,27 @@ impl Memory {
         self.back.retain(|at| now.duration_since(*at) < QUIET);
         self.was_short |= !is_first && away <= self.back.len() + 1;
     }
+
+    /// It was switched on again. The desktop draws at once then, but that picture can be left out, too.
+    fn begins(&mut self) {
+        self.was_short = true;
+        self.tries = (self.tries + 1).min(5);
+    }
+
+    fn has_begun(&mut self) {
+        (self.was_short, self.tries) = (false, 0);
+    }
+
+    /// So long after the last sign of life it is switched off and on. Longer each time, for a desktop that is slow or dark.
+    fn patience(&self) -> Option<Duration> {
+        self.was_short.then(|| QUIET * (1 << self.tries))
+    }
 }
 
 struct Flow {
     stream: Stream,
     memory: Memory,
-    /// When the last picture came.
+    /// When the last picture came, or when it was switched on again.
     came: Instant,
     /// The desktop draws nothing for us, until it is switched on again. Then it draws all of the screen.
     is_off: bool,
@@ -761,6 +778,7 @@ impl Flow {
                 self.came = Instant::now();
                 if std::mem::take(&mut self.is_first) {
                     new.changes = None;
+                    self.memory.has_begun();
                 }
             }
             let old = shared.lock().take(new);
@@ -787,12 +805,14 @@ impl Flow {
             let nobody = state.is_paused && now.duration_since(state.asked) >= NOBODY;
             if !nobody && self.stream.is_paused() {
                 (self.is_off, self.is_first, state.is_paused) = (false, true, false);
+                self.came = now;
+                self.memory.begins();
                 self.stream.set_active(true);
             }
             return None;
         }
         let nobody = state.waits_since().map(|since| since + NOBODY);
-        let quiet = (self.memory.was_short).then(|| self.came + QUIET);
+        let quiet = (self.memory.patience()).map(|patience| self.came + patience);
         let limit = nobody.into_iter().chain(quiet).min()?;
         if limit > now {
             return Some(limit);
