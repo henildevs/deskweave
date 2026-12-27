@@ -897,13 +897,6 @@ fn one(known: &Known, device: &Device) -> Part {
         .or(offer)
         .cloned()
         .unwrap_or_default();
-    if device.emergency {
-        let button = Press {
-            of: "control on".into(),
-            ..press(w::TURN_ON, Act::Choice)
-        };
-        part.said.problem = problem(w::EMERGENCY, w::EMERGENCY_WHY, button);
-    }
     if let Some(sending) = sending {
         part.files = files(sending);
         part.said.stop = press(w::STOP, Act::Stop);
@@ -919,13 +912,22 @@ fn one(known: &Known, device: &Device) -> Part {
         }
     }
     let sight = known.sight.as_ref();
-    if sight.is_some_and(|it| it.device == device.id) {
+    // Who sees this screen stands above every page, where it does not scroll away.
+    if sight.is_some_and(|it| it.device == device.id && !it.shows) {
         part.said.sight = known.sight_says();
     } else if sight.is_none() && is("screen-show") == Some(Switch::On) {
         part.said.see = on("ask", press(w::SEE_SCREEN, Act::Sight));
     }
     if let Some((_, ended)) = known.ended.as_ref().filter(|(id, _)| *id == device.id) {
         part.said.problem = ended.clone();
+    }
+    // Before all others: nobody else says how to end it.
+    if device.emergency {
+        let button = Press {
+            of: "control on".into(),
+            ..press(w::TURN_ON, Act::Choice)
+        };
+        part.said.problem = problem(w::EMERGENCY, w::EMERGENCY_WHY, button);
     }
     let guide = step_left(known, device).map(|_| press(w::SET_UP, Act::Guide));
     let presses = guide
@@ -1726,6 +1728,14 @@ mod tests {
         known.devices[0].problem = wrong(w::LOCKED, Act::None);
         let mac = &view(&known, &Open::Map).devices[1];
         assert_eq!((&*mac.line, mac.needs_you), (w::short(w::EMERGENCY), true));
+        // Its button is the way back, so no other note hides it.
+        let id = known.devices[0].id.clone();
+        known.ended = Some((id.clone(), wrong("It said no", Act::None).expect("a note")));
+        let said = view(&known, &Open::Device(id)).right.said.problem;
+        assert_eq!(
+            (&*said.title, &*said.press.of),
+            (w::EMERGENCY, "control on")
+        );
     }
 
     #[test]

@@ -725,6 +725,39 @@ pub(crate) mod tests {
         assert!(saved.get(&id).expect("paired").last_seen.is_some());
     }
 
+    /// "Always" and what the desktop gave for it are there after the next start.
+    #[cfg(feature = "screen")]
+    #[test]
+    fn always_and_its_token_last() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (id, _, cert_pem, _) = identity::generate_self_signed().expect("gen");
+        let mut store = TrustStore::load(tmp.path()).expect("load");
+        let mut laptop = device(&id, &[]);
+        laptop.cert_pem = cert_pem;
+        store.keep(laptop).wait().expect("save");
+        let saved = || {
+            let store = TrustStore::load(tmp.path()).expect("load");
+            let device = store.get(&id).expect("paired");
+            device.always_sees.as_ref().map(|token| token.0.clone())
+        };
+        assert_eq!(saved(), None);
+        let saving = store.set_always(&id, true).expect("it is new");
+        saving.wait().expect("save");
+        assert_eq!(
+            saved().as_deref(),
+            Some(""),
+            "without a token of the desktop"
+        );
+        for token in ["abc", ""] {
+            let saving = store.set_token(&id, token.to_owned()).expect("it is new");
+            saving.wait().expect("save");
+            assert_eq!(saved().as_deref(), Some(token));
+        }
+        let saving = store.set_always(&id, false).expect("it is new");
+        saving.wait().expect("save");
+        assert_eq!(saved(), None);
+    }
+
     /// S9 of plan 11: who gets the right back is asked again.
     #[test]
     fn always_goes_with_its_right() {

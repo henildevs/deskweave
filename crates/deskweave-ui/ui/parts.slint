@@ -26,7 +26,7 @@ component Naming inherits Words {
     in property <int> lines: 3;
     font-weight: 650;
     wrap: word-wrap;
-    height: Math.min(self.preferred-height, self.font-size * lines * 1.33);
+    height: Math.min(self.preferred-height, self.font-size * lines * 1.45);
     low: self.preferred-height > self.height + 0.5px;
 }
 
@@ -170,7 +170,7 @@ export component Pressable inherits Rectangle {
         focus-gained => { self.ensure-visible(ScrollBehavior.instant); }
         key-pressed(event) => {
             if (event.text == Key.Return || event.text == Key.Space) {
-                if (!event.repeat && !Do.wait) {
+                if (!event.repeat && !Do.wait && (Do.calm || !root.over)) {
                     root.clicked();
                     if (root.once) { Do.downs += 1; }
                 }
@@ -731,7 +731,12 @@ export component SightView inherits Rectangle {
             alignment: center;
             horizontal-stretch: 1;
             Naming { text: root.sight.title; ink: root.on; lines: brief ? 2 : 3; }
-            if root.sight.text != "" && !brief: Small { text: root.sight.text; ink: root.on; }
+            // The name stands here, too, and must not push the page away.
+            if root.sight.text != "" && !brief: Small {
+                text: root.sight.text;
+                ink: root.on;
+                height: Math.min(self.preferred-height, self.font-size * 4 * 1.45);
+            }
         }
         VerticalLayout {
             alignment: center;

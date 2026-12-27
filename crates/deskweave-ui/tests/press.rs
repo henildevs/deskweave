@@ -12,9 +12,10 @@ use deskweave_ui::{
 };
 use i_slint_backend_testing::mock_elapsed_time;
 use measure::{Case, Rect, SIZES, contrast, near, open, open_this, words_in};
-use slint::platform::Key;
+use slint::platform::{Key, WindowEvent};
 use slint::{
-    Color, ComponentHandle, LogicalPosition, PhysicalSize, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer,
+    Color, ComponentHandle, LogicalPosition, PhysicalSize, Rgb8Pixel, Rgba8Pixel,
+    SharedPixelBuffer, SharedString,
 };
 use std::{cell::RefCell, collections::HashSet, rc::Rc, time::Duration};
 
@@ -228,7 +229,7 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
             ("No", "Sight no 7 mac"),
         ],
     ),
-    ("screen-seen", &[ALL, STOP, SEND, FOLDER, OPEN, FORGET]),
+    ("screen-seen", &[STOP, ALL, SEND, FOLDER, OPEN, FORGET]),
     ("screen-seen-map", &[STOP]),
     (
         "screen-seen-settings",
@@ -252,7 +253,7 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
             ("Back", "Cancel "),
         ],
     ),
-    ("screen-sign", &[ALL, STOP, SEND, FOLDER, OPEN, FORGET]),
+    ("screen-sign", &[STOP, ALL, SEND, FOLDER, OPEN, FORGET]),
     (
         "screen-leaves",
         &[("Close it", "Close "), ("Leave it open", "Sight stay")],
@@ -650,6 +651,112 @@ fn every_switch_and_icon_says_what_it_does() {
         };
         assert_eq!(press_all("IconButton"), icons, "{}", c.what);
     });
+}
+
+/// Also when the app is the only sign.
+#[test]
+fn who_sees_this_screen_stays_in_view() {
+    let wheel = |c: &Case, delta_y| {
+        let position = LogicalPosition::new(c.w - 100.0, c.h - 60.0);
+        for _ in 0..30 {
+            let delta_x = 0.0;
+            c.send(WindowEvent::PointerScrolled {
+                position,
+                delta_x,
+                delta_y,
+            });
+            mock_elapsed_time(Duration::from_millis(50));
+        }
+    };
+    for name in [
+        "screen-seen",
+        "screen-sign",
+        "screen-seen-settings",
+        "screen-seen-pair",
+    ] {
+        for size in SIZES {
+            let c = open(name, Theme::Light, size);
+            let stops: Vec<_> = c.buttons().into_iter().filter(|b| b.0 == "Stop").collect();
+            let [(_, stop)] = &stops[..] else {
+                panic!("{}: {} times", c.what, stops.len());
+            };
+            let before = c.draw();
+            wheel(&c, -60.0);
+            let after = c.draw();
+            let dots = |p: &Picture| {
+                let down = stop.y as i32..stop.bottom as i32;
+                let dots =
+                    down.flat_map(|y| (stop.x as i32..stop.right as i32).map(move |x| (x, y)));
+                dots.map(|(x, y)| p.at(x as f32, y as f32))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                dots(&before),
+                dots(&after),
+                "{}: “Stop” is covered or gone",
+                c.what
+            );
+            let hidden = open("screen", Theme::Light, size);
+            assert_ne!(
+                dots(&before),
+                dots(&hidden.draw()),
+                "{}: it is not drawn",
+                c.what
+            );
+        }
+    }
+}
+
+/// Somebody types in a terminal when the question comes up, and the app gets the rest: "ls", Tab, Enter.
+#[test]
+fn typing_answers_no_question() {
+    let after = |millis| mock_elapsed_time(Duration::from_millis(millis));
+    for pause in [150, 400, 700, 900] {
+        let c = open("screen", Theme::Light, HIGH);
+        let (mut known, at) = made_up::situation("screen").unwrap();
+        let (asks, _) = made_up::situation("screen-question").unwrap();
+        c.key("l");
+        known.sight.clone_from(&asks.sight);
+        show(&c.app, view(&known, &at));
+        let tab = || Key::Tab.into();
+        let enter = || Key::Return.into();
+        let keys: [SharedString; 8] = [
+            "s".into(),
+            tab(),
+            enter(),
+            tab(),
+            enter(),
+            " ".into(),
+            tab(),
+            " ".into(),
+        ];
+        for key in keys {
+            after(pause);
+            c.key(key);
+        }
+        assert!(c.heard.take().is_empty(), "{pause} ms between the keys");
+        // A held key repeats, and that is no pause.
+        c.key(Key::Tab);
+        for _ in 0..20 {
+            after(100);
+            c.send(WindowEvent::KeyPressRepeated { text: "x".into() });
+        }
+        c.key(Key::Return);
+        assert!(c.heard.take().is_empty(), "it was held just now");
+    }
+    // Who has read it goes there with Tab, and presses.
+    for (tabs, answer) in ["once", "always", "no"].iter().enumerate() {
+        let c = open("screen-question", Theme::Light, HIGH);
+        for _ in 0..=tabs {
+            c.key(Key::Tab);
+        }
+        after(900);
+        c.key(Key::Return);
+        assert!(c.heard.take().is_empty(), "too soon after Tab");
+        after(1100);
+        c.key(Key::Return);
+        assert_eq!(c.heard.take(), [format!("Sight {answer} 7 mac")]);
+    }
 }
 
 #[test]

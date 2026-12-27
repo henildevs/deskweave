@@ -1289,7 +1289,7 @@ fn with_names_that_hurt(sizes: &[(u32, u32)]) {
                 let mut c = open_this(situation, &known, &open, Theme::Light, size);
                 c.what += &format!(" with {name:?}");
                 if let Some(folder) = std::env::var_os("PICTURES")
-                    && ["code", "forget", "phone-steps"].contains(situation)
+                    && ["code", "forget", "phone-steps", "screen-sign"].contains(situation)
                 {
                     let n = names.iter().position(|n| n == name).unwrap();
                     let file = format!("name-{n}-{situation}-{}x{}.png", size.0, size.1);
@@ -1730,11 +1730,57 @@ fn a_long_message_stays_in_the_shelf() {
     );
 }
 
+/// Who answers never reads a question without a name. Most computers have no font for one of these.
+#[test]
+fn who_looks_has_a_name_also_without_a_font_for_it() {
+    open("screen-question", Theme::Light, SIZES[0]); // starts what draws
+    let nobody = words::shown("");
+    let whys =
+        "no no_answer stopped permission locked busy off no_sign nothing_to_show silent closed";
+    for name in ["\u{fdfd}".repeat(32), "\u{10fffd}".into()] {
+        let is_lost = deskweave_ui::letters::readable(&name).is_empty();
+        // Elsewhere the system may have a box for it.
+        assert!(is_lost || name.len() > 4 || !cfg!(target_os = "linux"));
+        let mut all = vec![
+            words::wants_to_see(&name),
+            words::sees(&name),
+            words::leave_open(&name),
+            words::is_asking(&name),
+            words::looks_at(&name),
+        ];
+        let ended = |why| {
+            words::ended(why, &name, false, false, Some(60))
+                .expect("it is told")
+                .0
+        };
+        all.extend(whys.split(' ').map(ended));
+        all.extend(words::screen_on_there("screen-look", &name));
+        for said in &all {
+            assert_eq!(said.contains(&nobody), is_lost, "{said}");
+        }
+        // The question and the sign use them.
+        for (situation, said) in [("screen-question", &all[0]), ("screen-seen-map", &all[1])] {
+            let (mut known, open) = made_up::situation(situation).unwrap();
+            known.devices[0].name.clone_from(&name);
+            let c = open_this(situation, &known, &open, Theme::Light, SIZES[0]);
+            let titles = [c.view.question.title.as_str(), c.view.sight.title.as_str()];
+            assert!(titles.contains(&said.as_str()), "{situation}: {titles:?}");
+        }
+    }
+}
+
 /// The view of another screen has no letters of its own.
 #[test]
 fn the_sentences_of_the_view_are_whole_pictures() {
     made_up::without_a_display();
-    for name in ["MacBook", &"W".repeat(32), &"\u{fdfd}".repeat(32), ""] {
+    // Hardly any font has the last one.
+    for name in [
+        "MacBook",
+        &"W".repeat(32),
+        &"\u{fdfd}".repeat(32),
+        "",
+        "\u{10fffd}",
+    ] {
         for scale in [1.0, 1.25, 2.0, 3.0] {
             let words = deskweave_ui::letters::drawn(name, scale).unwrap();
             let what = format!("{name} at {scale}");

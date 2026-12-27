@@ -112,6 +112,7 @@ impl Desk {
 mod tests {
     use super::*;
     use crate::tests::*;
+    use deskweave_core::screen_line::{ENDS, LOST, NOES};
 
     /// A session with "b", of which the service says this.
     fn with(stage: &str, more: Value) -> Desk {
@@ -350,6 +351,37 @@ mod tests {
             last(&mut desk, why, shows, None);
             assert_eq!(desk.known().ended.is_some(), is_told, "{why}");
         }
+    }
+
+    /// The service writes no other word: it looks each of them up in these lists.
+    #[test]
+    fn every_end_has_its_own_sentence() {
+        let all = NOES.iter().chain(&ENDS).chain(&LOST);
+        let unknown = w::ended("something_new", "laptop", false, false, None);
+        for why in all {
+            let told = w::ended(why, "laptop", false, false, None);
+            match *why {
+                "closed" | "unpaired" => assert_eq!(told, None, "whoever is here did it"),
+                "broken" => assert_eq!(told, unknown, "nobody knows more"),
+                _ => assert!(told.is_some() && told != unknown, "{why} has no sentence"),
+            }
+        }
+        let title = |why: &str, asked: bool| {
+            let mut desk = beside();
+            let last =
+                json!({ "number": 7, "device": "b", "shows": false, "why": why, "asked": asked });
+            desk.hears("screen", json!({ "now": { "number": 7 }, "last": null }));
+            desk.hears("screen", json!({ "now": null, "last": last }));
+            desk.known().ended.expect("it is told").1.title.to_string()
+        };
+        for why in ["lost", "broken"] {
+            assert_eq!(title(why, true), "The connection ended before an answer");
+        }
+        assert_eq!(title("lost", false), "The connection ended");
+        // What is off here is not blamed on the other one, and the other way round.
+        let line = |why| w::why(why).expect("a sentence").1;
+        assert!(line("not_allowed").contains("“Its screen”"));
+        assert!(line("not_there").contains("“This screen” there"));
     }
 
     /// Without an icon the app is the sign: closing it asks once, and then ends the picture.

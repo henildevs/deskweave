@@ -2,7 +2,9 @@
 //! Two windows and two daemons, each pair with a folder and a display of its own. The windows are
 //! the ones of `main`; the test presses what a hand would press and waits for what an eye would see.
 //!
-//! It needs `Xvfb`, and the daemon that was built before: `DESKWEAVED=/path/to/deskweaved`.
+//! It needs `Xvfb`, and the daemon that was built before, with the screens and in a debug build, because only that
+//! one takes the made-up program for the picture:
+//! `cargo build -p deskweave --features screen --profile drawn`, then `DESKWEAVED=target/drawn/deskweaved`.
 use super::*;
 use crate::by_hand::*;
 use crate::dropping::LOOK;
@@ -56,6 +58,92 @@ fn cli(args: &[&str]) -> bool {
         .output()
         .expect("the CLI runs");
     run.status.success()
+}
+
+/// It names a key, and has a picture as soon as it knows the other end. What it is told lies beside it.
+const MEDIA: &str = r#"#!/bin/sh
+say() { echo "{\"say\":\"$1\"$2}" >&0; }
+say key ',"key":"S0VZ"'
+while read -r line; do
+  echo "$line" >> "$0.log"
+  case "$line" in
+    *'"do":"peer"'*) say connected; say drawing ;;
+    *'"do":"stop"'*) say ended ',"why":"stopped"'; exit ;;
+  esac
+done
+"#;
+
+fn sign(d: &Desk) -> String {
+    view(&d.known(), &d.shown()).sight.title.to_string()
+}
+
+fn asked(d: &Desk) -> deskweave_ui::state::Question {
+    view(&d.known(), &d.shown()).question
+}
+
+/// The other one says yes, and its daemon ends while this one looks. This window is dark.
+fn looks(home: &Path) {
+    press(Act::Choice, "screen-show on");
+    tell("may look", "");
+    until("its screen can be asked for", |d| {
+        view(&d.known(), &d.shown()).right.said.see.of == "ask"
+    });
+    press(Act::Sight, "ask");
+    until("its picture is here", |d| {
+        d.all["screen"]["now"]["stage"] == "on" && !sign(d).contains("sees")
+    });
+    let told = fs::read_to_string(home.join("media.log")).expect("it was started");
+    assert!(told.contains(r#""dark":true"#), "{told}");
+    tell("looks", "");
+    until("it is over, and it says so", |d| {
+        d.all["screen"]["now"].is_null() && d.known().ended.is_some()
+    });
+    tell("looked", "");
+    until("it is back", |d| d.it().is_some_and(|it| it.here));
+}
+
+/// Somebody looks at this screen, and no icon says it here: the window does.
+fn is_seen(id: &str) {
+    wait_for("may look");
+    press(Act::Open, id);
+    press(Act::Choice, "screen-look on");
+    until("the question, and its half second counts", |d| {
+        !asked(d).title.is_empty() && matches!(d.question, Some((.., Some(_))))
+    });
+    sleep(READ);
+    let once = look(|d| asked(d).presses.remove(0).of);
+    assert!(once.starts_with("once "), "{once}");
+    press(Act::Sight, &once);
+    until("the sign", |d| {
+        sign(d).ends_with("sees this screen") && asked(d).title.is_empty()
+    });
+    wait_for("looks");
+    // Neither the button nor the desktop closes it without a word.
+    for how in ["the button", "Alt+F4"] {
+        if how == "the button" {
+            press(Act::Close, "");
+        } else {
+            let _ = slint::invoke_from_event_loop(|| {
+                let app = DESK.with_borrow(|desk| desk.as_ref()?.app.upgrade());
+                let close = slint::platform::WindowEvent::CloseRequested;
+                app.expect("a window").window().dispatch_event(close);
+            });
+        }
+        until(how, |d| {
+            let app = d.app.upgrade().expect("a window");
+            d.leaves && app.window().is_visible()
+        });
+        press(Act::Sight, "stay");
+        until("it stays", |d| !d.leaves);
+    }
+    assert!(cli(&["stop"]));
+    until("no sign without the daemon", |d| {
+        d.away.is_some() && sign(d).is_empty()
+    });
+    wait_for("looked");
+    press(Act::Resume, "start");
+    until("it is back", |d| d.it().is_some_and(|it| it.here));
+    press(Act::Map, "");
 }
 
 /// The one who asks.
@@ -331,6 +419,7 @@ fn one() {
         }
         let pid = daemon_pid();
         press(Act::Open, &id);
+        looks(&home);
 
         // Moving, and back.
         press(Act::Place, "2");
@@ -721,6 +810,7 @@ fn other() {
         fs::write(folder.join("x"), "hello").expect("written");
         assert!(cli(&["send", &id, &folder.display().to_string()]));
 
+        is_seen(&id);
         wait_for("forgot 3");
         until("forgotten over there", |d| {
             d.all["devices"].is_object() && d.it().is_none()
@@ -914,6 +1004,9 @@ fn two_computers() {
         fs::create_dir_all(home.join("run")).expect("a folder");
         // The window starts the daemon that lies beside it.
         fs::copy(&daemon, home.join("deskweaved")).expect("copied");
+        fs::write(home.join("media"), MEDIA).expect("written");
+        let runs = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+        fs::set_permissions(home.join("media"), runs).expect("a program");
         fs::copy(
             std::env::current_exe().expect("a path"),
             home.join("window"),
@@ -945,6 +1038,7 @@ fn two_computers() {
             .env("WINIT_X11_SCALE_FACTOR", scale)
             .env("HOME", &home)
             .env("XDG_RUNTIME_DIR", home.join("run"))
+            .env("DESKWEAVE_MEDIA_PROGRAM", home.join("media"))
             .env("MEET", folder.join("meet"))
             .env("DBUS_SESSION_BUS_ADDRESS", bus);
         window.spawn().expect("a window")

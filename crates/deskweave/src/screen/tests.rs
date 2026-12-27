@@ -672,6 +672,7 @@ on_the_clock! {
         assert!(t.screen.seen_by().is_none(), "nobody sees this one");
         program.says(r#"{"say":"ended","why":"closed"}"#).await;
         assert_eq!((t.sent(), t.why().as_str()), (vec![r#"end "closed""#.to_owned()], "closed"));
+        assert!(!t.screen.status().last.expect("an end").asked);
         sleep(s(2)).await;
         assert_eq!(t.stage(), "none");
     }
@@ -689,7 +690,7 @@ on_the_clock! {
         assert_eq!(t.stage(), "asked");
         t.shows(json!({ "do": "no", "number": 2, "why": "no", "again": 60 })).await;
         let last = t.screen.status().last.expect("an end");
-        assert_eq!((last.why.as_str(), last.again), ("no", Some(60)));
+        assert_eq!((last.why.as_str(), last.again, last.asked), ("no", Some(60), true));
         t.screen.ask(LAPTOP, view()).expect("asks");
         t.shows(json!({ "do": "no", "number": 3, "why": "no", "again": u64::MAX })).await;
         assert_eq!(t.screen.status().last.expect("an end").again, Some(3600));
@@ -1032,7 +1033,7 @@ on_the_clock! {
                 drop(registry.trust.deny(LAPTOP, &[features::SCREEN_LOOK]));
                 registry.close_outdated_link(LAPTOP).expect("other lists");
             }),
-            ("off", |t| {
+            ("paused", |t| {
                 let registry = &mut *t.registry.borrow_mut();
                 pause(registry, true);
                 registry.close_outdated_link(LAPTOP).expect("other lists");
@@ -1048,7 +1049,7 @@ on_the_clock! {
             if !t.registry.borrow().has_link(LAPTOP) {
                 t.comes(LAPTOP, &[TYPE_SCREEN_LOOK, TYPE_SCREEN_SHOW]);
             }
-            if ["off", "unpaired"].contains(&expected) {
+            if ["paused", "unpaired"].contains(&expected) {
                 drop(t.registry.borrow_mut().trust.set_allowed(LAPTOP, &BOTH, true));
                 t.comes(LAPTOP, &[TYPE_SCREEN_LOOK, TYPE_SCREEN_SHOW]);
             }
