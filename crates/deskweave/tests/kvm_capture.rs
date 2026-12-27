@@ -1509,6 +1509,49 @@ fn the_clipboard_comes_when_the_display_answers_late() {
     });
 }
 
+/// The right can be taken away while a copy waits. And an open app hears that the clipboard is there, with no copy, too.
+#[cfg(feature = "clipboard")]
+#[test]
+fn a_copy_that_waits_for_the_display_goes_with_the_right() {
+    if !mode_is("a copy waits for the display", "x11") {
+        return;
+    }
+    let screen = Screen::new();
+    let way = Way::to(&screen);
+    way.is(Way::CLOSED);
+    let daemon = DaemonGuard::start(DaemonOptions {
+        x_display: Some(way.display.clone()),
+        allow: &["clipboard"],
+        ..DaemonOptions::default()
+    });
+    let asked = Instant::now();
+    let [first, second] =
+        ["7", "8"].map(|digit| RawLinkPeer::connect_and_pair(&daemon, &digit.repeat(32), "Copies"));
+    // Weave does not stand still with the display.
+    assert!(asked.elapsed() < ms(4_000), "{:?}", asked.elapsed());
+    let status = || {
+        let answer = daemon.ipc_call("clipboard", json!({}));
+        answer.result.expect("status")
+    };
+    let clipboard = screen.conn.intern_atom(false, b"CLIPBOARD").expect("ask");
+    let clipboard = clipboard.reply().expect("an answer").atom;
+    let owner = || {
+        let owner = screen.conn.get_selection_owner(clipboard).expect("ask");
+        owner.reply().expect("an answer").owner
+    };
+    first.send(&Packet::clipboard("waits"));
+    sleep(ms(300));
+    daemon.choose("deny", &first.id, &["clipboard"]);
+    let mut watcher = common::watcher::Watcher::start(&daemon, json!({})).expect("watch");
+    watcher.lines();
+    way.is(Way::OPEN);
+    wait_until("it is there", || status()["backend"] == "x11");
+    watcher.hears("clipboard");
+    assert_eq!(owner(), x11rb::NONE, "the right is gone");
+    second.send(&Packet::clipboard("from the other one"));
+    wait_until("it is copied", || owner() != x11rb::NONE);
+}
+
 /// Other programs wait for the display, too, and with GNOME there is room for two. Weave takes one place at most.
 #[cfg(feature = "clipboard")]
 #[test]
