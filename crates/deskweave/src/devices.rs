@@ -85,6 +85,11 @@ pub enum FilesEvent {
         packet: Packet,
         /// When it came: before or after files were let go here.
         at: Instant,
+        /// The link that it came on says that the sender waits until a file is saved. That link can be gone when somebody
+        /// looks at the packet.
+        is_awaited: bool,
+        /// And that it names the job of a file, and its place there.
+        has_job: bool,
     },
     /// The device may not send us files any more, or not get any. Also when it is unpaired.
     NotAllowed {
@@ -1158,11 +1163,16 @@ impl Registry {
             | packet::TYPE_FOLDER
             | packet::TYPE_REST => {
                 if let (Some(tx), Some(peer_ip)) = (&self.files_tx, peer_ip) {
+                    let device = self.devices.get(device_id);
+                    let lists =
+                        |name| device.is_some_and(|d| d.outgoing_capabilities.contains(name));
                     let _ = tx.send(FilesEvent::Packet {
                         device_id: device_id.to_owned(),
                         peer_ip,
                         packet: pkt,
                         at: Instant::now(),
+                        is_awaited: lists(packet::TYPE_SAVED),
+                        has_job: lists(packet::TYPE_REST),
                     });
                 } else {
                     debug!("files: ignoring a packet from {device_id}, files are off");
