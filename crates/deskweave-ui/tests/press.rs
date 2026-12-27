@@ -37,7 +37,7 @@ impl Case {
             .iter()
             .map(|e| e.absolute_position())
             .collect();
-        self.any("Pressable")
+        self.on_top("Pressable")
             .iter()
             .filter(|e| !lists.contains(&e.absolute_position()))
             .filter_map(|e| Some((words_in(e)?, Rect::of(e))))
@@ -52,6 +52,10 @@ impl Case {
     }
     fn draw(&self) -> Picture {
         Picture(self.app.window().take_snapshot().unwrap())
+    }
+    /// A question stands over the page, and nothing else can be reached.
+    fn asks(&self) -> bool {
+        !self.view.question.title.is_empty()
     }
     /// What lies below such a window is not found.
     fn scrolls(&self) -> bool {
@@ -194,6 +198,86 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ("map-arrived", &[]),
     ("moved", &[("Undo", "Undo ")]),
     ("forgotten", &[("Undo", "Undo ")]),
+    (
+        "screen",
+        &[
+            ALL,
+            SEND,
+            FOLDER,
+            ("See its screen", "Sight ask"),
+            OPEN,
+            FORGET,
+        ],
+    ),
+    (
+        "screen-asks",
+        &[ALL, ("Cancel", "Sight stop 7"), SEND, FOLDER, OPEN, FORGET],
+    ),
+    (
+        "screen-question",
+        &[
+            ("Once", "Sight once 7"),
+            ("Always", "Sight always 7"),
+            ("No", "Sight no 7"),
+        ],
+    ),
+    ("screen-seen", &[ALL, STOP, SEND, FOLDER, OPEN, FORGET]),
+    ("screen-seen-map", &[STOP]),
+    (
+        "screen-seen-settings",
+        &[
+            STOP,
+            ALL,
+            ("Change", "Folder "),
+            ("Turn off", "Pause "),
+            ("Quit", "Quit "),
+            ("Done", "Map "),
+            ("Keys and help", "Keys "),
+        ],
+    ),
+    ("screen-sign", &[ALL, STOP, SEND, FOLDER, OPEN, FORGET]),
+    (
+        "screen-leaves",
+        &[("Close it", "Close "), ("Leave it open", "Sight stay")],
+    ),
+    (
+        "screen-looks",
+        &[ALL, ("Close", "Sight stop 7"), SEND, FOLDER, OPEN, FORGET],
+    ),
+    (
+        "screen-no",
+        &[
+            ALL,
+            SEND,
+            FOLDER,
+            ("See its screen", "Sight ask"),
+            OPEN,
+            FORGET,
+        ],
+    ),
+    (
+        "screen-permission",
+        &[
+            ALL,
+            SEND,
+            FOLDER,
+            ("See its screen", "Sight ask"),
+            OPEN,
+            FORGET,
+        ],
+    ),
+    (
+        "screen-always",
+        &[
+            ALL,
+            SEND,
+            FOLDER,
+            ("See its screen", "Sight ask"),
+            OPEN,
+            ("Ask first", "Sight forget"),
+            FORGET,
+        ],
+    ),
     ("pointer-there", &[]),
     ("driven", &[]),
     ("driven-settings", DRIVEN),
@@ -387,6 +471,7 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
         &[ALL, ("Forget", "ForgetNow mac"), ("Keep it", "Open mac")],
     ),
 ];
+const STOP: (&str, &str) = ("Stop", "Sight stop 7");
 const SETTINGS: &[(&str, &str)] = &[
     ALL,
     ("Change", "Folder "),
@@ -432,7 +517,7 @@ fn every_button_says_what_it_does() {
             found.sort_by(|a, b| a.0.cmp(&b.0));
             let mut expected: Vec<_> = expected.iter().collect();
             expected.sort_by_key(|b| b.0);
-            if c.scrolls() {
+            if c.scrolls() && !c.asks() {
                 let mut left: Vec<_> = found.iter().map(|f| &*f.0).collect();
                 let mut is_there = |word| {
                     left.iter()
@@ -488,12 +573,29 @@ fn every_switch_and_icon_says_what_it_does() {
                 "be-controlled",
                 "swap-control",
             ],
+            _ if c.name.starts_with("screen") => &[
+                "control",
+                "clipboard",
+                "files",
+                "drag",
+                "be-controlled",
+                "screen-show",
+                "screen-look",
+            ],
             _ => &["control", "clipboard", "files", "drag", "be-controlled"],
         };
         let to = |state: &Switch| if *state == Switch::Off { "on" } else { "off" };
         let switches = match c.name {
-            "settings" | "ready-about" | "ready-nobody" | "waits-at-edge" | "ready-asks"
-            | "driven-settings" | "no-panel" | "asked" => ["AtLogin ", "Icon ", "Arrivals "]
+            _ if c.asks() => vec![],
+            "settings"
+            | "screen-seen-settings"
+            | "ready-about"
+            | "ready-nobody"
+            | "waits-at-edge"
+            | "ready-asks"
+            | "driven-settings"
+            | "no-panel"
+            | "asked" => ["AtLogin ", "Icon ", "Arrivals "]
                 .into_iter()
                 .map(String::from)
                 .collect(),
@@ -512,6 +614,7 @@ fn every_switch_and_icon_says_what_it_does() {
         assert_eq!(press_all("Toggle"), switches, "{}", c.what);
         let edit = c.view.can_edit.then_some("Edit ");
         let icons: Vec<&str> = match c.view.page {
+            _ if c.asks() => vec![],
             Page::Pair => vec!["Close "],
             Page::Map => vec!["Add ", "Settings ", "Close "],
             Page::Side if c.w > 740.0 => ["Add ", "Settings "]
@@ -530,6 +633,8 @@ fn escape_goes_back() {
     each(&[(1060, 640), (380, 480)], |c| {
         c.key(Key::Escape);
         let back = match c.view.page {
+            _ if c.name == "screen-question" => vec!["Sight no 7"],
+            _ if c.name == "screen-leaves" => vec!["Sight stay"],
             Page::Map => vec![],
             Page::Side => vec!["Map "],
             Page::Pair => vec!["Cancel "], // counts as "the codes differ", never as a yes
@@ -1550,6 +1655,21 @@ fn buttons_stand_on_the_margin_too() {
             Page::Pair => vec![(&v.left, 0.0, half), (&v.right, half, c.w)],
         };
         let buttons = c.buttons();
+        if c.asks() {
+            // Under its text, in one row, and each as wide as the others.
+            let text = Rect::of(&c.on_top("Words")[0]);
+            let (first, last) = (buttons[0].1, buttons[buttons.len() - 1].1);
+            assert!(
+                near(first.x, text.x) && near(last.right, text.right),
+                "{}",
+                c.what
+            );
+            for (_, r) in &buttons {
+                let wide = near(r.right - r.x, first.right - first.x);
+                assert!(wide && near(r.y, first.y), "{}: {r:?}", c.what);
+            }
+            return;
+        }
         for (part, from, to) in areas {
             let of = |text: &str| {
                 buttons

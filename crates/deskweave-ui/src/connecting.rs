@@ -236,6 +236,9 @@ impl Desk {
         use Step::*;
         self.hide();
         self.turned = Instant::now();
+        // It was read there.
+        self.ended
+            .take_if(|last| matches!(was, Open::Device(id) if last["device"] == *id));
         let turn = self.turned;
         match &self.open {
             Open::Pair(What(it) | Where(it) | There(it)) => self.unfinished = Some(it.id.clone()),

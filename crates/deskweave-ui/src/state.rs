@@ -77,10 +77,46 @@ pub struct Known {
     pub drag: Option<String>,
     /// What did not arrive of what this window sent.
     pub rest: Vec<Sending>,
+    pub sight: Option<Sight>,
+    /// On the page of whom something is said about the last one, and what.
+    pub ended: Option<(String, Problem)>,
+    /// Somebody wants to close the app, and nothing else says that this screen is seen.
+    pub leaves: bool,
     /// What this window can still take back.
     pub undo: Option<Undo>,
     /// Something about all of it is wrong. It wins over everything else that wants to stand there.
     pub bar: Option<Problem>,
+}
+
+/// Somebody looks at a screen, or wants to. There is one at a time.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sight {
+    pub number: u64,
+    /// The ID of the other computer.
+    pub device: String,
+    /// It sees this screen. Else this computer looks at that one.
+    pub shows: bool,
+    pub stage: Stage,
+    /// The time on the clock when somebody here said yes.
+    pub since: String,
+    /// No icon says that this screen is seen, so the app has to stay.
+    pub leave_open: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    /// Somebody has to answer.
+    Asks,
+    Begins,
+    On,
+}
+
+/// Something that has to be answered before anything else. It stands over the page.
+#[derive(Default)]
+pub struct Question {
+    pub title: String,
+    pub text: String,
+    pub presses: Vec<Press>,
 }
 
 /// Who wants a yes when somebody turns the mouse on.
@@ -119,6 +155,8 @@ pub struct Device {
     pub offer: Option<Problem>,
     /// Where somebody at the other one has put this one, seen from here.
     pub told: Place,
+    /// It sees this screen without a question.
+    pub always_sees: bool,
     /// It cannot be told where it stands.
     pub older: bool,
     /// One of the two is a Mac, and the other is not. An older version does not say it.
@@ -285,6 +323,9 @@ pub struct View {
     pub shelf: Vec<Screen>,
     pub said: String,
     pub bar: Problem,
+    /// Who looks, where no page of a device says it.
+    pub sight: Problem,
+    pub question: Question,
     pub can_edit: bool,
     /// To which side of this computer the map is heavier: 1 is right or down, -1 left or up.
     pub leans: (i32, i32),
@@ -303,6 +344,14 @@ pub struct View {
 
 pub fn view(known: &Known, open: &Open) -> View {
     let mut view = page(known, open);
+    view.question = known.question();
+    view.sight = match open {
+        // There it stands on the page.
+        Open::Device(id) if known.sight.as_ref().is_some_and(|it| it.device == *id) => {
+            Problem::default()
+        }
+        _ => known.sight_says(),
+    };
     view.can_place = known.controls && !known.paused && !known.away;
     view.can_add = !known.away;
     let at = match (open, open.device()) {
@@ -311,9 +360,11 @@ pub fn view(known: &Known, open: &Open) -> View {
         _ => format!("{:?}", discriminant(open)),
     };
     // Without the problem another button moves up to where its own one was.
-    let problem = &view.right.said.problem.title;
-    view.turn = format!("{:?} {at} {problem}", view.page);
-    for press in (view.left.presses.iter())
+    let right = &view.right.said;
+    let (problem, sight) = (&right.problem.title, &right.sight.title);
+    view.turn = format!("{:?} {at} {problem} {sight}", view.page);
+    for press in (view.question.presses.iter())
+        .chain(&view.left.presses)
         .chain(&view.right.theirs)
         .chain(&view.right.presses)
     {
@@ -370,7 +421,7 @@ fn page(known: &Known, open: &Open) -> View {
         here: true,
         open: me,
         pointer: known.pointer.is_empty() || known.paused,
-        ..Screen::default()
+        ..known.inside("")
     });
     for device in &known.devices {
         let screen = screen(known, device, opened.is_some_and(|o| o.id == device.id));
@@ -479,6 +530,70 @@ impl Known {
         let problems = self.devices.iter().filter(|d| self.is_here(d));
         let mut problems = problems.filter_map(|d| d.problem.as_ref());
         problems.any(|p| p.title == w::LOCKED)
+    }
+    /// The picture of another screen that is seen on this one now. `id`: empty for this computer.
+    fn inside(&self, id: &str) -> Screen {
+        let sight = self.sight.as_ref().filter(|it| it.stage == Stage::On);
+        let inside = sight.and_then(|it| match it.shows {
+            true if it.device == id => Some(self.tone),
+            false if id.is_empty() => Some(self.device(&it.device)?.tone),
+            _ => None,
+        });
+        Screen {
+            has_inside: inside.is_some(),
+            inside: inside.unwrap_or_default(),
+            ..Screen::default()
+        }
+    }
+    /// The sign: who looks at whom, and the one press that ends it.
+    fn sight_says(&self) -> Problem {
+        let sight = self.sight.as_ref();
+        let Some((it, device)) = sight.and_then(|it| Some((it, self.device(&it.device)?))) else {
+            return Problem::default();
+        };
+        let name = &device.name;
+        let (title, text, button) = match (it.shows, it.stage) {
+            // The question stands over everything.
+            (true, Stage::Asks | Stage::Begins) => return Problem::default(),
+            (true, Stage::On) if it.leave_open => {
+                let text = format!("{}\n{}", w::since(&it.since), w::leave_open(name));
+                (w::sees(name), text, w::STOP)
+            }
+            (true, Stage::On) => (w::sees(name), w::since(&it.since), w::STOP),
+            (false, Stage::Asks) => (w::is_asking(name), w::HAS_TO_ANSWER.into(), w::CANCEL),
+            (false, Stage::Begins) => (w::looks_at(name), w::A_MOMENT.into(), w::CANCEL),
+            (false, Stage::On) => (w::looks_at(name), String::new(), w::CLOSE),
+        };
+        let stop = on(&format!("stop {}", it.number), press(button, Act::Sight));
+        problem(title, &text, stop)
+    }
+    fn question(&self) -> Question {
+        let sight = self.sight.as_ref().filter(|it| it.shows);
+        let Some((it, device)) = sight.and_then(|it| Some((it, self.device(&it.device)?))) else {
+            return Question::default();
+        };
+        // None of them stands out.
+        let answer = |text, word| on(&format!("{word} {}", it.number), press(text, Act::Sight));
+        match it.stage {
+            Stage::Asks => Question {
+                title: w::wants_to_see(&device.name),
+                text: w::SEES_ALL.into(),
+                presses: vec![
+                    answer(w::ONCE, "once"),
+                    answer(w::ALWAYS, "always"),
+                    answer(w::NO, "no"),
+                ],
+            },
+            _ if self.leaves && it.leave_open => Question {
+                title: w::leave_open(&device.name),
+                text: w::CLOSING_ENDS_IT.into(),
+                presses: vec![
+                    press(w::CLOSE_IT, Act::Close),
+                    on("stay", press(w::STAY_OPEN, Act::Sight)),
+                ],
+            },
+            _ => Question::default(),
+        }
     }
     /// The device that controls this computer.
     fn driver(&self) -> Option<&Device> {
@@ -630,7 +745,7 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
         moving: sending.is_some(),
         gets: !known.paused && device.gets(),
         news,
-        ..Screen::default()
+        ..known.inside(&device.id)
     }
 }
 
@@ -792,6 +907,15 @@ fn one(known: &Known, device: &Device) -> Part {
             part.said.stop = press(w::SEND_REST, Act::Rest);
         }
     }
+    let sight = known.sight.as_ref();
+    if sight.is_some_and(|it| it.device == device.id) {
+        part.said.sight = known.sight_says();
+    } else if sight.is_none() && is("screen-show") == Some(Switch::On) {
+        part.said.see = on("ask", press(w::SEE_SCREEN, Act::Sight));
+    }
+    if let Some((_, ended)) = known.ended.as_ref().filter(|(id, _)| *id == device.id) {
+        part.said.problem = ended.clone();
+    }
     let guide = step_left(known, device).map(|_| press(w::SET_UP, Act::Guide));
     let presses = guide
         .into_iter()
@@ -835,6 +959,13 @@ fn rows(known: &Known, device: &Device, place: Place) -> Vec<Line> {
         switch(device, word, state, shown, edge(place))
     };
     let mut rows: Vec<_> = device.choices.iter().map(choice).collect();
+    if device.always_sees {
+        rows.push(Line {
+            icon: "screen-look".into(),
+            press: on("forget", press(w::ASK_FIRST, Act::Sight)),
+            ..line(w::NEVER_ASKED, "", LineKind::Button)
+        });
+    }
     if device.kind != Kind::Phone && known.controls {
         rows.push(Line {
             icon: "place".into(),
@@ -868,7 +999,9 @@ fn switch(device: &Device, word: &str, state: Switch, shown: &str, edge: Option<
         text: match state {
             Switch::Working => w::TURNING_ON.into(),
             Switch::Stopping => w::TURNING_OFF.into(),
-            Switch::Half => w::on_there(&device.name).into(),
+            Switch::Half => w::screen_on_there(word, &device.name)
+                .unwrap_or_else(|| w::on_there(&device.name))
+                .into(),
             _ => line.into(),
         },
         ..self::line(name, "", LineKind::Switch)
@@ -1003,6 +1136,8 @@ fn settings(known: &Known) -> Part {
     // Who is in control stands below, in the frame.
     let below = match (&known.ready, known.driver()) {
         (_, Some(_)) => this_one(known).to_owned(),
+        // It would say that nobody sees this screen.
+        _ if known.sight.is_some() => this_one(known).to_owned(),
         (Some(names), _) => w::why_ready(names),
         _ if known.waits_at_edge => w::WAITS_AT_EDGE.to_owned(),
         _ => this_one(known).to_owned(),

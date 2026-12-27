@@ -39,8 +39,8 @@ pub const WORDS: [&str; 10] = [
     "waiting",
 ];
 /// More than the longest sentence needs on a screen of 4K.
-const MAX_WIDTH: u32 = 2000;
-const MAX_HEIGHT: u32 = 200;
+pub const MAX_WIDTH: u32 = 2000;
+pub const MAX_HEIGHT: u32 = 200;
 
 /// A sentence as a small picture. 4 bits for a dot, the left one first, row by row, each row filled up to a whole byte.
 /// 0 is nothing, 15 is the full colour of the letters, which the view picks.

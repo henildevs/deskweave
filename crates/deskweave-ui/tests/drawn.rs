@@ -44,7 +44,7 @@ impl Case {
         let label = |e: ElementHandle| {
             Some((e.accessible_label()?.to_string(), e)).filter(|t| !t.0.is_empty())
         };
-        let mut texts: Vec<_> = self.some("Words").into_iter().filter_map(label).collect();
+        let mut texts: Vec<_> = self.on_top("Words").into_iter().filter_map(label).collect();
         // The search gives some elements twice.
         let mut seen = std::collections::HashSet::new();
         texts.retain(|(text, e)| {

@@ -27,6 +27,20 @@ component Glass inherits Rectangle {
         middle-x: (root.device.place == Place.right ? 1 : root.device.place == Place.left ? -1 : 0) * root.across / 1px / self.scale;
         middle-y: (root.device.place == Place.below ? 1 : root.device.place == Place.above ? -1 : 0) * root.down / 1px / self.scale;
     }
+    if root.device.has-inside: Rectangle {
+        width: Math.round(root.width * 0.56 / 1px) * 1px;
+        height: Math.round(root.height * 0.56 / 1px) * 1px;
+        Ribbon {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            shades: Look.shades(root.device.inside);
+            scale: Math.max(self.width / 1px / 265, self.height / 1px / 163);
+            runs: Course.both;
+        }
+        Rectangle { border-radius: 4px; border-width: 2px; border-color: Look.bezel; }
+    }
     // The frame lies on the picture, because Slint cannot cut a picture round.
     Rectangle {
         border-radius: root.corner;
@@ -104,6 +118,7 @@ component Grab inherits Rectangle {
     }
     focus := FocusScope {
         focus-on-click: false;
+        enabled: !Do.asks;
         focus-gained => { root.ensure-visible(ScrollBehavior.instant); }
         key-pressed(event) => {
             if (event.text == Key.Return || event.text == Key.Space) { if (!event.repeat) { root.open(); } return accept; }

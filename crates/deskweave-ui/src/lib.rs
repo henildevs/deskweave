@@ -2,6 +2,7 @@
 //! The window of Deskweave. It decides nothing: it shows a [`state::View`] and says what was pressed.
 #![cfg_attr(not(test), warn(clippy::too_many_lines))]
 slint::include_modules!();
+pub mod letters;
 #[cfg(test)]
 #[path = "../../deskweave-core/src/name_test.rs"]
 mod name_test;
@@ -234,6 +235,11 @@ pub fn show(app: &App, view: state::View) {
     app.set_leans_y(view.leans.1);
     app.set_said(view.said.into());
     app.set_bar(view.bar);
+    app.set_sight(view.sight);
+    app.global::<Do>().set_asks(!view.question.title.is_empty());
+    app.set_answers(filled(app.get_answers(), view.question.presses));
+    app.set_question_text(view.question.text.into());
+    app.set_question(view.question.title.into());
     app.set_can_edit(view.can_edit);
     app.set_left(part(app.get_left(), view.left));
     app.set_right(part(app.get_right(), view.right));
