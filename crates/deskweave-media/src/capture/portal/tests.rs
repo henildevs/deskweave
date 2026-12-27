@@ -9,6 +9,7 @@ use zbus::export::futures_core::Stream as _;
 use zbus::export::serde::Serialize;
 use zbus::zvariant::DynamicType;
 
+use super::super::pipewire::PointerNow;
 use super::*;
 
 const THEM: &str = ":1.7";
@@ -454,14 +455,32 @@ fn a_picture_that_is_fetched_too_late_comes_again() {
     let desktop = thread::spawn({
         let shared = Arc::clone(&shared);
         move || {
-            let runtime = tokio::runtime::Builder::new_current_thread().build();
-            runtime.expect("it").block_on(shared.wake.notified());
-            shared.lock().take(New::black(1, SMALL, None));
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build();
+            let woken = async {
+                tokio::time::timeout(Duration::from_secs(5), shared.wake.notified()).await
+            };
+            if runtime.expect("it").block_on(woken).is_ok() {
+                let mut new = New::black(1, SMALL, None);
+                new.pointer = Some(PointerNow {
+                    place: Some((3, 2)),
+                    shape: None,
+                });
+                shared.lock().take(new);
+            } else {
+                // So that the test fails and does not wait for ever.
+                shared.lock().end = Some(broken("nobody has woken the desktop"));
+            }
             shared.ring();
         }
     });
-    assert!(portal.grab().is_ok());
+    let fetched = portal.grab().map(|_| ());
+    assert_eq!(fetched, Ok(()));
     desktop.join().expect("no panic");
+    let rings = (&shared.bell).read(&mut [0; 8]).is_ok();
+    assert!(rings, "who sleeps now has to hear of the pointer");
+    assert!(portal.news().expect("news").pointer);
 }
 
 #[test]

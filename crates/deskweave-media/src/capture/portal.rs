@@ -286,12 +286,18 @@ impl Portal {
     pub fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
         let mut state = self.shared.lock_open()?;
         // What `news` promised was thrown away if nobody came for it in time. Then the desktop has to draw again.
+        let mut has_waited = false;
         while self.here.is_none() && state.waits.is_none() {
+            has_waited = true;
             state.asked = Instant::now();
             self.shared.wake.notify_one();
             drop(state);
             self.shared.wait(NOBODY / 2);
             state = self.shared.lock_open()?;
+        }
+        if has_waited {
+            // To wait has silenced the bell, and the pointer may have news, too.
+            self.shared.ring();
         }
         self.changes.clear();
         if let Some(new) = state.waits.take() {
