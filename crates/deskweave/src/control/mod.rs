@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use deskweave_core::ipc::{self, ErrorCode, Response};
 use log::debug;
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::io::{AsyncWriteExt, BufReader};
 #[cfg(unix)]
 use tokio::net::UnixStream;
@@ -28,6 +28,7 @@ use crate::app::{AppState, current_targets};
 use crate::changes;
 use crate::discovery;
 use crate::features::{self, Reason, Refusal};
+use crate::json::json;
 use crate::link::{ReadLine, read_line_limited};
 use crate::memory::release_memory;
 #[cfg(feature = "clipboard")]

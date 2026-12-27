@@ -30,7 +30,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use deskweave_core::ipc::ErrorCode;
 use log::{debug, info, warn};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::runtime::Handle;
@@ -43,6 +43,7 @@ use crate::devices::FilesEvent;
 use crate::features::{self, Reason, Refusal};
 use crate::few::FewMap;
 use crate::identity::FilesConfig;
+use crate::json::json;
 use crate::link::{HANDSHAKE_TIMEOUT, LinkContext};
 use crate::memory::release_memory;
 use crate::packet::{self, Packet};

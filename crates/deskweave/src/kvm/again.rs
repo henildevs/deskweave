@@ -12,7 +12,6 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use log::{debug, info};
-use serde_json::json;
 use tokio::time::{sleep, timeout};
 use zbus::message::Flags;
 use zbus::{Message, MessageStream};
@@ -24,6 +23,7 @@ use super::{Backend, KvmCtl, KvmManager, PeerState, body_u32, systems_here};
 use crate::dbus;
 use crate::features::Reason;
 use crate::identity::KvmConfig;
+use crate::json::json;
 use crate::packet::{self, Packet};
 
 /// So long an `enter` waits for the desktop. It needs 10 to 60 ms, and the other computer waits for 1 s.
@@ -577,6 +577,8 @@ mod tests {
     use super::super::remote_desktop::tests::{World, serve};
     use super::super::service::wait_deadline;
     use super::super::tests::{PEER, Rig};
+    use serde_json::json;
+
     use super::*;
     use crate::devices::Ways;
     use crate::features::{KVM_RECEIVE, KVM_SEND};

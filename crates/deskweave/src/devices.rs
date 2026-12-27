@@ -8,7 +8,7 @@ use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use log::{debug, info, warn};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::sync::mpsc::{UnboundedSender, WeakUnboundedSender};
 use tokio::sync::{Notify, oneshot, watch};
@@ -18,6 +18,7 @@ use crate::colour::{self, Colour};
 use crate::features::{self, COMPUTERS, Features};
 use crate::few::FewMap;
 use crate::identity::Identity;
+use crate::json::json;
 #[cfg(feature = "kvm")]
 use crate::kvm::lane::RawLaneKeys;
 use crate::limits::{AnnouncedCalls, Claim, PairFailures, RateLimiter};

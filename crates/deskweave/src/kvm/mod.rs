@@ -69,7 +69,7 @@ use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use log::{debug, warn};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc::{UnboundedSender, WeakUnboundedSender};
 use tokio::sync::{Notify, oneshot, watch};
@@ -79,6 +79,7 @@ use crate::devices::{LinkMsg, Ways};
 use crate::features::Reason;
 use crate::few::FewMap;
 use crate::identity::KvmConfig;
+use crate::json::json;
 use crate::packet::{self, Packet};
 
 use self::capture::{Capture, Captured};
@@ -1307,6 +1308,8 @@ impl KvmManager {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use serde_json::json;
+
     use super::*;
     use std::cell::Cell;
 

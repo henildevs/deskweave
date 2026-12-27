@@ -41,6 +41,7 @@ mod icon;
 #[cfg_attr(target_os = "macos", allow(dead_code, reason = "no pop-ups there yet"))]
 mod icon_view;
 pub mod identity;
+mod json;
 #[cfg(feature = "kvm")]
 pub mod kvm;
 pub mod limits;

@@ -3,12 +3,13 @@
 use std::collections::BTreeMap;
 
 use deskweave_core::ipc::{self, ErrorCode};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::{only, with_warning};
 use crate::app::{AppState, change_section};
 use crate::devices::Registry;
 use crate::features::{self, Refusal};
+use crate::json::json;
 use crate::kvm::parse_edge;
 
 /// The `kvm` command: changes one setting if asked to, and returns the status.

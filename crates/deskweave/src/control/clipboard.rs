@@ -3,13 +3,14 @@
 use std::io;
 
 use deskweave_core::ipc::{self, ErrorCode};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use super::{IDLE_TIMEOUT, only, with_warning};
 use crate::app::{AppState, change_section};
 use crate::features::Refusal;
 use crate::identity::Config;
+use crate::json::json;
 use crate::memory::release_memory;
 
 /// The `clipboard` command: changes the setting if asked to, and returns the status.

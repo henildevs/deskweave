@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use deskweave_core::ipc;
 use log::{debug, info};
-use serde_json::{Value, json};
+use serde_json::Value;
 #[cfg(target_os = "macos")]
 use tokio::sync::watch;
 use tokio::sync::{mpsc, oneshot};
@@ -26,6 +26,7 @@ use crate::devices::{ClipboardEvent, Registry};
 use crate::features;
 use crate::few::FewMap;
 use crate::identity;
+use crate::json::json;
 use crate::link::LinkContext;
 use crate::packet;
 use crate::payload::{self, PayloadError, PayloadLimits, PayloadState};

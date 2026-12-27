@@ -25,7 +25,7 @@ use deskweave_core::ipc::ErrorCode;
 use deskweave_core::paths;
 use log::{debug, warn};
 use rustls::ClientConfig;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 use tokio::net::TcpStream;
 use tokio::sync::{Notify, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
@@ -35,6 +35,7 @@ use crate::devices::Registry;
 use crate::features::{self, Refusal};
 use crate::few::FewMap;
 use crate::fsutil;
+use crate::json::json;
 use crate::link::{CONNECT_TIMEOUT, LinkContext};
 use crate::packet::{self, Packet};
 use crate::payload::{self, PayloadLimits};
@@ -1102,6 +1103,8 @@ impl Registry {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     fn packet(body: Value) -> Packet {

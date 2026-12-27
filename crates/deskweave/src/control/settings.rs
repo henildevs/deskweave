@@ -4,7 +4,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use deskweave_core::ipc::{self, ErrorCode, Response};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::{missing, with_warning};
 use crate::app::{
@@ -17,6 +17,7 @@ use crate::features::{self, Refusal};
 #[cfg(feature = "icon")]
 use crate::icon_view::Seen;
 use crate::identity;
+use crate::json::json;
 use crate::netif;
 use crate::packet;
 use crate::saving::{self, Turn};

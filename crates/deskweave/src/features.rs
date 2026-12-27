@@ -9,9 +9,10 @@ use std::io;
 
 use deskweave_core::ipc::ErrorCode;
 use log::warn;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::identity::Config;
+use crate::json::json;
 use crate::packet;
 use crate::trust::{TrustStore, TrustedDevice};
 
@@ -606,6 +607,9 @@ impl Features {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "clipboard")]
+    use serde_json::json;
+
     use super::*;
     use crate::trust::tests::device;
 

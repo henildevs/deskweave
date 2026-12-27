@@ -6,13 +6,14 @@
 
 use std::time::{Duration, Instant};
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::crossing::Held;
 use super::keys::{Hotkey, Keys, repeats};
 use super::lane::{EventKind, InputEvent, LaneBody};
 use super::receiver::MoveTotals;
 use crate::few::FewMap;
+use crate::json::json;
 use crate::packet::{self, Packet};
 
 /// Moves go out at most this often, the first at once.
