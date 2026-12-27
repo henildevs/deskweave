@@ -23,7 +23,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use common::peer::*;
-use common::{DaemonGuard, DaemonOptions, Gate, free_ports, output, spawn, wait_until};
+use common::{DaemonGuard, DaemonOptions, Gate, free_ports, output, spawn, wait_for, wait_until};
 use deskweave::packet::{self, Capabilities, Packet};
 use deskweave_core::ipc::ErrorCode;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -467,6 +467,31 @@ impl Incoming {
             let _ = self.0.flush();
         }
         (content, ended)
+    }
+
+    /// In how many pieces the content comes, until its end. One record of TLS after the other: on a busy
+    /// computer more than one can be here already.
+    fn pieces(&mut self) -> usize {
+        let (conn, sock) = (&mut self.0.conn, &mut self.0.sock);
+        let mut pieces = 0;
+        loop {
+            while conn.wants_write() {
+                conn.write_tls(sock).expect("write");
+            }
+            let mut record = vec![0; 5];
+            sock.read_exact(&mut record).expect("a record");
+            let len = u16::from_be_bytes([record[3], record[4]]);
+            record.resize(5 + usize::from(len), 0);
+            sock.read_exact(&mut record[5..]).expect("all of it");
+            conn.read_tls(&mut &record[..]).expect("read");
+            let state = conn.process_new_packets().expect("a good record");
+            let mut content = vec![0; state.plaintext_bytes_to_read()];
+            conn.reader().read_exact(&mut content).expect("content");
+            pieces += usize::from(!content.is_empty());
+            if state.peer_has_closed() {
+                return pieces;
+            }
+        }
     }
 
     fn is_broken_off(&mut self) -> bool {
@@ -3483,18 +3508,38 @@ fn newest(daemon: &DaemonGuard) -> Value {
     status["transfers"][0].clone()
 }
 
+/// While its disk works, neither side may be silent for long. The signs are counted, and nobody waits for them with
+/// a short limit: a busy computer can stand still for seconds, and that is silence, too.
 #[test]
-fn a_disk_that_needs_longer_than_the_sender_waits() {
-    // Also for 256 files: without a sign of life after half a second it would fail.
-    let wait = ("DESKWEAVE_FILES_FOLDER_WAIT_MS", "3000");
-    let [a, b] = two_different_computers(&[wait], &[wait, ("DESKWEAVE_DISK_DELAY_MS", "13")]);
-    let start = Instant::now();
-    // Some seconds of work for the slow disk there.
-    let many = many_files(&a.tmp.path().join("many"), 400, b"1");
-    let out = a.run_cli(&["send", &b.device_id, &many]);
-    assert!(out.status.success(), "{out:?}");
-    assert!(start.elapsed() > Duration::from_secs(5), "it was not slow");
-    assert_eq!(names_in(&b.tmp.path().join("Downloads")), ["many"]);
+fn a_slow_disk_gives_signs_of_life() {
+    let computer = Computer::sending(&[
+        ("DESKWEAVE_DISK_DELAY_MS", "13"),
+        ("DESKWEAVE_FILES_FOLDER_WAIT_MS", "3000"), // a sign after 100 ms at the earliest
+    ]);
+    // One step of the disk for each file, and after half a second it stops for a sign. So it does at most 40 of them
+    // at once, and fewer if it is slower.
+    let (files, signs) = (120, 120 / 40);
+    let other = computer.device(0);
+    other.announce_folder("there", json!({}), -1);
+    let mut stream = other.accept();
+    let empty = (0..files).flat_map(|n| file(&n.to_string(), b"", 0));
+    let content: Vec<u8> = empty.chain(*b"E").collect();
+    stream.write_all(&content).expect("send");
+    stream.conn.send_close_notify();
+    stream.flush().expect("send the end");
+    let mut busy = Vec::new();
+    stream.read_to_end(&mut busy).expect("saved");
+    assert!(busy.len() >= signs, "{} signs", busy.len());
+
+    let here = many_files(&computer.daemon.tmp.path().join("here"), files, b"");
+    let id = computer.send(&other.peer.id, &[&here]);
+    let long = Duration::from_secs(60);
+    wait_for("it is counted", long, || !other.shares().is_empty());
+    let mut stream = other.fetch(&other.share_number(0));
+    let pieces = stream.pieces();
+    assert!(pieces >= signs, "{pieces} pieces");
+    assert!(stream.rest().1);
+    computer.wait_for_the_end(id);
 }
 
 /// The sender has sent all of it, also its end, and waits. What is stopped then is not saved.
@@ -3599,21 +3644,13 @@ fn a_folder_that_may_not_be_read_is_named_but_not_in_the_log() {
     assert!(!computer.daemon.stderr_text().contains("secret"));
 }
 
-/// Each disk needs longer for 256 files than the other side waits, so both have to give a sign of life
-/// before that. And what comes behind a folder does not have to wait for its disk, also not with the next
-/// command.
+/// What comes behind a folder does not have to wait for its disk, also not with the next command. The limits are the
+/// usual ones: `a_slow_disk_gives_signs_of_life` counts the signs.
 #[test]
 fn slow_disks_stop_neither_a_folder_nor_what_is_behind_it() {
-    // A file is one step for each disk: 256 of them take 3.3 s. The limits are not shorter, because a busy
-    // Mac can stand still for almost two seconds, and that is silence, too.
-    let [a, b] = two_computers(&[
-        ("DESKWEAVE_DISK_DELAY_MS", "13"),
-        ("DESKWEAVE_PAYLOAD_TIMEOUT_MS", "3000"),
-        ("DESKWEAVE_FILES_FOLDER_WAIT_MS", "3000"),
-    ]);
+    let [a, b] = two_computers(&[("DESKWEAVE_DISK_DELAY_MS", "13")]);
     let at = |name: &str| a.tmp.path().join(name);
-    // Empty files: others fill the buffer long before 256 of them are read.
-    let [p1, p2] = [("p1", 260), ("p2", 40)].map(|(name, files)| many_files(&at(name), files, b""));
+    let [p1, p2] = [("p1", 60), ("p2", 40)].map(|(name, files)| many_files(&at(name), files, b""));
     let [one, two] = ["one", "two"].map(|name| {
         fs::write(at(name), b"1").expect("write");
         at(name).display().to_string()
