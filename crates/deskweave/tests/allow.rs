@@ -288,9 +288,9 @@ fn a_change_while_a_link_starts_is_not_lost() {
     );
 }
 
-/// The device whose link was closed is called once. One that is back is not.
+/// The device whose link was closed is called, and again if it does not come. One that is back is not.
 #[test]
-fn the_device_is_called_once_after_a_change() {
+fn the_device_is_called_after_a_change_until_it_is_back() {
     let ear = UdpSocket::bind(("127.0.0.1", 0)).expect("bind");
     ear.set_read_timeout(Some(Duration::from_millis(2500)))
         .expect("timeout");
@@ -315,7 +315,9 @@ fn the_device_is_called_once_after_a_change() {
         wait >= Duration::from_millis(1100),
         "a phone needs the pause: {wait:?}"
     );
-    assert!(!hears(), "once");
+    // Who has not noticed yet that the link ended does not listen to that.
+    assert!(hears() || hears(), "once more");
+    assert!(!hears(), "and then not soon");
 
     peer.connect_again(&d);
     // The daemon calls 1.1 s after the change. On a slow computer the device can be back later than
@@ -368,6 +370,22 @@ fn a_lost_device_is_called_more_than_once() {
     lose(&peer);
     // The third is due after 14.5 s. If the second connection held it up, it would come after 19.
     assert_eq!(calls_within(17, &ear), 3);
+}
+
+/// It can say so only once, and just then a firewall there stops our own call.
+#[test]
+fn a_lost_device_that_says_where_it_is_during_our_call_is_heard() {
+    let (d, _peer, _ear) = lost_device();
+    let there = TcpListener::bind(("127.0.0.1", 0)).expect("listen");
+    there.set_nonblocking(true).expect("nonblocking");
+    let port = there.local_addr().expect("address").port();
+    let announcement = packet::encode(&Packet::udp_announcement(ID, "One", port));
+    // Our connection to it comes 0.3 s after the call, and half a second counts as one call.
+    thread::sleep(Duration::from_millis(500));
+    let udp = UdpSocket::bind(("127.0.0.1", 0)).expect("bind");
+    let sent = udp.send_to(&announcement, ("127.0.0.1", d.udp_port));
+    sent.expect("send");
+    wait_until("a call to where it is", || there.accept().is_ok());
 }
 
 /// It may have closed it for new lists, and calls by itself then.
@@ -450,6 +468,7 @@ fn lost_device() -> (DaemonGuard, RawLinkPeer, UdpSocket) {
     ear.set_read_timeout(Some(Duration::from_secs(3)))
         .expect("timeout");
     let d = DaemonGuard::start(DaemonOptions {
+        udp_port: common::free_udp_port().to_string(),
         discovery_targets: ear.local_addr().expect("address").to_string(),
         ..DaemonOptions::default()
     });
