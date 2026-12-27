@@ -89,8 +89,8 @@ This is the border between 11a and 11b. One line of JSON for each message, at mo
 
 | To media | Example |
 |---|---|
-| the first line, `show` | `{"do":"show","always":false,"socket":...}` |
-| the first line, `view` | `{"do":"view","name":"MacBook","colour":"coral","scale":1.5,"words":{...},"socket":...}` |
+| the first line, `show` | `{"do":"show","always":true,"token":"...","socket":...}`. `token`: what the desktop gave the last time; only with `always`, and left out if there is none |
+| the first line, `view` | `{"do":"view","name":"MacBook","colour":"coral","scale":1.5,"dark":true,"words":{...},"socket":...}`. `dark`: what the app shows itself at that moment; without it light |
 | The other end. Before it nothing is captured and nobody is let in | `{"do":"peer","address":"192.0.2.7","port":1720,"key":"<base64>","version":1}` |
 | Stop | `{"do":"stop"}` |
 
@@ -100,10 +100,11 @@ This is the border between 11a and 11b. One line of JSON for each message, at mo
 | Both ends know each other | `{"say":"connected"}` |
 | The desktop or macOS asks the person, or has its answer. While it asks, S3 holds | `{"say":"desktop","asks":true}` |
 | `show`: the first picture leaves. `view`: it is drawn | `{"say":"drawing"}` |
-| It is over | `{"say":"ended","why":"closed"}`, or `stopped`, `silent`, `refused`, `display_gone`, `nothing_to_show`, `permission`, `broken`, `version` |
+| What the desktop wants to see the next time; only from `show` with `always`, after its answer and before the first picture. Saved in place of the old one, beside "always" of this computer. Empty: there is none. At most 4096 bytes of printable ASCII | `{"say":"token","token":"..."}` |
+| It is over. `stopped` from `show`: somebody stopped it in the desktop, which is the same as "Stop" here. `permission` after a question of the desktop: a no to it, which is the same, too. `locked`: the desktop is locked, or gets locked | `{"say":"ended","why":"closed"}`, or `stopped`, `silent`, `refused`, `display_gone`, `nothing_to_show`, `permission`, `broken`, `version`, `locked` |
 
 - **The words**, each `{"width":212,"height":28,"dots":"<base64>"}` with 4 bits for a dot, row by row, each row filled up to a whole byte: `name`, `looking`, `full_screen`, `close`, `leave`, `silent`,
-  `slow`, `weak`, `desktop_asks`, `waiting`. 0 is nothing, 15 is the full colour of the letters. `media` picks that colour. At most 2000 x 200 dots each. The service hands them on as they are, if they have room on the line; `media` checks them.
+  `slow`, `weak`, `desktop_asks`, `waiting`, `screen_off`. 0 is nothing, 15 is the full colour of the letters. `media` picks that colour. At most 2000 x 200 dots each. The service hands them on as they are, if they have room on the line; `media` checks them.
 - **The function** between the two parts, in `crates/deskweave/src/screen/start.rs`: `start(role: Role, socket: std::net::UdpSocket) -> Result<Started, NotThere>`. `Started` has the `line`, which reads and
   writes as tokio does, and the `process`, which can be killed and waited for. The caller opens the socket, so it knows the port for its `yes`, and sends the first line. `start` gives back what stands
   there for `socket`; its shape belongs to 11b, as a number alone may not be enough on Windows. 11a puts `Err(NotThere)` there, and 11b replaces only this file.
@@ -129,8 +130,8 @@ Two types, because the gate of the rights goes by the type:
 Each one carries the number of the attempt, given by who looks, and `ask` and `asking` the highest version of the messages between the two ends that they know; the lower one counts. A packet with an older number
 is ignored. An older Weave does not name the types, so the page says that the other computer needs this version. If both ask at the same moment, the request of the lower device ID stays.
 
-**Time limits.** No `asking` or `no` within 5 s: "does not answer". The app gets 10 s to appear, else `no_sign`. The question: 30 s, then `no_answer`. From `yes` to the connection: 10 s. From there to the first picture: 15 s, else `nothing_to_show`; a question of the desktop or of macOS has 60 s of its own, else `permission`.
-After a no or a stop 60 s until the next question, twice as long each time, up to an hour. After a question that nobody answered the same, up to 5 minutes.
+**Time limits.** No `asking` or `no` within 5 s: "does not answer". The app gets 10 s to appear, else `no_sign`. The question: 30 s, then `no_answer`. From `yes` to the connection: 10 s. From there to the first picture: 15 s, else `nothing_to_show`; a question of the desktop or of macOS has 60 s of its own, else `no_answer`.
+After a no or a stop 60 s until the next question, twice as long each time, up to an hour. After a question that nobody answered the same, up to 5 minutes, but never less than a wait that a no has made longer.
 "Close" at A during the question closes it at B, too. As who asks could open and close questions without end, the next one then waits 5 s, and twice as long each time, up to 5 minutes.
 
 ## The messages between the two ends

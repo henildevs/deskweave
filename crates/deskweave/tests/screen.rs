@@ -131,6 +131,10 @@ fn it_asks_only_with_the_right_and_words_that_fit() {
             Err("these words cannot be shown".to_owned())
         );
     }
+    let mut grey = ask(1.0, &words);
+    grey["dark"] = json!("grey");
+    let refused = Err("missing or invalid 'dark'".to_owned());
+    assert_eq!(screen(&daemon, grey), refused);
     let status = screen(&daemon, ask(1.0, &words)).expect("asks");
     assert_eq!(status["now"]["stage"], "asked");
     let is_asked = || {
@@ -164,7 +168,7 @@ fn always_is_forgotten_with_what_it_rests_on() {
     let mut peer = RawLinkPeer::connect_and_pair(&daemon, ID, "Laptop");
     let saved = |daemon: &DaemonGuard| {
         let text = fs::read_to_string(daemon.trusted_path(ID)).expect("read");
-        serde_json::from_str::<Value>(&text).expect("JSON")["alwaysSees"] == true
+        serde_json::from_str::<Value>(&text).expect("JSON")["alwaysSees"].is_string()
     };
     // By hand, as an answer comes only after a question.
     let allow = |daemon: &mut DaemonGuard| {
@@ -172,7 +176,7 @@ fn always_is_forgotten_with_what_it_rests_on() {
         let path = daemon.trusted_path(ID);
         let mut record: Value =
             serde_json::from_str(&fs::read_to_string(&path).expect("read")).expect("JSON");
-        record["alwaysSees"] = json!(true);
+        record["alwaysSees"] = json!("a token");
         fs::write(&path, record.to_string()).expect("write");
     };
     let start = |daemon: &mut DaemonGuard, policy| {

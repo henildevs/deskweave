@@ -4,6 +4,7 @@
 mod made_up;
 mod measure;
 
+use deskweave_core::screen_line;
 use deskweave_ui::state::{COLOURS, Known, Open, Other, Step, Theme, Undo, view};
 use deskweave_ui::{Act, App, Do, Drag, Look, Page, Place, Switch, show, words};
 use i_slint_backend_testing::{ElementHandle, mock_elapsed_time};
@@ -44,7 +45,7 @@ impl Case {
         let label = |e: ElementHandle| {
             Some((e.accessible_label()?.to_string(), e)).filter(|t| !t.0.is_empty())
         };
-        let mut texts: Vec<_> = self.some("Words").into_iter().filter_map(label).collect();
+        let mut texts: Vec<_> = self.on_top("Words").into_iter().filter_map(label).collect();
         // The search gives some elements twice.
         let mut seen = std::collections::HashSet::new();
         texts.retain(|(text, e)| {
@@ -1727,4 +1728,29 @@ fn a_long_message_stays_in_the_shelf() {
         above >= 7.0 && below >= 7.0,
         "{above} above it, {below} below"
     );
+}
+
+/// The view of another screen has no letters of its own.
+#[test]
+fn the_sentences_of_the_view_are_whole_pictures() {
+    made_up::without_a_display();
+    for name in ["MacBook", &"W".repeat(32), &"\u{fdfd}".repeat(32), ""] {
+        for scale in [1.0, 1.25, 2.0, 3.0] {
+            let words = deskweave_ui::letters::drawn(name, scale).unwrap();
+            let what = format!("{name} at {scale}");
+            assert!(screen_line::are_whole(&words), "{what}");
+            let size: usize = words.values().map(|word| word.dots.len()).sum();
+            // The service takes a little less than the line has.
+            assert!(size < screen_line::MAX_LINE * 3 / 4, "{what}: {size}");
+            for (word, picture) in &words {
+                // "A" is the dark one.
+                assert!(
+                    picture.dots.contains(|c| c != 'A' && c != '='),
+                    "{what}: {word} is empty"
+                );
+            }
+            let high = words["looking"].height as f32 / scale;
+            assert!((14.0..24.0).contains(&high), "{what}: {high}");
+        }
+    }
 }

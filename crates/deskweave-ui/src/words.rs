@@ -400,6 +400,18 @@ pub fn come_back(edge: &str) -> String {
 pub fn on_there(it: &str) -> String {
     format!("Waits until {} allows it, too", the(it))
 }
+/// `word`: that of the row here. The other one has the row for the same thing on the page of this computer.
+pub fn screen_on_there(word: &str, it: &str) -> Option<String> {
+    let there = match word {
+        "screen-show" => "This screen",
+        "screen-look" => "Its screen",
+        _ => return None,
+    };
+    let it = apart(it);
+    Some(format!(
+        "Turn on “{there}” on {it}, too. An older version there does not have it."
+    ))
+}
 /// `no_network`: the reason is this computer, and stands on top. On a phone no Weave runs.
 pub fn not_here(last: &str, no_network: bool, is_phone: bool) -> String {
     let when = if last.is_empty() {
@@ -574,6 +586,8 @@ pub fn choice(
         }
         "drag" => ("Files over the edge", "Drag them there and let go"),
         "drag without control" => ("Files over the edge", "Turn on “Mouse and keyboard” too"),
+        "screen-show" => ("Its screen", "Somebody at its own keyboard says yes first"),
+        "screen-look" => ("This screen", "It may ask to see it"),
         "be-controlled" if on => ("Its mouse and keyboard", "It can control this computer"),
         "be-controlled" => ("Its mouse and keyboard", "Let it control this computer"),
         "swap-control" if cfg!(target_os = "macos") => {
@@ -923,6 +937,20 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             "It did not take the files",
             "They may have been cancelled there.",
         ),
+        // Of the command `screen`.
+        "not_allowed" => (
+            "It does not allow it",
+            "Turn on “This screen” there. An older version does not have it.",
+        ),
+        "not_there" => (
+            "This computer cannot show it",
+            concat!("A part of ", name!(), " is missing. Install it again."),
+        ),
+        "busy" => (
+            "Only one at a time",
+            "A screen is seen already. End that first.",
+        ),
+        "over" | "too_early" => ("That question is over", ""),
         "too_much_open" => ("Too much is open here", "Try again in a moment."),
         "broken_off" => (
             "Files were on their way",
@@ -958,6 +986,10 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             "It was stopped there, or the connection broke off.",
         ),
         "image_failed" => ("A copied image did not arrive", "Copy it once more."),
+        "asks_again" => (
+            "“Always” could not be saved",
+            "After a restart it asks again. Is the disk full?",
+        ),
         "not_saved" => (
             "This could not be saved",
             "After a restart it is as before. Is the disk full?",
@@ -1062,6 +1094,148 @@ pub fn size(bytes: u64) -> String {
         1_000_000..1_000_000_000 => format!("{:.1} MB", bytes as f64 / 1e6),
         _ => format!("{:.1} GB", bytes as f64 / 1e9),
     }
+}
+
+// Looking at a screen: the app, the question, and the sentences of the view
+pub const SEE_SCREEN: &str = "See its screen";
+pub fn is_asking(it: &str) -> String {
+    format!("{} is asking", apart(it))
+}
+pub const HAS_TO_ANSWER: &str = "Somebody there has to answer";
+pub fn looks_at(it: &str) -> String {
+    format!("You are looking at {}", apart(it))
+}
+pub fn sees(it: &str) -> String {
+    format!("{} sees this screen", apart(it))
+}
+pub fn since(time: &str) -> String {
+    format!("Since {time}")
+}
+pub fn leave_open(it: &str) -> String {
+    format!("Leave this open while {} looks", apart(it))
+}
+pub const CLOSING_ENDS_IT: &str = "Minimised is enough. Closing it ends the picture.";
+pub const CLOSE_IT: &str = "Close it";
+pub const STAY_OPEN: &str = "Leave it open";
+
+pub fn wants_to_see(it: &str) -> String {
+    format!("{} wants to see this screen", apart(it))
+}
+pub const SEES_ALL: &str = if cfg!(target_os = "macos") {
+    "It sees everything on it, messages and passwords too. Its mouse waits until you have answered. After \
+     “Always”, macOS asks again about once a month."
+} else {
+    "It sees everything on it, messages and passwords too. Its mouse waits until you have answered."
+};
+pub const ONCE: &str = "Once";
+pub const ALWAYS: &str = "Always";
+
+pub const NEVER_ASKED: &str = "Sees this screen without asking";
+pub const ASK_FIRST: &str = "Ask first";
+
+/// Why there is no picture, or none any more. `None`: whoever is here has ended it, or is not told. `shows`: it was this
+/// screen. `is_mac`: the other computer.
+pub fn ended(
+    why: &str,
+    it: &str,
+    shows: bool,
+    is_mac: bool,
+    again: Option<u64>,
+) -> Option<(String, String)> {
+    let it = apart(it);
+    let (title, text) = match why {
+        "permission" if shows && cfg!(target_os = "macos") => (MACOS_FIRST.into(), MACOS_HERE),
+        "nothing_to_show" | "permission" | "broken" | "version" if shows => {
+            ("This screen was not shown".into(), "")
+        }
+        _ if shows => return None,
+        "closed" => {
+            let title = format!("{it} was asked just now");
+            return again.map(|_| (title, ask_again(again)));
+        }
+        "no" => return Some((format!("{it} said no"), ask_again(again))),
+        "no_answer" => return Some((format!("Nobody at {it} answered"), ask_again(again))),
+        "stopped" if again.is_some() => {
+            return Some((format!("{it} stopped it"), ask_again(again)));
+        }
+        "permission" if is_mac => (MACOS_FIRST.into(), MACOS_THERE),
+        "permission" => {
+            let title = format!("The desktop of {it} did not allow it");
+            return Some((title, again.map(|_| ask_again(again)).unwrap_or_default()));
+        }
+        "stopped" => (format!("{it} does not show it any more"), ""),
+        "locked" => (
+            format!("{it} is locked"),
+            "Unlock it there. Then you can look again.",
+        ),
+        "busy" => (
+            format!("{it} is busy"),
+            "Somebody looks at a screen there already.",
+        ),
+        "off" => (format!("{it} does not allow it"), "Turn it on there first."),
+        "no_sign" => (
+            format!(concat!(name!(), " is closed on {}"), it),
+            "Open it there, then try again.",
+        ),
+        "nothing_to_show" => (format!("{it} cannot show its screen"), ""),
+        "no_view" => ("This computer cannot show the picture".into(), ""),
+        "silent" => (
+            format!("{it} does not answer"),
+            "Look whether it is awake and in the same network.",
+        ),
+        "version" => (
+            "The versions do not fit".into(),
+            concat!("Both computers need the same version of ", name!(), "."),
+        ),
+        _ => ("The picture ended".into(), "You can look again."),
+    };
+    Some((title, text.into()))
+}
+const MACOS_FIRST: &str = "macOS has to allow it first";
+const MACOS_THERE: &str = concat!(
+    "There, turn on ",
+    name!(),
+    " under Screen Recording. macOS asks again about once a month."
+);
+const MACOS_HERE: &str = concat!(
+    "Turn on ",
+    name!(),
+    " under Screen Recording. macOS asks again about once a month."
+);
+fn ask_again(seconds: Option<u64>) -> String {
+    match seconds.unwrap_or(60).div_ceil(60) {
+        0 | 1 => "You can ask again in a minute.".into(),
+        minutes @ 2..60 => format!("You can ask again in {minutes} minutes."),
+        _ => "You can ask again in an hour.".into(),
+    }
+}
+
+/// The sentences of the view, each with the line below it, by the names of the private line. All are drawn here, as only the
+/// app has the letters for every language.
+pub fn of_the_view(it: &str) -> [(&'static str, String, String); 11] {
+    let it_is = apart(it);
+    let line = |name, title: &str| (name, title.to_owned(), String::new());
+    [
+        line("name", &shown(it)),
+        line("looking", "You are looking"),
+        line("full_screen", "Full screen"),
+        line("close", CLOSE),
+        line("leave", "Leave full screen"),
+        (
+            "silent",
+            format!("{it_is} does not answer"),
+            format!("This picture is old. It goes on by itself when {it_is} is back."),
+        ),
+        line("slow", "Less sharp, because the Wi-Fi is slow"),
+        line("weak", &format!("Less sharp, because {it_is} is busy")),
+        (
+            "desktop_asks",
+            format!("The desktop of {it_is} is asking"),
+            HAS_TO_ANSWER.into(),
+        ),
+        line("waiting", A_MOMENT),
+        line("screen_off", &format!("The screen of {it_is} is off")),
+    ]
 }
 
 // This computer

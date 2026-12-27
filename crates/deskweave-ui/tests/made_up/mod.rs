@@ -107,6 +107,51 @@ pub fn sending(part: f32) -> Sending {
     }
 }
 
+/// The MacBook sees this screen, or the other way round.
+fn looks(known: &mut Known, name: &str, it: &str) -> Open {
+    use deskweave_ui::words as w;
+    let device = &mut known.devices[0];
+    (device.other_system, device.always_sees) = (true, name == "screen-always");
+    let rights = ["screen-show", "screen-look"].map(|word| (word, Switch::On));
+    device.choices.extend(rights);
+    let sight = |shows, stage| {
+        Some(Sight {
+            number: 7,
+            device: "mac".into(),
+            shows,
+            stage,
+            since: "10:38".into(),
+            leave_open: ["screen-sign", "screen-leaves"].contains(&name),
+        })
+    };
+    let ended = |why| {
+        let (title, text) = w::ended(why, it, false, true, None).expect("it is told");
+        let (title, text) = (title.into(), text.into());
+        let said = Problem {
+            title,
+            text,
+            ..Problem::default()
+        };
+        Some(("mac".into(), said))
+    };
+    known.leaves = name == "screen-leaves";
+    match name {
+        "screen" | "screen-always" => {}
+        "screen-asks" => known.sight = sight(false, Stage::Asks),
+        "screen-looks" => known.sight = sight(false, Stage::On),
+        "screen-question" => known.sight = sight(true, Stage::Asks),
+        "screen-no" => known.ended = ended("no"),
+        "screen-permission" => known.ended = ended("permission"),
+        _ => known.sight = sight(true, Stage::On),
+    }
+    match name {
+        "screen-seen-map" | "screen-question" => Open::Map,
+        "screen-seen-settings" => Open::Settings,
+        "screen-seen-pair" => Open::Pair(Step::Add),
+        _ => Open::Device("mac".into()),
+    }
+}
+
 /// A folder and a file behind it. `size`: it is counted.
 fn sending_a_folder(size: Option<u64>, how: &str) -> Sending {
     Sending {
@@ -221,6 +266,19 @@ pub const NAMES: &[&str] = &[
     "edit-computer",
     "forget",
     "forgotten",
+    "screen",
+    "screen-asks",
+    "screen-question",
+    "screen-seen",
+    "screen-seen-map",
+    "screen-seen-settings",
+    "screen-seen-pair",
+    "screen-sign",
+    "screen-leaves",
+    "screen-looks",
+    "screen-no",
+    "screen-permission",
+    "screen-always",
 ];
 
 pub fn situation(name: &str) -> Option<(Known, Open)> {
@@ -497,6 +555,7 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             Open::Map
         }
         "device" => mac(),
+        _ if name.starts_with("screen") => looks(&mut known, name, it),
         // It may type here, and has other keys.
         "device-keys" => {
             types_here(&mut known.devices[0]);
