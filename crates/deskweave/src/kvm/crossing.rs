@@ -13,7 +13,7 @@ use super::receiver::{Edge, ScreenRect};
 /// Default outward motion, in pixels, before a push crosses. TwinDesk uses 120, and 300 ms for
 /// [`PUSH_GAP`]. On a touchpad that took seconds: a slow push needs several strokes, and each one
 /// started it again when the finger was lifted. [`DWELL`] is what stops a flick, not the distance.
-const RESISTANCE_PX: f64 = 60.0;
+pub const RESISTANCE_PX: f64 = 60.0;
 /// A push must last this long. The end of a quick flick that hits the edge is over by then.
 pub const DWELL: Duration = Duration::from_millis(150);
 /// The same in a top corner, where a hand that throws the pointer at the button that closes a program does not mean to cross.
@@ -88,6 +88,8 @@ struct Push {
 #[derive(Debug)]
 pub struct Crossing {
     modifier: CrossModifier,
+    /// How long a push must be, see [`RESISTANCE_PX`].
+    pub resistance: f64,
     /// Indexed by [`Edge`]. Each edge adds up its own push, so that a push into a corner counts
     /// for both edges.
     pushes: [Option<Push>; 4],
@@ -100,6 +102,7 @@ impl Crossing {
     pub fn new(modifier: CrossModifier) -> Self {
         Self {
             modifier,
+            resistance: RESISTANCE_PX,
             pushes: [None; 4],
             last_cross: None,
             arrival: None,
@@ -160,7 +163,7 @@ impl Crossing {
         push.px += outward;
         push.dwelt += now.saturating_duration_since(push.last).min(PAUSE_COUNTS);
         push.last = now;
-        if push.px < RESISTANCE_PX || push.dwelt < dwell {
+        if push.px < self.resistance || push.dwelt < dwell {
             self.pushes[edge as usize] = Some(push);
             return Step::Pushing;
         }

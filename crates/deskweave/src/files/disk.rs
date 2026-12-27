@@ -110,6 +110,15 @@ pub(super) fn enter() {
     }
 }
 
+/// Before a file is read that a test calls so.
+fn fetch(path: &Path) {
+    if let Some(fake) = FAKE.get()
+        && path.to_string_lossy().contains("cloud")
+    {
+        std::thread::sleep(fake.fetching);
+    }
+}
+
 /// Runs a disk job in the blocking pool. `guard` lives until the job has ended.
 pub async fn run<T: Send + 'static>(
     guard: Option<Sender<()>>,
@@ -503,12 +512,7 @@ impl Source {
         // that comes before the other side hears of it: it gives up after 30 s without a byte. A whole block, see
         // `read_exactly`.
         let _some = file.read(&mut vec![0; 4096])?;
-        if let Some(fake) = FAKE
-            .get()
-            .filter(|_| path.to_string_lossy().contains("cloud"))
-        {
-            std::thread::sleep(fake.fetching);
-        }
+        fetch(path);
         file.rewind()?;
         Ok(Self {
             file: Some(file),
@@ -584,6 +588,8 @@ pub struct Walk {
     dirs: Vec<Dir>,
     /// The file that is read now, and how much of it is left.
     file: Option<(File, u64)>,
+    /// The first record of a file has been given out.
+    has_begun: bool,
     /// What it looks at, beginning with the name of the chosen folder. For the message if that fails.
     pub at: PathBuf,
     pub entries: u64,
@@ -600,6 +606,7 @@ impl Walk {
         Ok(Self {
             dirs: vec![Dir::open(path)?],
             file: None,
+            has_begun: false,
             at: name.into(),
             entries: 0,
             bytes: 0,
@@ -631,6 +638,7 @@ impl Walk {
         let (mut content, start) = (0, Instant::now());
         for _ in 0..TRIP {
             if let Some((file, left)) = &mut self.file {
+                fetch(&self.at);
                 content += read_exactly(file, left, buffer)?;
                 if *left == 0 {
                     self.file = None;
@@ -643,7 +651,10 @@ impl Walk {
             if self.next(Some(buffer))? {
                 return Ok((content, true));
             }
-            if start.elapsed() > TRIP_TIME {
+            // To read the first file can take minutes, as in `Source::open`. Its record is what the sender gives a sign of
+            // life with meanwhile.
+            let is_first = self.file.is_some() && !std::mem::replace(&mut self.has_begun, true);
+            if is_first || start.elapsed() > TRIP_TIME {
                 break;
             }
         }
@@ -1667,6 +1678,9 @@ mod tests {
         let mut buffer = Vec::with_capacity(256 * 1024);
         for (len, whole) in [(500_000, true), (300_000, false)] {
             let mut walk = t.walk();
+            // The record goes ahead of the content, so that there is something to send while that is fetched.
+            assert_eq!(walk.read(&mut buffer).expect("the record"), (0, false));
+            assert!(!buffer.is_empty());
             let first = walk.read(&mut buffer).expect("read").0;
             let file = File::options().write(true).open(t.at("out/long"));
             file.expect("open").set_len(len).expect("set length");

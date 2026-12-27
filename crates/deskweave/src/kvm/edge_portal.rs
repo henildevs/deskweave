@@ -10,17 +10,18 @@ use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::pin::Pin;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use reis::ei::{self, button::ButtonState, keyboard::KeyState};
 use reis::event::{DeviceCapability, EiEvent};
 use reis::tokio::EiConvertEventStream;
 use tokio::time::timeout;
+use zbus::Message;
 use zbus::export::futures_core::Stream;
 use zbus::export::serde::Serialize;
 use zbus::message::Type;
 use zbus::zvariant::{self, DynamicType, OwnedObjectPath, OwnedValue, Value};
-use zbus::{Message, MessageStream};
 
 use super::again::{
     End, LOCKED, LOCKS, SAVER, SAVER_PATH, SHIELD, SHIELD_PATH, ask_lock, is_locked, was_locked,
@@ -33,6 +34,7 @@ use super::service::wait_deadline;
 use super::wayland_capture::{Input, Told};
 use crate::dbus::{self, BUS_NAME, Problem};
 use crate::features::Reason;
+use crate::task::spawn;
 
 /// For each question that needs no answer of the user. The first one may have to start the portal.
 pub(super) const CALL: Duration = Duration::from_secs(10);
@@ -42,14 +44,22 @@ pub(super) const RELEASE: Duration = Duration::from_secs(1);
 /// Where an opening on KDE fails, but the permission is there: so often again, and after this time.
 const TRIES: u32 = 5;
 const AGAIN: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 2000 });
+/// So long after the first sign of a hand it has moved the mouse onto a screen that is there. See [`Wait`].
+const MOVES: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 10_000 });
 /// So long the desktop's own part of the portal may take to start. If it has not, the portal says why.
 pub(super) const START: Duration = Duration::from_secs(2);
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 pub(super) const PATH: &str = "/org/freedesktop/portal/desktop";
 const CAPTURE: &str = "org.freedesktop.portal.InputCapture";
+/// Of GNOME. It says when somebody uses the mouse or the keyboard, and needs no permission.
+const IDLE: &str = "org.gnome.Mutter.IdleMonitor";
+const IDLE_PATH: &str = "/org/gnome/Mutter/IdleMonitor/Core";
 /// The part of the portal that is the desktop's own.
 pub(super) const GNOME: &str = "org.freedesktop.impl.portal.desktop.gnome";
 pub(super) const KDE: &str = "org.freedesktop.impl.portal.desktop.kde";
+
+const SCREENS: &str = "org.gnome.Mutter.DisplayConfig";
+const SCREENS_PATH: &str = "/org/gnome/Mutter/DisplayConfig";
 
 pub(super) const PORTAL_ENDED: &str = "the portal of the desktop ended";
 const BROKEN_OFF: &str = "the desktop has not let it, or broke off its question";
@@ -70,12 +80,24 @@ enum Step {
     Enable,
 }
 
+/// Before GNOME 48, when it has ended a capture itself, as when a screen goes: the pointer stands where no screen may be then,
+/// and GNOME can crash if a window opens, also the question for a new session. So the edges are off until the mouse has moved.
+enum Wait {
+    /// Until the input is home.
+    Home,
+    /// Asked for the watch, with this serial.
+    Asked(u32),
+    /// Who watches, and the number of the watch. It ends by itself when it has told.
+    Watch(String, u32),
+    Until(Instant),
+}
+
 /// A step that is not answered yet: the serial of the call, the name of its request, the limit.
 type Waiting = (Step, u32, String, Instant);
 type Sending = Pin<Box<dyn Future<Output = Result<(), Problem>>>>;
 
 pub struct Portal {
-    bus: MessageStream,
+    bus: dbus::Connection,
     /// Not sent yet. If it was dropped, half a message could be out.
     out: Option<Sending>,
     /// Who the portal is on the bus. A new one knows nothing of our session.
@@ -91,6 +113,7 @@ pub struct Portal {
     again: bool,
     /// Before GNOME 48. There this session is never closed, see [`Self::close`].
     is_old: bool,
+    wait: Option<Wait>,
     /// GNOME or its portal has ended the session.
     has_ended: bool,
     /// The permission is saved, so another session begins without a question. Only on GNOME, which ends the session at a
@@ -101,6 +124,10 @@ pub struct Portal {
     input: EiConvertEventStream,
     edges: Vec<Edge>,
     screens: Vec<ScreenRect>,
+    /// The call that asks GNOME for the scales of its screens.
+    scales_asked: u32,
+    /// Where each screen begins, and by how much a step on it is larger than one in scaled pixels.
+    scales: Vec<((i32, i32), f64)>,
     /// The number of a barrier is its place here, from 1.
     barriers: Vec<(Edge, Line)>,
     /// The barriers have to be set.
@@ -161,7 +188,7 @@ fn has_ended(message: &Message) -> bool {
         && names.is_ok_and(|(name, old, _)| [PORTAL, GNOME, KDE].contains(&name) && !old.is_empty())
 }
 
-pub(super) async fn read(bus: &mut MessageStream) -> Result<Message, String> {
+pub(super) async fn read(bus: &mut dbus::Connection) -> Result<Message, String> {
     let message = dbus::next(bus).await?;
     match has_ended(&message) {
         true => Err(PORTAL_ENDED.into()),
@@ -178,14 +205,14 @@ pub(super) fn is_from(message: &Message, name: &str) -> bool {
 
 /// The reply to a call. If it went to the bus or to one program, nobody else can answer it.
 pub(super) async fn ask(
-    bus: &mut MessageStream,
+    bus: &mut dbus::Connection,
     message: &Message,
     limit: Duration,
 ) -> Result<Message, String> {
     let to = message.header().destination().map(ToString::to_string);
     let to = to.filter(|to| to == BUS_NAME || to.starts_with(':'));
     let reply = async {
-        dbus::send(bus, message).await?;
+        dbus::send(&bus.to, message).await?;
         loop {
             let reply = read(bus).await?;
             // The bus itself answers for a program that is gone.
@@ -205,6 +232,38 @@ pub(super) async fn ask(
     timeout(limit, reply).await.unwrap_or(Err(SILENT.into()))
 }
 
+/// See [`Portal::scales`], from GNOME's answer: a number, what is plugged in, the screens, and more. GNOME 46 counts its
+/// desktop in real pixels, and so the steps, too ("physical", 2). Newer ones count both scaled ("logical", 1).
+/// Read bit by bit: a type for all of it would cost 70 KB.
+fn scales(message: &Message) -> Option<Vec<((i32, i32), f64)>> {
+    let body = message.body();
+    let state = body.deserialize::<zvariant::Structure>().ok()?;
+    let [_, _, Value::Array(screens), Value::Dict(more)] = state.fields() else {
+        return None;
+    };
+    let is_real = |(name, value): (&Value, &Value)| {
+        *name == Value::from("layout-mode")
+            && matches!(value, Value::Value(mode) if **mode == Value::U32(2))
+    };
+    if !more.iter().any(is_real) {
+        return None;
+    }
+    let screen = |screen: &Value| {
+        let Value::Structure(screen) = screen else {
+            return None;
+        };
+        match screen.fields() {
+            [Value::I32(x), Value::I32(y), Value::F64(scale), ..] => {
+                // `clamp` would let NaN through, and the pointer would stand still.
+                let scale = if *scale > 1.0 { scale.min(5.0) } else { 1.0 };
+                Some(((*x, *y), scale))
+            }
+            _ => None,
+        }
+    };
+    screens.iter().map(screen).collect()
+}
+
 /// What a request has brought, if this is the answer to it. `Err`: 1 when the user said no, 2 when it ended in another way.
 fn response(message: &Message, request: &str) -> Option<Result<Results, u32>> {
     let header = message.header();
@@ -222,7 +281,7 @@ pub(super) fn take<T: TryFrom<Value<'static>>>(results: &mut Results, name: &str
 
 /// The major version of GNOME. One that is newer than all that were tried is taken for the newest one. `None`: another
 /// desktop that names itself after GNOME, too, like Phosh.
-async fn gnome_version(bus: &mut MessageStream) -> Result<Option<u32>, Reason> {
+async fn gnome_version(bus: &mut dbus::Connection) -> Result<Option<u32>, Reason> {
     let get = ("org.freedesktop.DBus.Properties", "Get");
     let version = ("org.gnome.Shell", "ShellVersion");
     let version = call(version.0, "/org/gnome/Shell", get.0, get.1, &version);
@@ -245,7 +304,7 @@ async fn gnome_version(bus: &mut MessageStream) -> Result<Option<u32>, Reason> {
 /// See [`Portal::saver`]. First come the rules and then the question, so nothing is missed between them. What comes before
 /// the answer is older than it. And nothing may be asked after it, as that would skip what comes meanwhile.
 async fn find_saver(
-    bus: &mut MessageStream,
+    bus: &mut dbus::Connection,
     is_kde: bool,
 ) -> Result<Option<(String, bool)>, String> {
     let (path, name) = match is_kde {
@@ -268,6 +327,24 @@ async fn find_saver(
     let who = answer.header().sender().map(ToString::to_string);
     let is_locked = answer.body().deserialize().map_err(text)?;
     Ok(Some((who.ok_or("nobody said it")?, is_locked)))
+}
+
+/// Waits until the desktop has ended a session that is turned off, as GNOME does at a lock. It may never come. An error: the portal
+/// is gone, too.
+async fn has_closed(bus: &mut dbus::Connection, portal: &str, session: &str) -> Result<(), String> {
+    // It may have said so while it was turned off.
+    let get = ("org.freedesktop.DBus.Properties", "Get");
+    let version = &("org.freedesktop.portal.Session", "version");
+    let version = call(portal, session, get.0, get.1, version);
+    if (ask(bus, &version, RELEASE).await).is_err_and(|e| is_unknown(&e)) {
+        return Ok(());
+    }
+    loop {
+        let message = read(bus).await?;
+        if is_from(&message, portal) && message.header().member().is_some_and(|m| m == "Closed") {
+            return Ok(());
+        }
+    }
 }
 
 /// The portal runs, and says that it has no such part. So does the one of KDE 5.27.
@@ -294,14 +371,14 @@ fn distance((x1, y1, x2, y2): Line, (x, y): (f64, f64)) -> f64 {
 }
 
 /// The bus says from now on who has this name.
-pub(super) async fn watch_name(bus: &mut MessageStream, name: &str) -> Result<(), String> {
+pub(super) async fn watch_name(bus: &mut dbus::Connection, name: &str) -> Result<(), String> {
     let rule = format!("type='signal',sender='{BUS_NAME}',member='NameOwnerChanged',arg0='{name}'");
     let watch = dbus::to_bus("AddMatch", &rule).map_err(text)?;
     ask(bus, &watch, CALL).await.map(drop)
 }
 
 /// Starts the portal if it does not run, and gives its name on the bus. [`read`] tells from then on that it ended.
-pub(super) async fn find_portal(bus: &mut MessageStream) -> Result<String, Reason> {
+pub(super) async fn find_portal(bus: &mut dbus::Connection) -> Result<String, Reason> {
     watch_name(bus, PORTAL).await?;
     let start = dbus::to_bus("StartServiceByName", &(PORTAL, 0_u32)).map_err(text)?;
     ask(bus, &start, CALL).await?;
@@ -312,7 +389,7 @@ pub(super) async fn find_portal(bus: &mut MessageStream) -> Result<String, Reaso
 
 /// What the portal says to a request. Without a limit where the user is asked.
 pub(super) async fn answer(
-    bus: &mut MessageStream,
+    bus: &mut dbus::Connection,
     portal: &str,
     request: &str,
     limit: Option<Duration>,
@@ -350,7 +427,7 @@ pub(super) fn session_in(created: &mut Results) -> Result<OwnedObjectPath, Reaso
 
 /// The version of this part of the portal. 0: it does not say.
 pub(super) async fn portal_version(
-    bus: &mut MessageStream,
+    bus: &mut dbus::Connection,
     portal: &str,
     interface: &str,
 ) -> Result<u32, String> {
@@ -365,7 +442,7 @@ type Connected = (ei::Context, reis::event::Connection, EiConvertEventStream);
 
 /// The socket for the input of a session.
 pub(super) async fn connect_input(
-    bus: &mut MessageStream,
+    bus: &mut dbus::Connection,
     portal: &str,
     interface: &str,
     session: &OwnedObjectPath,
@@ -420,7 +497,7 @@ impl Portal {
 
     /// Whether this portal saves a permission. An older one can be there with a new desktop.
     async fn is_kept(
-        bus: &mut MessageStream,
+        bus: &mut dbus::Connection,
         portal: &str,
         token: &Token,
         is_kde: bool,
@@ -516,6 +593,7 @@ impl Portal {
             saver,
             again: major >= 50,
             is_old: major < 48,
+            wait: None,
             has_ended: false,
             is_kept: is_kept && !is_kde,
             context,
@@ -523,6 +601,8 @@ impl Portal {
             input,
             edges: Vec::new(),
             screens: Vec::new(),
+            scales_asked: 0,
+            scales: Vec::new(),
             barriers: Vec::new(),
             stale: false,
             enabled: false,
@@ -554,7 +634,7 @@ impl Portal {
 
     /// With the permission of the last time. Without one the desktop asks.
     async fn begin_again(
-        bus: &mut MessageStream,
+        bus: &mut dbus::Connection,
         portal: &str,
         token: &Token,
         is_kde: bool,
@@ -595,10 +675,56 @@ impl Portal {
 
     /// The barriers have to be set, for the first time or again.
     fn set(&mut self, first: bool) {
+        // The new session takes the screens and edges as they are then.
+        if self.wait.is_some() {
+            return;
+        }
         match first || self.again {
             true => self.stale = true,
             false => self.ready.push_back(Told::Anew),
         }
+    }
+
+    /// The screens have changed, or the desktop has taken the edges away.
+    fn changed(&mut self) {
+        if self.is_old && self.is_away() && self.wait.is_none() {
+            self.wait = Some(Wait::Home);
+        }
+        self.set(false);
+    }
+
+    fn watch_hand(&mut self) {
+        if std::mem::take(&mut self.enabled) {
+            self.call("Disable", &(self.session.clone(), Options::new()));
+        }
+        let watch = call(IDLE, IDLE_PATH, IDLE, "AddUserActiveWatch", &());
+        self.wait = Some(Wait::Asked(self.send(watch)));
+    }
+
+    /// Whether this was about the watch.
+    fn is_watch(&mut self, message: &Message) -> bool {
+        let header = message.header();
+        let id = message.body().deserialize::<u32>();
+        self.wait = Some(match &self.wait {
+            Some(Wait::Asked(serial))
+                if header.reply_serial().is_some_and(|s| s.get() == *serial) =>
+            {
+                match (id, header.sender()) {
+                    (Ok(id), Some(who)) => Wait::Watch(who.to_string(), id),
+                    // Nobody watches, so only the time is left.
+                    _ => Wait::Until(Instant::now() + MOVES),
+                }
+            }
+            Some(Wait::Watch(who, watch))
+                if is_from(message, who)
+                    && header.member().is_some_and(|m| m == "WatchFired")
+                    && id.is_ok_and(|id| id == *watch) =>
+            {
+                Wait::Until(Instant::now() + MOVES)
+            }
+            _ => return false,
+        });
+        true
     }
 
     /// GNOME says no more than that, also when its part of the portal went. The bus says that a moment later.
@@ -625,9 +751,12 @@ impl Portal {
 
     /// Sends a call to the portal, and returns its serial.
     fn call(&mut self, method: &str, body: &(impl Serialize + DynamicType)) -> u32 {
-        let message = call(&self.portal, PATH, CAPTURE, method, body);
+        self.send(call(&self.portal, PATH, CAPTURE, method, body))
+    }
+
+    fn send(&mut self, message: Message) -> u32 {
         let serial = serial(&message);
-        let (before, bus) = (self.out.take(), self.bus.clone());
+        let (before, bus) = (self.out.take(), Rc::clone(&self.bus.to));
         self.out = Some(Box::pin(async move {
             if let Some(before) = before {
                 before.await?;
@@ -643,7 +772,13 @@ impl Portal {
         let session = self.session.clone();
         let options = Options::from([("handle_token", request.as_str().into())]);
         let serial = match step {
-            Step::Zones => self.call("GetZones", &(session, options)),
+            Step::Zones => {
+                if self.own == GNOME {
+                    self.scales_asked =
+                        self.send(call(SCREENS, SCREENS_PATH, SCREENS, "GetCurrentState", &()));
+                }
+                self.call("GetZones", &(session, options))
+            }
             Step::Barriers(zones) => {
                 let barrier = |(id, (_, line)): (u32, &(Edge, Line))| {
                     Options::from([("barrier_id", id.into()), ("position", (*line).into())])
@@ -657,6 +792,23 @@ impl Portal {
             }
         };
         self.step = Some((step, serial, request, Instant::now() + CALL));
+    }
+
+    /// See [`super::capture::Capture::scale`].
+    pub fn scale(&self) -> f64 {
+        let Some((_, _, (x, y))) = self.active else {
+            return 1.0;
+        };
+        // The place may lie just outside of the screen.
+        let far = |s: &&ScreenRect| {
+            let beyond = |at: f64, start: i32, len: u32| {
+                (f64::from(start) - at).max(at - f64::from(start) - f64::from(len))
+            };
+            beyond(x, s.x, s.width).max(beyond(y, s.y, s.height))
+        };
+        let screen = self.screens.iter().min_by(|a, b| far(a).total_cmp(&far(b)));
+        let scale = screen.and_then(|s| self.scales.iter().find(|(at, _)| *at == (s.x, s.y)));
+        scale.map_or(1.0, |(_, scale)| *scale)
     }
 
     fn is_home(&mut self) {
@@ -711,6 +863,10 @@ impl Portal {
             if let Some(told) = self.ready.pop_front() {
                 return Ok(told);
             }
+            if matches!(self.wait, Some(Wait::Home)) && self.step.is_none() && self.active.is_none()
+            {
+                self.watch_hand();
+            }
             if self.stale && self.step.is_none() && self.active.is_none() {
                 self.stale = false;
                 if self.enabled {
@@ -719,7 +875,12 @@ impl Portal {
                 }
                 self.begin(Step::Zones);
             }
+            let asks = match self.wait {
+                Some(Wait::Until(at)) => Some(at),
+                _ => None,
+            };
             let limits = [
+                asks,
                 self.step.as_ref().map(|step| step.3),
                 self.release,
                 self.silent,
@@ -754,11 +915,25 @@ impl Portal {
                     if !is_open {
                         return Ok(self.ended());
                     }
+                    if asks.is_some_and(|at| at <= Instant::now()) {
+                        self.wait = None;
+                        return Ok(Told::Anew);
+                    }
                     let stuck = self.release.is_some_and(|limit| limit <= Instant::now());
                     return Err(if stuck { STUCK } else { SILENT }.into());
                 }
             }
         }
+    }
+
+    /// Whether this is GNOME's answer about its screens. Nothing else depends on it: without it a step counts as it comes.
+    fn says_scales(&mut self, message: &Message) -> bool {
+        let to = message.header().reply_serial();
+        let is_it = to.is_some_and(|to| to.get() == self.scales_asked);
+        if is_it {
+            self.scales = scales(message).unwrap_or_default();
+        }
+        is_it
     }
 
     fn message(&mut self, message: &Message) -> Result<(), String> {
@@ -782,7 +957,7 @@ impl Portal {
             self.ready.push_back(Told::Anew);
             return Ok(());
         }
-        if !is_from(message, &self.portal) {
+        if self.says_scales(message) || self.is_watch(message) || !is_from(message, &self.portal) {
             return Ok(());
         }
         let failed = message.message_type() == Type::Error;
@@ -845,18 +1020,18 @@ impl Portal {
             "Deactivated" => {
                 let id = id.unwrap_or(self.given_back);
                 if self.active.is_some_and(|a| a.0 == id) {
-                    self.active = None;
-                    self.given_back = id;
                     self.ready.push_back(Told::Lost);
                     // After the keys that end each capture, the desktop has no barriers any more.
-                    self.set(false);
+                    self.changed();
+                    self.active = None;
+                    self.given_back = id;
                 } else if id == self.given_back {
                     self.is_home(); // Whatever becomes of our call.
                 }
             }
-            "ZonesChanged" => self.set(false),
+            "ZonesChanged" => self.changed(),
             // We may have caused it ourselves, in the first step.
-            "Disabled" if self.step.is_none() => self.set(false),
+            "Disabled" if self.step.is_none() => self.changed(),
             // The screen was locked, or the user ended it.
             "Closed" => {
                 self.has_ended = true;
@@ -1032,7 +1207,7 @@ impl Portal {
             }
             // GNOME 46 says nothing else when a screen comes or goes. On 50 new barriers do it, too.
             EiEvent::DeviceRemoved(_) if !self.again => {
-                self.set(false);
+                self.changed();
                 return Ok(());
             }
             EiEvent::Disconnected(_) => {
@@ -1070,6 +1245,9 @@ impl Portal {
             return false;
         }
         self.release(1.0);
+        if let Some(Wait::Watch(who, id)) = self.wait.take() {
+            self.send(call(&who, IDLE_PATH, IDLE, "RemoveWatch", &id)); // This connection stays.
+        }
         if let Some(out) = self.out.take() {
             let _ = timeout(RELEASE, out).await;
         }
@@ -1097,18 +1275,24 @@ impl Portal {
             let _ = timeout(RELEASE, out).await;
         }
         if is_off {
-            // Before GNOME 48 the session stays, turned off, as long as Weave runs, and so its connection: the keyboard layout
-            // can be changed then. Each new one needs a yes of the user, so there are few. Nothing waits in this one: it is
-            // read, and nobody listens.
-            std::mem::forget(zbus::Connection::from(bus));
-            return;
+            // Before GNOME 48 the session stays, turned off, and so its connection: the keyboard layout can be changed then.
+            spawn(async move {
+                if has_closed(&mut bus, &portal, &session).await.is_ok() {
+                    Self::end(bus, &portal, own, &session).await;
+                }
+            });
+        } else {
+            Self::end(bus, &portal, own, &session).await;
         }
+    }
+
+    async fn end(mut bus: dbus::Connection, portal: &str, own: &str, session: &OwnedObjectPath) {
         // On GNOME 46 and KDE 6.7.4 the socket is not enough. If the portal does not end the session, its own part does.
         for (to, interface) in [
-            (portal.as_str(), "org.freedesktop.portal.Session"),
+            (portal, "org.freedesktop.portal.Session"),
             (own, "org.freedesktop.impl.portal.Session"),
         ] {
-            let close = call(to, &session, interface, "Close", &());
+            let close = call(to, session, interface, "Close", &());
             match ask(&mut bus, &close, RELEASE).await {
                 Ok(_) => return,
                 Err(e) => log::debug!("kvm: Wayland: {e}"),
@@ -1165,6 +1349,8 @@ pub(super) mod tests {
         /// After so many of them it says yes.
         soon: usize,
         zones: Vec<(u32, u32, i32, i32)>,
+        /// How GNOME counts its desktop, and where each screen begins, with its scale. `None`: it does not say.
+        layout: Option<Layout>,
         barriers: Vec<(u32, Line)>,
         given_back: Vec<(u32, (f64, f64))>,
         pointer: Option<(eis::Context, request::Device)>,
@@ -1179,6 +1365,8 @@ pub(super) mod tests {
         barrier: u32,
         /// Another program answers all that concerns the portal, and is quicker.
         stranger: bool,
+        /// Weave has closed its connection.
+        left: bool,
         /// The portal is gone, so the bus answers for it.
         dead: bool,
         /// The version of the portal. 0: it has none.
@@ -1213,6 +1401,17 @@ pub(super) mod tests {
             self.rules.iter().any(is_it)
         }
     }
+
+    type Layout = (u32, Vec<(i32, i32, f64)>);
+    type Name = (String, String, String, String);
+    type Mode = (String, i32, i32, f64, f64, Vec<f64>, Results);
+    /// What GNOME says about its screens.
+    type State = (
+        u32,
+        Vec<(Name, Vec<Mode>, Results)>,
+        Vec<(i32, i32, f64, u32, bool, Vec<Name>, Results)>,
+        Results,
+    );
 
     /// The bus, GNOME Shell and the portal, played by the test.
     #[derive(Clone)]
@@ -1274,9 +1473,10 @@ pub(super) mod tests {
             };
             let us = desk.clone();
             spawn(async move {
-                while let Ok(call) = dbus::next(&mut calls).await {
+                while let Some(call) = dbus::tests::heard(&mut calls).await {
                     us.answer(&call).await;
                 }
+                us.world.borrow_mut().left = true;
             });
             desk
         }
@@ -1300,6 +1500,13 @@ pub(super) mod tests {
             let path = if name == "Closed" { SESSION } else { PATH };
             let signal = Message::signal(path, interface, name).expect("signal");
             let signal = signal.sender(THEM).expect("sender").build(body);
+            self.bus.send(&signal.expect("signal")).await.expect("send");
+        }
+
+        /// Somebody uses the mouse or the keyboard, as this watch says.
+        async fn moves(&self, who: &'static str, watch: u32) {
+            let signal = Message::signal(IDLE_PATH, IDLE, "WatchFired").expect("signal");
+            let signal = signal.sender(who).expect("sender").build(&watch);
             self.bus.send(&signal.expect("signal")).await.expect("send");
         }
 
@@ -1351,7 +1558,10 @@ pub(super) mod tests {
                     Some(KDE) => "KDE: ",
                     _ => "",
                 };
-                world.asked.push(format!("{own}{name}"));
+                // Between the steps of the portal, and none of them waits for it.
+                if name != "GetCurrentState" {
+                    world.asked.push(format!("{own}{name}"));
+                }
                 if name == "GetZones" {
                     let zones = world.zones.clone();
                     results = [("zones", zones.into()), ("zone_set", 5_u32.into())].into();
@@ -1390,6 +1600,8 @@ pub(super) mod tests {
             let is_other =
                 to.as_deref() == Some("org.gnome.Shell") && self.world.borrow().version == PHOSH;
             let refuses = refuses || dead || is_other || name == "GetActive" && locked.is_none();
+            let layout = self.world.borrow().layout.clone();
+            let refuses = refuses || name == "GetCurrentState" && layout.is_none();
             if silent {
                 if self.world.borrow().ends {
                     self.owner(BUS_NAME, PORTAL, THEM, "").await;
@@ -1404,7 +1616,7 @@ pub(super) mod tests {
             let from = match to.as_deref() {
                 _ if dead => BUS_NAME,
                 Some(BUS_NAME) => BUS_NAME,
-                Some(SAVER | "org.gnome.Shell") => ":1.3",
+                Some(SAVER | "org.gnome.Shell" | SCREENS) => ":1.3",
                 _ => THEM,
             };
             let reply = |body: &dyn Fn(zbus::message::Builder) -> zbus::Result<Message>| {
@@ -1434,6 +1646,34 @@ pub(super) mod tests {
                     };
                     reply(&|m| m.build(&version))
                 }
+                "GetCurrentState" => {
+                    let (mode, screens) = layout.expect("an answer");
+                    let name = || ["DP-1", "A", "B", "C"].map(ToOwned::to_owned).into();
+                    let screen = |(x, y, scale)| {
+                        let names: Vec<Name> = vec![name()];
+                        (x, y, scale, 0, true, names, Results::new())
+                    };
+                    let screens: Vec<_> = screens.into_iter().map(screen).collect();
+                    let hz = (
+                        "mode".to_owned(),
+                        3840,
+                        2160,
+                        60.0,
+                        2.0,
+                        vec![1.0, 2.0],
+                        Results::new(),
+                    );
+                    let plugged = vec![(name(), vec![hz], Results::new())];
+                    let mode = OwnedValue::try_from(Value::from(mode)).expect("a number");
+                    let state: State = (
+                        7,
+                        plugged,
+                        screens,
+                        [("layout-mode".to_owned(), mode)].into(),
+                    );
+                    reply(&|m| m.build(&state))
+                }
+                "AddUserActiveWatch" => reply(&|m| m.build(&7_u32)),
                 "GetActive" => {
                     let locked = locked.expect("an answer");
                     reply(&|m| m.build(&locked))
@@ -1720,6 +1960,7 @@ pub(super) mod tests {
             error: "org.example.No",
             code: 0,
             zones: vec![(1920, 1080, 0, 0)],
+            layout: None,
             barriers: Vec::new(),
             given_back: Vec::new(),
             pointer: None,
@@ -1729,6 +1970,7 @@ pub(super) mod tests {
             stuck: false,
             barrier: 1,
             stranger: false,
+            left: false,
             dead: false,
             portal: 2,
             locked: Some(false),
@@ -1760,7 +2002,13 @@ pub(super) mod tests {
 
     /// With an edge at the right.
     pub async fn ready(version: &'static str) -> (Desk, Portal) {
-        let (desk, portal) = desk(version, |_| ()).await;
+        ready_at(version, None).await
+    }
+
+    /// The same, on a desktop of real pixels with this scale.
+    pub async fn ready_at(version: &'static str, scale: Option<f64>) -> (Desk, Portal) {
+        let layout = scale.map(|scale| (2, vec![(0, 0, scale)]));
+        let (desk, portal) = desk(version, |world| world.layout = layout).await;
         let mut portal = portal.expect("a session").expect("GNOME");
         portal.watch(vec![Edge::Right]);
         desk.settles(&mut portal).await;
@@ -2503,18 +2751,28 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn before_48_a_session_is_turned_off_and_stays_with_its_connection() {
+    fn before_48_a_session_is_turned_off_and_stays_until_the_desktop_ends_it() {
         try_all(async {
-            for is_away in [false, true] {
+            // The last one gets no version of the session, but not because it has ended.
+            for (is_away, refuses) in [(false, ""), (true, ""), (false, "Get")] {
                 let (desk, mut portal) = ready("46.0").await;
                 assert!(portal.stays());
                 if is_away {
                     takes(&desk, &mut portal, 1).await;
                 }
+                desk.world.borrow_mut().refuses = refuses;
                 soon(portal.close()).await;
                 until("the input is let go", || desk.world.borrow().let_go).await;
                 desk.asked("Release", usize::from(is_away)).await;
                 desk.asked("Disable", 1).await;
+                desk.asked("Get", 2).await;
+                // Somebody else says that it has ended.
+                let closed = Message::signal(SESSION, "org.freedesktop.portal.Session", "Closed");
+                let closed = closed.expect("signal").sender(":1.66").expect("sender");
+                let closed = closed.build(&()).expect("signal");
+                desk.bus.send(&closed).await.expect("send");
+                // It is only off, as a moment before it ends.
+                desk.says("Disabled", 0, (0.0, 0.0)).await;
                 // It is still there, and what comes is read: 10 MB would not wait anywhere.
                 let news = Message::signal(SESSION, "org.example.News", "News").expect("signal");
                 let news = news
@@ -2527,7 +2785,38 @@ pub(super) mod tests {
                 }
                 desk.asked("Close", 0).await;
                 desk.asked("GNOME: Close", 0).await;
+                assert!(!desk.world.borrow().left);
+                desk.ends().await;
+                desk.asked("Close", 1).await;
+                until("no connection stays", || desk.world.borrow().left).await;
             }
+        });
+    }
+
+    #[test]
+    fn before_48_a_session_that_has_ended_while_it_was_turned_off_is_closed() {
+        try_all(async {
+            let (desk, portal) = ready("46.0").await;
+            {
+                let mut world = desk.world.borrow_mut();
+                world.refuses = "Get";
+                world.error = "org.freedesktop.DBus.Error.UnknownMethod";
+            }
+            soon(portal.close()).await;
+            desk.asked("Close", 1).await;
+            until("no connection stays", || desk.world.borrow().left).await;
+        });
+    }
+
+    #[test]
+    fn before_48_a_session_that_stays_goes_with_the_portal() {
+        try_all(async {
+            let (desk, portal) = ready("46.0").await;
+            soon(portal.close()).await;
+            desk.asked("Get", 2).await;
+            desk.owner(BUS_NAME, PORTAL, THEM, "").await;
+            until("no connection stays", || desk.world.borrow().left).await;
+            desk.asked("Close", 0).await;
         });
     }
 
@@ -2585,6 +2874,94 @@ pub(super) mod tests {
                 }
                 assert_eq!(soon(portal.next()).await, Ok(Told::Anew));
             }
+        });
+    }
+
+    #[test]
+    fn before_48_a_screen_that_goes_while_the_input_is_away_asks_when_the_mouse_has_moved() {
+        try_all(async {
+            // What tells of it first.
+            for (first, refuses) in [
+                ("", ""),
+                ("ZonesChanged", "AddUserActiveWatch"),
+                ("Disabled", ""),
+            ] {
+                let (desk, mut portal) = ready("46.0").await;
+                desk.world.borrow_mut().refuses = refuses;
+                takes(&desk, &mut portal, 1).await;
+                if first.is_empty() {
+                    let pointer = desk.world.borrow().pointer.clone();
+                    pointer.expect("a pointer").1.remove();
+                    desk.flush();
+                } else {
+                    desk.says(first, 0, (0.0, 0.0)).await;
+                }
+                assert!(timeout(ms(20), portal.next()).await.is_err());
+                desk.asked("Disable", 0).await; // Not before GNOME says that it is over.
+                let mut sign = Instant::now();
+                desk.says("Deactivated", 1, (0.0, 0.0)).await;
+                assert_eq!(soon(portal.next()).await, Ok(Told::Lost));
+                if refuses.is_empty() {
+                    assert!(timeout(ms(50), portal.next()).await.is_err());
+                    desk.says("ZonesChanged", 0, (0.0, 0.0)).await;
+                    desk.says("Disabled", 0, (0.0, 0.0)).await;
+                    portal.watch(vec![Edge::Right, Edge::Left]);
+                    desk.moves(THEM, 8).await; // The watch of another program.
+                    desk.moves(":1.66", 7).await; // Not from GNOME.
+                    assert!(timeout(ms(50), portal.next()).await.is_err());
+                    sign = Instant::now();
+                    desk.moves(THEM, 7).await;
+                }
+                assert_eq!(soon(portal.next()).await, Ok(Told::Anew));
+                assert!(sign.elapsed() >= MOVES);
+                desk.asked("Disable", 1).await;
+                portal.close().await;
+                // It is off already, and the watch has ended by itself.
+                for (name, times) in [
+                    ("AddUserActiveWatch", 1),
+                    ("RemoveWatch", 0),
+                    ("Disable", 1),
+                    ("GetZones", 1),
+                    ("CreateSession", 1),
+                ] {
+                    desk.asked(name, times).await;
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn before_48_the_watch_goes_with_the_session_and_newer_ones_have_none() {
+        try_all(async {
+            for (version, watches) in [("46.0", 1), ("49.0", 0)] {
+                let (desk, mut portal) = ready(version).await;
+                takes(&desk, &mut portal, 1).await;
+                desk.says("Deactivated", 1, (0.0, 0.0)).await;
+                assert_eq!(soon(portal.next()).await, Ok(Told::Lost));
+                match watches {
+                    0 => assert_eq!(soon(portal.next()).await, Ok(Told::Anew)),
+                    _ => assert!(timeout(ms(50), portal.next()).await.is_err()),
+                }
+                desk.asked("AddUserActiveWatch", watches).await;
+                portal.close().await;
+                desk.asked("RemoveWatch", watches).await;
+            }
+        });
+    }
+
+    #[test]
+    fn before_48_a_lock_ends_the_wait_for_the_mouse() {
+        try_all(async {
+            let (desk, mut portal) = ready("46.0").await;
+            takes(&desk, &mut portal, 1).await;
+            desk.says("Deactivated", 1, (0.0, 0.0)).await;
+            assert_eq!(soon(portal.next()).await, Ok(Told::Lost));
+            assert!(timeout(ms(50), portal.next()).await.is_err());
+            desk.asked("AddUserActiveWatch", 1).await;
+            desk.ends().await;
+            assert_eq!(soon(portal.next()).await, Ok(Told::Anew));
+            portal.close().await;
+            until("no connection stays", || desk.world.borrow().left).await;
         });
     }
 
@@ -2818,6 +3195,23 @@ pub(super) mod tests {
         });
     }
 
+    #[tokio::test]
+    async fn a_call_with_far_too_long_an_answer_ends_with_an_error() {
+        let (mut connection, mut bus) = dbus::tests::greeted().await;
+        let call = dbus::to_bus("GetId", &()).expect("a call");
+        let answer = Message::method_return(&call.header()).expect("an answer");
+        let answer = answer.sender(BUS_NAME).expect("a sender");
+        let answer = answer.build(&"x".repeat(2_000_000)).expect("build");
+        let bus = tokio::io::AsyncWriteExt::write_all(&mut bus, answer.data());
+        // It does not wait until its time is over.
+        let asked = ask(&mut connection, &call, Duration::from_secs(600));
+        let both = async { tokio::join!(asked, bus) };
+        let (asked, sent) = timeout(dbus::TIMEOUT, both).await.expect("an end");
+        sent.expect("write");
+        let refused = "the desktop refused: org.freedesktop.DBus.Error.LimitsExceeded";
+        assert_eq!(asked.map(|_| ()), Err(refused.to_owned()));
+    }
+
     #[test]
     fn a_shell_that_does_not_answer_is_not_another_desktop() {
         try_all(async {
@@ -2950,6 +3344,66 @@ pub(super) mod tests {
                 assert_eq!(portal.place(), None);
                 desk.settles(&mut portal).await;
                 assert_eq!(desk.given_back(), Some(back), "{id}");
+            }
+        });
+    }
+
+    /// Two screens, the right one with a scale of 200 %. In a layout of real pixels GNOME makes the steps larger there.
+    #[test]
+    fn the_scale_is_that_of_the_screen_that_the_pointer_leaves() {
+        let screens = || vec![(0, 0, 1.0), (1000, 250, 2.0)];
+        for (layout, left, right) in [
+            (Some((2, screens())), 1.0, 2.0),
+            (Some((1, screens())), 1.0, 1.0),
+            (
+                Some((2, vec![(0, 0, f64::NAN), (1000, 250, 99.0)])),
+                1.0,
+                5.0,
+            ),
+            (None, 1.0, 1.0),
+        ] {
+            try_all(async move {
+                let (desk, portal) = desk("46.0", |world| {
+                    world.zones = vec![(1000, 500, 0, 0), (1000, 1000, 1000, 250)];
+                    world.layout = layout;
+                })
+                .await;
+                let mut portal = portal.expect("opens").expect("a portal");
+                portal.watch(vec![Edge::Left, Edge::Right]);
+                desk.settles(&mut portal).await;
+                assert_eq!(portal.scale().to_bits(), 1_f64.to_bits(), "at home");
+                for (id, at, scale) in [(1, (0.0, 100.0), left), (2, (2000.0, 600.0), right)] {
+                    desk.world.borrow_mut().barrier = 0;
+                    desk.says("Activated", id, at).await;
+                    assert!(matches!(soon(portal.next()).await, Ok(Told::Begin(_))));
+                    assert_eq!(portal.scale().to_bits(), f64::to_bits(scale), "{at:?}");
+                    desk.sends(Some(id), &[]);
+                    portal.release(1.0);
+                    desk.settles(&mut portal).await;
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn a_scale_that_changes_counts_from_the_next_crossing_on() {
+        try_all(async {
+            let (desk, mut portal) = ready_at("50.1", Some(2.0)).await;
+            for (id, scale) in [(1, 2.0), (2, 3.0)] {
+                takes(&desk, &mut portal, id).await;
+                assert_eq!(portal.scale().to_bits(), f64::to_bits(scale), "{id}");
+                portal.release(1.0);
+                desk.settles(&mut portal).await;
+                desk.world.borrow_mut().layout = Some((2, vec![(0, 0, 3.0)]));
+                let asked = portal.scales_asked;
+                desk.says("ZonesChanged", 0, (0.0, 0.0)).await;
+                let asks_again = async {
+                    while portal.scales_asked == asked {
+                        assert!(timeout(ms(1), portal.next()).await.is_err());
+                    }
+                };
+                soon(asks_again).await;
+                desk.settles(&mut portal).await;
             }
         });
     }

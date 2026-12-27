@@ -1130,8 +1130,10 @@ fn kvm_x11_swapped_control_types_super() {
     let mut daemon = start();
     let mut peer = PairedPeer::connect_and_pair(&daemon, "6123456789abcdef0123456789abcdef");
     types(&mut peer, 29);
-    let on = json!({ "swapControl": true }).as_object().cloned();
-    assert!(daemon.ipc_call("kvm", on.expect("object")).ok);
+    let args = json!({ "id": "6123456789abcdef0123456789abcdef", "features": ["swap-control"] });
+    let on = daemon.ipc_call("allow", args.as_object().cloned().expect("object"));
+    let on = on.result.expect("allowed");
+    assert_eq!(on["notThere"], json!([]), "there is nothing to allow there");
     peer.connect_again(&daemon);
     types(&mut peer, 125);
     let _ = daemon.stop();

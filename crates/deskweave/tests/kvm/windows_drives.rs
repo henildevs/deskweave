@@ -7,6 +7,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::thread::sleep;
 
+use windows_sys::Win32::Devices::Display::{
+    DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO,
+    DisplayConfigGetDeviceInfo, DisplayConfigSetDeviceInfo, GetDisplayConfigBufferSizes,
+    QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
+};
 use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, RECT};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
@@ -15,6 +20,9 @@ use windows_sys::Win32::System::Threading::{
     GetProcessTimes, GetThreadDescription, OpenProcess, OpenThread,
     PROCESS_QUERY_LIMITED_INFORMATION, ResumeThread, SuspendThread,
     THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME,
+};
+use windows_sys::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
 };
 
 use super::*;
@@ -101,6 +109,8 @@ struct Got {
     enters: Vec<(String, f64)>,
     /// Whether Caps Lock was on here at the last `enter`.
     caps_lock: Value,
+    /// By how much it divides its steps.
+    scale: Value,
     is_driven: bool,
     /// How far the pointer went since the last `enter`.
     way: (f64, f64),
@@ -274,6 +284,7 @@ impl Got {
                 self.way = (0.0, 0.0);
                 self.events.clear();
                 self.caps_lock = body["capsLock"].clone();
+                self.scale = body.get("scale").cloned().unwrap_or_default();
                 let edge = body["edge"].as_str().expect("an edge").to_owned();
                 self.enters.push((edge, number("position")));
                 let mouse = json!({"mouse": true});
@@ -1089,5 +1100,165 @@ fn what_we_cannot_hear_brings_the_pointer_home() {
     drop(ordinary.stdin.take());
     ordinary.wait().expect("its end");
     assert_eq!(all_down(), [0; 0]);
+    assert_eq!(daemon.stop().code(), Some(0));
+}
+
+/// The next larger scale for the screen, until this is gone. The settings of Windows do it with the same two calls,
+/// whose numbers no page of Microsoft has. With them the runner's screen of 1024 x 768 gets 125 %.
+struct Larger {
+    header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    was: i32,
+    /// Else this program is told places as if the scale were 1.
+    before: DPI_AWARENESS_CONTEXT,
+}
+
+/// The scales are numbered from the one that Windows recommends, which is 0.
+#[repr(C)]
+struct Scales {
+    header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    numbers: [i32; 3],
+}
+
+impl Larger {
+    fn new() -> Self {
+        let (mut paths, mut modes) = (0, 0);
+        // SAFETY: zero is a valid value for each number in them, and the lists are as long as Windows asks for.
+        let mut scales: Scales = unsafe {
+            let only = QDC_ONLY_ACTIVE_PATHS;
+            assert_eq!(GetDisplayConfigBufferSizes(only, &mut paths, &mut modes), 0);
+            let mut path: Vec<DISPLAYCONFIG_PATH_INFO> = vec![zeroed(); paths as usize];
+            let mut mode: Vec<DISPLAYCONFIG_MODE_INFO> = vec![zeroed(); modes as usize];
+            let (to_paths, to_modes) = (path.as_mut_ptr(), mode.as_mut_ptr());
+            let asked =
+                QueryDisplayConfig(only, &mut paths, to_paths, &mut modes, to_modes, null_mut());
+            assert_eq!(asked, 0);
+            let mut scales: Scales = zeroed();
+            scales.header.adapterId = path[0].sourceInfo.adapterId;
+            scales.header.id = path[0].sourceInfo.id;
+            scales
+        };
+        scales.header.r#type = -3;
+        scales.header.size = size_of::<Scales>() as u32;
+        // SAFETY: the size is named, and only this thread is told other places.
+        let before = unsafe {
+            assert_eq!(DisplayConfigGetDeviceInfo(&mut scales.header), 0);
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+        };
+        let [_, was, most] = scales.numbers;
+        assert!(was < most, "this screen has no larger scale");
+        let larger = Self {
+            header: scales.header,
+            was,
+            before,
+        };
+        larger.set(was + 1);
+        larger
+    }
+
+    fn set(&self, number: i32) {
+        #[repr(C)]
+        struct Scale {
+            header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+            number: i32,
+        }
+        let mut header = self.header;
+        header.r#type = -4;
+        header.size = size_of::<Scale>() as u32;
+        let scale = Scale { header, number };
+        // SAFETY: the size is named.
+        assert_eq!(unsafe { DisplayConfigSetDeviceInfo(&scale.header) }, 0);
+        sleep(ms(1000));
+    }
+}
+
+impl Drop for Larger {
+    fn drop(&mut self) {
+        self.set(self.was);
+        // SAFETY: what it was.
+        unsafe { SetThreadDpiAwarenessContext(self.before) };
+    }
+}
+
+/// Windows moves its own mouse by more real pixels on such a screen.
+#[test]
+fn on_a_screen_with_another_scale_a_step_counts_scaled_pixels() {
+    let Some(_guard) = on_windows("windows_scale") else {
+        return;
+    };
+    let _plain = Plain::new();
+    let _larger = Larger::new();
+    let mut daemon = start();
+    let by_hand = |count: usize| {
+        put_pointer(100, 300);
+        (0..count).for_each(|_| step(10, 0));
+        sleep(ms(200));
+        f64::from(pointer().0 - 100)
+    };
+    let scale = by_hand(20) / 200.0;
+    assert!(
+        scale > 1.2,
+        "a hand here moves the pointer {scale} pixels for each step"
+    );
+
+    // What comes in, also in parts of a pixel.
+    let mut driver = Driver::new(&daemon);
+    driver.may_drive(&daemon);
+    driver.enter("left", 0.5);
+    let start = pointer().0;
+    for (count, by, way) in [
+        (1, 200.0, 200.0),
+        (100, 0.25, 225.0),
+        (100, -0.25, 200.0),
+        (200, -0.75, 50.0),
+    ] {
+        (0..count).for_each(|_| driver.step(by, 0.0));
+        driver.done();
+        let (went, want) = (f64::from(pointer().0 - start), way * scale);
+        assert!(
+            (went - want).abs() <= 1.0,
+            "{count} times {by}: {went}, not {want}"
+        );
+    }
+
+    // The way home is 60 pixels of the hand over there and never more, whatever scale it has.
+    for (theirs, comes_in) in [(None, 3.0), (Some(1.5), 2.0), (Some(2.0), 1.5)] {
+        driver.route += 1;
+        (driver.seq, driver.moves, driver.way) = (0, 0, (0.0, 0.0));
+        let mut enter = json!({"edge": "left", "position": 0.5});
+        if let Some(theirs) = theirs {
+            enter["scale"] = json!(theirs);
+        }
+        driver.say(packet::TYPE_KVM_ENTER, enter);
+        assert_eq!(driver.peer.read_packet().packet_type, packet::TYPE_KVM_LANE);
+        // After the time in which an arrival cannot go back at once.
+        sleep(ms(700));
+        let mut hand = 0;
+        let back = loop {
+            driver.step(-comes_in, 0.0);
+            hand += 3;
+            sleep(ms(20));
+            driver.say(packet::TYPE_KVM_PING, json!({}));
+            let answer = driver.peer.read_packet().packet_type;
+            if answer != packet::TYPE_KVM_PONG {
+                break answer;
+            }
+            assert!(hand < 300, "{theirs:?}: it does not get home");
+        };
+        assert_eq!(back, packet::TYPE_KVM_RETURN);
+        assert!((57..=60).contains(&hand), "{theirs:?}: {hand}");
+        sleep(ms(700));
+    }
+    drop(driver);
+
+    // What goes out.
+    let there = There::new(&daemon);
+    there.enter();
+    let before = there.stands_at().0;
+    (0..20).for_each(|_| step(10, 0));
+    let went = there.stands_at().0 - before;
+    assert!((went - 200.0).abs() <= 1.0, "{went}");
+    let told = there.got().scale.as_f64().expect("a scale");
+    assert!((told - scale).abs() < 0.01, "{told}, not {scale}");
+    drop(there);
     assert_eq!(daemon.stop().code(), Some(0));
 }
