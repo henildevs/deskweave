@@ -91,6 +91,7 @@ RULES = [
     (r"crates/deskweave/src/(clipboard/(x11|wayland)|notify/linux|icon|dbus)\.rs$", ALL - {"macos-intel", "mac-image", "macos-tests", "gnome"} - WINDOWS),
     # Nothing uses it yet but its own tests.
     (r"crates/deskweave-media/src/capture/x11", {"lint", "linux-tests", "x11-lockers"}),
+    (r"crates/deskweave-media/src/capture/wayland", {"lint", "linux-tests", "sway-newest"}),
     (r"crates/deskweave-media/", {"lint", "linux-tests"}),
     (r"crates/deskweave-ui/|vendor/", {"app", "windows-app", "mac-image"}),
     (r"crates/deskweave/(Cargo\.toml|build\.rs)$", ALL),
@@ -213,6 +214,7 @@ def self_test():
         "crates/deskweave/tests/fixtures/tiny.png": daemon,  # the desktop and interop scripts use it
         "crates/deskweave/src/daemon.rs": ALL - {"mac-image", "gnome"}, "crates/deskweave/src/login.rs": ALL, "crates/deskweave/src/bin/macos.rs": ALL,
         "crates/deskweave-media/src/capture/x11/tests.rs": {"lint", "linux-tests", "x11-lockers"},
+        "crates/deskweave-media/src/capture/wayland.rs": {"lint", "linux-tests", "sway-newest"},
         "crates/deskweave-media/src/tiles.rs": {"lint", "linux-tests"}, "crates/deskweave-media/Cargo.toml": {"lint", "linux-tests"},
         "crates/deskweave-ui/src/lib.rs": {"app", "windows-app", "mac-image"},
         "crates/deskweave-ui/ui/app.slint": {"app", "windows-app", "mac-image"},

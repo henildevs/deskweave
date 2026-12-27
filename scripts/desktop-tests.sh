@@ -71,6 +71,10 @@ group drag-pop-up-x11 env DESKWEAVE_TEST_KVM=x11 \
 group kvm-capture-x11 env DESKWEAVE_TEST_KVM=x11 \
   "${desktop_test[@]}" --test kvm_capture -- --nocapture --test-threads=4
 group screen-x11 env DESKWEAVE_TEST_SCREEN=x11 cargo test -p deskweave-media --lib --locked -- --nocapture
+group screen-sway env DESKWEAVE_TEST_SCREEN=wayland \
+  cargo test -p deskweave-media --lib --locked capture::wayland -- --nocapture --test-threads=3
+group screen-labwc env PATH="${OUT}/labwc:$PATH" DESKWEAVE_TEST_SCREEN=wayland \
+  cargo test -p deskweave-media --lib --locked capture::wayland -- --nocapture --test-threads=3
 group wayland env XDG_RUNTIME_DIR="$OUT" WAYLAND_DISPLAY="$WL_SOCK" SWAYSOCK="$SWAY_SOCK" \
   DESKWEAVE_TEST_CLIPBOARD=wayland DESKWEAVE_TEST_KVM=wayland \
   "${desktop_test[@]}" --test clipboard --test kvm --test kvm_capture "${one_at_a_time[@]}" --skip sway_
