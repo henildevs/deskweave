@@ -127,22 +127,24 @@ impl Screen {
         };
         // Windows often does not let a program come to the front by itself, but by a click. The start menu may lie over
         // all: Esc closes it.
-        wait_until("the window is in front", || {
+        let deadline = Instant::now() + common::WAIT_TIMEOUT;
+        // SAFETY: it only asks.
+        while unsafe { GetForegroundWindow() } as isize != window {
+            assert!(Instant::now() < deadline, "in front is {}", front());
             // SAFETY: only numbers go over.
             unsafe {
-                let front = GetForegroundWindow() as isize == window;
-                if !front {
-                    by_hand(VK_ESCAPE, 0);
-                    by_hand(VK_ESCAPE, KEYEVENTF_KEYUP);
-                }
-                if !front && WindowFromPoint(POINT { x: 300, y: 300 }) as isize == window {
+                // Again each time: a click does not help if the window lies behind another one.
+                SetForegroundWindow(window as HWND);
+                by_hand(VK_ESCAPE, 0);
+                by_hand(VK_ESCAPE, KEYEVENTF_KEYUP);
+                if WindowFromPoint(POINT { x: 300, y: 300 }) as isize == window {
                     SetCursorPos(300, 300);
                     mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
                     mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
                 }
-                front
             }
-        });
+            std::thread::sleep(Duration::from_millis(25));
+        }
         screen.settle();
         screen
     }
@@ -1203,7 +1205,13 @@ fn in_front() -> u32 {
 /// It ends when it is dropped, because its input ends then.
 fn ordinary_in_front(folder: &std::path::Path) -> std::process::Child {
     // It closes the start menu, which has more rights, too.
-    drop(Screen::open());
+    let screen = Screen::open();
+    // Now a window may come to the front without a click, which would be a hand here. Windows allows this only to who is
+    // in front or got the last input, so it is done before the ordinary program is there.
+    // SAFETY: takes numbers.
+    let done = unsafe { SystemParametersInfoW(SPI_SETFOREGROUNDLOCKTIMEOUT, 0, null_mut(), 0) };
+    assert_ne!(done, 0, "in front is {}", front());
+    drop(screen);
     let tests = std::env::current_exe().expect("this program");
     let ordinary = Command::new(with_fewer_rights(&tests, folder))
         .args(["--exact", "by_windows::a_program_with_fewer_rights"])
@@ -1216,8 +1224,6 @@ fn ordinary_in_front(folder: &std::path::Path) -> std::process::Child {
     wait_until("the ordinary program is in front", || {
         in_front() == ordinary.id()
     });
-    // SAFETY: takes numbers. Now a window may come to the front without a click, which would be a hand here.
-    unsafe { SystemParametersInfoW(SPI_SETFOREGROUNDLOCKTIMEOUT, 0, null_mut(), 0) };
     ordinary
 }
 
