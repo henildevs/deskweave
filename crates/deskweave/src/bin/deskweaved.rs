@@ -4,10 +4,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![cfg_attr(not(test), warn(clippy::too_many_lines))]
 
-use std::io::Write;
 use std::process::ExitCode;
-
-use deskweave::packet::is_harmful;
 
 const USAGE: &str = concat!("\
 Usage: deskweaved [--version] [--help]
@@ -23,25 +20,6 @@ Environment:
   DESKWEAVE_MDNS_PORT          mDNS UDP port, or 0 for a free port (default: 5353)
   DESKWEAVE_TEST_MODE          1 = allow loopback UDP, non-1716-1764 TCP ports, and login from /tmp (tests only)
   DESKWEAVE_PAIR_TIMEOUT_MS    Pairing timeout in ms (default: 30000; test mode only)");
-
-fn logger(level: &str) -> env_logger::Builder {
-    let mut builder = env_logger::Builder::new();
-    builder
-        .parse_filters(level)
-        // Other devices write some of the text. It must not make lines, control the terminal, or
-        // fill the disk.
-        .format(|out, record| {
-            write!(out, "[{:<5} {}] ", record.level(), record.target())?;
-            for c in record.args().to_string().chars().take(2000) {
-                match is_harmful(c) {
-                    true => write!(out, "{}", c.escape_default())?,
-                    false => write!(out, "{c}")?,
-                }
-            }
-            writeln!(out)
-        });
-    builder
-}
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -62,15 +40,7 @@ fn main() -> ExitCode {
         }
     }
 
-    let log_level = std::env::var("DESKWEAVE_LOG").unwrap_or_else(|_| "info".to_owned());
-    let mut logger = logger(&log_level);
-    #[cfg(windows)]
-    if let Some(log) = deskweave::windows_log::open() {
-        logger.target(env_logger::Target::Pipe(Box::new(log)));
-        std::panic::set_hook(Box::new(|why| log::error!("{why}")));
-    }
-    logger.init();
-
+    deskweave::logger::start();
     let code = deskweave::daemon::run();
     ExitCode::from(u8::try_from(code).unwrap_or(1))
 }

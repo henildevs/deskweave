@@ -207,7 +207,8 @@ fn folders_of_linux(own: &DaemonGuard, shared: &common::DaemonGuard) {
 fn second_daemon_exits_3_and_first_stays_alive() {
     let daemon = DaemonGuard::start();
 
-    let out = common::own_home(&mut Command::new(DAEMON_BIN), daemon._tmp.path())
+    let mut second = Command::new(DAEMON_BIN);
+    let out = common::own_home(&mut second, daemon._tmp.path())
         .env("DESKWEAVE_RUNTIME_DIR", &daemon.runtime_dir)
         .env("DESKWEAVE_CONFIG_DIR", daemon._tmp.path().join("config"))
         .env("DESKWEAVE_DATA_DIR", daemon._tmp.path().join("data"))
@@ -223,6 +224,18 @@ fn second_daemon_exits_3_and_first_stays_alive() {
         stderr.contains("deskweaved is already running"),
         "unexpected stderr: {stderr}"
     );
+
+    // The disk behind the log is full, and there is a word to complain about: that is no reason to end.
+    #[cfg(target_os = "linux")]
+    {
+        let full = fs::OpenOptions::new().write(true).open("/dev/full");
+        let ended = second
+            .env("DESKWEAVE_LOG", "info,deskweave=loud")
+            .stderr(full.expect("open"))
+            .status()
+            .expect("spawn it again");
+        assert_eq!(ended.code(), Some(3));
+    }
 
     let status_out = daemon.run_cli(&["status"]);
     assert!(status_out.status.success());

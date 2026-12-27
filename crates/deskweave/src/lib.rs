@@ -44,6 +44,7 @@ pub mod identity;
 pub mod kvm;
 pub mod limits;
 pub mod link;
+pub mod logger;
 #[cfg(not(windows))]
 mod login;
 #[cfg(windows)]

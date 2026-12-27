@@ -277,8 +277,9 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   own, like `memory.rs`. `dropped.rs` only makes the text of a pop-up for `daemon.rs`, out of what `files` and
   `kvm` know.
 - **Command-line parsing** by hand over `std::env::args`. No `clap`.
-- **Logging:** `log` plus `env_logger` (no default features), filter from the environment
-  variable `DESKWEAVE_LOG`, default `info`, to stderr.
+- **Logging:** `log` plus a small logger of our own (`logger.rs`), to stderr. What is told is in the environment variable
+  `DESKWEAVE_LOG`, default `info`: `off`, `error`, `warn`, `info`, `debug` or `trace`, for all or for the beginning of a
+  module's path, with a comma between them, such as `info,deskweave::link=debug`. The longest path that fits counts.
   Control characters in a message are written as `\n` or `\u{1b}`: some text is from other devices.
   A message is cut after 2000 characters.
   Messages of the input crates that can hold typed keys are always left out. `WAYLAND_DEBUG=1` and `REIS_DEBUG=1` are
