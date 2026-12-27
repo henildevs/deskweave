@@ -70,8 +70,8 @@ Sent by both sides immediately after the TLS handshake completes.
 | `deviceName` | string | Must be non-empty after sanitizing |
 | `deviceType` | string | Always `"desktop"` from Weave in this milestone |
 | `protocolVersion` | integer | Must match any pre-TLS `protocolVersion` |
-| `incomingCapabilities` | array of string | `["kdeconnect.ping", "deskweave.colour", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "kdeconnect.share.request", "kdeconnect.share.request.update", "deskweave.files.folder", "deskweave.files.saved", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "deskweave.kvm.place", "deskweave.kvm.scaled", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "kdeconnect.notification"]` |
-| `outgoingCapabilities` | array of string | `["kdeconnect.ping", "deskweave.colour", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "kdeconnect.share.request", "deskweave.files.folder", "deskweave.files.saved", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "deskweave.kvm.place", "deskweave.kvm.scaled", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "kdeconnect.notification.request", "kdeconnect.notification.reply", "kdeconnect.notification.action"]` |
+| `incomingCapabilities` | array of string | `["kdeconnect.ping", "deskweave.colour", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "kdeconnect.share.request", "kdeconnect.share.request.update", "deskweave.files.folder", "deskweave.files.saved", "deskweave.files.rest", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "deskweave.kvm.place", "deskweave.kvm.scaled", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "kdeconnect.notification"]` |
+| `outgoingCapabilities` | array of string | `["kdeconnect.ping", "deskweave.colour", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "kdeconnect.share.request", "deskweave.files.folder", "deskweave.files.saved", "deskweave.files.rest", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "deskweave.kvm.place", "deskweave.kvm.scaled", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "kdeconnect.notification.request", "kdeconnect.notification.reply", "kdeconnect.notification.action"]` |
 
 #### Capability lists
 
@@ -320,6 +320,44 @@ KDE Connect and Weave up to 0.2.2, all stays as above, and nobody says whether a
   end of that file, and the one after it, wait for the answer. So at most two files are open.
 - An empty file has `payloadSize` 0 and a port. The receiver connects, and answers as for any other.
 - "Saved" means: under its final name. It does not say that the disk has written it out.
+
+**The rest after a break (`deskweave.files.rest`).** Of our own. In the lists it says, incoming: "I remember your last job, and
+whether it was stopped here." Outgoing: "I may ask for its rest." A sender that lists both
+names gives each file and folder of a job `job`, the `id` of the first packet of that job, and `place`, which of its files this is, from 0.
+
+After a break nobody knows whether the receiver has stopped the job meanwhile. So the sender asks, with the packet of the first file that is not confirmed. It has
+`job` and `place` as before, `rest`: true, a port, and as totals what is left. The receiver connects, and the sender sends nothing yet. When the question has its turn,
+behind an older try that still runs, the receiver answers on that connection:
+
+| Answer | Meaning |
+|---|---|
+| Byte 1 | Go on: the content comes now, on this connection. The other files follow as ever, with their `job` and `place` |
+| A proper end without a byte | This file is saved already. The next one can come, without a question |
+| Byte 2, and a proper end | No: the job was stopped here, a file of it could not be saved, or it is not known, as after a restart. The job is over |
+| Anything else | One more break. The sender may ask again |
+
+After an answer without "go on" the sender closes the connection. The receiver waits for that, for 30 s at most: only then the next file of this device has its turn.
+
+- **Nothing more comes:** if the job ends at the sender for another reason, it sends an empty packet `deskweave.files.rest`. Then the last job is over for the receiver, as
+  if it was stopped there.
+- Weave asks for 24 hours after a break, at most once in 2 s, and more and more rarely, up to once a minute, while the link is there but nobody answers. It gives up after 10 breaks in a row without one more file that arrived. A file whose size or time has changed since
+  it was chosen, or a folder with other sums, is not sent any more.
+- Later files for the same device wait behind such a job: the receiver remembers only the last one, so a later one would take its place.
+- **What the receiver remembers** is one job for each device: the last one of which a file came. What a packet gets depends on that:
+
+| The packet | None is remembered, or another one | This one, and its first file was seen | This one, but its first file was not seen | This one, and it was stopped here |
+|---|---|---|---|---|
+| The first file, `place` 0 | Comes, and is remembered | Comes, and begins from nothing | Comes, and begins from nothing | Is refused |
+| A later file | Comes, and is remembered without its first file | Comes | Comes | Is refused |
+| A question | No | Saved already, or go on | No | No |
+
+- "Saved already" is said only of a file that this very run of Weave has saved as this place of this job, and only if it has saved all before it.
+- A file without a `place`, as from a phone, has nothing to do with this table.
+- For each device only its last job is remembered, in memory, until its right to send files is taken away. `place` and `job` are compared with that
+  one and with nothing else.
+- A file of a job that was stopped here is refused also without a question: the receiver connects and closes at once.
+- The sender announces nothing else of the job before it has the answer.
+- A question without `job`, `place` or a port, or from a device that does not list the name, is ignored.
 
 **A short break.** After sleep all links are closed, and new ones are there about 2 s later. A payload connection is one of
 its own and goes on. For what comes behind it:

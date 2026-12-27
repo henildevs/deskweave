@@ -33,6 +33,9 @@ pub const TYPE_NOTIFICATION_ACTION: &str = "kdeconnect.notification.action";
 pub const TYPE_FOLDER: &str = "deskweave.files.folder";
 /// Only in the lists, never sent. Incoming: "I close properly when your file is saved." Outgoing: "I wait for that."
 pub const TYPE_SAVED: &str = "deskweave.files.saved";
+/// In the lists it says more than that the packet is known. Incoming: "I remember your last job, and whether it was stopped
+/// here." Outgoing: "I may ask for its rest." The packet says that nothing more of that job comes.
+pub const TYPE_REST: &str = "deskweave.files.rest";
 pub const KVM_PREFIX: &str = "deskweave.kvm.";
 pub const TYPE_KVM_ENTER: &str = "deskweave.kvm.enter";
 pub const TYPE_KVM_LEAVE: &str = "deskweave.kvm.leave";

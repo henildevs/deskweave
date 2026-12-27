@@ -14,11 +14,12 @@ use crate::features::Reason;
 use crate::files::Dropped;
 use crate::packet::is_harmful;
 
-/// What nobody has said yet, or when that can be said: not before `from`, and when a device was quiet for `quiet`.
+/// What nobody has said yet, or when that can be said: not before `from`, and when a device was quiet for a moment.
+/// `away`: so long nobody hears that a computer went.
 pub fn news(
     app: &AppState,
     registry: &Registry,
-    quiet: Duration,
+    away: Duration,
     from: Option<Instant>,
 ) -> Result<Option<News>, Instant> {
     let Ok(files) = &app.files else {
@@ -36,7 +37,7 @@ pub fn news(
         }
         false
     };
-    let Some((device, comes, files)) = files.untold(&waits, quiet, from)? else {
+    let Some((device, comes, files)) = files.untold(&waits, (away * 2 / 15, away), from)? else {
         return Ok(None);
     };
     let name = registry.shown_name(&device).unwrap_or("?");
@@ -44,6 +45,8 @@ pub fn news(
         true => ended(name, &files),
         false => sent(name, &files),
     };
+    #[cfg(target_os = "linux")]
+    let waits = files.error.as_ref().is_some_and(|e| e.why == Some("away")) && !comes;
     #[cfg(target_os = "linux")]
     let stays = files.error.is_some() || files.done < files.files;
     Ok(Some(News {
@@ -54,6 +57,8 @@ pub fn news(
         files: Some(files.paths),
         #[cfg(target_os = "linux")]
         stays,
+        #[cfg(target_os = "linux")]
+        waits,
         #[cfg(target_os = "linux")]
         job: files.id,
         #[cfg(target_os = "linux")]
@@ -78,7 +83,7 @@ pub fn ended(from: &str, dropped: &Dropped) -> (String, String) {
         let is_late = dropped
             .error
             .as_ref()
-            .is_some_and(|e| e.why == Some("incomplete"));
+            .is_some_and(|e| matches!(e.why, Some("incomplete" | "away")));
         let not = match (is_late, files - done) {
             (false, _) => "did not",
             (true, 1) => "has not come",
@@ -99,6 +104,22 @@ pub fn ended(from: &str, dropped: &Dropped) -> (String, String) {
 /// Ours, on another device. Only what it has confirmed has arrived.
 pub fn sent(to: &str, dropped: &Dropped) -> (String, String) {
     let all = count(dropped.files, dropped.folders);
+    if dropped
+        .error
+        .as_ref()
+        .is_some_and(|e| e.why == Some("away"))
+    {
+        let rest = dropped.files.saturating_sub(dropped.done);
+        // Which of them are folders is known only of all or none.
+        let folders = match dropped.folders {
+            folders if folders == dropped.files => rest,
+            0 => 0,
+            _ => u64::from(rest > 1),
+        };
+        let wait = if rest == 1 { "waits" } else { "wait" };
+        let title = format!("{} {wait} for {to}", count(rest, folders));
+        return (title, format!("It goes on when {to} is back."));
+    }
     let Some(error) = &dropped.error else {
         if dropped.is_confirmed {
             return (format!("{all} arrived"), format!("On {to}."));
@@ -117,6 +138,10 @@ pub fn sent(to: &str, dropped: &Dropped) -> (String, String) {
         Some("peer_refused") => "It does not take files from here.",
         Some("broken_off" | "not_taken" | "timeout") => BROKEN_OFF,
         Some("unanswered") => "The connection broke off before the last answer.",
+        Some("stopped_there") => "It was stopped there, or could not be saved.",
+        Some("changed") => "A file has changed meanwhile.",
+        Some("breaks_off") => "The connection breaks off again and again.",
+        Some("stayed_away") => "It did not come back.",
         Some("is_folder") => "It does not take folders.",
         Some("too_many") => "There were too many at once.",
         Some("not_connected") => "It is not connected.",
@@ -161,6 +186,8 @@ fn why(error: Option<&Reason>, files: u64) -> String {
         Some("no_answer") => "They could not be fetched. A firewall there may block it.",
         Some("broken_off" | "timeout" | "incomplete") => BROKEN_OFF,
         Some("left_out") => "There were too many at once.",
+        Some("away") if files == 1 => "It may still come.",
+        Some("away") => "The rest may still come.",
         // Its own text is for the log, and for the window.
         _ => WRONG,
     };
@@ -256,6 +283,39 @@ pub mod tests {
         some.error = Some("os error 5".into());
         let strange = "From Studio. Something went wrong on the way.";
         assert_eq!(say(&some), pair("1 file did not arrive", strange));
+    }
+
+    #[test]
+    fn what_may_still_come_is_not_called_lost() {
+        let mut some = dropped(5, 2, Progress::Failed);
+        some.error = Some(Reason::new("away", "x"));
+        let (title, body) = ended("Studio", &some);
+        assert_eq!(title, "2 of 5 files arrived");
+        assert_eq!(
+            body,
+            "From Studio. 3 have not come. The rest may still come."
+        );
+        let mut one = dropped(1, 0, Progress::Failed);
+        one.error = Some(Reason::new("away", "x"));
+        assert_eq!(ended("Studio", &one).1, "From Studio. It may still come.");
+    }
+
+    #[test]
+    fn what_waits_for_its_computer_says_so() {
+        let mut some = dropped(1, 0, Progress::Waiting);
+        some.error = Some(Reason::new("away", "x"));
+        let back = "It goes on when Desk is back.".to_owned();
+        for (files, done, folders, title) in [
+            (1, 0, 0, "1 file waits for Desk"),
+            (1, 0, 1, "1 folder waits for Desk"),
+            (5, 2, 0, "3 files wait for Desk"),
+            (5, 4, 0, "1 file waits for Desk"),
+            (5, 2, 5, "3 folders wait for Desk"),
+            (5, 2, 1, "3 files and folders wait for Desk"),
+        ] {
+            (some.files, some.done, some.folders) = (files, done, folders);
+            assert_eq!(sent("Desk", &some), (title.to_owned(), back.clone()));
+        }
     }
 
     #[test]

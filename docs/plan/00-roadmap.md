@@ -119,6 +119,12 @@ Parts: 21a, 21b, 21c, 21d, 21e, 21f, 21g
 What Weave knows stands where people look: on the map (21a). Connecting leads to the first crossing (21b), computers come back alone (21c), files say
 when they are there (21d), nobody goes over by accident (21e), and small things (21f). Plan: `21-the-app-tells.md`. It has no reference in TwinDesk.
 
+### 22 Files arrive
+Parts: 22a, 22b, 22c, 22d
+
+"Arrived" is said only when the other computer has the file (22a, 22b), and between two Weaves files go on by themselves after a break (22c, 22d).
+Plan: `22-files-arrive.md`. It has no reference in TwinDesk.
+
 ### 07 Files
 Parts: 07a, 07b, 07c, 07d
 
