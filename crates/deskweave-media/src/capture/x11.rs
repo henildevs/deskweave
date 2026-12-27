@@ -6,10 +6,7 @@
 //! It is for a thread of its own: a display that stands still holds it up. The rest of the program must not wait for it.
 //! After [`X11::open`] it opens no file and no socket.
 
-use std::fs::File;
-use std::io;
-use std::os::fd::{AsFd, BorrowedFd, FromRawFd as _, OwnedFd};
-use std::ptr::NonNull;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -27,13 +24,14 @@ use x11rb::protocol::xproto::{
 };
 use x11rb::rust_connection::RustConnection;
 
+use super::memory::Anonymous;
+use super::small;
+pub use super::{End, News, NotThere, Pointer, Shape};
 use crate::tiles::{Frame, LARGEST, MOST_PIXELS, Rect};
 
 /// 100 %: X11 itself knows no other scale.
 const SCALE: u16 = 120;
 const EVERY_PLANE: u32 = !0;
-/// The longest side of the pointer's picture. A larger one is made smaller.
-const LARGEST_POINTER: u16 = 384;
 /// Changes with at most so many rows between them are fetched together.
 const SAME_BAND: usize = 32;
 /// Without shared memory, so many rows with one request: the answers stay small.
@@ -47,19 +45,6 @@ const LOOK_AGAIN: [Duration; 3] = [
     Duration::from_millis(200),
 ];
 
-/// There is no picture to be had here. The text is for the log.
-#[derive(Debug)]
-pub struct NotThere(pub String);
-
-/// The capture is over.
-#[derive(Debug)]
-pub enum End {
-    /// The display that is shown was switched off or taken away.
-    Gone,
-    /// The connection ended. The text is for the log.
-    Broken(String),
-}
-
 impl From<ConnectionError> for End {
     fn from(e: ConnectionError) -> Self {
         Self::Broken(e.to_string())
@@ -72,90 +57,30 @@ impl From<ReplyError> for End {
     }
 }
 
-/// What is there to be fetched. It stays so until it is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct News {
-    pub picture: bool,
-    pub pointer: bool,
-}
-
-#[derive(Debug)]
-pub struct Pointer {
-    /// On the display that is shown. `None` while it is on another one.
-    pub place: Option<(u16, u16)>,
-    /// Only if it is another one than the last time.
-    pub shape: Option<Shape>,
-}
-
-/// Each pixel is `0xAARRGGBB`, the colours already multiplied by A.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Shape {
-    pub width: u16,
-    pub height: u16,
-    pub hot_x: u16,
-    pub hot_y: u16,
-    pub pixels: Vec<u32>,
-}
-
-/// Memory that the display writes into. It has no name, so nothing stays behind, however this ends.
 struct Shared {
     segment: shm::Seg,
-    at: NonNull<libc::c_void>,
-    length: usize,
+    memory: Anonymous,
 }
 
 impl Shared {
     fn new(conn: &RustConnection, length: usize) -> Result<Self, String> {
-        let flags = libc::MFD_CLOEXEC;
-        // SAFETY: the name is a string with a zero at its end.
-        let file = unsafe { libc::memfd_create(c"weave".as_ptr(), flags) };
-        if file < 0 {
-            return Err(io::Error::last_os_error().to_string());
-        }
-        // SAFETY: it is new, and nobody else has it.
-        let file = File::from(unsafe { OwnedFd::from_raw_fd(file) });
-        file.set_len(length as u64).map_err(|e| e.to_string())?;
-        // SAFETY: a new place for all of the file. Only the display writes there.
-        let at = unsafe {
-            let (null, read) = (std::ptr::null_mut(), libc::PROT_READ);
-            let file = std::os::fd::AsRawFd::as_raw_fd(&file);
-            libc::mmap(null, length, read, libc::MAP_SHARED, file, 0)
-        };
-        let at = NonNull::new(at)
-            .filter(|at| at.as_ptr() != libc::MAP_FAILED)
-            .ok_or_else(|| io::Error::last_os_error().to_string())?;
+        let (file, memory) = Anonymous::new(length).map_err(|e| e.to_string())?;
         let segment = conn.generate_id().map_err(|e| e.to_string())?;
-        // From here on it is given back also if the display does not want it.
-        let shared = Self {
-            segment,
-            at,
-            length,
-        };
-        conn.shm_attach_fd(segment, OwnedFd::from(file), false)
+        conn.shm_attach_fd(segment, file, false)
             .map_err(|e| e.to_string())?
             .check()
             .map_err(|e| e.to_string())?;
-        Ok(shared)
+        Ok(Self { segment, memory })
     }
 
     fn bytes(&self) -> &[u8] {
-        // SAFETY: the memory is there as long as `self`. The display writes for us only between a request and its answer, and
-        // `X11::fetch` waits for that, with `X11` borrowed so that nobody has these bytes. Another program of the same
-        // display could have it write there at any time, by the number of the segment. It gains nothing: it can draw on the
-        // screen anyway, and whoever reads here takes any byte and never counts on finding the same one again.
-        unsafe { std::slice::from_raw_parts(self.at.as_ptr().cast(), self.length) }
+        // SAFETY: the display writes for us only between a request and its answer, and `X11::fetch` waits for that, with
+        // `X11` borrowed so that nobody has these bytes. Another program of the same display could have it write there at
+        // any time, by the number of the segment. It gains nothing: it can draw on the screen anyway, and whoever reads here
+        // takes any byte and never counts on finding the same one again.
+        unsafe { self.memory.bytes() }
     }
 }
-
-impl Drop for Shared {
-    fn drop(&mut self) {
-        // SAFETY: it was made in `new`, and nobody has a part of it any more.
-        unsafe { libc::munmap(self.at.as_ptr(), self.length) };
-    }
-}
-
-// SAFETY: it is plain memory, which belongs to no thread.
-unsafe impl Send for Shared {}
 
 enum Memory {
     Shared(Shared),
@@ -559,33 +484,6 @@ fn bands(changes: &[Rect]) -> Vec<(usize, usize)> {
         }
     }
     bands
-}
-
-/// The pointer's picture, with every second, third, ... pixel if it is too large.
-fn small((width, height): (u16, u16), hot: (u16, u16), pixels: &[u32]) -> Shape {
-    if width == 0 || height == 0 || pixels.len() < usize::from(width) * usize::from(height) {
-        return Shape {
-            width: 1,
-            height: 1,
-            hot_x: 0,
-            hot_y: 0,
-            pixels: vec![0],
-        };
-    }
-    let step = width.max(height).div_ceil(LARGEST_POINTER);
-    let rows = pixels.chunks_exact(width.into()).take(height.into());
-    let pixels = rows
-        .step_by(step.into())
-        .flat_map(|row| row.iter().copied().step_by(step.into()))
-        .collect();
-    let (width, height) = (width.div_ceil(step), height.div_ceil(step));
-    Shape {
-        width,
-        height,
-        hot_x: (hot.0 / step).min(width - 1),
-        hot_y: (hot.1 / step).min(height - 1),
-        pixels,
-    }
 }
 
 #[cfg(test)]
