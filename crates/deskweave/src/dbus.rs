@@ -24,6 +24,7 @@ use zbus::message::Type;
 use zbus::zvariant::DynamicType;
 
 /// What our packages call the icon and the entry of the app. A desktop finds both by it.
+#[cfg(any(feature = "notifications", feature = "icon"))]
 pub const ENTRY: &str = env!("CARGO_PKG_NAME");
 pub const BUS_NAME: &str = "org.freedesktop.DBus";
 pub const TIMEOUT: Duration = Duration::from_secs(3);
