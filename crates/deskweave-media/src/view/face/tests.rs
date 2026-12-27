@@ -161,7 +161,7 @@ fn an_old_picture_is_dark_and_has_a_card() {
     let mut scene = scene();
     scene.card = Some("silent");
     let at = drawn(&scene, Some(&white));
-    assert_eq!(at(2, HEIGHT - 2), 0x73_7373);
+    assert_eq!(at(2, HEIGHT - 2), 0xb7_b7b7);
     let middle = (WIDTH / 2, 48 + (HEIGHT - 48) / 2);
     assert_eq!(at(middle.0, middle.1), INK[0]);
     assert_eq!(at(middle.0, middle.1 - 20), CARD[0]);

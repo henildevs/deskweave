@@ -30,7 +30,7 @@ const RING: f64 = 2.0;
 const REST: u32 = 28;
 const HOVER: u32 = 56;
 /// How much stays of an old picture, of 255.
-const OLD: u32 = 115;
+const OLD: u32 = 183;
 /// A scale beyond this is nonsense.
 const SCALES: std::ops::RangeInclusive<f64> = 0.5..=8.0;
 
