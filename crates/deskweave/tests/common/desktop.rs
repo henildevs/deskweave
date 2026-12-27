@@ -402,12 +402,15 @@ async fn handle(
         "Notify" => {
             let arguments: Arguments = body.deserialize().expect("the arguments of Notify");
             let (app, replaces, icon_name, title, text, actions, hints, expires) = arguments;
-            assert_eq!((icon_name.as_str(), expires), ("", -1));
             let hint = |name: &str| {
                 hints
                     .get(name)
                     .and_then(|v| v.downcast_ref::<String>().ok())
             };
+            // Else a desktop shows a grey sign beside our name.
+            let entry = hint("desktop-entry").unwrap_or_default();
+            let ours = ("deskweave", "deskweave", -1);
+            assert_eq!((icon_name.as_str(), entry.as_str(), expires), ours);
             let source = hint("x-kdeconnect-source-device").unwrap_or_default();
             let is_set = |name| {
                 hints

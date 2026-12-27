@@ -6,6 +6,8 @@
 
 - After sleep, a break of the Wi-Fi, another address or a restart of the router, your computers find each other again within a few seconds. Before, it could take
   more than a minute, and with a new address it always did.
+- After you change what a computer may do, it is there again within a few seconds, also behind a firewall. Before, the two could stay apart if the other one
+  was busy just then.
 - When one of your computers is missing, Weave looks for it as soon as you open the app, copy something, or send it a file. On a Mac, copying
   does that only while another device is connected.
 - After a break that neither computer noticed, they find each other within 2 minutes, or within 10 if it took longer than half an hour. Before, they
@@ -25,6 +27,8 @@
   Both computers need this version for that. Weave says "Arrived" only then, and "Sent" to a phone or an older version, which do not say whether they
   saved a file.
 - If that folder is not there any more, "Show in folder" says so.
+- A folder also arrives when a file in it is only in a cloud drive and takes minutes to fetch. Before, the other computer gave up after 30 seconds, and the
+  folder was missing. Only the computer that sends needs this version for that.
 - When a computer goes in the middle of a file, you hear first that the file did not arrive, and then that the computer is not here any more. Before, it was
   often the other way round.
 - When the connection breaks off, for example because a laptop was closed, the missing files go on by themselves once the other computer is back, for up
@@ -48,6 +52,9 @@
 
 - In the top corners of a screen, where the button lies that closes a program, the pointer goes over less easily by accident: there a push has to last 0.4
   seconds instead of 0.15.
+- With GNOME 46 (Ubuntu 24.04), when a screen is unplugged while your pointer is on another computer, the question whether Weave may capture the input comes
+  about ten seconds after you move the mouse again, and not at once. The same after GNOME's own keys that end the capture (Super+Shift+Escape).
+- On GNOME 46 Weave no longer keeps a connection to the desktop for each time that you locked the screen.
 
 **When you type on another computer**
 
@@ -68,6 +75,24 @@
 - A window that you drag from another computer is let go when you let go of the button. With some window managers it was not, because they stop all other
   programs during a drag.
 
+**The same keys on a Mac and a PC**
+
+- Command+C copies on a PC, too, when you type there from a Mac, and Ctrl+C on a Mac from a PC. The switch for it is now on the page of each computer, and the
+  app offers it once, at the end of connecting. It is off until you want it. If you had "Swap Ctrl and Super" on, it stays on for each computer that you
+  have now. In a terminal: `deskweave allow <device> swap-control` in place of `deskweave kvm swap-control on`.
+- For this, paired computers tell each other whether they are a Mac. Others in the network do not hear it.
+
+**Connecting two computers**
+
+- Connecting no longer stays at "Waiting for you" when the other computer had answered a moment before.
+- If only the other computer knows where the two stand, the page of that computer says so here and offers to put it there. Before, your mouse could not go
+  over, and nothing said why. This is so for computers that you placed on one side only, before 0.2.3.
+- After you move a computer, the app no longer says for a moment that the two do not agree.
+
+**Smaller on Linux**
+
+- The service of Weave on Linux is 400 KB smaller, a twelfth of its size. Nothing is missing.
+
 ## 0.2.3
 
 **The sign for sharing, and the questions of your desktop**
@@ -79,6 +104,11 @@
 - GNOME and KDE ask whether Weave may capture the input only when a computer is connected that stands at an edge. After a lock with GNOME up to 50 the
   question comes when the screen is unlocked again.
 - With GNOME 46, changing the keyboard layout while Weave runs brings no new question of GNOME, also with four layouts or more.
+- On Linux: if you closed that question or said no, a message says why the mouse stays, at most once after each start of Weave. It says that a click helps. That, or the
+  line "The mouse stays here. Ask again" in the menu of the icon, brings the question back. Before, only the open app said it.
+- On Linux: the icon of Weave stands beside all its messages. Before, GNOME showed a grey sign there. A click on a message that has nothing of its own to
+  do opens Weave with GNOME.
+- The page of a computer that is not here says "It connects by itself when Weave runs there", as it may be on without Weave.
 
 **Which computer went, and which is back**
 

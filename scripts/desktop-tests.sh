@@ -3,12 +3,15 @@
 # The groups run side by side; each one's output is printed when all are done.
 set -euo pipefail
 
+command -v labwc > /dev/null || { echo "error: labwc is missing" >&2; exit 1; }
+
 OUT="$(mktemp -d /tmp/dw-desktop.XXXXXX)"
 chmod 700 "$OUT"
 SWAY_PID=""
 cleanup() {
   if [[ -n "$SWAY_PID" ]]; then
-    kill "$SWAY_PID" 2>/dev/null || true
+    # While it starts, sway misses a kinder signal, and then this waits forever.
+    kill -KILL "$SWAY_PID" 2>/dev/null || true
     wait "$SWAY_PID" 2>/dev/null || true
   fi
   rm -rf "$OUT"
@@ -44,7 +47,6 @@ fi
 mkdir -p -m 1777 /tmp/.X11-unix
 
 # The tests that need no swaymsg run on labwc, too, which has the name of sway for them.
-command -v labwc > /dev/null || { echo "error: labwc is missing" >&2; exit 1; }
 mkdir -p "${OUT}/labwc/config"
 printf '#!/bin/sh\n[ "$1" = --version ] && exec labwc --version\nexec labwc -C %s\n' "${OUT}/labwc/config" > "${OUT}/labwc/sway"
 chmod 755 "${OUT}/labwc/sway"

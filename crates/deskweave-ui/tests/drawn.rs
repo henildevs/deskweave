@@ -392,13 +392,19 @@ fn both_halves_are_equal() {
             let c = open(name, Theme::Light, size);
             let one = |id: &str| Rect::of(&c.by_id(id)[0]);
             let (a, b) = (one("Pair::left-art"), one("Pair::right-art"));
+            // Its two switches need some of that place in the lowest one, and on a Mac the way back has two lines.
+            let lowest = if name == "worked" && c.h < 500.0 {
+                55.0
+            } else {
+                95.0
+            };
             assert!(
                 a.x == 0.0 && near(a.right, c.w / 2.0) && a.right == b.x && near(b.right, c.w),
                 "{}",
                 c.what
             );
             assert!(
-                a.y == b.y && a.bottom == b.bottom && a.bottom - a.y >= 95.0,
+                a.y == b.y && a.bottom == b.bottom && a.bottom - a.y >= lowest,
                 "{}: pictures",
                 c.what
             );

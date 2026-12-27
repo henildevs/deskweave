@@ -85,6 +85,11 @@ pub enum FilesEvent {
         packet: Packet,
         /// When it came: before or after files were let go here.
         at: Instant,
+        /// The link that it came on says that the sender waits until a file is saved. That link can be gone when somebody
+        /// looks at the packet.
+        is_awaited: bool,
+        /// And that it names the job of a file, and its place there.
+        has_job: bool,
     },
     /// The device may not send us files any more, or not get any. Also when it is unpaired.
     NotAllowed {
@@ -442,7 +447,10 @@ impl Registry {
             types.any(|t| device.incoming_capabilities.contains(*t))
         };
         let words = features::WORDS.iter().filter(|w| {
-            w.features.iter().any(|id| ids.contains(id)) && !w.features.iter().any(takes)
+            // Nothing is sent for that one.
+            w.word != features::SWAP_CONTROL
+                && w.features.iter().any(|id| ids.contains(id))
+                && !w.features.iter().any(takes)
         });
         words.map(|w| w.word).collect()
     }
@@ -640,7 +648,7 @@ impl Registry {
         }
         if !meta.incoming_capabilities.contains(packet::TYPE_COLOUR) {
             // It went back to an older version, so what it told once holds no more.
-            self.set_own_colour(&meta.id, None);
+            self.set_own_colour(&meta.id, None, None);
         }
 
         let entry = self
@@ -947,6 +955,8 @@ impl Registry {
                             label: None,
                             colour: None,
                             own_colour: None,
+                            is_mac: None,
+                            own_keys: true,
                             last_seen: None,
                             follows,
                         };
@@ -1164,11 +1174,16 @@ impl Registry {
             | packet::TYPE_FOLDER
             | packet::TYPE_REST => {
                 if let (Some(tx), Some(peer_ip)) = (&self.files_tx, peer_ip) {
+                    let device = self.devices.get(device_id);
+                    let lists =
+                        |name| device.is_some_and(|d| d.outgoing_capabilities.contains(name));
                     let _ = tx.send(FilesEvent::Packet {
                         device_id: device_id.to_owned(),
                         peer_ip,
                         packet: pkt,
                         at: Instant::now(),
+                        is_awaited: lists(packet::TYPE_SAVED),
+                        has_job: lists(packet::TYPE_REST),
                     });
                 } else {
                     debug!("files: ignoring a packet from {device_id}, files are off");
@@ -1212,7 +1227,9 @@ impl Registry {
             debug!("ignoring a colour from {device_id} that we do not know");
             return;
         };
-        let is_new = |device: &TrustedDevice| device.own_colour != Some(own);
+        let is_mac = pkt.body.get("mac").and_then(Value::as_bool);
+        let now = (Some(own), is_mac);
+        let is_new = |device: &TrustedDevice| (device.own_colour, device.is_mac) != now;
         if !self.trust.get(device_id).is_some_and(is_new) {
             return;
         }
@@ -1223,7 +1240,7 @@ impl Registry {
             debug!("ignoring a colour from {device_id}: too many");
             return;
         }
-        self.set_own_colour(device_id, Some(own));
+        self.set_own_colour(device_id, Some(own), is_mac);
         // It may have dropped ours, before its user said yes. What is not new gets no answer, so this ends.
         self.tell_colour(device_id);
     }
@@ -1251,12 +1268,15 @@ impl Registry {
     }
 
     /// Keeps what a paired device told, or that it tells none.
-    fn set_own_colour(&mut self, device_id: &str, own: Option<Colour>) {
+    fn set_own_colour(&mut self, device_id: &str, own: Option<Colour>, is_mac: Option<bool>) {
         let device = self.trust.get(device_id);
-        let Some(mut device) = device.filter(|d| d.own_colour != own).cloned() else {
+        let Some(mut device) = device
+            .filter(|d| (d.own_colour, d.is_mac) != (own, is_mac))
+            .cloned()
+        else {
             return;
         };
-        device.own_colour = own;
+        (device.own_colour, device.is_mac) = (own, is_mac);
         self.trust.remember(device);
         self.changes.mark(changes::DEVICES);
         self.coloured.notify_one();
@@ -1351,6 +1371,7 @@ impl Registry {
             if device.own_colour.is_some() {
                 entry["ownColour"] = json!(true);
             }
+            entry["mac"] = json!(device.is_mac);
             entry["pairedAt"] = json!(device.paired_at);
             entry["lastSeen"] = json!(device.last_seen);
         }
@@ -1625,13 +1646,16 @@ mod tests {
 
     /// Every type of every feature, both ways: with all other features it does not pass, and with
     /// only its own one it does. A new feature is in here by itself. Only `drag` sends what one that it
-    /// needs may send as well, so it looks at its own right in `Files::send_dragged`.
+    /// needs may send as well, so it looks at its own right in `Files::send_dragged`. `swap-control` lets nothing pass: it
+    /// is only about our keys.
     #[tokio::test(flavor = "current_thread")]
     async fn nothing_passes_that_is_not_allowed() {
         // Notifications ask the phone again from a task.
         let local = tokio::task::LocalSet::new();
         let _in_it = local.enter();
-        for feature in FEATURES.iter().filter(|f| f.built && !f.global) {
+        let has_types =
+            |f: &&features::Feature| f.built && !f.global && f.id != features::SWAP_CONTROL;
+        for feature in FEATURES.iter().filter(has_types) {
             let id = feature.id;
             assert!(
                 !feature.incoming.is_empty() || !feature.outgoing.is_empty(),
@@ -1756,6 +1780,31 @@ mod tests {
         }
     }
 
+    /// The module looks at the announcement when the link is gone already.
+    #[cfg(feature = "files")]
+    #[test]
+    fn an_announcement_says_itself_what_its_sender_can_do() {
+        let (saved, rest) = (packet::TYPE_SAVED, packet::TYPE_REST);
+        for lists in [vec![], vec![saved], vec![saved, rest]] {
+            let sends = lists.iter().map(|&name| name.to_owned()).collect();
+            let mut probe = Probe::that_sends(sends, &[features::FILES_RECEIVE]);
+            let link = probe.registry.devices[ID].link.as_ref().expect("a link").id;
+            let packet = Packet::new(packet::TYPE_SHARE, serde_json::Map::new());
+            probe.registry.handle_packet(ID, link, packet, None);
+            probe.registry.remove_link(ID, link);
+            let says = std::iter::from_fn(|| probe.files.try_recv().ok()).find_map(|e| match e {
+                FilesEvent::Packet {
+                    is_awaited,
+                    has_job,
+                    ..
+                } => Some((is_awaited, has_job)),
+                _ => None,
+            });
+            let can = (lists.contains(&saved), lists.contains(&rest));
+            assert_eq!(says, Some(can), "{lists:?}");
+        }
+    }
+
     /// Its packets may wait in the queue of the module, so that must know it at once.
     #[cfg(feature = "kvm")]
     #[test]
@@ -1857,6 +1906,8 @@ mod tests {
             label: None,
             colour: None,
             own_colour: None,
+            is_mac: None,
+            own_keys: true,
             last_seen: None,
             follows: false,
         };

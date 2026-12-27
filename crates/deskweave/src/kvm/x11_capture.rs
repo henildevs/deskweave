@@ -114,7 +114,7 @@ async fn kde_locks() {
         let mut bus = connect(&bus_path()?).await?;
         let rule = "type='signal',interface='org.kde.screensaver',member='AboutToLock'";
         let rule = to_bus("AddMatch", &rule).map_err(|_| "no message")?;
-        send(&bus, &rule).await?;
+        send(&bus.to, &rule).await?;
         while next(&mut bus)
             .await?
             .header()
