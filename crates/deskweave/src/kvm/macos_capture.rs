@@ -11,13 +11,14 @@
 use std::ffi::{CStr, c_void};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use core_foundation::base::TCFType;
 use core_foundation::boolean::CFBoolean;
-use core_foundation::mach_port::{CFMachPort, CFMachPortInvalidate, CFMachPortRef};
+use core_foundation::mach_port::{
+    CFMachPort, CFMachPortInvalidate, CFMachPortIsValid, CFMachPortRef,
+};
 use core_foundation::runloop::{
     CFRunLoop, CFRunLoopSource, CFRunLoopSourceContext, CFRunLoopSourceCreate,
     CFRunLoopSourceSignal, CFRunLoopWakeUp, kCFRunLoopDefaultMode,
@@ -37,12 +38,12 @@ use super::mac_core::{Core, Input, MEDIA, Tap};
 use super::mac_events::by_place;
 use super::macos::{MARK, displays, is_iso, media_key, no_permission, pointer};
 use super::receiver::Edge;
-use super::service::wait_deadline;
 #[cfg(feature = "drag")]
 use super::{carry, mac_core::LEFT_DOWN, mac_drag};
 use crate::autorelease;
 use crate::features::Reason;
 use crate::mac_session::Session;
+use crate::task::wait_deadline;
 
 /// While driving: how often to look for what no event tells, such as the locked screen.
 const LOOK_EVERY: Duration = Duration::from_secs(2);
@@ -142,8 +143,6 @@ struct EventTap {
     /// A signal for the thread.
     end: CFRunLoopSource,
     run_loop: Arc<OnceLock<CFRunLoop>>,
-    /// Ends when the thread has turned the tap off.
-    turned_off: Option<Receiver<()>>,
 }
 
 /// All may be made on one thread and used on another.
@@ -197,14 +196,12 @@ impl EventTap {
         let end = unsafe {
             CFRunLoopSource::wrap_under_create_rule(CFRunLoopSourceCreate(null(), 0, &mut stop))
         };
-        let (is_on, turned_off) = channel::<()>();
         let tap = Self {
             kind,
             listener: Arc::clone(&listener),
             port,
             end,
             run_loop: Arc::default(),
-            turned_off: Some(turned_off),
         };
         let parts = Parts(tap.port.clone(), source, tap.end.clone());
         let run_loop = Arc::clone(&tap.run_loop);
@@ -226,7 +223,6 @@ impl EventTap {
                 // its source has to stay: else macOS loses the event that is on its way to us.
                 // SAFETY: the port is alive.
                 unsafe { CGEventTapEnable(port.as_concrete_TypeRef(), false) };
-                drop(is_on);
                 // If macOS says that the permission is gone, the tap goes at once. It may go on saying that we have it, so
                 // this is not certain. What counts is that the tap is off by now.
                 if kind == Tap::Keep && no_permission().is_none() {
@@ -250,17 +246,18 @@ impl EventTap {
     }
 
     /// The daemon does not wait for it, and it needs no runtime: a tap also ends when the daemon does.
-    fn turn_off_if_it_hangs(&mut self) {
-        let (port, turned_off) = (Port(self.port.clone()), self.turned_off.take());
+    fn turn_off_if_it_hangs(&self) {
+        let port = Port(self.port.clone());
         let wait = move || {
-            let port = { port };
-            let hangs = |turned_off: Receiver<()>| {
-                turned_off.recv_timeout(TURN_OFF_WAIT) == Err(RecvTimeoutError::Timeout)
-            };
-            if turned_off.is_some_and(hangs) {
-                // An event on its way may be lost now. That is better than no key at all.
-                // SAFETY: `port` keeps it, and this may be called from any thread.
-                unsafe { CGEventTapEnable(port.0.as_concrete_TypeRef(), false) };
+            let port = { port }.0;
+            std::thread::sleep(TURN_OFF_WAIT);
+            // Most of the time it is off already, and this changes nothing. Else an event on its way may be lost now. That is
+            // better than no key at all. After its end the number of the port may belong to another one.
+            // SAFETY: `port` keeps it, and both may be called from any thread.
+            unsafe {
+                if CFMachPortIsValid(port.as_concrete_TypeRef()) != 0 {
+                    CGEventTapEnable(port.as_concrete_TypeRef(), false);
+                }
             }
         };
         let thread = std::thread::Builder::new()
@@ -830,8 +827,7 @@ mod tests {
             return;
         };
         let mut took = Vec::new();
-        // GitHub's Macs stand still for longer than this at times.
-        for _ in 0..3 {
+        for _ in 0..10 {
             capture.start().map_err(|e| e.text).expect("start");
             capture.stop(Edge::Right, 0.5);
             let shared = Arc::clone(&capture.shared);
@@ -843,17 +839,23 @@ mod tests {
             while !is_down(0x00) && home.elapsed() < Duration::from_secs(5) {
                 press(0x00, true);
             }
-            took.push(home.elapsed());
+            let after = home.elapsed();
             drop(core);
             // What still waits in the tap passes first.
             std::thread::sleep(Duration::from_millis(200));
             press(0x00, false);
             assert!(becomes(0x00, false), "it stays down");
-            if took.last().is_some_and(|took| *took < SOON) {
-                return;
+            // Sooner nobody turns it off: then its thread did not hang, as the motion had passed.
+            if after >= TURN_OFF_WAIT {
+                took.push(after);
+            }
+            // GitHub's Macs stand still for longer than this at times.
+            if took.len() == 3 || took.last().is_some_and(|took| *took < SOON) {
+                break;
             }
         }
-        panic!("no key for {took:?}");
+        let last = took.last();
+        assert!(last.is_some_and(|last| *last < SOON), "no key for {took:?}");
     }
 
     /// The same as with the key that waits, wherever it is on its way through macOS.

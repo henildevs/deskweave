@@ -595,6 +595,9 @@ jobs:
       - run: cargo test --test clipboard --locked -- --nocapture --test-threads=1
         env:
           DESKWEAVE_TEST_CLIPBOARD: "macos"
+      - run: cargo test --lib --locked -- --nocapture --test-threads=1 kvm::macos_capture
+        env:
+          DESKWEAVE_TEST_KVM: "macos"
 
   # An older macOS, which says less about an icon in its menu bar. Like `macos-arm-tests`: only in a full run,
   # and it stores no builds.

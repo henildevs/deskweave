@@ -914,17 +914,8 @@ mod drag_tests {
         let mut registry = Registry::new(trust, &ours, Rc::default());
         let takes = [packet::TYPE_SHARE, packet::TYPE_FOLDER];
         let meta = LinkMeta {
-            id: PEER.to_owned(),
-            name: "Laptop".to_owned(),
-            device_type: "laptop".to_owned(),
-            protocol_version: 8,
-            cert_der: Vec::new(),
-            addr: "127.0.0.1:1716".parse().expect("address"),
-            ours: "127.0.0.1:1716".parse().expect("address"),
             incoming_capabilities: takes.map(str::to_owned).into(),
-            outgoing_capabilities: Default::default(),
-            listed: registry.capabilities_for(&[]),
-            lane_keys: None,
+            ..LinkMeta::example(PEER, registry.capabilities_for(&[]))
         };
         let (tx, link) = tokio::sync::mpsc::unbounded_channel();
         registry.add_link(meta, tx).expect("accepted");

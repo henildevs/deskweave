@@ -30,11 +30,11 @@ use super::crossing::{desktop, entry_point, in_top_corner, outer_edges, position
 use super::lane::{EventKind, ScrollAxis};
 use super::receiver::{Edge, ScreenRect};
 use super::remote_desktop::Token;
-use super::service::wait_deadline;
 use super::wayland_capture::{Input, Told};
 use crate::dbus::{self, BUS_NAME, Problem};
 use crate::features::Reason;
 use crate::task::spawn;
+use crate::task::wait_deadline;
 
 /// For each question that needs no answer of the user. The first one may have to start the portal.
 pub(super) const CALL: Duration = Duration::from_secs(10);

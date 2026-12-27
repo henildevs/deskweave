@@ -178,6 +178,7 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
      how often the pasteboard of drags has changed, not what is on it (plan 07c).
      When the pointer comes home, the thread of the tap that kept the input stays for one second beside
      the next one and lets pass what macOS still sends there, or a key would be lost.
+     A third one, `kvm-tap-off`, sleeps for 200 ms beside them and then turns that tap off, in case its thread hangs.
   2. None any more: on Linux no way of watching the edges needs a thread (plan 04g, step 2).
   3. While the files feature uses the disk, and for one second after, that work runs in tokio's
      blocking pool: at most one job at a time per transfer, two when sending.
