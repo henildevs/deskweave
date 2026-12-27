@@ -5,13 +5,13 @@
 //! No call into the system, so that it is tested on Linux, too. `macos.rs` posts the results.
 //! Key table, media keys, key flags and the double click: TwinDesk `KeyCodes.swift`, `Inject.swift`.
 
-use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use super::crossing::walk;
 use super::keys::{self, KEY_CAPS_LOCK};
 use super::lane::ScrollAxis;
 use super::receiver::ScreenRect;
+use crate::few::FewMap;
 
 /// evdev code, Mac key. Where two share a Mac key, the first is the one a Mac keyboard means.
 const KEYS: [(u16, u16); 122] = [
@@ -308,8 +308,8 @@ struct Click {
 /// What a real hand would hold and have done, for events that depend on it.
 #[derive(Debug, Default)]
 pub struct Hand {
-    buttons: BTreeSet<i64>,
-    modifiers: BTreeSet<u16>,
+    buttons: FewMap<i64, ()>,
+    modifiers: FewMap<u16, ()>,
     pub(super) caps_lock: bool,
     /// The last one of each button.
     clicks: [Option<Click>; 5],
@@ -341,7 +341,7 @@ impl Hand {
     pub fn flags(&self, post: &Post) -> u64 {
         let held = self
             .modifiers
-            .iter()
+            .keys()
             .filter_map(|code| modifier_flags(*code));
         let caps_lock = if self.caps_lock { FLAG_CAPS_LOCK } else { 0 };
         let of_key = match post {
@@ -370,7 +370,7 @@ impl Hand {
             whole(&mut self.motion.0) as i64,
             whole(&mut self.motion.1) as i64,
         );
-        let held = self.buttons.first();
+        let held = self.buttons.keys().next();
         Some(Post::Mouse {
             what: if held.is_some() {
                 Mouse::Dragged
@@ -417,8 +417,8 @@ impl Hand {
                 count,
             });
             self.last = button;
-            self.buttons.insert(button);
-        } else if !self.buttons.remove(&button) {
+            self.buttons.set(button, true);
+        } else if !self.buttons.set(button, false) {
             return None;
         }
         Some(Post::Mouse {
@@ -447,11 +447,7 @@ impl Hand {
                 repeat: false,
             });
         }
-        let changed = if pressed {
-            self.modifiers.insert(code)
-        } else {
-            self.modifiers.remove(&code)
-        };
+        let changed = self.modifiers.set(code, pressed);
         changed.then_some(Post::Flags { key, down: pressed })
     }
 
@@ -496,6 +492,8 @@ impl Hand {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
 
     const LEFT: u16 = 272;

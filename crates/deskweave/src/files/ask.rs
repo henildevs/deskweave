@@ -6,7 +6,6 @@
 use std::time::{Duration, Instant};
 
 use log::info;
-use serde_json::json;
 use tokio::net::TcpStream;
 use tokio_rustls::server::TlsStream;
 
@@ -14,6 +13,7 @@ use super::rest::GO_ON;
 use super::send::{Link, gone};
 use super::{Files, Progress, Reason, What};
 use crate::devices::LinkMsg;
+use crate::json::json;
 use crate::packet::{self, Packet};
 
 /// So many times as long the pause gets while the device is there and does not answer: up to a minute.

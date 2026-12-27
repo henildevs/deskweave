@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use deskweave_core::ipc::{self, ErrorCode};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::app::AppState;
 use crate::features::{self, Refusal};
+use crate::json::json;
 
 /// The `notifications` command: changes one thing if asked to, and returns the list.
 pub async fn notifications_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal> {
