@@ -167,11 +167,11 @@ phone camera as webcam (v4l2loopback), phone mic and sound. Media runs in `deskw
 ## Screens and sound between computers
 
 ### 11 Screen sharing and remote screen
-The `deskweave-media` process: capture, hardware H.264, `str0m`, the viewer window, control
-of the remote screen. The first version works in the local network only. Its plan must not rule out
+Seeing the screen of another computer, later also using it. Processes of their own, only while somebody
+looks. The first version works in the local network only. Its plan must not rule out
 connections over the internet later: it does not take for granted that both computers are in the same
 network, or that a device is known by its local address. Building anything for the internet, such as a
-server, is not part of it.
+server, is not part of it. Plan: [11-screen.md](11-screen.md).
 - Behaviour: `linux/pcscreen.js`, `linux/screen.js`, `linux/monitor*.js`, `linux/peer.js`
 - Tests: `screencodec.js`, `hevc-h264.test.js`, `hw-encoder.js`, `screen-pick.js`,
   `screen-ch.test.js`, `screen-viewers.test.js`, `viewer-metrics.js`,
