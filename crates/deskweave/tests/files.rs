@@ -3815,15 +3815,17 @@ fn a_folder_of_many_short_waits_arrives() {
 #[test]
 fn a_sender_that_stood_still_goes_on_or_says_so() {
     let limit = ("DESKWEAVE_PAYLOAD_TIMEOUT_MS", "3000");
-    let slow = ("DESKWEAVE_DISK_DELAY_MS", "13");
+    // Not many short waits: a Mac makes 45 ms of 13, and to count the folder must not take longer than the limit.
+    let slow = ("DESKWEAVE_DISK_CLOUD_MS", "2500");
     let busy = ("DESKWEAVE_FILES_FOLDER_WAIT_MS", "300");
     for there in [&[busy][..], &[busy, limit]] {
         let [a, b] = two_different_computers(&[slow, limit], there);
-        let folder = many_files(&a.tmp.path().join("many"), 150, &[b'1'; 20_000]);
+        let folder = many_files(&a.tmp.path().join("cloud"), 2, b"1");
         thread::scope(|scope| {
             let sending = scope.spawn(|| a.run_cli(&["send", &b.device_id, &folder]));
-            wait_until("some of it is sent", || {
-                newest(&a)["bytesDone"].as_u64() > Some(1_500_000)
+            // The first sign has gone out then, and an answer has come: busy.
+            wait_until("it reads the second one", || {
+                newest(&a)["bytesDone"].as_u64() > Some(0)
             });
             signal(&a, "-STOP");
             thread::sleep(Duration::from_secs(5));
