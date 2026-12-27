@@ -170,7 +170,7 @@ export component Pressable inherits Rectangle {
         focus-gained => { self.ensure-visible(ScrollBehavior.instant); }
         key-pressed(event) => {
             if (event.text == Key.Return || event.text == Key.Space) {
-                if (!event.repeat && !Do.wait) {
+                if (!event.repeat && !Do.wait && (Do.calm || !root.over)) {
                     root.clicked();
                     if (root.once) { Do.downs += 1; }
                 }

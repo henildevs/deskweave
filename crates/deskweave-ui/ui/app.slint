@@ -95,9 +95,18 @@ export component App inherits Window {
     property <int> downs: Do.downs;
     changed downs => { keys.focus(); }
     rest := Timer { interval: 500ms; running: Do.wait; triggered => { Do.wait = false; } }
+    property <bool> types;
+    typing := Timer { interval: 1s; running: root.types; triggered => { root.types = false; } }
 
     keys := FocusScope {
         focus-on-tab-navigation: false;
+        // Before anything else hears it: letters, Tab, and a held key that repeats.
+        capture-key-pressed(event) => {
+            Do.calm = !root.types;
+            root.types = true;
+            typing.restart();
+            reject
+        }
         key-pressed(event) => {
             // The last answer is the careful one.
             if (event.text == Key.Escape && root.question != "") {

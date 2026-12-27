@@ -119,6 +119,8 @@ export global Drag {
 export global Do {
     // The page has just turned: what is pressed now was meant for the one before.
     in-out property <bool> wait;
+    // No other key came in the second before this one. Who types when a question comes up has not read it.
+    in-out property <bool> calm;
     // A question stands over the page. Until it is answered the keyboard reaches nothing else.
     in-out property <bool> asks;
     in-out property <int> turns;
