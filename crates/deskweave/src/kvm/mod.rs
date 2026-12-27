@@ -64,7 +64,6 @@ pub mod x11_capture;
 mod x_drag;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
@@ -78,6 +77,7 @@ use tokio::sync::{Notify, oneshot, watch};
 use crate::changes::{self, Changes};
 use crate::devices::{LinkMsg, Ways};
 use crate::features::Reason;
+use crate::few::FewMap;
 use crate::identity::KvmConfig;
 use crate::packet::{self, Packet};
 
@@ -547,7 +547,7 @@ pub struct KvmManager {
     ctl_tx: UnboundedSender<KvmCtl>,
     pub lane_socket: Option<Rc<UdpSocket>>,
     lane_port: u16,
-    peers: HashMap<String, PeerState>,
+    peers: FewMap<String, PeerState>,
     sending: Sending,
     changes: Changes,
     /// Told whether another computer drives this one.
@@ -590,7 +590,7 @@ impl KvmManager {
             ctl_tx,
             lane_socket: None,
             lane_port: 0,
-            peers: HashMap::new(),
+            peers: FewMap::default(),
             sending: Sending::new(),
             changes,
             driven: watch::Sender::default(),

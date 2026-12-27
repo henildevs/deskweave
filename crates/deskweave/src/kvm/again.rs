@@ -511,12 +511,9 @@ impl KvmManager {
             };
             // Each only for the permission that is in use.
             let may = self.peers.iter().filter(|(id, peer)| {
-                is_active && peer.may_control()
-                    || is_open && peer.ways.takes_enter && is_placed(*id)
+                is_active && peer.may_control() || is_open && peer.ways.takes_enter && is_placed(id)
             });
-            let mut may: Vec<_> = may.map(|(id, _)| id.clone()).collect();
-            may.sort_unstable();
-            may
+            may.map(|(id, _)| id.clone()).collect::<Vec<_>>()
         });
         if *self.ready.borrow() != ready {
             self.ready.replace(ready);
@@ -1220,7 +1217,7 @@ mod tests {
             let (mut arrivals, mut known) = (Arrivals::new(AWAY, 0), None);
             let start = arrivals.now();
             let mut is_told = |home: &Home, second: u64| {
-                let is_here = home.rig.mgr.peers.contains_key(PEER);
+                let is_here = home.rig.mgr.peers.has(PEER);
                 let mut computers = [(PEER, "Mac", is_here, &mut known)].into_iter();
                 let lost = <(String, u64)>::default();
                 arrivals.look(start + second * 1000, &mut computers, &lost, &|_| false);

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::net::Ipv4Addr;
@@ -13,6 +12,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::colour::{self, Colour};
+use crate::few::FewMap;
 use crate::saving::{self, Saving, Turn};
 use crate::{fsutil, identity, packet, tls};
 
@@ -84,9 +84,9 @@ struct TrustRecord<'a> {
 
 pub struct TrustStore {
     dir: PathBuf,
-    devices: BTreeMap<String, TrustedDevice>,
+    devices: FewMap<String, TrustedDevice>,
     /// What each may use as soon as it is saved, and not before.
-    asked: BTreeMap<String, Vec<String>>,
+    asked: FewMap<String, Vec<String>>,
     /// A `last_seen` from then on is not on the disk yet.
     loaded_at: i64,
 }
@@ -100,7 +100,7 @@ impl TrustStore {
         let dir = data_dir.join("trusted");
         fsutil::ensure_private_dir(&dir)?;
 
-        let mut devices = BTreeMap::new();
+        let mut devices = FewMap::default();
         for entry in fs::read_dir(&dir)? {
             let entry = match entry {
                 Ok(e) => e,
@@ -209,7 +209,7 @@ impl TrustStore {
         Ok(Self {
             dir,
             devices,
-            asked: BTreeMap::new(),
+            asked: FewMap::default(),
             loaded_at: packet::now_secs(),
         })
     }
@@ -226,9 +226,10 @@ impl TrustStore {
     /// `None`: it is not paired.
     pub fn ask(&mut self, device_id: &str, ids: &[&str]) -> Option<Saving> {
         let device = self.devices.get(device_id)?;
-        let asked = self.asked.entry(device_id.to_owned()).or_default();
+        let mut asked = self.asked.remove(device_id).unwrap_or_default();
         asked.retain(|id| !ids.contains(&id.as_str()));
         asked.extend(ids.iter().map(|id| (*id).to_owned()));
+        self.asked.insert(device_id.to_owned(), asked);
         Some(self.write(device, Turn::First))
     }
 

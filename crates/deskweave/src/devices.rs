@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::rc::{Rc, Weak};
@@ -16,6 +16,7 @@ use tokio::sync::{Notify, oneshot, watch};
 use crate::changes::{self, Changes};
 use crate::colour::{self, Colour};
 use crate::features::{self, COMPUTERS, Features};
+use crate::few::FewMap;
 use crate::identity::Identity;
 #[cfg(feature = "kvm")]
 use crate::kvm::lane::RawLaneKeys;
@@ -244,7 +245,7 @@ pub async fn end_pairings(registry: Rc<RefCell<Registry>>) {
 }
 
 pub struct Registry {
-    pub devices: HashMap<String, DeviceEntry>,
+    pub devices: FewMap<String, DeviceEntry>,
     pub trust: TrustStore,
     pub changes: Changes,
     /// Whether another computer drives this one: the clipboard of a Mac is looked at more often then.
@@ -261,7 +262,7 @@ pub struct Registry {
     /// New pairings on their way to the disk, for [`end_pairings`].
     paired_tx: Option<UnboundedSender<NewPairing>>,
     /// The number of each of them that still counts: a device can be unpaired and paired again meanwhile.
-    new_pairings: HashMap<String, u64>,
+    new_pairings: FewMap<String, u64>,
     /// Gets each paired device that has ended its link, and where it was.
     ended_tx: Option<UnboundedSender<(String, SocketAddr, bool)>>,
     pub udp_ip_limiter: RateLimiter<IpAddr>,
@@ -306,7 +307,7 @@ fn local_ipv4(addr: SocketAddr) -> Option<Ipv4Addr> {
 
 impl Registry {
     pub fn new(trust: TrustStore, identity: &Identity, features: Rc<Features>) -> Self {
-        let mut devices = HashMap::new();
+        let mut devices = FewMap::default();
         for td in trust.iter() {
             devices.insert(
                 td.device_id.clone(),
@@ -350,7 +351,7 @@ impl Registry {
             placed: Rc::default(),
             pair_timer: Rc::default(),
             paired_tx: None,
-            new_pairings: HashMap::new(),
+            new_pairings: FewMap::default(),
             ended_tx: None,
             udp_ip_limiter: RateLimiter::new(),
             tcp_ip_limiter: RateLimiter::new(),
@@ -648,8 +649,7 @@ impl Registry {
 
         let entry = self
             .devices
-            .entry(meta.id.clone())
-            .or_insert_with(|| DeviceEntry {
+            .get_or_insert_with(meta.id.clone(), || DeviceEntry {
                 id: meta.id.clone(),
                 name: meta.name.clone(),
                 device_type: meta.device_type.clone(),

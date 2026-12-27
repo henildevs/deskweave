@@ -23,6 +23,7 @@ pub mod discovery;
 #[cfg(all(target_os = "linux", feature = "icon", feature = "drag"))]
 mod dropped;
 pub mod features;
+mod few;
 #[cfg(feature = "files")]
 pub mod files;
 #[cfg(all(not(target_os = "macos"), feature = "icon", feature = "files"))]

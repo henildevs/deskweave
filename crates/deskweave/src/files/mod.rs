@@ -20,7 +20,7 @@ mod send;
 mod windows;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::io;
 use std::net::IpAddr;
 use std::path::PathBuf;
@@ -41,6 +41,7 @@ use tokio_rustls::client::TlsStream;
 use crate::changes::{self, Changes};
 use crate::devices::FilesEvent;
 use crate::features::{self, Reason, Refusal};
+use crate::few::FewMap;
 use crate::identity::FilesConfig;
 use crate::link::{HANDSHAKE_TIMEOUT, LinkContext};
 use crate::memory::release_memory;
@@ -414,11 +415,11 @@ struct State {
     /// The oldest first.
     transfers: VecDeque<Transfer>,
     /// Those that send to us now.
-    devices: HashMap<String, Device>,
+    devices: FewMap<String, Device>,
     /// The one of each device, unless we could not fetch it. It may be announced again.
     last_offers: Vec<Offer>,
     /// The last one of each device, until its next job.
-    stopped: HashMap<String, Stopped>,
+    stopped: FewMap<String, Stopped>,
     /// Of each device that can go on after a break.
     last_jobs: Vec<LastJob>,
     /// What left the list before anybody was told, for each device and direction, and when its last job began.
@@ -955,7 +956,7 @@ pub struct Files {
     folder: RefCell<String>,
     state: RefCell<State>,
     /// So that a watcher hears of a batch that ends because its next file does not come.
-    batch_ends: RefCell<HashMap<String, Task<()>>>,
+    batch_ends: RefCell<FewMap<String, Task<()>>>,
     /// One for each direction.
     running: RefCell<[Option<Running>; 2]>,
     /// Listens to the devices while one of the two runs.
@@ -1125,9 +1126,9 @@ impl Files {
             #[cfg(all(not(target_os = "macos"), feature = "icon"))]
             state.forgotten.retain(|old| old.1 != direction);
             if direction == In {
-                state.devices = HashMap::new();
+                state.devices = FewMap::default();
                 state.last_offers = Vec::new();
-                state.stopped = HashMap::new();
+                state.stopped = FewMap::default();
                 state.last_jobs = Vec::new();
             }
         }
@@ -1378,8 +1379,7 @@ impl Files {
             connection: None,
             has_failed: Rc::default(),
         };
-        let device_state = state.devices.entry(device.to_owned());
-        let device_state = device_state.or_insert_with(|| {
+        let device_state = state.devices.get_or_insert_with(device.to_owned(), || {
             let worker = Rc::clone(self).work(device.to_owned(), guard);
             Device {
                 waiting: VecDeque::new(),
@@ -1736,7 +1736,7 @@ impl Files {
                     state.stopped.insert(device.clone(), Stopped { job, until });
                 }
                 // While something waits or moves, the last file is not here yet.
-                if state.devices.contains_key(&device) {
+                if state.devices.has(&device) {
                     let mut last = state.last_offers.iter_mut();
                     if let Some(last) = last.find(|last| last.device == device) {
                         last.is_cancelled = true;
