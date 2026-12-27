@@ -225,7 +225,9 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
 - **Who calls whom.** A call is an announcement to this one address, and 0.3 s later a TCP connection of ours (`call_device`), because a device
   that believes in a dead link does not listen to announcements, but a new link with the right key takes the place of the old one.
   When the link of a paired device broke, we call at once and after about 2, 14, 38, 62 and 74 s, until it is back (`LOST_CALLS`). When the
-  device ended it itself, or the link had lived for less than 2 s, our first call comes after 2 s. We also call who is missing when the app opens; when something is copied, the computers that may get it, but
+  device ended it itself, or the link had lived for less than 2 s, our first call comes after 2 s. When we ended it, because somebody changed
+  here what the device may do, we announce ourselves after 1.1 s, and the same calls follow until it is back: a device that has not noticed
+  the end yet does not listen, and a firewall here can stop its own calls. We also call who is missing when the app opens; when something is copied, the computers that may get it, but
   no phone (on a Mac only while another device is connected that gets the clipboard: macOS does not tell of a copy, and nobody
   looks for one then); and when a file is to go to a device, that one. At most every 5 s each. Otherwise nobody is called, and nothing runs on a clock, with one
   exception (`missing.rs`): a break in the middle of the network can be over without anybody noticing. So a computer whose link broke
