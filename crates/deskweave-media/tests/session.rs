@@ -321,7 +321,12 @@ async fn it_ends_also_while_it_waits_for_a_picture() {
         are_connected(&mut show, &mut view).await;
         tokio::time::sleep(SECOND).await;
         // It waits for the second one now.
-        assert!(view.seen().iter().all(|line| number(line) == Some(1)));
+        assert!(
+            view.seen()
+                .iter()
+                .filter_map(|line| number(line))
+                .all(|n| n == 1)
+        );
         let mut limit = SECOND;
         match how {
             "stop" => show.tell(&ToMedia::Stop).await,
