@@ -1,0 +1,12 @@
+[package]
+name = "deskweave-media"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+# 1.0.0 was two days old when this was chosen. This one has the repair of RUSTSEC-2026-0041.
+lz4_flex = { version = "=0.14.2", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
