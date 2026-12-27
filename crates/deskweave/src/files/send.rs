@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use deskweave_core::ipc::ErrorCode;
 use log::{info, warn};
@@ -19,6 +19,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{Mutex, mpsc};
 use tokio_rustls::server::TlsStream;
 
+use super::ask::{Going, IS_HERE};
 use super::disk::{self, Item, Source, Walk};
 use super::folder::is_too_big;
 use super::{BUFFER_BYTES, Files, Out, Progress, ReleaseMemory, Task, What, is_link, new_batch};
@@ -38,11 +39,37 @@ const MAX_FILES: usize = 10_000;
 const MAX_WAITING: usize = 16;
 /// A device may say this often that it is still busy, or it could keep a transfer for ever: that is more than a day.
 const MAX_BUSY: u32 = 10_000;
+/// So many bytes that were read stay here until more is. While a file in a cloud drive is fetched, they go out one by one: the
+/// other side gives up after 30 s without a byte.
+const KEPT: usize = 64;
+
+/// After this computer has stood still, a time can be over before anybody has looked at the network. A timer that begins
+/// only then ends after such a look. `yield_now` does not promise that: something else can wake the task.
+const A_LOOK: Duration = Duration::from_millis(1);
 
 /// What is read from the disk while it is sent.
-enum Content {
+pub(super) enum Content {
     File(Source),
     Folder(Walk),
+}
+
+impl Content {
+    /// Whether it is what the user has chosen. No file is ever put together from two moments. The folders are counted
+    /// again instead.
+    fn is_still(&self, item: &Item) -> bool {
+        match self {
+            Self::File(file) => (file.size, file.modified) == item.seen,
+            Self::Folder(_) => true,
+        }
+    }
+
+    /// Nobody knows that of a folder.
+    pub(super) fn size(&self) -> Option<u64> {
+        match self {
+            Self::File(file) => Some(file.size),
+            Self::Folder(_) => None,
+        }
+    }
 }
 
 /// A file whose end is sent, but the device has not said yet that it is saved.
@@ -53,7 +80,7 @@ struct Unsaved {
 }
 
 /// The link that was there when the device fetched it, if there was still one.
-type Link = Option<UnboundedSender<LinkMsg>>;
+pub(super) type Link = Option<UnboundedSender<LinkMsg>>;
 
 /// A batch that is being sent, or waits.
 pub(super) struct Sending {
@@ -102,8 +129,7 @@ impl Files {
         let is_known = items.iter().all(|item| item.folder.is_none());
         let batch = What::Files(new_batch(files, is_known.then_some(bytes)));
         let id = state.add(device, Out, Progress::Waiting, batch);
-        let task =
-            Rc::clone(self).send_batch(id, device.to_owned(), (items, bytes), turn.clone(), guard);
+        let task = Rc::clone(self).send_batch(id, device.to_owned(), items, turn.clone(), guard);
         if let Some(t) = state.transfers.back_mut() {
             let _task = Task::spawn(task);
             t.sending = Some(Sending { turn, _task });
@@ -174,7 +200,7 @@ impl Files {
     }
 
     /// Where to send to, if this device may get files, and takes this kind of packet now.
-    fn target(&self, device: &str, packet_type: &str) -> Result<OfferTarget, Refusal> {
+    pub(super) fn target(&self, device: &str, packet_type: &str) -> Result<OfferTarget, Refusal> {
         let refusal = |code, msg: &str| Refusal(code, msg.to_owned(), None);
         let registry = self.ctx.registry.borrow();
         let entry = registry.devices.get(device);
@@ -212,29 +238,19 @@ impl Files {
         self: Rc<Self>,
         id: u64,
         device: String,
-        items: (Vec<Item>, u64),
+        items: Vec<Item>,
         turn: Rc<Mutex<()>>,
         guard: mpsc::Sender<()>,
     ) {
         let _release = ReleaseMemory;
-        let (items, bytes) = items; // an argument would outlive the guard
+        let mut items = items; // an argument would outlive the guard
         let _turn = turn.lock().await;
         for t in &mut self.state.borrow_mut().transfers {
             if t.id == id {
                 t.progress = Progress::Running;
             }
         }
-        let mut unsaved = None;
-        let sending = self.send_files(id, &device, items, bytes, &mut unsaved, &guard);
-        let result = sending.await;
-        if result.is_err() {
-            // The one before it may still arrive. Then it counts. The error stays that of this one.
-            let name = self.state.borrow_mut().batch(id).map(|b| b.name.clone());
-            let _ = self.is_answered(id, &mut unsaved).await;
-            if let (Some(name), Some(batch)) = (name, self.state.borrow_mut().batch(id)) {
-                batch.name = name;
-            }
-        }
+        let result = self.send_all(id, &device, &mut items, &guard).await;
         let mut state = self.state.borrow_mut();
         match result {
             Ok(()) => {
@@ -243,6 +259,7 @@ impl Files {
             }
             Err(e) => {
                 warn!("files: transfer {id} to {device} failed: {}", e.text);
+                self.say_over(&device);
                 let name = state.batch(id).and_then(|batch| batch.name.take());
                 let Reason { text, why } = e;
                 let text = match name {
@@ -254,53 +271,95 @@ impl Files {
         }
     }
 
-    /// `bytes` are those of the files. What the folders have is counted first.
-    async fn send_files(
+    /// Until all files are there, or it cannot go on.
+    async fn send_all(
         &self,
         id: u64,
         device: &str,
-        mut items: Vec<Item>,
-        mut bytes: u64,
-        unsaved: &mut Option<Unsaved>,
+        items: &mut [Item],
         guard: &mpsc::Sender<()>,
     ) -> Result<(), Reason> {
-        let files = items.len();
-        // All of them before the first packet: it needs the sum, and a long pause between two items
-        // ends the batch on the other side.
-        for item in &mut items {
-            if item.folder.is_some() {
+        let mut job = Going::default();
+        loop {
+            let done = self.arrived(id);
+            let is_new = job.breaks == 0;
+            // All of them before the first packet: it needs the sum, and a long pause between two items
+            // ends the batch on the other side.
+            let counts = std::mem::take(&mut job.counts);
+            for item in items[done..].iter_mut().filter(|i| i.folder.is_some()) {
+                if !is_new {
+                    if counts {
+                        self.is_unchanged(id, item, &job, guard).await?;
+                    }
+                    continue;
+                }
                 let counted = self.count(id, item, guard).await?;
-                bytes = bytes.saturating_add(counted.1);
                 item.folder = Some(counted);
                 if let Some(batch) = self.state.borrow_mut().batch(id) {
                     batch.folders.push(counted.1);
                     batch.sent_folders += 1;
                 }
             }
+            if let Some(batch) = self.state.borrow_mut().batch(id) {
+                batch.bytes = Some(disk::bytes_of(items));
+            }
+            let mut unsaved = None;
+            let sending = self.send_files(id, device, items, done, &mut job, &mut unsaved, guard);
+            let Err(e) = sending.await else {
+                return Ok(());
+            };
+            // The one before it may still arrive. Then it counts. The error stays that of this one.
+            let name = self.state.borrow_mut().batch(id).map(|b| b.name.clone());
+            let _ = self.is_answered(id, &mut unsaved).await;
+            if let (Some(name), Some(batch)) = (name, self.state.borrow_mut().batch(id)) {
+                batch.name = name;
+            }
+            if e.why != Some(IS_HERE) {
+                self.wait_to_ask(id, device, &mut job, e).await?;
+            }
         }
-        if let Some(batch) = self.state.borrow_mut().batch(id) {
-            batch.bytes = Some(bytes);
-        }
+    }
+
+    /// Those that have not arrived yet. After a break it asks first whether they may come.
+    #[allow(clippy::too_many_arguments)] // it is one step of `send_all`
+    async fn send_files(
+        &self,
+        id: u64,
+        device: &str,
+        items: &[Item],
+        done: usize,
+        job: &mut Going,
+        unsaved: &mut Option<Unsaved>,
+        guard: &mpsc::Sender<()>,
+    ) -> Result<(), Reason> {
+        let (there, items) = items.split_at(done);
+        self.begin_after(id, there);
         let mut buffer = Vec::with_capacity(BUFFER_BYTES);
         if let Some(first) = items.first() {
             self.now_at(id, first.name());
         }
-        let mut items = items.into_iter();
+        let (rest, mut place) = (items, done);
+        let mut items = items.iter();
         let mut next = open_next(&mut items, guard).await;
         let mut is_first = true;
         let mut empty_link: Option<mpsc::UnboundedSender<LinkMsg>> = None;
         while let Some((item, content)) = next {
             self.now_at(id, item.name());
             let content = content.map_err(cannot_read)?;
+            if job.breaks > 0 && !content.is_still(item) {
+                return Err(changed());
+            }
             // Nobody says that an empty file has arrived. Only the fetching of the next one shows it, if both were
             // announced on the same link. So the next one fails with that link.
             let may_repeat = empty_link.is_none();
             if !std::mem::take(&mut is_first) && may_repeat {
-                self.wait_for_link(device).await;
+                self.wait_for_link(device, self.link_wait).await;
             }
-            let packet = offer(&item, &content, (files, bytes));
+            let mut packet = offer(item, &content, rest);
             let is_folder = item.folder.is_some();
             let is_awaited = !is_folder && self.target(device, packet::TYPE_SAVED).is_ok();
+            self.mark(device, &mut packet, place, job, is_folder || is_awaited)?;
+            place += 1;
             let is_empty = !is_awaited && matches!(&content, Content::File(f) if f.size == 0);
             let wait = match is_folder {
                 true => self.folder_wait,
@@ -310,6 +369,7 @@ impl Files {
             // the next one is open before this one ends.
             let following = items.as_slice().first().map(Item::name);
             let mut opening = pin!(open_next(&mut items, guard));
+            let mut skipped = 0;
             let opened;
             if is_empty {
                 opened = Ok(opening.as_mut().await);
@@ -322,13 +382,20 @@ impl Files {
             } else {
                 // Since the empty file nothing was awaited, so it is still the same link.
                 empty_link = None;
-                let to = (device, may_repeat);
-                let content = self.send_content(id, to, packet, content, buffer, wait, guard);
+                let content = async {
+                    let size = content.size();
+                    let fetched = self.fetched(device, packet, size, may_repeat).await;
+                    let (mut stream, link) = fetched?;
+                    self.may_go_on(id, &mut stream, &link, job).await?;
+                    self.is_unchanged(id, item, job, guard).await?;
+                    let sent = self.send_content(id, stream, content, buffer, wait, guard);
+                    Ok((sent.await?, link))
+                };
                 // The answer to the one before it comes meanwhile: to wait for it first would cost a way
                 // there and back for each file. But never are two of them open.
                 let before = self.is_answered(id, unsaved);
                 let (mut stream, link);
-                ((), (stream, buffer, link)) = tokio::try_join!(before, content)?;
+                ((), ((stream, buffer, skipped), link)) = tokio::try_join!(before, content)?;
                 self.set_unanswered(id, !is_folder);
                 // But a file from a cloud drive can need minutes. Then this one ends first.
                 let soon = self.limits.timeout / ENDS_FIRST;
@@ -359,6 +426,7 @@ impl Files {
             if let (false, Some(batch)) = (is_awaited, self.state.borrow_mut().batch(id)) {
                 batch.files_done += 1;
                 batch.is_confirmed &= is_folder;
+                batch.skipped += skipped;
                 batch.is_unanswered = false;
             }
             next = match opened {
@@ -383,15 +451,36 @@ impl Files {
             return Ok(());
         };
         let answer = self.is_saved(&mut file.stream, &file.link).await;
-        self.set_unanswered(id, false);
         if let (Err(_), Some(file)) = (&answer, unsaved.take()) {
             self.now_at(id, file.name);
         }
+        // Without an answer nobody knows, also while it waits for the device.
         answer?;
-        if let Some(batch) = self.state.borrow_mut().batch(id) {
-            batch.files_done += 1;
-        }
+        self.set_unanswered(id, false);
+        self.count_one(id);
         Ok(())
+    }
+
+    /// After a break a folder is sent only with the sums that it had when it was counted first. Also right before its
+    /// content goes out, as the device decides when that is. A file is compared when it is opened.
+    async fn is_unchanged(
+        &self,
+        id: u64,
+        item: &Item,
+        job: &Going,
+        guard: &mpsc::Sender<()>,
+    ) -> Result<(), Reason> {
+        match item.folder.filter(|_| job.breaks > 0) {
+            Some(before) if self.count(id, item, guard).await? != before => Err(changed()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Only these have arrived. What there was of the next one begins again.
+    fn begin_after(&self, id: u64, there: &[Item]) {
+        if let Some(batch) = self.state.borrow_mut().batch(id) {
+            batch.bytes_done = disk::bytes_of(there);
+        }
     }
 
     /// What the window shows, and what an error is about.
@@ -401,7 +490,7 @@ impl Files {
         }
     }
 
-    fn set_unanswered(&self, id: u64, is_unanswered: bool) {
+    pub(super) fn set_unanswered(&self, id: u64, is_unanswered: bool) {
         if let Some(batch) = self.state.borrow_mut().batch(id) {
             batch.is_unanswered = is_unanswered;
         }
@@ -414,7 +503,7 @@ impl Files {
     }
 
     /// How many files and folders are in this folder, and their bytes.
-    async fn count(
+    pub(super) async fn count(
         &self,
         id: u64,
         item: &Item,
@@ -443,31 +532,22 @@ impl Files {
         cannot_read(e)
     }
 
-    /// Sends one file or folder, but not yet the end of the stream. Dropping the stream instead tells the
-    /// device that the file is not complete.
-    #[allow(clippy::too_many_arguments)] // it is one step of `send_files`
-    async fn send_content(
+    /// Announces a file or folder, and waits until the device connects for it. `size`: that of a file.
+    pub(super) async fn fetched(
         &self,
-        id: u64,
-        (device, may_repeat): (&str, bool),
+        device: &str,
         packet: Packet,
-        mut content: Content,
-        mut buffer: Vec<u8>,
-        wait: Duration,
-        guard: &mpsc::Sender<()>,
-    ) -> Result<(TlsStream<TcpStream>, Vec<u8>, Link), Reason> {
+        size: Option<u64>,
+        may_repeat: bool,
+    ) -> Result<(TlsStream<TcpStream>, Link), Reason> {
         let packet_type = packet.packet_type.clone();
         let target = || self.target(device, &packet_type);
         let to = target().map_err(gone)?;
         let server_cfg = Arc::clone(&self.ctx.server_cfg);
-        let size = match &content {
-            Content::File(file) => Some(file.size),
-            Content::Folder(_) => None,
-        };
         let link = may_repeat.then_some((&*self.ctx.registry, device));
         let (limits, first) = (&self.limits, &self.first_port);
         let accept = payload::accept_peer(server_cfg, limits, to, packet, size, first, link);
-        let mut stream = accept.await.map_err(|e| match (e, target()) {
+        let stream = accept.await.map_err(|e| match (e, target()) {
             (PayloadError::Timeout, Err(refusal)) => gone(refusal),
             (PayloadError::Timeout, Ok(_)) => {
                 let what = if size.is_some() { "file" } else { "folder" };
@@ -490,10 +570,24 @@ impl Files {
             }
             (e, _) => Reason::new("broken_off", e.to_string()),
         })?;
-        let link = target().ok().map(|to| to.tx);
+        Ok((stream, target().ok().map(|to| to.tx)))
+    }
+
+    /// Sends one file or folder, but not yet the end of the stream. Dropping the stream instead tells the
+    /// device that the file is not complete.
+    async fn send_content(
+        &self,
+        id: u64,
+        mut stream: TlsStream<TcpStream>,
+        mut content: Content,
+        mut buffer: Vec<u8>,
+        wait: Duration,
+        guard: &mpsc::Sender<()>,
+    ) -> Result<(TlsStream<TcpStream>, Vec<u8>, u64), Reason> {
         if matches!(content, Content::Folder(_)) {
             may_take_long(&stream);
         }
+        let (mut kept, mut last_sent) = (Vec::with_capacity(KEPT), Instant::now());
         loop {
             let result;
             let read = move || {
@@ -503,16 +597,49 @@ impl Files {
                 };
                 Ok((buffer, content, result)) // in this order, as in `copy`
             };
-            (buffer, content, result) = disk::run(Some(guard.clone()), read).await?;
+            let mut read = pin!(disk::run(Some(guard.clone()), read));
+            (buffer, content, result) = loop {
+                // Many short reads in a row are silence, too.
+                let since = if kept.is_empty() {
+                    Instant::now()
+                } else {
+                    last_sent
+                };
+                let sign_at = since + self.limits.timeout / 2;
+                let read = tokio::time::timeout_at(sign_at.into(), read.as_mut()).await;
+                // The other side does not know why, so it is said here.
+                if last_sent.elapsed() >= self.limits.timeout && has_hung_up(&mut stream).await {
+                    let text =
+                        "it took too long to read this here, so the device gave up. Send it again.";
+                    return Err(Reason::new("timeout", text));
+                }
+                if let Ok(read) = read {
+                    break read?;
+                }
+                if !kept.is_empty() {
+                    in_time(wait, stream.write(&kept[..1])).await?;
+                    kept.remove(0);
+                    last_sent = Instant::now();
+                }
+            };
             let (in_files, is_last) = result.map_err(|e| match &content {
                 Content::File(_) => cannot_read(e),
                 Content::Folder(walk) => self.cannot_walk(id, walk, e),
             })?;
-            let mut rest = &buffer[..];
-            while !rest.is_empty() {
-                let sent = in_time(wait, stream.write(rest)).await?;
-                rest = &rest[sent..];
+            // These bytes and those that stayed before go out, but for the last ones.
+            let stays = if is_last { 0 } else { KEPT };
+            let out = (kept.len() + buffer.len()).saturating_sub(stays);
+            let old = out.min(kept.len());
+            let (new, later) = buffer.split_at(out - old);
+            for mut rest in [&kept[..old], new] {
+                while !rest.is_empty() {
+                    let sent = in_time(wait, stream.write(rest)).await?;
+                    rest = &rest[sent..];
+                    last_sent = Instant::now();
+                }
             }
+            kept.drain(..old);
+            kept.extend(later);
             // Not the records of a folder.
             if let Some(batch) = self.state.borrow_mut().batch(id) {
                 batch.bytes_done += in_files;
@@ -521,16 +648,30 @@ impl Files {
                 break;
             }
         }
-        if let (Content::Folder(walk), Some(batch)) = (&content, self.state.borrow_mut().batch(id))
-        {
-            batch.skipped += walk.skipped;
-        }
-        Ok((stream, buffer, link))
+        let skipped = match &content {
+            Content::Folder(walk) => walk.skipped,
+            Content::File(_) => 0,
+        };
+        Ok((stream, buffer, skipped))
     }
 
-    /// Waits until the device closes properly, which means: saved. Each byte before that means that it is
-    /// still busy, so the time begins again.
     async fn is_saved(&self, stream: &mut TlsStream<TcpStream>, link: &Link) -> Result<(), Reason> {
+        match self.answer(stream, link).await? {
+            None => Ok(()),
+            Some(_) => Err(Reason::new(
+                "broken_off",
+                "the device gave a strange answer",
+            )),
+        }
+    }
+
+    /// Waits until the device closes properly, which means: saved. Or it answers a question. A byte 0 before that
+    /// means that it is still busy, so the time begins again.
+    pub(super) async fn answer(
+        &self,
+        stream: &mut TlsStream<TcpStream>,
+        link: &Link,
+    ) -> Result<Option<u8>, Reason> {
         let mut busy = [0; 64];
         for _ in 0..MAX_BUSY {
             // This connection can outlive a short break of the link. But then a sign of life comes soon.
@@ -540,12 +681,19 @@ impl Files {
                 }
                 tokio::time::sleep(self.limits.timeout / 2).await;
             };
+            // This computer can stand still itself, for longer than that.
+            let is_over = async {
+                let _ = tokio::time::timeout(self.folder_wait, is_gone).await;
+                tokio::time::sleep(A_LOOK).await;
+            };
             let read = tokio::select! {
+                biased; // the answer first, if both are there
                 read = stream.read(&mut busy) => read,
-                _ = tokio::time::timeout(self.folder_wait, is_gone) => break,
+                () = is_over => break,
             };
             match read {
-                Ok(0) => return Ok(()),
+                Ok(0) => return Ok(None),
+                Ok(n) if busy[n - 1] != 0 => return Ok(Some(busy[n - 1])),
                 Ok(_) => {}
                 Err(_) => {
                     let text =
@@ -580,6 +728,13 @@ fn only_our_limit(socket: &socket2::SockRef<'_>) {
     }
 }
 
+/// Whether the device has closed it. It may have said before that it is busy.
+async fn has_hung_up(stream: &mut TlsStream<TcpStream>) -> bool {
+    let mut busy = [0; 64];
+    let is_over = async { while matches!(stream.read(&mut busy).await, Ok(1..)) {} };
+    tokio::time::timeout(A_LOOK, is_over).await.is_ok()
+}
+
 /// Fails if the device takes nothing for too long.
 async fn in_time<T>(wait: Duration, io: impl Future<Output = io::Result<T>>) -> Result<T, Reason> {
     match tokio::time::timeout(wait, io).await {
@@ -600,6 +755,10 @@ fn is_hung_up(e: &io::Error) -> bool {
     )
 }
 
+fn changed() -> Reason {
+    Reason::new("changed", "it has changed since it was chosen")
+}
+
 fn is_off() -> Refusal {
     Refusal(ErrorCode::BadState, "sending is off".to_owned(), None)
 }
@@ -610,13 +769,13 @@ fn not_connected() -> Refusal {
 }
 
 /// The device went away, or lost the right, while something was sent to it.
-fn gone(refusal: Refusal) -> Reason {
+pub(super) fn gone(refusal: Refusal) -> Reason {
     let why = refusal.2.filter(|why| *why != "not_connected");
     let why = why.unwrap_or("broken_off");
     Reason::new(why, refusal.1)
 }
 
-fn cannot_read(e: io::Error) -> Reason {
+pub(super) fn cannot_read(e: io::Error) -> Reason {
     let why = if is_too_big(&e) {
         "folder_too_big"
     } else {
@@ -625,8 +784,8 @@ fn cannot_read(e: io::Error) -> Reason {
     Reason::new(why, e.to_string())
 }
 
-/// What announces it, as one of so many files with so many bytes.
-fn offer(item: &Item, content: &Content, (files, bytes): (usize, u64)) -> Packet {
+/// What announces it, as one of these.
+pub(super) fn offer(item: &Item, content: &Content, all: &[Item]) -> Packet {
     let mut packet = match item.folder {
         None => share_packet(json!({ "filename": item.name() })),
         Some((entries, bytes)) => {
@@ -636,8 +795,8 @@ fn offer(item: &Item, content: &Content, (files, bytes): (usize, u64)) -> Packet
         }
     };
     let mut say = |key: &str, value| packet.body.insert(key.to_owned(), value);
-    say("numberOfFiles", json!(files));
-    say("totalPayloadSize", json!(bytes));
+    say("numberOfFiles", json!(all.len()));
+    say("totalPayloadSize", json!(disk::bytes_of(all)));
     if let Content::File(Source {
         modified: Some(ms), ..
     }) = content
@@ -658,20 +817,22 @@ fn send_packet(target: &OfferTarget, packet: Packet) -> Result<(), Refusal> {
 }
 
 /// The next file or folder, open.
-async fn open_next(
-    items: &mut std::vec::IntoIter<Item>,
+async fn open_next<'a>(
+    items: &mut std::slice::Iter<'a, Item>,
     guard: &mpsc::Sender<()>,
-) -> Option<(Item, io::Result<Content>)> {
+) -> Option<(&'a Item, io::Result<Content>)> {
     let item = items.next()?;
-    let content = if item.folder.is_some() {
-        open_walk(&item, guard).await.map(Content::Folder)
-    } else {
-        let (path, pool, held) = (item.path.clone(), Handle::current(), guard.clone());
-        let open = move || Source::open(&path, pool, held);
-        let file = disk::run(Some(guard.clone()), open).await;
-        file.map(Content::File)
-    };
-    Some((item, content))
+    Some((item, open(item, guard).await))
+}
+
+pub(super) async fn open(item: &Item, guard: &mpsc::Sender<()>) -> io::Result<Content> {
+    if item.folder.is_some() {
+        return open_walk(item, guard).await.map(Content::Folder);
+    }
+    let (path, pool, held) = (item.path.clone(), Handle::current(), guard.clone());
+    let open = move || Source::open(&path, pool, held);
+    let file = disk::run(Some(guard.clone()), open).await;
+    file.map(Content::File)
 }
 
 async fn open_walk(item: &Item, guard: &mpsc::Sender<()>) -> io::Result<Walk> {

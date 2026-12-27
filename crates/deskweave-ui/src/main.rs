@@ -975,7 +975,13 @@ impl Desk {
                 });
             }
             Act::Stop => {
-                if let Some(number) = answers::transfer(&self.all).map(|t| t["id"].clone()) {
+                // What only may come has its number. It is not the one that moves.
+                let waiting = of.parse::<u64>().ok().map(Value::from);
+                if waiting.is_some() {
+                    self.bar = None;
+                }
+                let moving = || answers::transfer(&self.all).map(|t| t["id"].clone());
+                if let Some(number) = waiting.or_else(moving) {
                     for sent in self
                         .sent
                         .iter_mut()
@@ -1080,10 +1086,6 @@ impl Desk {
             Act::Arrivals => {
                 let on = self.known().arrivals != Some(true);
                 self.set("settings", json!({ "arrivals": on }));
-            }
-            Act::SwapControl => {
-                let on = self.known().swap_control != Some(true);
-                self.set("kvm", json!({ "swapControl": on }));
             }
         }
     }
@@ -1379,13 +1381,6 @@ mod tests {
             ),
             (
                 &Open::Settings,
-                Act::SwapControl,
-                "",
-                "kvm",
-                json!({ "swapControl": true }),
-            ),
-            (
-                &Open::Settings,
                 Act::Folder,
                 "",
                 "files",
@@ -1410,23 +1405,19 @@ mod tests {
     }
 
     #[test]
-    fn what_is_on_is_turned_off() {
-        let mut desk = beside();
-        desk.open = Open::Settings;
-        desk.all["kvm"] = json!({ "receive": true, "swapControl": true });
-        desk.act(Act::SwapControl, "");
-        assert_eq!(desk.tried, [("kvm", json!({ "swapControl": false }))]);
-    }
-
-    #[test]
     fn a_switch_works_also_while_connecting() {
-        let mut desk = beside();
-        desk.open = Open::Pair(Step::What(other_one()));
-        desk.act(Act::Choice, "drag on");
-        let args = json!({ "id": "b", "features": ["drag"] });
-        assert_eq!(desk.tried, [("allow", args)]);
-        answer(&mut desk, Ok(json!({})));
-        assert!(matches!(desk.open, Open::Pair(Step::What(_))));
+        for (step, word) in [
+            (Step::What(other_one()), "drag"),
+            (Step::Worked(other_one()), "swap-control"),
+        ] {
+            let mut desk = beside();
+            desk.open = Open::Pair(step.clone());
+            desk.act(Act::Choice, &format!("{word} on"));
+            let args = json!({ "id": "b", "features": [word] });
+            assert_eq!(desk.tried, [("allow", args)]);
+            answer(&mut desk, Ok(json!({})));
+            assert!(desk.open == Open::Pair(step));
+        }
     }
 
     #[test]

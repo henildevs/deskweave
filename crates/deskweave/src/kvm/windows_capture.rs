@@ -748,6 +748,14 @@ fn middle() -> (i32, i32) {
     (metric(SM_CXSCREEN) / 2, metric(SM_CYSCREEN) / 2)
 }
 
+/// Windows has made the steps so much larger: the pointer stands on that screen.
+pub fn scale() -> f64 {
+    match super::windows::knows_scales() {
+        true => super::windows::scale_at(middle()),
+        false => 1.0,
+    }
+}
+
 fn is_on(key: u16) -> bool {
     // SAFETY: takes a number and only answers.
     unsafe { GetKeyState(key.into()) & 1 != 0 }

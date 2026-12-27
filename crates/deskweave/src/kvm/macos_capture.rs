@@ -857,6 +857,7 @@ mod tests {
         let Ok(Captured::Push {
             edge,
             position,
+            corner: false,
             held,
             ..
         }) = push

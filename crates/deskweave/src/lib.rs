@@ -7,6 +7,7 @@ mod app;
 mod arrivals;
 #[cfg(target_os = "macos")]
 mod autorelease;
+pub mod calls;
 pub mod changes;
 #[cfg(feature = "clipboard")]
 pub mod clipboard;
@@ -44,6 +45,7 @@ pub mod identity;
 pub mod kvm;
 pub mod limits;
 pub mod link;
+pub mod logger;
 #[cfg(not(windows))]
 mod login;
 #[cfg(windows)]

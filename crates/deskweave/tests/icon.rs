@@ -252,6 +252,92 @@ fn the_menu_turns_everything_off_and_on_again() {
     assert!(!paused());
 }
 
+/// The portal of a desktop that says no each time it is asked whether the mouse may go.
+#[cfg(feature = "kvm-portal")]
+struct SaysNo(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+#[cfg(feature = "kvm-portal")]
+#[zbus::interface(name = "org.freedesktop.portal.InputCapture")]
+impl SaysNo {
+    fn create_session(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] bus: &zbus::Connection,
+        _parent: &str,
+        _options: HashMap<String, OwnedValue>,
+    ) -> ObjectPath<'static> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let request = "/org/freedesktop/portal/desktop/request/1/weave";
+        let (bus, asks) = (bus.clone(), header.sender().expect("a name").to_owned());
+        tokio::spawn(async move {
+            tokio::time::sleep(A_MOMENT).await;
+            let no = (1_u32, HashMap::<&str, Value>::new());
+            let part = "org.freedesktop.portal.Request";
+            bus.emit_signal(Some(asks), request, part, "Response", &no)
+                .await
+                .expect("a no");
+        });
+        ObjectPath::from_static_str_unchecked(request)
+    }
+}
+
+/// One message for each start, and after it the line in the menu. Both ask again.
+#[cfg(feature = "kvm-portal")]
+#[test]
+fn a_no_of_the_desktop_is_told_once_and_a_click_asks_again() {
+    let desktop = Desktop::start(PLASMA);
+    desktop.knows("org.freedesktop.portal.Desktop");
+    let asked = std::sync::Arc::default();
+    let portal = SaysNo(std::sync::Arc::clone(&asked));
+    let asked = || asked.load(std::sync::atomic::Ordering::Relaxed);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let _portal = runtime.block_on(async {
+        zbus::connection::Builder::address(desktop.address().as_str())
+            .and_then(|b| b.serve_at("/org/freedesktop/portal/desktop", portal))
+            .and_then(|b| b.name("org.freedesktop.portal.Desktop"))
+            .expect("a portal")
+            .build()
+            .await
+            .expect("the bus")
+    });
+    let mut options = options(&desktop);
+    options.allow = &["control"];
+    options.env.push(("XDG_CURRENT_DESKTOP", "KDE".to_owned()));
+    options.wayland_display = Some("nowhere".to_owned());
+    let daemon = DaemonGuard::start(options);
+    let panel = Panel::start(&desktop);
+    let peer = RawLinkPeer::connect_and_pair(&daemon, &"c".repeat(32), "Desk");
+    let placed = daemon.run_cli(&["kvm", "place", &peer.id, "right"]);
+    assert!(placed.status.success(), "{placed:?}");
+
+    let line = "The mouse stays here. Ask again";
+    let is_told = || {
+        let shown = desktop.shown();
+        shown.into_iter().find(|s| s.title.contains("mouse stays"))
+    };
+    wait_until("it is told", || is_told().is_some());
+    panel.wait_for_item(line);
+    let first = asked();
+    desktop.press(is_told().expect("the message").id, "default");
+    wait_until("the click asks again", || asked() == first + 1);
+    let count = desktop.shown().len();
+    let icon = |on: bool| call(&daemon, "settings", json!({ "icon": on }));
+    icon(false);
+    drop(panel);
+    icon(true);
+    let panel = Panel::start(&desktop);
+    panel.wait_for_item(line);
+    panel.click(line);
+    wait_until("the line asks again", || asked() == first + 2);
+    panel.wait_for_item(line);
+    thread::sleep(A_MOMENT);
+    assert_eq!(desktop.shown().len(), count, "it is told once");
+}
+
 /// The library of GNOME and others asks for the menu itself too, which is number 0.
 #[test]
 fn each_part_of_the_menu_can_be_asked_for() {
@@ -775,13 +861,13 @@ fn a_sender_that_stops_is_told_with_what_is_here() {
     assert_eq!(shown.actions, ["show", "Show in folder"]);
 }
 
-/// The computer goes while it still gets a file. That fails only later, and it says why something is missing.
+/// The computer goes while it still gets a file. That is noticed only later, and it says why something is missing.
 #[test]
 #[cfg(feature = "files")]
 fn files_are_told_before_their_computer_has_gone() {
     let desktop = Desktop::start(PLASMA);
     // Longer than a computer has to be away here, as it is with the real times.
-    let waits = [("DESKWEAVE_PAYLOAD_TIMEOUT_MS", "1200")];
+    let waits = [("DESKWEAVE_PAYLOAD_TIMEOUT_MS", "1000")];
     let (daemon, mut peer) = with_files_and(&desktop, &waits);
     let file = daemon.tmp.path().join("a.txt");
     fs::write(&file, "text").expect("write");
@@ -793,7 +879,70 @@ fn files_are_told_before_their_computer_has_gone() {
     peer.hang_up();
     desktop.wait_for(2);
     let gone = "\u{201c}Desk\u{201d} is not here any more";
-    assert_eq!(titles(&desktop), ["1 file was not sent", gone]);
+    assert_eq!(titles(&desktop), ["1 file waits for Desk", gone]);
+    assert_eq!(desktop.shown()[0].body, "It goes on when Desk is back.");
+
+    // It is back, breaks off once more, and takes the file then. One word for the whole job, and one that it is there.
+    let waits = desktop.shown()[0].id;
+    peer.connect_again(&daemon);
+    let question = |peer: &RawLinkPeer, n: usize| {
+        let asks = |p: &&Packet| p.body_bool("rest") == Some(true);
+        common::until_some("a question", || {
+            let packets = peer.packets.lock().expect("lock");
+            packets.iter().filter(asks).nth(n).cloned()
+        })
+    };
+    let fetch = |peer: &RawLinkPeer, question: &Packet| {
+        let port = question.payload_port().expect("a port");
+        let sock = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        let ck = matching_ck(peer.cert_der.clone(), peer.key_der.clone_key());
+        let name = "deskweave".try_into().expect("a name");
+        let tls = rustls::ClientConnection::new(raw_client_cfg(ck), name).expect("tls");
+        let mut stream = rustls::StreamOwned::new(tls, sock);
+        std::io::Write::write_all(&mut stream, &[1]).expect("go on");
+        stream
+    };
+    drop(fetch(&peer, &question(&peer, 0)));
+    let mut stream = fetch(&peer, &question(&peer, 1));
+    let mut content = String::new();
+    std::io::Read::read_to_string(&mut stream, &mut content).expect("the file");
+    stream.conn.send_close_notify();
+    std::io::Write::flush(&mut stream).expect("saved");
+    assert_eq!(content, "text");
+    wait_until("the word", || {
+        titles(&desktop).contains(&"1 file arrived".to_owned())
+    });
+    wait_until("the other one is closed", || {
+        desktop.closed().contains(&waits)
+    });
+    let about_waiting = titles(&desktop).into_iter().filter(|t| t.contains("waits"));
+    assert_eq!(about_waiting.count(), 1, "once for a job");
+}
+
+/// Somebody stops it, and then it does not wait any more.
+#[test]
+#[cfg(feature = "files")]
+fn the_word_about_a_job_that_waits_goes_with_it() {
+    let desktop = Desktop::start(PLASMA);
+    let waits = [("DESKWEAVE_PAYLOAD_TIMEOUT_MS", "1000")];
+    let (daemon, mut peer) = with_files_and(&desktop, &waits);
+    let file = daemon.tmp.path().join("a.txt");
+    fs::write(&file, "text").expect("write");
+    call(&daemon, "send", json!({ "id": peer.id, "paths": [file] }));
+    wait_until("the offer", || {
+        let packets = peer.packets.lock().expect("lock");
+        packets.iter().any(|p| p.packet_type == packet::TYPE_SHARE)
+    });
+    peer.hang_up();
+    let shown = desktop.wait_for(1);
+    assert_eq!(shown.title, "1 file waits for Desk");
+    let files = call(&daemon, "files", json!({}));
+    call(
+        &daemon,
+        "files",
+        json!({ "cancel": files["transfers"][0]["id"] }),
+    );
+    wait_until("it is closed", || desktop.closed().contains(&shown.id));
 }
 
 /// Whoever was away finds what is missing, also when other files came later from elsewhere.

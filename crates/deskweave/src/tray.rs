@@ -34,6 +34,9 @@ pub struct Tray {
     window_runs: std::cell::RefCell<Option<crate::windows_start::Program>>,
     /// The daemon ends.
     ends: Cell<bool>,
+    /// See [`icon::View::told_stays`].
+    #[cfg(all(feature = "kvm", target_os = "linux"))]
+    told_stays: Rc<Cell<bool>>,
     /// `None` while nobody wants to hear of it.
     #[cfg(not(target_os = "macos"))]
     arrivals: std::cell::RefCell<Option<Arrivals>>,
@@ -120,12 +123,21 @@ fn view(app: &AppState) -> Option<icon::View> {
         view.pointer = (state, device.as_deref().map(name).unwrap_or_default());
         let ready = crate::control::kvm::ready(app);
         view.ready = ready.map(|ids| ids.iter().map(|id| name(id)).collect());
+        #[cfg(target_os = "linux")]
+        {
+            view.stays = kvm.stays.get();
+            view.told_stays = Rc::clone(&app.tray.told_stays);
+        }
     }
     #[cfg(feature = "files")]
     if let Ok(files) = &app.files {
         let moving = files.moving().into_iter();
         let moving = moving.map(|(id, device, comes)| (id, name(&device), comes));
         view.moving = moving.collect();
+        #[cfg(target_os = "linux")]
+        {
+            view.waiting = files.waiting();
+        }
     }
     #[cfg(all(feature = "drag", target_os = "linux"))]
     {
@@ -175,7 +187,7 @@ fn look_who_is_here(app: &AppState, view: Option<&mut icon::View>, away: Duratio
         // The pop-up about the pointer waits for nobody.
         if !arrivals.is_lost(&lost) && !is_next {
             let from = arrivals.at(arrivals.free_at());
-            match crate::files_say::news(app, registry, away * 2 / 15, from) {
+            match crate::files_say::news(app, registry, away, from) {
                 Ok(Some(news)) => {
                     arrivals.say(now, news);
                     may_be_more = true;
@@ -216,6 +228,11 @@ fn pressed(app: &Rc<AppState>, shutdown: &Notify, press: icon::Press) {
                 kvm.go_home();
             }
         }
+        #[cfg(target_os = "linux")]
+        icon::Press::AskAgain => {
+            #[cfg(feature = "kvm")]
+            crate::task::spawn(ask_again(Rc::clone(app)));
+        }
         icon::Press::Stop(_id) => {
             #[cfg(feature = "files")]
             if let Ok(files) = &app.files {
@@ -235,6 +252,16 @@ fn pressed(app: &Rc<AppState>, shutdown: &Notify, press: icon::Press) {
         }
         icon::Press::Open => open_window(app),
         icon::Press::Quit => shutdown.notify_one(),
+    }
+}
+
+/// The desktop did not allow that the mouse leaves this computer. Now somebody wants it.
+#[cfg(all(feature = "kvm", target_os = "linux"))]
+async fn ask_again(app: Rc<AppState>) {
+    let config = app.applied.borrow().kvm.clone();
+    if let Ok(kvm) = &app.kvm {
+        let again = crate::kvm::Allowed::of(&[features::KVM_SEND]);
+        kvm.apply(config, true, again).await;
     }
 }
 

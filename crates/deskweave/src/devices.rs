@@ -13,6 +13,7 @@ use tokio::sync::OwnedSemaphorePermit;
 use tokio::sync::mpsc::{UnboundedSender, WeakUnboundedSender};
 use tokio::sync::{Notify, oneshot, watch};
 
+use crate::calls::Calls;
 use crate::changes::{self, Changes};
 use crate::colour::{self, Colour};
 use crate::features::{self, COMPUTERS, Features};
@@ -88,6 +89,8 @@ pub enum FilesEvent {
         /// The link that it came on says that the sender waits until a file is saved. That link can be gone when somebody
         /// looks at the packet.
         is_awaited: bool,
+        /// And that it names the job of a file, and its place there.
+        has_job: bool,
     },
     /// The device may not send us files any more, or not get any. Also when it is unpaired.
     NotAllowed {
@@ -108,6 +111,8 @@ pub struct Ways {
     pub takes_enter: bool,
     /// It may control this computer, and can.
     pub may_control: bool,
+    /// Between the two of us a step of the pointer counts scaled pixels.
+    pub is_scaled: bool,
 }
 
 pub enum KvmEvent {
@@ -268,12 +273,9 @@ pub struct Registry {
     known_ip_limiter: RateLimiter<IpAddr>,
     pub device_id_limiter: RateLimiter<Claim>,
     pub announced_calls: AnnouncedCalls,
-    /// Our own calls that have not failed.
-    pub our_calls: RateLimiter<Claim>,
-    /// Those of them that did not say whom they are for.
-    pub our_unnamed_calls: RateLimiter<Claim>,
-    /// Only calls from the device, and of these not the refused half of two crossed calls. The one
-    /// above also counts our calls to it.
+    pub calls: Calls,
+    /// Only calls from the device, and of these not the refused half of two crossed calls. `device_id_limiter`
+    /// also counts our calls to it.
     pub incoming_id_limiter: RateLimiter<Claim>,
     pub pair_failures: PairFailures,
     /// Our requests to be called back that no link has followed: the same limit is good for them.
@@ -355,8 +357,7 @@ impl Registry {
             known_ip_limiter: RateLimiter::new(),
             device_id_limiter: RateLimiter::new(),
             announced_calls: AnnouncedCalls::default(),
-            our_calls: RateLimiter::new(),
-            our_unnamed_calls: RateLimiter::new(),
+            calls: Calls::default(),
             incoming_id_limiter: RateLimiter::new(),
             pair_failures: PairFailures::new(),
             call_backs: PairFailures::new(),
@@ -443,7 +444,10 @@ impl Registry {
             types.any(|t| device.incoming_capabilities.contains(*t))
         };
         let words = features::WORDS.iter().filter(|w| {
-            w.features.iter().any(|id| ids.contains(id)) && !w.features.iter().any(takes)
+            // Nothing is sent for that one.
+            w.word != features::SWAP_CONTROL
+                && w.features.iter().any(|id| ids.contains(id))
+                && !w.features.iter().any(takes)
         });
         words.map(|w| w.word).collect()
     }
@@ -641,7 +645,7 @@ impl Registry {
         }
         if !meta.incoming_capabilities.contains(packet::TYPE_COLOUR) {
             // It went back to an older version, so what it told once holds no more.
-            self.set_own_colour(&meta.id, None);
+            self.set_own_colour(&meta.id, None, None);
         }
 
         let entry = self
@@ -738,12 +742,16 @@ impl Registry {
                 && let Some(ref tx) = self.kvm_tx
             {
                 let enter = packet::TYPE_KVM_ENTER;
-                let sends_enter = |d: &DeviceEntry| d.outgoing_capabilities.contains(enter);
+                let sends = |what: &str| {
+                    let device = self.devices.get(&meta.id);
+                    device.is_some_and(|d| d.outgoing_capabilities.contains(what))
+                };
                 let _ = tx.send(KvmEvent::PeerReady {
                     ways: Ways {
                         takes_enter: self.peer_accepts_packet(&meta.id, enter),
-                        may_control: self.allows(&meta.id, features::KVM_RECEIVE)
-                            && self.devices.get(&meta.id).is_some_and(sends_enter),
+                        may_control: self.allows(&meta.id, features::KVM_RECEIVE) && sends(enter),
+                        // Who has it has it in both lists.
+                        is_scaled: sends(packet::TYPE_KVM_SCALED),
                     },
                     device_id: meta.id,
                     peer_ip: meta.addr.ip().to_canonical(),
@@ -944,6 +952,8 @@ impl Registry {
                             label: None,
                             colour: None,
                             own_colour: None,
+                            is_mac: None,
+                            own_keys: true,
                             last_seen: None,
                             follows,
                         };
@@ -1156,17 +1166,21 @@ impl Registry {
                     });
                 }
             }
-            packet::TYPE_SHARE | packet::TYPE_SHARE_UPDATE | packet::TYPE_FOLDER => {
+            packet::TYPE_SHARE
+            | packet::TYPE_SHARE_UPDATE
+            | packet::TYPE_FOLDER
+            | packet::TYPE_REST => {
                 if let (Some(tx), Some(peer_ip)) = (&self.files_tx, peer_ip) {
                     let device = self.devices.get(device_id);
                     let lists =
-                        |d: &DeviceEntry| d.outgoing_capabilities.contains(packet::TYPE_SAVED);
+                        |name| device.is_some_and(|d| d.outgoing_capabilities.contains(name));
                     let _ = tx.send(FilesEvent::Packet {
                         device_id: device_id.to_owned(),
                         peer_ip,
                         packet: pkt,
                         at: Instant::now(),
-                        is_awaited: device.is_some_and(lists),
+                        is_awaited: lists(packet::TYPE_SAVED),
+                        has_job: lists(packet::TYPE_REST),
                     });
                 } else {
                     debug!("files: ignoring a packet from {device_id}, files are off");
@@ -1210,7 +1224,9 @@ impl Registry {
             debug!("ignoring a colour from {device_id} that we do not know");
             return;
         };
-        let is_new = |device: &TrustedDevice| device.own_colour != Some(own);
+        let is_mac = pkt.body.get("mac").and_then(Value::as_bool);
+        let now = (Some(own), is_mac);
+        let is_new = |device: &TrustedDevice| (device.own_colour, device.is_mac) != now;
         if !self.trust.get(device_id).is_some_and(is_new) {
             return;
         }
@@ -1221,7 +1237,7 @@ impl Registry {
             debug!("ignoring a colour from {device_id}: too many");
             return;
         }
-        self.set_own_colour(device_id, Some(own));
+        self.set_own_colour(device_id, Some(own), is_mac);
         // It may have dropped ours, before its user said yes. What is not new gets no answer, so this ends.
         self.tell_colour(device_id);
     }
@@ -1249,12 +1265,15 @@ impl Registry {
     }
 
     /// Keeps what a paired device told, or that it tells none.
-    fn set_own_colour(&mut self, device_id: &str, own: Option<Colour>) {
+    fn set_own_colour(&mut self, device_id: &str, own: Option<Colour>, is_mac: Option<bool>) {
         let device = self.trust.get(device_id);
-        let Some(mut device) = device.filter(|d| d.own_colour != own).cloned() else {
+        let Some(mut device) = device
+            .filter(|d| (d.own_colour, d.is_mac) != (own, is_mac))
+            .cloned()
+        else {
             return;
         };
-        device.own_colour = own;
+        (device.own_colour, device.is_mac) = (own, is_mac);
         self.trust.remember(device);
         self.changes.mark(changes::DEVICES);
         self.coloured.notify_one();
@@ -1349,6 +1368,7 @@ impl Registry {
             if device.own_colour.is_some() {
                 entry["ownColour"] = json!(true);
             }
+            entry["mac"] = json!(device.is_mac);
             entry["pairedAt"] = json!(device.paired_at);
             entry["lastSeen"] = json!(device.last_seen);
         }
@@ -1623,13 +1643,16 @@ mod tests {
 
     /// Every type of every feature, both ways: with all other features it does not pass, and with
     /// only its own one it does. A new feature is in here by itself. Only `drag` sends what one that it
-    /// needs may send as well, so it looks at its own right in `Files::send_dragged`.
+    /// needs may send as well, so it looks at its own right in `Files::send_dragged`. `swap-control` lets nothing pass: it
+    /// is only about our keys.
     #[tokio::test(flavor = "current_thread")]
     async fn nothing_passes_that_is_not_allowed() {
         // Notifications ask the phone again from a task.
         let local = tokio::task::LocalSet::new();
         let _in_it = local.enter();
-        for feature in FEATURES.iter().filter(|f| f.built && !f.global) {
+        let has_types =
+            |f: &&features::Feature| f.built && !f.global && f.id != features::SWAP_CONTROL;
+        for feature in FEATURES.iter().filter(has_types) {
             let id = feature.id;
             assert!(
                 !feature.incoming.is_empty() || !feature.outgoing.is_empty(),
@@ -1643,9 +1666,11 @@ mod tests {
                 // Either of the two sends and takes the place.
                 let kvm = [features::KVM_SEND, features::KVM_RECEIVE];
                 let is_kvm = kvm.contains(&id) && kvm.iter().any(|id| allow.contains(id));
-                let is_place = |t: &str| is_kvm && t == packet::TYPE_KVM_PLACE;
-                // One is only a name in the lists, and nobody hears it.
-                let heard = |t: &&&str| **t != packet::TYPE_SAVED;
+                let shared = [packet::TYPE_KVM_PLACE, packet::TYPE_KVM_SCALED];
+                let is_place = |t: &str| is_kvm && shared.contains(&t);
+                // Two are only names in the lists, and nobody hears them.
+                let names = [packet::TYPE_SAVED, packet::TYPE_KVM_SCALED];
+                let heard = |t: &&&str| !names.contains(*t);
                 for packet_type in feature.incoming.iter().filter(heard) {
                     let passes = passes || is_place(packet_type);
                     let hears = probe.hears(packet_type);
@@ -1734,22 +1759,46 @@ mod tests {
         }
     }
 
-    /// Its link can be gone before somebody looks at it.
+    /// An older Weave does not name it.
+    #[cfg(feature = "kvm")]
+    #[test]
+    fn steps_count_scaled_pixels_only_with_a_device_that_says_so() {
+        for allow in ["kvm-receive", "kvm-send"] {
+            for (name, is_scaled) in [
+                (packet::TYPE_KVM_SCALED, true),
+                (packet::TYPE_KVM_ENTER, false),
+            ] {
+                let mut probe = Probe::that_sends([name.to_owned()].into(), &[allow]);
+                let Ok(KvmEvent::PeerReady { ways, .. }) = probe.kvm.try_recv() else {
+                    panic!("not ready")
+                };
+                assert_eq!(ways.is_scaled, is_scaled, "{allow} {name}");
+            }
+        }
+    }
+
+    /// The module looks at the announcement when the link is gone already.
     #[cfg(feature = "files")]
     #[test]
-    fn an_announcement_says_whether_its_sender_waits() {
-        for waits in [true, false] {
-            let lists = waits.then(|| packet::TYPE_SAVED.to_owned());
-            let allow = [features::FILES_RECEIVE];
-            let mut probe = Probe::that_sends(lists.into_iter().collect(), &allow);
+    fn an_announcement_says_itself_what_its_sender_can_do() {
+        let (saved, rest) = (packet::TYPE_SAVED, packet::TYPE_REST);
+        for lists in [vec![], vec![saved], vec![saved, rest]] {
+            let sends = lists.iter().map(|&name| name.to_owned()).collect();
+            let mut probe = Probe::that_sends(sends, &[features::FILES_RECEIVE]);
             let link = probe.registry.devices[ID].link.as_ref().expect("a link").id;
-            let share = Packet::new(packet::TYPE_SHARE, serde_json::Map::new());
-            probe.registry.handle_packet(ID, link, share, None);
+            let packet = Packet::new(packet::TYPE_SHARE, serde_json::Map::new());
+            probe.registry.handle_packet(ID, link, packet, None);
             probe.registry.remove_link(ID, link);
-            let Ok(FilesEvent::Packet { is_awaited, .. }) = probe.files.try_recv() else {
-                panic!("not heard")
-            };
-            assert_eq!(is_awaited, waits);
+            let says = std::iter::from_fn(|| probe.files.try_recv().ok()).find_map(|e| match e {
+                FilesEvent::Packet {
+                    is_awaited,
+                    has_job,
+                    ..
+                } => Some((is_awaited, has_job)),
+                _ => None,
+            });
+            let can = (lists.contains(&saved), lists.contains(&rest));
+            assert_eq!(says, Some(can), "{lists:?}");
         }
     }
 
@@ -1854,6 +1903,8 @@ mod tests {
             label: None,
             colour: None,
             own_colour: None,
+            is_mac: None,
+            own_keys: true,
             last_seen: None,
             follows: false,
         };

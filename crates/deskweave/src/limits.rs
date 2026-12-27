@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Derived from TwinDesk (GPL-3.0-only) @ 1004343: shared/pairfail.js
+// Derived from KDE Connect (GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL) @ bf3a4a0f: core/backends/lan/lanlinkprovider.cpp
+// SPDX-FileCopyrightText: 2013 Albert Vaca <albertvaka@gmail.com>
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -44,7 +46,7 @@ const GONE: [i32; 1] = [10038];
 pub const PAIR_FAIL_LIMIT: usize = 5;
 pub const PAIR_FAIL_WINDOW: Duration = Duration::from_secs(600);
 
-/// Limits repeated events per key to at most one per 500 ms.
+/// Limits repeated events per key to at most one per window: 500 ms, or what [`RateLimiter::every`] says.
 /// Tracks at most 1024 keys; when full, new keys are treated as limited.
 pub struct RateLimiter<K> {
     seen: HashMap<K, Instant>,
@@ -61,10 +63,14 @@ impl<K: Eq + Hash> Default for RateLimiter<K> {
 
 impl<K: Eq + Hash> RateLimiter<K> {
     pub fn new() -> Self {
+        Self::every(RATE_LIMIT_WINDOW)
+    }
+
+    pub fn every(window: Duration) -> Self {
         Self {
             seen: HashMap::new(),
             last_cleanup: None,
-            window: RATE_LIMIT_WINDOW,
+            window,
             max_keys: MAX_TRACKED_KEYS,
         }
     }
@@ -92,16 +98,6 @@ impl<K: Eq + Hash> RateLimiter<K> {
 
         self.seen.insert(key, now);
         false
-    }
-
-    /// Lets the next event of `key` through, unless there was a newer one than `at`.
-    pub fn forget<Q: Eq + Hash + ?Sized>(&mut self, key: &Q, at: Instant)
-    where
-        K: std::borrow::Borrow<Q>,
-    {
-        if self.seen.get(key) == Some(&at) {
-            self.seen.remove(key);
-        }
     }
 
     /// Whether `key` was let through less than one window ago. Counts as no event itself.

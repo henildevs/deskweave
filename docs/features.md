@@ -17,6 +17,7 @@ deskweave feature off files                     # no device may use it any more
 | `drag` | send it files by dragging them over the edge (from a Mac, or from Linux with GNOME 46, 48, 49 or 50) | computers |
 | `control` | use this mouse and keyboard on it | computers |
 | `be-controlled` | let it control the mouse and keyboard **here** | computers |
+| `swap-control` | swap Control and Command (Super) in what it types here; allows nothing else | computers |
 | `notifications` | show its notifications here | phones |
 
 - A change counts at once and for good. The device is away for a second or two then: it has to
@@ -49,6 +50,7 @@ example `deskweave deny "My phone" clipboard-images`:
 | `files-drag` | takes files that you drag over the edge to the device; needs `files-send`, and `control` for the way there | `drag` |
 | `kvm-send` | moves the mouse and keyboard here over to the device | `control` |
 | `kvm-receive` | lets the device control the mouse and keyboard here | `be-controlled` |
+| `swap-control` | Control and Command (Super) change places in what the device types here; does nothing without `kvm-receive` | `swap-control` |
 | `notifications-receive` | receives the notifications of the device | `notifications` |
 | `mdns` | finds other devices on networks that filter broadcasts | none, see below |
 | `icon` | shows an icon in the panel of Linux or beside the clock of Windows, and who wants to connect | none, see below |
@@ -73,6 +75,7 @@ clipboard     MacBook (without clipboard-images), Kitchen laptop
 files         (off)
 control       MacBook
 be-controlled (off)
+swap-control  (off)
 mdns          (on)
 icon          (on)
 arrivals      (on)
@@ -377,7 +380,8 @@ is the first one in the list below. The list of all is in the app and in `deskwe
 
 An edge opens only when both computers allow it, so the pointer never gets stuck there.
 
-Push the pointer against that edge for a moment, and it goes over, at the height where you push. From a computer
+Push the pointer against that edge for a moment, and it goes over, at the height where you push. In the top corners of a screen, where
+the button lies that closes a program, push a little longer. From a computer
 with GNOME 45 or 47 it does not go over, as these desktops cannot do that. Push it back the same way, or:
 
 | Keys | What they do |
@@ -433,6 +437,8 @@ GNOME up to 50 asks again whether Weave may capture the input after each lock an
 From 51 on it asks once, if you leave "Remember this selection" ticked: after that Weave
 starts, and comes back after a lock, without a question. When nobody may control this computer any more, Weave forgets that permission, on KDE as well: GNOME or KDE asks again when you allow it the next time. KDE and sway let a computer be controlled while it is locked, too.
 KDE Plasma asks after each start, too. A new one (tried on 6.8.4) does not ask again if you tick "Allow the application to do this without asking next time" in the question.
+If that question was closed or answered with no, the mouse stays on this computer. A pop-up says so, at most once after each start of Weave, and the menu of Weave's icon
+has the line "The mouse stays here. Ask again" while a computer is connected that the mouse could go to. A click on either brings the question back. Nothing asks again by itself.
 When GNOME or KDE Plasma 6 locks the screen, also by itself, the pointer comes home. It goes over the edge again after the unlock.
 
 In its bar at the top, GNOME shows an orange sign for sharing as long as Weave may use the mouse and the keyboard of this computer: while another computer is connected that may control it,
@@ -443,12 +449,15 @@ Before GNOME 48 the permission to go over the edge stays open while Weave runs, 
 GNOME and KDE ask you once whether Weave may control the computer. sway, labwc, Hyprland and the like never ask: there `be-controlled` in Weave is the only lock on that door. It is off
 for each new device. Give it only to a computer that you trust: with it, whoever sits there can type here whatever you could.
 
-On GNOME 46 (Ubuntu 24.04), do not add or remove a keyboard layout while `be-controlled` is allowed for a device: GNOME can crash then, and with it all programs that are
-open. It does that with other programs for remote control, too. Newer versions of GNOME do not have this error.
-The same can happen there when a screen is unplugged, or gets another scale, while your pointer is on another computer. Bring the pointer home first.
-After your screen was locked, or after Weave has ended, GNOME 46 can also crash until you log out, even when Weave runs again: when you add or remove a layout or
-change its options, and with four layouts or more also when you change to the fourth one or back. Save your work before. As long as neither has happened since you
-logged in, changing between your layouts is safe.
+GNOME 46 (Ubuntu 24.04) has an error with which it can crash, and all programs that are open with it:
+- **Keyboard layouts.** After Weave has ended or was updated (it starts anew then), or after the screen was locked, and until you log out: save your work before you add or
+  remove a keyboard layout, change an option of the keyboard, or change to a fourth layout. Changing between two or three layouts is safe. It happens if a computer that
+  this one may control was connected since you logged in. Newer versions of GNOME do not have this.
+- **Screens.** Before you unplug or rearrange screens, bring the pointer home and move the mouse well into a screen that stays. If a screen has gone while your pointer was
+  on another computer, move the mouse onto a screen that is left before you open anything. Weave waits, too: the question whether it may capture the input comes about
+  ten seconds after you move the mouse again, and until then the pointer stops at the edge. The same after GNOME's own keys that end the capture (Super+Shift+Escape).
+
+This happens with any program that captures the mouse and the keyboard through the desktop.
 And on GNOME 46: if a lower screen stands beside a higher one, nothing goes over the upper edge.
 
 On Windows the pointer also comes home by itself, or stays there, and the app says why: a program that was opened as
@@ -485,10 +494,11 @@ To cross only while a key is held, set `"crossModifier"` in the `kvm` part of `c
 `control`, `alt`, `shift` or `super`, and restart Weave. On sway, labwc, KDE Plasma 5 and the like, what you type while the pointer lies at the edge
 then goes nowhere: the desktop says only to who has the keyboard whether that key is held.
 
-If Control and Command (on Linux Ctrl and Super) lie where you do not expect them when another
-computer types here, let them change places: in the settings of the window, or with
-`deskweave kvm swap-control on`. It is off by default, and it changes nothing for the keyboard of this
-computer.
+Command and Ctrl do the same, but they lie in different places on the keyboards of a Mac and a PC. So Command+C from a Mac arrives here as the Super or
+Windows key, and copies nothing. Turn on "Command works as Ctrl" on the page of the Mac ("Ctrl works as Command" on the page of a PC), or type
+`deskweave allow <device> swap-control`. Then the two keys change places in what that computer types here, left and right each. The app offers it once, at the
+end of connecting a Mac with a PC. It is off at first: in a terminal, Command+C then stops a program, as Ctrl+C does. The keyboard of this
+computer stays as it is.
 
 ## For administrators: locking features off
 

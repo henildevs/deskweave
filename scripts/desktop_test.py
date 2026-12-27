@@ -243,6 +243,14 @@ def used_at_the_edge(hand, width, title, **env):
         typed(30)
         hand.button(False)
 
+    def throw():
+        """The hand does not stop at the edge at once."""
+        for _ in range(40):
+            hand.by(10, 0)
+            time.sleep(0.004)
+        time.sleep(0.02)
+        click()
+
     got = lambda: [line[4:] for line in open(f"{DIR}/edge.log", errors="replace").read().splitlines() if line.startswith("got ")]
     program = start("edge", [sys.executable, os.path.abspath(__file__), BIN], **env)
     wait("program", lambda: lines("edge", "shown"))
@@ -256,6 +264,7 @@ def used_at_the_edge(hand, width, title, **env):
             ("what is typed", 0.1, 400, lambda: [typed(key) for key in (30, 31, 32)], is_all("key up key up key up")),
             ("a drag that begins there", 0.1, 400, drag, is_all("press release")),
             ("the button that closes it", 0.1, title, click, is_all("press release closed")),
+            ("a throw at the button that closes it", 0, title, throw, is_all("press release closed")),
             # What comes at once ends the push, and is lost, but not what comes then.
             ("fast typing during a push", 0.005, 400, lambda: typed(*range(30, 38)), lambda now: now.count("key") >= 7),
             ("a click after a held key", 0.005, 400, held_key, lambda now: now.endswith("press release")),

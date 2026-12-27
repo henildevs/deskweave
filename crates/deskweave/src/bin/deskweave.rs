@@ -39,6 +39,7 @@ Commands:
          drag           send it files by dragging them over the edge (from a Mac, or Linux with GNOME)
          control        use this mouse and keyboard on it
          be-controlled  let it control the mouse and keyboard here
+         swap-control   swap Control and Command (Super) in what it types here
   deny <device> <word>...           Take it away
   clipboard                         Show how the clipboard works now
   send <device> <file, folder or link>...  Send them to a paired device
@@ -51,8 +52,6 @@ Commands:
   kvm                               Show how sharing the mouse and keyboard works now
   kvm place <device> <edge>         Say at which edge a computer is: left, right, top or bottom
   kvm unplace <device>              Take a computer away from its edge
-  kvm swap-control on|off           Control and Command (Super) change places in what another
-                                    computer types here
   features [--json]                 Show which devices may use what
   feature off <word>                Take a feature away from all devices
   feature on|off mdns               Turn finding devices by mDNS on or off
@@ -82,7 +81,9 @@ const MAX_REPLY_BYTES: usize = 5000 * 4 + 1;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 /// `send` waits for the disk: one that sleeps needs some time.
 const SEND_TIMEOUT: Duration = Duration::from_secs(60);
-const PROGRESS_INTERVAL: Duration = Duration::from_secs(1);
+/// How often a transfer is looked at: at first often, as a small file is there at once.
+const PROGRESS_FIRST: Duration = Duration::from_millis(20);
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 const STOP_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -635,6 +636,9 @@ fn cmd_choice(sock_path: &Path, cmd: &str, device: &str, words: &[&str]) -> Resu
         if w.word == "drag" && !allowed(&entry).any(|(w, _)| w.word == "control") {
             println!("    Only a pointer can take them there. Allow control, too.");
         }
+        if w.word == "swap-control" && !allowed(&entry).any(|(w, _)| w.word == "be-controlled") {
+            println!("    It types here only with be-controlled. Allow that, too.");
+        }
         if w.word == "control" {
             let kvm = call_daemon(sock_path, "kvm", &json!({})).unwrap_or_default();
             let mut places = kvm["neighbours"].as_object().into_iter().flatten();
@@ -723,9 +727,6 @@ fn cmd_kvm(sock_path: &Path, args: &Value) -> Result<(), Stop> {
         sessions.len()
     );
     print_kvm_send(&result);
-    if result["swapControl"] == true {
-        println!("Control and Command (Super) change places in what comes from others");
-    }
     Ok(())
 }
 
@@ -803,6 +804,9 @@ fn print_transfer(t: &Value) {
     println!("{id:<4} {direction:<3} {state:<10} {what}");
     if let Some(error) = t["error"].as_str() {
         println!("     {}", for_terminal(error));
+    }
+    if t["restMayCome"] == true {
+        println!("     The rest may still come. To stop that: deskweave files cancel {id}");
     }
     for file in t["received"].as_array().into_iter().flatten() {
         let note = if file["isFolder"] == true {
@@ -886,6 +890,7 @@ fn watch_sending(sock_path: &Path, id: u64, what: &str) -> Result<(), Stop> {
     let show = std::io::stdout().is_terminal();
     println!("transfer {id} started. Ctrl-C ends only this display. To stop it, type:");
     println!("  deskweave files cancel {id}");
+    let (mut pause, mut waits) = (PROGRESS_FIRST, false);
     loop {
         let result = call_daemon(sock_path, "files", &json!({}))?;
         let transfers = result["transfers"].as_array().into_iter().flatten();
@@ -901,6 +906,16 @@ fn watch_sending(sock_path: &Path, id: u64, what: &str) -> Result<(), Stop> {
             print!("\r\x1b[K{state}: {}", files_done(t));
             let _ = std::io::stdout().flush();
         }
+        // A script would wait without a word, for up to a day.
+        if waits != (t["why"] == "away") {
+            waits = !waits;
+            if waits {
+                println!(
+                    "{}it waits for the device",
+                    if show { "\r\x1b[K" } else { "" }
+                );
+            }
+        }
         if !matches!(state, "waiting" | "running") {
             if show {
                 println!();
@@ -913,7 +928,8 @@ fn watch_sending(sock_path: &Path, id: u64, what: &str) -> Result<(), Stop> {
             eprintln!("error: {}", for_terminal(error));
             return Err(Stop::Failed);
         }
-        thread::sleep(PROGRESS_INTERVAL);
+        thread::sleep(pause);
+        pause = (pause * 2).min(PROGRESS_INTERVAL);
     }
 }
 
@@ -1271,9 +1287,7 @@ fn run() -> Result<(), Stop> {
             let id = device_id(&all_devices(&p)?, "unplace", &device.join(" "))?;
             cmd_kvm(&p, &json!({ "unplace": id }))
         }
-        ["kvm", "swap-control", on @ ("on" | "off")] => {
-            cmd_kvm(&sock_path()?, &json!({ "swapControl": *on == "on" }))
-        }
+        ["kvm", "swap-control", on @ ("on" | "off")] => moved(on, "swap-control"),
         ["notifications"] => cmd_notifications(&sock_path()?, &json!({})),
         ["notifications", "dismiss" | "action" | "reply"] | ["notifications", "action", _] => {
             missing_arg()
@@ -1489,7 +1503,14 @@ mod tests {
             all.extend(features::global().map(|id| json!({ "id": id, "state": "on" })));
             json!({ "features": all, "choices": [] })
         };
-        let words = ["clipboard", "files", "drag", "control", "be-controlled"];
+        let words = [
+            "clipboard",
+            "files",
+            "drag",
+            "control",
+            "be-controlled",
+            "swap-control",
+        ];
         let both = ["clipboard", "clipboard-images", "kvm-send"];
         let devices = [
             device("Kitchen laptop", &words, &both[..1]),
@@ -1503,6 +1524,7 @@ mod tests {
              drag          (off)\n\
              control       MacBook\n\
              be-controlled (off)\n\
+             swap-control  (off)\n\
              mdns          (on)\n\
              icon          (on)\n\
              arrivals      (on)\n\
@@ -1519,6 +1541,7 @@ mod tests {
              drag          (off)\n\
              control       (off)\n\
              be-controlled (not built in)\n\
+             swap-control  (off)\n\
              notifications (locked off)\n\
              mdns          (on)\n\
              icon          (on)\n\

@@ -193,7 +193,8 @@ that was calculated with `ashpd`. Both are in the tree already, through `input-e
   half way. So the step that is not answered yet, its limit and the message that is not sent yet lie in the struct. `next()` only
   reads and goes on where it was.
 - **New edges or screens**: on GNOME 50 and 51 the edges are set again on the same session. On 46 to 49 no motion comes after that, so the
-  capture is opened anew, as today. An edge that is not wanted any more stays until then and gives back what it takes.
+  capture is opened anew, as today. On 46, if GNOME ended a capture itself, as when a screen goes, the edges are only switched off, and that comes 10 s after somebody
+  uses the mouse or the keyboard again (`Wait` in `edge_portal.rs`): GNOME tells it through `org.gnome.Mutter.IdleMonitor`, without a permission. An edge that is not wanted any more stays until then and gives back what it takes.
 - **`Release` that fails** must never leave the pointer away. After `RELEASE`, or an error, the socket of the input is dropped and
   the session closed at the part of GNOME, as if the portal were dead (see below). The capture is off then, with its reason. It is
   not opened again by itself, as that would ask.

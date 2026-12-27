@@ -8,6 +8,7 @@
 mod common;
 
 use std::io::{BufRead, BufReader, Read as _, Write as _};
+use std::os::fd::AsRawFd as _;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -20,15 +21,15 @@ use common::peer::RawLinkPeer;
 use common::{DaemonGuard, DaemonOptions, wait_until};
 use deskweave::kvm::receiver::Edge;
 use deskweave::kvm::wayland_held::{self, Home};
-use deskweave::packet::Packet;
+use deskweave::packet::{self, Packet};
 use serde_json::{Map, Value, json};
 use x11rb::connection::{Connection, RequestConnection as _};
 use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
 use x11rb::protocol::xinput::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{
-    self, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ConnectionExt as _, CreateWindowAux, EventMask,
-    GrabMode, GrabStatus, InputFocus, KEY_PRESS_EVENT, KEY_RELEASE_EVENT, MOTION_NOTIFY_EVENT,
-    Window, WindowClass,
+    self, AtomEnum, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ConnectionExt as _, CreateWindowAux,
+    EventMask, GrabMode, GrabStatus, InputFocus, KEY_PRESS_EVENT, KEY_RELEASE_EVENT,
+    MOTION_NOTIFY_EVENT, PropMode, Window, WindowClass,
 };
 use x11rb::protocol::{Event, randr, xtest};
 use x11rb::rust_connection::RustConnection;
@@ -206,6 +207,20 @@ impl Screen {
     /// meanwhile, so it must not take long.
     fn wait_free(&self) {
         common::wait_for("the mouse is free", ms(500), || self.grabbed() == FREE);
+    }
+
+    /// The size of letters, as desktops with X11 tell their scale: 96 is 100 %.
+    fn letters(&self, dpi: u32) {
+        let (name, kind) = (AtomEnum::RESOURCE_MANAGER, AtomEnum::STRING);
+        let settings = format!("Xcursor.size:\t24\nXft.dpi:\t{dpi}\n");
+        let set = self.conn.change_property8(
+            PropMode::REPLACE,
+            self.root,
+            name,
+            kind,
+            settings.as_bytes(),
+        );
+        set.expect("set").check().expect("set");
     }
 
     fn layout(&self, layout: &[&str]) {
@@ -720,6 +735,38 @@ fn capture_6_a_computer_that_does_not_accept() {
     desk.a.wait_free();
 }
 
+/// There lies the button that closes a program.
+#[test]
+fn a_push_in_the_top_corner_takes_longer() {
+    if !mode_is("a_push_in_the_top_corner", "x11") {
+        return;
+    }
+    let desk = Desk::new();
+    let took = |y| {
+        desk.a.put_pointer(WIDTH - 10, y);
+        // After coming home, and so that only the push is timed.
+        sleep(ms(700));
+        let start = Instant::now();
+        while desk.state() == "home" {
+            assert!(start.elapsed() < ms(10_000), "it is no wall");
+            desk.a.move_by(12, 0);
+            sleep(ms(8));
+        }
+        start.elapsed()
+    };
+    // A busy computer can make a push longer, but never shorter.
+    let is_quick = (0..5).any(|_| {
+        let took = took(HEIGHT / 2);
+        wait_until("B is driven", || status(&desk.driven)["state"] == "driven");
+        sleep(ms(550));
+        desk.push_back();
+        took < ms(400)
+    });
+    assert!(is_quick, "in the middle it takes as long");
+    let took = took(10);
+    assert!(took >= ms(400), "{took:?}");
+}
+
 /// Each push would hold the pointer for a second.
 #[test]
 fn the_edge_to_a_computer_that_may_not_be_controlled_stays_closed() {
@@ -1178,6 +1225,102 @@ fn a_display_that_stands_still_does_not_hold_up_the_rest() {
     assert_eq!(desk.b.keys_held(), [0; 0], "a key went down again");
 }
 
+/// Between two scales the pointer goes as far as at home, counted in what both show equally large.
+#[test]
+fn the_pointer_goes_as_far_at_another_scale() {
+    if !mode_is("another scale", "x11") {
+        return;
+    }
+    let desk = Desk::new();
+    // One step of the hand after the other, so that the parts of pixels count.
+    for (here, there, want) in [
+        (96, 96, 100),
+        (192, 96, 50),
+        (96, 192, 200),
+        (192, 192, 100),
+        (144, 96, 67),
+        (192, 144, 75),
+    ] {
+        desk.a.letters(here);
+        desk.b.letters(there);
+        desk.drive();
+        desk.a.move_by(100, 0);
+        sleep(ms(300));
+        let start = desk.b.at();
+        for _ in 0..100 {
+            desk.a.move_by(1, 0);
+        }
+        let end = (start.0 + want, start.1);
+        wait_until(
+            &format!("{here} to {there}: {want} pixels from {start:?}"),
+            || near(desk.b.at(), end),
+        );
+        sleep(ms(200));
+        assert!(
+            near(desk.b.at(), end),
+            "{here} to {there}: {start:?} to {:?}",
+            desk.b.at()
+        );
+
+        // The way home is 60 pixels of the hand and never more, at each scale. First to the edge, and a pause, so that nothing counts yet.
+        while desk.b.at().0 > 0 {
+            desk.a.move_by(-4, 0);
+            sleep(ms(8));
+        }
+        sleep(ms(700));
+        let push = |steps| {
+            for _ in 0..steps {
+                desk.a.move_by(-3, 0);
+                sleep(ms(15));
+            }
+        };
+        push(17);
+        sleep(ms(100));
+        assert_eq!(desk.state(), "driving", "{here} to {there}: home too early");
+        push(3);
+        sleep(ms(100));
+        assert_eq!(
+            desk.state(),
+            "home",
+            "{here} to {there}: the way home got longer"
+        );
+        sleep(ms(600));
+    }
+}
+
+/// It counts real pixels, also right after a newer one, which does not.
+#[test]
+fn an_older_weave_moves_the_pointer_as_always() {
+    if !mode_is("an older one", "x11") {
+        return;
+    }
+    let screen = Screen::new();
+    screen.letters(192);
+    let daemon = DaemonGuard::start(DaemonOptions {
+        x_display: Some(screen.display.clone()),
+        allow: &["be-controlled"],
+        ..DaemonOptions::default()
+    });
+    let mut old = common::capabilities();
+    for list in [&mut old.incoming, &mut old.outgoing] {
+        list.retain(|name| *name != packet::TYPE_KVM_SCALED);
+    }
+    for (id, lists, want) in [("1", common::capabilities(), 200), ("2", old, 100)] {
+        let peer = RawLinkPeer::connect_and_pair_as(&daemon, &id.repeat(32), "Drives", lists);
+        wait_until("it can be driven", || status(&daemon)["backend"] == "x11");
+        let enter = json!({"edge": "left", "position": 0.5});
+        peer.send(&Packet::kvm(packet::TYPE_KVM_ENTER, 1, enter));
+        wait_until("it is driven", || status(&daemon)["state"] == "driven");
+        let start = screen.at();
+        let go = json!({"moveSeq": 1, "dx": 100.0, "dy": 0.0});
+        peer.send(&Packet::kvm(packet::TYPE_KVM_MOVE, 1, go));
+        let end = (start.0 + want, start.1);
+        wait_until(&format!("{want} pixels"), || near(screen.at(), end));
+        peer.send(&Packet::kvm(packet::TYPE_KVM_LEAVE, 1, json!({})));
+        wait_until("it is home", || status(&daemon)["state"] == "home");
+    }
+}
+
 /// A way to a display that can stand still for new programs, too.
 struct Way {
     display: String,
@@ -1193,8 +1336,14 @@ impl Way {
     /// The display tells what happens, but hears nothing.
     const DEAF: u32 = 2;
     const CLOSED: u32 = 3;
+    /// Nobody is let in, and only two can wait, as with GNOME. Only at the start.
+    const FULL: u32 = 4;
 
     fn to(screen: &Screen) -> Self {
+        Self::that_is(Self::OPEN, screen)
+    }
+
+    fn that_is(state: u32, screen: &Screen) -> Self {
         let socket = |display: &str| format!("/tmp/.X11-unix/X{}", &display[1..]);
         // No screen has this number, see there.
         static NEXT: AtomicU32 = AtomicU32::new(1000);
@@ -1202,13 +1351,17 @@ impl Way {
         let display = format!(":{number}");
         let _ = std::fs::remove_file(socket(&display));
         let listener = UnixListener::bind(socket(&display)).expect("bind");
-        let (to, state) = (
-            socket(&screen.display),
-            Arc::new(AtomicU32::new(Self::OPEN)),
-        );
+        if state == Self::FULL {
+            // SAFETY: only takes numbers, and the socket is ours.
+            assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 1) }, 0);
+        }
+        let (to, state) = (socket(&screen.display), Arc::new(AtomicU32::new(state)));
         let made = Arc::new(AtomicU32::new(0));
         let (now, count) = (Arc::clone(&state), Arc::clone(&made));
         std::thread::spawn(move || {
+            while now.load(Ordering::SeqCst) == Self::FULL {
+                sleep(ms(1));
+            }
             for client in listener.incoming() {
                 let client = client.expect("a program");
                 count.fetch_add(1, Ordering::SeqCst);
@@ -1425,6 +1578,134 @@ fn the_clipboard_goes_on_after_the_display_stood_still() {
         peer.send(&Packet::clipboard(&format!("after {n}")));
         (![old, x11rb::NONE].contains(&owner())).then_some(())
     });
+}
+
+/// A login can take the display so long that Weave is there first.
+#[cfg(feature = "clipboard")]
+#[test]
+fn the_clipboard_comes_when_the_display_answers_late() {
+    if !mode_is("the display answers late", "x11") {
+        return;
+    }
+    let screen = Screen::new();
+    let way = Way::to(&screen);
+    way.is(Way::CLOSED);
+    let daemon = DaemonGuard::start(DaemonOptions {
+        x_display: Some(way.display.clone()),
+        allow: &["clipboard"],
+        ..DaemonOptions::default()
+    });
+    let peer = RawLinkPeer::connect_and_pair(&daemon, &"7".repeat(32), "Copies");
+    let status = || {
+        daemon
+            .ipc_call("clipboard", json!({}))
+            .result
+            .expect("status")
+    };
+    let waits = status();
+    assert_eq!(waits["backend"], "none");
+    assert_eq!(waits["reason"], "the X11 display has not answered yet");
+    peer.send(&Packet::clipboard("late"));
+    // Longer than a call that waits for the display may take.
+    sleep(ms(7_000));
+    assert_eq!(status()["backend"], "none");
+    way.is(Way::OPEN);
+    wait_until("it is there", || status()["backend"] == "x11");
+    let clipboard = screen.conn.intern_atom(false, b"CLIPBOARD").expect("ask");
+    let clipboard = clipboard.reply().expect("an answer").atom;
+    wait_until("what came meanwhile is copied", || {
+        let owner = screen.conn.get_selection_owner(clipboard).expect("ask");
+        owner.reply().expect("an answer").owner != x11rb::NONE
+    });
+}
+
+/// The right can be taken away while a copy waits. And an open app hears that the clipboard is there, with no copy, too.
+#[cfg(feature = "clipboard")]
+#[test]
+fn a_copy_that_waits_for_the_display_goes_with_the_right() {
+    if !mode_is("a copy waits for the display", "x11") {
+        return;
+    }
+    let screen = Screen::new();
+    let way = Way::to(&screen);
+    way.is(Way::CLOSED);
+    let daemon = DaemonGuard::start(DaemonOptions {
+        x_display: Some(way.display.clone()),
+        allow: &["clipboard"],
+        ..DaemonOptions::default()
+    });
+    let asked = Instant::now();
+    let [first, second] =
+        ["7", "8"].map(|digit| RawLinkPeer::connect_and_pair(&daemon, &digit.repeat(32), "Copies"));
+    // Weave does not stand still with the display.
+    assert!(asked.elapsed() < ms(4_000), "{:?}", asked.elapsed());
+    let status = || {
+        let answer = daemon.ipc_call("clipboard", json!({}));
+        answer.result.expect("status")
+    };
+    let clipboard = screen.conn.intern_atom(false, b"CLIPBOARD").expect("ask");
+    let clipboard = clipboard.reply().expect("an answer").atom;
+    let owner = || {
+        let owner = screen.conn.get_selection_owner(clipboard).expect("ask");
+        owner.reply().expect("an answer").owner
+    };
+    first.send(&Packet::clipboard("waits"));
+    sleep(ms(300));
+    daemon.choose("deny", &first.id, &["clipboard"]);
+    let mut watcher = common::watcher::Watcher::start(&daemon, json!({})).expect("watch");
+    watcher.lines();
+    way.is(Way::OPEN);
+    wait_until("it is there", || status()["backend"] == "x11");
+    watcher.hears("clipboard");
+    assert_eq!(owner(), x11rb::NONE, "the right is gone");
+    second.send(&Packet::clipboard("from the other one"));
+    wait_until("it is copied", || owner() != x11rb::NONE);
+}
+
+/// Other programs wait for the display, too, and with GNOME there is room for two. Weave takes one place at most.
+#[cfg(feature = "clipboard")]
+#[test]
+fn the_clipboard_comes_when_no_more_can_wait_for_the_display() {
+    if !mode_is("no more can wait for the display", "x11") {
+        return;
+    }
+    let screen = Screen::new();
+    for others in [2, 1, 0] {
+        println!("{others} other programs wait");
+        let way = Way::that_is(Way::FULL, &screen);
+        let socket = format!("/tmp/.X11-unix/X{}", &way.display[1..]);
+        let connect = || UnixStream::connect(&socket).expect("a place");
+        let waiting: Vec<_> = (0..others).map(|_| connect()).collect();
+        let daemon = DaemonGuard::start(DaemonOptions {
+            x_display: Some(way.display.clone()),
+            allow: &["clipboard", "be-controlled"],
+            ..DaemonOptions::default()
+        });
+        // Now the pointer wants the display, too.
+        let peer = RawLinkPeer::connect_and_pair(&daemon, &"7".repeat(32), "Drives");
+        let ask = |what: &str, args| daemon.ipc_call(what, args).result.expect("an answer");
+        // Each time the one before is given up.
+        for _ in 0..2 {
+            daemon.choose("deny", &peer.id, &["clipboard"]);
+            assert_eq!(ask("clipboard", json!({}))["reason"], "sync off");
+            daemon.choose("allow", &peer.id, &["clipboard"]);
+        }
+        let waits = ask("clipboard", json!({}));
+        assert_eq!(waits["reason"], "the X11 display has not answered yet");
+        if others == 0 {
+            // It would wait if there was no room.
+            let (tell, told) = std::sync::mpsc::channel();
+            let another = socket.clone();
+            std::thread::spawn(move || tell.send(UnixStream::connect(another)));
+            let place = told.recv_timeout(ms(5_000)).expect("room for another one");
+            place.expect("a place");
+        }
+        way.is(Way::OPEN);
+        for what in ["clipboard", "kvm"] {
+            wait_until(what, || ask(what, json!({}))["backend"] == "x11");
+        }
+        drop(waiting);
+    }
 }
 
 #[test]

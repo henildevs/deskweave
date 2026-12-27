@@ -289,7 +289,7 @@ async fn look_at_links(app: Rc<AppState>, has_moved: bool, asks: bool) {
         .end_links(|link| link.is_cut() && is_moved(link));
     let cut = registry.borrow().cut_links();
     if asks {
-        call_missing(&app, |_| true);
+        call_missing(&app, &|_| true);
         registry.borrow().ask_links(Duration::from_secs(1));
         tokio::time::sleep(ANSWER_WAIT).await;
         registry.borrow().ask_links(link::QUIET);
@@ -421,7 +421,8 @@ async fn serve(
     crate::task::spawn(end_pairings(Rc::clone(&link_ctx.registry)));
     // Before anything that can make a link: a link announces itself to them once.
     #[cfg(feature = "clipboard")]
-    let clipboard = ClipboardController::start(user_cfg.clipboard, cfg.payload_limits, &link_ctx);
+    let clipboard =
+        ClipboardController::start(user_cfg.clipboard, cfg.payload_limits, &link_ctx).await;
     #[cfg(feature = "files")]
     let files = features
         .usable(features::FILES_RECEIVE)
@@ -481,6 +482,7 @@ async fn serve(
         udp_port: cfg.udp_port,
         udp_blocked: cfg.udp_port != 0 && !udp_listen,
         missing_again: Notify::new(),
+        missing: RefCell::default(),
         adapters: Rc::clone(&adapters),
         extra_targets,
         discovery_targets_override: cfg.discovery_targets_override,
@@ -550,6 +552,7 @@ async fn serve(
                         return;
                     };
                     *app_inner.adapters.borrow_mut() = adapters;
+                    app_inner.missing.borrow_mut().go_on(Instant::now());
                     app_inner.missing_again.notify_one();
                     let targets = current_targets(&app_inner);
                     if !targets.is_empty() {
@@ -1067,6 +1070,11 @@ mod drag_tests {
             }
             // It is seen in its folder, and only opening it shows that it cannot be read.
             fs::set_permissions(at("closed"), Permissions::from_mode(0o000)).expect("chmod");
+            let is_closed = fs::File::open(at("closed")).is_err();
+            assert!(
+                is_closed,
+                "the administrator can read everything: run this as an ordinary user"
+            );
             let both = [features::FILES_SEND, features::FILES_DRAG];
             for allow in [&both[..], &both[..1]] {
                 let (files, ..) = files(allow, tmp.path());

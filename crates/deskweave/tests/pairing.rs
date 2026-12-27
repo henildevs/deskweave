@@ -1079,6 +1079,60 @@ fn colour_packet(name: &str) -> Packet {
     Packet::new(packet::TYPE_COLOUR, body.as_object().unwrap().clone())
 }
 
+/// Others in the network do not learn what system a computer has.
+#[test]
+fn a_paired_computer_hears_whether_this_is_a_mac() {
+    let d = DaemonGuard::start(DaemonOptions::default());
+    let id = "0".repeat(32);
+    let cert = make_cert_with_cn(&id);
+    let peer = RawLinkPeer::connect(&d, &id, "First", common::capabilities(), cert);
+    let says = |peer: &RawLinkPeer| {
+        let packets = peer.packets.lock().expect("lock");
+        let mut told = packets.iter().filter(|p| p.body.contains_key("mac"));
+        told.next()
+            .map(|p| (p.packet_type.clone(), p.body["mac"].clone()))
+    };
+    peer.send(&Packet::ping(None));
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(says(&peer), None, "not paired");
+    let peer = RawLinkPeer::connect_and_pair(&d, &"1".repeat(32), "Second");
+    let is_mac = json!(cfg!(target_os = "macos"));
+    let told = Some((packet::TYPE_COLOUR.to_owned(), is_mac.clone()));
+    wait_until("its word", || says(&peer) == told);
+    // Each time, or the other one forgets it with the next colour.
+    let ours = own_colour(&d);
+    let other = COLOURS.into_iter().find(|c| *c != ours);
+    let other = other.expect("another one");
+    pick_colour(&d, other);
+    wait_until("the other colour", || {
+        let packets = peer.packets.lock().expect("lock");
+        let mut colours = packets
+            .iter()
+            .map(|p| (p.body.get("colour"), p.body.get("mac")));
+        colours.any(|told| told == (Some(&json!(other)), Some(&is_mac)))
+    });
+
+    // What it tells counts for what is offered. An older version tells nothing.
+    let entry = || d.find_device(&peer.id).expect("listed");
+    let offers = || {
+        let entry = entry();
+        let mut offers = entry["offers"].as_array().expect("a list").iter();
+        offers.any(|word| word == "swap-control")
+    };
+    let built = cfg!(feature = "kvm");
+    assert_eq!((entry()["mac"].clone(), offers()), (Value::Null, built));
+    let mut packet = colour_packet("sky");
+    packet.body.insert("mac".to_owned(), is_mac.clone());
+    peer.send(&packet);
+    wait_until("the same system", || entry()["mac"] == is_mac && !offers());
+    let other = json!(is_mac == false);
+    packet.body.insert("mac".to_owned(), other.clone());
+    peer.send(&packet);
+    wait_until("another system", || {
+        entry()["mac"] == other && offers() == built
+    });
+}
+
 #[test]
 fn a_stronger_one_keeps_its_colour_also_if_nothing_can_be_saved() {
     let d = DaemonGuard::start(DaemonOptions::default());
@@ -1247,7 +1301,8 @@ fn the_colour_is_only_for_paired_devices_that_know_it() {
     let own = own_colour(&d);
     let mut others = COLOURS.into_iter().filter(|c| *c != own && *c != "leaf");
     let theirs = json!(others.next());
-    let own = json!({ "colour": others.next(), "picked": true });
+    let is_mac = cfg!(target_os = "macos");
+    let own = json!({ "colour": others.next(), "picked": true, "mac": is_mac });
 
     // Who is not paired is told nothing, and is not believed.
     let mut peer = stranger(&d);
@@ -1276,7 +1331,7 @@ fn the_colour_is_only_for_paired_devices_that_know_it() {
     wait_until("the ping", || {
         d.find_device(&peer.id).expect("listed")["pings_received"] == 1
     });
-    let leaf = json!({ "colour": picked, "picked": true });
+    let leaf = json!({ "colour": picked, "picked": true, "mac": is_mac });
     wait_until("the new one", || heard(&peer).len() >= 3);
     assert_eq!(json!(heard(&peer)), json!([own, own, leaf]));
     assert!(!peer.is_closed());

@@ -70,8 +70,8 @@ Sent by both sides immediately after the TLS handshake completes.
 | `deviceName` | string | Must be non-empty after sanitizing |
 | `deviceType` | string | Always `"desktop"` from Weave in this milestone |
 | `protocolVersion` | integer | Must match any pre-TLS `protocolVersion` |
-| `incomingCapabilities` | array of string | `["kdeconnect.ping", "deskweave.colour", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "kdeconnect.share.request", "kdeconnect.share.request.update", "deskweave.files.folder", "deskweave.files.saved", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "deskweave.kvm.place", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "kdeconnect.notification"]` |
-| `outgoingCapabilities` | array of string | `["kdeconnect.ping", "deskweave.colour", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "kdeconnect.share.request", "deskweave.files.folder", "deskweave.files.saved", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "deskweave.kvm.place", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "kdeconnect.notification.request", "kdeconnect.notification.reply", "kdeconnect.notification.action"]` |
+| `incomingCapabilities` | array of string | `["kdeconnect.ping", "deskweave.colour", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "kdeconnect.share.request", "kdeconnect.share.request.update", "deskweave.files.folder", "deskweave.files.saved", "deskweave.files.rest", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "deskweave.kvm.place", "deskweave.kvm.scaled", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "kdeconnect.notification"]` |
+| `outgoingCapabilities` | array of string | `["kdeconnect.ping", "deskweave.colour", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "kdeconnect.share.request", "deskweave.files.folder", "deskweave.files.saved", "deskweave.files.rest", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "deskweave.kvm.place", "deskweave.kvm.scaled", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "kdeconnect.notification.request", "kdeconnect.notification.reply", "kdeconnect.notification.action"]` |
 
 #### Capability lists
 
@@ -140,10 +140,11 @@ Accepted only from paired devices.
 |---|---|---|
 | `colour` | string | `slate`, `coral`, `leaf`, `sand`, `sky` or `plum`. The packet is ignored if it is anything else, and the log says only that. |
 | `picked` | boolean | Whether the user picked it. Missing or anything else: `false` |
+| `mac` | boolean | Whether the sender is a Mac. An older Weave does not send it, and ignores it. Then the app does not offer to swap Control and Command |
 
 - **Sent** only to a paired device with this type in its `incomingCapabilities`: KDE Connect and an older Weave never get
   one. So the type is listed for everybody, also before pairing, because the lists are read only when a link starts. The colour itself is
-  told only after pairing.
+  told only after pairing. So is `mac`: the identity goes to everybody who connects, and what system a computer has is no matter of theirs.
 - **When:** at the start of a link, after pairing, when it changes, and as the answer to a packet that said something new. What
   was known already gets no answer, so two computers become quiet. The answer is for the one that was not paired yet when
   the first packet came, and dropped it.
@@ -321,6 +322,44 @@ KDE Connect and Weave up to 0.2.2, all stays as above, and nobody says whether a
 - An empty file has `payloadSize` 0 and a port. The receiver connects, and answers as for any other.
 - "Saved" means: under its final name. It does not say that the disk has written it out.
 
+**The rest after a break (`deskweave.files.rest`).** Of our own. In the lists it says, incoming: "I remember your last job, and
+whether it was stopped here." Outgoing: "I may ask for its rest." A sender that lists both
+names gives each file and folder of a job `job`, the `id` of the first packet of that job, and `place`, which of its files this is, from 0.
+
+After a break nobody knows whether the receiver has stopped the job meanwhile. So the sender asks, with the packet of the first file that is not confirmed. It has
+`job` and `place` as before, `rest`: true, a port, and as totals what is left. The receiver connects, and the sender sends nothing yet. When the question has its turn,
+behind an older try that still runs, the receiver answers on that connection:
+
+| Answer | Meaning |
+|---|---|
+| Byte 1 | Go on: the content comes now, on this connection. The other files follow as ever, with their `job` and `place` |
+| A proper end without a byte | This file is saved already. The next one can come, without a question |
+| Byte 2, and a proper end | No: the job was stopped here, a file of it could not be saved, or it is not known, as after a restart. The job is over |
+| Anything else | One more break. The sender may ask again |
+
+After an answer without "go on" the sender closes the connection. The receiver waits for that, for 30 s at most: only then the next file of this device has its turn.
+
+- **Nothing more comes:** if the job ends at the sender for another reason, it sends an empty packet `deskweave.files.rest`. Then the last job is over for the receiver, as
+  if it was stopped there.
+- Weave asks for 24 hours after a break, at most once in 2 s, and more and more rarely, up to once a minute, while the link is there but nobody answers. It gives up after 10 breaks in a row without one more file that arrived. A file whose size or time has changed since
+  it was chosen, or a folder with other sums, is not sent any more.
+- Later files for the same device wait behind such a job: the receiver remembers only the last one, so a later one would take its place.
+- **What the receiver remembers** is one job for each device: the last one of which a file came. What a packet gets depends on that:
+
+| The packet | None is remembered, or another one | This one, and its first file was seen | This one, but its first file was not seen | This one, and it was stopped here |
+|---|---|---|---|---|
+| The first file, `place` 0 | Comes, and is remembered | Comes, and begins from nothing | Comes, and begins from nothing | Is refused |
+| A later file | Comes, and is remembered without its first file | Comes | Comes | Is refused |
+| A question | No | Saved already, or go on | No | No |
+
+- "Saved already" is said only of a file that this very run of Weave has saved as this place of this job, and only if it has saved all before it.
+- A file without a `place`, as from a phone, has nothing to do with this table.
+- For each device only its last job is remembered, in memory, until its right to send files is taken away. `place` and `job` are compared with that
+  one and with nothing else.
+- A file of a job that was stopped here is refused also without a question: the receiver connects and closes at once.
+- The sender announces nothing else of the job before it has the answer.
+- A question without `job`, `place` or a port, or from a device that does not list the name, is ignored.
+
 **A short break.** After sleep all links are closed, and new ones are there about 2 s later. A payload connection is one of
 its own and goes on. For what comes behind it:
 
@@ -374,8 +413,13 @@ The payload is a row of records. Numbers are little-endian. A name is a `u16` le
 - It writes into a hidden folder of its own (outside of Windows with the mode 0700), and never into a file or folder that is there
   already. No record makes a link. The free space is checked with what was announced, then every 16 MiB and
   every 1000 files and folders.
-- 30 s of silence from the sender end it. The sender waits up to 5 minutes until the receiver takes more,
+- 30 s of silence from the sender end it, but before its first byte 5 minutes: after a break it counts each folder of the job once
+  more when the receiver has connected (and has answered, if that was a question), and sends nothing meanwhile. The sender waits up to 5 minutes until the receiver takes more,
   because a slow disk needs long for many small files.
+- To read a file can take minutes, if it is only in a cloud drive. So the sender always keeps the last 64 bytes back that it has read, and while the
+  next ones do not come it sends one of them whenever nothing has gone out for 15 s. For the receiver these are bytes like all others, so older versions wait, too.
+  The record of the first file goes out before that file is read. It has at least 20 bytes, enough for 5 minutes. A single file is read
+  before it is announced.
 - **The receiver answers with its own `close_notify`, once the folder has its final name.** The sender waits for that
   before it sends anything else. A connection that ends in another way means: not saved.
 - **While the receiver works on the folder, it sends one byte now and then: "still busy".** At most every 10 s, and only
@@ -531,6 +575,15 @@ The feature `kvm-receive` takes `enter`, `leave`, `events`, `move`, `lock` and `
 `lane`, `return` and `pong`. The feature `kvm-send` is the other way round. Whoever may use one of the two sends and takes
 `place`. See "Capability lists".
 
+**How far a step goes (`deskweave.kvm.scaled`).** The name stands only in the two lists; no such packet is ever sent. If both
+computers have it in their lists, `dx` and `dy` count scaled pixels, both ways: at 200 % one of them is two pixels of the
+screen. So the pointer goes as far over there as at home, counted in what a screen shows. If one of them does not have it, the
+steps count as they always did: in real pixels on Windows, X11 and GNOME 46, and scaled ones elsewhere. The sender takes the scale of
+the moment in which its pointer goes over, on Windows that of the main screen, where its pointer waits. The receiver on Windows takes
+that of the screen under the pointer. X11 has one scale for all screens, `Xft.dpi` divided by 96, or 1 if the desktop does not set
+it. The sender tells its scale in `enter`. The receiver counts the push that leads the pointer home at its edge in steps times that
+scale, so that it is never longer for the hand than with undivided steps.
+
 ### Place packet (`deskweave.kvm.place`)
 
 `{"edge": "left", "chosen": true}`: "I stand at the left edge of your screen". So two computers stand opposite each other after one answer.
@@ -544,7 +597,7 @@ The feature `kvm-receive` takes `enter`, `leave`, `events`, `move`, `lock` and `
   edge, nothing happens until the edge is free.
 - **It gives no right.** It is sent and taken only while the other one may use `kvm-send` or `kvm-receive`. Without that, and with a
   lock of the administrator on both features, it is not listed and is dropped. An older version does not list it: it is told nothing.
-- **When:** at the start of a link, and when the place of the receiver changes at the sender. There is no answer to it as such.
+- **When:** at the start of a link, and when the place of the receiver changes at the sender, in the same step. There is no answer to it as such.
 - **Who follows whom:** each side keeps one mark for the other one, `placeFollows` in its trust file. Only a packet with
   `chosen` moves anybody, and only at a side that follows.
 
@@ -556,9 +609,11 @@ The feature `kvm-receive` takes `enter`, `leave`, `events`, `move`, `lock` and `
   | Both choose at the same moment, and it does not fit | chosen: nothing moves | chosen: nothing moves |
   | Then somebody chooses here what was told | follows | follows, as it hears that it fits |
   | Both choose what the other one had told, at the same moment | follows, and it does not fit: nothing moves | the same |
+  | One takes the other away, and that one places it at the same moment, or both do so without a link | chosen, no place | chosen, and its place stays |
 
-  So once both agree, the next choice counts, on whichever side it is made. An app can say that two choices differ: the
-  service gives it what was told, in `told` of the command `kvm`.
+  So once both agree, the next choice counts, on whichever side it is made. An app can say that two choices differ, and offer the place
+  that only the other side has: the service gives it what was told, in `told` of the command `kvm`. It is null as long as nothing was
+  told, or while the place follows. What both had agreed on is `none` there after a new choice, until the other side answers.
 - **`none` with `chosen`** takes the place away at a side that follows. That is no choice there, so it follows the next one, too.
 - **Paired with an older version:** its trust files have no mark. That counts as chosen, so no old place moves by itself. An older version ignores the field.
 - **Not now:** while a pointer is away or a guest is here, a place waits until everybody is home. The place of one device follows at most 6 times in a minute, and
@@ -570,7 +625,7 @@ The feature `kvm-receive` takes `enter`, `leave`, `events`, `move`, `lock` and `
 
 | Packet | Body | Meaning |
 |---|---|---|
-| `deskweave.kvm.enter` | `{"route": u32, "edge": "left"\|"right"\|"top"\|"bottom", "position": 0.0..1.0, "lanePort": u16, "files": u32, "capsLock": bool}` | Sender's pointer enters this screen at the given edge and fraction. `route` is higher than in any earlier `enter` on this link. `lanePort` is the sender's UDP lane port. Replaces any previous active route from the same sender (releasing held input first). `files` only if files are dragged along, see below. `capsLock` only if the sender knows whether its Caps Lock is on: the receiver may then make its own the same, before anything is typed. It is told once; the key itself goes over like any other. Without the field, or with something else than `true` or `false` in it, nothing is changed. |
+| `deskweave.kvm.enter` | `{"route": u32, "edge": "left"\|"right"\|"top"\|"bottom", "position": 0.0..1.0, "lanePort": u16, "files": u32, "capsLock": bool, "scale": f64}` | Sender's pointer enters this screen at the given edge and fraction. `route` is higher than in any earlier `enter` on this link. `lanePort` is the sender's UDP lane port. Replaces any previous active route from the same sender (releasing held input first). `files` only if files are dragged along, see below. `capsLock` only if the sender knows whether its Caps Lock is on: the receiver may then make its own the same, before anything is typed. It is told once; the key itself goes over like any other. Without the field, or with something else than `true` or `false` in it, nothing is changed. `scale` only if the sender divides its steps, see "How far a step goes": by so much. |
 | `deskweave.kvm.leave` | `{"route": u32}` | Ends the active session for `route` and releases every pressed key and button for it. |
 | `deskweave.kvm.events` | `{"route": u32, "events": [Event...]}` | JSON-form events. Every event is sent here, also while the UDP lane works. |
 | `deskweave.kvm.move` | `{"route": u32, "moveSeq": u32, "dx": f64, "dy": f64}` | Move number and running motion totals since `enter`, used while the UDP lane is unavailable. |

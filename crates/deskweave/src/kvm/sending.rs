@@ -13,7 +13,10 @@ use serde_json::{Value, json};
 use super::capture::{Capture, Captured, Watch};
 #[cfg(feature = "drag")]
 use super::carry::{self, Carry, Taken};
-use super::crossing::{ARRIVAL_INWARD_PX, CrossModifier, Crossing, Held, Step, outward};
+use super::crossing::{
+    ARRIVAL_INWARD_PX, CORNER_DWELL, CrossModifier, Crossing, DWELL, Held, RESISTANCE_PX, Step,
+    outward,
+};
 use super::drive::{Drive, Out};
 use super::keys::{Hotkey, KEY_ESC, KEY_SCROLL_LOCK, Keys, LocalMouse};
 use super::lane::{EventKind, LaneBody};
@@ -59,6 +62,8 @@ pub(super) struct Driving {
     lane_addr: Option<SocketAddr>,
     /// It has no mouse, so its pointer may be invisible.
     no_mouse: bool,
+    /// What a step here is divided by. It changes only with the next crossing.
+    scale: f64,
     drive: Drive,
 }
 
@@ -74,6 +79,9 @@ struct Driven {
     place: Option<f64>,
     /// Its user pressed Scroll Lock: the pointer stays here.
     locked: bool,
+    /// By how much it has divided its steps. The way home is counted without that: it is as long for the hand as with a
+    /// Weave that does not divide.
+    hand: f64,
     mouse: LocalMouse,
     keys: Keys,
 }
@@ -452,14 +460,19 @@ impl KvmManager {
                 edge,
                 outward,
                 position,
+                corner,
                 held,
             } => {
                 if self.sending.driven.is_some() && self.sending.capture.is_wayland() {
                     self.on_hand_push(edge, outward, position, held, now).await;
                 } else if self.sending.driven.is_some() {
+                    // As it came in.
+                    let outward = outward / self.backend.scale();
                     self.on_push_back(edge, outward, position, held, now).await;
                 } else if self.sending.driving.is_none() {
-                    self.on_push(edge, outward, position, held, now).await;
+                    let dwell = if corner { CORNER_DWELL } else { DWELL };
+                    self.on_push(edge, outward, position, dwell, held, now)
+                        .await;
                 }
             }
             Captured::AtBackEdge(place) => {
@@ -469,7 +482,7 @@ impl KvmManager {
             }
             Captured::Motion { dx, dy } => {
                 if let Some(d) = &mut self.sending.driving {
-                    let out = d.drive.motion(dx, dy, now);
+                    let out = d.drive.motion(dx / d.scale, dy / d.scale, now);
                     self.send(out).await;
                 } else if let Some(driven) = &mut self.sending.driven
                     && driven.mouse.moved(dx, dy, now)
@@ -546,11 +559,7 @@ impl KvmManager {
         if let InjectOp::Key { pressed, .. } | InjectOp::Button { pressed, .. } = &mut first {
             *pressed = !*pressed;
         }
-        let sent = match self.swap_control {
-            true => op.with_swapped_control(),
-            false => op,
-        };
-        if self.peers.values().any(|p| p.receiver.holds(sent)) != op.lets_go() {
+        if self.peers.values().any(|p| p.receiver.holds(op)) != op.lets_go() {
             self.apply_now(&[first]).await;
             self.sending.waiting.push(op);
         }
@@ -651,6 +660,7 @@ impl KvmManager {
         edge: Edge,
         outward: f64,
         position: Option<f64>,
+        dwell: Duration,
         mut held: Held,
         now: Instant,
     ) {
@@ -671,7 +681,8 @@ impl KvmManager {
         if self.drag_pushes(edge, outward, position, held, now).await {
             return;
         }
-        match self.sending.crossing.motion(edge, outward, held, now) {
+        let crossing = &mut self.sending.crossing;
+        match crossing.push(edge, outward, dwell, held, now) {
             Step::Pushing => {}
             Step::Idle => self.sending.capture.let_go(),
             Step::Cross => self.cross(edge, position, held, now).await,
@@ -932,6 +943,7 @@ impl KvmManager {
         // Routes only go up on a link.
         peer.last_sent_route += 1;
         let route = peer.last_sent_route;
+        let is_scaled = peer.ways.is_scaled;
         if let Err(e) = self.sending.capture.start().await {
             self.close_unused_lane();
             return Err(e);
@@ -949,8 +961,15 @@ impl KvmManager {
         // Nothing has changed, but the clipboard of Windows looks again when it is told: what was copied a moment ago has
         // to be there, too.
         self.driven.send_modify(|_| {});
+        let scale = match is_scaled {
+            true => self.sending.capture.scale(),
+            false => 1.0,
+        };
         let port = self.lane_port;
         let mut body = json!({ "edge": edge.opposite(), "position": position, "lanePort": port });
+        if scale > 1.0 {
+            body["scale"] = json!(scale);
+        }
         if let Some(on) = self.sending.caps_lock {
             body["capsLock"] = json!(on);
         }
@@ -968,6 +987,7 @@ impl KvmManager {
             position,
             lane_addr: None,
             no_mouse: false,
+            scale,
             drive: Drive::new(route, held, now),
         });
         self.sending.last_end = Value::Null;
@@ -1142,6 +1162,8 @@ impl KvmManager {
 
     /// Another computer drives this one from now on, through `edge`.
     pub(super) async fn on_driven(&mut self, device: &str, edge: Edge, now: Instant) {
+        let is_scaled = self.peers.get(device).is_some_and(|p| p.ways.is_scaled);
+        self.backend.count_scaled(is_scaled);
         let mut crossing = Crossing::new(CrossModifier::None);
         crossing.arrived(Some(edge), now);
         // Leaving and entering again and again must not make this computer forget its own mouse and keys, whoever
@@ -1164,6 +1186,7 @@ impl KvmManager {
             from_edge: None,
             place: None,
             locked: false,
+            hand: 1.0,
             mouse,
             keys,
         });
@@ -1176,6 +1199,19 @@ impl KvmManager {
         }
         self.mark();
         self.update_capture().await;
+    }
+
+    /// What the other computer said about its hand with `enter`.
+    pub(super) fn set_hand(&mut self, scale: Option<f64>) {
+        let ours = self.backend.scale();
+        if let Some(driven) = &mut self.sending.driven {
+            driven.hand = scale.map_or(1.0, |scale| scale.clamp(1.0, 5.0));
+            // Between two scales X11 keeps up to a pixel for the next step, and the edge does not see it. The way home must
+            // not get longer by that.
+            if driven.hand > 1.0 || ours > 1.0 {
+                driven.crossing.resistance = RESISTANCE_PX - driven.hand / ours;
+            }
+        }
     }
 
     pub(super) fn set_locked(&mut self, device: &str, on: bool) {
@@ -1216,6 +1252,7 @@ impl KvmManager {
         let peer = self.peers.get(&driven.device);
         held.button |= peer.is_some_and(|peer| peer.receiver.holds_button());
         held.scroll_lock = driven.locked;
+        let outward = outward * driven.hand;
         if driven.crossing.motion(edge, outward, held, now) == Step::Cross {
             let body = position.map_or(json!({}), |position| json!({ "position": position }));
             self.give_back("the pointer went back through the edge", body)
@@ -1445,6 +1482,7 @@ mod tests {
                 edge,
                 outward,
                 position: Some(0.25),
+                corner: false,
                 held: Held::default(),
             })
             .await;
@@ -1458,6 +1496,26 @@ mod tests {
                 self.push_by(edge, 50.0).await;
                 self.now += Duration::from_millis(50);
             }
+        }
+
+        /// After so many ms of pushing it crosses.
+        async fn crosses_after(&mut self, corner: bool) -> Option<u32> {
+            self.now += Duration::from_secs(1);
+            for ms in (0..1000).step_by(50) {
+                let push = Captured::Push {
+                    edge: Edge::Right,
+                    outward: 50.0,
+                    position: Some(0.0),
+                    corner,
+                    held: Held::default(),
+                };
+                self.captured(push).await;
+                if self.state() != "home" {
+                    return Some(ms);
+                }
+                self.now += Duration::from_millis(50);
+            }
+            None
         }
 
         async fn key(&mut self, code: u16, pressed: bool) {
@@ -1614,6 +1672,7 @@ mod tests {
                     edge,
                     outward,
                     position,
+                    corner: false,
                     held,
                 })
                 .await;
@@ -1721,6 +1780,7 @@ mod tests {
                     edge: Edge::Right,
                     outward: 50.0,
                     position: Some(0.25),
+                    corner: false,
                     held: Held {
                         scroll_lock,
                         ..Held::default()
@@ -1747,6 +1807,7 @@ mod tests {
                     edge: Edge::Right,
                     outward: 1.0,
                     position: Some(0.25),
+                    corner: false,
                     held: Held {
                         scroll_lock: is_on,
                         ..Held::default()
@@ -2303,6 +2364,102 @@ mod tests {
         assert_eq!(h.state(), "driven");
     }
 
+    /// The device has a new link, and counts scaled pixels, or an older Weave does not.
+    async fn links(h: &mut Home, is_scaled: bool) {
+        h.rig.is_scaled = is_scaled;
+        h.rig.link(PEER, None).await;
+        h.rig.sent();
+    }
+
+    #[tokio::test]
+    async fn a_step_that_goes_out_counts_scaled_pixels_if_both_do() {
+        for (is_scaled, sums) in [(true, [0.5, 1.0, 1.5]), (false, [1.0, 2.0, 3.0])] {
+            let mut h = Home::new().await;
+            links(&mut h, is_scaled).await;
+            h.capture.scale.set(Some(2.0));
+            h.push(Edge::Right).await;
+            assert_eq!(h.state(), "driving");
+            let told = &h.rig.sent()[0].1["scale"];
+            assert_eq!(*told, if is_scaled { json!(2.0) } else { Value::Null });
+            // It counts from the crossing on.
+            h.capture.scale.set(Some(3.0));
+            for sum in sums {
+                h.now += Duration::from_millis(50);
+                h.captured(Captured::Motion { dx: 1.0, dy: -1.0 }).await;
+                let sent = h.rig.sent();
+                let [(kind, body)] = &sent[..] else {
+                    panic!("{sent:?}")
+                };
+                assert_eq!(kind, "move");
+                assert_eq!((&body["dx"], &body["dy"]), (&json!(sum), &json!(-sum)));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_wrong_scale_of_the_other_computer_is_held_in_its_limits() {
+        let scales = [json!(0), json!(-2), json!("3"), json!(1000)];
+        for (scale, want) in scales.into_iter().zip([1.0, 1.0, 1.0, 5.0]) {
+            let mut h = Home::new().await;
+            links(&mut h, true).await;
+            let enter = json!({"route": 1, "edge": "left", "position": 0.5, "scale": scale});
+            h.rig.packet(packet::TYPE_KVM_ENTER, enter).await;
+            let driven = h.rig.mgr.sending.driven.as_ref().expect("driven");
+            assert_eq!(driven.hand.to_bits(), f64::to_bits(want), "{scale}");
+        }
+    }
+
+    /// 60 pixels of the hand and never more, whatever the two scales are, and also with an older Weave.
+    #[tokio::test]
+    async fn the_way_home_is_as_long_for_the_hand_at_each_scale() {
+        let display = ScreenRect {
+            x: 0,
+            y: 0,
+            width: 1000,
+            height: 600,
+        };
+        let scales = [1.0, 1.5, 2.0];
+        for theirs in scales {
+            for ours in scales {
+                for (is_scaled, is_seen) in
+                    [(true, true), (true, false), (false, true), (false, false)]
+                {
+                    let mut h = Home::new().await;
+                    h.rig.rec.scale.set(ours);
+                    // The pointer is at the edge.
+                    *h.rig.rec.place.borrow_mut() = Some((vec![display], 0.0, 300.0));
+                    links(&mut h, is_scaled).await;
+                    let mut enter = json!({"route": 1, "edge": "left", "position": 0.5});
+                    if is_scaled {
+                        enter["scale"] = json!(theirs);
+                    }
+                    h.rig.packet(packet::TYPE_KVM_ENTER, enter).await;
+                    assert_eq!(h.rig.rec.is_scaled.get(), is_scaled);
+                    h.now = Instant::now() + Duration::from_secs(1);
+                    let mut hand = 0.0;
+                    while h.state() == "driven" && hand < 300.0 {
+                        hand += 3.0;
+                        let comes_in = if is_scaled { 3.0 / theirs } else { 3.0 };
+                        if is_seen {
+                            // X11: the edge sees what was injected.
+                            let seen = if is_scaled { comes_in * ours } else { comes_in };
+                            h.push_by(Edge::Left, seen).await;
+                        } else {
+                            let ops = [InjectOp::Move {
+                                dx: -comes_in,
+                                dy: 0.0,
+                            }];
+                            h.rig.mgr.on_injected(&ops, h.now).await;
+                        }
+                        h.now += Duration::from_millis(20);
+                    }
+                    let case = format!("{theirs} to {ours}, {is_scaled} {is_seen}: {hand}");
+                    assert!((57.0..=60.0).contains(&hand), "{case}");
+                }
+            }
+        }
+    }
+
     // The guard is there for the end of the flick that brought the pointer.
     #[tokio::test]
     async fn the_edge_back_is_closed_right_after_arriving() {
@@ -2349,6 +2506,12 @@ mod tests {
 
     impl Home {
         /// The same on Wayland, where the peer has let the key go again, and is at `edge`, too.
+        /// Control and Command change places in what the other computer types here.
+        fn swaps(&mut self) {
+            let peer = self.rig.mgr.peers.get_mut(PEER).expect("a peer");
+            peer.receiver.swaps = true;
+        }
+
         async fn driven_from(edge: &str) -> Self {
             let mut h = Self::driven().await;
             h.rig.mgr.apply_config(settings(edge)).await;
@@ -2377,12 +2540,33 @@ mod tests {
                     edge,
                     outward,
                     position: Some(0.75),
+                    corner: self.state() == "driven", // the way home is never harder
                     held,
                 })
                 .await;
                 self.now += Duration::from_millis(50);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn only_who_leaves_home_through_a_top_corner_pushes_longer() {
+        for (corner, ms) in [(false, 150), (true, 400)] {
+            assert_eq!(Home::new().await.crosses_after(corner).await, Some(ms));
+        }
+        let mut h = Home::driven().await;
+        for _ in 0..4 {
+            h.captured(Captured::Push {
+                edge: Edge::Left,
+                outward: 50.0,
+                position: Some(0.0),
+                corner: true,
+                held: Held::default(),
+            })
+            .await;
+            h.now += Duration::from_millis(50);
+        }
+        assert_eq!(h.state(), "home", "0.15 s is enough for the way back");
     }
 
     // Issue 119.
@@ -2484,6 +2668,7 @@ mod tests {
                 edge: Edge::Left,
                 outward,
                 position: None,
+                corner: false,
                 held: free,
             })
             .await;
@@ -2508,6 +2693,7 @@ mod tests {
                 edge,
                 outward,
                 position: None,
+                corner: false,
                 held,
             })
             .await;
@@ -2670,7 +2856,7 @@ mod tests {
     async fn a_key_that_came_to_us_is_sent_home_again() {
         let key = |code, pressed| InjectOp::Key { code, pressed };
         let mut h = Home::driven_from("left").await;
-        h.rig.mgr.swap_control = true;
+        h.swaps();
         // Control over there is Super here.
         let (sent, code) = (29, 125);
         for (seq, pressed) in [(3, true), (4, false)] {
@@ -2691,7 +2877,7 @@ mod tests {
     #[tokio::test]
     async fn what_waits_is_swapped_like_the_rest() {
         let mut h = Home::driven_from("left").await;
-        h.rig.mgr.swap_control = true;
+        h.swaps();
         h.capture.is_away.set(true);
         h.peer_types(3, 29, true).await;
         h.capture.is_away.set(false);
@@ -3147,6 +3333,7 @@ mod tests {
             edge,
             outward,
             position,
+            corner: false,
             held,
         })
         .await;
@@ -3366,6 +3553,7 @@ mod tests {
                     edge,
                     outward,
                     position,
+                    corner: false,
                     held,
                 };
                 self.home.captured(push).await;

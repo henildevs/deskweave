@@ -110,6 +110,15 @@ pub(super) fn enter() {
     }
 }
 
+/// Before a file is read that a test calls so.
+fn fetch(path: &Path) {
+    if let Some(fake) = FAKE.get()
+        && path.to_string_lossy().contains("cloud")
+    {
+        std::thread::sleep(fake.fetching);
+    }
+}
+
 /// Runs a disk job in the blocking pool. `guard` lives until the job has ended.
 pub async fn run<T: Send + 'static>(
     guard: Option<Sender<()>>,
@@ -381,6 +390,21 @@ pub struct Item {
     pub path: PathBuf,
     /// For a folder: how many files and folders are in it, and their bytes. 0 until that is counted.
     pub folder: Option<(u64, u64)>,
+    /// Its size and its time when it was chosen, as in [`Source`].
+    pub seen: (u64, Option<u64>),
+}
+
+/// How many are in these files and folders.
+pub fn bytes_of(items: &[Item]) -> u64 {
+    let bytes = |item: &Item| item.folder.map_or(item.seen.0, |folder| folder.1);
+    items.iter().map(bytes).fold(0, u64::saturating_add)
+}
+
+/// Unix time in ms.
+fn modified(meta: &fs::Metadata) -> Option<u64> {
+    let time = meta.modified().ok()?;
+    let time = time.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+    u64::try_from(time.as_millis()).ok()
 }
 
 impl Item {
@@ -416,7 +440,12 @@ pub fn check_files(
         let (kind, problem) = match (fs::metadata(&path), takes_no_folders) {
             (Ok(meta), _) if meta.is_file() => {
                 bytes = bytes.saturating_add(meta.len());
-                items.push(Item { path, folder: None });
+                let seen = (meta.len(), modified(&meta));
+                items.push(Item {
+                    path,
+                    folder: None,
+                    seen,
+                });
                 continue;
             }
             (Ok(meta), Some(device)) if meta.is_dir() => {
@@ -426,7 +455,8 @@ pub fn check_files(
             (Ok(meta), None) if meta.is_dir() => {
                 if path.file_name().is_some() {
                     let folder = Some((0, 0));
-                    items.push(Item { path, folder });
+                    let seen = (0, None);
+                    items.push(Item { path, folder, seen });
                     continue;
                 }
                 let problem = " is the whole disk. Choose a folder in it".to_owned();
@@ -482,20 +512,13 @@ impl Source {
         // that comes before the other side hears of it: it gives up after 30 s without a byte. A whole block, see
         // `read_exactly`.
         let _some = file.read(&mut vec![0; 4096])?;
-        if let Some(fake) = FAKE
-            .get()
-            .filter(|_| path.to_string_lossy().contains("cloud"))
-        {
-            std::thread::sleep(fake.fetching);
-        }
+        fetch(path);
         file.rewind()?;
-        let modified = meta.modified().ok();
-        let modified = modified.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok());
         Ok(Self {
             file: Some(file),
             size: meta.len(),
             left: meta.len(),
-            modified: modified.and_then(|t| u64::try_from(t.as_millis()).ok()),
+            modified: modified(&meta),
             pool,
             guard,
         })
@@ -565,6 +588,8 @@ pub struct Walk {
     dirs: Vec<Dir>,
     /// The file that is read now, and how much of it is left.
     file: Option<(File, u64)>,
+    /// The first record of a file has been given out.
+    has_begun: bool,
     /// What it looks at, beginning with the name of the chosen folder. For the message if that fails.
     pub at: PathBuf,
     pub entries: u64,
@@ -581,6 +606,7 @@ impl Walk {
         Ok(Self {
             dirs: vec![Dir::open(path)?],
             file: None,
+            has_begun: false,
             at: name.into(),
             entries: 0,
             bytes: 0,
@@ -612,6 +638,7 @@ impl Walk {
         let (mut content, start) = (0, Instant::now());
         for _ in 0..TRIP {
             if let Some((file, left)) = &mut self.file {
+                fetch(&self.at);
                 content += read_exactly(file, left, buffer)?;
                 if *left == 0 {
                     self.file = None;
@@ -624,7 +651,10 @@ impl Walk {
             if self.next(Some(buffer))? {
                 return Ok((content, true));
             }
-            if start.elapsed() > TRIP_TIME {
+            // To read the first file can take minutes, as in `Source::open`. Its record is what the sender gives a sign of
+            // life with meanwhile.
+            let is_first = self.file.is_some() && !std::mem::replace(&mut self.has_begun, true);
+            if is_first || start.elapsed() > TRIP_TIME {
                 break;
             }
         }
@@ -1648,6 +1678,9 @@ mod tests {
         let mut buffer = Vec::with_capacity(256 * 1024);
         for (len, whole) in [(500_000, true), (300_000, false)] {
             let mut walk = t.walk();
+            // The record goes ahead of the content, so that there is something to send while that is fetched.
+            assert_eq!(walk.read(&mut buffer).expect("the record"), (0, false));
+            assert!(!buffer.is_empty());
             let first = walk.read(&mut buffer).expect("read").0;
             let file = File::options().write(true).open(t.at("out/long"));
             file.expect("open").set_len(len).expect("set length");

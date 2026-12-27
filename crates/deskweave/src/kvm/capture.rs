@@ -22,6 +22,8 @@ pub enum Captured {
         outward: f64,
         /// Where along the edge, if the system tells it.
         position: Option<f64>,
+        /// See [`in_top_corner`](super::crossing::in_top_corner).
+        corner: bool,
         held: Held,
     },
     /// While driving: the input to send. While driven (X11): what a local device does.
@@ -185,6 +187,21 @@ impl Capture {
         return matches!(self, Self::X11(c) if c.gave_up());
         #[cfg(not(target_os = "linux"))]
         false
+    }
+
+    /// By how much a step that it tells is larger than one in scaled pixels, now that the pointer goes over.
+    pub fn scale(&self) -> f64 {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::X11(c) => c.scale(),
+            #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+            Self::Wayland(c) => c.scale(),
+            #[cfg(windows)]
+            Self::Windows(_) => super::windows_capture::scale(),
+            #[cfg(test)]
+            Self::Recording(r) => r.scale.get().unwrap_or(1.0),
+            _ => 1.0,
+        }
     }
 
     /// Whether the edge back must stay watched after the pointer went home: a portal can ask the user about each new
@@ -471,6 +488,8 @@ pub mod tests {
         pub stays: Rc<std::cell::Cell<bool>>,
         pub is_away: Rc<std::cell::Cell<bool>>,
         pub is_scroll_lock_on: Rc<std::cell::Cell<bool>>,
+        /// `None`: 1.
+        pub scale: Rc<std::cell::Cell<Option<f64>>>,
         #[cfg(feature = "drag")]
         pub system: Rc<RefCell<Option<std::sync::Arc<dyn super::super::carry::System>>>>,
         #[cfg(feature = "drag")]

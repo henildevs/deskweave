@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr, SocketAddrV4};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
@@ -26,6 +25,7 @@ use crate::identity::{self, Config};
 use crate::kvm::FOLLOWS;
 #[cfg(feature = "kvm")]
 use crate::kvm::service::KvmService;
+use crate::limits::RateLimiter;
 use crate::link::{self, CALL_AGAIN_AFTER, LinkContext};
 use crate::login::Login;
 #[cfg(feature = "mdns")]
@@ -67,6 +67,7 @@ pub struct AppState {
     pub adapters: Rc<RefCell<Vec<Adapter>>>,
     /// A computer that is missing can perhaps be called again: another network, or the end of a pause.
     pub missing_again: Notify,
+    pub missing: RefCell<Missing>,
     pub extra_targets: Vec<SocketAddrV4>,
     pub discovery_targets_override: Option<Vec<SocketAddr>>,
     #[cfg(feature = "mdns")]
@@ -146,8 +147,9 @@ async fn change_section_as(
         }
     }
     app.features.store(config);
-    if also == "kvm" {
-        app.link_ctx.registry.borrow_mut().places_chosen(&places);
+    if section == "kvm" {
+        let mut registry = app.link_ctx.registry.borrow_mut();
+        registry.places_changed(&places, also == section);
     }
     let slow = apply_settings(app, &[also], turns_on).await;
     drop(one_at_a_time);
@@ -337,6 +339,7 @@ pub async fn set_paused(app: &Rc<AppState>, paused: bool) -> Result<Option<Reaso
         saving.into_iter().collect()
     };
     if !paused {
+        app.missing.borrow_mut().go_on(Instant::now());
         app.missing_again.notify_one();
     }
     change_rights(app, &devices, &ids, !paused, Vec::new(), &change).await
@@ -469,16 +472,14 @@ async fn link_again(
 }
 
 /// Those that [`Registry::want`] has named. But nobody is called at each word that is copied.
-fn call_wanted(app: &Rc<AppState>, last_calls: &mut HashMap<String, Instant>) {
+fn call_wanted(app: &Rc<AppState>, last_calls: &mut RateLimiter<String>) {
     let mut wanted = app.link_ctx.registry.borrow().changes.wanted.devices.take();
-    last_calls.retain(|_, at| at.elapsed() < Duration::from_secs(5));
-    wanted.retain(|device| !last_calls.contains_key(device));
-    call_missing(app, |device| wanted.contains(device));
-    last_calls.extend(wanted.into_iter().map(|device| (device, Instant::now())));
+    wanted.retain(|device| !last_calls.limited(device.clone(), Instant::now()));
+    call_missing(app, &|device| wanted.contains(device));
 }
 
 /// Calls each of these paired devices that has no link and was near the last time.
-pub fn call_missing(app: &Rc<AppState>, who: impl Fn(&str) -> bool) {
+pub fn call_missing(app: &Rc<AppState>, who: &dyn Fn(&str) -> bool) {
     let registry = app.link_ctx.registry.borrow();
     for (device, ip) in registry
         .trust
@@ -499,21 +500,22 @@ pub fn is_near(app: &AppState, ip: IpAddr) -> bool {
 }
 
 /// Those of the computers that are due hear where we are. It is enough: by now both sides have ended the dead link.
-async fn call_long_missing(app: &Rc<AppState>, missing: &mut Missing) {
-    for device in missing.take_due(Instant::now()) {
+async fn call_long_missing(app: &Rc<AppState>) {
+    let due = app.missing.borrow_mut().take_due(Instant::now());
+    for device in due {
         let trusted = app.link_ctx.registry.borrow().trust.get(&device).cloned();
         let address = trusted.and_then(|trusted| trusted.last_address);
         let Some(ip) = address.map(IpAddr::V4) else {
-            missing.forget(&device);
+            app.missing.borrow_mut().forget(&device);
             continue;
         };
         if app.features.is_paused() || !is_near(app, ip) {
-            missing.rest(&device);
+            app.missing.borrow_mut().rest(&device);
             continue;
         }
         let to = Some(SocketAddr::new(ip, packet::UDP_PORT));
         if (link_again(app, &device, to, Duration::ZERO).await).is_none() {
-            missing.forget(&device);
+            app.missing.borrow_mut().forget(&device);
         }
     }
 }
@@ -539,7 +541,7 @@ async fn call_device(app: Rc<AppState>, device: String, address: SocketAddr) -> 
         // say in this moment where it is, maybe only once, while a firewall there keeps this call waiting.
         let is_called = registry.has_link(&device)
             || registry.device_id_limiter.recent(&claim, now)
-            || registry.our_calls.recent(&claim, now);
+            || registry.calls.ours(&claim, now).0;
         let trusted = registry.trust.get(&device).filter(|_| !is_called);
         trusted.map(|trusted| trusted.protocol_version)
     };
@@ -613,12 +615,15 @@ async fn call_lost_device(
 }
 
 /// Until plan 05c one switch counted for all devices. Once, each device that has no choice of its
-/// own yet gets what is on. So what worked goes on working, and nothing else is turned on.
+/// own yet gets what is on. So what worked goes on working, and nothing else is turned on. The switch that swaps Control
+/// and Command counted for all until later, so each computer gets that one also if it has its choice. Each only once, also if
+/// something else cannot be saved: it may be turned off again before the next start.
 pub fn take_over_switches(config_dir: &Path, features: &Features, trust: &mut TrustStore) {
     let (on, config) = features.old_switches();
+    let swaps = on.iter().any(|f| f.id == features::SWAP_CONTROL);
     let new: Vec<_> = trust
         .iter()
-        .filter(|d| d.allow.is_none())
+        .filter(|d| d.allow.is_none() || (swaps && !d.own_keys))
         .cloned()
         .collect();
     let mut all_saved = true;
@@ -626,7 +631,14 @@ pub fn take_over_switches(config_dir: &Path, features: &Features, trust: &mut Tr
         // They did nothing for a phone until now.
         let is_phone = features::PHONES.contains(&device.device_type.as_str());
         let fits = on.iter().filter(|f| !(is_phone && f.section == "kvm"));
-        device.allow = Some(fits.map(|f| f.id.to_owned()).collect());
+        let fits = fits.map(|f| f.id.to_owned());
+        match &mut device.allow {
+            Some(_) if is_phone => continue,
+            Some(allow) if allow.iter().any(|id| id == features::SWAP_CONTROL) => {}
+            Some(allow) => allow.push(features::SWAP_CONTROL.to_owned()),
+            None => device.allow = Some(fits.collect()),
+        }
+        device.own_keys = true;
         let id = device.device_id.clone();
         info!("{id} may use what was on: {:?}", device.allow);
         if let Err(e) = trust.keep(device).wait() {
@@ -770,13 +782,11 @@ pub async fn follow_changes(app: Rc<AppState>) {
         });
     }
     let wanted = Rc::clone(&app.link_ctx.registry.borrow().changes.wanted);
-    let mut last_calls = HashMap::new();
-    let mut missing = Missing::default();
-    let (missing_tx, mut still_missing) = tokio::sync::mpsc::unbounded_channel();
+    let mut last_calls = RateLimiter::every(Duration::from_secs(5));
     // It may have ended before it gave way.
     give_way(&app).await;
     loop {
-        let next = missing.next();
+        let next = app.missing.borrow().next();
         tokio::select! {
             () = coloured.notified() => give_way(&app).await,
             () = unpaired.notified() => {
@@ -787,17 +797,18 @@ pub async fn follow_changes(app: Rc<AppState>) {
                 let _one_at_a_time = app.changing.lock().await;
                 apply_settings(&app, &[], false).await;
             }
-            Some(device) = still_missing.recv() => missing.add(device, Instant::now()),
-            () = app.missing_again.notified() => missing.go_on(Instant::now()),
+            // Another one, or they can perhaps be called again.
+            () = app.missing_again.notified() => {}
             () = tokio::time::sleep_until(next.unwrap_or_else(Instant::now).into()), if next.is_some() => {
-                call_long_missing(&app, &mut missing).await;
+                call_long_missing(&app).await;
             }
             () = wanted.news.notified() => call_wanted(&app, &mut last_calls),
             Some((device, address, is_broken)) = ended.recv() => {
-                let (app, missing_tx) = (Rc::clone(&app), missing_tx.clone());
+                let app = Rc::clone(&app);
                 crate::task::spawn(async move {
-                    if call_lost_device(app, device.clone(), address, is_broken).await {
-                        let _ = missing_tx.send(device);
+                    if call_lost_device(Rc::clone(&app), device.clone(), address, is_broken).await {
+                        app.missing.borrow_mut().add(device, Instant::now());
+                        app.missing_again.notify_one();
                     }
                 });
             }

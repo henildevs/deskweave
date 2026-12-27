@@ -13,9 +13,17 @@ use super::receiver::{Edge, ScreenRect};
 /// Default outward motion, in pixels, before a push crosses. TwinDesk uses 120, and 300 ms for
 /// [`PUSH_GAP`]. On a touchpad that took seconds: a slow push needs several strokes, and each one
 /// started it again when the finger was lifted. [`DWELL`] is what stops a flick, not the distance.
-const RESISTANCE_PX: f64 = 60.0;
+pub const RESISTANCE_PX: f64 = 60.0;
 /// A push must last this long. The end of a quick flick that hits the edge is over by then.
 pub const DWELL: Duration = Duration::from_millis(150);
+/// The same in a top corner, where a hand that throws the pointer at the button that closes a program does not mean to cross.
+/// More distance would not help: it stops few throws, and a touchpad with short strokes needs far longer for it.
+pub const CORNER_DWELL: Duration = Duration::from_millis(400);
+/// So many pixels at the end of an edge are a corner: the bar of GNOME and the title of a program below it have 80.
+const CORNER_PX: u32 = 80;
+/// Or this part of the height of the screen, if that is more: some systems count the pixels of a screen with a scale of 200 %
+/// singly, and do not tell the scale.
+const CORNER_PART: u32 = 14;
 /// A pause between two motions counts as pushing only this long. Else a flick, a pause and one
 /// more pixel would cross. TwinDesk counts the whole pause.
 const PAUSE_COUNTS: Duration = Duration::from_millis(50);
@@ -80,6 +88,8 @@ struct Push {
 #[derive(Debug)]
 pub struct Crossing {
     modifier: CrossModifier,
+    /// How long a push must be, see [`RESISTANCE_PX`].
+    pub resistance: f64,
     /// Indexed by [`Edge`]. Each edge adds up its own push, so that a push into a corner counts
     /// for both edges.
     pushes: [Option<Push>; 4],
@@ -92,6 +102,7 @@ impl Crossing {
     pub fn new(modifier: CrossModifier) -> Self {
         Self {
             modifier,
+            resistance: RESISTANCE_PX,
             pushes: [None; 4],
             last_cross: None,
             arrival: None,
@@ -121,6 +132,18 @@ impl Crossing {
     /// adds nothing. TwinDesk ends the push there, and then a slightly slanted push with a fast
     /// mouse, which reports many motions of (0, 1), never crosses.
     pub fn motion(&mut self, edge: Edge, outward: f64, held: Held, now: Instant) -> Step {
+        self.push(edge, outward, DWELL, held, now)
+    }
+
+    /// The same for a push that has to last for `dwell`.
+    pub fn push(
+        &mut self,
+        edge: Edge,
+        outward: f64,
+        dwell: Duration,
+        held: Held,
+        now: Instant,
+    ) -> Step {
         let previous = self.pushes[edge as usize].take();
         // Ask always: it also counts the inward motion that ends the arrival guard.
         let may_cross = self.may_cross(edge, outward, now);
@@ -140,7 +163,7 @@ impl Crossing {
         push.px += outward;
         push.dwelt += now.saturating_duration_since(push.last).min(PAUSE_COUNTS);
         push.last = now;
-        if push.px < RESISTANCE_PX || push.dwelt < DWELL {
+        if push.px < self.resistance || push.dwelt < dwell {
             self.pushes[edge as usize] = Some(push);
             return Step::Pushing;
         }
@@ -300,6 +323,25 @@ pub fn position(desktop: ScreenRect, edge: Edge, x: i32, y: i32) -> f64 {
     };
     let last = f64::from(len.saturating_sub(1).max(1));
     ((f64::from(at) - f64::from(start)) / last).clamp(0.0, 1.0)
+}
+
+/// Whether a point at `edge` is in a top corner of its monitor: at the upper end of the left or right edge, or at one of the
+/// ends of the top edge.
+pub fn in_top_corner(monitors: &[ScreenRect], edge: Edge, x: f64, y: f64) -> bool {
+    let (x, y) = (x.floor() as i64, y.floor() as i64);
+    monitors.iter().any(|m| {
+        let (left, top) = (i64::from(m.x), i64::from(m.y));
+        let (right, bottom) = (left + i64::from(m.width), top + i64::from(m.height));
+        let reach = i64::from(CORNER_PX.max(m.height / CORNER_PART));
+        (left..right).contains(&x)
+            && (top..bottom).contains(&y)
+            && match edge {
+                Edge::Left => x == left && y < top + reach,
+                Edge::Right => x == right - 1 && y < top + reach,
+                Edge::Top => y == top && (x < left + reach || x >= right - reach),
+                Edge::Bottom => false,
+            }
+    })
 }
 
 /// Where along `edge` a point is, as in [`position`], if the desktop ends there. A fraction of a
@@ -704,6 +746,52 @@ mod tests {
         assert_eq!(r.push(160, 0.0), Step::Pushing, "another edge");
         r.crossing.left(Edge::Right);
         assert_eq!(r.push(200, 59.0), Step::Pushing, "starts again");
+    }
+
+    #[test]
+    fn in_a_top_corner_a_push_has_to_last_longer() {
+        // The hand slides into the corner, or out of it: what counts is where the pointer is then.
+        for (corner_from, corner_to, crosses) in [(0, 9999, 400), (100, 9999, 400), (0, 300, 300)] {
+            let mut r = rig();
+            let crossed = (0..=1000).step_by(50).find(|ms| {
+                let is_corner = (corner_from..corner_to).contains(ms);
+                let dwell = if is_corner { CORNER_DWELL } else { DWELL };
+                let now = r.start + Duration::from_millis(*ms);
+                r.crossing.push(Edge::Right, 20.0, dwell, FREE, now) == Step::Cross
+            });
+            assert_eq!(crossed, Some(crosses));
+        }
+    }
+
+    #[test]
+    fn the_top_corners_of_each_screen() {
+        let all = [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom];
+        // A small one, and below it a big one that goes further to the right.
+        let screens = [rect(0, 0, 1000, 700), rect(0, 700, 3840, 2160)];
+        for (x, y, corners) in [
+            (0.0, 0.0, &[Edge::Left, Edge::Top][..]),
+            (0.0, 79.9, &[Edge::Left]),
+            (0.0, 80.0, &[]),
+            (79.9, 0.0, &[Edge::Top]),
+            (80.0, 0.0, &[]),
+            (919.9, 0.0, &[]),
+            (920.0, 0.0, &[Edge::Top]),
+            (999.5, 79.0, &[Edge::Right]),
+            (1000.0, 79.0, &[]),
+            (998.9, 79.0, &[]),
+            (1001.0, 79.0, &[]),
+            // The big one: a fourteenth of its height.
+            (0.0, 853.0, &[Edge::Left]),
+            (0.0, 854.0, &[]),
+            (3839.0, 853.0, &[Edge::Right]),
+            (3839.0, 699.0, &[]),
+            (3839.0, 2859.0, &[]),
+            (f64::NAN, f64::INFINITY, &[]),
+        ] {
+            let mut got = all.to_vec();
+            got.retain(|edge| in_top_corner(&screens, *edge, x, y));
+            assert_eq!(got, corners, "{x}, {y}");
+        }
     }
 
     // cursorlock.js; linux/mesh/test/kvm-lock.test.js "at home: locked, no side is watched" and

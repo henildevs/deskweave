@@ -7,14 +7,17 @@ use serde_json::Value;
 use std::path::Path;
 
 /// The words of `offers` in the order of the window, and the features that each stands for.
-const WORDS: [(&str, &[&str]); 6] = [
+const WORDS: [(&str, &[&str]); 7] = [
     ("control", &["kvm-send"]),
     ("notifications", &["notifications-receive"]),
     ("clipboard", &["clipboard", "clipboard-images"]),
     ("files", &["files-send", "files-receive"]),
     ("drag", &["files-drag"]),
     ("be-controlled", &["kvm-receive"]),
+    (SWAP_CONTROL, &[SWAP_CONTROL]),
 ];
+/// It is only for who may type here, and needs nothing of the other computer.
+const SWAP_CONTROL: &str = "swap-control";
 /// In the order in which devices get them.
 pub const TONES: [(&str, Tone); 6] = [
     ("coral", Tone::Coral),
@@ -156,7 +159,9 @@ pub fn allowed(device: &Value) -> Vec<String> {
 
 /// Whether the other side allows its half. `None`: not known, as it is not connected.
 pub fn they_allow(device: &Value, word: &str) -> Option<bool> {
-    let theirs = device["theyAllow"].as_array()?;
+    let theirs = device["theyAllow"]
+        .as_array()
+        .filter(|_| word != SWAP_CONTROL)?;
     let ids = WORDS.iter().find(|w| w.0 == word)?.1;
     Some(ids.iter().any(|id| theirs.iter().any(|t| t == id)))
 }
@@ -164,7 +169,8 @@ pub fn they_allow(device: &Value, word: &str) -> Option<bool> {
 fn choices(device: &Value) -> Vec<(&'static str, Switch)> {
     let offered = WORDS
         .iter()
-        .filter(|w| list(&device["offers"]).any(|o| o == w.0));
+        .filter(|w| list(&device["offers"]).any(|o| o == w.0))
+        .filter(|w| w.0 != SWAP_CONTROL || is_on(device, "be-controlled"));
     let choice = |word| match (is_on(device, word), they_allow(device, word)) {
         (false, _) => Switch::Off,
         (true, Some(false)) => Switch::Half,
@@ -277,22 +283,44 @@ pub fn is_asking(problem: &Problem) -> bool {
     w::why("portal_asks").is_some_and(|why| problem.title == why.0)
 }
 
-/// Somebody chose another place for it on the other side. While a pointer is away, a new place only waits.
+/// Somebody chose another place for it on the other side.
 fn differs(all: &Value, device: &Value) -> Option<Problem> {
+    let (here, there, press) = other_place(all, device)?;
+    let why = w::differ_why(&name(device), there, here?);
+    Some(Problem {
+        press,
+        ..say(w::BOTH_DIFFER, &why)
+    })
+}
+
+/// It has a place on the other side and none here, and this mouse may go over. Nothing is wrong, so its button does not shine.
+fn offer(all: &Value, device: &Value) -> Option<Problem> {
+    let (here, there, press) = other_place(all, device)?;
+    let misses = here.is_none() && is_on(device, "control");
+    misses.then(|| Problem {
+        press: Press {
+            main: false,
+            ..press
+        },
+        ..say(w::NO_PLACE, &w::says_it_is(&name(device), there))
+    })
+}
+
+/// The words for its place here, if it has one, and for the other place that it has told, with the button for that one. While
+/// a pointer is away, a new place only waits.
+fn other_place(all: &Value, device: &Value) -> Option<(Option<&'static str>, &'static str, Press)> {
     let (here, there) = (place(all, &text(&device["id"])), told(all, device));
     let is_away = ["driving", "driven"]
         .iter()
         .any(|state| all["kvm"]["state"] == *state);
-    if is_away || here == there || here == Place::Nowhere || there == Place::Nowhere {
+    if is_away || here == there || there == Place::Nowhere {
         return None;
     }
     let at = |place| PLACES.iter().position(|p| *p == place).unwrap_or(4);
     let words = |place| w::PLACES[at(place)];
-    let why = w::differ_why(&name(device), words(there), words(here));
-    Some(Problem {
-        press: press(&w::put_it(words(there)), Act::Place, &at(there).to_string()),
-        ..say(w::BOTH_DIFFER, &why)
-    })
+    let button = press(&w::put_it(words(there)), Act::Place, &at(there).to_string());
+    let here = (here != Place::Nowhere).then_some(words(here));
+    Some((here, words(there), button))
 }
 
 /// Where somebody chose on the other side that it stands, seen from here.
@@ -642,8 +670,10 @@ pub fn known(all: &Value, now: u64) -> Known {
                 // The link starts again just when the mouse is turned on, and the desktop asks then.
                 false => stops(all, device).filter(is_asking),
             },
+            offer: offer(all, device).filter(|_| is_here(device)),
             told: told(all, device),
             older: is_older(all, device),
+            other_system: device["mac"] == !cfg!(target_os = "macos"),
             message: message(all, |m| m["device"] == id),
             // Without the switch the daemon does not say it either.
             copied: if is_paused || !is_on(device, "clipboard") {
@@ -694,7 +724,6 @@ pub fn known(all: &Value, now: u64) -> Known {
         // It comes from the icon, so without that there is nothing to choose.
         arrivals: (settings["arrivals"].as_bool()).filter(|_| settings["icon"] == true),
         // It is about the keys of a computer that controls this one.
-        swap_control: (kvm["swapControl"].as_bool()).filter(|_| kvm["receive"] == true),
         no_panel: settings["iconShown"] == false,
         icon_broke: settings["iconBroken"] == true,
         paused: is_paused,
@@ -737,6 +766,7 @@ pub fn known(all: &Value, now: u64) -> Known {
                 incoming,
                 part: part.min(1.0) as f32,
                 how: match t["state"] == "waiting" {
+                    true if t["why"] == "away" => w::IS_AWAY,
                     true => w::IS_WAITING,
                     false if is_counting => w::IS_COUNTING,
                     false if t["saving"] == true => w::IS_SAVING,
@@ -936,9 +966,20 @@ mod tests {
 
     #[test]
     fn not_here() {
-        let side = side(&all(), "away");
-        assert_eq!(side.said.text, w::not_here("2 hours ago", false));
-        assert!(side.lines.is_empty());
+        let mut all = all();
+        let away = side(&all, "away");
+        assert_eq!(away.said.text, w::not_here("2 hours ago", false, false));
+        assert!(away.lines.is_empty());
+        assert!(
+            away.said.text.contains("when Weave runs"),
+            "it may not run there"
+        );
+        all["devices"]["devices"][0]["type"] = json!("phone");
+        let text = side(&all, "away").said.text;
+        assert!(
+            !text.contains("when Weave runs"),
+            "it does not run on a phone"
+        );
     }
 
     #[test]
@@ -965,8 +1006,8 @@ mod tests {
         assert_eq!(view.bar.text, w::NO_NETWORK);
         // The reason stands on top, and only there.
         assert_eq!(view.right.said.problem.title, "");
-        assert_eq!(view.right.said.text, w::not_here("", true));
-        assert_ne!(view.right.said.text, w::not_here("", false));
+        assert_eq!(view.right.said.text, w::not_here("", true, false));
+        assert_ne!(view.right.said.text, w::not_here("", false, false));
         assert!(view.devices[1..].iter().all(|d| d.gone));
 
         all["devices"]["devices"] = json!([]);
@@ -1439,6 +1480,25 @@ mod tests {
         }
     }
 
+    /// Its link starts again when the mouse is turned on. All else that keeps the mouse here counts only when it is back.
+    #[test]
+    fn of_one_that_is_away_only_the_question_of_the_desktop_is_said() {
+        let mut all = all();
+        mac(&mut all)["features"]["kvm-send"] = json!("on");
+        for (is_here, why, is_said) in [
+            (true, "portal_asks", true),
+            (true, "portal_refused", true),
+            (false, "portal_asks", true),
+            (false, "portal_refused", false),
+        ] {
+            mac(&mut all)["connected"] = json!(is_here);
+            all["kvm"]["captureWhy"] = json!(why);
+            let known = known(&all, NOW);
+            let stops = &known.device("mac").expect("it").stops;
+            assert_eq!(stops.is_some(), is_said, "{is_here} {why}");
+        }
+    }
+
     #[test]
     fn who_is_in_control_is_not_only_ready() {
         let mut all = all();
@@ -1593,13 +1653,35 @@ mod tests {
         assert_eq!(known(&all, NOW).at_login, None);
         all["settings"]["startAtLogin"] = json!(false);
         assert_eq!(known(&all, NOW).at_login, Some(false));
-        for (said, shown) in [(Value::Null, None), (json!(true), Some(true))] {
-            all["kvm"]["swapControl"] = said;
-            all["kvm"]["receive"] = json!(true);
-            assert_eq!(known(&all, NOW).swap_control, shown);
+    }
+
+    #[test]
+    fn the_keys_are_offered_for_who_may_type_here() {
+        let mut all = all();
+        let row = |all: &Value| {
+            let lines = side(all, "mac").lines;
+            let mut rows = lines
+                .iter()
+                .filter(|l| l.press.of.starts_with(SWAP_CONTROL));
+            rows.next().map(|l| (l.state, l.press.of.to_string()))
+        };
+        let offers = json!(["clipboard", "control", "be-controlled", "swap-control"]);
+        mac(&mut all)["offers"] = offers;
+        assert_eq!(row(&all), None, "it may not type here");
+        mac(&mut all)["features"]["kvm-receive"] = json!("on");
+        assert_eq!(row(&all), Some((Switch::Off, "swap-control on".into())));
+        // It is no matter of the other one, which has no such word.
+        mac(&mut all)["features"][SWAP_CONTROL] = json!("on");
+        assert_eq!(row(&all), Some((Switch::On, "swap-control off".into())));
+        for (said, is_other) in [
+            (Value::Null, false),
+            (json!(cfg!(target_os = "macos")), false),
+            (json!(!cfg!(target_os = "macos")), true),
+        ] {
+            mac(&mut all)["mac"] = said;
+            let known = known(&all, NOW);
+            assert_eq!(known.device("mac").expect("it").other_system, is_other);
         }
-        all["kvm"]["receive"] = json!(false);
-        assert_eq!(known(&all, NOW).swap_control, None, "nobody controls it");
     }
 
     #[test]

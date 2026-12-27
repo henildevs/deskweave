@@ -20,7 +20,7 @@ use zbus::zvariant::{
 };
 
 use crate::changes::Changes;
-use crate::dbus::{self, BUS_NAME, NO_BUS, Problem, TIMEOUT, to_bus};
+use crate::dbus::{self, BUS_NAME, ENTRY, NO_BUS, Problem, TIMEOUT, to_bus};
 use crate::icon_view::{Item, PAUSE, Press, State, TIME_TO_LEAVE, Told, View, advice, draw, press};
 
 const ITEM: &str = "org.kde.StatusNotifierItem";
@@ -101,10 +101,8 @@ pub async fn show(
     let mut stream = connected.unwrap_or(Err(NO_BUS))?;
     // The next loss is a new one.
     *is_first = true;
-    let connection = zbus::Connection::from(&stream);
-    let name = connection.unique_name().map(ToString::to_string);
     let mut icon = Icon {
-        name: name.unwrap_or_default(),
+        name: stream.name.clone(),
         out: RULES
             .iter()
             .filter_map(|r| to_bus("AddMatch", r).ok())
@@ -136,7 +134,7 @@ pub async fn show(
             }
         }
         for message in std::mem::take(&mut icon.out) {
-            dbus::send(&stream, &message).await?;
+            dbus::send(&stream.to, &message).await?;
         }
         icon.wishes.drain(..).for_each(press);
         icon.has_panel.into_iter().for_each(shown);
@@ -170,7 +168,7 @@ pub async fn show(
     let leave = async {
         loop {
             for message in std::mem::take(&mut icon.out) {
-                dbus::send(&stream, &message).await?;
+                dbus::send(&stream.to, &message).await?;
             }
             if icon.pop_ups.iter().all(Option::is_none) && icon.late.is_empty() {
                 return Ok(());
@@ -209,12 +207,14 @@ struct Icon {
     items: Vec<Item>,
     /// Of the menu.
     revision: u32,
-    /// One [`REQUEST`], one about dragged [`FILES`], one about [`ARRIVALS`], one about files that [`CAME`], and the last ones
-    /// that say what is missing.
+    /// One [`REQUEST`], one about dragged [`FILES`], one about [`ARRIVALS`], one about files that [`CAME`], one when
+    /// the mouse [`STAYS`], and the last ones that say what is missing.
     pop_ups: [Option<PopUp>; MISSING + 4],
     /// The number of the last news about those.
     told_arrivals: u64,
     told: Told,
+    /// Our question whether a pop-up can be pressed here. That one waits for the answer.
+    can_press: Option<NonZeroU32>,
     /// Our calls for pop-ups that are over, but have no answer yet. When it comes, they are closed.
     late: Vec<NonZeroU32>,
     /// What was said last of each drag that there still is something to say about.
@@ -235,8 +235,9 @@ const REQUEST: usize = 0;
 const FILES: usize = 1;
 const ARRIVALS: usize = 2;
 const CAME: usize = 3;
+const STAYS: usize = 4;
 /// From here on.
-const MISSING: usize = 4;
+const MISSING: usize = 5;
 
 /// The button of a pop-up about these files.
 fn button(files: &[PathBuf]) -> Vec<&'static str> {
@@ -260,6 +261,8 @@ struct PopUp {
     /// See [`News::job`] and [`News::device`].
     job: u64,
     device: String,
+    /// See [`News::waits`].
+    waits: bool,
     /// What its button shows, and what lets the file manager come to the front.
     files: Vec<PathBuf>,
     token: String,
@@ -296,6 +299,25 @@ impl Icon {
         }
         if self.told.is_over(&self.view.requests) {
             self.close_pop_up(REQUEST);
+        }
+        if !self.view.stays {
+            self.close_pop_up(STAYS);
+        } else if !self.view.told_stays.get() && self.can_press.is_none() {
+            let ask = Message::method_call(NOTIFICATIONS_PATH, "GetCapabilities")
+                .and_then(|m| m.destination(NOTIFICATIONS)?.interface(NOTIFICATIONS));
+            let ask = build(ask, Vec::new());
+            self.can_press = (ask.as_ref().ok()).map(|ask| ask.primary_header().serial_num());
+            self.send(ask);
+        }
+        // It goes on, or somebody has stopped it.
+        let waiting = &self.view.waiting;
+        let is_over = |p: &PopUp| p.waits && !waiting.contains(&p.job);
+        let is_over = |kind: &usize| self.pop_ups[*kind].as_ref().is_some_and(is_over);
+        for kind in (MISSING..self.pop_ups.len())
+            .filter(is_over)
+            .collect::<Vec<_>>()
+        {
+            self.close_pop_up(kind);
         }
         let notes = &self.view.notes;
         let is_there = |number| notes.iter().any(|note| note.number == number);
@@ -355,6 +377,9 @@ impl Icon {
         if self.next_arrivals().is_some_and(is_due) {
             self.told_arrivals = self.view.arrivals.number;
             let news = self.view.arrivals.clone();
+            if news.waits && !self.view.waiting.contains(&news.job) {
+                return;
+            }
             // Its sender was slow and has gone on: what was missing is told anew.
             let is_same = |p: &PopUp| p.job != 0 && p.job == news.job;
             for kind in MISSING..self.pop_ups.len() {
@@ -373,6 +398,7 @@ impl Icon {
             if let Some(pop_up) = &mut self.pop_ups[kind] {
                 pop_up.files = files;
                 (pop_up.job, pop_up.device) = (news.job, news.device);
+                pop_up.waits = news.waits;
             }
         }
     }
@@ -451,7 +477,11 @@ impl Icon {
         let replaces = before.and_then(|p| p.shown);
         let before = replaces.as_ref().map_or(0, |shown| shown.0);
         // Resident: else one click makes GNOME close all of ours.
-        let mut hints = vec![("urgency", Value::U8(urgency)), ("resident", true.into())];
+        let mut hints = vec![
+            ("urgency", Value::U8(urgency)),
+            ("resident", true.into()),
+            ("desktop-entry", ENTRY.into()),
+        ];
         if kind == ARRIVALS {
             // It does not stay in the list of the desktop: soon it is not true any more.
             hints.push(("transient", true.into()));
@@ -461,7 +491,7 @@ impl Icon {
         let arguments = vec![
             name!().into(),
             before.into(),
-            "".into(),
+            ENTRY.into(),
             title.into(),
             body.into(),
             actions.into(),
@@ -477,6 +507,7 @@ impl Icon {
             is_sure,
             job: 0,
             device: String::new(),
+            waits: false,
             files: Vec::new(),
             token: String::new(),
         });
@@ -488,6 +519,21 @@ impl Icon {
         let files: Vec<String> = files.iter().map(|path| uri(path)).collect();
         let call = call(FILE_MANAGER, FILE_MANAGER_PATH, FILE_MANAGER, "ShowItems");
         self.send(build(call, vec![files.into(), token.into()]));
+    }
+
+    /// GNOME shows the button only to who points at it. So a click on the words does the same, and they say so.
+    fn show_stays(&mut self, can: &[Value]) {
+        if !self.view.stays || self.view.told_stays.replace(true) {
+            return;
+        }
+        let can_press = matches!(can, [Value::Array(can)] if can.contains(&"actions".into()));
+        let mut body = "Your desktop did not allow it.".to_owned();
+        if can_press {
+            body.push_str(" Click here to be asked again.");
+        }
+        let title = "The mouse stays on this computer".to_owned();
+        let actions = vec!["default", "Ask again", "again", "Ask again"];
+        self.notify(STAYS, title, body, actions, 1);
     }
 
     /// Whoever was away finds each one that says what is missing, but not without end. If all places are taken, a device
@@ -534,6 +580,11 @@ impl Icon {
             if let ([Value::U32(id)], true) = (fields, is_answer) {
                 self.close(*id, sender);
             }
+            return;
+        }
+        if self.can_press.is_some() && self.can_press == header.reply_serial() {
+            self.can_press = None;
+            self.show_stays(if is_answer { fields } else { &[] });
             return;
         }
         let answers = |p: &Option<PopUp>| p.as_ref().map(|p| p.serial) == header.reply_serial();
@@ -624,6 +675,11 @@ impl Icon {
                     ("ActionInvoked", Value::Str(key)) if kind == REQUEST && key == "look" => {
                         self.close_pop_up(kind);
                         self.wishes.push(Press::Open);
+                    }
+                    // Its button, or a click on its words.
+                    ("ActionInvoked", Value::Str(_)) if kind == STAYS => {
+                        self.close_pop_up(kind);
+                        self.wishes.push(Press::AskAgain);
                     }
                     ("ActionInvoked", Value::Str(key)) if key == "show" => {
                         let (files, token) = (&mut pop_up.files, &mut pop_up.token);
@@ -936,6 +992,8 @@ fn pictures(state: State) -> Vec<Picture> {
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use super::*;
 
     #[test]
@@ -982,5 +1040,106 @@ mod tests {
     fn a_strange_name_is_still_one_address() {
         let strange = uri(Path::new("/a b/\u{e4}#?%.txt"));
         assert_eq!(strange, "file:///a%20b/%C3%A4%23%3F%25.txt");
+    }
+
+    fn now_stays(icon: &mut Icon, stays: bool) {
+        let told_stays = Rc::clone(&icon.view.told_stays);
+        icon.update(View {
+            stays,
+            told_stays,
+            ..View::default()
+        });
+    }
+
+    /// The words of each pop-up that goes out, after the desktop has said what it can do. Nothing: it does not know the
+    /// question.
+    fn told(icon: &mut Icon, stays: bool, can: &[&'static str]) -> Vec<String> {
+        now_stays(icon, stays);
+        after_the_answer(icon, can)
+    }
+
+    fn after_the_answer(icon: &mut Icon, can: &[&'static str]) -> Vec<String> {
+        let is = |m: &Message, name: &str| m.header().member().is_some_and(|m| m == name);
+        let asked = std::mem::take(&mut icon.out);
+        for ask in asked.iter().filter(|m| is(m, "GetCapabilities")) {
+            let names = can.iter().map(|can| (*can).into()).collect();
+            let answer = if can.is_empty() {
+                let unknown = "org.freedesktop.DBus.Error.UnknownMethod";
+                build(Message::error(&ask.header(), unknown), vec!["no".into()])
+            } else {
+                let answer = Message::method_return(&ask.header());
+                build(answer, vec![array(&Signature::Str, names)])
+            };
+            icon.read(&answer.expect("an answer"));
+        }
+        let shown = icon.out.iter().filter(|m| is(m, "Notify"));
+        let body = |m: &Message| {
+            let body = m.body();
+            let fields: Structure = body.deserialize().expect("fields");
+            match &fields.fields()[4] {
+                Value::Str(body) => body.to_string(),
+                other => panic!("{other:?}"),
+            }
+        };
+        let shown = shown.map(body).collect();
+        icon.out.clear();
+        shown
+    }
+
+    #[test]
+    fn that_the_mouse_stays_is_told_once() {
+        let mut icon = Icon::default();
+        let can = &["body", "actions"][..];
+        let none: [&str; 0] = [];
+        assert_eq!(told(&mut icon, false, can), none);
+        let long = "Your desktop did not allow it. Click here to be asked again.";
+        assert_eq!(told(&mut icon, true, can), [long]);
+        assert_eq!(told(&mut icon, true, can), none, "nothing new");
+        assert!(icon.pop_ups[STAYS].is_some());
+        assert_eq!(told(&mut icon, false, can), none);
+        assert!(icon.pop_ups[STAYS].is_none(), "it is asking, or may go now");
+        assert_eq!(told(&mut icon, true, can), none, "who said no knows it");
+        // The icon was turned off and on, or the bus was gone.
+        let mut next = Icon::default();
+        next.view.told_stays = Rc::clone(&icon.view.told_stays);
+        assert_eq!(told(&mut next, true, can), none, "it is no new start");
+        // Where nothing can be pressed, or the desktop does not say it.
+        let short = "Your desktop did not allow it.";
+        assert_eq!(told(&mut Icon::default(), true, &["body"]), [short]);
+        assert_eq!(told(&mut Icon::default(), true, &[]), [short]);
+        // It may go again before the desktop has answered.
+        let mut icon = Icon::default();
+        now_stays(&mut icon, true);
+        let asked = std::mem::take(&mut icon.out);
+        now_stays(&mut icon, false);
+        icon.out.extend(asked);
+        assert_eq!(after_the_answer(&mut icon, can), none);
+        assert_eq!(told(&mut icon, true, can), [long], "nobody knows it yet");
+    }
+
+    #[test]
+    fn a_click_on_it_asks_again_and_the_cross_does_not() {
+        let shows = ":1.9";
+        let tell = |member: &str, id: u32, what: Value<'static>| {
+            let signal = Message::signal(NOTIFICATIONS_PATH, NOTIFICATIONS, member);
+            build(signal.and_then(|m| m.sender(shows)), vec![id.into(), what]).expect("a signal")
+        };
+        let closed = tell("NotificationClosed", 7, 2u32.into());
+        for (message, asks) in [
+            (tell("ActionInvoked", 7, "default".into()), true),
+            (tell("ActionInvoked", 7, "again".into()), true),
+            (tell("ActionInvoked", 8, "default".into()), false),
+            (closed, false),
+        ] {
+            let mut icon = Icon::default();
+            told(&mut icon, true, &["actions"]);
+            let pop_up = icon.pop_ups[STAYS].as_mut().expect("it is told");
+            (pop_up.shown, pop_up.is_sure) = (Some((7, shows.to_owned())), true);
+            icon.read(&message);
+            assert_eq!(
+                icon.wishes,
+                if asks { vec![Press::AskAgain] } else { vec![] }
+            );
+        }
     }
 }

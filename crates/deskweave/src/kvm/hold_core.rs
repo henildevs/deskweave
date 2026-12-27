@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use super::capture::Captured;
-use super::crossing::{Held, at_outer_edge, outward};
+use super::crossing::{Held, at_outer_edge, in_top_corner, outward};
 use super::lane::EventKind;
 use super::receiver::{Edge, ScreenRect};
 
@@ -243,6 +243,7 @@ impl Hold {
                 edge,
                 outward,
                 position,
+                corner: position.is_some() && in_top_corner(displays, edge, at.0, at.1),
                 held,
             };
             self.tell(push, now);

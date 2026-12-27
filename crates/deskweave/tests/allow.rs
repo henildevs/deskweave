@@ -9,7 +9,7 @@
 mod common;
 
 use std::fs;
-use std::io::{BufRead as _, ErrorKind, Write as _};
+use std::io::{BufRead as _, ErrorKind, Read as _, Write as _};
 use std::net::{TcpListener, UdpSocket};
 use std::path::Path;
 use std::thread;
@@ -102,10 +102,18 @@ fn each_device_sees_only_what_it_may_use() {
     other.connect_again(&d);
     let (share, folder) = (packet::TYPE_SHARE, packet::TYPE_FOLDER);
     let saved = packet::TYPE_SAVED;
-    let incoming = [share, packet::TYPE_SHARE_UPDATE, folder, saved]
+    let incoming = [
+        share,
+        packet::TYPE_SHARE_UPDATE,
+        folder,
+        saved,
+        packet::TYPE_REST,
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    let outgoing = [share, folder, saved, packet::TYPE_REST]
         .map(str::to_owned)
         .to_vec();
-    let outgoing = [share, folder, saved].map(str::to_owned).to_vec();
     assert_eq!(lists(&other.listed), (incoming, outgoing));
 
     // A device keeps its link while another one changes, and when nothing changes for it.
@@ -369,14 +377,39 @@ fn a_lost_device_is_called_more_than_once() {
 fn a_lost_device_that_says_where_it_is_during_our_call_is_heard() {
     let (d, mut peer, ear) = lost_device();
     let _waiting = next_call(&d, &mut peer, &ear);
-    let there = TcpListener::bind(("127.0.0.1", 0)).expect("listen");
-    there.set_nonblocking(true).expect("nonblocking");
-    let port = there.local_addr().expect("address").port();
-    let announcement = packet::encode(&Packet::udp_announcement(ID, "One", port));
-    let udp = UdpSocket::bind(("127.0.0.1", 0)).expect("bind");
-    let sent = udp.send_to(&announcement, ("127.0.0.1", d.udp_port));
-    sent.expect("send");
+    let there = says_where_it_is(&d, ID);
     wait_until("a call to where it is", || there.accept().is_ok());
+}
+
+/// Our call to its last address does not name it, and so is weaker than any that does. That is not true of our next one.
+#[test]
+fn a_lost_device_that_calls_during_two_calls_of_ours_is_refused_by_the_stronger_one() {
+    // The daemon has the lower ID.
+    let id = &"z".repeat(32);
+    let (d, mut peer, ear) = lost(id);
+    for _ in 0..5 {
+        let _nameless = next_call(&d, &mut peer, &ear);
+        let start = Instant::now();
+        let there = says_where_it_is(&d, id);
+        let mut named = None;
+        wait_until("a call to where it is", || {
+            named = there.accept().ok();
+            named.is_some()
+        });
+        let mut its_call =
+            std::net::TcpStream::connect(("127.0.0.1", d.tcp_port)).expect("connect");
+        let target = Some((d.device_id.as_str(), 8));
+        let identity = Packet::connection_identity(id, "One", target);
+        let sent = its_call.write_all(&packet::encode(&identity));
+        sent.expect("send");
+        let was_taken = matches!(its_call.read(&mut [0; 1]), Ok(1));
+        // Our call counts for one window. Slower tells nothing.
+        if start.elapsed() < deskweave::limits::RATE_LIMIT_WINDOW {
+            assert!(!was_taken);
+            return;
+        }
+    }
+    panic!("this computer is too slow for the test");
 }
 
 /// It may have closed it for new lists, and calls by itself then.
@@ -445,6 +478,10 @@ fn calls_within(seconds: u64, ear: &UdpSocket) -> usize {
 
 /// It has been called once.
 fn lost_device() -> (DaemonGuard, RawLinkPeer, UdpSocket) {
+    lost(ID)
+}
+
+fn lost(id: &str) -> (DaemonGuard, RawLinkPeer, UdpSocket) {
     let ear = UdpSocket::bind(("127.0.0.1", 0)).expect("bind");
     ear.set_read_timeout(Some(Duration::from_secs(3)))
         .expect("timeout");
@@ -453,12 +490,23 @@ fn lost_device() -> (DaemonGuard, RawLinkPeer, UdpSocket) {
         discovery_targets: ear.local_addr().expect("address").to_string(),
         ..DaemonOptions::default()
     });
-    let peer = RawLinkPeer::connect_and_pair(&d, ID, "One");
+    let peer = RawLinkPeer::connect_and_pair(&d, id, "One");
     // What it says at its start is over when it is silent for this long.
     while ear.recv(&mut [0; 8192]).is_ok() {}
     lose(&peer);
     assert!((0..3).any(|_| ear.recv(&mut [0; 8192]).is_ok()), "a call");
     (d, peer, ear)
+}
+
+fn says_where_it_is(d: &DaemonGuard, id: &str) -> TcpListener {
+    let there = TcpListener::bind(("127.0.0.1", 0)).expect("listen");
+    there.set_nonblocking(true).expect("nonblocking");
+    let port = there.local_addr().expect("address").port();
+    let announcement = packet::encode(&Packet::udp_announcement(id, "One", port));
+    let udp = UdpSocket::bind(("127.0.0.1", 0)).expect("bind");
+    let sent = udp.send_to(&announcement, ("127.0.0.1", d.udp_port));
+    sent.expect("send");
+    there
 }
 
 /// It is lost once more, and this is our connection to it. That waits for as long as the stream is kept, up to 5 s.
@@ -596,8 +644,8 @@ fn a_phone_and_a_computer_are_offered_what_fits() {
     assert_eq!(d.find_device(ID).expect("it")["offers"], offers);
     let list = says(&d, &["features"]);
     let nobody = match cfg!(all(feature = "drag", feature = "kvm-portal")) {
-        true => "\nFits none of your devices: drag, control, be-controlled\n",
-        false => "\nFits none of your devices: control, be-controlled\n",
+        true => "\nFits none of your devices: drag, control, be-controlled, swap-control\n",
+        false => "\nFits none of your devices: control, be-controlled, swap-control\n",
     };
     if cfg!(all(feature = "kvm", target_os = "linux")) {
         assert!(list.ends_with(nobody), "{list}");
@@ -611,8 +659,10 @@ fn a_phone_and_a_computer_are_offered_what_fits() {
 fn allow_says_if_the_other_side_does_not_allow_it_yet() {
     let d = DaemonGuard::start(DaemonOptions::default());
     let mut lists = capabilities();
-    let files = [packet::TYPE_SHARE, packet::TYPE_FOLDER, packet::TYPE_SAVED];
-    lists.incoming.retain(|t| !files.contains(t));
+    let own = [packet::TYPE_FOLDER, packet::TYPE_SAVED, packet::TYPE_REST];
+    lists
+        .incoming
+        .retain(|t| *t != packet::TYPE_SHARE && !own.contains(t));
     let mut peer = RawLinkPeer::connect_and_pair_as(&d, ID, "One", lists);
     let hint =
         "One does not allow this yet. If it has Weave, allow it there too, with the word files.";
@@ -867,6 +917,21 @@ fn what_worked_before_the_choice_still_works() {
     );
     assert!(!old.has_switches());
 
+    // The switch that swaps Control and Command counted for all until later: each computer gets it, but no phone.
+    d.stop();
+    old.device(ID, "laptop", Some(json!(["files-receive"])));
+    old.switch(json!({ "kvm": { "swapControl": true } }));
+    let mut d = old.start(None);
+    let now = ["files-receive", "swap-control"];
+    assert_eq!(d.saved_choice(ID), json!(now));
+    assert_eq!(d.saved_choice(&phone), json!([]));
+    assert!(!old.has_switches());
+    // Taken away, it stays away.
+    choose(&d, "deny", ID, &["swap-control"]);
+    d.stop();
+    let mut d = old.start(None);
+    assert_eq!(d.saved_choice(ID), json!(["files-receive"]));
+
     // It dropped the choice, and all its switches are off.
     d.stop();
     old.device(ID, "laptop", None);
@@ -914,6 +979,35 @@ fn a_device_file_that_cannot_be_saved_leaves_the_old_switches() {
     assert_eq!(d.saved_choice(OTHER), json!([]), "a new choice stays");
     assert!(!old.has_switches());
     d.stop();
+}
+
+/// Each computer gets the old switch for the keys once, whatever cannot be saved.
+#[test]
+#[cfg(feature = "kvm")]
+fn the_old_switch_for_the_keys_does_not_come_back() {
+    let old = Old::new(json!({ "kvm": { "swapControl": true } }));
+    old.device(ID, "laptop", Some(json!([])));
+    old.device(OTHER, "desktop", Some(json!([])));
+    let blocks = [
+        old.path(&format!("data/trusted/{ID}.json.tmp")),
+        old.path("config/config.json.tmp"),
+    ];
+    let swaps = json!(["swap-control"]);
+    for (blocked, had) in [(0, json!([])), (1, swaps.clone())] {
+        fs::create_dir(&blocks[blocked]).expect("mkdir");
+        let mut d = old.start(None);
+        assert_eq!(d.saved_choice(ID), had);
+        if blocked == 0 {
+            assert_eq!(d.saved_choice(OTHER), swaps);
+            choose(&d, "deny", OTHER, &["swap-control"]);
+        }
+        d.stop();
+        fs::remove_dir(&blocks[blocked]).expect("rmdir");
+    }
+    let d = old.start(None);
+    assert_eq!(d.saved_choice(ID), swaps);
+    assert_eq!(d.saved_choice(OTHER), json!([]), "it was turned off");
+    assert!(!old.has_switches());
 }
 
 /// Harmless: all devices have their choice by then.
