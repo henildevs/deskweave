@@ -40,6 +40,7 @@ pub struct Signal {
     was_lost: AtomicBool,
     is_new_layout: AtomicBool,
     is_dark: AtomicBool,
+    was_dark: AtomicBool,
 }
 
 impl Signal {
@@ -56,6 +57,7 @@ impl Signal {
             was_lost: AtomicBool::new(false),
             is_new_layout: AtomicBool::new(false),
             is_dark: AtomicBool::new(false),
+            was_dark: AtomicBool::new(false),
         })
     }
 
@@ -107,6 +109,16 @@ impl Signal {
 
     pub fn is_dark(&self) -> bool {
         self.is_dark.load(SeqCst)
+    }
+
+    /// Now, or at some time since the last question.
+    pub fn was_dark(&self) -> bool {
+        self.was_dark.swap(self.is_dark(), SeqCst)
+    }
+
+    pub(super) fn dark(&self, is_dark: bool) {
+        self.is_dark.store(is_dark, SeqCst);
+        self.was_dark.fetch_or(is_dark, SeqCst);
     }
 
     fn set(&self, what: &AtomicBool) {
@@ -247,7 +259,7 @@ extern "system" fn hear(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRE
             if new.PowerSetting == GUID_SESSION_DISPLAY_STATUS {
                 // 0 is off, 1 on and 2 less bright.
                 tell(|s| {
-                    s.is_dark.store(new.Data[0] == 0, SeqCst);
+                    s.dark(new.Data[0] == 0);
                     s.wake();
                 });
             }
@@ -319,7 +331,7 @@ mod tests {
         let signal = Arc::new(Signal::new(Box::new(|| {})).expect("an event"));
         SIGNAL.with(|ours| ours.set(signal.clone())).ok();
         // Dark, light, and less bright.
-        for (new, dark) in [(0, true), (1, false), (2, false)] {
+        for (new, dark, was_dark) in [(0, true, true), (1, false, true), (2, false, false)] {
             let setting = POWERBROADCAST_SETTING {
                 PowerSetting: GUID_SESSION_DISPLAY_STATUS,
                 DataLength: 4,
@@ -333,6 +345,8 @@ mod tests {
                 LPARAM(place as isize),
             );
             assert_eq!(signal.is_dark(), dark, "{new}");
+            assert_eq!(signal.was_dark(), was_dark, "{new}");
+            assert_eq!(signal.was_dark(), dark, "{new}, the second question");
         }
     }
 }

@@ -512,7 +512,7 @@ impl Windows {
         }
         self.fetch()?;
         let is_dark = self.watch.signal().is_dark();
-        if is_dark {
+        if self.watch.signal().was_dark() {
             self.since = Instant::now();
         }
         let is_late = self.all && !is_dark;
@@ -536,7 +536,9 @@ impl Windows {
             if !self.all {
                 self.handed_out.append(&mut self.changes);
                 match self.film.read() {
-                    Ok(()) => break,
+                    // Windows tells us that there is another monitor only after its first picture.
+                    Ok(()) if path(&self.display.name) == self.display.path => break,
+                    Ok(()) => self.start_again(None)?,
                     // The next `fetch` begins anew.
                     Err(_) if self.film.is_lost() => {}
                     Err(e) => return Err(e.into()),

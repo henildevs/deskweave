@@ -219,7 +219,7 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
 - **Windows with HDR:** the picture is taken with the usual 8 bits for each colour, and Windows itself makes them. The slider for the brightness of ordinary colours
   changes nothing in the picture. How very bright colours look on a real HDR display is still to be seen by a person.
 - **macOS already films while its second question is still open.** No picture leaves before it is answered; where no answer can be seen, the sign is there and says who looks.
-- The tests cannot reach: the way through System Settings, Retina, two real screens, a real graphics card, HDR, the lock on Windows 11, macOS 13 and 27. The owner tries what they have; the rest is
+- The tests cannot reach: the way through System Settings, Retina, two real screens, a real graphics card and what happens when Windows loses it, HDR, the lock on Windows 11, macOS 13 and 27. The owner tries what they have; the rest is
   named as not tried.
 
 ## Switches

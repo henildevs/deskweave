@@ -850,9 +850,14 @@ fn a_long_list_of_changes_loses_nothing() {
         width: 1,
         height: 1,
     };
-    screen.changes = vec![spot; MANY];
-    canvas.lines();
-    both.until_exact(&mut screen, "more than it remembers");
+    // What is drawn can come as two pictures, and then the second one may hide it.
+    for turn in 0..3 {
+        screen.changes = vec![spot; MANY];
+        canvas.fill(0, 0, i32::MAX, i32::MAX, |x, y| {
+            (x * 7 + y * 131 + turn) as u32
+        });
+        both.until_exact(&mut screen, "more than it remembers");
+    }
 }
 
 /// Somebody has said yes to this monitor, not to the next one on the same output.
@@ -877,6 +882,8 @@ fn another_monitor_is_never_shown() {
         screen.display.path = path;
         assert!(screen.display.again().is_none());
     }
+    // Windows has not said a word about it yet.
+    assert!(matches!(screen.grab(), Err(End::Gone)), "a picture");
     let begin = Instant::now();
     screen.watch.signal().lost();
     assert!(matches!(screen.news(), Err(End::Gone)));
@@ -893,16 +900,23 @@ fn without_a_first_picture_it_ends() {
     let mut screen = open().expect("a capture");
     screen.film.session.Close().expect("closed");
     while screen.film.pool.TryGetNextFrame().is_ok() {}
+    // A dark display does not end it, however long. The time begins when it is light.
+    screen.watch.signal().dark(true);
+    assert!(screen.news().expect("news").again.is_none());
+    sleep(ms(1000));
+    screen.watch.signal().dark(false);
     let begin = Instant::now();
     let end = loop {
         match screen.news() {
             Ok(news) if news.picture => panic!("a picture"),
-            Ok(news) => screen.wait(Some(news.again.expect("it looks again"))),
+            Ok(news) => screen.wait(Some(news.again.expect("it looks again").min(ms(100)))),
             Err(end) => break end,
         }
     };
-    println!("{end:?} after {:?}", begin.elapsed());
-    assert!(matches!(end, End::Broken(_)) && begin.elapsed() < FIRST_PICTURE + ms(2000));
+    let after = begin.elapsed();
+    println!("{end:?} after {after:?}");
+    assert!(matches!(end, End::Broken(_)));
+    assert!(after > FIRST_PICTURE && after < FIRST_PICTURE + ms(2000));
 }
 
 #[test]
