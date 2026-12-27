@@ -20,7 +20,7 @@ use zbus::zvariant::{
 };
 
 use crate::changes::Changes;
-use crate::dbus::{self, BUS_NAME, NO_BUS, Problem, TIMEOUT, to_bus};
+use crate::dbus::{self, BUS_NAME, ENTRY, NO_BUS, Problem, TIMEOUT, to_bus};
 use crate::icon_view::{Item, PAUSE, Press, State, TIME_TO_LEAVE, Told, View, advice, draw, press};
 
 const ITEM: &str = "org.kde.StatusNotifierItem";
@@ -481,7 +481,11 @@ impl Icon {
         let replaces = before.and_then(|p| p.shown);
         let before = replaces.as_ref().map_or(0, |shown| shown.0);
         // Resident: else one click makes GNOME close all of ours.
-        let mut hints = vec![("urgency", Value::U8(urgency)), ("resident", true.into())];
+        let mut hints = vec![
+            ("urgency", Value::U8(urgency)),
+            ("resident", true.into()),
+            ("desktop-entry", ENTRY.into()),
+        ];
         if kind == ARRIVALS {
             // It does not stay in the list of the desktop: soon it is not true any more.
             hints.push(("transient", true.into()));
@@ -491,7 +495,7 @@ impl Icon {
         let arguments = vec![
             name!().into(),
             before.into(),
-            "".into(),
+            ENTRY.into(),
             title.into(),
             body.into(),
             actions.into(),

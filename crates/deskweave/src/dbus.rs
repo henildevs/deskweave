@@ -15,6 +15,8 @@ use zbus::export::serde::Serialize;
 use zbus::zvariant::DynamicType;
 use zbus::{Address, Message, MessageStream};
 
+/// What our packages call the icon and the entry of the app. A desktop finds both by it.
+pub const ENTRY: &str = env!("CARGO_PKG_NAME");
 pub const BUS_NAME: &str = "org.freedesktop.DBus";
 pub const TIMEOUT: Duration = Duration::from_secs(3);
 
