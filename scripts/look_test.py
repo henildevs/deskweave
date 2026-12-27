@@ -1,0 +1,187 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""For the tests of the desktops: two computers with Weave, and one looks at the real screen of the other one. This here says
+what their apps would say. The view is on an Xvfb of its own."""
+import glob
+import json
+import mmap
+import os
+import socket
+import time
+
+from desktop_test import DIR, Daemon, check, comes, lines, log, pair, start, wait
+
+WORDS = ["name", "looking", "close", "silent", "slow", "weak", "desktop_asks", "waiting", "not_here", "screen_off"]
+PINK = bytes([0x80, 0, 0xff])  # that of the rectangle
+
+
+class App:
+    """The line of the app of one computer. While `watch` lives, its app is open."""
+
+    def __init__(self, daemon):
+        self.daemon, self.watch = daemon, self.line()
+        self.say(self.watch, "watch", window=True)
+        self.work = self.line()
+
+    def line(self):
+        line = socket.socket(socket.AF_UNIX)
+        line.settimeout(20)
+        line.connect(self.daemon.env["DESKWEAVE_RUNTIME_DIR"] + "/ctl.sock")
+        return line.makefile("rw")
+
+    def say(self, line, cmd, **args):
+        line.write(json.dumps({"id": 1, "cmd": cmd, "args": args}) + "\n")
+        line.flush()
+        while True:  # of the first line comes also what is new
+            answer = json.loads(line.readline())
+            if answer.get("id") == 1:
+                break
+        if not answer["ok"]:
+            raise RuntimeError(f"{self.daemon.name}: {cmd} {args.get('do')}: {answer}")
+        return answer["result"]
+
+    def screen(self, **args):
+        return self.say(self.work, "screen", **args)
+
+    def stage(self):
+        now = self.screen()["now"]
+        return now["stage"] if now else self.screen()["last"]["why"]
+
+
+class Computer(Daemon):
+    def start(self):
+        # In a test it starts no `deskweave-media`.
+        self.env["DESKWEAVE_TEST_MODE"] = None
+        super().start()
+
+    def media(self):
+        """Its process with the picture, in `/proc`."""
+        for path in glob.glob("/proc/[0-9]*/stat"):
+            try:
+                name, _, rest = open(path).read().partition(") ")
+            except OSError:
+                continue
+            if "(deskweave-media" in name and int(rest.split()[1]) == self.process.pid and rest[0] != "Z":
+                return os.path.dirname(path)
+        return None
+
+    def is_fenced(self):
+        return all("\nSeccomp:\t2" in open(thread).read() for thread in glob.glob(self.media() + "/task/*/status"))
+
+
+class Pair:
+    def __init__(self):
+        start("view-screen", ["Xvfb", ":78", "-screen", "0", "1600x1000x24", "-nolisten", "tcp", "-fbdir", DIR])
+        wait("Xvfb", lambda: os.path.exists("/tmp/.X11-unix/X78"))
+        self.shown = Computer("Shown", 1891)
+        self.view = Computer("View", 1892, DISPLAY=":78", WAYLAND_DISPLAY=None, XDG_SESSION_TYPE="x11")
+        self.at_shown, self.at_view, self.linked = pair(self.view, self.shown)
+        self.shown.cli("allow", self.at_shown, "screen-look")
+        self.view.cli("allow", self.at_view, "screen-show")
+        wait("link", self.linked)
+        self.a, self.b = App(self.shown), App(self.view)
+
+    def pink(self):
+        """So many dots of the rectangle are in the view."""
+        with open(f"{DIR}/Xvfb_screen0", "rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as dots:
+            return dots[:].count(PINK)
+
+    def look(self, ours, desktop=None):
+        """Looks. `ours`: the answer in Weave, `None` if nothing asks. `desktop`: how to answer that. Gives the seconds from the
+        last answer to the picture."""
+        wait("rest", lambda: self.a.screen()["now"] is None and self.b.screen()["now"] is None)
+        words = {name: {"width": 8, "height": 8, "dots": "/" * 43 + "="} for name in WORDS}
+        since = time.monotonic()
+        self.b.screen(do="ask", id=self.at_view, scale=1.0, words=words)
+        if ours:
+            wait("question", lambda: self.a.stage() == "question")
+            number = self.a.screen()["now"]["number"]
+            self.a.screen(do="shown", id=self.at_shown, number=number)
+            time.sleep(0.7)
+            since = time.monotonic()
+            self.a.screen(do=ours, id=self.at_shown, number=number)
+        if desktop:
+            desktop()
+            since = time.monotonic()
+        return since
+
+    def has(self, word):
+        """For whoever answers."""
+        return self.pink() > 0 if word == "picture" else self.a.screen()["now"] is None
+
+    def shows(self, area, limit=8):
+        return comes(lambda: self.pink() >= area * 0.9, limit)
+
+    def over(self, why, sign, limit=3):
+        """Both ends know it, and nothing is left."""
+        check(f"it ends: {why}", comes(lambda: self.a.stage() == why, limit), self.a.stage())
+        check("nothing of it is left", comes(lambda: not (sign() or self.shown.media() or self.view.media()), 2))
+
+    def token(self):
+        """What is saved for "Always". `None`: nothing is."""
+        for path in glob.glob(f"{DIR}/Shown/**/*.json", recursive=True):
+            for device in find(json.load(open(path)), "alwaysSees"):
+                return device
+        return None
+
+
+def find(value, name):
+    if isinstance(value, dict):
+        yield from ([value[name]] if name in value else [])
+    for inside in value.values() if isinstance(value, dict) else value if isinstance(value, list) else []:
+        yield from find(inside, name)
+
+
+def look(answer, sign, stop, lock, area):
+    """`answer(both, True)` says yes to the desktop. `sign()`: whether its sign is there, and `stop()` uses it. `area`: so many dots
+    are in the rectangle. Without `lock` the desktop cannot be locked here."""
+    both = Pair()
+
+    def begins(ours, asks):
+        since = both.look(ours, (lambda: answer(both, True)) if asks else None)
+        check("the picture is there", both.shows(area), (both.a.stage(), both.b.stage(), both.pink()))
+        log(f"      {time.monotonic() - since:.2f} s after the last answer")
+        check("the desktop has its sign", comes(sign, 2))
+        check("both ends are fenced", both.shown.is_fenced() and both.view.is_fenced())
+
+    def closes():
+        both.b.screen(do="close", id=both.at_view, number=both.b.screen()["now"]["number"])
+        both.over("closed", sign)
+
+    def again():
+        """The service is killed, and comes back."""
+        both.shown.process.kill()
+        check("without the service nothing is left", comes(lambda: not (sign() or both.shown.media() or both.view.media()), 2))
+        both.shown.process.wait()
+        both.shown.start()
+        both.a = App(both.shown)
+        wait("link", both.linked)
+
+    begins("once", True)
+    closes()
+    check('"Once" leaves nothing', both.token() is None)
+    begins("always", True)
+    first = both.token()
+    check('"Always" has a token', bool(first))
+    closes()
+    begins(None, False)
+    closes()
+    tokens = {first, both.token()}
+    if lock:
+        begins(None, False)
+        lock(True)
+        both.over("locked", sign)
+        lock(False)
+        check("after a lock nobody has to answer again", bool(both.token()))
+    begins(None, False)
+    again()
+    tokens.add(both.token())
+    begins(None, False)
+    stop()
+    both.over("stopped", sign)
+    check("who stops it at the desktop's sign has stopped it here", both.token() is None)
+    again()
+    both.look("always", lambda: answer(both, False))
+    both.over("permission", sign)
+    check("a no to the desktop is a no here", both.token() is None)
+    for name in "Shown", "View":
+        check("no token is in the log", not any(token and lines(name, token) for token in tokens))

@@ -45,6 +45,7 @@ if sys.argv[1] == "window":
     sys.exit()
 
 from desktop_test import DIR, check, run, start, wait
+from look_test import look as two_computers
 from screen_test import begins, screen, without_pipewire
 
 kde = importlib.import_module("kde-desktop-test")
@@ -131,6 +132,8 @@ def main():
     check("a display that goes is not a stop", look.says("end Gone"), look.lines[-3:])
     display("Virtual-0.enable")
     time.sleep(1)
+    rectangle(30, 30, 80, 50)
+    two_computers(answer, sign, stop_at_the_sign, kde.lock, 80 * 50)
     without_pipewire(token, sign)
     shown.kill()
 

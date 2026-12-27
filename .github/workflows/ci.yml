@@ -805,10 +805,10 @@ jobs:
         run: |
           sudo rm -f /var/lib/man-db/auto-update
           sudo dpkg -i --force-unsafe-io /tmp/apt-cache/*.deb
-      - run: cargo build --profile interop --locked -p deskweave
+      - run: cargo build --profile interop --locked -p deskweave --features screen
       # Looks at the screen, for the tests of the picture.
       - run: |
-          cargo build --profile interop --locked -p deskweave-media --example look
+          cargo build --profile interop --locked -p deskweave-media --bins --example look
           cp target/interop/examples/look target/interop/
       # For `gnome-newest`.
       - if: fromJSON(needs.plan.outputs.todo)['gnome-newest']
@@ -818,6 +818,7 @@ jobs:
           path: |
             target/interop/deskweaved
             target/interop/deskweave
+            target/interop/deskweave-media
             target/interop/look
           retention-days: 1
           if-no-files-found: error
