@@ -23,6 +23,11 @@ struct Desk {
     knows_no_token: bool,
     /// After so many looks at the lock it is there.
     locks_after: Option<usize>,
+    has_kwin: bool,
+    /// The version of GNOME.
+    shell: Option<&'static str>,
+    /// How the pointer was wanted.
+    pointer: Arc<Mutex<Option<u32>>>,
     log: Arc<Mutex<Vec<String>>>,
 }
 
@@ -59,8 +64,15 @@ impl Desk {
         match name.as_str() {
             "Hello" => (reply(&|reply| reply.build(&":1.1")), None),
             "GetNameOwner" => (reply(&|reply| reply.build(&THEM)), None),
+            "NameHasOwner" => (reply(&|reply| reply.build(&self.has_kwin)), None),
             "Get" => {
                 let (_, what) = body.deserialize::<(&str, &str)>().expect("a property");
+                if what == "ShellVersion" {
+                    let Some(version) = self.shell else {
+                        return refuse();
+                    };
+                    return (reply(&|reply| reply.build(&Value::from(version))), None);
+                }
                 let number = if what == "version" { 5_u32 } else { 7 };
                 (reply(&|reply| reply.build(&Value::from(number))), None)
             }
@@ -81,6 +93,8 @@ impl Desk {
                     .expect("it");
                 let token = wish.get("restore_token").map(|t| t.downcast_ref::<&str>());
                 let token = token.map(|token| token.expect("a text").to_owned());
+                let pointer = wish.get("cursor_mode").map(|mode| mode.downcast_ref());
+                *self.pointer.lock().expect("a mode") = pointer.and_then(Result::ok);
                 let stays = wish.get("persist_mode");
                 let stays = stays.map_or(0, |how| how.downcast_ref::<u32>().expect("a number"));
                 self.say(format!("select, stays {stays}, token {token:?}"));
@@ -224,6 +238,30 @@ async fn a_token_that_the_portal_cannot_read_is_left_out() {
     assert_eq!(begun, Ok(()));
     assert_eq!(log[2], "select, stays 2, token None");
     assert_eq!(desk.times("start"), 1);
+}
+
+#[tokio::test]
+async fn an_older_gnome_draws_the_pointer_into_the_picture() {
+    for (has_kwin, shell, wanted) in [
+        (true, None, BESIDE),
+        (false, Some("51.2"), BESIDE),
+        (false, Some("52.beta"), BESIDE),
+        (false, Some("50.9"), EMBEDDED),
+        (false, Some("46.0"), EMBEDDED),
+        (false, Some(""), EMBEDDED),
+        (false, Some("x.51"), EMBEDDED),
+        (false, None, EMBEDDED),
+    ] {
+        let desk = Desk {
+            has_kwin,
+            shell,
+            ..Desk::default()
+        };
+        let (begun, _) = begins(desk.clone(), false, None).await;
+        assert_eq!(begun, Ok(()));
+        let pointer = *desk.pointer.lock().expect("a mode");
+        assert_eq!(pointer, Some(wanted), "{shell:?}");
+    }
 }
 
 #[tokio::test]

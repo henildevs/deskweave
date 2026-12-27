@@ -43,6 +43,8 @@ const MONITOR: u32 = 1;
 const HIDDEN: u32 = 1;
 const EMBEDDED: u32 = 2;
 const BESIDE: u32 = 4;
+/// From this version on GNOME gives the pointer beside the picture.
+const GNOME_BESIDE: u32 = 51;
 /// Something new lies here, and for so long nobody has asked for it: nobody looks.
 const NOBODY: Duration = Duration::from_secs(1);
 /// So long no picture came: then the desktop has time to draw one that may be missing.
@@ -392,6 +394,34 @@ async fn open(wish: &mut Ask) -> Result<(Session, Stream, OwnedFd), NotOpen> {
     Ok((session, pipewire.stream(file, node)?, connection))
 }
 
+/// KDE, and a GNOME that is new enough. On older GNOME the desktop draws the pointer into the picture, and also where nobody says
+/// what it is.
+async fn is_beside(bus: &mut dbus::Connection) -> bool {
+    if let Ok(question) = dbus::to_bus("NameHasOwner", &"org.kde.KWin")
+        && let Ok(answer) = ask(bus, &question, CALL).await
+        && let Ok(true) = answer.body().deserialize()
+    {
+        return true;
+    }
+    let get = Message::method_call("/org/gnome/Shell", "Get").and_then(|get| {
+        let get = get.destination("org.gnome.Shell")?;
+        let get = get.interface("org.freedesktop.DBus.Properties")?;
+        let get = get.with_flags(Flags::NoAutoStart)?;
+        get.build(&("org.gnome.Shell", "ShellVersion"))
+    });
+    let Ok(get) = get else { return false };
+    let Ok(answer) = ask(bus, &get, CALL).await else {
+        return false;
+    };
+    let body = answer.body();
+    let version = body.deserialize::<Value>().ok();
+    version.is_some_and(|version| {
+        let version = version.downcast_ref::<&str>().unwrap_or_default();
+        let first = version.split('.').next().unwrap_or_default();
+        first.parse().is_ok_and(|first: u32| first >= GNOME_BESIDE)
+    })
+}
+
 /// All that the desktop has to say yes to. Also gives the way to PipeWire, and the number of the pictures there.
 async fn begin(
     mut bus: dbus::Connection,
@@ -415,7 +445,12 @@ async fn begin(
     let pointers = portal_number(&mut bus, &portal, CAST, "AvailableCursorModes").await?;
     let path = create_session(&mut bus, &portal, CAST, "screen").await;
     let path = path.map_err(text)?;
-    let pointer = [BESIDE, EMBEDDED].into_iter().find(|p| pointers & p != 0);
+    let wanted = if is_beside(&mut bus).await {
+        [BESIDE, EMBEDDED]
+    } else {
+        [EMBEDDED, HIDDEN]
+    };
+    let pointer = wanted.into_iter().find(|p| pointers & p != 0);
     let mut request = "select";
     let mut options = Options::from([
         ("handle_token", request.into()),

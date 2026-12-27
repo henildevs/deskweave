@@ -199,7 +199,7 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
 - **Windows goes on filming the desktop behind the lock** and behind the question for administrator rights. So we end it ourselves: at the notification of the
   session, and after a look at the desktop in front before each picture leaves. Nothing in the service does that today.
 - **GNOME and KDE** (11d, tried without a real screen on GNOME 46.2 and 51.2 and on KDE Plasma 6.8):
-  - We ask the portal for one display and for the pointer beside the picture. The pictures come from PipeWire, whose library is loaded at run time through about
+  - We ask the portal for one display, and for the pointer beside the picture. On older GNOME (before 51) the desktop draws the pointer into the picture. The pictures come from PipeWire, whose library is loaded at run time through about
     ten functions of our own. The crate `pipewire` needs its headers and libclang to build, and every program linked with it needs the library to start.
   - A picture lies in memory that the desktop shares with us, and is compared there without a copy. We do not take pictures that stay on the graphics card
     (DMA-BUF): we need each point in memory anyway, and both desktops then offer shared memory by themselves. With a small Intel graphics card GNOME needed 9 % of a core for 30 pictures
