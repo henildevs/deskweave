@@ -9,8 +9,9 @@
 //! mouse back itself.
 
 use std::ffi::{CStr, c_void};
-use std::ptr::null_mut;
+use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -18,8 +19,8 @@ use core_foundation::base::TCFType;
 use core_foundation::boolean::CFBoolean;
 use core_foundation::mach_port::{CFMachPort, CFMachPortInvalidate, CFMachPortRef};
 use core_foundation::runloop::{
-    CFRunLoop, CFRunLoopSource, CFRunLoopSourceInvalidate, CFRunLoopSourceIsValid, CFRunLoopWakeUp,
-    kCFRunLoopDefaultMode,
+    CFRunLoop, CFRunLoopSource, CFRunLoopSourceContext, CFRunLoopSourceCreate,
+    CFRunLoopSourceSignal, CFRunLoopWakeUp, kCFRunLoopDefaultMode,
 };
 use core_foundation::string::{CFString, CFStringRef};
 use core_graphics::display::CGDisplay;
@@ -49,6 +50,14 @@ const LOOK_EVERY: Duration = Duration::from_secs(2);
 const LOOK_WITH_INPUT: Duration = Duration::from_millis(250);
 /// While driving and in motion: how often to look whether the pointer still stands where it was put.
 const PLACE_EVERY: Duration = Duration::from_millis(100);
+
+/// For so long a tap that kept events still answers after its end. The system may be sending it an event just then, and
+/// one without an answer is lost: somebody types here and the letter does not come, or a key stays down. The latest one
+/// came 88 ms after the end.
+const LAST_EVENTS: Duration = Duration::from_secs(1);
+/// The thread of a tap that kept events turns it off in less than a millisecond. If it hangs, nobody can type here, and
+/// macOS itself turns the tap off only after a second.
+const TURN_OFF_WAIT: Duration = Duration::from_millis(200);
 
 const AT_HID: u32 = 0;
 const FIRST: u32 = 0;
@@ -130,14 +139,21 @@ struct EventTap {
     kind: Tap,
     listener: Arc<Listener>,
     port: CFMachPort,
-    source: CFRunLoopSource,
+    /// A signal for the thread.
+    end: CFRunLoopSource,
     run_loop: Arc<OnceLock<CFRunLoop>>,
+    /// Ends when the thread has turned the tap off.
+    turned_off: Option<Receiver<()>>,
 }
 
-/// Both may be made on one thread and used on another.
-struct Parts(CFMachPort, CFRunLoopSource);
+/// All may be made on one thread and used on another.
+struct Parts(CFMachPort, CFRunLoopSource, CFRunLoopSource);
 // SAFETY: Core Foundation counts and locks its own objects.
 unsafe impl Send for Parts {}
+
+struct Port(CFMachPort);
+// SAFETY: the same.
+unsafe impl Send for Port {}
 
 impl EventTap {
     fn open(kind: Tap, shared: &Arc<Shared>) -> Result<Self, Reason> {
@@ -165,31 +181,56 @@ impl EventTap {
             give_up(&port);
             Reason::new("not_possible", "no source for the tap")
         })?;
+        let mut stop = CFRunLoopSourceContext {
+            version: 0,
+            info: null_mut(),
+            retain: None,
+            release: None,
+            copyDescription: None,
+            equal: None,
+            hash: None,
+            schedule: None,
+            cancel: None,
+            perform: stop_here,
+        };
+        // SAFETY: `stop` is copied. Without memory for it the program ends.
+        let end = unsafe {
+            CFRunLoopSource::wrap_under_create_rule(CFRunLoopSourceCreate(null(), 0, &mut stop))
+        };
+        let (is_on, turned_off) = channel::<()>();
         let tap = Self {
             kind,
             listener: Arc::clone(&listener),
             port,
-            source,
+            end,
             run_loop: Arc::default(),
+            turned_off: Some(turned_off),
         };
-        let parts = Parts(tap.port.clone(), tap.source.clone());
+        let parts = Parts(tap.port.clone(), source, tap.end.clone());
         let run_loop = Arc::clone(&tap.run_loop);
         let thread = std::thread::Builder::new()
             .name("kvm-tap".to_owned())
             .stack_size(256 * 1024);
         thread
             .spawn(move || {
-                let (Parts(port, source), _listener) = ({ parts }, listener);
+                let (Parts(port, source, end), _listener) = ({ parts }, listener);
                 let here = CFRunLoop::get_current();
-                // First this: whoever ends the tap from now on wakes the loop. Whoever did it before
-                // has made the source invalid, and a loop without a source ends at once.
-                let _ = run_loop.set(here.clone());
                 // SAFETY: a constant of the framework.
-                here.add_source(&source, unsafe { kCFRunLoopDefaultMode });
-                // It may have become invalid while it was added, and the loop would wait for it.
-                // SAFETY: the source is alive.
-                if unsafe { CFRunLoopSourceIsValid(source.as_concrete_TypeRef()) } != 0 {
-                    CFRunLoop::run_current();
+                let mode = unsafe { kCFRunLoopDefaultMode };
+                here.add_source(&source, mode);
+                here.add_source(&end, mode);
+                // A signal from before this is not forgotten: the loop then ends at once.
+                let _ = run_loop.set(here);
+                CFRunLoop::run_current();
+                // From here on every event passes (`is_over`). The tap is turned off here and not by another thread, and
+                // its source has to stay: else macOS loses the event that is on its way to us.
+                // SAFETY: the port is alive.
+                unsafe { CGEventTapEnable(port.as_concrete_TypeRef(), false) };
+                drop(is_on);
+                // If macOS says that the permission is gone, the tap goes at once. It may go on saying that we have it, so
+                // this is not certain. What counts is that the tap is off by now.
+                if kind == Tap::Keep && no_permission().is_none() {
+                    CFRunLoop::run_in_mode(mode, LAST_EVENTS, false);
                 }
                 // Here, where no callback can run any more: what the system does with the tap after
                 // a callback is not documented.
@@ -207,21 +248,52 @@ impl EventTap {
         // SAFETY: the port lives as long as `self`.
         unsafe { CGEventTapIsEnabled(self.port.as_concrete_TypeRef()) }
     }
+
+    /// The daemon does not wait for it, and it needs no runtime: a tap also ends when the daemon does.
+    fn turn_off_if_it_hangs(&mut self) {
+        let (port, turned_off) = (Port(self.port.clone()), self.turned_off.take());
+        let wait = move || {
+            let port = { port };
+            let hangs = |turned_off: Receiver<()>| {
+                turned_off.recv_timeout(TURN_OFF_WAIT) == Err(RecvTimeoutError::Timeout)
+            };
+            if turned_off.is_some_and(hangs) {
+                // An event on its way may be lost now. That is better than no key at all.
+                // SAFETY: `port` keeps it, and this may be called from any thread.
+                unsafe { CGEventTapEnable(port.0.as_concrete_TypeRef(), false) };
+            }
+        };
+        let thread = std::thread::Builder::new()
+            .name("kvm-tap-off".to_owned())
+            .stack_size(256 * 1024);
+        if thread.spawn(wait).is_err() {
+            // SAFETY: the same.
+            unsafe { CGEventTapEnable(self.port.as_concrete_TypeRef(), false) };
+        }
+    }
 }
 
 impl Drop for EventTap {
     fn drop(&mut self) {
         self.listener.is_over.store(true, Ordering::Relaxed);
-        // SAFETY: all three are alive, and these may be called from any thread.
+        // Its thread turns it off and ends it.
+        // SAFETY: both are alive, and these may be called from any thread.
         unsafe {
-            CGEventTapEnable(self.port.as_concrete_TypeRef(), false);
-            CFRunLoopSourceInvalidate(self.source.as_concrete_TypeRef());
-            // Its last source is gone, but it would notice that only when it wakes.
+            CFRunLoopSourceSignal(self.end.as_concrete_TypeRef());
+            // If it is not there yet, the thread sees the signal when it begins.
             if let Some(run_loop) = self.run_loop.get() {
                 CFRunLoopWakeUp(run_loop.as_concrete_TypeRef());
             }
         }
+        // One that only looks holds nothing up.
+        if self.kind == Tap::Keep {
+            self.turn_off_if_it_hangs();
+        }
     }
+}
+
+extern "C" fn stop_here(_: *const c_void) {
+    CFRunLoop::get_current().stop();
 }
 
 /// The system calls it for each event, on the thread of the tap.
@@ -713,6 +785,113 @@ mod tests {
             assert!(Instant::now() < end, "a thread of a tap goes on");
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// Waits until the programs here know of it. A busy Mac needs longer.
+    fn becomes(key: u16, pressed: bool) -> bool {
+        let since = Instant::now();
+        while is_down(key) != pressed && since.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        is_down(key) == pressed
+    }
+
+    /// The pointer comes home, and the key that somebody presses or lets go waits in the tap that ends then.
+    #[test]
+    fn a_key_at_the_end_of_a_tap_is_not_lost() {
+        let Some((mut capture, _rt)) = open() else {
+            return;
+        };
+        for pressed in [true, false] {
+            capture.start().map_err(|e| e.text).expect("start");
+            capture.stop(Edge::Right, 0.5);
+            let shared = Arc::clone(&capture.shared);
+            // The tap cannot answer to the motion, so the key waits behind it.
+            let core = shared.core();
+            move_a_bit(300.0);
+            press(0x00, pressed);
+            // What `next` does when nothing is held any more.
+            capture.tap = None;
+            drop(core);
+            let is_there = becomes(0x00, pressed);
+            if !is_there {
+                press(0x00, false);
+            }
+            assert!(is_there, "pressed: {pressed}");
+        }
+    }
+
+    /// The thread of the tap hangs in its callback just when the pointer comes home.
+    #[test]
+    fn a_tap_that_hangs_does_not_keep_the_keys() {
+        /// macOS itself needs a second.
+        const SOON: Duration = Duration::from_millis(700);
+        let Some((mut capture, _rt)) = open() else {
+            return;
+        };
+        let mut took = Vec::new();
+        // GitHub's Macs stand still for longer than this at times.
+        for _ in 0..3 {
+            capture.start().map_err(|e| e.text).expect("start");
+            capture.stop(Edge::Right, 0.5);
+            let shared = Arc::clone(&capture.shared);
+            let core = shared.core();
+            move_a_bit(300.0);
+            let home = Instant::now();
+            capture.tap = None;
+            // One that is pressed before the tap is off may be lost, so somebody types on.
+            while !is_down(0x00) && home.elapsed() < Duration::from_secs(5) {
+                press(0x00, true);
+            }
+            took.push(home.elapsed());
+            drop(core);
+            // What still waits in the tap passes first.
+            std::thread::sleep(Duration::from_millis(200));
+            press(0x00, false);
+            assert!(becomes(0x00, false), "it stays down");
+            if took.last().is_some_and(|took| *took < SOON) {
+                return;
+            }
+        }
+        panic!("no key for {took:?}");
+    }
+
+    /// The same as with the key that waits, wherever it is on its way through macOS.
+    #[test]
+    fn a_key_right_after_coming_home_is_not_lost() {
+        const ROUNDS: u32 = 200;
+        let Some((mut capture, rt)) = open() else {
+            return;
+        };
+        let post = |pressed| {
+            let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState).expect("source");
+            let event = CGEvent::new_keyboard_event(source, 0x00, pressed).expect("event");
+            event.post(CGEventTapLocation::HID);
+        };
+        let mut lost = Vec::new();
+        for round in 0..ROUNDS {
+            capture.start().map_err(|e| e.text).expect("start");
+            capture.stop(Edge::Right, 0.5);
+            let after = Duration::from_millis(3) * round / ROUNDS;
+            let home = Instant::now();
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    while home.elapsed() < after {
+                        std::hint::spin_loop();
+                    }
+                    post(true);
+                });
+                // It ends the tap.
+                let wait = Duration::from_millis(5);
+                let _ = rt.block_on(async { tokio::time::timeout(wait, capture.next()).await });
+            });
+            if !becomes(0x00, true) {
+                lost.push(after);
+            }
+            post(false);
+            assert!(becomes(0x00, false), "the tap at home only looks");
+        }
+        assert!(lost.is_empty(), "{} of {ROUNDS}: {lost:?}", lost.len());
     }
 
     #[test]

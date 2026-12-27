@@ -37,7 +37,7 @@ Minimum toolchain: Rust 1.101.0, pinned in `rust-toolchain.toml`.
 | `deskweave` | `crates/deskweave` | When run | Command-line control. Talks to the daemon over the control socket. |
 | `deskweave-ui` | `crates/deskweave-ui` | Only while the window is open | Slint UI, always built by itself (`-p deskweave-ui`). Exits when the window closes. Talks to the daemon over the control socket. |
 | `deskweave-icon` | `crates/deskweave` | Only on a Mac, while the icon is on (plan 18b) | The W in the menu bar and its menu. Started by the daemon. |
-| `deskweave-media` | `crates/deskweave-media` (plan 11, not built yet) | Only while somebody looks at a screen, on both computers; later also for a phone view | Takes the picture on one side and shows it on the other, with the connection between the two. One process per session. Started by the daemon. |
+| `deskweave-media` | `crates/deskweave-media` (plan 11, not in a release yet) | Only while somebody looks at a screen, on both computers; later also for a phone view | Takes the picture on one side and shows it on the other, with the connection between the two. One process per session. Started by the daemon. |
 
 Rules:
 - Heavy libraries (Slint, QUIC, screen capture) are **never linked into `deskweaved`**. That is
@@ -176,6 +176,8 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
      sleeping at 0 CPU. At home the tap only looks, at motion without a button. While a neighbour may get
      dragged files, it also sees the left button and motion with it, and never a key; at a press it reads
      how often the pasteboard of drags has changed, not what is on it (plan 07c).
+     When the pointer comes home, the thread of the tap that kept the input stays for one second beside
+     the next one and lets pass what macOS still sends there, or a key would be lost.
   2. None any more: on Linux no way of watching the edges needs a thread (plan 04g, step 2).
   3. While the files feature uses the disk, and for one second after, that work runs in tokio's
      blocking pool: at most one job at a time per transfer, two when sending.

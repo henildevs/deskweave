@@ -1,4 +1,110 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+//! The program for the picture of a screen (docs/plan/11-screen.md): `show` takes it, `view` shows it. The service starts
+//! it, and it lives only while somebody looks. All that the two ends send each other is read here, in safe Rust.
+
 pub mod capture;
+mod end;
+mod keys;
+mod line;
+pub mod look;
+pub mod message;
+mod pace;
+mod process;
+pub mod show;
 pub mod tiles;
+mod way;
+
+use std::thread;
+
+use deskweave_core::screen_line::{FromMedia, ToMedia, Words, base64};
+
+pub use end::End;
+use keys::Mine;
+pub use line::Mouth;
+use look::{News, Say};
+
+/// What the view needs, and the way to the network.
+pub struct View {
+    pub name: String,
+    pub colour: String,
+    pub scale: f64,
+    pub words: Words,
+    pub mouth: &'static Mouth,
+    pub says: tokio::sync::mpsc::Sender<Say>,
+    session: Box<dyn FnOnce(look::Tell) + Send>,
+}
+
+impl View {
+    /// Begins to wait for the other end. `tell` is called in the thread of the network. When the session is over, the
+    /// program ends.
+    pub fn begin(&mut self, tell: impl Fn(News) + Send + Sync + 'static) {
+        let session = std::mem::replace(&mut self.session, Box::new(|_| {}));
+        thread::spawn(move || session(std::sync::Arc::new(tell)));
+    }
+}
+
+/// `open` is what takes the pictures, `view` what shows them.
+pub fn run(open: show::Open, view: fn(View)) {
+    process::protect();
+    // Without a line nobody started us as they should.
+    let Ok((mut ears, mouth)) = line::open() else {
+        return;
+    };
+    // It lives as long as the program.
+    let mouth: &'static Mouth = Box::leak(Box::new(mouth));
+    let mut begin = || {
+        let first = ears.next()?;
+        let (ToMedia::Show { socket, .. } | ToMedia::View { socket, .. }) = &first else {
+            return Err(End::Broken);
+        };
+        let socket = line::socket(socket).map_err(|_| End::Broken)?;
+        let mine = Mine::new().map_err(|_| End::Broken)?;
+        Ok((first, socket, mine))
+    };
+    let (first, socket, mine) = match begin() {
+        Ok(all) => all,
+        Err(end) => return mouth.say_end(end),
+    };
+    let key = base64(mine.public());
+    mouth.say(&FromMedia::Key { key });
+    let orders = ears.listen();
+    let ToMedia::View {
+        name,
+        colour,
+        scale,
+        words,
+        ..
+    } = first
+    else {
+        return mouth.say_end(block_on(show::session(socket, mine, orders, mouth, open)));
+    };
+    // The service has not looked at them.
+    let Ok(words) = serde_json::from_value::<Words>(words) else {
+        return mouth.say_end(End::Broken);
+    };
+    let (says, said) = look::mailbox();
+    let answers = says.clone();
+    let session = move |tell| {
+        let session = look::session(socket, mine, orders, mouth, tell, (answers, said));
+        mouth.say_end(block_on(session));
+        std::process::exit(0);
+    };
+    view(View {
+        name,
+        colour,
+        scale,
+        words,
+        mouth,
+        says,
+        session: Box::new(session),
+    });
+}
+
+/// Everything of the network in this thread.
+fn block_on(session: impl Future<Output = End>) -> End {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build();
+    runtime.map_or(End::Broken, |runtime| runtime.block_on(session))
+}

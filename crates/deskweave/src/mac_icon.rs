@@ -242,10 +242,10 @@ mod tests {
     use super::*;
     use crate::changes::SETTINGS;
 
-    /// Runs `script` as the program, and beside it `test`, which can change the view.
+    /// Runs `script` as the program, and beside it `test`, which can change the view and sees what the program has said.
     fn with(
         script: &str,
-        test: impl AsyncFn(&RefCell<Option<View>>, &Changes),
+        test: impl AsyncFn(&RefCell<Option<View>>, &Changes, &RefCell<Vec<bool>>),
     ) -> (Result<(), &'static str>, Vec<bool>, Vec<Press>) {
         let view = RefCell::new(Some(view("Desk")));
         let (said, pressed) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
@@ -266,7 +266,7 @@ mod tests {
         let show = show_with(command, &changes, &copy, &press, &shown);
         let runtime = tokio::runtime::Builder::new_current_thread();
         let runtime = { runtime }.enable_all().build().expect("a runtime");
-        let both = async { tokio::join!(show, test(&view, &changes)).0 };
+        let both = async { tokio::join!(show, test(&view, &changes, &said)).0 };
         let end = runtime.block_on(async { timeout(Duration::from_secs(20), both).await });
         (end.expect("it ends"), said.take(), pressed.take())
     }
@@ -296,14 +296,15 @@ mod tests {
             "while read -r line; do printf '%s\\n' \"$line\" >> '{}'; echo '{{\"shown\":true}}'; done",
             file.display()
         );
-        let (end, said, _) = with(&script, async |view, changes| {
+        let (end, said, _) = with(&script, async |view, changes, said| {
             until("the first look", || heard().lines().count() == 1).await;
             changes.mark(SETTINGS);
             sleep(2 * PAUSE).await;
             assert_eq!(heard().lines().count(), 1, "nothing is new");
             *view.borrow_mut() = Some(self::view("Attic"));
             changes.mark(SETTINGS);
-            until("the second look", || heard().lines().count() == 2).await;
+            // Its answer comes after the line in the file. Without the icon nobody would read it.
+            until("the second answer", || said.borrow().len() == 2).await;
             *view.borrow_mut() = None;
             changes.mark(SETTINGS);
         });
@@ -322,7 +323,7 @@ mod tests {
         let script = format!(
             "read -r look; echo '{{\"chosen\":99}}'; echo '{{\"chosen\":1}}'; echo '{{\"chosen\":{open}}}'"
         );
-        let (end, _, pressed) = with(&script, async |_, _| {});
+        let (end, _, pressed) = with(&script, async |_, _, _| {});
         assert_eq!(end, Err("its program has ended"));
         assert_eq!(pressed, [Press::Open]);
     }
@@ -336,7 +337,7 @@ mod tests {
         );
         for script in [&*long, &long_line, "echo yes; exec sleep 60"] {
             let begin = Instant::now();
-            let (end, said, _) = with(script, async |_, _| {});
+            let (end, said, _) = with(script, async |_, _, _| {});
             assert_eq!(
                 end,
                 Err("its program says what nobody understands"),
@@ -362,7 +363,7 @@ mod tests {
         };
         let much = "x".repeat(4 << 20);
         // Turned off while it is written.
-        let (end, _, _) = with(&script, async |view, changes| {
+        let (end, _, _) = with(&script, async |view, changes, _| {
             until("it runs", || number().ends_with('\n')).await;
             *view.borrow_mut() = Some(self::view(&much));
             changes.mark(SETTINGS);
@@ -375,7 +376,7 @@ mod tests {
         });
         assert_eq!(end, Ok(()));
         // Not turned off: that it takes nothing is noticed.
-        let (end, _, _) = with(&script, async |view, changes| {
+        let (end, _, _) = with(&script, async |view, changes, _| {
             *view.borrow_mut() = Some(self::view(&much));
             changes.mark(SETTINGS);
         });

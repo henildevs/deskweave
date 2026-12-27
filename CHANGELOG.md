@@ -17,6 +17,10 @@
 - Two mouse buttons pressed at the same moment at an edge that leads to another computer both work. Before, on sway neither arrived, or one stayed
   pressed until the next click.
 
+**On a Mac**
+
+- A key that you press or let go in the very moment when the pointer comes home is not lost any more. Before, that happened now and then.
+
 ## 0.3.0
 
 **The same keys on a Mac and a PC**
