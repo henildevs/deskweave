@@ -948,9 +948,15 @@ impl Desk {
                     true => w::they_lie_in(&folder),
                     false => w::lies_in(&folder),
                 };
-                chooser::reveal(path, inside, |is_there| {
+                chooser::reveal(path, inside, move |is_there| {
                     let text = if is_there { lies } else { w::GONE.into() };
-                    in_window(|desk| desk.say(text));
+                    in_window(move |desk| {
+                        desk.say(text);
+                        // Files go to another folder now, and the page names it.
+                        if inside && !is_there {
+                            desk.look_at("files");
+                        }
+                    });
                 });
             }
             Act::Copied if of == "hide" => self.hide(),

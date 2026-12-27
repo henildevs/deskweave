@@ -408,7 +408,7 @@ fn page(known: &Known, open: &Open) -> View {
         (Open::Message(message), Some(device)) => answer(message, device),
         (_, Some(device)) => {
             // Its name and colour are saved here, so it need not be here itself.
-            view.can_edit = true;
+            view.can_edit = !known.away;
             one(known, device)
         }
         _ => Part::default(),
@@ -1450,13 +1450,14 @@ mod tests {
     #[test]
     fn nothing_is_offered_that_cannot_work() {
         let mut known = known();
-        assert!(view(&known, &Open::Map).can_add);
+        let mac = Open::Device("mac".into());
+        assert!(view(&known, &Open::Map).can_add && view(&known, &mac).can_edit);
         known.away = true;
+        assert!(!view(&known, &mac).can_edit, "nobody would hear the name");
         assert!(!view(&known, &Open::Map).can_add && !view(&known, &Open::Map).can_place);
         // An administrator turned everything off.
         known.devices[0].choices.clear();
-        let mac = view(&known, &Open::Device("mac".into())).right;
-        assert_eq!(mac.said.text, w::JUST_CONNECTED);
+        assert_eq!(view(&known, &mac).right.said.text, w::JUST_CONNECTED);
         for no_files in [false, true] {
             known.no_files = no_files;
             let lines = view(&known, &Open::Settings).right.lines;

@@ -253,7 +253,7 @@ down in the settings of the computer that is typed on.
 ## 21j: a name for a computer that is not here
 
 - **The pen** stood only on the page of a connected computer, and not during a pause. The service never asked for that: name and colour are saved here, and nothing is sent. Now the pen
-  is on the page of every paired device.
+  is on the page of every paired device, except while the service itself does not run: nobody would save the name.
 
 ## 21k: where files from a device are saved
 
@@ -262,6 +262,7 @@ down in the settings of the computer that is typed on.
 - **Only while the list is empty,** as each file in it has its own way to the folder, and only for a device that may send files now. Not when they are off, locked by the
   administrator or during a pause.
 - **The folder is the one that the service names:** if the chosen one is gone, that is Downloads. If the folder goes between the look and the press, the app says "It is not there any more."
+  and the row names the folder that is taken instead.
 - Nothing new is saved. Whether the list itself should last is a decision of its own, as it needs names of files on the disk.
 
 ## Tests
