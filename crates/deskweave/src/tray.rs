@@ -141,7 +141,8 @@ fn view(app: &AppState) -> Option<icon::View> {
     }
     #[cfg(feature = "screen")]
     {
-        view.seen_by = app.screen.seen_by().map(|device| name(&device));
+        let seen_by = app.screen.seen_by();
+        view.seen_by = seen_by.map(|(device, since)| (name(&device), since));
     }
     #[cfg(feature = "files")]
     if let Ok(files) = &app.files {

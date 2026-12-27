@@ -2013,6 +2013,11 @@ fn the_menu_says_who_sees_this_screen_and_stops_it() {
     answers(&daemon, &id, 1, "once");
     is_seen(&daemon, &peer, 1);
     panel.wait_for_item("Desk sees this screen");
+    let since = status(&daemon)["now"]["since"].clone();
+    // A container may have no time zone, and then there is no time.
+    let next = since.as_str().map(|since| format!("Since {since}"));
+    let next = next.unwrap_or_else(|| "Stop showing it".to_owned());
+    assert_eq!(panel.labels()[1], next);
     assert_eq!(panel.hint(), "Another computer sees this screen");
     assert_eq!(status(&daemon)["now"]["leaveOpen"], false);
 

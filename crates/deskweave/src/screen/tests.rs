@@ -317,7 +317,7 @@ on_the_clock! {
         t.screen.answer(LAPTOP, 7, &Answer::Once).expect("a question");
 
         // The sign stands, and the other side has heard nothing yet.
-        assert_eq!(t.screen.seen_by().expect("a sign"), LAPTOP);
+        assert_eq!(t.screen.seen_by().expect("a sign").0, LAPTOP);
         let mut program = t.program();
         assert_eq!(program.role, Role::Show);
         let first = r#"{"always":false,"do":"show","socket":"the socket"}"#;
@@ -663,7 +663,7 @@ on_the_clock! {
             assert_eq!(t.sent(), ["asking".to_owned(), format!("no \"stopped\" {wait}")]);
             sleep(s(2)).await;
             t.is_asked(number + 10).await;
-            assert_eq!((t.stage().as_str(), t.sent()), ("none", vec![format!("no \"no\" {}", wait - 2)]));
+            assert_eq!((t.stage().as_str(), t.sent()), ("none", vec![format!("no \"stopped\" {}", wait - 2)]));
             sleep(s(wait)).await;
             t.goes(LAPTOP);
             t.comes(LAPTOP, &[TYPE_SCREEN_LOOK, TYPE_SCREEN_SHOW]);
@@ -937,4 +937,15 @@ async fn stop_works_within_a_second() {
         );
     };
     LocalSet::new().run_until(test).await;
+}
+
+#[test]
+fn the_clock_has_two_numbers() {
+    let Some(now) = clock::now() else {
+        // Some containers have none.
+        return assert!(!std::path::Path::new("/etc/localtime").exists());
+    };
+    let (hour, minute) = now.split_once(':').expect("two numbers");
+    let is_below = |text: &str, end: u8| text.len() == 2 && text.parse().is_ok_and(|n: u8| n < end);
+    assert!(is_below(hour, 24) && is_below(minute, 60), "{now}");
 }

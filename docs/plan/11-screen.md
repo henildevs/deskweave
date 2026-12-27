@@ -108,7 +108,9 @@ This is the border between 11a and 11b. One line of JSON for each message, at mo
   writes as tokio does, and the `process`, which can be killed and waited for. The caller opens the socket, so it knows the port for its `yes`, and sends the first line. `start` gives back what stands
   there for `socket`; its shape belongs to 11b, as a number alone may not be enough on Windows. 11a puts `Err(NotThere)` there, and 11b replaces only this file.
 - The types of the lines are in `crates/deskweave-core/src/screen_line.rs`. The tests of 11a put a made-up program behind the function, as those of `mac_icon.rs` do. The whole service takes one from
-  `DESKWEAVE_MEDIA_PROGRAM`, in builds and in the mode for tests only.
+  `DESKWEAVE_MEDIA_PROGRAM`, in debug builds and in the mode for tests only.
+- "Since 10:38" is the clock of this computer at that moment. `unsafe` is allowed for it in `screen/clock.rs`, which asks the system for the time in its zone. If the zone cannot be read,
+  there is no time rather than a wrong one.
 
 ## The packets on the paired link
 

@@ -61,7 +61,7 @@ fn the_question_opens_the_app_and_a_yes_has_nothing_to_show_yet() {
     wait_until("the app", || starts(&daemon) == 1);
     wait_until("asking", || heard(&peer) == ["asking"]);
     let now = &status(&daemon)["now"];
-    let expected = json!({ "device": ID, "leaveOpen": true, "number": 1, "shows": true, "seen": false, "stage": "question" });
+    let expected = json!({ "device": ID, "leaveOpen": true, "number": 1, "shows": true, "seen": false, "since": null, "stage": "question" });
     assert_eq!(*now, expected);
 
     let mut app = app(&daemon);
@@ -253,7 +253,7 @@ fn always_begins_when_the_app_is_there() {
     );
     is_gone();
     asks(&peer, 3);
-    hears(&peer, "no no");
+    hears(&peer, "no stopped");
 }
 
 #[test]

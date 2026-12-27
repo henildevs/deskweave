@@ -38,9 +38,9 @@ pub struct View {
     pub connected: Vec<String>,
     /// "home", or with the name of the other device "driving" or "driven".
     pub pointer: (&'static str, String),
-    /// Who sees this screen.
+    /// Who sees this screen, and since when.
     #[cfg(feature = "screen")]
-    pub seen_by: Option<String>,
+    pub seen_by: Option<(String, Option<String>)>,
     /// The number of each transfer, the name of the device, and whether it comes from there.
     pub moving: Vec<(u64, String, bool)>,
     /// Whether there is a window to open.
@@ -186,8 +186,11 @@ impl View {
         let device = &self.pointer.1;
         let mut items = Vec::new();
         #[cfg(feature = "screen")]
-        if let Some(name) = &self.seen_by {
+        if let Some((name, since)) = &self.seen_by {
             items.push(Item::text(SEEN, format!("{name} sees this screen")));
+            if let Some(since) = since {
+                items.push(Item::text(SINCE, format!("Since {since}")));
+            }
             items.push(Item::line(LINES_OF_SEEN[0]));
             items.push(Item::button(STOP_SHOWING, "Stop showing it"));
             items.push(Item::line(LINES_OF_SEEN[1]));
@@ -260,6 +263,8 @@ const ASK_AGAIN: i32 = 10;
 const LINE: i32 = 6;
 #[cfg(feature = "screen")]
 const SEEN: i32 = 11;
+#[cfg(feature = "screen")]
+const SINCE: i32 = 12;
 #[cfg(feature = "screen")]
 const STOP_SHOWING: i32 = 13;
 #[cfg(feature = "screen")]
@@ -856,21 +861,24 @@ mod tests {
     #[test]
     fn who_sees_this_screen_stands_first_and_can_be_stopped() {
         let mut view = View {
-            seen_by: Some("MacBook".to_owned()),
+            seen_by: Some(("MacBook".to_owned(), Some("10:38".to_owned()))),
             pointer: ("driving", "Desk".to_owned()),
             ..View::default()
         };
         assert_eq!(view.state(), State::Seen);
-        let first = ["MacBook sees this screen", "Stop showing it"];
-        assert_eq!(labels(&view)[..2], first);
+        let first = ["MacBook sees this screen", "Since 10:38", "Stop showing it"];
+        assert_eq!(labels(&view)[..3], first);
         assert_eq!(press(&view.menu(), STOP_SHOWING), Some(Press::StopShowing));
         // What was there before is there now, too.
         assert_eq!(
-            labels(&view)[2..4],
+            labels(&view)[3..5],
             ["The pointer is on Desk", "Bring the pointer back"]
         );
         let ids: std::collections::BTreeSet<i32> = view.menu().iter().map(|item| item.id).collect();
         assert_eq!(ids.len(), view.menu().len());
+        // No time rather than a wrong one.
+        view.seen_by = Some(("MacBook".to_owned(), None));
+        assert_eq!(labels(&view)[..2], [first[0], first[2]]);
         view.seen_by = None;
         assert_eq!(press(&view.menu(), STOP_SHOWING), None);
     }
