@@ -542,7 +542,8 @@ asks and answers, but has no picture yet. It has two more words, for computers:
 | `screen-look` | that computer may ask to see **this** screen |
 | `screen-show` | this computer may ask to see **its** screen |
 
-- Nobody sees anything because of these words alone. Each time somebody at the computer that is seen has to answer: "Once", "Always" or "No".
+- Nobody sees anything because of these words alone. Somebody at the computer that is seen has to answer: "Once", "Always" or "No".
+  After "Always" the same computer is not asked about again.
 - "Always" is only an answer in the app. No command sets it or answers. The page of the computer shows it and can take it away. It is
   also gone when you take away `screen-look`, unpair the computer or turn everything off for now, and when an administrator locks `screen-look`.
 - While the question is open, no other computer uses the mouse or keyboard here.
@@ -567,4 +568,4 @@ cargo build --release -p deskweave --no-default-features --features mdns,clipboa
 | `kvm-portal` | control of GNOME and KDE on Wayland; needs `kvm` |
 | `notifications` | `notifications-receive` |
 | `icon` | `icon`, `arrivals` |
-| `screen` | `screen-look`, `screen-show`; needs `icon`. Not in the finished programs yet, see below |
+| `screen` | `screen-look`, `screen-show`; needs `icon`. Not in the finished programs yet, see above |
