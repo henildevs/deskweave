@@ -29,9 +29,11 @@ class Look:
     def pictures(self):
         return sum(line.startswith("picture") for line in self.lines)
 
+    def last(self, start):
+        return next((line for line in reversed(self.lines) if line.startswith(start)), None)
+
     def shows(self, area):
-        last = lambda: next((line for line in reversed(self.lines) if line.startswith("secret")), None)
-        return comes(lambda: last() == f"secret {area}", 3)
+        return comes(lambda: self.last("secret") == f"secret {area}", 3)
 
     def order(self, what="end"):
         self.process.stdin.write(what + "\n")
@@ -56,13 +58,14 @@ def begins(token):
     return look
 
 
-def screen(answer, rectangle, sign, lock, rounds):
-    """`answer` waits for the question of the desktop and says yes or no to it. Gives the token."""
+def screen(answer, rectangle, sign, lock, rounds, beside=True):
+    """`answer` waits for the question of the desktop and says yes or no to it. Without `beside` the desktop draws the pointer into the
+    picture. Gives the token."""
     look = Look("once")
     answer(look, True)
     check("a yes gives the picture", look.says("picture"), look.lines)
     check("the question is told, and there is no token for once", look.lines[:3] == ["asks true", "asks false", "open"], look.lines[:3])
-    check("the pointer comes beside it", look.says("shape"))
+    check("the pointer comes beside it" if beside else "the pointer does not come beside it", look.says("shape", 5 if beside else 1) == beside)
     for i in range(20 * rounds):
         width, height = 40 + i % 7, 60 + i % 3
         rectangle(20 + i * 37 % 400, 20 + i * 11 % 200, width, height)

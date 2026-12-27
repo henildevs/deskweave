@@ -23,14 +23,18 @@ def sign():
     return js("Main.panel.statusArea.screenSharing.visible")
 
 
-def click(x, y):
+def move(x, y):
     """With one mouse of the shell itself for the whole test. Those of the other tests have the same sign as the picture."""
     js(f"""(() => {{
         const {{ Clutter, GLib }} = imports.gi;
         globalThis.hand ??= (global.stage.context?.get_backend() ?? Clutter.get_default_backend()).get_default_seat()
             .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
-        globalThis.press = down => hand.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState[down]);
+        globalThis.press ??= down => hand.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState[down]);
         hand.notify_absolute_motion(GLib.get_monotonic_time(), {x}, {y}); return 1; }})()""")
+
+
+def click(x, y):
+    move(x, y)
     for down in "PRESSED", "RELEASED":
         time.sleep(0.1)
         js(f"press('{down}'); 1")
@@ -62,7 +66,24 @@ def main():
         check("the question goes", comes(lambda: not asks(), 5), title)
 
     # Ubuntu's container has no login manager, without which GNOME does not lock.
-    token = screen(answer, rectangle, sign, gnome.lock if gnome.VERSION >= 51 else None, gnome.ROUNDS)
+    beside = gnome.VERSION >= 51
+    token = screen(answer, rectangle, sign, gnome.lock if gnome.VERSION >= 51 else None, gnome.ROUNDS, beside)
+
+    look = begins(token)
+    rectangle(30, 30, 80, 50)
+    check("the rectangle is there", look.shows(80 * 50))
+    for _ in range(gnome.ROUNDS):
+        for x, y, is_over in (60, 100, True), (900, 500, False):
+            move(x, y)
+            if beside:
+                check("a pointer that moves is news", comes(lambda: look.last("pointer") == f"pointer Some(({x}, {y}))", 3), look.lines[-3:])
+                time.sleep(0.3)
+                check("and it is not in the picture", look.shows(80 * 50), look.lines[-3:])
+            else:
+                covers = lambda: look.last("secret") != f"secret {80 * 50}"
+                check("the pointer moves in the picture", comes(lambda: covers() == is_over, 3), look.lines[-3:])
+                check("and does not come beside it", not look.has("pointer Some"))
+    look.gone()
 
     look = begins(token)
     x, y, width, height = js("""(() => { const s = Main.panel.statusArea.screenSharing;
