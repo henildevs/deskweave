@@ -379,7 +379,7 @@ impl X11Backend {
                 return std::future::pending().await;
             }
             // The display stood still. This waits until it goes on. Who sends something meanwhile ends the wait, and the
-            // next one goes on with the same connection: a display that stands still has room for about 128.
+            // next one goes on with the same connection.
             let image_cfg = &self.image_cfg;
             let opening = self
                 .opening

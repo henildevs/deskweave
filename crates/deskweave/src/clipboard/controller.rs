@@ -293,16 +293,33 @@ impl ClipboardController {
         let handle = crate::task::spawn(async move {
             #[cfg(target_os = "linux")]
             {
+                // The newest copy that a device sent meanwhile.
+                let mut late = None;
+                let commands = async {
+                    while let Some(cmd) = cmd_rx.recv().await {
+                        if !matches!(cmd, ClipboardCmd::ReadAgain(_)) {
+                            late = Some(cmd);
+                        }
+                    }
+                };
                 tokio::select! {
                     () = backend.opened() => {}
-                    // What is sent meanwhile is lost, as with a display that stands still later.
-                    () = async { while cmd_rx.recv().await.is_some() {} } => return backend,
+                    () = commands => return backend,
                 }
                 *state.borrow_mut() = BackendState::of(&backend);
                 sync.borrow().changes.mark(crate::changes::CLIPBOARD);
                 drop(opened);
                 if !backend.is_there_or_comes() {
                     return backend;
+                }
+                // Its right may be gone by now.
+                let may = |device: &str, right| ctx.registry.borrow().allows(device, right);
+                if let Some(cmd) = late.filter(|cmd| match cmd {
+                    ClipboardCmd::Text(device, _) => may(device, features::CLIPBOARD),
+                    ClipboardCmd::Image(device, _) => may(device, features::CLIPBOARD_IMAGES),
+                    ClipboardCmd::ReadAgain(_) => false,
+                }) {
+                    put(&mut backend, &sync, cmd);
                 }
             }
             run_clipboard_backend(
@@ -598,7 +615,12 @@ fn put(backend: &mut ClipboardBackend, sync: &RefCell<clipboard::Sync>, cmd: Cli
         let is_image = matches!(cmd, ClipboardCmd::Image(..));
         sync.sync_enabled() && (!is_image || sync.images_enabled())
     };
-    if backend.has_ended() || !is_on {
+    if backend.has_ended() {
+        // So the same text can be sent again.
+        sync.borrow_mut().last = None;
+        return;
+    }
+    if !is_on {
         return;
     }
     match cmd {
