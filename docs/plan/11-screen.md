@@ -216,7 +216,7 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
 | App, Linux | 9.7 MB | + 0.15 MB |
 | `deskweave-media` on disk | | at most 3.5 MB, about 1.5 MB more in each download. The limit of the Windows installer goes from 4 to 5.5 MiB in 11g, for this |
 | Its memory, 1920 x 1080 | | 40 MB of its own at each end. Capture and coder on X11 need 19 of them |
-| Its processor time at B, 30 pictures a second at 1920 x 1080 | | X11, capture and tiles together, of one core: typing 2 %, scrolling 20 %, moving a window 25 %, a video of 800 x 600 25 %. Measured with our profile: 0.7, about 19, 21 and 20 %, on a fast core. Sending and encrypting comes on top; Wayland is measured with its own part. `lz4_flex` is built for speed, not for size |
+| Its processor time at B, 30 pictures a second at 1920 x 1080 | | X11, capture and tiles together, of one core: typing 2 %, scrolling 20 %, moving a window 25 %, a video of 800 x 600 25 %. Measured with our profile: 0.7, about 19, 21 and 20 %, on a fast core. Sending and encrypting comes on top; On sway and labwc the same: typing at most 0.8, scrolling at most 21 %, 19 MB of memory. `lz4_flex` is built for speed, not for size |
 | At rest while somebody looks | | one small packet every 2 s |
 
 A build without the feature stays as small as today.

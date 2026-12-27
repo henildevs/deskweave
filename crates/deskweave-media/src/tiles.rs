@@ -33,7 +33,7 @@ use lz4_flex::block::{
 /// The longest side of a picture.
 pub const LARGEST: u16 = 8192;
 /// The most pixels of a picture, as for a picture in the clipboard. 8K has 33 million.
-pub const MOST_PIXELS: usize = 40_000_000;
+const MOST_PIXELS: u32 = 40_000_000;
 /// A part may always have this much. One tile fits, whatever is in it.
 pub const SMALLEST_ROOM: usize = 16 * 1024;
 /// No part is longer, so a longer one need not be read at all.
@@ -84,6 +84,12 @@ impl Rect {
     }
 }
 
+/// Whether a picture can have this size.
+pub fn fits(width: u32, height: u32) -> bool {
+    let sides = 1..=u32::from(LARGEST);
+    sides.contains(&width) && sides.contains(&height) && width * height <= MOST_PIXELS
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Size {
     width: u16,
@@ -93,10 +99,7 @@ struct Size {
 
 impl Size {
     fn new(width: u16, height: u16, scale: u16) -> Option<Self> {
-        let good = (1..=LARGEST).contains(&width)
-            && (1..=LARGEST).contains(&height)
-            && (1..=LARGEST_SCALE).contains(&scale)
-            && usize::from(width) * usize::from(height) <= MOST_PIXELS;
+        let good = fits(width.into(), height.into()) && (1..=LARGEST_SCALE).contains(&scale);
         good.then_some(Self {
             width,
             height,
@@ -148,8 +151,8 @@ pub struct Frame<'a> {
 }
 
 impl<'a> Frame<'a> {
-    /// `stride` is the number of bytes from one row to the next. `None` if the numbers do not fit together, or if it is
-    /// larger than [`LARGEST`] and [`MOST_PIXELS`] allow.
+    /// `stride` is the number of bytes from one row to the next. `None` if the numbers do not fit together, or if the
+    /// size is not one that [`fits`].
     pub fn new(
         width: u16,
         height: u16,
