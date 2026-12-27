@@ -52,6 +52,9 @@
 
 - In the top corners of a screen, where the button lies that closes a program, the pointer goes over less easily by accident: there a push has to last 0.4
   seconds instead of 0.15.
+- With GNOME 46 (Ubuntu 24.04), when a screen is unplugged while your pointer is on another computer, the question whether Weave may capture the input comes
+  about ten seconds after you move the mouse again, and not at once. The same after GNOME's own keys that end the capture (Super+Shift+Escape).
+- On GNOME 46 Weave no longer keeps a connection to the desktop for each time that you locked the screen.
 
 **When you type on another computer**
 

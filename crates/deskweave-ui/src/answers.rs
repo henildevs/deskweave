@@ -1446,6 +1446,25 @@ mod tests {
         }
     }
 
+    /// Its link starts again when the mouse is turned on. All else that keeps the mouse here counts only when it is back.
+    #[test]
+    fn of_one_that_is_away_only_the_question_of_the_desktop_is_said() {
+        let mut all = all();
+        mac(&mut all)["features"]["kvm-send"] = json!("on");
+        for (is_here, why, is_said) in [
+            (true, "portal_asks", true),
+            (true, "portal_refused", true),
+            (false, "portal_asks", true),
+            (false, "portal_refused", false),
+        ] {
+            mac(&mut all)["connected"] = json!(is_here);
+            all["kvm"]["captureWhy"] = json!(why);
+            let known = known(&all, NOW);
+            let stops = &known.device("mac").expect("it").stops;
+            assert_eq!(stops.is_some(), is_said, "{is_here} {why}");
+        }
+    }
+
     #[test]
     fn who_is_in_control_is_not_only_ready() {
         let mut all = all();

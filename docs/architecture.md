@@ -482,9 +482,13 @@ holds changed copies of other people's packages, each with its licence and the r
   until it is pressed on the other computer, the keypad sends arrows. If Weave is killed (`SIGKILL`) with a mouse button held, the button can stay pressed.
   The same if the right is taken away while the desktop stands still for longer than 2 s; what its socket has already still arrives if it goes on sooner. When the desktop ends, the app
   says so, and it stays off until `be-controlled` is allowed again or Weave starts.
-- **GNOME 46 can crash** when a keyboard layout is added or removed while another computer may control this one. That is an error of GNOME, also with other programs that
-  use its portal; 48, 50 and 51 do not have it (plan 04f). After a lock, and after Weave has ended, each new keyboard map can do it until
-  the user logs out: also other options of a layout, and the change to a fourth layout and back. Else changing between the layouts that are there is safe.
+- **GNOME 46 can crash** at a new keyboard map after a session that captured the input has ended, by a lock or with Weave, until the user logs out: when a layout is added
+  or removed, or an option changes, and at the change to a fourth layout and back, but not between two or three. While the session is open it is safe, and after a lock also
+  if only the permission to be controlled was in use. No order of our calls prevents it. That is an error of GNOME, with any program that captures through its portal;
+  48, 50 and 51 do not have it (plan 04f).
+  It can also crash when a screen goes or moves and the pointer's place is on no screen any more, if the pointer is on another computer then or was there before; after a
+  screen has gone, at the next window that opens. Weave's own question would be one, so it comes 10 s after somebody uses the mouse or the keyboard again (`Wait` in
+  `edge_portal.rs`), with the edges off meanwhile. Weave cannot always prevent the crash: not if only a key is pressed, or if another program opens a window first.
 - **Driving another computer (plan 04b):**
   - **How high the pointer goes over** is a number from 0 to 1 along the whole desktop, all screens together (`position` in `crossing.rs`), both ways.
     With our own capture on GNOME and KDE the portal tells it, and takes the place to come home to. On sway, labwc, KDE 5.27 and
@@ -562,8 +566,8 @@ holds changed copies of other people's packages, each with its licence and the r
     on GNOME from 50 on and on KDE Plasma 6, where the edges can be set again (`docs/plan/04e-own-capture.md`).
     **On GNOME 45 and 47 watching the edges is not possible** (plan 04g, step 2): 47 stands still when a second session begins. A GNOME that is newer than all that were tried is taken for the newest one.
     **Before GNOME 48** (tried on 46) a keyboard that comes anew is another layout, and the session goes on (a pointer that is away comes home, because the new keyboard says nothing before the next crossing); only a pointer that comes anew is another screen.
-    A session that is not needed any more is turned off (`Disable`) and not closed, and its connection stays as long as Weave runs, so that the layout can be changed
-    then. It cannot be used again. Each new one needs a yes of the user, so there are few: at most 28 KiB each here. While nobody is there the capture stays open: it shows no sign. Its edges stay set, too:
+    A session that is not needed any more is turned off (`Disable`) and not closed, and its connection stays until GNOME ends it, as at a lock, so that the layout can be changed
+    then. GNOME says a moment before that the capture is off, and that alone ends nothing. It cannot be used again. Each new one needs a yes of the user, so there are few: at most 28 KiB each here. While nobody is there the capture stays open: it shows no sign. Its edges stay set, too:
     after a list without edges a session takes nothing any more, also when they are set again (tried on 46, 0 of 30).
     On GNOME 51 a file or a text that is dragged to the edge can hang until the next click, with every way that was tried (`docs/plan/04g-own-capture-everywhere.md`).
   - **KDE Plasma 6 has our own capture** (plan 04g, step 1), through the same portal as GNOME. Plasma 6.3 does not say which edge the pointer touched, so it is the nearest one.
