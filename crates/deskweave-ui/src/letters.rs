@@ -21,7 +21,7 @@ pub fn drawn(it: &str, scale: f32) -> Result<Words, PlatformError> {
 pub fn readable(it: &str) -> &str {
     thread_local!(static KNOWN: RefCell<HashMap<String, bool>> = RefCell::default());
     // Our own font has these, so most names need no drawing.
-    if it.contains(|c: char| c.is_ascii_alphanumeric()) {
+    if it.is_empty() || it.contains(|c: char| c.is_ascii_alphanumeric()) {
         return it;
     }
     let known = KNOWN.with_borrow(|known| known.get(it).copied());
