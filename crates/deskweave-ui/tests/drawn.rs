@@ -1734,7 +1734,14 @@ fn a_long_message_stays_in_the_shelf() {
 #[test]
 fn the_sentences_of_the_view_are_whole_pictures() {
     made_up::without_a_display();
-    for name in ["MacBook", &"W".repeat(32), &"\u{fdfd}".repeat(32), ""] {
+    // Hardly any font has the last one.
+    for name in [
+        "MacBook",
+        &"W".repeat(32),
+        &"\u{fdfd}".repeat(32),
+        "",
+        "\u{10fffd}",
+    ] {
         for scale in [1.0, 1.25, 2.0, 3.0] {
             let words = deskweave_ui::letters::drawn(name, scale).unwrap();
             let what = format!("{name} at {scale}");

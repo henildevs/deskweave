@@ -6,6 +6,16 @@ use slint::{ComponentHandle, PhysicalSize, PlatformError};
 
 /// All of them. `it`: the name of the other computer. `scale`: that of the screen where the view opens.
 pub fn drawn(it: &str, scale: f32) -> Result<Words, PlatformError> {
+    let words = drawn_with(it, scale)?;
+    // No font here has a letter of the name. Better "without a name" than nothing.
+    let draws = |word: &Word| word.dots.contains(|dot| dot != 'A' && dot != '=');
+    if words.get("name").is_none_or(draws) {
+        return Ok(words);
+    }
+    drawn_with("", scale)
+}
+
+fn drawn_with(it: &str, scale: f32) -> Result<Words, PlatformError> {
     let sheet = Letters::new()?;
     let sentences = words::of_the_view(it).into_iter();
     let drawn = sentences.map(|(name, title, line)| {
