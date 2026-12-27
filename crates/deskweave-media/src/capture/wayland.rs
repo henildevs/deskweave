@@ -153,9 +153,12 @@ impl Stream {
         }
     }
 
+    /// Nothing if we do not know the format, or if a row does not fit into its bytes.
     fn kind(&self) -> Option<Kind> {
         let ((width, height), stride) = (self.size, self.stride);
-        self.format.map(|format| Kind {
+        let rows = width.saturating_mul(4)..=u32::from(LARGEST) * 4;
+        let format = self.format.filter(|_| rows.contains(&stride));
+        format.map(|format| Kind {
             width,
             height,
             stride,
@@ -218,7 +221,7 @@ impl Stream {
 
     /// Memory that fits what is told.
     fn make_room(&mut self, shm: &WlShm, qh: &QueueHandle<State>) -> Result<&Room, String> {
-        let kind = self.kind().ok_or("no format that we know")?;
+        let kind = self.kind().ok_or("no format and rows that we know")?;
         if self.room.as_ref().is_none_or(|room| room.kind != kind) {
             // The old one goes first, so that there are never two.
             self.room = None;
@@ -415,6 +418,8 @@ impl Wayland {
                 continue;
             };
             match guard.read() {
+                // The library of the system says it like this when nothing is there. `winit` chooses it for the program.
+                Ok(0) => break,
                 Ok(_) => {}
                 Err(WaylandError::Io(e)) if e.kind() == ErrorKind::WouldBlock => break,
                 Err(e) => return Err(broken(e)),

@@ -414,6 +414,25 @@ fn every_change_arrives_exactly() {
     assert!(number < 40, "{number}");
 }
 
+/// With a limit: else it would only never end.
+#[test]
+fn news_comes_back_at_once() {
+    if !is_on("nothing new") {
+        return;
+    }
+    let desk = Desk::new(1);
+    let conn = connect(&desk.socket);
+    let (done, is_done) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut wayland = Wayland::with(conn).expect("a display");
+        for _ in 0..100 {
+            let _ = wayland.news();
+        }
+        let _ = done.send(());
+    });
+    assert!(is_done.recv_timeout(ms(5000)).is_ok(), "it never ends");
+}
+
 #[test]
 fn at_rest_nothing_comes() {
     if !is_on("at rest") {
@@ -807,6 +826,21 @@ fn the_scale_is_what_programs_see() {
     assert_eq!(scale(1366, 1093, 2), 150);
     assert_eq!(scale(3840, 0, 2), 240);
     assert_eq!((scale(8192, 1, 1), scale(1, i32::MAX, 0)), (1200, 1));
+}
+
+#[test]
+fn rows_that_cannot_be_are_refused() {
+    let kind = |width, stride| {
+        let stream = Stream {
+            size: (width, 10),
+            stride,
+            format: Some(Format::Xbgr8888),
+            ..Default::default()
+        };
+        stream.kind().is_some()
+    };
+    assert!(kind(100, 400) && kind(100, 512) && kind(8192, 32768));
+    assert!(!kind(100, 399) && !kind(100, 0) && !kind(100, 32769) && !kind(u32::MAX, u32::MAX));
 }
 
 #[test]

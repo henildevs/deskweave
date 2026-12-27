@@ -19,4 +19,6 @@ wayland-protocols-wlr = { version = "=0.3.12", features = ["client"] }
 x11rb = { version = "=0.14.0", default-features = false, features = ["damage", "randr", "shm", "xfixes", "xinput"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+# With the library of the system, as `winit` chooses it for the whole program. It behaves differently.
+wayland-client = { version = "=0.31.15", features = ["system", "dlopen"] }
 x11rb = { version = "=0.14.0", default-features = false, features = ["xtest"] }
