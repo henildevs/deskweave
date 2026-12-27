@@ -8,6 +8,7 @@
 mod common;
 
 use std::io::{BufRead, BufReader, Read as _, Write as _};
+use std::os::fd::AsRawFd as _;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -1339,8 +1340,14 @@ impl Way {
     /// The display tells what happens, but hears nothing.
     const DEAF: u32 = 2;
     const CLOSED: u32 = 3;
+    /// Nobody is let in, and only two can wait, as with GNOME. Only at the start.
+    const FULL: u32 = 4;
 
     fn to(screen: &Screen) -> Self {
+        Self::that_is(Self::OPEN, screen)
+    }
+
+    fn that_is(state: u32, screen: &Screen) -> Self {
         let socket = |display: &str| format!("/tmp/.X11-unix/X{}", &display[1..]);
         // No screen has this number, see there.
         static NEXT: AtomicU32 = AtomicU32::new(1000);
@@ -1348,13 +1355,17 @@ impl Way {
         let display = format!(":{number}");
         let _ = std::fs::remove_file(socket(&display));
         let listener = UnixListener::bind(socket(&display)).expect("bind");
-        let (to, state) = (
-            socket(&screen.display),
-            Arc::new(AtomicU32::new(Self::OPEN)),
-        );
+        if state == Self::FULL {
+            // SAFETY: only takes numbers, and the socket is ours.
+            assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 1) }, 0);
+        }
+        let (to, state) = (socket(&screen.display), Arc::new(AtomicU32::new(state)));
         let made = Arc::new(AtomicU32::new(0));
         let (now, count) = (Arc::clone(&state), Arc::clone(&made));
         std::thread::spawn(move || {
+            while now.load(Ordering::SeqCst) == Self::FULL {
+                sleep(ms(1));
+            }
             for client in listener.incoming() {
                 let client = client.expect("a program");
                 count.fetch_add(1, Ordering::SeqCst);
@@ -1571,6 +1582,134 @@ fn the_clipboard_goes_on_after_the_display_stood_still() {
         peer.send(&Packet::clipboard(&format!("after {n}")));
         (![old, x11rb::NONE].contains(&owner())).then_some(())
     });
+}
+
+/// A login can take the display so long that Weave is there first.
+#[cfg(feature = "clipboard")]
+#[test]
+fn the_clipboard_comes_when_the_display_answers_late() {
+    if !mode_is("the display answers late", "x11") {
+        return;
+    }
+    let screen = Screen::new();
+    let way = Way::to(&screen);
+    way.is(Way::CLOSED);
+    let daemon = DaemonGuard::start(DaemonOptions {
+        x_display: Some(way.display.clone()),
+        allow: &["clipboard"],
+        ..DaemonOptions::default()
+    });
+    let peer = RawLinkPeer::connect_and_pair(&daemon, &"7".repeat(32), "Copies");
+    let status = || {
+        daemon
+            .ipc_call("clipboard", json!({}))
+            .result
+            .expect("status")
+    };
+    let waits = status();
+    assert_eq!(waits["backend"], "none");
+    assert_eq!(waits["reason"], "the X11 display has not answered yet");
+    peer.send(&Packet::clipboard("late"));
+    // Longer than a call that waits for the display may take.
+    sleep(ms(7_000));
+    assert_eq!(status()["backend"], "none");
+    way.is(Way::OPEN);
+    wait_until("it is there", || status()["backend"] == "x11");
+    let clipboard = screen.conn.intern_atom(false, b"CLIPBOARD").expect("ask");
+    let clipboard = clipboard.reply().expect("an answer").atom;
+    wait_until("what came meanwhile is copied", || {
+        let owner = screen.conn.get_selection_owner(clipboard).expect("ask");
+        owner.reply().expect("an answer").owner != x11rb::NONE
+    });
+}
+
+/// The right can be taken away while a copy waits. And an open app hears that the clipboard is there, with no copy, too.
+#[cfg(feature = "clipboard")]
+#[test]
+fn a_copy_that_waits_for_the_display_goes_with_the_right() {
+    if !mode_is("a copy waits for the display", "x11") {
+        return;
+    }
+    let screen = Screen::new();
+    let way = Way::to(&screen);
+    way.is(Way::CLOSED);
+    let daemon = DaemonGuard::start(DaemonOptions {
+        x_display: Some(way.display.clone()),
+        allow: &["clipboard"],
+        ..DaemonOptions::default()
+    });
+    let asked = Instant::now();
+    let [first, second] =
+        ["7", "8"].map(|digit| RawLinkPeer::connect_and_pair(&daemon, &digit.repeat(32), "Copies"));
+    // Weave does not stand still with the display.
+    assert!(asked.elapsed() < ms(4_000), "{:?}", asked.elapsed());
+    let status = || {
+        let answer = daemon.ipc_call("clipboard", json!({}));
+        answer.result.expect("status")
+    };
+    let clipboard = screen.conn.intern_atom(false, b"CLIPBOARD").expect("ask");
+    let clipboard = clipboard.reply().expect("an answer").atom;
+    let owner = || {
+        let owner = screen.conn.get_selection_owner(clipboard).expect("ask");
+        owner.reply().expect("an answer").owner
+    };
+    first.send(&Packet::clipboard("waits"));
+    sleep(ms(300));
+    daemon.choose("deny", &first.id, &["clipboard"]);
+    let mut watcher = common::watcher::Watcher::start(&daemon, json!({})).expect("watch");
+    watcher.lines();
+    way.is(Way::OPEN);
+    wait_until("it is there", || status()["backend"] == "x11");
+    watcher.hears("clipboard");
+    assert_eq!(owner(), x11rb::NONE, "the right is gone");
+    second.send(&Packet::clipboard("from the other one"));
+    wait_until("it is copied", || owner() != x11rb::NONE);
+}
+
+/// Other programs wait for the display, too, and with GNOME there is room for two. Weave takes one place at most.
+#[cfg(feature = "clipboard")]
+#[test]
+fn the_clipboard_comes_when_no_more_can_wait_for_the_display() {
+    if !mode_is("no more can wait for the display", "x11") {
+        return;
+    }
+    let screen = Screen::new();
+    for others in [2, 1, 0] {
+        println!("{others} other programs wait");
+        let way = Way::that_is(Way::FULL, &screen);
+        let socket = format!("/tmp/.X11-unix/X{}", &way.display[1..]);
+        let connect = || UnixStream::connect(&socket).expect("a place");
+        let waiting: Vec<_> = (0..others).map(|_| connect()).collect();
+        let daemon = DaemonGuard::start(DaemonOptions {
+            x_display: Some(way.display.clone()),
+            allow: &["clipboard", "be-controlled"],
+            ..DaemonOptions::default()
+        });
+        // Now the pointer wants the display, too.
+        let peer = RawLinkPeer::connect_and_pair(&daemon, &"7".repeat(32), "Drives");
+        let ask = |what: &str, args| daemon.ipc_call(what, args).result.expect("an answer");
+        // Each time the one before is given up.
+        for _ in 0..2 {
+            daemon.choose("deny", &peer.id, &["clipboard"]);
+            assert_eq!(ask("clipboard", json!({}))["reason"], "sync off");
+            daemon.choose("allow", &peer.id, &["clipboard"]);
+        }
+        let waits = ask("clipboard", json!({}));
+        assert_eq!(waits["reason"], "the X11 display has not answered yet");
+        if others == 0 {
+            // It would wait if there was no room.
+            let (tell, told) = std::sync::mpsc::channel();
+            let another = socket.clone();
+            std::thread::spawn(move || tell.send(UnixStream::connect(another)));
+            let place = told.recv_timeout(ms(5_000)).expect("room for another one");
+            place.expect("a place");
+        }
+        way.is(Way::OPEN);
+        for what in ["clipboard", "kvm"] {
+            wait_until(what, || ask(what, json!({}))["backend"] == "x11");
+        }
+        drop(waiting);
+    }
 }
 
 #[test]

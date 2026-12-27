@@ -71,7 +71,7 @@
 **On Linux with X11**
 
 - A display that stands still holds up Weave for a few seconds only. Then your other devices go on, and this computer can be controlled again when the
-  display is back.
+  display is back. If the display is slow while you log in, Weave does not wait for it, and copy and paste begins when it answers.
 - A window that you drag from another computer is let go when you let go of the button. With some window managers it was not, because they stop all other
   programs during a drag.
 

@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpStream, UnixStream};
+use tokio::sync::oneshot;
 use tokio::time::Instant;
 use x11rb::protocol::xproto::Setup;
 use x11rb::reexports::x11rb_protocol::connect::Connect;
@@ -117,13 +118,46 @@ fn text(e: impl Text) -> String {
 
 /// Connects to the display of `$DISPLAY`, and gives the number of its screen, too. One that stands still is waited for
 /// until it goes on, but nothing blocks.
+///
+/// GNOME lets only two connections wait, those of other programs, too, and one that is closed keeps its place until the
+/// display goes on. So all of Weave has one that waits. Who does not want it any more leaves it to its task, and the
+/// next one waits for that.
 async fn connect() -> Result<(Display, usize), String> {
+    static ALONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let alone = ALONE.lock().await;
+    let (tell, told) = oneshot::channel();
+    crate::task::spawn(async move {
+        let done = connect_alone(|| !tell.is_closed()).await;
+        let _ = tell.send(done);
+        drop(alone);
+    });
+    told.await.map_err(text)?
+}
+
+/// The longest pause before the next try to get a place.
+const NO_PLACE: Duration = Duration::from_secs(4);
+
+/// Waits for a place in the queue of the display. If there is no display, that is said at once.
+async fn connect_unix(path: &str, is_wanted: impl Fn() -> bool) -> io::Result<UnixStream> {
+    let mut pause = Duration::from_millis(250);
+    loop {
+        match UnixStream::connect(path).await {
+            Err(e) if e.kind() == ErrorKind::WouldBlock && is_wanted() => {
+                tokio::time::sleep(pause).await;
+                pause = (pause * 2).min(NO_PLACE);
+            }
+            done => return done,
+        }
+    }
+}
+
+async fn connect_alone(is_wanted: impl Fn() -> bool) -> Result<(Display, usize), String> {
     let display = parse_display(None).map_err(text)?;
     let number = display.display;
     let mut why = "no address".to_owned();
     for address in display.connect_instruction() {
         let done = match address {
-            ConnectAddress::Socket(path) => match UnixStream::connect(path).await {
+            ConnectAddress::Socket(path) => match connect_unix(&path, &is_wanted).await {
                 Ok(mut socket) => {
                     let same = StdStream::from(socket.as_fd().try_clone_to_owned().map_err(text)?);
                     let (stream, peer) = DefaultStream::from_unix_stream(same).map_err(text)?;
@@ -203,27 +237,6 @@ async fn open_with<C, T>(
         pause.1 = longer(pause.1);
         pause.0 = Some(Instant::now() + pause.1);
     }
-}
-
-/// Like [`connect`], for who has to know it at once. A display that stands still is given up.
-#[cfg(feature = "clipboard")]
-pub fn connect_now() -> Result<(Display, usize), String> {
-    let display = parse_display(None).map_err(text)?;
-    let (number, screen) = (display.display, display.screen.into());
-    let mut why = "no address".to_owned();
-    for address in display.connect_instruction() {
-        match DefaultStream::connect(&address) {
-            Ok((socket, (family, address))) => {
-                let auth = get_auth(family, &address, number).ok().flatten();
-                let (name, data) = auth.unwrap_or_default();
-                let socket = Impatient::new(socket);
-                let conn = Display::connect_to_stream_with_auth_info(socket, screen, name, data);
-                return Ok((conn.map_err(text)?, screen));
-            }
-            Err(e) => why = e.to_string(),
-        }
-    }
-    Err(why)
 }
 
 /// The first words on a connection. Nothing in it blocks.

@@ -20,6 +20,8 @@ use tokio::task::{AbortHandle, JoinSet};
 use crate::changes::{self, Changes};
 use crate::identity::DEFAULT_MAX_IMAGE_MB;
 use crate::packet::{self, Packet};
+#[cfg(target_os = "linux")]
+use crate::task::Boxed;
 
 pub mod controller;
 #[cfg(any(windows, test))]
@@ -690,6 +692,9 @@ pub enum Backend {
     Windows(windows::WindowsBackend),
     None {
         reason: String,
+        /// It comes when the display answers.
+        #[cfg(target_os = "linux")]
+        opening: Option<Boxed<Self>>,
     },
 }
 
@@ -697,6 +702,30 @@ impl Backend {
     pub fn none(reason: impl Into<String>) -> Self {
         Self::None {
             reason: reason.into(),
+            #[cfg(target_os = "linux")]
+            opening: None,
+        }
+    }
+
+    pub fn is_there_or_comes(&self) -> bool {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::None { opening, .. } => opening.is_some(),
+            #[cfg(not(target_os = "linux"))]
+            Self::None { .. } => false,
+            _ => true,
+        }
+    }
+
+    /// Who does not wait to the end can go on later.
+    #[cfg(target_os = "linux")]
+    pub async fn opened(&mut self) {
+        if let Self::None {
+            opening: Some(opening),
+            ..
+        } = self
+        {
+            *self = opening.await;
         }
     }
 
@@ -715,7 +744,7 @@ impl Backend {
                 Ok(b) => Self::Macos(b),
                 Err(reason) => {
                     warn!("clipboard: backend unavailable: {reason}");
-                    Self::None { reason }
+                    Self::none(reason)
                 }
             }
         }
@@ -734,14 +763,20 @@ impl Backend {
 
             let has_x11 = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
             if has_x11 {
-                match x11::X11Backend::open(image_cfg) {
-                    Ok(b) => return Self::X11(Box::new(b)),
-                    Err(e) => {
-                        let reason = format!("X11 clipboard unavailable: {e}");
-                        warn!("clipboard: {reason}");
-                        return Self::None { reason };
+                let opening = crate::task::boxed(async {
+                    match x11::X11Backend::open(image_cfg).await {
+                        Ok(b) => Self::X11(Box::new(b)),
+                        Err(e) => {
+                            let reason = format!("X11 clipboard unavailable: {e}");
+                            warn!("clipboard: {reason}");
+                            Self::none(reason)
+                        }
                     }
-                }
+                });
+                return Self::None {
+                    reason: "the X11 display has not answered yet".to_owned(),
+                    opening: Some(opening),
+                };
             }
 
             let reason = if has_wayland {
@@ -750,7 +785,7 @@ impl Backend {
                 "no display".to_owned()
             };
             warn!("clipboard: {reason}");
-            Self::None { reason }
+            Self::none(reason)
         }
 
         #[cfg(windows)]
@@ -784,7 +819,7 @@ impl Backend {
 
     pub fn reason(&self) -> Option<&str> {
         match self {
-            Self::None { reason } => Some(reason.as_str()),
+            Self::None { reason, .. } => Some(reason.as_str()),
             _ => None,
         }
     }

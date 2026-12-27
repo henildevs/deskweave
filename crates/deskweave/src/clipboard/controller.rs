@@ -36,6 +36,19 @@ use crate::payload::{self, PayloadError, PayloadLimits, PayloadState};
 #[cfg(not(target_os = "macos"))]
 const IMAGE_SETTLES: Duration = Duration::from_millis(300);
 
+/// A display has so long to answer. Then the rest of Weave goes on, and the clipboard comes later.
+#[cfg(target_os = "linux")]
+const DISPLAY_ANSWERS: Duration = Duration::from_millis(500);
+
+/// The name of the backend, and why there is none.
+struct BackendState(&'static str, Option<String>);
+
+impl BackendState {
+    fn of(backend: &ClipboardBackend) -> Self {
+        Self(backend.name(), backend.reason().map(str::to_owned))
+    }
+}
+
 /// So long another program may take to hand over a picture that somebody wants to see.
 const READ_AGAIN: Duration = Duration::from_secs(2);
 
@@ -61,8 +74,7 @@ pub struct ClipboardController {
     fetches: RefCell<HashMap<String, AbortHandle>>,
     /// Content that a program on this computer is still reading from us (Wayland).
     writes: Tasks,
-    backend_name: RefCell<&'static str>,
-    backend_reason: RefCell<Option<String>>,
+    backend: Rc<RefCell<BackendState>>,
     cmd_tx: RefCell<Option<mpsc::UnboundedSender<ClipboardCmd>>>,
     #[cfg(target_os = "macos")]
     peer_active_tx: RefCell<Option<watch::Sender<bool>>>,
@@ -74,7 +86,7 @@ pub struct ClipboardController {
 
 impl ClipboardController {
     /// Starts handling the links' clipboard events, and the backend if sync is on.
-    pub fn start(
+    pub async fn start(
         cfg: identity::ClipboardConfig,
         limits: PayloadLimits,
         link_ctx: &Rc<LinkContext>,
@@ -82,7 +94,7 @@ impl ClipboardController {
         let ctrl = Rc::new(Self::new(cfg, Rc::new(PayloadState::new(limits))));
         ctrl.sync.borrow_mut().changes = link_ctx.registry.borrow().changes.clone();
         if cfg.sync {
-            ctrl.start_backend(link_ctx);
+            ctrl.start_backend(link_ctx).await;
         }
         let (tx, mut rx) = mpsc::unbounded_channel();
         link_ctx.registry.borrow_mut().set_clipboard_tx(tx);
@@ -112,7 +124,7 @@ impl ClipboardController {
         ipc::ClipboardStatus {
             sync: cfg.sync,
             images: cfg.images,
-            backend: (*self.backend_name.borrow()).to_owned(),
+            backend: self.backend.borrow().0.to_owned(),
         }
     }
 
@@ -131,12 +143,10 @@ impl ClipboardController {
             transfers: Tasks::default(),
             fetches: RefCell::default(),
             writes: Tasks::default(),
-            backend_name: RefCell::new("none"),
-            backend_reason: RefCell::new(if cfg.sync {
-                None
-            } else {
-                Some("sync off".to_owned())
-            }),
+            backend: Rc::new(RefCell::new(BackendState(
+                "none",
+                (!cfg.sync).then(|| "sync off".to_owned()),
+            ))),
             cmd_tx: RefCell::new(None),
             #[cfg(target_os = "macos")]
             peer_active_tx: RefCell::new(None),
@@ -186,7 +196,7 @@ impl ClipboardController {
 
     pub fn status_json(&self, registry: &Registry) -> Value {
         let cfg = self.config();
-        let backend = *self.backend_name.borrow();
+        let BackendState(backend, reason) = &*self.backend.borrow();
         let mut obj = json!({
             "sync": cfg.sync,
             "sendConcealed": cfg.send_concealed,
@@ -194,8 +204,8 @@ impl ClipboardController {
             "maxImageMB": cfg.max_image_mb,
             "backend": backend,
         });
-        if backend == "none"
-            && let Some(ref reason) = *self.backend_reason.borrow()
+        if *backend == "none"
+            && let Some(reason) = reason
             && let Some(map) = obj.as_object_mut()
         {
             map.insert("reason".to_owned(), json!(reason));
@@ -204,7 +214,7 @@ impl ClipboardController {
         let sync = self.sync.borrow();
         obj["notes"] = json!(sync.notes.values().collect::<Vec<_>>());
         obj["notesOf"] = json!(sync.notes.keys().collect::<Vec<_>>());
-        if cfg.sync && backend == "none" {
+        if cfg.sync && *backend == "none" {
             obj["why"] = json!("not_possible");
         } else if !sync.notes.is_empty() {
             obj["why"] = json!("image_failed");
@@ -248,20 +258,20 @@ impl ClipboardController {
         tokio::time::timeout(READ_AGAIN, answer).await.ok()?.ok()
     }
 
-    fn start_backend(&self, link_ctx: &Rc<LinkContext>) {
-        if self.reader_task.borrow().is_some() {
+    async fn start_backend(&self, link_ctx: &Rc<LinkContext>) {
+        let runs = |task: &JoinHandle<_>| !task.is_finished();
+        if self.reader_task.borrow().as_ref().is_some_and(runs) {
             return;
         }
-        let backend = ClipboardBackend::open(Arc::clone(&self.image_cfg), self.writes.clone());
-        let name = backend.name();
-        let reason = backend.reason().map(str::to_owned);
-        *self.backend_name.borrow_mut() = name;
-        *self.backend_reason.borrow_mut() = reason;
-        if name == "none" {
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+        let mut backend = ClipboardBackend::open(Arc::clone(&self.image_cfg), self.writes.clone());
+        *self.backend.borrow_mut() = BackendState::of(&backend);
+        if !backend.is_there_or_comes() {
             return;
         }
 
-        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<ClipboardCmd>();
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<ClipboardCmd>();
         *self.cmd_tx.borrow_mut() = Some(cmd_tx);
 
         #[cfg(target_os = "macos")]
@@ -276,17 +286,57 @@ impl ClipboardController {
         let ctx = Rc::clone(link_ctx);
         let payload_state = Rc::clone(&self.payload_state);
         let transfers = self.transfers.clone();
-        let handle = crate::task::spawn(run_clipboard_backend(
-            backend,
-            sync,
-            ctx,
-            payload_state,
-            transfers,
-            cmd_rx,
-            #[cfg(target_os = "macos")]
-            peer_active_rx,
-        ));
+        #[cfg(target_os = "linux")]
+        let (opened, is_opened) = oneshot::channel::<()>();
+        #[cfg(target_os = "linux")]
+        let state = Rc::clone(&self.backend);
+        let handle = crate::task::spawn(async move {
+            #[cfg(target_os = "linux")]
+            {
+                // The newest copy that a device sent meanwhile.
+                let mut late = None;
+                let commands = async {
+                    while let Some(cmd) = cmd_rx.recv().await {
+                        if !matches!(cmd, ClipboardCmd::ReadAgain(_)) {
+                            late = Some(cmd);
+                        }
+                    }
+                };
+                tokio::select! {
+                    () = backend.opened() => {}
+                    () = commands => return backend,
+                }
+                *state.borrow_mut() = BackendState::of(&backend);
+                sync.borrow().changes.mark(crate::changes::CLIPBOARD);
+                drop(opened);
+                if !backend.is_there_or_comes() {
+                    return backend;
+                }
+                // Its right may be gone by now.
+                let may = |device: &str, right| ctx.registry.borrow().allows(device, right);
+                if let Some(cmd) = late.filter(|cmd| match cmd {
+                    ClipboardCmd::Text(device, _) => may(device, features::CLIPBOARD),
+                    ClipboardCmd::Image(device, _) => may(device, features::CLIPBOARD_IMAGES),
+                    ClipboardCmd::ReadAgain(_) => false,
+                }) {
+                    put(&mut backend, &sync, cmd);
+                }
+            }
+            run_clipboard_backend(
+                backend,
+                sync,
+                ctx,
+                payload_state,
+                transfers,
+                cmd_rx,
+                #[cfg(target_os = "macos")]
+                peer_active_rx,
+            )
+            .await
+        });
         *self.reader_task.borrow_mut() = Some(handle);
+        #[cfg(target_os = "linux")]
+        let _ = tokio::time::timeout(DISPLAY_ANSWERS, is_opened).await;
     }
 
     /// Ends every task of the clipboard, and waits for them: then the memory and files are free.
@@ -303,8 +353,7 @@ impl ClipboardController {
         }
         self.transfers.stop().await;
         self.writes.stop().await;
-        *self.backend_name.borrow_mut() = "none";
-        *self.backend_reason.borrow_mut() = Some("sync off".to_owned());
+        *self.backend.borrow_mut() = BackendState("none", Some("sync off".to_owned()));
     }
 
     /// Brings the clipboard to these settings. What is turned off has ended when this returns.
@@ -333,7 +382,7 @@ impl ClipboardController {
         if !new_cfg.images || hides_passwords {
             self.end_transfers().await;
         }
-        self.start_backend(link_ctx);
+        self.start_backend(link_ctx).await;
     }
 
     /// What was copied until now goes to nobody any more.
@@ -566,7 +615,12 @@ fn put(backend: &mut ClipboardBackend, sync: &RefCell<clipboard::Sync>, cmd: Cli
         let is_image = matches!(cmd, ClipboardCmd::Image(..));
         sync.sync_enabled() && (!is_image || sync.images_enabled())
     };
-    if backend.has_ended() || !is_on {
+    if backend.has_ended() {
+        // So the same text can be sent again.
+        sync.borrow_mut().last = None;
+        return;
+    }
+    if !is_on {
         return;
     }
     match cmd {
