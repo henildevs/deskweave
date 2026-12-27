@@ -3130,13 +3130,14 @@ pub(super) mod tests {
                 portal.release(1.0);
                 desk.settles(&mut portal).await;
                 desk.world.borrow_mut().layout = Some((2, vec![(0, 0, 3.0)]));
+                let asked = portal.scales_asked;
                 desk.says("ZonesChanged", 0, (0.0, 0.0)).await;
-                let heard = async {
-                    while !portal.stale && portal.step.is_none() {
+                let asks_again = async {
+                    while portal.scales_asked == asked {
                         assert!(timeout(ms(1), portal.next()).await.is_err());
                     }
                 };
-                soon(heard).await;
+                soon(asks_again).await;
                 desk.settles(&mut portal).await;
             }
         });
