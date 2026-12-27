@@ -2,11 +2,13 @@
 # Sourced by the tests that need the newest desktops. They run in a container with Fedora 45, which has the newest ones of all
 # distributions, and the packages are always the newest ones. The image is always the same one, as it runs with all rights.
 
+# Docker's own images once more, at Amazon, with the same digests. The old ones stay there; quay.io drops Fedora's after a day.
+SECOND=public.ecr.aws/docker/library
+
 # in_fedora <folder of the programs> <args...>: this script again, in the container, where the folder is /weave
 in_fedora() {
-  local one=fedora@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c image scripts
-  # The third is a second place for it.
-  for image in ${IMAGE:-"$one" "$one" quay.io/fedora/fedora@sha256:d6fed9d867dfa666f09fb8b1a2447b8e80bc63fefd59c6b2e1860232f19605e3}; do
+  local one=${IMAGE:-fedora@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c} image scripts
+  for image in "$one" "$one" "$SECOND/$one"; do
     if timeout 120 docker pull -q "$image"; then break; fi
   done
   scripts="$(cd "$(dirname "$0")" && pwd)"
