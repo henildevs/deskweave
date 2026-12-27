@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""Run by gnome-desktop-test.sh with TEST=gnome-screen-test.py: the picture of a real GNOME without a screen."""
+import importlib
+import os
+import subprocess
+import time
+
+from desktop_test import check, comes, run, start, wait
+from screen_test import begins, screen, without_pipewire
+
+gnome = importlib.import_module("gnome-desktop-test")
+js, windows = gnome.js, gnome.windows
+DISPLAYS = "org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig", "org.gnome.Mutter.DisplayConfig"
+
+
+def rectangle(x, y, width, height):
+    js(f"""(() => {{
+        globalThis.box ??= (() => {{ const b = new imports.gi.St.Widget(); Main.uiGroup.add_child(b); return b; }})();
+        box.set_position({x}, {y + 60}); box.set_size({width}, {height}); box.style = 'background-color: #ff00ff'; return 1; }})()""")
+
+
+def sign():
+    return js("Main.panel.statusArea.screenSharing.visible")
+
+
+def click(x, y):
+    """With one mouse of the shell itself for the whole test. Those of the other tests have the same sign as the picture."""
+    js(f"""(() => {{
+        const {{ Clutter, GLib }} = imports.gi;
+        globalThis.hand ??= (global.stage.context?.get_backend() ?? Clutter.get_default_backend()).get_default_seat()
+            .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+        globalThis.press = down => hand.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState[down]);
+        hand.notify_absolute_motion(GLib.get_monotonic_time(), {x}, {y}); return 1; }})()""")
+    for down in "PRESSED", "RELEASED":
+        time.sleep(0.1)
+        js(f"press('{down}'); 1")
+
+
+def scaled(scale):
+    serial, monitors, *_ = gnome.call(*DISPLAYS, "GetCurrentState")
+    name, modes, _ = min(monitors)
+    used = [(0, 0, scale, 0, True, [(name[0], modes[0][0], {})])]
+    gnome.call(*DISPLAYS, "ApplyMonitorsConfig", "(uua(iiduba(ssa{sv}))a{sv})", serial, 1, used, {})
+
+
+def main():
+    start("pipewire", ["pipewire"])
+    wait("PipeWire", lambda: os.path.exists(os.environ["XDG_RUNTIME_DIR"] + "/pipewire-0"))
+    start("wireplumber", ["wireplumber"])
+    # For 125 %. GNOME 51 has it without, and does not know the word any more.
+    subprocess.run(["gsettings", "set", "org.gnome.mutter", "experimental-features", "['scale-monitor-framebuffer']"], check=False)
+    os.environ.update(gnome.desktop())
+    click(640, 400)  # the first one of a new mouse is lost
+    known = {w[0] for w in windows()}
+
+    def answer(_look, yes):
+        asks = lambda: next((w for w in windows() if w[0] not in known and w[3] > 100), None)
+        wait("question", asks)
+        time.sleep(1.2)  # it grows, and only then takes a click
+        title, x, y, width, _ = asks()
+        click(x + (width - 40 if yes else 50), y + 24)
+        check("the question goes", comes(lambda: not asks(), 5), title)
+
+    # Ubuntu's container has no login manager, without which GNOME does not lock.
+    token = screen(answer, rectangle, sign, gnome.lock if gnome.VERSION >= 51 else None, gnome.ROUNDS)
+
+    look = begins(token)
+    x, y, width, height = js("""(() => { const s = Main.panel.statusArea.screenSharing;
+        return [...s.get_transformed_position(), s.width, s.height]; })()""")
+    click(x + width / 2, y + height / 2)
+    check("who stops it at the sign stops it", look.says("end Stopped"), look.lines[-3:])
+    for scale, wanted in (1.25, 150), (1.0, 120):
+        look = begins(token)
+        scaled(scale)
+        check("another scale ends it", look.says("end Gone"), look.lines[-3:])
+        time.sleep(1)
+        look = begins(token)
+        check(f"the next one has the scale {scale}", look.says(f"size Some((1280, 720, {wanted}))"), look.lines)
+        look.gone()
+    without_pipewire(token, sign)
+
+
+run(main)

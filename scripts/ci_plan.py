@@ -66,8 +66,8 @@ RULES = [
     (r"scripts/interop-kdeconnect\.sh$", {"interop"}),
     (r"scripts/interop-android\.sh$", {"android"}),
     (r"scripts/interop-common\.sh$", {"interop", "android"}),
-    (r"scripts/kde-desktop-test\.(sh|py)$", {"gnome"}),  # this job tries KDE, too
-    (r"scripts/(gnome-desktop-test\.(sh|py)|desktop_test\.py)$", {"gnome", "gnome-newest"}),
+    (r"scripts/kde-(desktop|screen)-test\.(sh|py)$", {"gnome"}),  # this job tries KDE, too
+    (r"scripts/(gnome-(desktop|screen)-test\.(sh|py)|(desktop|screen)_test\.py)$", {"gnome", "gnome-newest"}),
     (r"scripts/fedora\.sh$", {"gnome", "gnome-newest", "sway-newest"}),
     (r"scripts/newest-desktops\.sh$", {"gnome-newest", "sway-newest"}),
     (r"scripts/x11-lockers\.sh$", {"x11-lockers"}),
@@ -92,6 +92,7 @@ RULES = [
     # Nothing uses it yet but its own tests.
     (r"crates/deskweave-media/src/capture/x11", {"lint", "linux-tests", "x11-lockers"}),
     (r"crates/deskweave-media/src/capture/wayland", {"lint", "linux-tests", "sway-newest"}),
+    (r"crates/deskweave-media/src/capture/(portal|pipewire|pod)", {"lint", "linux-tests", "gnome", "gnome-newest"}),
     (r"crates/deskweave-media/", {"lint", "linux-tests"}),
     (r"crates/deskweave-ui/|vendor/", {"app", "windows-app", "mac-image"}),
     (r"crates/deskweave/(Cargo\.toml|build\.rs)$", ALL),
@@ -215,6 +216,8 @@ def self_test():
         "crates/deskweave/src/daemon.rs": ALL - {"mac-image", "gnome"}, "crates/deskweave/src/login.rs": ALL, "crates/deskweave/src/bin/macos.rs": ALL,
         "crates/deskweave-media/src/capture/x11/tests.rs": {"lint", "linux-tests", "x11-lockers"},
         "crates/deskweave-media/src/capture/wayland.rs": {"lint", "linux-tests", "sway-newest"},
+        "crates/deskweave-media/src/capture/portal/tests.rs": {"lint", "linux-tests", "gnome", "gnome-newest"}, "scripts/kde-screen-test.py": {"gnome"},
+        "scripts/gnome-screen-test.py": {"gnome", "gnome-newest"}, "scripts/screen_test.py": {"gnome", "gnome-newest"},
         "crates/deskweave-media/src/tiles.rs": {"lint", "linux-tests"}, "crates/deskweave-media/Cargo.toml": {"lint", "linux-tests"},
         "crates/deskweave-ui/src/lib.rs": {"app", "windows-app", "mac-image"},
         "crates/deskweave-ui/ui/app.slint": {"app", "windows-app", "mac-image"},
