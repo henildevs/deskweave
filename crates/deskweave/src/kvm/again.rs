@@ -14,9 +14,8 @@ use std::time::{Duration, Instant};
 use log::{debug, info};
 use tokio::time::{sleep, timeout};
 use zbus::Message;
-use zbus::message::Flags;
 
-use super::edge_portal::{CALL, PORTAL_ENDED, RELEASE, ask, read};
+use super::edge_portal::{CALL, PORTAL_ENDED, RELEASE, SHIELD_PATH, ask, is_locked, read};
 use super::remote_desktop::{RemoteDesktop, Token};
 use super::wayland::{WaylandBackend, is_gnome};
 use super::{Backend, KvmCtl, KvmManager, PeerState, body_u32, systems_here};
@@ -37,13 +36,6 @@ const LOOK: Duration = Duration::from_millis(100);
 const LEFT: Duration = Duration::from_secs(60);
 /// The same where the desktop would ask again. A lock of the screen ends it there anyway.
 const LEFT_ASKS: Duration = Duration::from_secs(600);
-
-/// The lock screen of KDE.
-pub(super) const SAVER: &str = "org.freedesktop.ScreenSaver";
-pub(super) const SAVER_PATH: &str = "/org/freedesktop/ScreenSaver";
-/// The one of GNOME.
-pub(super) const SHIELD: &str = "org.gnome.ScreenSaver";
-pub(super) const SHIELD_PATH: &str = "/org/gnome/ScreenSaver";
 
 /// A capture cannot begin now.
 pub(super) const LOCKED: &str = "locked";
@@ -87,31 +79,6 @@ pub struct Desktop {
 /// GNOME and KDE. The others give nothing, and show no sign.
 fn gives(desktop: &str) -> bool {
     is_gnome(desktop) || desktop.contains("KDE")
-}
-
-/// Whether it is locked, in the words of the desktop.
-pub(super) async fn ask_lock(
-    bus: &mut dbus::Connection,
-    is_gnome: bool,
-    limit: Duration,
-) -> Result<Message, String> {
-    // Not the name `org.gnome.ScreenSaver`: a program of 33 MB is started for that.
-    let (to, path, interface) = if is_gnome {
-        ("org.gnome.Shell", SHIELD_PATH, SHIELD)
-    } else {
-        (SAVER, SAVER_PATH, SAVER)
-    };
-    let question = Message::method_call(path, "GetActive").and_then(|m| {
-        let question = m.destination(to)?.interface(interface)?;
-        question.with_flags(Flags::NoAutoStart)?.build(&())
-    });
-    ask(bus, &question.map_err(|e| e.to_string())?, limit).await
-}
-
-/// `None` if nobody can tell.
-pub(super) async fn is_locked(bus: &mut dbus::Connection, is_gnome: bool) -> Option<bool> {
-    let answer = ask_lock(bus, is_gnome, RELEASE).await;
-    answer.ok()?.body().deserialize().ok()
 }
 
 async fn connect(bus: &Path) -> Option<dbus::Connection> {

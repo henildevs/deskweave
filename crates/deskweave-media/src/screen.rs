@@ -13,9 +13,19 @@ pub fn open(_: Ends) -> Result<Box<dyn Source>, End> {
 
 #[cfg(target_os = "linux")]
 pub fn open(_: Ends) -> Result<Box<dyn Source>, End> {
-    let screen = Screen::open().map_err(|NotThere(why)| {
-        log(&why);
-        End::NothingToShow
+    let ask = Ask {
+        always: false,
+        token: None,
+        tell: Box::new(|_| {}),
+    };
+    let screen = Screen::open(ask).map_err(|why| match why {
+        // A no to the desktop's question.
+        NotOpen::SaidNo => End::Permission,
+        NotOpen::Locked => End::Locked,
+        NotOpen::NotThere(why) => {
+            log(&why);
+            End::NothingToShow
+        }
     })?;
     Ok(Box::new(Real {
         screen,
@@ -28,7 +38,7 @@ pub fn open(_: Ends) -> Result<Box<dyn Source>, End> {
 
 #[cfg(target_os = "linux")]
 use {
-    crate::capture::{End as Over, NotThere, Screen},
+    crate::capture::{Ask, End as Over, NotOpen, Screen},
     crate::message::Pointer,
     crate::show::New,
     crate::tiles::{Frame, Rect},
@@ -113,6 +123,8 @@ impl Source for Real {
 #[cfg(target_os = "linux")]
 fn over(end: Over) -> End {
     match end {
+        Over::Stopped => End::Stopped,
+        Over::Locked => End::Locked,
         Over::Gone => End::DisplayGone,
         Over::Broken(why) => {
             log(&why);

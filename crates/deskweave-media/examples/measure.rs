@@ -16,7 +16,7 @@ mod linux {
     use std::os::fd::{AsFd as _, AsRawFd as _};
     use std::time::{Duration, Instant};
 
-    use deskweave_media::capture::Screen;
+    use deskweave_media::capture::{Ask, Screen};
     use deskweave_media::tiles::{Coder, Decoder, Offer};
 
     /// The processor time of this program so far.
@@ -58,7 +58,12 @@ mod linux {
         let (seconds, rate) = (number(), number());
         let views = words.next().as_deref() == Some("view");
         let turn = Duration::from_secs(1) / rate;
-        let mut screen = Screen::open().expect("a display");
+        let ask = Ask {
+            always: false,
+            token: None,
+            tell: Box::new(|_| {}),
+        };
+        let mut screen = Screen::open(ask).expect("a display");
         let (mut coder, mut decoder) = (Coder::new(), Decoder::new());
         let mut first = 0;
         // For each picture after the first one: time until all parts are there, and its bytes.

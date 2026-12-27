@@ -203,7 +203,7 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
 | S11 | The shared display goes away: it ends. Never another one by itself | |
 | S12 | Full screen only by a press of the person who looks. Escape always leaves it, and the name of the computer stands there for a moment | |
 | S13 | No picture, title or token in a log. No core dump of `deskweave-media` | |
-| S14 | A fence around both ends, put up by the process itself once everything is open. Linux: Landlock without files, seccomp against new sockets and programs (11c for X11, sway and labwc, tried for `view`; 11d with PipeWire). macOS (11f): one that a running process puts on itself; if that fails, two bundles, and the App Sandbox for `view`. Windows (11g): a job without children and a restricted token. The last two were not tried | open a file from inside |
+| S14 | A fence around both ends, put up by the process itself once everything is open. Linux: Landlock without files, seccomp against new sockets and programs (11c for X11, sway and labwc, tried for `view`). With PipeWire: when 11d comes together with the service. macOS (11f): one that a running process puts on itself; if that fails, two bundles, and the App Sandbox for `view`. Windows (11g): a job without children and a restricted token. The last two were not tried | open a file from inside |
 
 **What a fence does not do:** on X11 every program can read all keys and type, also this one, and it can send what it reads through its open socket. Until 11f and 11g a broken view on a Mac or Windows can do what the person can.
 
@@ -221,6 +221,19 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
 
 - **Windows goes on filming the desktop behind the lock** and behind the question for administrator rights. So we end it ourselves: at the notification of the
   session, and after a look at the desktop in front before each picture leaves. Nothing in the service does that today.
+- **GNOME and KDE** (11d, tried without a real screen on GNOME 46.2 and 51.2 and on KDE Plasma 6.8):
+  - We ask the portal for one display, and for the pointer beside the picture. On older GNOME (before 51) the desktop draws the pointer into the picture. The pictures come from PipeWire, whose library is loaded at run time through
+    14 functions of our own. The crate `pipewire` needs its headers and libclang to build, and every program linked with it needs the library to start.
+  - A picture lies in memory that the desktop shares with us, and is compared there without a copy. We do not take pictures that stay on the graphics card
+    (DMA-BUF): we need each point in memory anyway, and both desktops then offer shared memory by themselves. With a small Intel graphics card GNOME needed 9 % of a core for 30 pictures
+    a second of 1920 x 1080, and 2 % without us.
+  - **Nobody fetches a picture for a second: the desktop is told to stop drawing for us**, until somebody looks again. Its sign goes when the session ends, in less than 0.1 s, also when the program was killed. GNOME
+    shows its sign for at least 5 s from the beginning, so after a very short look it stays up to 4.8 s longer. No program can change that.
+  - The person can stop it at the sign of the desktop. That is our own Stop. It is told apart from a display that goes and from a portal or PipeWire that ends, which take nothing away.
+  - **On GNOME a display that goes dark by itself ends the session**, because GNOME locks at that moment. On KDE it does not.
+  - On GNOME every change of the displays ends it, another scale too, because the picture could be of something else then. A can press again at once. KDE says nothing about a change: another scale
+    counts from the next session on, and a display that is turned by 90 degrees meanwhile looks squeezed until then. One that is turned from the beginning we refuse, and say why.
+  - Both see a lock within 0.03 s. While GNOME moves its curtain, up to 0.3 s, pictures still come, but only of the curtain. While it is locked nobody can begin, also not with "Always".
 - **macOS already films while its second question is still open.** No picture leaves before it is answered; where no answer can be seen, the sign is there and says who looks.
 - The tests cannot reach: the way through System Settings, Retina, two real screens, a real graphics card, HDR, the lock on Windows 11, macOS 13 and 27. The owner tries what they have; the rest is
   named as not tried.
@@ -239,7 +252,7 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
 | App, Linux / Windows / Mac | 9.65 / 6.01 / 6.03 MB | the goal was + 0.15 MB; measured after 11a: + 0.20 / 0.17 / 0.17 MB |
 | `deskweave-media` on disk | 3.13 MB on Linux with X11, sway and labwc | at most 3.5 MB, about 1.5 MB more in each download. The limit of the Windows installer goes from 4 to 5.5 MiB in 11g, for this |
 | Its memory, 1920 x 1080 | | 40 MB of its own at each end. Capture and coder on X11 need 19 of them |
-| Its processor time at B, 30 pictures a second at 1920 x 1080 | | X11, capture and tiles together, of one core: typing 2 %, scrolling 20 %, moving a window 25 %, a video of 800 x 600 25 %. Measured with our profile: 0.7, about 19, 21 and 20 %, on a fast core. Sending and encrypting comes on top. On sway and labwc the same: typing at most 0.8, scrolling at most 21 %, 19 MB of memory. `lz4_flex` is built for speed, not for size |
+| Its processor time at B, 30 pictures a second at 1920 x 1080 | | X11, capture and tiles together, of one core: typing 2 %, scrolling 20 %, moving a window 25 %, a video of 800 x 600 25 %. Measured with our profile: 0.7, about 19, 21 and 20 %, on a fast core. Sending and encrypting comes on top. On sway and labwc the same: typing at most 0.8, scrolling at most 21 %, 19 MB of memory. On GNOME 46: typing 6 %, scrolling 25 %, at rest nothing, and GNOME itself needs 9 and 10 % more for it. `lz4_flex` is built for speed, not for size |
 | At rest while somebody looks | | one small packet every 2 s |
 
 A build without the feature stays as small as today.
@@ -248,7 +261,7 @@ A build without the feature stays as small as today.
 
 | Step | What | Done when |
 |---|---|---|
-| **11a** | Linux, macOS, Windows, all of the service and the app: rights, packets, question, "always", sign, Stop, all sentences, the words as pictures, and the service's side of the line. Without `deskweave-media` the yes ends with `nothing_to_show` | S1 to S5, S7 and S9 have tests with a made-up program behind the line, also with the app closed and without an icon. S3 for questions of the desktop: 11d, 11f |
+| **11a** | Linux, macOS, Windows, all of the service and the app: rights, packets, question, "always", sign, Stop, all sentences, the words as pictures, and the service's side of the line. Without `deskweave-media` the yes ends with `nothing_to_show` | S1 to S5, S7 and S9 have tests with a made-up program behind the line, also with the app closed and without an icon. S3 for questions of the desktop: when 11d comes together with it, and 11f |
 | **11b** | All three: `crates/deskweave-media`, and one new file in the service that starts it and hands the socket over (tried first). Keys, QUIC, every end, the view with its bar, a made-up picture. No other file of the service until 11a is in | S7, S10, S13, and the rule for sending on a slow way. An hour of running without a standstill |
 | **11c** | Linux: X11 (DAMAGE, MIT-SHM), sway and labwc (`ext-image-copy-capture`, else `wlr-screencopy`). Tiles, the rule for sending, pointer, fence | A pattern of one-pixel lines arrives exactly. S8, S14. With 5 % loss and with bursts no change comes later than 1 s while somebody types or scrolls, and 1.5 s if the whole screen is new. The mouse of Weave is not slower while a window moves in the view |
 | **11d** | GNOME and KDE: portal, its token, PipeWire loaded at run time | The desktop asks as often as the table says. Its sign goes when nobody looks |

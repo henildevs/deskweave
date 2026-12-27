@@ -25,10 +25,14 @@ winit = { version = "=0.30.13", default-features = false, features = ["rwh_06", 
 libc = "=0.2.192"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+deskweave-core = { path = "../deskweave-core", version = "0.3.0", features = ["dbus"] }
+tokio = { version = "=1.55.0", default-features = false, features = ["net"] }
 wayland-client = "=0.31.15"
 wayland-protocols = { version = "=0.32.13", features = ["client", "staging", "unstable"] }
 wayland-protocols-wlr = { version = "=0.3.12", features = ["client"] }
 x11rb = { version = "=0.14.0", default-features = false, features = ["damage", "randr", "shm", "xfixes", "xinput"] }
+# For the portal of GNOME and KDE. The service has the same one.
+zbus = { version = "=5.19.0", default-features = false, features = ["tokio"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "=0.61.2", features = ["Win32_Networking_WinSock", "Win32_System_ErrorReporting"] }
@@ -43,3 +47,4 @@ tokio = { version = "=1.55.0", default-features = false, features = ["io-util", 
 # With the library of the system, as `winit` chooses it for the whole program. It behaves differently.
 wayland-client = { version = "=0.31.15", features = ["system", "dlopen"] }
 x11rb = { version = "=0.14.0", default-features = false, features = ["xtest"] }
+zbus = { version = "=5.19.0", default-features = false, features = ["bus-impl", "tokio"] }  # a test plays the bus

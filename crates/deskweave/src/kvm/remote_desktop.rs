@@ -8,7 +8,6 @@ use std::io::ErrorKind;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
 
 use reis::ei::{self, button::ButtonState, keyboard::KeyState};
 use reis::event::{Device, DeviceCapability, EiEvent};
@@ -20,7 +19,8 @@ use zbus::zvariant::OwnedObjectPath;
 use super::crossing::landing_point;
 use super::edge_portal::{
     CALL, GNOME, KDE, Options, PATH, PORTAL_ENDED, RELEASE, Results, START, answer, ask, call,
-    connect_input, find_portal, is_from, portal_version, read, session_in, take, text, watch_name,
+    connect_input, create_session, find_portal, is_from, portal_version, read, take, text,
+    watch_name,
 };
 use super::lane::ScrollAxis;
 use super::late::{Late, Reader};
@@ -218,7 +218,7 @@ impl RemoteDesktop {
         }
         // When it ends, the session ends as if somebody had stopped it here. The bus says before that which it was.
         watch_name(&mut bus, if is_gnome { GNOME } else { KDE }).await?;
-        let session = Self::create(&mut bus, &portal).await?;
+        let session = create_session(&mut bus, &portal, REMOTE, "control").await?;
         Self::ask_user(&mut bus, &portal, &session, token, again).await?;
         let kind = ei::handshake::ContextType::Sender;
         let input = connect_input(&mut bus, &portal, REMOTE, &session, kind).await?;
@@ -251,27 +251,6 @@ impl RemoteDesktop {
             return Err("the desktop gave no mouse and no keyboard".into());
         }
         Ok(new)
-    }
-
-    async fn create(bus: &mut dbus::Connection, portal: &str) -> Result<OwnedObjectPath, Reason> {
-        // The part of it that is GNOME's or KDE's, if it has only just been started, cannot do anything yet.
-        let end = Instant::now() + START;
-        loop {
-            let options = Options::from([
-                ("handle_token", "control".into()),
-                ("session_handle_token", "control".into()),
-            ]);
-            let create = call(portal, PATH, REMOTE, "CreateSession", &(options,));
-            let created = async {
-                ask(bus, &create, CALL).await?;
-                answer(bus, portal, "/control", Some(CALL)).await
-            };
-            match created.await {
-                Ok(mut created) => return session_in(&mut created),
-                Err(e) if Instant::now() > end => return Err(e),
-                Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
-            }
-        }
     }
 
     async fn ask_user(
@@ -514,6 +493,7 @@ pub(super) mod tests {
     use std::os::fd::OwnedFd;
     use std::os::unix::fs::PermissionsExt;
     use std::rc::Rc;
+    use std::time::{Duration, Instant};
 
     use crate::task::spawn;
     use reis::PendingRequestResult::Request;

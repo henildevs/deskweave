@@ -19,6 +19,8 @@ pub enum End {
     /// Something came that a Weave does not send, or a part of the system failed.
     Broken,
     Version,
+    /// The desktop was locked, or is locked now. Nobody has said no.
+    Locked,
 }
 
 impl End {
@@ -32,6 +34,7 @@ impl End {
         Self::Permission,
         Self::Broken,
         Self::Version,
+        Self::Locked,
     ];
 
     pub fn word(self) -> &'static str {
@@ -82,6 +85,7 @@ mod tests {
             (End::Permission, "permission"),
             (End::Broken, "broken"),
             (End::Version, "version"),
+            (End::Locked, "locked"),
         ];
         assert_eq!(words.len(), End::ALL.len());
         for (end, word) in words {
@@ -96,7 +100,7 @@ mod tests {
         let from = |of: fn(u64) -> End| End::ALL.map(|end| of(end.number().into()));
         use End::*;
         let view = [
-            Closed, Closed, Broken, Broken, Closed, Broken, Broken, Broken, Broken,
+            Closed, Closed, Broken, Broken, Closed, Broken, Broken, Broken, Broken, Broken,
         ];
         let show = [
             Closed,
@@ -108,6 +112,7 @@ mod tests {
             Permission,
             Broken,
             Broken,
+            Locked,
         ];
         assert_eq!((from(End::from_view), from(End::from_show)), (view, show));
     }
