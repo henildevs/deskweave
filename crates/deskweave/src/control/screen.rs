@@ -32,7 +32,12 @@ pub async fn screen_command(req: &ipc::Request, app: &AppState) -> Result<Value,
     let mut turns_on = false;
     match req.args.get("do").map(Value::as_str) {
         None => {}
-        Some(Some("ask")) => screen.ask(id()?, view(field("scale")?, field("words")?)?)?,
+        Some(Some("ask")) => {
+            let dark = req.args.get("dark").unwrap_or(&Value::Bool(false));
+            let dark = dark.as_bool().ok_or_else(|| bad(&missing("dark")))?;
+            let view = view(field("scale")?, dark, field("words")?)?;
+            screen.ask(id()?, view)?;
+        }
         // The question is on the screen.
         Some(Some("shown")) => screen.shown(id()?, number()?),
         Some(Some("once")) => _ = answer(Answer::Once)?,
@@ -64,7 +69,7 @@ pub async fn screen_command(req: &ipc::Request, app: &AppState) -> Result<Value,
 }
 
 /// What the app hands over for the view, if it has room on the line.
-fn view(scale: &Value, words: &Value) -> Result<View, Refusal> {
+fn view(scale: &Value, dark: bool, words: &Value) -> Result<View, Refusal> {
     let scale = scale.as_f64().filter(|scale| (0.5..=8.0).contains(scale));
     let has_room = words.to_string().len() <= MAX_LINE - REST_OF_LINE;
     let bad = || {
@@ -73,7 +78,7 @@ fn view(scale: &Value, words: &Value) -> Result<View, Refusal> {
     };
     let scale = scale.filter(|_| has_room).ok_or_else(bad)?;
     let words = words.clone();
-    Ok(View { scale, words })
+    Ok(View { scale, dark, words })
 }
 
 pub struct Here(pub Rc<AppState>);

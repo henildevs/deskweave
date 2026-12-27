@@ -87,6 +87,9 @@ pub enum ToMedia {
         name: String,
         colour: String,
         scale: f64,
+        /// The desktop of who looks is dark.
+        #[serde(default)]
+        dark: bool,
         /// [`Words`], as the app gave them. Only the program looks whether they are whole.
         words: Value,
         socket: Value,
@@ -174,6 +177,23 @@ mod tests {
         let peer = r#"{"do":"peer","address":"192.0.2.7","port":1720,"key":"QUJD","version":1}"#;
         let read: ToMedia = serde_json::from_str(peer).expect("a line");
         assert_eq!(serde_json::to_string(&read).expect("JSON"), peer);
+        let view = |dark: &str| {
+            let line = format!(
+                r#"{{"do":"view","name":"a","colour":"sky","scale":1.5,{dark}"words":{{}},"socket":3}}"#
+            );
+            serde_json::from_str::<ToMedia>(&line)
+        };
+        for (word, is_dark) in [
+            ("", false),
+            (r#""dark":false,"#, false),
+            (r#""dark":true,"#, true),
+        ] {
+            assert!(
+                matches!(view(word), Ok(ToMedia::View { dark, .. }) if dark == is_dark),
+                "{word}"
+            );
+        }
+        assert!(view(r#""dark":1,"#).is_err());
         for line in [
             r#"{"say":"key","key":"QUJD"}"#,
             r#"{"say":"connected"}"#,

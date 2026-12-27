@@ -273,6 +273,7 @@ impl Table {
 fn view() -> View {
     View {
         scale: 1.5,
+        dark: true,
         words: json!({ "name": "a picture" }),
     }
 }
@@ -549,6 +550,7 @@ on_the_clock! {
         assert_eq!(program.role, Role::View);
         let first = program.hears().await;
         assert_eq!((&first["do"], &first["scale"]), (&json!("view"), &json!(1.5)));
+        assert_eq!(first["dark"], true);
         assert_eq!(first["words"], view().words, "as they are");
         program.names_its_key().await;
         assert_eq!(t.sent(), [r#"key "S0VZ""#]);

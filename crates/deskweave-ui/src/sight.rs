@@ -13,7 +13,9 @@ impl Desk {
             ("stay", _) => return self.leaves = false,
             ("ask", _) => match self.words(id) {
                 Ok((scale, words)) => {
-                    json!({ "do": what, "id": id, "scale": scale, "words": words })
+                    let app = self.app.upgrade();
+                    let dark = app.is_some_and(|app| app.global::<Look>().get_dark());
+                    json!({ "do": what, "id": id, "scale": scale, "dark": dark, "words": words })
                 }
                 Err(e) => return self.explain("", &e.to_string()),
             },
@@ -249,6 +251,7 @@ mod tests {
         desk.act(see.act, &see.of);
         assert_eq!(desk.tried[0].1["do"], "ask");
         assert_eq!(desk.tried[0].1["id"], "b");
+        assert_eq!(desk.tried[0].1["dark"], false);
         for (stage, line, button) in [
             ("waits", w::HAS_TO_ANSWER, w::CANCEL),
             ("starts", w::A_MOMENT, w::CANCEL),

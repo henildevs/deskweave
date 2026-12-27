@@ -90,7 +90,7 @@ This is the border between 11a and 11b. One line of JSON for each message, at mo
 | To media | Example |
 |---|---|
 | the first line, `show` | `{"do":"show","always":false,"socket":...}` |
-| the first line, `view` | `{"do":"view","name":"MacBook","colour":"coral","scale":1.5,"words":{...},"socket":...}` |
+| the first line, `view` | `{"do":"view","name":"MacBook","colour":"coral","scale":1.5,"dark":true,"words":{...},"socket":...}`. `dark`: what the app shows itself at that moment; without it light |
 | The other end. Before it nothing is captured and nobody is let in | `{"do":"peer","address":"192.0.2.7","port":1720,"key":"<base64>","version":1}` |
 | Stop | `{"do":"stop"}` |
 

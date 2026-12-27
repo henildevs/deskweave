@@ -131,6 +131,10 @@ fn it_asks_only_with_the_right_and_words_that_fit() {
             Err("these words cannot be shown".to_owned())
         );
     }
+    let mut grey = ask(1.0, &words);
+    grey["dark"] = json!("grey");
+    let refused = Err("missing or invalid 'dark'".to_owned());
+    assert_eq!(screen(&daemon, grey), refused);
     let status = screen(&daemon, ask(1.0, &words)).expect("asks");
     assert_eq!(status["now"]["stage"], "asked");
     let is_asked = || {

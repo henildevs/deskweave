@@ -100,6 +100,7 @@ pub enum Answer {
 /// What the app gives for the view that opens here.
 pub struct View {
     pub scale: f64,
+    pub dark: bool,
     /// Only the program looks into them.
     pub words: Value,
 }
@@ -669,10 +670,11 @@ impl Screen {
         session.port = port;
         let socket = started.socket.clone();
         let first = match session.view.take() {
-            Some(View { scale, words }) => ToMedia::View {
+            Some(View { scale, dark, words }) => ToMedia::View {
                 name: device.shown_name().to_owned(),
                 colour: device.shown_colour().unwrap_or_default().to_owned(),
                 scale,
+                dark,
                 words,
                 socket,
             },
