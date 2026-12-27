@@ -217,6 +217,8 @@ struct Icon {
     told: Told,
     /// That the mouse [`STAYS`]. Once: who presses "Deny" knows it, and Weave starts with the desktop.
     told_stays: bool,
+    /// Our question whether a pop-up can be pressed here. That one waits for the answer.
+    can_press: Option<NonZeroU32>,
     /// Our calls for pop-ups that are over, but have no answer yet. When it comes, they are closed.
     late: Vec<NonZeroU32>,
     /// What was said last of each drag that there still is something to say about.
@@ -305,11 +307,11 @@ impl Icon {
         if !self.view.stays {
             self.close_pop_up(STAYS);
         } else if !std::mem::replace(&mut self.told_stays, true) {
-            let title = "The mouse stays on this computer".to_owned();
-            let body = "Your desktop did not allow it.".to_owned();
-            // GNOME shows the button only to who points at it. So a click on the words does the same.
-            let actions = vec!["default", "Ask again", "again", "Ask again"];
-            self.notify(STAYS, title, body, actions, 1);
+            let ask = Message::method_call(NOTIFICATIONS_PATH, "GetCapabilities")
+                .and_then(|m| m.destination(NOTIFICATIONS)?.interface(NOTIFICATIONS));
+            let ask = build(ask, Vec::new());
+            self.can_press = (ask.as_ref().ok()).map(|ask| ask.primary_header().serial_num());
+            self.send(ask);
         }
         // It goes on, or somebody has stopped it.
         let waiting = &self.view.waiting;
@@ -521,6 +523,21 @@ impl Icon {
 
     /// Whoever was away finds each one that says what is missing, but not without end. If all places are taken, a device
     /// loses one of its own first, so it cannot push out what is said of the others.
+    /// GNOME shows the button only to who points at it. So a click on the words does the same, and they say so.
+    fn show_stays(&mut self, can: &[Value]) {
+        if !self.view.stays {
+            return;
+        }
+        let can_press = matches!(can, [Value::Array(can)] if can.contains(&"actions".into()));
+        let mut body = "Your desktop did not allow it.".to_owned();
+        if can_press {
+            body.push_str(" Click here to be asked again.");
+        }
+        let title = "The mouse stays on this computer".to_owned();
+        let actions = vec!["default", "Ask again", "again", "Ask again"];
+        self.notify(STAYS, title, body, actions, 1);
+    }
+
     fn free_or_oldest(&self, device: &str) -> usize {
         let kinds = MISSING..self.pop_ups.len();
         let order = |kind: &usize| {
@@ -563,6 +580,11 @@ impl Icon {
             if let ([Value::U32(id)], true) = (fields, is_answer) {
                 self.close(*id, sender);
             }
+            return;
+        }
+        if self.can_press.is_some() && self.can_press == header.reply_serial() {
+            self.can_press = None;
+            self.show_stays(if is_answer { fields } else { &[] });
             return;
         }
         let answers = |p: &Option<PopUp>| p.as_ref().map(|p| p.serial) == header.reply_serial();
@@ -1018,25 +1040,49 @@ mod tests {
         assert_eq!(strange, "file:///a%20b/%C3%A4%23%3F%25.txt");
     }
 
+    /// The words of each pop-up that goes out, after the desktop has said what it can do.
+    fn told(icon: &mut Icon, stays: bool, can: &[&'static str]) -> Vec<String> {
+        icon.update(View {
+            stays,
+            ..View::default()
+        });
+        let is = |m: &Message, name: &str| m.header().member().is_some_and(|m| m == name);
+        let asked = std::mem::take(&mut icon.out);
+        for ask in asked.iter().filter(|m| is(m, "GetCapabilities")) {
+            let can = can.iter().map(|can| (*can).into()).collect();
+            let answer = Message::method_return(&ask.header());
+            icon.read(&build(answer, vec![array(&Signature::Str, can)]).expect("an answer"));
+        }
+        let shown = icon.out.iter().filter(|m| is(m, "Notify"));
+        let body = |m: &Message| {
+            let body = m.body();
+            let fields: Structure = body.deserialize().expect("fields");
+            match &fields.fields()[4] {
+                Value::Str(body) => body.to_string(),
+                other => panic!("{other:?}"),
+            }
+        };
+        let shown = shown.map(body).collect();
+        icon.out.clear();
+        shown
+    }
+
     #[test]
     fn that_the_mouse_stays_is_told_once() {
         let mut icon = Icon::default();
-        let stays = |stays| View {
-            stays,
-            ..View::default()
-        };
-        let mut told = |now| {
-            icon.out.clear();
-            icon.update(stays(now));
-            let calls = icon.out.iter().map(|m| m.header());
-            let calls = calls.filter(|h| h.member().is_some_and(|m| m == "Notify"));
-            (calls.count(), icon.pop_ups[STAYS].is_some())
-        };
-        assert_eq!(told(false), (0, false));
-        assert_eq!(told(true), (1, true));
-        assert_eq!(told(true), (0, true), "nothing new");
-        assert_eq!(told(false), (0, false), "it is asking, or may go now");
-        assert_eq!(told(true), (0, false), "who said no again knows it");
+        let can = &["body", "actions"][..];
+        let none: [&str; 0] = [];
+        assert_eq!(told(&mut icon, false, can), none);
+        let long = "Your desktop did not allow it. Click here to be asked again.";
+        assert_eq!(told(&mut icon, true, can), [long]);
+        assert_eq!(told(&mut icon, true, can), none, "nothing new");
+        assert!(icon.pop_ups[STAYS].is_some());
+        assert_eq!(told(&mut icon, false, can), none);
+        assert!(icon.pop_ups[STAYS].is_none(), "it is asking, or may go now");
+        assert_eq!(told(&mut icon, true, can), none, "who said no knows it");
+        // Where nothing can be pressed.
+        let short = "Your desktop did not allow it.";
+        assert_eq!(told(&mut Icon::default(), true, &["body"]), [short]);
     }
 
     #[test]
@@ -1054,10 +1100,7 @@ mod tests {
             (closed, false),
         ] {
             let mut icon = Icon::default();
-            icon.update(View {
-                stays: true,
-                ..View::default()
-            });
+            told(&mut icon, true, &["actions"]);
             let pop_up = icon.pop_ups[STAYS].as_mut().expect("it is told");
             (pop_up.shown, pop_up.is_sure) = (Some((7, shows.to_owned())), true);
             icon.read(&message);
