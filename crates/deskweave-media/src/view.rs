@@ -39,6 +39,8 @@ const STAYS: Duration = Duration::from_secs(3);
 const AFTER_FOCUS: Duration = Duration::from_millis(500);
 /// Where our bar is the title bar, this many dots at the edge change the size, at 100 %.
 const EDGE: f64 = 6.0;
+/// Where the pointer is while it is not on the view: on nothing of it.
+const AWAY: (i32, i32) = (-1, i32::MAX);
 /// A step of the wheel or of an arrow key, at 100 %.
 const STEP: f64 = 60.0;
 
@@ -74,9 +76,11 @@ fn run(view: &mut View) -> Result<(), End> {
         new: None,
         is_quiet: false,
         is_over: false,
+        is_drawing: false,
         is_covered: false,
         is_seen: true,
         is_title_bar: false,
+        is_x11: false,
         bar_until: None,
         look_at: None,
         hand: Hand::default(),
@@ -120,10 +124,13 @@ struct App {
     is_quiet: bool,
     /// Nobody sees it any more, and nothing counts that still comes.
     is_over: bool,
+    /// The service knows that there is something to see.
+    is_drawing: bool,
     is_covered: bool,
     is_seen: bool,
     /// The desktop gives none, so our bar moves and closes the view, and its edges change the size.
     is_title_bar: bool,
+    is_x11: bool,
     /// In full screen.
     bar_until: Option<Instant>,
     /// When to find out whether anybody can see it.
@@ -148,7 +155,9 @@ impl App {
         let window = Rc::new(events.create_window(wanted)?);
         // Around ours there would be a frame of `winit` itself. The system's own title bar does not count as ours.
         #[cfg(target_os = "linux")]
-        if window.outer_size() != window.inner_size() && is_wayland(events) {
+        if !is_wayland(events) {
+            self.is_x11 = true;
+        } else if window.outer_size() != window.inner_size() {
             window.set_decorations(false);
             self.is_title_bar = true;
         }
@@ -180,7 +189,7 @@ impl App {
     fn resize(&mut self, size: PhysicalSize<u32>) {
         (self.scene.width, self.scene.height) = (size.width as i32, size.height as i32);
         // Whoever leaves it may do so with the means of the system.
-        let is_full = self.window().is_some_and(is_full);
+        let is_full = self.is_full(size);
         if is_full != self.scene.is_full {
             self.scene.is_full = is_full;
             self.scene.focus = None;
@@ -188,6 +197,22 @@ impl App {
         }
         self.find_out();
         self.redraw();
+    }
+
+    fn is_full(&self, size: PhysicalSize<u32>) -> bool {
+        let Some(window) = self.window().filter(|window| is_full(window)) else {
+            return false;
+        };
+        // On X11 `winit` does not hear that the desktop has ended it, or never began it.
+        let covers =
+            |screen: PhysicalSize<u32>| size.width >= screen.width && size.height >= screen.height;
+        if self.is_x11 && window.current_monitor().is_some_and(|m| !covers(m.size())) {
+            if self.scene.is_full {
+                window.set_fullscreen(None);
+            }
+            return false;
+        }
+        true
     }
 
     fn window(&self) -> Option<&Window> {
@@ -228,7 +253,7 @@ impl App {
         self.scene.has_bar = !self.scene.is_full || is_wanted;
         let picture = self.decoder.picture();
         (self.scene.says, self.scene.card) = match (self.is_quiet, picture) {
-            (true, _) => ("", Some("silent")),
+            (true, _) => ("not_here", Some("silent")),
             (false, Some(_)) => (self.state, None),
             (false, None) => ("", Some(self.before)),
         };
@@ -241,6 +266,9 @@ impl App {
         dots.present()?;
         if let Some(number) = self.new.take() {
             let _ = self.says.try_send(Say::Tell(FromView::Drawn(number)));
+            if !std::mem::replace(&mut self.is_drawing, true) {
+                self.mouth.say(&FromMedia::Drawing);
+            }
         }
         Ok(())
     }
@@ -253,7 +281,6 @@ impl App {
             Ok(Some(drawn)) => {
                 self.new = Some(drawn.picture);
                 if is_first {
-                    self.mouth.say(&FromMedia::Drawing);
                     self.fit();
                 }
                 self.redraw();
@@ -413,11 +440,19 @@ impl App {
 }
 
 /// The pointer of whoever looks.
-#[derive(Default)]
 struct Hand {
     at: (i32, i32),
     /// It holds a picture that is too large.
     holds: bool,
+}
+
+impl Default for Hand {
+    fn default() -> Self {
+        Self {
+            at: AWAY,
+            holds: false,
+        }
+    }
 }
 
 impl Hand {
@@ -430,7 +465,7 @@ impl Hand {
     /// What it holds follows it outside, too.
     fn leaves(&mut self) {
         if !self.holds {
-            self.at = (-1, i32::MAX);
+            self.at = AWAY;
         }
     }
 }
@@ -591,6 +626,7 @@ mod tests {
     #[test]
     fn a_picture_follows_the_hand_past_the_edge() {
         let mut hand = Hand::default();
+        assert_eq!(hand.at, AWAY, "it may never have been there");
         assert_eq!(hand.moves((10, 20)), None);
         hand.holds = true;
         hand.leaves();
