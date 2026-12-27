@@ -3408,8 +3408,8 @@ mod tests {
             fn settings() -> KvmConfig {
                 let mut settings = settings("right");
                 settings.drags = vec![PEER.to_owned(), "other".to_owned()];
-                let top = ("top".to_owned(), "other".to_owned());
-                settings.neighbours.extend([top]);
+                let top = "top".to_owned();
+                settings.neighbours.insert(top, "other".to_owned());
                 settings
             }
 

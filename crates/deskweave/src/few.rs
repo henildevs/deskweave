@@ -6,6 +6,9 @@
 use std::borrow::Borrow;
 use std::ops::{Deref, Index};
 
+use serde::de::{Deserialize, Deserializer, Error};
+use serde::ser::{Serialize, Serializer};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FewMap<K, V>(Vec<(K, V)>);
 
@@ -124,6 +127,34 @@ impl<Q: Ord + ?Sized, K: Ord + Borrow<Q>, V> Index<&Q> for FewMap<K, V> {
     }
 }
 
+impl<K: Serialize, V: Serialize> Serialize for FewMap<K, V> {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.collect_map(self.iter().map(|(key, value)| (key, value)))
+    }
+}
+
+impl<'de> Deserialize<'de> for FewMap<String, String> {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let mut map = Self::default();
+        for (key, value) in serde_json::Map::deserialize(from)? {
+            let value = String::deserialize(value).map_err(D::Error::custom)?;
+            map.insert(key, value);
+        }
+        Ok(map)
+    }
+}
+
+#[cfg(test)]
+impl<K: Ord, V, const N: usize> From<[(K, V); N]> for FewMap<K, V> {
+    fn from(entries: [(K, V); N]) -> Self {
+        let mut map = Self::default();
+        for (key, value) in entries {
+            map.insert(key, value);
+        }
+        map
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -183,6 +214,29 @@ mod tests {
         assert_eq!(few.remove("a"), Some(2));
         assert_eq!(few.remove("a"), None);
         assert!(few.is_empty() && !few.has("a"));
+    }
+
+    #[test]
+    fn its_json_is_that_of_the_large_one() {
+        for json in ["{}", r#"{"top":"a","left":"b","top":"c"}"#] {
+            let few: FewMap<String, String> = serde_json::from_str(json).expect("few");
+            let many: BTreeMap<String, String> = serde_json::from_str(json).expect("many");
+            assert_eq!(
+                serde_json::to_string(&few).expect("few"),
+                serde_json::to_string(&many).expect("many")
+            );
+        }
+        for wrong in [
+            r#"{"top":1}"#,
+            r#"["top"]"#,
+            r#"{"top":null}"#,
+            r#"{"top":"a""#,
+        ] {
+            assert!(
+                serde_json::from_str::<FewMap<String, String>>(wrong).is_err(),
+                "{wrong}"
+            );
+        }
     }
 
     #[cfg(feature = "kvm")]

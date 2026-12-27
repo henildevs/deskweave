@@ -2,7 +2,6 @@
 
 //! Where two computers stand to each other, the same on both: "Place packet" in `docs/protocol.md`.
 
-use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use log::{debug, info};
@@ -10,6 +9,7 @@ use serde_json::{Map, Value};
 
 use crate::devices::{DeviceEntry, Registry, counts};
 use crate::features;
+use crate::few::FewMap;
 use crate::packet::{Packet, TYPE_KVM_PLACE};
 
 const NONE: &str = "none";
@@ -116,9 +116,9 @@ impl Registry {
     }
 
     /// Somebody here has moved, added or taken away devices. These were the places before.
-    pub fn places_chosen(&mut self, before: &BTreeMap<String, String>) {
+    pub fn places_chosen(&mut self, before: &FewMap<String, String>) {
         let after = self.features.stored().kvm.neighbours;
-        let at = |places: &BTreeMap<String, String>, id: &str| {
+        let at = |places: &FewMap<String, String>, id: &str| {
             places
                 .iter()
                 .find(|(_, placed)| *placed == id)

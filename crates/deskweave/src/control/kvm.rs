@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::collections::BTreeMap;
-
 use deskweave_core::ipc::{self, ErrorCode};
 use serde_json::Value;
 
@@ -9,6 +7,7 @@ use super::{only, with_warning};
 use crate::app::{AppState, change_section};
 use crate::devices::Registry;
 use crate::features::{self, Refusal};
+use crate::few::FewMap;
 use crate::json::json;
 use crate::kvm::parse_edge;
 
@@ -124,15 +123,12 @@ pub fn ready(app: &AppState) -> Option<Vec<String>> {
 }
 
 /// The whole map of edges and computers, or what is wrong with it.
-fn checked_places(
-    places: &Value,
-    registry: &Registry,
-) -> Result<BTreeMap<String, String>, Refusal> {
+fn checked_places(places: &Value, registry: &Registry) -> Result<FewMap<String, String>, Refusal> {
     let refuse = |code, msg: &str| Err(Refusal(code, msg.to_owned(), None));
-    let Ok(places) = serde_json::from_value::<BTreeMap<String, String>>(places.clone()) else {
+    let Ok(places) = serde_json::from_value::<FewMap<String, String>>(places.clone()) else {
         return refuse(ErrorCode::BadArgs, "'places' must be edges with device IDs");
     };
-    for (edge, device) in &places {
+    for (edge, device) in places.iter() {
         if parse_edge(edge).is_none() {
             let msg = "an edge must be left, right, top or bottom";
             return refuse(ErrorCode::BadArgs, msg);
