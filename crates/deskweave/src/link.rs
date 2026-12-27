@@ -26,7 +26,7 @@ use crate::devices::{LinkMeta, LinkMsg, Registry};
 use crate::identity::Identity;
 #[cfg(feature = "kvm")]
 use crate::kvm::lane::{self, RawLaneKeys, TlsRole};
-use crate::limits::{Place, RATE_LIMIT_WINDOW};
+use crate::limits::{MAX_CALLS_PER_SENDER, Place, RATE_LIMIT_WINDOW};
 use crate::netif;
 use crate::packet::{self, Packet};
 use crate::tls;
@@ -223,6 +223,45 @@ pub fn may_call(ctx: &LinkContext, sender: IpAddr, id: &str, version: u16) -> Op
 
 /// Calls a device that announced itself. If this returns `false`, use [`call_again`].
 ///
+/// The port in an announcement can be wrong or old. So a paired device is also called where it took the last call, if that is
+/// another port.
+pub async fn call_announced(
+    ctx: &Rc<LinkContext>,
+    sender: IpAddr,
+    addr: SocketAddr,
+    id: &str,
+    version: u16,
+) -> bool {
+    let known = known_port(ctx, sender, id);
+    let Some(port) = known.filter(|port| *port != addr.port()) else {
+        return call(ctx, sender, addr, id, version, true).await;
+    };
+    let there = SocketAddr::new(sender, port);
+    let both = async {
+        tokio::join!(
+            call(ctx, sender, addr, id, version, true),
+            call(ctx, sender, there, id, version, true)
+        )
+    };
+    // A port can keep a call waiting. With this limit there is always a place left for the next one.
+    let limit = RATE_LIMIT_WINDOW * u32::try_from(MAX_CALLS_PER_SENDER - 1).unwrap_or(1);
+    let answered = tokio::time::timeout(limit, both).await;
+    // One of them may have become the link while the other still waits.
+    answered.is_ok_and(|(new, old)| new || old) || ctx.registry.borrow().has_link(id)
+}
+
+/// Where a paired device that was at this address the last time takes calls.
+fn known_port(ctx: &LinkContext, sender: IpAddr, id: &str) -> Option<u16> {
+    let reg = ctx.registry.borrow();
+    let last = reg.trust.get(id)?.last_address?;
+    // In a test a real Weave may run at the usual one.
+    let usual = (!ctx.test_mode).then_some(packet::TCP_PORT_MIN);
+    let port = reg.devices.get(id).and_then(|device| device.port);
+    port.or(usual).filter(|_| sender == last)
+}
+
+/// Calls it at this address.
+///
 /// `sender` has sent the announcement. An mDNS answer can name another address: a router has passed
 /// it on, or somebody wants to use up the limits of the device there. So they count for the sender.
 pub async fn call(
@@ -289,25 +328,38 @@ async fn other_call_wins(ctx: &LinkContext, id: &str) -> bool {
 }
 
 /// A firewall can end our call, while the device's own call was refused because of ours. So after a
-/// failed call there is one more, unless the device has called by then.
+/// failed call there is one more, unless the device has called by then. `slot` is what [`may_call`] has returned.
 pub async fn call_again(
     ctx: &Rc<LinkContext>,
     sender: IpAddr,
     addr: SocketAddr,
     id: &str,
     version: u16,
+    slot: Rc<()>,
 ) {
+    // While this waits, a paired device needs its places for what it announces next.
+    let slot = known_port(ctx, sender, id).is_none().then_some(slot);
+    let start = Instant::now();
     // Of two calls at the same time the one from the lower ID wins, but it may be the one that
     // cannot work. So the lower ID lets the other one go first.
     let turn = if *ctx.identity.device_id < *id { 2 } else { 1 };
     tokio::time::sleep(CALL_AGAIN_AFTER * turn).await;
-    let may_call = {
-        let (reg, claim) = (ctx.registry.borrow(), (id.to_owned(), sender));
-        // This call does not count for the limit itself. No further one follows it, so an
-        // announcement that comes meanwhile must not be ignored.
-        !reg.device_id_limiter.recent(&claim, Instant::now()) && !reg.has_link(id)
+    let slot = {
+        let (mut reg, now) = (ctx.registry.borrow_mut(), Instant::now());
+        let claim = (id.to_owned(), sender);
+        // Since `start` it has announced itself, and we have called it for that, or it has called us. This call does not
+        // count for the limit itself: an announcement that comes during it must not be ignored.
+        if reg
+            .device_id_limiter
+            .recent(&claim, start + RATE_LIMIT_WINDOW)
+            || reg.has_link(id)
+        {
+            return;
+        }
+        slot.or_else(|| reg.announced_calls.start(sender, now))
     };
-    if may_call {
+    if slot.is_some() {
+        // Without the limit of the first one: a device can need longer to answer.
         call(ctx, sender, addr, id, version, true).await;
     }
 }
@@ -390,6 +442,13 @@ pub async fn connect_outgoing(
             return true;
         }
     };
+    // Before it counts as taken: the right device may be at another port, and take our call there.
+    if let Some((id, _)) = &target
+        && (ctx.registry.borrow().trust.get(id)).is_some_and(|td| td.cert_der != peer_cert_der)
+    {
+        warn!("certificate changed for {id}, refusing connection");
+        return false;
+    }
     if let (Some((id, _)), Some(call)) = (&target, &call)
         && !becomes_link(&ctx, id, call).await
     {
@@ -606,6 +665,7 @@ async fn run_after_tls(
     let Ok(ours) = tls_stream.get_ref().0.local_addr() else {
         return; // it ended already
     };
+    let we_called = matches!(tls_stream, TlsStream::Server(_));
     // It is open until the end of this function, as both halves are.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let socket = tls_stream.get_ref().0.as_raw_fd();
@@ -704,6 +764,7 @@ async fn run_after_tls(
         && let Some(link) = &mut entry.link
     {
         link.asks = asks;
+        entry.port = we_called.then_some(addr.port()).or(entry.port);
     }
     drop(call);
 

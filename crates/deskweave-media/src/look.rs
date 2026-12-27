@@ -21,12 +21,14 @@ use crate::line::{Mouth, Orders};
 use crate::message::{FromShow, FromView, HEAD, Note, Pointer};
 use crate::show::{Never, last_order};
 use crate::tiles::part_number;
-use crate::way::{PARTS, answer};
+use crate::way::{Over, PARTS, answer};
 
 /// After so long without a byte the picture says that it is old.
 const QUIET: Duration = Duration::from_secs(5);
-/// How often that is looked at.
-const LOOK: Duration = Duration::from_secs(1);
+/// How often that is looked at. At rest something comes just as often.
+const LOOK: Duration = Duration::from_secs(2);
+/// While it is old, so that it is not for longer than it has to be.
+const LOOK_AGAIN: Duration = Duration::from_millis(250);
 /// Notes in a second.
 const NOTES: u32 = 4;
 /// News of the pointer in a second.
@@ -93,7 +95,7 @@ pub async fn session(
             end = closed => Err(end),
         }
     };
-    let (way, stream) = match answered {
+    let (way, mut stream) = match answered {
         Ok(all) => all,
         Err(end) => return end,
     };
@@ -102,20 +104,29 @@ pub async fn session(
     if !seen {
         let _ = answers.try_send(Say::Tell(FromView::Seen(false)));
     }
+    // They have to stay until the goodbye has arrived: that somebody stops to read is a mistake, and might be heard first.
+    let mut streams = JoinSet::new();
     let end = tokio::select! {
         end = last_order(&mut orders) => end,
-        end = read(&way.connection, &tell, &answers) => end,
-        end = write(stream, says) => end,
+        end = read(&way.connection, &mut streams, &tell, &answers) => end,
+        end = write(&mut stream, says) => end,
         never = listen_for_silence(&way.connection, &tell) => match never {},
         _ = way.connection.closed() => End::Silent,
     };
-    way.close(end).await
+    way.close(end, Some(stream)).await
 }
 
-async fn read(connection: &Connection, tell: &Tell, answers: &Sender<Say>) -> End {
+/// A part, and its room.
+type Read = Result<(Vec<u8>, OwnedSemaphorePermit), Over>;
+
+async fn read(
+    connection: &Connection,
+    streams: &mut JoinSet<Read>,
+    tell: &Tell,
+    answers: &Sender<Say>,
+) -> End {
     let room = Arc::new(Semaphore::new(PARTS));
     let lasting = Arc::new(AtomicBool::new(false));
-    let mut streams = JoinSet::new();
     loop {
         // First the room, then the stream: the network holds back what we cannot take.
         let next = async {
@@ -129,12 +140,14 @@ async fn read(connection: &Connection, tell: &Tell, answers: &Sender<Say>) -> En
                 };
                 let (lasting, tell) = (lasting.clone(), tell.clone());
                 streams.spawn(async move {
-                    Ok::<_, End>((read_stream(stream, &lasting, &tell).await?, permit))
+                    Ok((read_stream(stream, &lasting, &tell).await?, permit))
                 });
             }
             Some(done) = streams.join_next() => {
-                let Ok(Ok((bytes, permit))) = done else {
-                    return End::Broken;
+                let (bytes, permit) = match done {
+                    Ok(Ok(part)) => part,
+                    Ok(Err(over)) => return over.answer(connection),
+                    Err(_) => return End::Broken,
                 };
                 let Some(number) = part_number(&bytes) else {
                     return End::Broken;
@@ -154,21 +167,21 @@ async fn read_stream(
     mut stream: RecvStream,
     lasting: &AtomicBool,
     tell: &Tell,
-) -> Result<Vec<u8>, End> {
-    let wrong = |_| End::Broken;
+) -> Result<Vec<u8>, Over> {
+    let over = |e| Over::new(&e, End::from_show);
     let mut head = [0; HEAD];
-    stream.read_exact(&mut head).await.map_err(wrong)?;
+    stream.read_exact(&mut head).await.map_err(over)?;
     if let FromShow::Part(length) = FromShow::read(head).map_err(|_| End::Broken)? {
         let mut bytes = vec![0; length];
-        stream.read_exact(&mut bytes).await.map_err(wrong)?;
+        stream.read_exact(&mut bytes).await.map_err(over)?;
         // And nothing after it.
         return match stream.read(&mut head).await {
             Ok(None) => Ok(bytes),
-            _ => Err(End::Broken),
+            _ => Err(End::Broken.into()),
         };
     }
     if lasting.swap(true, Ordering::Relaxed) {
-        return Err(End::Broken);
+        return Err(End::Broken.into());
     }
     let room = Arc::new(Semaphore::new(POINTERS_WAITING));
     let (mut second, mut notes, mut pointers) = (Instant::now(), 0, 0);
@@ -187,7 +200,7 @@ async fn read_stream(
             break;
         }
         let mut content = vec![0; length];
-        stream.read_exact(&mut content).await.map_err(wrong)?;
+        stream.read_exact(&mut content).await.map_err(over)?;
         let new = match what {
             FromShow::Note => Note::read(content[0]).map(News::Note),
             _ => {
@@ -199,12 +212,12 @@ async fn read_stream(
             }
         };
         tell(new.map_err(|_| End::Broken)?);
-        stream.read_exact(&mut head).await.map_err(wrong)?;
+        stream.read_exact(&mut head).await.map_err(over)?;
     }
-    Err(End::Broken)
+    Err(End::Broken.into())
 }
 
-async fn write(mut stream: SendStream, mut says: Receiver<Say>) -> End {
+async fn write(stream: &mut SendStream, mut says: Receiver<Say>) -> End {
     loop {
         match says.recv().await {
             Some(Say::Tell(what)) => {
@@ -222,7 +235,8 @@ async fn write(mut stream: SendStream, mut says: Receiver<Say>) -> End {
 async fn listen_for_silence(connection: &Connection, tell: &Tell) -> Never {
     let (mut heard, mut since, mut is_quiet) = (0, Instant::now(), false);
     loop {
-        sleep(LOOK).await;
+        let until_old = QUIET.saturating_sub(since.elapsed());
+        sleep(until_old.clamp(LOOK_AGAIN, LOOK)).await;
         // Only what the other end has really sent: it counts after it was decrypted.
         let frames = connection.stats().frame_rx;
         let now = frames.stream + frames.acks + frames.ping;

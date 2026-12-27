@@ -464,8 +464,10 @@ pub mod tests {
     async fn one_that_cannot_be_read_is_left_out() {
         let (mut connection, mut bus) = greeted().await;
         let good = signal("good");
-        for at in [1, 3, 16, 20] {
-            let mut bad = good.data().to_vec();
+        // The kind, the flags, and the first field: its code and its value (RUSTSEC-2026-0724).
+        for at in [1, 2, 16, 20] {
+            // One that can be read after all says so.
+            let mut bad = signal("bad").data().to_vec();
             bad[at] = 0xff;
             bus.write_all(&bad).await.expect("write");
         }

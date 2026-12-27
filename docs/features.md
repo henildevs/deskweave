@@ -547,7 +547,7 @@ asks and answers, but has no picture yet. It has two more words, for computers:
 - "Always" is only an answer in the app. No command sets it or answers. The page of the computer shows it and can take it away. It is
   also gone when you take away `screen-look`, unpair the computer or turn everything off for now, and when an administrator locks `screen-look`.
 - While the question is open, no other computer uses the mouse or keyboard here.
-- While somebody sees the screen, the icon says who, and ends it. Without the icon the app says so, and has to stay open.
+- While somebody sees the screen, the icon says who and since when, and ends it. Without the icon the app says so, and has to stay open.
 - "Stop" means "not now": "Always" is over for that computer, too, and it is asked about again the next time. When the other side
   closes its view, or the connection is lost, "Always" stays.
 - After a no or a stop, that computer can ask again in a minute, and then twice as long each time, up to an hour. If nobody answered,

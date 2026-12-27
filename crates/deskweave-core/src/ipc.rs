@@ -98,6 +98,8 @@ pub struct ScreenNow {
     pub stage: String,
     /// The sign stands: it was allowed here.
     pub seen: bool,
+    /// Since when, on the clock here, such as "10:38". Not if the time zone cannot be read.
+    pub since: Option<String>,
     /// Only the app says that somebody looks, so it has to stay.
     pub leave_open: bool,
 }

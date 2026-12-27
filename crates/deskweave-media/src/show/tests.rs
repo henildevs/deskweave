@@ -2,6 +2,7 @@
 
 //! What a hostile view can do to whoever is seen.
 
+use std::pin::pin;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use quinn::SendStream;
@@ -10,6 +11,7 @@ use tokio::time::timeout;
 
 use super::*;
 use crate::line::Peer;
+use crate::message::HEAD;
 use crate::way::answer;
 
 /// How often the screen of `busy` was taken.
@@ -55,18 +57,21 @@ async fn against<F: Future<Output = ()>>(
     let to_show = peer(&socket, &mine);
     let mouth = Box::leak(Box::new(Mouth::to(tempfile::tempfile().expect("a file"))));
     let session = session(socket, mine, orders, mouth, open);
-    let attack = async {
+    let mut attack = pin!(async {
         let (way, stream) = answer(theirs, &other, to_show, true)
             .await
             .expect("the right key");
         view(stream, way.connection.clone()).await;
-        std::future::pending::<()>().await;
-        way.close(End::Closed).await
+        way
+    });
+    let mut session = pin!(timeout(Duration::from_secs(60), session));
+    let end = tokio::select! {
+        end = &mut session => end,
+        _way = &mut attack => return session.await.expect("it ends"),
     };
-    tokio::select! {
-        end = timeout(Duration::from_secs(60), session) => end.expect("it ends"),
-        _ = attack => unreachable!("it goes on for ever"),
-    }
+    // What the other side hears of it.
+    let _ = timeout(Duration::from_secs(1), attack).await;
+    end.expect("it ends")
 }
 
 fn busy() -> Result<Box<dyn Source>, End> {
@@ -117,7 +122,7 @@ async fn what_cannot_be_ends_the_session() {
     }
 }
 
-/// Nobody can see it: no picture is taken any more, and after 30 s it is over.
+/// Nobody can see it: no picture is taken any more, and after 30 s it is over. If it comes back before that, it goes on.
 #[tokio::test]
 async fn a_hidden_view_gets_nothing() {
     let hidden = std::cell::Cell::new(Instant::now());
@@ -138,6 +143,14 @@ async fn a_hidden_view_gets_nothing() {
             let _ = timeout(Duration::from_millis(time), look).await;
         };
         look_for(500, &mut stream).await;
+        let mut before = 0;
+        for is in [false, true] {
+            let _ = stream.write_all(&FromView::Seen(is).write()).await;
+            before = TAKEN.load(Ordering::Relaxed);
+            look_for(2000, &mut stream).await;
+        }
+        let since = TAKEN.load(Ordering::Relaxed) - before;
+        assert!(since > 20, "{since}");
         let _ = stream.write_all(&FromView::Seen(false).write()).await;
         hidden.set(Instant::now());
         look_for(500, &mut stream).await;
@@ -158,9 +171,52 @@ async fn the_reason_of_the_screen_goes_to_both() {
     let heard = std::cell::Cell::new(None);
     let view = async |_stream: SendStream, connection: Connection| {
         if let quinn::ConnectionError::ApplicationClosed(said) = connection.closed().await {
-            heard.set(Some(End::from_number(said.error_code.into())));
+            heard.set(Some(End::from_show(said.error_code.into())));
         }
     };
     let end = against(|| Err(End::NothingToShow), view).await;
     assert_eq!(end, End::NothingToShow);
+    assert_eq!(heard.get(), Some(End::NothingToShow));
+}
+
+/// Each picture has another size, and then nothing changes any more. A new size may only come now and then, but the last
+/// one has to come.
+#[tokio::test]
+async fn the_last_size_comes_in_the_end() {
+    const WIDTHS: [u16; 8] = [64, 128, 64, 128, 64, 128, 64, 192];
+    struct Sizes(usize);
+    impl Source for Sizes {
+        fn wait(&mut self) -> Result<(), End> {
+            if self.0 == WIDTHS.len() {
+                thread::sleep(Duration::from_secs(3600));
+            }
+            self.0 += 1;
+            Ok(())
+        }
+
+        fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
+            let width = WIDTHS[self.0 - 1];
+            let frame = Frame::new(width, 64, 120, usize::from(width) * 4, &[7; 192 * 64 * 4]);
+            Ok((frame.expect("it fits"), &[]))
+        }
+    }
+    let view = async |mut stream: SendStream, connection: Connection| {
+        let mut decoder = crate::tiles::Decoder::new();
+        let mut number = 0;
+        while decoder.picture().map(|picture| picture.width) != Some(192) {
+            let mut part = connection.accept_uni().await.expect("the last one");
+            let bytes = part.read_to_end(1 << 20).await.expect("a part");
+            number += 1;
+            let _ = stream.write_all(&FromView::Got(number).write()).await;
+            let content = bytes[HEAD..].to_vec();
+            if let Some(drawn) = decoder.take(Instant::now(), content).expect("a part") {
+                let said = FromView::Drawn(drawn.picture).write();
+                let _ = stream.write_all(&said).await;
+            }
+        }
+        connection.close(End::Closed.number().into(), b"");
+    };
+    let open = || Ok(Box::new(Sizes(0)) as Box<dyn Source>);
+    let end = timeout(Duration::from_secs(10), against(open, view));
+    assert_eq!(end.await.expect("the last size"), End::Closed);
 }

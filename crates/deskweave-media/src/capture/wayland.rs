@@ -5,14 +5,19 @@
 //!
 //! Wayland knows no main display. We take the one at the upper left corner of the desk, and else the first one.
 //!
-//! Only on sway the pointer comes beside the picture. All others draw it into the picture: with labwc 0.9.3, asking for the
-//! look of the pointer does not go well together with a display that is switched off later.
+//! Only on sway, with the newer protocol, the pointer comes beside the picture. All others draw it into the picture.
 //!
 //! It is for a thread of its own: a desktop that stands still holds it up in [`Wayland::open`], and [`Wayland::grab`] waits
-//! for a picture that is asked for. While a display sleeps there is none. After `open` it opens no file and no socket.
+//! for a picture that is asked for. After `open` it opens no file and no socket.
+//!
+//! A display that is dark to save power is still there, but there is no picture of it. With the older protocol the desktop
+//! refuses a new request, and we ask again now and then. One that waits already just goes on waiting, so at rest we do not
+//! notice it. With the newer one it is always silent until the display is back. There we only know what it was in the
+//! beginning: only one program at a time may listen to that, and the others could switch nothing.
 
 use std::io::ErrorKind;
 use std::os::fd::{AsFd, AsRawFd as _, BorrowedFd};
+use std::time::{Duration, Instant};
 
 use wayland_client::backend::WaylandError;
 use wayland_client::protocol::wl_buffer::WlBuffer;
@@ -41,6 +46,10 @@ use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_captu
 };
 use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_manager_v1::ZxdgOutputManagerV1;
 use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_v1::{self, ZxdgOutputV1};
+use wayland_protocols_wlr::output_power_management::v1::client::zwlr_output_power_manager_v1::ZwlrOutputPowerManagerV1;
+use wayland_protocols_wlr::output_power_management::v1::client::zwlr_output_power_v1::{
+    self, Mode, ZwlrOutputPowerV1,
+};
 use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_frame_v1::{
     self, Flags, ZwlrScreencopyFrameV1,
 };
@@ -51,8 +60,10 @@ use super::small;
 pub use super::{End, News, NotThere, Pointer, Shape};
 use crate::tiles::{Frame, LARGEST, Rect, fits};
 
-/// So many refusals in a row, and the display is taken for switched off.
+/// So many refusals in a row, and the display is taken for dark. A few come when its size changes.
 const REFUSALS: u8 = 10;
+/// Then it is asked for a picture only so often.
+const ASK_AGAIN: Duration = Duration::from_secs(2);
 /// A pointer with a longer side is not asked for.
 const LARGEST_IMAGE: u32 = 2048;
 
@@ -68,7 +79,8 @@ struct Output {
     number: u32,
     output: WlOutput,
     xdg: Option<ZxdgOutputV1>,
-    place: (i32, i32),
+    /// As soon as it is known.
+    place: Option<(i32, i32)>,
     /// Its size as programs see it.
     logical: (i32, i32),
     scale: i32,
@@ -132,6 +144,9 @@ struct Stream {
     is_ready: bool,
     has_stopped: bool,
     refusals: u8,
+    is_dark: bool,
+    /// After too many refusals.
+    again: Option<Instant>,
     changes: Vec<Rect>,
 }
 
@@ -206,7 +221,8 @@ impl Stream {
 
     fn got(&mut self) {
         self.end_frame();
-        (self.is_wanted, self.is_ready, self.refusals) = (false, true, 0);
+        (self.is_wanted, self.is_ready) = (false, true);
+        (self.refusals, self.again, self.is_dark) = (0, None, false);
         if let Some(room) = &mut self.room
             && !std::mem::replace(&mut room.is_filled, true)
         {
@@ -217,6 +233,13 @@ impl Stream {
     fn refused(&mut self) {
         self.end_frame();
         self.refusals = self.refusals.saturating_add(1);
+        if self.refusals >= REFUSALS {
+            (self.again, self.is_dark) = (Some(Instant::now() + ASK_AGAIN), true);
+        }
+    }
+
+    fn may_ask(&self) -> bool {
+        self.again.is_none_or(|at| at <= Instant::now())
     }
 
     /// Memory that fits what is told.
@@ -247,7 +270,12 @@ impl Stream {
         let Some(session) = self.session.clone() else {
             return Ok(());
         };
-        if !self.is_wanted || !self.is_told || self.is_ready || self.asked.is_some() {
+        if !self.is_wanted
+            || !self.is_told
+            || self.is_ready
+            || self.asked.is_some()
+            || !self.may_ask()
+        {
             return Ok(());
         }
         let (width, height) = (self.size.0 as i32, self.size.1 as i32);
@@ -271,6 +299,7 @@ struct State {
     copies: Option<ExtImageCopyCaptureManagerV1>,
     sources: Option<ExtOutputImageCaptureSourceManagerV1>,
     wlr: Option<ZwlrScreencopyManagerV1>,
+    powers: Option<ZwlrOutputPowerManagerV1>,
     outputs: Vec<Output>,
     screen: Stream,
     pointer: Stream,
@@ -345,21 +374,25 @@ impl Wayland {
         if let Some(places) = &state.places {
             for one in &mut state.outputs {
                 one.xdg = Some(places.get_xdg_output(&one.output, &qh, one.number));
+                one.place = None;
             }
         }
         queue.roundtrip(&mut state).map_err(text)?;
         let shm = state.shm.clone().ok_or("no shared memory")?;
         let mut outputs = state.outputs.iter();
         let main = outputs
-            .find(|one| one.place == (0, 0))
+            .find(|one| one.place == Some((0, 0)))
             .or(state.outputs.first())
             .ok_or("no display")?;
         if main.is_turned {
             return Err("a display that is turned".into());
         }
         let output = main.number;
+        if let Some(powers) = &state.powers {
+            powers.get_output_power(&main.output, &qh, ());
+        }
         let way = match (state.copies.take(), state.sources.take(), state.wlr.take()) {
-            (Some(copies), Some(sources), _) => {
+            (Some(copies), Some(sources), wlr) => {
                 let source = sources.create_source(&main.output, &qh, ());
                 let is_beside = desktop(&conn).is_some_and(|name| name == "sway");
                 let options = match is_beside {
@@ -367,13 +400,26 @@ impl Wayland {
                     false => Options::PaintCursors,
                 };
                 let session = copies.create_session(&source, options, &qh, What::Screen);
-                state.screen.session = Some(session);
-                Way::Ext(Watched {
-                    source,
-                    copies,
-                    is_beside,
-                    pointer: None,
-                })
+                state.screen.session = Some(session.clone());
+                queue.roundtrip(&mut state).map_err(text)?;
+                match wlr {
+                    // A display that was always dark has no size here, on labwc 0.9.3 not even when it is back.
+                    Some(wlr) if state.screen.is_told && state.screen.size == (0, 0) => {
+                        session.destroy();
+                        source.destroy();
+                        state.screen = Stream {
+                            is_dark: true,
+                            ..Stream::default()
+                        };
+                        Way::Wlr(wlr)
+                    }
+                    _ => Way::Ext(Watched {
+                        source,
+                        copies,
+                        is_beside,
+                        pointer: None,
+                    }),
+                }
             }
             (_, _, Some(wlr)) => Way::Wlr(wlr),
             _ => return Err("the desktop lets nobody take its picture".into()),
@@ -389,8 +435,8 @@ impl Wayland {
             swapped: Vec::new(),
             image: None,
         };
-        // The first picture is asked for. What the desktop refuses is said now, but nobody waits for the picture: it does not
-        // come while the display sleeps.
+        // The first picture is asked for. What cannot be is said now, but nobody waits for the picture: it does not come while
+        // the display is dark.
         new.want_picture();
         for _ in 0..2 {
             new.go_on().map_err(|e| format!("{e:?}"))?;
@@ -427,9 +473,16 @@ impl Wayland {
         }
         self.go_on()?;
         let state = &self.state;
+        let again = state.screen.again;
+        let again = again.map(|at| at.saturating_duration_since(Instant::now()));
         Ok(News {
             picture: state.screen.is_ready,
             pointer: state.moved || state.new_hot || state.pointer.is_ready,
+            is_dark: state.screen.is_dark,
+            // If it is over, the desktop is asked already. A bit more: who waits for whole milliseconds never comes too early.
+            again: again
+                .filter(|left| !left.is_zero())
+                .map(|left| left + Duration::from_millis(1)),
         })
     }
 
@@ -440,13 +493,18 @@ impl Wayland {
         let Some(output) = output.filter(|one| !one.is_gone) else {
             return Err(End::Gone);
         };
-        if state.screen.has_stopped || state.screen.refusals >= REFUSALS {
+        if state.screen.has_stopped {
             return Err(End::Gone);
         }
         if output.is_turned || state.is_upside_down {
             return Err(broken("the display was turned"));
         }
         let (width, height) = state.screen.size;
+        if state.screen.is_told && (width, height) == (0, 0) {
+            return Err(broken(
+                "the display is dark, and the desktop does not tell its size",
+            ));
+        }
         if state.screen.is_told && !fits(width, height) {
             return Err(broken(format!("a display of {width} x {height}")));
         }
@@ -457,8 +515,10 @@ impl Wayland {
                 screen.ask(&self.shm, &qh, What::Screen).map_err(broken)?;
                 let pointer = &mut state.pointer;
                 let sides = 1..=LARGEST_IMAGE;
-                pointer.is_wanted =
-                    sides.contains(&pointer.size.0) && sides.contains(&pointer.size.1);
+                // While it is on another display, all is refused.
+                pointer.is_wanted = state.is_inside
+                    && sides.contains(&pointer.size.0)
+                    && sides.contains(&pointer.size.1);
                 // Without its shape the picture is still good.
                 if pointer.ask(&self.shm, &qh, What::Pointer).is_err() {
                     pointer.is_told = false;
@@ -467,7 +527,7 @@ impl Wayland {
             Way::Wlr(wlr) => {
                 let screen = &mut state.screen;
                 match screen.asked.take() {
-                    None if screen.is_wanted => {
+                    None if screen.is_wanted && screen.may_ask() => {
                         (screen.is_told, screen.format) = (false, None);
                         // With the pointer in it: there is no other way to it.
                         let frame = wlr.capture_output(1, &output.output, &qh, ());
@@ -677,7 +737,7 @@ impl Dispatch<WlRegistry, ()> for State {
                     number,
                     output: registry.bind(number, version.min(3), qh, number),
                     xdg: None,
-                    place: (0, 0),
+                    place: None,
                     logical: (0, 0),
                     scale: 1,
                     is_turned: false,
@@ -691,6 +751,9 @@ impl Dispatch<WlRegistry, ()> for State {
                 }
                 "ext_output_image_capture_source_manager_v1" => {
                     state.sources = Some(registry.bind(number, 1, qh, ()));
+                }
+                "zwlr_output_power_manager_v1" => {
+                    state.powers = Some(registry.bind(number, 1, qh, ()));
                 }
                 // The third version says when it has told everything.
                 "zwlr_screencopy_manager_v1" if version >= 3 => {
@@ -725,7 +788,7 @@ impl Dispatch<WlOutput, u32> for State {
                 x, y, transform, ..
             } => {
                 if output.xdg.is_none() {
-                    output.place = (x, y);
+                    output.place = Some((x, y));
                 }
                 output.is_turned = transform != WEnum::Value(wl_output::Transform::Normal);
             }
@@ -748,7 +811,7 @@ impl Dispatch<ZxdgOutputV1, u32> for State {
             return;
         };
         match event {
-            zxdg_output_v1::Event::LogicalPosition { x, y } => output.place = (x, y),
+            zxdg_output_v1::Event::LogicalPosition { x, y } => output.place = Some((x, y)),
             zxdg_output_v1::Event::LogicalSize { width, height } => {
                 output.logical = (width, height);
             }
@@ -855,6 +918,23 @@ impl Dispatch<ExtImageCopyCaptureCursorSessionV1, ()> for State {
     }
 }
 
+/// The first answer is how it is now. That is enough: while we listen, nobody else can switch the display.
+impl Dispatch<ZwlrOutputPowerV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        power: &ZwlrOutputPowerV1,
+        event: zwlr_output_power_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use zwlr_output_power_v1::Event;
+        let off = WEnum::Value(Mode::Off);
+        state.screen.is_dark |= matches!(event, Event::Mode { mode } if mode == off);
+        power.destroy();
+    }
+}
+
 impl Dispatch<ZwlrScreencopyFrameV1, ()> for State {
     fn event(
         state: &mut Self,
@@ -876,7 +956,8 @@ impl Dispatch<ZwlrScreencopyFrameV1, ()> for State {
                 screen.offer(format);
                 (screen.size, screen.stride) = ((width, height), stride);
             }
-            Event::BufferDone => screen.is_told = true,
+            // While the display is dark it does not come so far. The picture may still wait until something is drawn.
+            Event::BufferDone => (screen.is_told, screen.is_dark) = (true, false),
             Event::Flags {
                 flags: WEnum::Value(flags),
             } => state.is_upside_down = flags.contains(Flags::YInvert),
@@ -902,6 +983,7 @@ delegate_noop!(State: ExtImageCaptureSourceV1);
 delegate_noop!(State: ExtOutputImageCaptureSourceManagerV1);
 delegate_noop!(State: ExtImageCopyCaptureManagerV1);
 delegate_noop!(State: ZwlrScreencopyManagerV1);
+delegate_noop!(State: ZwlrOutputPowerManagerV1);
 
 #[cfg(test)]
 mod tests;

@@ -7,10 +7,14 @@ use std::sync::Arc;
 
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use ring::rand::SystemRandom;
-use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair};
+use ring::signature::Ed25519KeyPair;
 use rustls::client::AlwaysResolvesClientRawPublicKeys;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::crypto::{CryptoProvider, ring as crypto, verify_tls13_signature_with_raw_key};
+use rustls::crypto::ring::{cipher_suite, kx_group, sign};
+use rustls::crypto::{
+    CryptoProvider, GetRandomFailed, KeyProvider, SecureRandom, WebPkiSupportedAlgorithms,
+    verify_tls13_signature_with_raw_key,
+};
 use rustls::pki_types::{
     CertificateDer, PrivateKeyDer, ServerName, SubjectPublicKeyInfoDer, UnixTime,
 };
@@ -29,9 +33,9 @@ impl Mine {
     pub fn new() -> Result<Self, Error> {
         let none = |_| Error::General("no key".to_owned());
         let random = SystemRandom::new();
-        let key = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &random);
-        let key = PrivateKeyDer::Pkcs8(key.map_err(none)?.as_ref().to_vec().into());
-        let key = crypto::sign::any_ecdsa_type(&key)?;
+        let key = Ed25519KeyPair::generate_pkcs8(&random);
+        let key = key.map_err(none)?.as_ref().to_vec().into();
+        let key = sign::any_eddsa_type(&key)?;
         let public = key
             .public_key()
             .ok_or(Error::General("no public key".to_owned()))?;
@@ -73,6 +77,42 @@ impl Mine {
     }
 }
 
+/// Both ends are the same program, so one way of each kind is enough. All others together would be 340 KB of it.
+fn crypto() -> CryptoProvider {
+    CryptoProvider {
+        // QUIC needs this one in any case, and nearly every processor has it built in.
+        cipher_suites: vec![cipher_suite::TLS13_AES_128_GCM_SHA256],
+        kx_groups: vec![kx_group::X25519],
+        signature_verification_algorithms: SIGNED,
+        secure_random: &Ours,
+        key_provider: &Ours,
+    }
+}
+
+static SIGNED: WebPkiSupportedAlgorithms = WebPkiSupportedAlgorithms {
+    all: &[webpki::ring::ED25519],
+    mapping: &[(SignatureScheme::ED25519, &[webpki::ring::ED25519])],
+};
+
+#[derive(Debug)]
+struct Ours;
+
+impl SecureRandom for Ours {
+    fn fill(&self, bytes: &mut [u8]) -> Result<(), GetRandomFailed> {
+        ring::rand::SecureRandom::fill(&SystemRandom::new(), bytes).map_err(|_| GetRandomFailed)
+    }
+}
+
+/// Our key is not loaded from anywhere.
+impl KeyProvider for Ours {
+    fn load_private_key(
+        &self,
+        _: PrivateKeyDer<'static>,
+    ) -> Result<Arc<dyn rustls::sign::SigningKey>, Error> {
+        Err(Error::General("no other key".to_owned()))
+    }
+}
+
 const ALPN: &[u8] = b"weave-screen";
 
 /// The one key that the paired link named. Who shows it also has to prove that they have its private half.
@@ -84,9 +124,7 @@ struct Only {
 
 impl Only {
     fn new(key: Vec<u8>) -> Arc<Self> {
-        // As in the service (docs/architecture.md, 4.2). It is only marked because the default has another one now.
-        #[allow(deprecated)]
-        let crypto = Arc::new(crypto::default_provider());
+        let crypto = Arc::new(crypto());
         Arc::new(Self { key, crypto })
     }
 
@@ -147,7 +185,7 @@ impl ServerCertVerifier for Only {
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        vec![SignatureScheme::ECDSA_NISTP256_SHA256]
+        vec![SignatureScheme::ED25519]
     }
 
     fn requires_raw_public_keys(&self) -> bool {
@@ -189,7 +227,7 @@ impl ClientCertVerifier for Only {
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        vec![SignatureScheme::ECDSA_NISTP256_SHA256]
+        vec![SignatureScheme::ED25519]
     }
 
     fn requires_raw_public_keys(&self) -> bool {

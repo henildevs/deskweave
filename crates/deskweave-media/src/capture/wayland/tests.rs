@@ -58,6 +58,7 @@ struct Drawer {
     layers: Option<ZwlrLayerShellV1>,
     mice: Option<ZwlrVirtualPointerManagerV1>,
     power: Option<ZwlrOutputPowerManagerV1>,
+    mode: Option<Mode>,
     outputs: Vec<WlOutput>,
     names: HashMap<usize, String>,
     /// The size of each surface.
@@ -283,6 +284,17 @@ impl Desk {
         self.queue.roundtrip(&mut self.drawer).expect("a desktop");
     }
 
+    /// Switches the first display on or off, as a program that saves power does it.
+    fn switch(&mut self, mode: Mode) {
+        let power = self.drawer.power.as_ref().expect("power");
+        let power = power.get_output_power(&self.drawer.outputs[0], &self.queue.handle(), ());
+        power.set_mode(mode);
+        // A new sway does it only a moment later.
+        self.until("the switch", |drawer| drawer.mode == Some(mode));
+        power.destroy();
+        self.queue.roundtrip(&mut self.drawer).expect("a desktop");
+    }
+
     fn look(&self) -> Wayland {
         Wayland::with(connect(&self.socket)).expect("a capture")
     }
@@ -348,7 +360,8 @@ impl View {
         let mut most = 0;
         loop {
             wayland.want_picture();
-            if wayland.news().expect("news").picture {
+            let news = wayland.news().expect("news");
+            if news.picture {
                 most = most.max(self.step(wayland));
                 continue;
             }
@@ -356,7 +369,8 @@ impl View {
                 return most;
             }
             let left = end.saturating_duration_since(Instant::now());
-            assert!(is_readable(wayland, left), "never seen: {what}");
+            assert!(!left.is_zero(), "never seen: {what}");
+            is_readable(wayland, left.min(news.again.unwrap_or(left)));
         }
     }
 
@@ -365,6 +379,44 @@ impl View {
         self.until(wayland, what, |picture| {
             (picture.width, picture.height) == size && picture.pixels == desk.pixels
         })
+    }
+}
+
+/// Only there the pointer comes beside the picture.
+fn is_new_sway() -> bool {
+    let version = Command::new("sway")
+        .arg("--version")
+        .output()
+        .expect("sway");
+    let version = String::from_utf8_lossy(&version.stdout).into_owned();
+    let number = version.strip_prefix("sway version 1.");
+    number.is_some_and(|rest| {
+        let digits = rest.split(|c: char| !c.is_ascii_digit()).next();
+        digits.and_then(|n| n.parse().ok()).unwrap_or(0) >= 11
+    })
+}
+
+/// Does all that a caller does, for so long. Gives how often there was something to do.
+fn wakes(wayland: &mut Wayland, view: &mut View, long: Duration) -> (usize, News) {
+    let (end, mut wakes) = (Instant::now() + long, 0);
+    loop {
+        wayland.want_picture();
+        let news = wayland.news().expect("it goes on");
+        if news.picture {
+            view.step(wayland);
+        }
+        if news.pointer {
+            wayland.pointer().expect("pointer");
+        }
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return (wakes, news);
+        }
+        if news.picture || news.pointer {
+            continue;
+        }
+        let wait = left.min(news.again.unwrap_or(left));
+        wakes += usize::from(is_readable(wayland, wait) || wait < left);
     }
 }
 
@@ -459,13 +511,7 @@ fn at_rest_nothing_comes() {
         }
     }
     assert!(!is_readable(&wayland, ms(1500)), "it wakes up for nothing");
-    assert_eq!(
-        wayland.news().expect("news"),
-        News {
-            picture: false,
-            pointer: false
-        }
-    );
+    assert_eq!(wayland.news().expect("news"), News::default());
 
     // Nobody can send a picture now, so nobody asks for one. The next one has everything since then.
     desk.draw_part(1, 1, 5, 5, RED);
@@ -537,7 +583,7 @@ fn the_pointer_is_beside_the_picture_or_in_it() {
         (blue.count(), first)
     };
     let is_beside = matches!(&wayland.way, Way::Ext(watched) if watched.is_beside);
-    println!("the pointer is beside the picture: {is_beside}");
+    assert_eq!(is_beside, is_new_sway());
     if !is_beside {
         view.until(&mut wayland, "the pointer", |p| {
             blue(p) == (256, Some((147, 85)))
@@ -582,14 +628,12 @@ fn the_pointer_is_beside_the_picture_or_in_it() {
             .as_ref()
             .is_some_and(|s| s.pixels == [0xff00_00ff; 256])
     );
+    // It looks the same, so the picture of it does not come again.
+    shape = None;
     for x in [30, 31, 600] {
         desk.put_pointer(x, 40);
-        wait(
-            &mut wayland,
-            &mut place,
-            &mut shape,
-            (Some((x as u16, 40)), ours),
-        );
+        let place_only = (Some((x as u16, 40)), None);
+        wait(&mut wayland, &mut place, &mut shape, place_only);
     }
     view.until(&mut wayland, "a picture without it", |p| {
         p.pixels == desk.pixels
@@ -623,6 +667,40 @@ fn only_the_first_display_is_shown() {
             wayland.want_picture();
             wayland.news().expect("still there");
         }
+    }
+}
+
+#[test]
+fn a_pointer_on_another_display_is_none_and_costs_nothing() {
+    if !is_on("a pointer on another display") {
+        return;
+    }
+    let mut desk = Desk::new(2);
+    desk.display(&desk.name(1), &["--pos", "3000,0"]);
+    desk.display(&desk.name(0), &["--pos", "0,0"]);
+    desk.display(&desk.name(1), &["--pos", "640,0"]);
+    let own = desk.drawer.compositor.as_ref().expect("there");
+    let own = own.create_surface(&desk.queue.handle(), ());
+    let buffer = desk.buffer((16, 16), &[0xff00_00ff; 256]);
+    own.attach(Some(&buffer), 0, 0);
+    own.commit();
+    desk.drawer.cursor = Some(own);
+    // On the other display there is only the desktop, with a pointer that looks different.
+    desk.cover(0);
+    desk.fill(0, RED);
+    let mut wayland = desk.look();
+    let mut view = View::new();
+    // Both displays are as wide as 640 here, so it is on the first, on the second, and on the first again.
+    for (x, there) in [(100, Some((200, 90))), (400, None), (110, Some((220, 90)))] {
+        desk.put_pointer(x, 90);
+        wakes(&mut wayland, &mut view, ms(500));
+        let there = there.filter(|_| is_new_sway());
+        assert_eq!(wayland.pointer().expect("pointer").place, there);
+        let (count, _) = wakes(&mut wayland, &mut view, ms(1000));
+        assert!(count <= 3, "{count} wakes with the pointer at {x}");
+        // Nobody asks for its look while it is not there.
+        let refusals = wayland.state.pointer.refusals;
+        assert!(refusals <= 1, "{refusals} refusals with the pointer at {x}");
     }
 }
 
@@ -699,45 +777,80 @@ fn a_display_that_sleeps_costs_nothing_and_comes_back() {
     let mut wayland = desk.look();
     let mut view = View::new();
     view.shows(&desk, &mut wayland, "lines");
-    let power = desk.drawer.power.as_ref().expect("power");
-    let power = power.get_output_power(&desk.drawer.outputs[0], &desk.queue.handle(), ());
-    power.set_mode(Mode::Off);
-    desk.queue.roundtrip(&mut desk.drawer).expect("a desktop");
-    // Silent until it wakes up. Without the newer protocol a request that comes now is refused, and that is the end.
-    let asleep = |wayland: &mut Wayland, view: &mut View| {
-        for wakes in 0..30 {
-            match wayland.news() {
-                Ok(news) if news.picture => drop(view.step(wayland)),
-                Ok(_) => {}
-                Err(End::Gone) if matches!(wayland.way, Way::Wlr(_)) => return "gone",
-                Err(over) => panic!("{over:?} after {wakes} wakes"),
-            }
-            if !is_readable(wayland, ms(500)) {
-                return "silent";
-            }
-        }
-        panic!("it wakes up again and again");
-    };
-    let first = asleep(&mut wayland, &mut view);
+    // It works although somebody looks: the desktop lets only one program at a time do this.
+    desk.switch(Mode::Off);
+    // The older protocol refuses, with the newer one nothing comes at all.
+    let is_old = matches!(wayland.way, Way::Wlr(_));
+    let (_, news) = wakes(&mut wayland, &mut view, ms(500));
+    assert_eq!((news.is_dark, news.again.is_some()), (is_old, is_old));
     desk.draw_part(10, 10, 50, 50, RED);
-    assert!(!is_readable(&wayland, ms(500)), "it wakes up for nothing");
-    // Somebody who comes now does not have to wait until it wakes up.
-    let mut late = desk.look();
-    println!(
-        "one from before: {first}, one from now: {}",
-        asleep(&mut late, &mut View::new())
-    );
+    let (count, _) = wakes(&mut wayland, &mut view, ms(4000));
+    println!("{count} wakes in 4 s");
+    assert!(count <= if is_old { 12 } else { 0 });
+    // Somebody who comes now is told, and does not have to wait until it wakes up.
+    let (mut late, mut other) = (desk.look(), View::new());
+    let (_, news) = wakes(&mut late, &mut other, ms(500));
+    assert!(news.is_dark && !news.picture);
 
-    power.set_mode(Mode::On);
-    desk.queue.roundtrip(&mut desk.drawer).expect("a desktop");
-    // Some draw only with the next change.
-    sleep(ms(100));
+    desk.switch(Mode::On);
+    // Also before somebody draws.
+    let (_, news) = wakes(&mut wayland, &mut view, ms(2500));
+    assert!(!news.is_dark);
+    let (_, news) = wakes(&mut late, &mut other, ms(500));
+    assert!(!news.is_dark);
     desk.put_pointer(200, 200);
     desk.draw_part(100, 10, 50, 50, BLUE);
-    if first == "gone" {
-        (wayland, view) = (desk.look(), View::new());
-    }
     view.shows(&desk, &mut wayland, "all that is new since then");
+    other.shows(&desk, &mut late, "the same for the one who came later");
+}
+
+/// Nobody has looked before: then the newer protocol knows no size. Also if another program has the switch, so that nobody
+/// tells us.
+#[test]
+fn a_display_that_is_dark_from_the_beginning_is_shown_later() {
+    if !is_on("dark from the beginning") {
+        return;
+    }
+    for is_taken in [false, true] {
+        let mut desk = Desk::new(1);
+        desk.cover(0);
+        desk.draw(lines);
+        desk.switch(Mode::Off);
+        let taken = is_taken.then(|| {
+            let power = desk.drawer.power.as_ref().expect("power");
+            power.get_output_power(&desk.drawer.outputs[0], &desk.queue.handle(), ())
+        });
+        desk.queue.roundtrip(&mut desk.drawer).expect("a desktop");
+        let (mut wayland, mut view) = (desk.look(), View::new());
+        let (_, news) = wakes(&mut wayland, &mut view, ms(500));
+        assert!(news.is_dark && !news.picture);
+        if let Some(power) = taken {
+            power.destroy();
+        }
+        desk.switch(Mode::On);
+        let (_, news) = wakes(&mut wayland, &mut view, ms(2500));
+        assert!(!news.is_dark);
+        desk.draw_part(10, 10, 50, 50, RED);
+        view.shows(&desk, &mut wayland, "all of it");
+    }
+}
+
+#[test]
+fn only_many_refusals_in_a_row_mean_dark() {
+    let mut stream = Stream::default();
+    for _ in 0..3 {
+        for _ in 1..REFUSALS {
+            stream.refused();
+        }
+        assert!(!stream.is_dark && stream.may_ask());
+        stream.got();
+    }
+    for _ in 0..REFUSALS {
+        stream.refused();
+    }
+    assert!(stream.is_dark && !stream.may_ask());
+    stream.got();
+    assert!(!stream.is_dark && stream.may_ask());
 }
 
 #[test]
@@ -944,6 +1057,21 @@ impl Dispatch<ZwlrLayerSurfaceV1, usize> for Drawer {
     }
 }
 
+impl Dispatch<ZwlrOutputPowerV1, ()> for Drawer {
+    fn event(
+        drawer: &mut Self,
+        _: &ZwlrOutputPowerV1,
+        event: zwlr_output_power_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwlr_output_power_v1::Event::Mode { mode } = event {
+            drawer.mode = mode.into_result().ok();
+        }
+    }
+}
+
 impl Dispatch<WlPointer, ()> for Drawer {
     fn event(
         drawer: &mut Self,
@@ -970,4 +1098,3 @@ delegate_noop!(Drawer: ZwlrLayerShellV1);
 delegate_noop!(Drawer: ZwlrVirtualPointerManagerV1);
 delegate_noop!(Drawer: ZwlrVirtualPointerV1);
 delegate_noop!(Drawer: ZwlrOutputPowerManagerV1);
-delegate_noop!(Drawer: ignore ZwlrOutputPowerV1);

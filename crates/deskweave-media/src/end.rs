@@ -42,8 +42,25 @@ impl End {
         self as u32
     }
 
-    /// What the other end said. An unknown number comes from something that is no Weave.
-    pub fn from_number(number: u64) -> Self {
+    /// What whoever looks said. It all means that they do not look any more: a Stop there is not a Stop here, and their
+    /// display is not the one that is seen.
+    pub fn from_view(number: u64) -> Self {
+        match Self::from_number(number) {
+            Self::Closed | Self::Stopped | Self::DisplayGone => Self::Closed,
+            _ => Self::Broken,
+        }
+    }
+
+    /// What whoever is seen said.
+    pub fn from_show(number: u64) -> Self {
+        match Self::from_number(number) {
+            Self::Silent | Self::Refused | Self::Version => Self::Broken,
+            end => end,
+        }
+    }
+
+    /// An unknown number comes from something that is no Weave.
+    fn from_number(number: u64) -> Self {
         let known = usize::try_from(number).ok().and_then(|n| Self::ALL.get(n));
         known.copied().unwrap_or(Self::Broken)
     }
@@ -72,5 +89,26 @@ mod tests {
             assert_eq!(End::from_number(end.number().into()), end);
         }
         assert_eq!(End::from_number(99), End::Broken);
+    }
+
+    #[test]
+    fn nobody_gives_a_reason_that_is_not_theirs() {
+        let from = |of: fn(u64) -> End| End::ALL.map(|end| of(end.number().into()));
+        use End::*;
+        let view = [
+            Closed, Closed, Broken, Broken, Closed, Broken, Broken, Broken, Broken,
+        ];
+        let show = [
+            Closed,
+            Stopped,
+            Broken,
+            Broken,
+            DisplayGone,
+            NothingToShow,
+            Permission,
+            Broken,
+            Broken,
+        ];
+        assert_eq!((from(End::from_view), from(End::from_show)), (view, show));
     }
 }

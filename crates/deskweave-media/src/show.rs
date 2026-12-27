@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use deskweave_core::screen_line::FromMedia;
-use quinn::{Connection, RecvStream};
+use quinn::{Connection, RecvStream, SendStream};
 use tokio::sync::mpsc::{Receiver, Sender, channel};
 
 use crate::end::End;
@@ -39,6 +39,12 @@ pub trait Source {
 enum Out {
     Part(Part),
     Pointer(Pointer),
+}
+
+#[derive(Default)]
+struct Streams {
+    part: Option<SendStream>,
+    lasting: Option<SendStream>,
 }
 
 /// Opened only when both ends know each other.
@@ -102,13 +108,15 @@ pub async fn session(
         called = call(socket, &mine, peer) => called,
         end = last_order(&mut orders) => Err(end),
     };
-    let (way, view, seen) = match called {
+    let (way, mut view, seen) = match called {
         Ok(all) => all,
         Err(end) => return end,
     };
     mouth.say(&FromMedia::Connected);
-    let end = pictures(&way, view, seen, orders, mouth, open).await;
-    way.close(end).await
+    // All streams have to stay until the goodbye has arrived. What ends too early is a mistake, and might be read first.
+    let mut streams = Streams::default();
+    let end = pictures(&way, &mut view, seen, orders, mouth, open, &mut streams).await;
+    way.close(end, None).await
 }
 
 /// Nothing may come after the other end is known, but the last word.
@@ -122,11 +130,12 @@ pub async fn last_order(orders: &mut Orders) -> End {
 
 async fn pictures(
     way: &Way,
-    view: RecvStream,
+    view: &mut RecvStream,
     seen: bool,
     mut orders: Orders,
     mouth: &'static Mouth,
     open: Open,
+    streams: &mut Streams,
 ) -> End {
     let connection = &way.connection;
     let pace = Pace::new(Instant::now(), connection.rtt());
@@ -144,8 +153,8 @@ async fn pictures(
     });
     tokio::select! {
         end = last_order(&mut orders) => end,
-        end = hear(view, seen, shared) => end,
-        end = write(connection, out, mouth) => end,
+        end = hear(connection, view, seen, shared) => end,
+        end = write(connection, out, mouth, streams) => end,
         Some(end) = failure.recv() => end,
         _ = connection.closed() => End::Silent,
     }
@@ -204,17 +213,21 @@ fn take_pictures(
 }
 
 /// One stream for each part, and a lasting one for the pointer. All parts go out in the order of the numbers.
-async fn write(connection: &Connection, mut news: Receiver<Out>, mouth: &Mouth) -> End {
+async fn write(
+    connection: &Connection,
+    mut news: Receiver<Out>,
+    mouth: &Mouth,
+    streams: &mut Streams,
+) -> End {
     let mut is_first = true;
-    let mut lasting = None;
     while let Some(new) = news.recv().await {
         let part = match new {
             Out::Part(part) => part,
             Out::Pointer(pointer) => {
-                if lasting.is_none() {
-                    lasting = connection.open_uni().await.ok();
+                if streams.lasting.is_none() {
+                    streams.lasting = connection.open_uni().await.ok();
                 }
-                let Some(stream) = &mut lasting else {
+                let Some(stream) = &mut streams.lasting else {
                     return End::Broken;
                 };
                 // Before all parts: it is small.
@@ -225,15 +238,18 @@ async fn write(connection: &Connection, mut news: Receiver<Out>, mouth: &Mouth) 
                 continue;
             }
         };
-        let Ok(mut stream) = connection.open_uni().await else {
+        let Ok(stream) = connection.open_uni().await else {
             return End::Broken;
         };
+        let stream = streams.part.insert(stream);
         let _ = stream.set_priority((i32::MAX - 1).wrapping_sub_unsigned(part.number));
         if std::mem::take(&mut is_first) {
             mouth.say(&FromMedia::Drawing);
         }
         let head = part_head(part.bytes.len());
-        if stream.write_all(&head).await.is_err() || stream.write_all(&part.bytes).await.is_err() {
+        if stream.write_all(&head).await.is_err()
+            || stream.write_chunk(part.bytes.into()).await.is_err()
+        {
             return End::Broken;
         }
         let _ = stream.finish();
@@ -242,13 +258,18 @@ async fn write(connection: &Connection, mut news: Receiver<Out>, mouth: &Mouth) 
     std::future::pending().await
 }
 
-async fn hear(mut view: RecvStream, mut seen: bool, shared: &Shared) -> End {
+async fn hear(
+    connection: &Connection,
+    view: &mut RecvStream,
+    mut seen: bool,
+    shared: &Shared,
+) -> End {
     let mut until = tokio::time::Instant::now() + HIDDEN;
     loop {
         let said = if seen {
-            read_from_view(&mut view).await
+            read_from_view(connection, view).await
         } else {
-            match tokio::time::timeout_at(until, read_from_view(&mut view)).await {
+            match tokio::time::timeout_at(until, read_from_view(connection, view)).await {
                 Ok(said) => said,
                 Err(_) => return End::Closed,
             }

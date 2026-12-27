@@ -7,7 +7,7 @@
 
 use std::io;
 use std::net::UdpSocket;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use log::info;
 use serde_json::Value;
@@ -74,15 +74,17 @@ fn program() -> Option<PathBuf> {
             return Some(bundled);
         }
     }
-    let beside = here.with_file_name(format!("deskweave-media{}", std::env::consts::EXE_SUFFIX));
-    beside.is_file().then_some(beside)
+    Some(beside(&here)).filter(|program| program.is_file())
+}
+
+fn beside(service: &Path) -> PathBuf {
+    service.with_file_name(format!("deskweave-media{}", std::env::consts::EXE_SUFFIX))
 }
 
 #[cfg(unix)]
 mod system {
     use std::os::fd::OwnedFd;
     use std::os::unix::net::UnixStream;
-    use std::path::Path;
     use std::process::{Command, Stdio};
 
     use super::*;
@@ -336,5 +338,21 @@ mod system {
             let state = unsafe { WaitForSingleObject(self.0.as_raw_handle(), 0) };
             Ok((state != WAIT_TIMEOUT).then_some(()))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_program_lies_beside_the_service() {
+        let name = if cfg!(windows) {
+            "deskweave-media.exe"
+        } else {
+            "deskweave-media"
+        };
+        let folder = Path::new("some").join("folder");
+        assert_eq!(beside(&folder.join("deskweaved")), folder.join(name));
     }
 }
