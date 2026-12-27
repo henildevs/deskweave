@@ -971,7 +971,8 @@ fn kvm_x11_the_wheel_does_not_fill_the_memory() {
 fn open_x11() -> deskweave::kvm::x11::X11Backend {
     let mut rt = tokio::runtime::Builder::new_current_thread();
     let rt = rt.enable_all().build().expect("runtime");
-    let opened = rt.block_on(deskweave::kvm::x11::X11Backend::open());
+    let open = deskweave::kvm::x11::X11Backend::open();
+    let opened = tokio::task::LocalSet::new().block_on(&rt, open);
     opened.expect("backend")
 }
 
