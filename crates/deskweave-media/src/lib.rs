@@ -13,6 +13,7 @@ mod pace;
 mod process;
 pub mod show;
 pub mod tiles;
+mod view;
 mod way;
 
 use std::thread;
@@ -23,6 +24,7 @@ pub use end::End;
 use keys::Mine;
 pub use line::Mouth;
 use look::{News, Say};
+pub use view::view;
 
 /// What the view needs, and the way to the network.
 pub struct View {

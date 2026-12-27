@@ -981,9 +981,11 @@ dependencies = [
  "ring",
  "rustls",
  "serde_json",
+ "softbuffer",
  "tempfile",
  "tokio",
  "windows-sys 0.61.2",
+ "winit",
  "x11rb 0.14.0",
 ]
 

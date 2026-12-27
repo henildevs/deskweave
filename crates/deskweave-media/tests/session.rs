@@ -11,7 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use deskweave::screen::start::{Line, Process, Role, start};
-use deskweave_core::screen_line::{FromMedia, ToMedia, VERSION};
+use deskweave_core::screen_line::{FromMedia, ToMedia, VERSION, WORDS, Word, Words, base64};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf, split};
 use tokio::time::timeout;
@@ -444,6 +444,49 @@ async fn no_crash_leaves_a_picture_behind() {
     }
 }
 
+/// The real view, for a desktop in a container: `WORDS` is a file with the words, `LASTS` a time in seconds. Without them
+/// it shows itself only for a moment.
+#[tokio::test]
+#[ignore = "opens a view on this desktop"]
+async fn the_view_shows_itself() {
+    let from = |name| std::env::var(name).ok();
+    let moves = from("MADE_UP").unwrap_or_else(|| "scrolling".to_owned());
+    let words = from("WORDS").map(|file| std::fs::read_to_string(file).expect("a file"));
+    let words = words.map(|text| serde_json::from_str(&text).expect("words"));
+    let scale = from("SCALE").map_or(1.0, |scale| scale.parse().expect("a number"));
+    let lasts = from("LASTS").map_or(1, |lasts| lasts.parse().expect("a number"));
+    let folder = tempfile::tempdir().expect("a folder");
+    let mut show = End::new(Role::Show, &moves, &folder).await;
+    let mut view = End::begin(
+        Role::View,
+        &moves,
+        None,
+        scale,
+        words.unwrap_or_else(|| json!(blocks())),
+    )
+    .await;
+    let net = Net::between(show.port, view.port, None);
+    introduce(&mut show, &mut view, net.port).await;
+    are_connected(&mut show, &mut view).await;
+    let mut end = Instant::now() + lasts * SECOND;
+    let cut = from("CUT").map(|cut| cut.parse::<u64>().expect("a number"));
+    let cut = cut.map(|after| Instant::now() + Duration::from_secs(after));
+    while Instant::now() < end {
+        if cut.is_some_and(|at| at < Instant::now()) {
+            net.is_cut.store(true, Ordering::Relaxed);
+        }
+        if !matches!(view.process.try_wait(), Ok(None)) {
+            end = Instant::now();
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    if matches!(view.process.try_wait(), Ok(None)) {
+        view.tell(&ToMedia::Stop).await;
+    }
+    view.is_gone_within(SECOND).await;
+    eprintln!("view: {}, show: {}", view.ends().await, show.ends().await);
+}
+
 /// For an hour on a machine of CI: `LASTS=3600 MADE_UP=scrolling GAP=2`. New pictures come all the time, each of them
 /// right, and neither end grows.
 #[tokio::test]
@@ -514,4 +557,15 @@ fn own_memory(end: &End) -> u64 {
 #[cfg(not(target_os = "linux"))]
 fn own_memory(_: &End) -> u64 {
     0
+}
+
+/// Words that nobody can read.
+fn blocks() -> Words {
+    let block = Word {
+        width: 80,
+        height: 14,
+        dots: base64(&[0xff; 40 * 14]),
+    };
+    let one = |name: &&str| ((*name).to_owned(), block.clone());
+    WORDS.iter().map(one).collect()
 }

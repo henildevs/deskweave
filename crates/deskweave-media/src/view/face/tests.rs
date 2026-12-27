@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use deskweave_core::screen_line::{Word, base64};
+
+use super::*;
+
+const WIDTH: i32 = 600;
+const HEIGHT: i32 = 400;
+
+/// Each word is one block in the full colour.
+fn words() -> Words {
+    let word = |width: u32| Word {
+        width,
+        height: 12,
+        dots: base64(&vec![0xff; (width.div_ceil(2) * 12) as usize]),
+    };
+    let each = WORDS.iter().enumerate();
+    each.map(|(n, name)| ((*name).to_owned(), word(30 + n as u32)))
+        .collect()
+}
+
+fn face() -> Face {
+    Face::new("coral", 1.0, &words()).expect("it is good")
+}
+
+fn scene() -> Scene {
+    Scene {
+        width: WIDTH,
+        height: HEIGHT,
+        has_bar: true,
+        says: "looking",
+        ..Scene::default()
+    }
+}
+
+/// Each dot has its own colour.
+fn picture(width: u16, height: u16) -> Picture {
+    Picture {
+        width,
+        height,
+        scale: 120,
+        pixels: (0..u32::from(width) * u32::from(height)).collect(),
+    }
+}
+
+fn drawn(scene: &Scene, picture: Option<&Picture>) -> impl Fn(i32, i32) -> u32 + use<> {
+    let mut dots = vec![0xffff_ffff; (scene.width * scene.height) as usize];
+    face().draw(scene, picture, &mut dots);
+    let width = scene.width;
+    move |x, y| dots[(y * width + x) as usize]
+}
+
+#[test]
+fn a_small_picture_stands_in_the_middle_dot_for_dot() {
+    let small = picture(100, 52);
+    let at = drawn(&scene(), Some(&small));
+    let (left, top) = (250, 48 + 150);
+    for (x, y) in [(0, 0), (99, 0), (0, 51), (99, 51), (37, 20)] {
+        assert_eq!(at(left + x, top + y), (y * 100 + x) as u32, "{x}, {y}");
+    }
+    for (x, y) in [
+        (left - 1, top),
+        (left + 100, top),
+        (left, top - 1),
+        (left, top + 52),
+    ] {
+        assert_eq!(at(x, y), GROUND[0], "{x}, {y}");
+    }
+}
+
+#[test]
+fn a_large_picture_can_be_moved_to_its_edges_and_not_beyond() {
+    let large = picture(1000, 1000);
+    let mut scene = scene();
+    assert_eq!(drawn(&scene, Some(&large))(0, 48), 0);
+    let face = face();
+    face.move_by(&mut scene, &large, (10, 20));
+    assert_eq!(drawn(&scene, Some(&large))(0, 48), 20 * 1000 + 10);
+    face.move_by(&mut scene, &large, (5000, 5000));
+    assert_eq!(drawn(&scene, Some(&large))(WIDTH - 1, HEIGHT - 1), 999_999);
+    // And back at once: what went too far does not count.
+    face.move_by(&mut scene, &large, (-1, 0));
+    assert_eq!(drawn(&scene, Some(&large))(WIDTH - 1, HEIGHT - 1), 999_998);
+    // The view becomes larger than the picture.
+    (scene.width, scene.height) = (1100, 1200);
+    assert_eq!(drawn(&scene, Some(&large))(50, 48 + 76), 0);
+}
+
+#[test]
+fn the_bar_has_the_colour_and_its_buttons() {
+    let mut scene = scene();
+    let at = drawn(&scene, None);
+    assert_eq!(at(0, 0), 0xea_7f5f);
+    assert_eq!(at(0, 48), GROUND[0]);
+    // The name, in the colour of the letters.
+    assert_eq!(at(18, 24), 0x2b_0c04);
+    let face = face();
+    let close = face.button(&scene, Button::Close);
+    assert_eq!(close.x + close.width, WIDTH - 8);
+    let middle = (close.x + close.width / 2, close.y + close.height / 2);
+    assert_eq!(at(middle.0, middle.1), 0x2b_0c04);
+    assert_eq!(face.hit(&scene, middle), Some(Button::Close));
+    assert_eq!(face.hit(&scene, (close.x - 1, middle.1)), None);
+    // Its corner is round.
+    assert_eq!(at(close.x, close.y), 0xea_7f5f);
+    // The ring says which one has the keys.
+    let ring = (close.x - 1, middle.1);
+    assert_eq!(at(ring.0, ring.1), 0xea_7f5f);
+    scene.focus = Some(Button::Close);
+    assert_eq!(drawn(&scene, None)(ring.0, ring.1), 0x2b_0c04);
+    scene.is_dark = true;
+    assert_eq!(drawn(&scene, None)(0, 0), 0x8a_3a25);
+}
+
+#[test]
+fn full_screen_belongs_to_the_picture() {
+    let same = picture(WIDTH as u16, HEIGHT as u16);
+    let mut scene = scene();
+    scene.is_full = true;
+    scene.has_bar = false;
+    let at = drawn(&scene, Some(&same));
+    assert_eq!((at(0, 0), at(5, 1)), (0, WIDTH as u32 + 5));
+    assert_eq!(face().hit(&scene, (WIDTH - 20, 24)), None);
+    // The bar lies on the picture, which stays where it is.
+    scene.has_bar = true;
+    let at = drawn(&scene, Some(&same));
+    assert_eq!((at(0, 0), at(0, 48)), (0xea_7f5f, 48 * WIDTH as u32));
+}
+
+#[test]
+fn an_old_picture_is_dark_and_has_a_card() {
+    let mut white = picture(WIDTH as u16, HEIGHT as u16);
+    white.pixels.fill(0xff_ffff);
+    let mut scene = scene();
+    scene.card = Some("silent");
+    let at = drawn(&scene, Some(&white));
+    assert_eq!(at(2, HEIGHT - 2), 0x73_7373);
+    let middle = (WIDTH / 2, 48 + (HEIGHT - 48) / 2);
+    assert_eq!(at(middle.0, middle.1), INK[0]);
+    assert_eq!(at(middle.0, middle.1 - 20), CARD[0]);
+    // The bar still says who it is, and can close it.
+    assert_eq!(at(0, 0), 0xea_7f5f);
+}
+
+/// However small the view is, and wherever the parts then lie.
+#[test]
+fn no_size_is_too_small() {
+    let large = picture(300, 300);
+    for width in (0..200).step_by(7) {
+        for height in 0..60 {
+            for is_full in [false, true] {
+                let scene = Scene {
+                    width,
+                    height,
+                    is_full,
+                    card: Some("waiting"),
+                    focus: Some(Button::FullScreen),
+                    from: (1000, -1000),
+                    ..scene()
+                };
+                let _ = (drawn(&scene, Some(&large)), drawn(&scene, None));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_strange_first_line_is_refused() {
+    let new = |scale, words: &Words| Face::new("coral", scale, words).err();
+    for scale in [0.0, -1.0, 100.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(new(scale, &words()), Some(End::Broken));
+    }
+    // The service hands the words on without a look at them.
+    let whole = words();
+    let wrong = |change: fn(&mut Words)| {
+        let mut words = whole.clone();
+        change(&mut words);
+        assert_eq!(new(1.0, &words), Some(End::Broken));
+    };
+    fn close(words: &mut Words) -> &mut Word {
+        words.get_mut("close").expect("it is there")
+    }
+    wrong(|w| drop(w.remove("close")));
+    wrong(|w| drop(w.insert("more".to_owned(), w["close"].clone())));
+    wrong(|w| close(w).width = 0);
+    wrong(|w| close(w).width += 2);
+    wrong(|w| close(w).height = 0);
+    wrong(|w| (close(w).width, close(w).height) = (u32::MAX, u32::MAX));
+    wrong(|w| (close(w).width, close(w).height) = (2001, 1));
+    wrong(|w| close(w).dots.clear());
+    wrong(|w| close(w).dots.replace_range(..1, "?"));
+    wrong(|w| close(w).dots.push_str("AAAA"));
+    // As long as it should be, but with a byte less.
+    wrong(|w| {
+        close(w).dots.pop();
+        close(w).dots.push('=');
+    });
+    // An unknown colour is only an older or a newer Weave.
+    assert!(Face::new("pink", 1.0, &words()).is_ok());
+}
+
+/// The largest words that are allowed, in views of every size.
+#[test]
+fn words_that_are_too_long_stay_inside() {
+    let large = Word {
+        width: 2000,
+        height: 200,
+        dots: base64(&vec![0xff; 1000 * 200]),
+    };
+    let words = WORDS.iter().map(|name| ((*name).to_owned(), large.clone()));
+    let face = Face::new("coral", 8.0, &words.collect()).expect("it is allowed");
+    for (width, height) in [(1, 1), (420, 240), (2500, 300)] {
+        let mut dots = vec![0; (width * height) as usize];
+        let scene = Scene {
+            width,
+            height,
+            card: Some("silent"),
+            focus: Some(Button::Close),
+            ..scene()
+        };
+        face.draw(&scene, Some(&picture(300, 300)), &mut dots);
+    }
+}

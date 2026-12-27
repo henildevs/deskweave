@@ -144,7 +144,7 @@ jobs:
       - run: cargo test -p deskweave --locked --features screen --lib --test screen --test allow --test features --test watch
       - run: DESKWEAVE_TEST_KVM=x11 xvfb-run -a cargo test -p deskweave --locked --features screen --test icon --test kvm -- sees_this_screen cannot_answer_it
       - run: cargo test -p deskweave-media --locked
-      - run: cargo test -p deskweave-media --locked --test session -- --ignored
+      - run: xvfb-run -a cargo test -p deskweave-media --locked --test session -- --ignored
       - run: cargo build -p deskweave --release --locked --no-default-features
       - run: cargo build -p deskweave-media --release --locked
       - run: scripts/budget.sh target/release minimal

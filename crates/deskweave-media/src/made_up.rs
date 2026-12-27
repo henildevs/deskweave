@@ -158,8 +158,10 @@ impl Source for MadeUp {
 }
 
 fn view(view: View) {
-    let file = std::env::var_os("MADE_UP_VIEW").expect("a file");
-    see_nothing(view, File::create(file).expect("a file"));
+    match std::env::var_os("MADE_UP_VIEW") {
+        Some(file) => see_nothing(view, File::create(file).expect("a file")),
+        None => deskweave_media::view(view),
+    }
 }
 
 fn see_nothing(mut view: View, mut file: File) {
