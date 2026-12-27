@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The private line between the service and `deskweave-media`, the program that takes or shows the picture of a screen
+//! (`docs/plan/11-screen.md`), and the words that the app draws for it. One line of JSON for each message.
+
+use std::collections::BTreeMap;
+use std::net::IpAddr;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Without the line end.
+pub const MAX_LINE: usize = 1024 * 1024;
+/// The highest version of the messages between the two ends that this Weave knows.
+pub const VERSION: u32 = 1;
+/// Why it is over, as the program says it, and as one computer tells the other.
+pub const ENDS: [&str; 9] = [
+    "closed",
+    "stopped",
+    "silent",
+    "refused",
+    "display_gone",
+    "nothing_to_show",
+    "permission",
+    "broken",
+    "version",
+];
+/// What the view says. The app has the letters, so it draws each of them.
+pub const WORDS: [&str; 10] = [
+    "name",
+    "looking",
+    "full_screen",
+    "close",
+    "leave",
+    "silent",
+    "slow",
+    "weak",
+    "desktop_asks",
+    "waiting",
+];
+/// More than the longest sentence needs on a screen of 4K.
+const MAX_WIDTH: u32 = 2000;
+const MAX_HEIGHT: u32 = 200;
+
+/// A sentence as a small picture. 4 bits for a dot, the left one first, row by row, each row filled up to a whole byte.
+/// 0 is nothing, 15 is the full colour of the letters, which the view picks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Word {
+    pub width: u32,
+    pub height: u32,
+    /// In base64.
+    pub dots: String,
+}
+
+pub type Words = BTreeMap<String, Word>;
+
+impl Word {
+    /// Its size is allowed, and it has the dots for it.
+    pub fn is_whole(&self) -> bool {
+        let bytes = self.width.div_ceil(2) as usize * self.height as usize;
+        (1..=MAX_WIDTH).contains(&self.width)
+            && (1..=MAX_HEIGHT).contains(&self.height)
+            && self.dots.len() == bytes.div_ceil(3) * 4
+            && is_base64(&self.dots)
+    }
+}
+
+/// All that the view needs, and nothing else.
+pub fn are_whole(words: &Words) -> bool {
+    words.len() == WORDS.len()
+        && WORDS
+            .iter()
+            .all(|name| words.get(*name).is_some_and(Word::is_whole))
+}
+
+/// To the program. The first line is `Show` or `View`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum ToMedia {
+    Show {
+        /// Nobody was asked this time.
+        always: bool,
+        /// How the program gets the socket. Only `start.rs` and the program know what stands here.
+        socket: Value,
+    },
+    View {
+        name: String,
+        colour: String,
+        scale: f64,
+        /// [`Words`], as the app gave them. Only the program looks whether they are whole.
+        words: Value,
+        socket: Value,
+    },
+    /// The other end. Before it nothing is captured and nobody is let in.
+    Peer {
+        address: IpAddr,
+        port: u16,
+        key: String,
+        version: u32,
+    },
+    Stop,
+}
+
+/// From the program.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "say", rename_all = "snake_case")]
+pub enum FromMedia {
+    /// Its public key for this one time. The first line.
+    Key { key: String },
+    /// Both ends know each other.
+    Connected,
+    /// The desktop or macOS asks the person, or has its answer.
+    Desktop { asks: bool },
+    /// `show`: the first picture leaves. `view`: it is drawn.
+    Drawing,
+    /// One of [`ENDS`].
+    Ended { why: String },
+}
+
+impl FromMedia {
+    /// The same as serde does it, in a tenth of the program.
+    pub fn read(line: &[u8]) -> Option<Self> {
+        let line: Value = serde_json::from_slice(line).ok()?;
+        let text = |name: &str| line[name].as_str().map(str::to_owned);
+        Some(match line["say"].as_str()? {
+            "key" => Self::Key { key: text("key")? },
+            "connected" => Self::Connected,
+            "desktop" => Self::Desktop {
+                asks: line["asks"].as_bool()?,
+            },
+            "drawing" => Self::Drawing,
+            "ended" => Self::Ended { why: text("why")? },
+            _ => return None,
+        })
+    }
+}
+
+pub fn base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for three in bytes.chunks(3) {
+        let bits = three.iter().fold(0, |bits, b| bits << 8 | usize::from(*b));
+        let bits = bits << (8 * (3 - three.len()));
+        for n in 0..4 {
+            let digit = DIGITS[bits >> (18 - 6 * n) & 63] as char;
+            out.push(if n > three.len() { '=' } else { digit });
+        }
+    }
+    out
+}
+
+/// Only its letters: what they mean is for whoever reads it.
+pub fn is_base64(text: &str) -> bool {
+    let digits = text.trim_end_matches('=');
+    let is_digit = |b: u8| b.is_ascii_alphanumeric() || b == b'+' || b == b'/';
+    text.len().is_multiple_of(4) && text.len() - digits.len() <= 2 && digits.bytes().all(is_digit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn word(width: u32, height: u32, bytes: usize) -> Word {
+        let dots = base64(&vec![0xf0; bytes]);
+        Word {
+            width,
+            height,
+            dots,
+        }
+    }
+
+    #[test]
+    fn the_lines_are_those_of_the_plan() {
+        let peer = r#"{"do":"peer","address":"192.0.2.7","port":1720,"key":"QUJD","version":1}"#;
+        let read: ToMedia = serde_json::from_str(peer).expect("a line");
+        assert_eq!(serde_json::to_string(&read).expect("JSON"), peer);
+        for line in [
+            r#"{"say":"key","key":"QUJD"}"#,
+            r#"{"say":"connected"}"#,
+            r#"{"say":"desktop","asks":true}"#,
+            r#"{"say":"drawing"}"#,
+            r#"{"say":"ended","why":"closed"}"#,
+        ] {
+            let read: FromMedia = serde_json::from_str(line).expect("a line");
+            assert_eq!(serde_json::to_string(&read).expect("JSON"), line);
+            assert_eq!(FromMedia::read(line.as_bytes()), Some(read));
+        }
+        for wrong in [
+            "",
+            "[]",
+            "{}",
+            r#"{"say":"hello"}"#,
+            r#"{"say":"key"}"#,
+            r#"{"say":"desktop","asks":1}"#,
+        ] {
+            assert_eq!(FromMedia::read(wrong.as_bytes()), None, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_word_has_the_dots_of_its_size() {
+        assert_eq!(base64(b"any carnal pleas"), "YW55IGNhcm5hbCBwbGVhcw==");
+        assert!(word(5, 2, 6).is_whole(), "each row begins with a new byte");
+        for wrong in [
+            word(5, 2, 9),
+            word(0, 1, 0),
+            word(2001, 1, 1001),
+            word(2, 201, 201),
+            word(u32::MAX, u32::MAX, 1),
+        ] {
+            assert!(!wrong.is_whole(), "{} x {}", wrong.width, wrong.height);
+        }
+        let strange = Word {
+            dots: "????????".to_owned(),
+            ..word(5, 2, 6)
+        };
+        assert!(!strange.is_whole());
+        let mut words: Words = WORDS
+            .iter()
+            .map(|name| ((*name).to_owned(), word(5, 2, 6)))
+            .collect();
+        assert!(are_whole(&words));
+        words.insert("more".to_owned(), word(5, 2, 6));
+        assert!(!are_whole(&words));
+        words.remove("more");
+        words.remove("name");
+        assert!(!are_whole(&words));
+    }
+}

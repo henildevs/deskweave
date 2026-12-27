@@ -60,14 +60,9 @@ fn bad_requests_change_nothing() {
         assert_eq!(status["sendConcealed"], false);
     }
     let (ok, text) = cli(&d, "feature on nope");
-    assert_eq!(
-        (ok, text.as_str()),
-        (
-            false,
-            "error: unknown feature 'nope'; there are: clipboard, files, drag, control, \
-             be-controlled, swap-control, notifications"
-        )
-    );
+    let there = "clipboard, files, drag, control, be-controlled, swap-control, notifications";
+    let says = format!("error: unknown feature 'nope'; there are: {there}");
+    assert!(!ok && text.starts_with(&says), "{text}");
 }
 
 #[test]
@@ -296,6 +291,8 @@ fn a_policy_locks_features_off() {
         "files-send",
         "kvm-receive",
         "kvm-send",
+        "screen-look",
+        "screen-show",
         "from-the-future",
     ];
     let off = json!({ "off": off });

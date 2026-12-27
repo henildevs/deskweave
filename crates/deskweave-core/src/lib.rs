@@ -9,5 +9,6 @@ mod name_test;
 pub mod paths;
 #[cfg(windows)]
 pub mod pipe;
+pub mod screen_line;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

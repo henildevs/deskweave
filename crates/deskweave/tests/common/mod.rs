@@ -7,6 +7,8 @@
     any(feature = "notifications", feature = "icon", feature = "kvm-portal")
 ))]
 pub mod desktop;
+#[cfg(all(target_os = "linux", feature = "screen"))]
+pub mod looks;
 #[cfg(all(target_os = "macos", feature = "icon"))]
 pub mod mac_bar;
 #[cfg(all(target_os = "linux", feature = "icon"))]
@@ -713,6 +715,7 @@ pub fn capabilities() -> Capabilities {
         own_keys: true,
         last_seen: None,
         follows: false,
+        always_sees: false,
     };
     features::Features::default().capabilities(Some(&device))
 }
@@ -749,6 +752,7 @@ pub fn save_device(
         own_keys: true,
         last_seen: None,
         follows: false,
+        always_sees: false,
     };
     trust.keep(device).wait().expect("save");
     device_id

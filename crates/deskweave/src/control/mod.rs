@@ -9,6 +9,8 @@ mod files;
 pub mod kvm;
 #[cfg(feature = "notifications")]
 mod notifications;
+#[cfg(feature = "screen")]
+pub mod screen;
 mod settings;
 
 use std::rc::Rc;
@@ -121,6 +123,8 @@ fn start_watching(req: &ipc::Request, app: &AppState) -> Result<(Rc<()>, Rc<Noti
     let front = Rc::new(Notify::new());
     if is_window {
         *app.window.borrow_mut() = Rc::downgrade(&front);
+        #[cfg(feature = "screen")]
+        app.screen.sign_changed();
         #[cfg(feature = "icon")]
         app.tray.is_in_front.set(false);
     }
@@ -170,6 +174,8 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> Response {
         "send" => send_command(req, &app).await,
         #[cfg(feature = "notifications")]
         "notifications" => notifications_command(req, &app).await,
+        #[cfg(feature = "screen")]
+        "screen" => screen::screen_command(req, &app).await,
         other => {
             if let Some((_, id)) = LEFT_OUT.iter().find(|(cmd, _)| *cmd == other) {
                 app.features.check(id).map(|_| Value::Null)
@@ -238,7 +244,13 @@ pub async fn handle_connection(stream: UnixStream, app: Rc<AppState>, shutdown: 
             };
             let changes = app.link_ctx.registry.borrow().changes.clone();
             app.link_ctx.registry.borrow().want(|_| true);
-            return changes.tell(&front, reader, write_half).await;
+            changes.tell(&front, reader, write_half).await;
+            #[cfg(feature = "screen")]
+            {
+                drop(front);
+                app.screen.sign_changed();
+            }
+            return;
         }
 
         #[cfg(feature = "clipboard")]

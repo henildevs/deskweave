@@ -30,6 +30,10 @@ pub const SWAP_CONTROL: &str = "swap-control";
 /// What this computer tells the paired ones of its system: nothing else counts for the keys.
 pub const IS_MAC: bool = cfg!(target_os = "macos");
 pub const NOTIFICATIONS_RECEIVE: &str = "notifications-receive";
+/// It may ask to see this screen.
+pub const SCREEN_LOOK: &str = "screen-look";
+/// This computer may ask to see its screen.
+pub const SCREEN_SHOW: &str = "screen-show";
 
 pub struct Feature {
     pub id: &'static str,
@@ -215,6 +219,29 @@ pub(crate) static FEATURES: &[Feature] = &[
         ],
         switch: |c| &mut c.notifications.receive,
     },
+    // Without this feature nobody hears of the two: it is not in `full` yet (plan 11).
+    #[cfg(feature = "screen")]
+    Feature {
+        id: SCREEN_LOOK,
+        section: "screen",
+        built: true,
+        global: false,
+        needs: &[],
+        incoming: &[packet::TYPE_SCREEN_LOOK],
+        outgoing: &[packet::TYPE_SCREEN_SHOW],
+        switch: |c| &mut c.screen_look,
+    },
+    #[cfg(feature = "screen")]
+    Feature {
+        id: SCREEN_SHOW,
+        section: "screen",
+        built: true,
+        global: false,
+        needs: &[],
+        incoming: &[packet::TYPE_SCREEN_SHOW],
+        outgoing: &[packet::TYPE_SCREEN_LOOK],
+        switch: |c| &mut c.screen_show,
+    },
 ];
 
 /// What people type, and the features it stands for. A word never gets another feature later: what
@@ -275,6 +302,20 @@ pub const WORDS: &[Word] = &[
         text: "show its notifications here",
         features: &[NOTIFICATIONS_RECEIVE],
         not_for: COMPUTERS,
+    },
+    #[cfg(feature = "screen")]
+    Word {
+        word: SCREEN_LOOK,
+        text: "let it ask to see this screen",
+        features: &[SCREEN_LOOK],
+        not_for: PHONES,
+    },
+    #[cfg(feature = "screen")]
+    Word {
+        word: SCREEN_SHOW,
+        text: "ask to see its screen",
+        features: &[SCREEN_SHOW],
+        not_for: PHONES,
     },
 ];
 
@@ -713,11 +754,13 @@ mod tests {
     fn unknown_features_are_not_found() {
         let err = Features::default().check("nope").err().expect("error");
         assert_eq!(err.0, ErrorCode::NotFound);
-        assert_eq!(
-            err.1,
-            "unknown feature 'nope'; there are: clipboard, files, drag, control, \
-             be-controlled, swap-control, notifications"
-        );
+        let screen = match cfg!(feature = "screen") {
+            true => ", screen-look, screen-show",
+            false => "",
+        };
+        let there = "clipboard, files, drag, control, be-controlled, swap-control, notifications";
+        let text = format!("unknown feature 'nope'; there are: {there}{screen}");
+        assert_eq!(err.1, text);
     }
 
     #[test]
@@ -944,15 +987,20 @@ mod tests {
     #[cfg(all(feature = "drag", feature = "kvm-portal", target_os = "linux"))]
     fn a_device_is_offered_what_fits_it() {
         let phone = &["clipboard", "files", "notifications"][..];
-        let computer = &[
+        let words = [
             "clipboard",
             "files",
             "drag",
             "control",
             "be-controlled",
             "swap-control",
-        ][..];
-        let all: Vec<&str> = WORDS.iter().map(|w| w.word).collect();
+        ];
+        let screen: &[&str] = match cfg!(feature = "screen") {
+            true => &[SCREEN_LOOK, SCREEN_SHOW],
+            false => &[],
+        };
+        let computer = &[&words, screen].concat()[..];
+        let all: Vec<&str> = [&words[..], &["notifications"], screen].concat();
         let offers = |f: &Features, kind: &str, allow: &[&str]| {
             let mut device = device("a", allow);
             kind.clone_into(&mut device.device_type);
@@ -980,7 +1028,10 @@ mod tests {
         // What is locked is not offered, also if it was allowed. Half of a word is.
         let locked = [FILES_SEND, CLIPBOARD, KVM_SEND];
         let offered = offers(&features(&locked), "laptop", &locked);
-        assert_eq!(offered, ["files", "be-controlled", "swap-control"]);
+        assert_eq!(
+            offered,
+            [&["files", "be-controlled", "swap-control"], screen].concat()
+        );
         let all_off = Features::new(Config::default(), Policy::AllOff);
         assert!(offers(&all_off, "tv", &all).is_empty());
     }
@@ -1086,6 +1137,10 @@ mod tests {
                 "kdeconnect.notification.reply",
                 "kdeconnect.notification.action",
             ]);
+        }
+        if cfg!(feature = "screen") {
+            incoming.extend(["deskweave.screen.look", "deskweave.screen.show"]);
+            outgoing.extend(["deskweave.screen.show", "deskweave.screen.look"]);
         }
         let all = features(&[]).capabilities(Some(&device));
         assert_eq!(all.outgoing, outgoing);
