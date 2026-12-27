@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use common::peer::{
     RawLinkPeer, make_cert_with_cn, make_mismatched_certified_key, raw_client_cfg, raw_server_cfg,
-    raw_server_cfg_with,
+    raw_server_cfg_with, write_trusted,
 };
 use common::{DaemonGuard, DaemonOptions, WAIT_TIMEOUT, wait_until};
 #[cfg(target_os = "linux")]
@@ -19,7 +19,7 @@ use deskweave::packet::{self, Packet};
 use rustls::ServerConfig;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::server::TlsStream;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
@@ -50,9 +50,16 @@ async fn call(
 
 /// Inside of it: that it is `id`, and what the daemon says to that. It may be refused already.
 async fn greet(tls: TlsStream<TcpStream>, id: &str) -> (Tls, String) {
+    greet_as(tls, &identity(id, "Peer")).await
+}
+
+fn identity(id: &str, name: &str) -> Packet {
+    Packet::encrypted_identity(id, name, "desktop", &common::capabilities())
+}
+
+async fn greet_as(tls: TlsStream<TcpStream>, own: &Packet) -> (Tls, String) {
     let (mut tls, mut line) = (BufReader::new(tls), String::new());
-    let own = Packet::encrypted_identity(id, "Peer", "desktop", &common::capabilities());
-    let _ = tls.write_all(&packet::encode(&own)).await;
+    let _ = tls.write_all(&packet::encode(own)).await;
     let _ = tls.read_line(&mut line).await;
     (tls, line)
 }
@@ -195,6 +202,24 @@ fn changed_certificate_is_refused() {
     assert_eq!(a.find_device(&b_id).expect("B")["connected"], false);
 }
 
+/// Nothing but its file tells about the device: it had no link since the start.
+#[test]
+fn another_certificate_is_refused_before_the_first_link() {
+    let tmp = DaemonGuard::new_temp();
+    let own = write_trusted(&tmp.path().join("data"), FIRST, "laptop", None);
+    let a = DaemonGuard::start_in(tmp, DaemonOptions::default());
+    let (cert, key) = make_cert_with_cn(FIRST);
+    rt().block_on(async {
+        let tls = call(&a, FIRST, raw_server_cfg(cert, key)).await;
+        is_closed(greet(tls.expect("tls ok"), FIRST).await.0).await;
+    });
+    wait_until("A logs certificate changed", || {
+        a.stderr_text().contains("certificate changed for")
+    });
+    let _peer = RawLinkPeer::connect(&a, FIRST, "Peer", common::capabilities(), own);
+    a.wait_for_link(FIRST);
+}
+
 #[test]
 fn cn_mismatch_closes_connection() {
     with_another_certificate_it_is_closed(FIRST, FIRST);
@@ -205,20 +230,82 @@ const SECOND: &str = "22222222222222222222222222222222";
 
 /// It has the certificate of `SECOND`, calls as `plain`, and says inside of the encryption that it is `inside`.
 fn with_another_certificate_it_is_closed(plain: &str, inside: &str) {
+    it_is_closed_after(plain, &identity(inside, "Peer"));
+}
+
+/// The same, with all that it says inside.
+fn it_is_closed_after(plain: &str, inside: &Packet) {
     let a = DaemonGuard::start(DaemonOptions::default());
     let (cert, key) = make_cert_with_cn(SECOND);
     rt().block_on(async {
         let tls = call(&a, plain, raw_server_cfg(cert, key)).await;
-        let (mut tls, mut line) = greet(tls.expect("tls ok"), inside).await;
-        line.clear();
-        // A link that was taken would stay open for ever, so a long limit finds that, too.
-        let n = tokio::time::timeout(WAIT_TIMEOUT, tls.read_line(&mut line))
-            .await
-            .expect("closed")
-            .unwrap_or(0);
-        assert_eq!(n, 0);
+        is_closed(greet_as(tls.expect("tls ok"), inside).await.0).await;
     });
     assert!(a.devices_json().is_empty());
+}
+
+async fn is_closed(mut tls: Tls) {
+    // A link that was taken would stay open for ever, so a long limit finds that, too.
+    let n = tokio::time::timeout(WAIT_TIMEOUT, tls.read_line(&mut String::new()))
+        .await
+        .expect("closed")
+        .unwrap_or(0);
+    assert_eq!(n, 0);
+}
+
+/// As a line it has this length, without its end.
+fn as_long_as(mut packet: Packet, length: usize) -> Packet {
+    packet.body.insert("more".to_owned(), "".into());
+    let more = length + 1 - packet::encode(&packet).len();
+    packet
+        .body
+        .insert("more".to_owned(), "x".repeat(more).into());
+    packet
+}
+
+/// All else is right, so nothing but the length can refuse it, and no limit of time.
+#[test]
+fn a_first_line_may_be_so_long_and_no_longer() {
+    // What a stranger can make Weave hold. docs/architecture.md says this number.
+    assert_eq!(packet::MAX_IDENTITY_LEN, 8192);
+    for more in [0, 1] {
+        // One for each call: soon after another call from the same address it would refuse this one for that.
+        let a = DaemonGuard::start(DaemonOptions::default());
+        let plain = Packet::connection_identity(FIRST, "Peer", Some((&a.device_id, 8)));
+        let plain = packet::encode(&as_long_as(plain, packet::MAX_IDENTITY_LEN + more));
+        rt().block_on(async {
+            let to = (Ipv4Addr::LOCALHOST, a.tcp_port);
+            let mut tcp = TcpStream::connect(to).await.expect("connect");
+            let _ = tcp.write_all(&plain).await;
+            // It begins the encryption, or closes.
+            let answer = tokio::time::timeout(WAIT_TIMEOUT, tcp.read_u8()).await;
+            let answer = answer.expect("an answer or the end");
+            assert_eq!(answer.is_ok(), more == 0, "{more}: {answer:?}");
+        });
+    }
+}
+
+#[test]
+fn the_line_inside_of_the_encryption_may_be_so_long_and_no_longer() {
+    let line = |more| as_long_as(identity(SECOND, "Peer"), packet::MAX_IDENTITY_LEN + more);
+    it_is_closed_after(SECOND, &line(1));
+
+    let a = DaemonGuard::start(DaemonOptions::default());
+    let (cert, key) = make_cert_with_cn(SECOND);
+    rt().block_on(async {
+        let tls = call(&a, SECOND, raw_server_cfg(cert, key)).await;
+        let _open = greet_as(tls.expect("tls ok"), &line(0)).await;
+        a.wait_for_link(SECOND);
+    });
+}
+
+/// The line before the encryption was right each time, and so is the certificate.
+#[test]
+fn who_is_not_named_inside_of_the_encryption_gets_no_link() {
+    it_is_closed_after(SECOND, &identity(SECOND, " "));
+    let mut other = identity(SECOND, "Peer");
+    other.packet_type = packet::TYPE_PING.to_owned();
+    it_is_closed_after(SECOND, &other);
 }
 
 fn send_raw_plaintext_expect_close(a: &DaemonGuard, payload: &[u8]) {
