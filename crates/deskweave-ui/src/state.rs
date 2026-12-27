@@ -674,19 +674,24 @@ fn answer(message: &Message, device: &Device) -> Part {
     part
 }
 
-/// Where files from a device are saved. This is there only while no file is in the list.
-fn saves(folder: &str) -> Line {
+/// The files that came from a device, or while there are none: where they are saved.
+fn received(device: &Device) -> Vec<Line> {
+    let folder = device.saves.as_str();
+    // The list begins anew with each start of Weave, and the files are still there.
+    if !device.received.is_empty() || !device.arrived.is_empty() || folder.is_empty() {
+        return device.received.clone();
+    }
     // A whole disk has no name.
     let name = std::path::Path::new(folder).file_name();
     let name = name.map_or(folder.into(), |name| name.to_string_lossy());
-    Line {
+    vec![Line {
         icon: "folder".into(),
         press: Press {
             of: folder.into(),
             ..press(w::OPEN, Act::Inside)
         },
         ..line(&w::file(&name), w::SAVED_HERE, LineKind::Button)
-    }
+    }]
 }
 
 /// One device, everyday.
@@ -695,12 +700,8 @@ fn one(known: &Known, device: &Device) -> Part {
     let said = |title, text: String| {
         let mut part = said(title, text);
         part.copied.clone_from(&device.copied);
-        part.received.clone_from(&device.received);
+        part.received = received(device);
         part.arrived.clone_from(&device.arrived);
-        // The list begins anew with each start of Weave, and the files are still there.
-        if part.received.is_empty() && part.arrived.is_empty() && !device.saves.is_empty() {
-            part.received.push(saves(&device.saves));
-        }
         part.said.picture = known.picture.clone();
         part
     };
