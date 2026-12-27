@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Starts `deskweave-media`, the program that takes or shows the picture. It does not exist yet, so nothing starts.
+//! Starts `deskweave-media`, the program that takes or shows the picture. It does not exist yet, so only a test
+//! has one.
 
 use std::net::UdpSocket;
 
@@ -36,5 +37,25 @@ pub struct Started {
 pub struct NotThere;
 
 pub fn start(_role: Role, _socket: UdpSocket) -> Result<Started, NotThere> {
+    #[cfg(all(unix, debug_assertions))]
+    if std::env::var_os("DESKWEAVE_TEST_MODE").is_some_and(|on| on == "1")
+        && let Some(program) = std::env::var_os("DESKWEAVE_MEDIA_PROGRAM")
+    {
+        return made_up(&program).map_err(|_| NotThere);
+    }
     Err(NotThere)
+}
+
+/// The line is its standard input, in both directions.
+#[cfg(all(unix, debug_assertions))]
+fn made_up(program: &std::ffi::OsStr) -> std::io::Result<Started> {
+    let (ours, theirs) = std::os::unix::net::UnixStream::pair()?;
+    ours.set_nonblocking(true)?;
+    let mut command = std::process::Command::new(program);
+    command.stdin(std::os::fd::OwnedFd::from(theirs));
+    Ok(Started {
+        line: Box::new(tokio::net::UnixStream::from_std(ours)?),
+        socket: Value::Null,
+        process: command.spawn()?,
+    })
 }

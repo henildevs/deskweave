@@ -551,7 +551,10 @@ asks and answers, but has no picture yet. It has two more words, for computers:
 - In the app: "See its screen" on the page of the other computer asks there. The answer counts only half a second after the question is
   drawn, so that nobody says yes to something that has just come up. While somebody sees this screen, every page says who, with "Stop",
   and on the map a small picture of this screen stands in the other one. If the app is the only sign, closing it asks once.
-- After a no, that computer can ask again in a minute, and then twice as long each time, up to an hour.
+- "Stop" means "not now": "Always" is over for that computer, too, and it is asked about again the next time. When the other side
+  closes its view, or the connection is lost, "Always" stays.
+- After a no or a stop, that computer can ask again in a minute, and then twice as long each time, up to an hour. If nobody answered,
+  it is at most five minutes.
 
 ## Leaving features out of the program
 

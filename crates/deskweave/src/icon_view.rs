@@ -40,7 +40,7 @@ pub struct View {
     pub pointer: (&'static str, String),
     /// Who sees this screen, and since when.
     #[cfg(feature = "screen")]
-    pub seen_by: Option<(String, String)>,
+    pub seen_by: Option<(String, Option<String>)>,
     /// The number of each transfer, the name of the device, and whether it comes from there.
     pub moving: Vec<(u64, String, bool)>,
     /// Whether there is a window to open.
@@ -188,7 +188,9 @@ impl View {
         #[cfg(feature = "screen")]
         if let Some((name, since)) = &self.seen_by {
             items.push(Item::text(SEEN, format!("{name} sees this screen")));
-            items.push(Item::text(SINCE, format!("Since {since}")));
+            if let Some(since) = since {
+                items.push(Item::text(SINCE, format!("Since {since}")));
+            }
             items.push(Item::line(LINES_OF_SEEN[0]));
             items.push(Item::button(STOP_SHOWING, "Stop showing it"));
             items.push(Item::line(LINES_OF_SEEN[1]));
@@ -859,7 +861,7 @@ mod tests {
     #[test]
     fn who_sees_this_screen_stands_first_and_can_be_stopped() {
         let mut view = View {
-            seen_by: Some(("MacBook".to_owned(), "10:38".to_owned())),
+            seen_by: Some(("MacBook".to_owned(), Some("10:38".to_owned()))),
             pointer: ("driving", "Desk".to_owned()),
             ..View::default()
         };
@@ -874,6 +876,9 @@ mod tests {
         );
         let ids: std::collections::BTreeSet<i32> = view.menu().iter().map(|item| item.id).collect();
         assert_eq!(ids.len(), view.menu().len());
+        // No time rather than a wrong one.
+        view.seen_by = Some(("MacBook".to_owned(), None));
+        assert_eq!(labels(&view)[..2], [first[0], first[2]]);
         view.seen_by = None;
         assert_eq!(press(&view.menu(), STOP_SHOWING), None);
     }

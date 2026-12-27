@@ -96,7 +96,9 @@ pub struct ScreenNow {
     pub shows: bool,
     /// "asked", "waits", "question", "starts", "on" or "ends".
     pub stage: String,
-    /// The time on the clock here when it was allowed, such as "10:38". With it the sign stands.
+    /// The sign stands: it was allowed here.
+    pub seen: bool,
+    /// Since when, on the clock here, such as "10:38". Not if the time zone cannot be read.
     pub since: Option<String>,
     /// Only the app says that somebody looks, so it has to stay.
     pub leave_open: bool,

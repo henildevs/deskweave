@@ -211,14 +211,21 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "screen-asks",
-        &[ALL, ("Cancel", "Sight stop 7"), SEND, FOLDER, OPEN, FORGET],
+        &[
+            ALL,
+            ("Cancel", "Sight stop 7 mac"),
+            SEND,
+            FOLDER,
+            OPEN,
+            FORGET,
+        ],
     ),
     (
         "screen-question",
         &[
-            ("Once", "Sight once 7"),
-            ("Always", "Sight always 7"),
-            ("No", "Sight no 7"),
+            ("Once", "Sight once 7 mac"),
+            ("Always", "Sight always 7 mac"),
+            ("No", "Sight no 7 mac"),
         ],
     ),
     ("screen-seen", &[ALL, STOP, SEND, FOLDER, OPEN, FORGET]),
@@ -252,7 +259,14 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "screen-looks",
-        &[ALL, ("Close", "Sight stop 7"), SEND, FOLDER, OPEN, FORGET],
+        &[
+            ALL,
+            ("Close", "Sight stop 7 mac"),
+            SEND,
+            FOLDER,
+            OPEN,
+            FORGET,
+        ],
     ),
     (
         "screen-no",
@@ -481,7 +495,7 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
         &[ALL, ("Forget", "ForgetNow mac"), ("Keep it", "Open mac")],
     ),
 ];
-const STOP: (&str, &str) = ("Stop", "Sight stop 7");
+const STOP: (&str, &str) = ("Stop", "Sight stop 7 mac");
 const SETTINGS: &[(&str, &str)] = &[
     ALL,
     ("Change", "Folder "),
@@ -643,7 +657,7 @@ fn escape_goes_back() {
     each(&[(1060, 640), (380, 480)], |c| {
         c.key(Key::Escape);
         let back = match c.view.page {
-            _ if c.name == "screen-question" => vec!["Sight no 7"],
+            _ if c.name == "screen-question" => vec!["Sight no 7 mac"],
             _ if c.name == "screen-leaves" => vec!["Sight stay"],
             Page::Map => vec![],
             Page::Side => vec!["Map "],

@@ -63,9 +63,12 @@ pub fn start(app: &Rc<AppState>, shutdown: &Rc<Notify>, is_test: bool) -> Option
             #[cfg_attr(target_os = "macos", expect(unused_mut))]
             let mut view = view(&app);
             if view.is_none() {
-                app.tray.shown.set(None); // when it is on again, there is a new answer
+                // When it is on again, there is a new answer.
+                let _was = app.tray.shown.take();
                 #[cfg(feature = "screen")]
-                app.screen.sign_changed();
+                if _was.is_some() {
+                    app.screen.sign_changed();
+                }
             }
             #[cfg(not(target_os = "macos"))]
             look_who_is_here(&app, view.as_mut(), away);

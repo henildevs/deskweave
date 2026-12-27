@@ -97,10 +97,18 @@ pub struct Sight {
     /// It sees this screen. Else this computer looks at that one.
     pub shows: bool,
     pub stage: Stage,
-    /// The time on the clock when somebody here said yes.
+    /// The time on the clock when somebody here said yes. Empty: it is not known.
     pub since: String,
     /// No icon says that this screen is seen, so the app has to stay.
     pub leave_open: bool,
+}
+
+impl Sight {
+    /// A press counts only for the session that it was shown for. Each computer counts its own ones.
+    fn press(&self, text: &str, what: &str) -> Press {
+        let of = format!("{what} {} {}", self.number, self.device);
+        on(&of, press(text, Act::Sight))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -552,17 +560,18 @@ impl Known {
         let (title, text, button) = match (it.shows, it.stage) {
             // The question stands over everything.
             (true, Stage::Asks | Stage::Begins) => return Problem::default(),
-            (true, Stage::On) if it.leave_open => {
-                let text = format!("{}\n{}", w::since(&it.since), w::leave_open(name));
-                (w::sees(name), text, w::STOP)
+            (true, Stage::On) => {
+                let since = (!it.since.is_empty()).then(|| w::since(&it.since));
+                let lines = since
+                    .into_iter()
+                    .chain(it.leave_open.then(|| w::leave_open(name)));
+                (w::sees(name), lines.collect::<Vec<_>>().join("\n"), w::STOP)
             }
-            (true, Stage::On) => (w::sees(name), w::since(&it.since), w::STOP),
             (false, Stage::Asks) => (w::is_asking(name), w::HAS_TO_ANSWER.into(), w::CANCEL),
             (false, Stage::Begins) => (w::looks_at(name), w::A_MOMENT.into(), w::CANCEL),
             (false, Stage::On) => (w::looks_at(name), String::new(), w::CLOSE),
         };
-        let stop = on(&format!("stop {}", it.number), press(button, Act::Sight));
-        problem(title, &text, stop)
+        problem(title, &text, it.press(button, "stop"))
     }
     fn question(&self) -> Question {
         let sight = self.sight.as_ref().filter(|it| it.shows);
@@ -570,15 +579,14 @@ impl Known {
             return Question::default();
         };
         // None of them stands out.
-        let answer = |text, word| on(&format!("{word} {}", it.number), press(text, Act::Sight));
         match it.stage {
             Stage::Asks => Question {
                 title: w::wants_to_see(&device.name),
                 text: w::SEES_ALL.into(),
                 presses: vec![
-                    answer(w::ONCE, "once"),
-                    answer(w::ALWAYS, "always"),
-                    answer(w::NO, "no"),
+                    it.press(w::ONCE, "once"),
+                    it.press(w::ALWAYS, "always"),
+                    it.press(w::NO, "no"),
                 ],
             },
             _ if self.leaves && it.leave_open => Question {

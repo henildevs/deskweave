@@ -414,11 +414,11 @@ fn interrupted(all: &Value, device: &Value, now: u64) -> Option<Problem> {
 /// Who looks at a screen, or wants to. What only begins or ends here is said by nobody.
 pub fn sight(status: &Value) -> Option<Sight> {
     let now = &status["now"];
-    let (shows, since) = (now["shows"] == true, text(&now["since"]));
+    let shows = now["shows"] == true;
     let stage = match now["stage"].as_str()? {
         "question" if shows => Stage::Asks,
         // From the yes to the very end, so that nobody looks without a word here.
-        _ if shows && !since.is_empty() => Stage::On,
+        _ if shows && now["seen"] == true => Stage::On,
         "asked" | "waits" if !shows => Stage::Asks,
         "starts" if !shows => Stage::Begins,
         "on" if !shows => Stage::On,
@@ -429,7 +429,7 @@ pub fn sight(status: &Value) -> Option<Sight> {
         device: text(&now["device"]),
         shows,
         stage,
-        since,
+        since: text(&now["since"]),
         leave_open: now["leaveOpen"] == true,
     })
 }

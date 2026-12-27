@@ -3,11 +3,13 @@
 use super::*;
 
 impl Desk {
-    /// `of`: what to do, and mostly the number of the session that it was shown for.
+    /// `of`: what to do, and mostly the session that it was shown for, see `Sight::press`.
     pub(super) fn sight(&mut self, id: &str, of: &str) {
-        let (what, number) = of.split_once(' ').unwrap_or((of, ""));
-        let number = number.parse::<u64>().ok();
-        let args = match (what, number) {
+        let (what, session) = of.split_once(' ').unwrap_or((of, ""));
+        let session = session
+            .split_once(' ')
+            .and_then(|(number, id)| Some((number.parse::<u64>().ok()?, id)));
+        let args = match (what, session) {
             ("stay", _) => return self.leaves = false,
             ("ask", _) => match self.words(id) {
                 Ok((scale, words)) => {
@@ -16,8 +18,8 @@ impl Desk {
                 Err(e) => return self.explain("", &e.to_string()),
             },
             (_, None) => json!({ "do": what, "id": id }),
-            ("once" | "always" | "no", _) if !self.has_read(number) => return,
-            (_, Some(number)) => json!({ "do": what, "number": number }),
+            ("once" | "always" | "no", Some(session)) if !self.has_read(session) => return,
+            (_, Some((number, id))) => json!({ "do": what, "id": id, "number": number }),
         };
         self.ended = None;
         self.press(vec![("screen", args)], |desk, mut said| {
@@ -41,19 +43,21 @@ impl Desk {
     }
 
     /// Who presses just when the question comes has not read it.
-    fn has_read(&self, number: Option<u64>) -> bool {
-        matches!(self.question, Some((of, Some(at))) if Some(of) == number && at.elapsed() >= SEEN)
+    fn has_read(&self, (number, id): (u64, &str)) -> bool {
+        matches!(&self.question, Some((of, device, Some(at)))
+            if *of == number && device == id && at.elapsed() >= SEEN)
     }
 
     /// The service counts from the moment when the question can be read. Called whenever something was drawn.
     pub(super) fn show_question(&mut self) {
         let sight = answers::sight(&self.all["screen"]);
         let asks = sight.filter(|it| it.shows && it.stage == Stage::Asks);
-        let Some(number) = asks.map(|it| it.number) else {
+        let Some((number, id)) = asks.map(|it| (it.number, it.device)) else {
             self.question = None;
             return;
         };
-        if matches!(self.question, Some((of, _)) if of == number) {
+        // Each computer counts its own questions.
+        if matches!(&self.question, Some((of, device, _)) if *of == number && *device == id) {
             return;
         }
         let app = self.app.upgrade();
@@ -61,11 +65,12 @@ impl Desk {
             // It is on its way to the front, and not every desktop says when it is there.
             return later(SEEN, |_| {});
         }
-        self.question = Some((number, None));
-        let steps = vec![("screen", json!({ "do": "shown", "number": number }))];
-        self.press(steps, move |desk, _| {
-            if let Some((of, at)) = &mut desk.question
+        self.question = Some((number, id.clone(), None));
+        let shown = json!({ "do": "shown", "id": id, "number": number });
+        self.press(vec![("screen", shown)], move |desk, _| {
+            if let Some((of, device, at)) = &mut desk.question
                 && *of == number
+                && *device == id
             {
                 *at = Some(Instant::now());
             }
@@ -130,29 +135,31 @@ mod tests {
         let question = shown(&desk).question;
         let presses = question.presses.iter().map(|p| (&*p.text, &*p.of, p.main));
         let three = [
-            ("Once", "once 7", false),
-            ("Always", "always 7", false),
-            ("No", "no 7", false),
+            ("Once", "once 7 b", false),
+            ("Always", "always 7 b", false),
+            ("No", "no 7 b", false),
         ];
         assert!(presses.eq(three), "none stands out");
-        desk.act(Act::Sight, "once 7");
+        desk.act(Act::Sight, "once 7 b");
         assert!(desk.tried.is_empty(), "nobody has seen it yet");
         desk.show_question();
         desk.show_question();
-        let once = ("screen", json!({ "do": "shown", "number": 7 }));
+        let once = ("screen", json!({ "do": "shown", "id": "b", "number": 7 }));
         assert_eq!(desk.tried, [once], "it is said one time");
-        desk.act(Act::Sight, "always 7");
+        desk.act(Act::Sight, "always 7 b");
         assert_eq!(desk.tried.len(), 1, "the service has not heard of it");
         answer(&mut desk, Ok(json!({})));
-        desk.act(Act::Sight, "always 7");
+        desk.act(Act::Sight, "always 7 b");
         assert_eq!(desk.tried.len(), 1, "nobody reads so fast");
-        desk.question = Some((7, Instant::now().checked_sub(SEEN)));
-        desk.act(Act::Sight, "always 6");
+        desk.question = Some((7, "b".into(), Instant::now().checked_sub(SEEN)));
+        desk.act(Act::Sight, "always 6 b");
         assert_eq!(desk.tried.len(), 1, "that was another one");
-        desk.act(Act::Sight, "always 7");
+        desk.act(Act::Sight, "always 7 c");
+        assert_eq!(desk.tried.len(), 1, "that one has the same number");
+        desk.act(Act::Sight, "always 7 b");
         assert_eq!(
             desk.tried[1],
-            ("screen", json!({ "do": "always", "number": 7 }))
+            ("screen", json!({ "do": "always", "id": "b", "number": 7 }))
         );
     }
 
@@ -160,7 +167,10 @@ mod tests {
     #[test]
     fn who_looks_is_always_said_and_one_press_ends_it() {
         for stage in ["starts", "on", "ends"] {
-            let mut desk = with(stage, json!({ "shows": true, "since": "10:38" }));
+            let mut desk = with(
+                stage,
+                json!({ "shows": true, "seen": true, "since": "10:38" }),
+            );
             let id = "b".to_owned();
             for open in [
                 Open::Map,
@@ -186,7 +196,7 @@ mod tests {
                 desk.act(press.act, &press.of);
                 assert_eq!(
                     desk.tried,
-                    [("screen", json!({ "do": "stop", "number": 7 }))]
+                    [("screen", json!({ "do": "stop", "id": "b", "number": 7 }))]
                 );
             }
             desk.open = Open::Map;
@@ -200,12 +210,26 @@ mod tests {
             assert!(seen.len() == 1 && seen[0].id == "b");
         }
         // Neither who is away nor who is forgotten looks without a sign.
-        let mut desk = with("on", json!({ "shows": true, "since": "10:38" }));
+        let mut desk = with(
+            "on",
+            json!({ "shows": true, "seen": true, "since": "10:38" }),
+        );
         desk.open = Open::Device("b".into());
         desk.first()["connected"] = json!(false);
         assert_eq!(shown(&desk).sight.title, w::sees("laptop"));
-        desk.all["devices"] = json!([]);
+        desk.all["devices"] = json!({ "devices": [] });
         assert_eq!(shown(&desk).sight.title, w::sees(""));
+        // Without a time zone there is no time, and the sign stands all the same.
+        let mut desk = with(
+            "on",
+            json!({ "shows": true, "seen": true, "leaveOpen": true }),
+        );
+        desk.open = Open::Map;
+        let sign = shown(&desk).sight;
+        assert_eq!(
+            (sign.title, sign.text),
+            (w::sees("laptop").into(), w::leave_open("laptop").into())
+        );
         // It has not begun, so nothing says that it has.
         let desk = with("starts", json!({ "shows": true }));
         assert_eq!(shown(&desk).sight.title, "");
@@ -264,6 +288,9 @@ mod tests {
         for (why, shows, is_told) in [
             ("closed", false, false),
             ("stopped", false, true),
+            ("no_answer", false, true),
+            ("no_answer", true, false),
+            ("no_view", false, true),
             ("stopped", true, false),
             ("no", true, false),
             ("nothing_to_show", true, true),
@@ -278,7 +305,7 @@ mod tests {
     /// Without an icon the app is the sign: closing it asks once, and then ends the picture.
     #[test]
     fn closing_the_sign_asks_once() {
-        let sign = json!({ "shows": true, "since": "10:38", "leaveOpen": true });
+        let sign = json!({ "shows": true, "seen": true, "since": "10:38", "leaveOpen": true });
         let mut desk = with("on", sign);
         desk.open = Open::Map;
         assert!(shown(&desk).sight.text.contains(&w::leave_open("laptop")));
@@ -297,7 +324,10 @@ mod tests {
             !desk.leaves && !desk.asks_to_stay(),
             "nobody looks any more"
         );
-        let mut desk = with("on", json!({ "shows": true, "since": "10:38" }));
+        let mut desk = with(
+            "on",
+            json!({ "shows": true, "seen": true, "since": "10:38" }),
+        );
         assert!(!desk.asks_to_stay(), "the icon says it");
     }
 

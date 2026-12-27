@@ -158,7 +158,7 @@ struct Desk {
     #[cfg(target_os = "linux")]
     listener: Option<drag::Listener>,
     /// The question that is on the screen, and since when the service knows it.
-    question: Option<(u64, Option<Instant>)>,
+    question: Option<(u64, String, Option<Instant>)>,
     /// How the last look at a screen ended, for the page of the other computer.
     ended: Option<Value>,
     /// Somebody wants to close the app, which has to stay.

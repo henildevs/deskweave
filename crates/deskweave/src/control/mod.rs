@@ -123,6 +123,8 @@ fn start_watching(req: &ipc::Request, app: &AppState) -> Result<(Rc<()>, Rc<Noti
     let front = Rc::new(Notify::new());
     if is_window {
         *app.window.borrow_mut() = Rc::downgrade(&front);
+        #[cfg(feature = "screen")]
+        app.screen.sign_changed();
         #[cfg(feature = "icon")]
         app.tray.is_in_front.set(false);
     }

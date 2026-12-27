@@ -149,7 +149,8 @@ pub enum KvmEvent {
 /// For the picture of a screen, `screen/mod.rs`.
 #[cfg(feature = "screen")]
 pub enum ScreenEvent {
-    Packet(String, Packet),
+    /// From this device, on this link.
+    Packet(String, u64, Packet),
     /// This device has a new link, or none any more, or is not paired any more.
     Link(String),
 }
@@ -1232,7 +1233,7 @@ impl Registry {
             }
             #[cfg(feature = "screen")]
             packet::TYPE_SCREEN_LOOK | packet::TYPE_SCREEN_SHOW => {
-                self.tell_screen(ScreenEvent::Packet(device_id.to_owned(), pkt));
+                self.tell_screen(ScreenEvent::Packet(device_id.to_owned(), link_id, pkt));
             }
             _ => {}
         }

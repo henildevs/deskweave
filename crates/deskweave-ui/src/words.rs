@@ -986,6 +986,10 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             "It was stopped there, or the connection broke off.",
         ),
         "image_failed" => ("A copied image did not arrive", "Copy it once more."),
+        "asks_again" => (
+            "“Always” could not be saved",
+            "After a restart it asks again. Is the disk full?",
+        ),
         "not_saved" => (
             "This could not be saved",
             "After a restart it is as before. Is the disk full?",
@@ -1146,7 +1150,11 @@ pub fn ended(
         }
         _ if shows => return None,
         "closed" => return None,
-        "no" => return Some((format!("{it} said no"), ask_again(again.unwrap_or(60)))),
+        "no" => return Some((format!("{it} said no"), ask_again(again))),
+        "no_answer" => return Some((format!("Nobody at {it} answered"), ask_again(again))),
+        "stopped" if again.is_some() => {
+            return Some((format!("{it} stopped it"), ask_again(again)));
+        }
         "permission" if is_mac => (MACOS_FIRST.into(), MACOS_THERE),
         "permission" => (format!("The desktop of {it} did not allow it"), ""),
         "stopped" => (format!("{it} does not show it any more"), ""),
@@ -1164,6 +1172,7 @@ pub fn ended(
             concat!("Open ", name!(), " there, then try again."),
         ),
         "nothing_to_show" => (format!("{it} cannot show its screen"), ""),
+        "no_view" => ("This computer cannot show the picture".into(), ""),
         "silent" => (
             format!("{it} does not answer"),
             "Look whether it is awake and in the same network.",
@@ -1187,8 +1196,8 @@ const MACOS_HERE: &str = concat!(
     name!(),
     " under Screen Recording. macOS asks again about once a month."
 );
-fn ask_again(seconds: u64) -> String {
-    match seconds.div_ceil(60) {
+fn ask_again(seconds: Option<u64>) -> String {
+    match seconds.unwrap_or(60).div_ceil(60) {
         0 | 1 => "You can ask again in a minute.".into(),
         minutes @ 2..60 => format!("You can ask again in {minutes} minutes."),
         _ => "You can ask again in an hour.".into(),
