@@ -25,13 +25,14 @@ async fn ask(title: &str, folder: bool) -> zbus::Result<Vec<PathBuf>> {
     Ok(uris.iter().filter_map(|uri| path(uri)).collect())
 }
 
-/// Shows a file or folder in the folder it is in. `then` hears if that did not work, and whether it is
-/// there.
+/// Shows a file or folder in the folder it is in, or `inside`: what is in this folder. `then` hears if that did not
+/// work, and whether it is there.
 #[cfg(target_os = "linux")]
-pub fn reveal(path: PathBuf, then: impl FnOnce(bool) + Send + 'static) {
-    let show = async |path: &PathBuf| {
-        let file = zbus::zvariant::Fd::from(std::os::fd::OwnedFd::from(std::fs::File::open(path)?));
-        let answer = portal("OpenURI", "OpenDirectory", file, Default::default()).await?;
+pub fn reveal(path: PathBuf, inside: bool, then: impl FnOnce(bool) + Send + 'static) {
+    let method = if inside { "OpenFile" } else { "OpenDirectory" };
+    let show = async move |path: &PathBuf| {
+        let file = zbus::zvariant::Fd::from(std::os::fd::OwnedFd::from(open(path, inside)?));
+        let answer = portal("OpenURI", method, file, Default::default()).await?;
         // 1: the user closed something.
         match answer.0 {
             0 | 1 => Ok(()),
@@ -40,9 +41,23 @@ pub fn reveal(path: PathBuf, then: impl FnOnce(bool) + Send + 'static) {
     };
     std::thread::spawn(move || {
         if zbus::block_on(show(&path)).is_err() {
-            then(path.exists());
+            then(is_there(&path, inside));
         }
     });
+}
+
+/// For the desktop. "OpenFile" would hand anything to the program for it, so `inside` gives nothing but a folder.
+#[cfg(target_os = "linux")]
+fn open(path: &std::path::Path, inside: bool) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let only = if inside { libc::O_DIRECTORY } else { 0 };
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).custom_flags(only).open(path)
+}
+
+/// Something else in the place of a folder is not the folder.
+pub fn is_there(path: &std::path::Path, inside: bool) -> bool {
+    if inside { path.is_dir() } else { path.exists() }
 }
 
 /// Asks `org.freedesktop.portal.*` and waits for what the user does.
@@ -139,13 +154,27 @@ pub fn choose(title: &'static str, folder: bool, then: impl FnOnce(Chosen) + Sen
 }
 
 #[cfg(target_os = "macos")]
-pub fn reveal(path: PathBuf, then: impl FnOnce(bool) + Send + 'static) {
+pub fn reveal(path: PathBuf, inside: bool, then: impl FnOnce(bool) + Send + 'static) {
     use objc2_foundation::{NSArray, NSString, NSURL};
-    if !path.exists() {
+    // The Finder looks through a link only when it opens it.
+    let real = if inside {
+        path.canonicalize()
+    } else {
+        Ok(path)
+    };
+    let Some(path) = real.ok().filter(|path| is_there(path, inside)) else {
         return then(false);
-    }
-    let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+    };
+    let name = NSString::from_str(&path.to_string_lossy());
     let space = objc2_app_kit::NSWorkspace::sharedWorkspace();
+    // A program is a folder, too, and to open it would start it. So that is only shown in the folder it is in.
+    if inside && !space.isFilePackageAtPath(&name) {
+        if !space.selectFile_inFileViewerRootedAtPath(None, &name) {
+            then(true);
+        }
+        return;
+    }
+    let url = NSURL::fileURLWithPath(&name);
     space.activateFileViewerSelectingURLs(&NSArray::from_slice(&[&*url]));
 }
 
@@ -167,5 +196,79 @@ mod tests {
         ] {
             assert_eq!(path(bad), None, "{bad}");
         }
+    }
+
+    /// The desktop is not asked here: it would show what it gets.
+    #[test]
+    fn only_a_folder_is_opened() {
+        let file = std::env::current_exe().expect("a path");
+        let folder = file.parent().expect("a folder");
+        assert!(open(folder, true).is_ok() && is_there(folder, true));
+        assert!(open(&file, true).is_err() && !is_there(&file, true));
+        assert!(open(&file, false).is_ok() && is_there(&file, false));
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::{fs, process::Command, thread::sleep, time::Duration};
+
+    /// Also behind a link. This opens the Finder.
+    #[test]
+    fn a_folder_is_opened_and_a_program_is_not_started() {
+        let at = std::env::temp_dir().join(format!("deskweave-shows-{}", std::process::id()));
+        let (app, link, mark) = (at.join("One.app"), at.join("la"), at.join("mark"));
+        let inner = app.join("Contents/MacOS");
+        fs::create_dir_all(&inner).expect("a folder");
+        let about = "<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>one</string>\
+            <key>CFBundleIdentifier</key><string>deskweave.shows.one</string>\
+            <key>CFBundlePackageType</key><string>APPL</string></dict></plist>";
+        fs::write(app.join("Contents/Info.plist"), about).expect("written");
+        let program = inner.join("one");
+        fs::write(
+            &program,
+            format!("#!/bin/sh\necho x >> '{}'\n", mark.display()),
+        )
+        .expect("written");
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("a program");
+        symlink(&app, &link).expect("a link");
+
+        let folder = at.join("files that came");
+        fs::create_dir(&folder).expect("a folder");
+        for path in [&folder, &app, &link] {
+            reveal(path.clone(), true, |_| panic!("the Finder did not come"));
+        }
+        // No folder, and nothing at all.
+        for path in [program, at.join("not there")] {
+            let (tell, hear) = std::sync::mpsc::channel();
+            reveal(path, true, move |is_there| {
+                tell.send(is_there).expect("we wait")
+            });
+            assert_eq!(hear.recv(), Ok(false));
+        }
+        sleep(Duration::from_secs(5));
+        assert!(!mark.exists(), "it was started");
+
+        // It is a program that can be started.
+        assert!(
+            Command::new("open")
+                .arg(&app)
+                .status()
+                .expect("open")
+                .success()
+        );
+        let limit = std::time::Instant::now() + Duration::from_secs(30);
+        let read = || fs::read_to_string(&mark).unwrap_or_default();
+        while !read().ends_with('\n') {
+            assert!(
+                std::time::Instant::now() < limit,
+                "it does not start at all"
+            );
+            sleep(Duration::from_millis(100));
+        }
+        assert_eq!(read(), "x\n");
+        fs::remove_dir_all(&at).expect("removed");
     }
 }

@@ -12,6 +12,7 @@
   does that only while another device is connected.
 - After a break that neither computer noticed, they find each other within 2 minutes, or within 10 if it took longer than half an hour. Before, they
   mostly stayed apart.
+- The pen for the name and the colour of a computer is there also while that computer is not connected, or while Weave is turned off for now.
 
 **Files say when they are there**
 
@@ -29,6 +30,8 @@
 - If that folder is not there any more, "Show in folder" says so.
 - A folder also arrives when a file in it is only in a cloud drive and takes minutes to fetch. Before, the other computer gave up after 30 seconds, and the
   folder was missing. Only the computer that sends needs this version for that.
+- The page of a device names the folder where files from it are saved, and "Open" shows what is in it. This is there while the list of files from it is empty: the list
+  begins anew with each start of Weave. Before, the page said nothing then.
 - When a computer goes in the middle of a file, you hear first that the file did not arrive, and then that the computer is not here any more. Before, it was
   often the other way round.
 - When the connection breaks off, for example because a laptop was closed, the missing files go on by themselves once the other computer is back, for up
