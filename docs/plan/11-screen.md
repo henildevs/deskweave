@@ -89,7 +89,7 @@ This is the border between 11a and 11b. One line of JSON for each message, at mo
 
 | To media | Example |
 |---|---|
-| the first line, `show` | `{"do":"show","always":false,"socket":...}` |
+| the first line, `show` | `{"do":"show","always":true,"token":"...","socket":...}`. `token`: what the desktop gave the last time; only with `always`, and left out if there is none |
 | the first line, `view` | `{"do":"view","name":"MacBook","colour":"coral","scale":1.5,"dark":true,"words":{...},"socket":...}`. `dark`: what the app shows itself at that moment; without it light |
 | The other end. Before it nothing is captured and nobody is let in | `{"do":"peer","address":"192.0.2.7","port":1720,"key":"<base64>","version":1}` |
 | Stop | `{"do":"stop"}` |
@@ -100,7 +100,8 @@ This is the border between 11a and 11b. One line of JSON for each message, at mo
 | Both ends know each other | `{"say":"connected"}` |
 | The desktop or macOS asks the person, or has its answer. While it asks, S3 holds | `{"say":"desktop","asks":true}` |
 | `show`: the first picture leaves. `view`: it is drawn | `{"say":"drawing"}` |
-| It is over | `{"say":"ended","why":"closed"}`, or `stopped`, `silent`, `refused`, `display_gone`, `nothing_to_show`, `permission`, `broken`, `version` |
+| What the desktop wants to see the next time; only from `show` with `always`, after its answer and before the first picture. Saved in place of the old one, beside "always" of this computer. Empty: there is none. At most 4096 bytes of printable ASCII | `{"say":"token","token":"..."}` |
+| It is over. `stopped` from `show`: somebody stopped it in the desktop, which is the same as "Stop" here. `permission`: a no to the desktop, which waits as a no here | `{"say":"ended","why":"closed"}`, or `stopped`, `silent`, `refused`, `display_gone`, `nothing_to_show`, `permission`, `broken`, `version` |
 
 - **The words**, each `{"width":212,"height":28,"dots":"<base64>"}` with 4 bits for a dot, row by row, each row filled up to a whole byte: `name`, `looking`, `full_screen`, `close`, `leave`, `silent`,
   `slow`, `weak`, `desktop_asks`, `waiting`. 0 is nothing, 15 is the full colour of the letters. `media` picks that colour. At most 2000 x 200 dots each. The service hands them on as they are, if they have room on the line; `media` checks them.

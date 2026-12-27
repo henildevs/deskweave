@@ -1156,7 +1156,10 @@ pub fn ended(
             return Some((format!("{it} stopped it"), ask_again(again)));
         }
         "permission" if is_mac => (MACOS_FIRST.into(), MACOS_THERE),
-        "permission" => (format!("The desktop of {it} did not allow it"), ""),
+        "permission" => {
+            let title = format!("The desktop of {it} did not allow it");
+            return Some((title, again.map(|_| ask_again(again)).unwrap_or_default()));
+        }
         "stopped" => (format!("{it} does not show it any more"), ""),
         "locked" => (
             format!("{it} is locked"),

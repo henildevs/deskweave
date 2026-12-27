@@ -80,6 +80,9 @@ pub enum ToMedia {
     Show {
         /// Nobody was asked this time.
         always: bool,
+        /// What the desktop gave for this computer the last time, so that it does not ask again. Only with `always`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<String>,
         /// How the program gets the socket. Only `start.rs` and the program know what stands here.
         socket: Value,
     },
@@ -114,6 +117,8 @@ pub enum FromMedia {
     Connected,
     /// The desktop or macOS asks the person, or has its answer.
     Desktop { asks: bool },
+    /// What the desktop wants to see the next time, in place of the last one. Empty: nothing. In no log.
+    Token { token: String },
     /// `show`: the first picture leaves. `view`: it is drawn.
     Drawing,
     /// One of [`ENDS`].
@@ -131,11 +136,19 @@ impl FromMedia {
             "desktop" => Self::Desktop {
                 asks: line["asks"].as_bool()?,
             },
+            "token" => Self::Token {
+                token: text("token").filter(|token| is_token(token))?,
+            },
             "drawing" => Self::Drawing,
             "ended" => Self::Ended { why: text("why")? },
             _ => return None,
         })
     }
+}
+
+/// It goes into a file and back to the desktop, and nobody else reads it.
+fn is_token(text: &str) -> bool {
+    text.len() <= 4096 && text.bytes().all(|b| (b' '..=b'~').contains(&b))
 }
 
 pub fn base64(bytes: &[u8]) -> String {
@@ -198,6 +211,8 @@ mod tests {
             r#"{"say":"key","key":"QUJD"}"#,
             r#"{"say":"connected"}"#,
             r#"{"say":"desktop","asks":true}"#,
+            r#"{"say":"token","token":"a b~"}"#,
+            r#"{"say":"token","token":""}"#,
             r#"{"say":"drawing"}"#,
             r#"{"say":"ended","why":"closed"}"#,
         ] {
@@ -212,6 +227,10 @@ mod tests {
             r#"{"say":"hello"}"#,
             r#"{"say":"key"}"#,
             r#"{"say":"desktop","asks":1}"#,
+            r#"{"say":"token"}"#,
+            r#"{"say":"token","token":"a\nb"}"#,
+            r#"{"say":"token","token":"ä"}"#,
+            &format!(r#"{{"say":"token","token":"{}"}}"#, "a".repeat(4097)),
         ] {
             assert_eq!(FromMedia::read(wrong.as_bytes()), None, "{wrong}");
         }

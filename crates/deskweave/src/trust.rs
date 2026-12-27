@@ -16,6 +16,16 @@ use crate::few::FewMap;
 use crate::saving::{self, Saving, Turn};
 use crate::{features, fsutil, identity, packet, tls};
 
+/// Whoever has it could take pictures of this screen without a question, so it is in no log.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Token(pub String);
+
+impl std::fmt::Debug for Token {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a token")
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct TrustedDevice {
     pub device_id: String,
@@ -47,8 +57,8 @@ pub struct TrustedDevice {
     /// in a record of an older version: there somebody may have chosen.
     pub follows: bool,
     /// It sees this screen without a question. Only beside the right [`features::SCREEN_LOOK`], and only from the answer
-    /// "Always" to a question.
-    pub always_sees: bool,
+    /// "Always" to a question. The text is what the desktop gave, so that it does not ask either, or empty.
+    pub always_sees: Option<Token>,
 }
 
 impl TrustedDevice {
@@ -92,8 +102,8 @@ struct TrustRecord<'a> {
     last_seen: Option<i64>,
     #[serde(rename = "placeFollows")]
     follows: bool,
-    #[serde(rename = "alwaysSees", skip_serializing_if = "std::ops::Not::not")]
-    always_sees: bool,
+    #[serde(rename = "alwaysSees", skip_serializing_if = "Option::is_none")]
+    always_sees: Option<&'a str>,
 }
 
 pub struct TrustStore {
@@ -217,7 +227,7 @@ impl TrustStore {
                 own_keys: rec["ownKeys"] == true,
                 last_seen: rec["lastSeen"].as_i64(),
                 follows: rec["placeFollows"] == true,
-                always_sees: rec["alwaysSees"] == true,
+                always_sees: (rec["alwaysSees"].as_str()).map(|token| Token(token.to_owned())),
                 device_id: device_id.clone(),
             };
             devices.insert(device_id, device);
@@ -283,7 +293,9 @@ impl TrustStore {
         let stays = |id: &String| !ids.contains(&id.as_str());
         device.allow.get_or_insert_default().retain(stays);
         // Who allows it again is asked again.
-        device.always_sees &= !ids.contains(&features::SCREEN_LOOK);
+        device
+            .always_sees
+            .take_if(|_| ids.contains(&features::SCREEN_LOOK));
         if let Some(asked) = self.asked.get_mut(device_id) {
             asked.retain(stays);
         }
@@ -295,10 +307,20 @@ impl TrustStore {
     #[cfg(feature = "screen")]
     pub fn set_always(&mut self, device_id: &str, on: bool) -> Option<Saving> {
         let device = self.devices.get_mut(device_id)?;
-        if device.always_sees == on {
+        if device.always_sees.is_some() == on {
             return None;
         }
-        device.always_sees = on;
+        device.always_sees = on.then(Token::default);
+        let device = self.devices.get(device_id)?;
+        Some(self.write(device, Turn::First))
+    }
+
+    /// What the desktop gave for the next time. It lives as long as "always". `None`: there is nothing to write.
+    #[cfg(feature = "screen")]
+    pub fn set_token(&mut self, device_id: &str, token: String) -> Option<Saving> {
+        let device = self.devices.get_mut(device_id)?;
+        let old = device.always_sees.as_mut().filter(|old| old.0 != token)?;
+        old.0 = token;
         let device = self.devices.get(device_id)?;
         Some(self.write(device, Turn::First))
     }
@@ -386,7 +408,7 @@ impl TrustStore {
             own_keys: dev.own_keys,
             last_seen: dev.last_seen,
             follows: dev.follows,
-            always_sees: dev.always_sees,
+            always_sees: dev.always_sees.as_ref().map(|token| &*token.0),
         };
         serde_json::to_vec_pretty(&rec).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }
@@ -439,7 +461,7 @@ pub(crate) mod tests {
             own_keys: true,
             last_seen: None,
             follows: false,
-            always_sees: false,
+            always_sees: None,
         }
     }
 
@@ -494,7 +516,7 @@ pub(crate) mod tests {
                 own_keys: true,
                 last_seen: Some(1797865999),
                 follows: true,
-                always_sees: true,
+                always_sees: Some(Token("abc".to_owned())),
             })
             .wait()
             .expect("save");
@@ -535,7 +557,9 @@ pub(crate) mod tests {
             (Some("plum"), Some("sky"))
         );
         assert_eq!(dev.own_colour.map(|own| own.picked), Some(true));
-        assert!(dev.follows && dev.always_sees);
+        assert!(dev.follows);
+        assert_eq!(dev.always_sees, Some(Token("abc".to_owned())));
+        assert!(!format!("{dev:?}").contains("abc"), "it is in no log");
 
         let saved = fs::read_to_string(&file_path).expect("read");
         let again = reloaded.encoded(dev).expect("JSON");
@@ -707,18 +731,22 @@ pub(crate) mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let mut store = TrustStore::load(tmp.path()).expect("load");
         let mut laptop = device("a", &[features::SCREEN_LOOK, features::SCREEN_SHOW]);
-        laptop.always_sees = true;
+        laptop.always_sees = Some(Token("abc".to_owned()));
         store.keep(laptop).wait().expect("save");
         for (id, stays) in [
             (features::SCREEN_SHOW, true),
             (features::SCREEN_LOOK, false),
         ] {
             store.set_allowed("a", &[id], false).expect("save");
-            assert_eq!(store.get("a").map(|d| d.always_sees), Some(stays), "{id}");
+            assert_eq!(
+                store.get("a").map(|d| d.always_sees.is_some()),
+                Some(stays),
+                "{id}"
+            );
         }
         let ids = [features::SCREEN_LOOK];
         store.set_allowed("a", &ids, true).expect("save");
-        assert_eq!(store.get("a").map(|d| d.always_sees), Some(false));
+        assert_eq!(store.get("a").map(|d| d.always_sees.is_some()), Some(false));
     }
 
     #[test]

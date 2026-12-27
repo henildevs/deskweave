@@ -497,7 +497,7 @@ programs exchange it by UDP, and here they only learn of each other. Only with t
 | `show` | `asking` | `version` | At once, and always: it is up to somebody here, or to "always" |
 | `show` | `yes` | `port`, `key` | The program here waits at this UDP port of the address of the link |
 | `look` | `key` | `port`, `key` | The same of the other program. Before this no picture is taken |
-| `show` | `no` | `why`, [`again`] | There will be none. `again`: so many seconds nobody is asked. Also with `end`, after `stopped`. More than an hour counts as one |
+| `show` | `no` | `why`, [`again`] | There will be none. `again`: so many seconds nobody is asked. Also with `end`, after `stopped` and `permission`. More than an hour counts as one |
 | both | `end` | `why` | It is over |
 
 ```json
@@ -526,7 +526,7 @@ programs exchange it by UDP, and here they only learn of each other. Only with t
 | From `yes` to the connection of the two programs | `10 s` |
 | From there to the first picture | `15 s`, then `nothing_to_show` |
 | A question of the desktop or of macOS, which does not count for that | `60 s`, then `permission` |
-| After a no, and after a stop where the screen is seen | `60 s`, and twice as long each time, at most `1 h`. An hour after that, or with a yes, it begins anew |
+| After a no, also to the desktop there, and after a stop where the screen is seen | `60 s`, and twice as long each time, at most `1 h`. An hour after that, or with a yes, it begins anew |
 | After a question that nobody answered | the same, at most `5 min` |
 | After a question that ended in another way | the same from `5 s` on, at most `5 min`, so that nobody can open questions without end |
 

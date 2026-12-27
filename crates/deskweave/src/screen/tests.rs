@@ -466,8 +466,9 @@ on_the_clock! {
         sleep(s(59)).await;
         assert!(t.room.held.get());
         sleep(s(3)).await;
-        assert_eq!(t.sent(), [r#"end "permission""#]);
+        assert_eq!(t.sent(), [r#"end "permission" 60"#]);
         assert!(!t.room.held.get());
+        sleep(s(60)).await;
         // It says yes, and there is no picture. The time in which it asked does not count.
         let mut program = t.is_seen(6).await;
         for asks in [true, false] {
@@ -477,6 +478,63 @@ on_the_clock! {
         }
         sleep(s(3)).await;
         assert_eq!(t.sent(), [r#"end "nothing_to_show""#]);
+    }
+}
+
+on_the_clock! {
+    async fn the_desktop_is_asked_once_for_always(t) {
+        let saved = |t: &Table| {
+            let registry = t.registry.borrow();
+            registry.trust.get(LAPTOP).expect("paired").always_sees.clone()
+        };
+        // With "Once" nothing is saved, and a token there is a mistake.
+        let mut program = t.is_seen(1).await;
+        program.says(r#"{"say":"token","token":"abc"}"#).await;
+        assert_eq!((t.sent(), saved(&t)), (vec![r#"end "broken""#.to_owned()], None));
+        sleep(s(2)).await;
+
+        t.is_asked(2).await;
+        t.reads(2).await;
+        drop(t.screen.answer(LAPTOP, 2, &Answer::Always).expect("a question"));
+        let mut hears = json!({ "do": "show", "always": true, "socket": "the socket" });
+        for (number, token) in [(2, "abc"), (3, "def"), (4, ""), (5, "ghi")] {
+            if number > 2 {
+                t.is_asked(number).await;
+            }
+            let mut program = t.program();
+            assert_eq!(program.hears().await, hears);
+            program.names_its_key().await;
+            t.looks(json!({ "do": "key", "number": number, "port": 1740, "key": KEY })).await;
+            program.says(r#"{"say":"connected"}"#).await;
+            program.says(&json!({ "say": "token", "token": token }).to_string()).await;
+            assert_eq!(saved(&t).expect("always").0, token);
+            hears["token"] = json!(token);
+            if token.is_empty() {
+                hears.as_object_mut().expect("an object").remove("token");
+            }
+            if number < 5 {
+                t.looks(json!({ "do": "end", "number": number, "why": "closed" })).await;
+            } else {
+                // Stopped in the desktop is stopped here: "Always" is over, and the token with it.
+                t.sent();
+                program.says(r#"{"say":"ended","why":"stopped"}"#).await;
+                assert_eq!((t.sent(), saved(&t)), (vec![r#"end "stopped" 60"#.to_owned()], None));
+            }
+            sleep(s(2)).await;
+        }
+    }
+}
+
+on_the_clock! {
+    async fn a_no_to_the_desktop_is_a_no(t) {
+        drop(t.registry.borrow_mut().trust.set_always(LAPTOP, true));
+        t.is_asked(1).await;
+        t.program().says(r#"{"say":"ended","why":"permission"}"#).await;
+        sleep(s(2)).await;
+        t.is_asked(2).await;
+        let no = [r#"no "permission" 60"#, r#"no "permission" 58"#];
+        assert_eq!(t.sent(), ["asking", no[0], no[1]]);
+        assert!(t.programs.borrow().is_empty(), "the desktop is not asked again");
     }
 }
 
@@ -661,7 +719,7 @@ on_the_clock! {
             let wait = if number == 2 { 60 } else { wait };
             let saving = t.screen.stop_session(LAPTOP, number);
             saving.expect("no always").wait().expect("saved");
-            assert!(!t.registry.borrow().trust.get(LAPTOP).expect("paired").always_sees);
+            assert!(!t.registry.borrow().trust.get(LAPTOP).expect("paired").always_sees.is_some());
             assert_eq!(t.sent(), ["asking".to_owned(), format!("no \"stopped\" {wait}")]);
             sleep(s(2)).await;
             t.is_asked(number + 10).await;
@@ -697,7 +755,7 @@ on_the_clock! {
             change(&mut t);
             // The task has not heard of it.
             assert_eq!(why(t.screen.answer(LAPTOP, 1, &Answer::Always)), "over");
-            assert!(!t.registry.borrow().trust.get(LAPTOP).expect("paired").always_sees);
+            assert!(!t.registry.borrow().trust.get(LAPTOP).expect("paired").always_sees.is_some());
             pause(&t.registry.borrow(), false);
             drop(t.registry.borrow_mut().trust.set_allowed(LAPTOP, &BOTH, true));
             if t.registry.borrow().has_link(LAPTOP) {
@@ -936,6 +994,7 @@ async fn stop_works_within_a_second() {
                 .get(LAPTOP)
                 .expect("paired")
                 .always_sees
+                .is_some()
         );
     };
     LocalSet::new().run_until(test).await;

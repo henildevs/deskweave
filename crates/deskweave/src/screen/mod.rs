@@ -158,7 +158,7 @@ struct Session {
 struct Rest {
     until: Instant,
     time: Duration,
-    /// "no", "stopped" or "no_answer".
+    /// "no", "stopped", "permission" or "no_answer".
     why: &'static str,
 }
 
@@ -297,6 +297,7 @@ impl State {
         let (why, least, longest) = match why {
             "no" => ("no", AFTER_NO, LONGEST_REST),
             "stopped" => ("stopped", AFTER_NO, LONGEST_REST),
+            "permission" => ("permission", AFTER_NO, LONGEST_REST),
             "no_answer" => ("no_answer", AFTER_NO, LONGEST_AFTER_END),
             _ => ("no_answer", AFTER_END, LONGEST_AFTER_END),
         };
@@ -551,7 +552,8 @@ impl Screen {
         if version == 0 {
             return no("broken", None);
         }
-        session.always = (self.registry.borrow().trust.get(device)).is_some_and(|d| d.always_sees);
+        session.always =
+            (self.registry.borrow().trust.get(device)).is_some_and(|d| d.always_sees.is_some());
         if !session.always {
             session.stage = Stage::Question { shown: None };
         }
@@ -678,10 +680,14 @@ impl Screen {
                 words,
                 socket,
             },
-            None => ToMedia::Show {
-                always: session.always,
-                socket,
-            },
+            None => {
+                let token = device.always_sees.as_ref().filter(|_| session.always);
+                ToMedia::Show {
+                    always: session.always,
+                    token: token.map(|t| t.0.clone()).filter(|t| !t.is_empty()),
+                    socket,
+                }
+            }
         };
         let (media, program) = media::tie(self, session.own, started);
         media.tell(first);
@@ -741,12 +747,28 @@ impl Screen {
                     self.let_go();
                 }
             }
+            (
+                FromMedia::Token { token },
+                Stage::On {
+                    asks: false,
+                    drawn: false,
+                },
+            ) if session.shows && session.always => {
+                // Without it the desktop asks once more. The answer to write it to is gone since long.
+                drop((self.registry.borrow_mut().trust).set_token(&session.device, token));
+            }
             (FromMedia::Drawing, Stage::On { .. }) => {
                 let (asks, drawn) = (false, true);
                 session.go(Stage::On { asks, drawn }, None);
                 if session.shows {
                     self.let_go();
                 }
+            }
+            // Somebody has stopped it in the desktop, and means the same as with our "Stop".
+            (FromMedia::Ended { why }, _) if session.shows && why == "stopped" => {
+                let (device, number) = (session.device.clone(), session.number);
+                drop(state);
+                drop(self.stop_session(&device, number));
             }
             (FromMedia::Ended { why }, _) => {
                 drop(state);
@@ -849,7 +871,8 @@ impl Screen {
         }
         info!("screen: the session with {} is over: {why}", session.device);
         let is_asked = session.shows && session.is_asked();
-        if is_asked && !session.seen {
+        // "permission": a no as well, only to the desktop. "Always" must not bring its question up again and again.
+        if is_asked && !session.seen || session.shows && why == "permission" {
             state.rest(&session.device, why);
         }
         if tell {
