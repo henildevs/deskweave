@@ -488,6 +488,8 @@ pub(crate) mod tests {
         assert!(dev.follows);
 
         let saved = fs::read_to_string(&file_path).expect("read");
+        let again = reloaded.encoded(dev).expect("JSON");
+        assert_eq!(String::from_utf8(again), Ok(saved.clone()));
         for other in ["\"fd00::1\"", "\"10.0.0.7:1716\"", "5", "null"] {
             fs::write(&file_path, saved.replace("\"10.0.0.7\"", other)).expect("write");
             let store = TrustStore::load(tmp.path()).expect("reload");
