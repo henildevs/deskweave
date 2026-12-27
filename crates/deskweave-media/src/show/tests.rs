@@ -61,7 +61,7 @@ async fn against<F: Future<Output = ()>>(
             .expect("the right key");
         view(stream, way.connection.clone()).await;
         std::future::pending::<()>().await;
-        way.close(End::Closed).await
+        way.close(End::Closed, None).await
     };
     tokio::select! {
         end = timeout(Duration::from_secs(60), session) => end.expect("it ends"),
@@ -158,7 +158,7 @@ async fn the_reason_of_the_screen_goes_to_both() {
     let heard = std::cell::Cell::new(None);
     let view = async |_stream: SendStream, connection: Connection| {
         if let quinn::ConnectionError::ApplicationClosed(said) = connection.closed().await {
-            heard.set(Some(End::from_number(said.error_code.into())));
+            heard.set(Some(End::from_show(said.error_code.into())));
         }
     };
     let end = against(|| Err(End::NothingToShow), view).await;

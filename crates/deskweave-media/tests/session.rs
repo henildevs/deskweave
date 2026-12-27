@@ -367,6 +367,32 @@ async fn when_the_cable_is_pulled_the_picture_is_old_and_then_it_ends() {
     );
 }
 
+/// The first packets with it get lost, as on a weak Wi-Fi.
+#[tokio::test]
+async fn a_lost_goodbye_is_said_again() {
+    for stopped in [Role::Show, Role::View] {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (mut show, mut view) = both("scrolling", &folder).await;
+        let net = Net::between(show.port, view.port, None);
+        introduce(&mut show, &mut view, net.port).await;
+        are_connected(&mut show, &mut view).await;
+        view.sees("some pictures", 20 * SECOND, |seen| seen.len() >= 5)
+            .await;
+        let (one, other) = match stopped {
+            Role::Show => (&mut show, &mut view),
+            Role::View => (&mut view, &mut show),
+        };
+        net.is_cut.store(true, Ordering::Relaxed);
+        one.tell(&ToMedia::Stop).await;
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        net.is_cut.store(false, Ordering::Relaxed);
+        let begin = Instant::now();
+        assert_eq!(other.ends().await, "stopped");
+        assert!(begin.elapsed() < SECOND, "{:?}", begin.elapsed());
+        one.is_gone_within(SECOND).await;
+    }
+}
+
 /// S10: bytes come all the time, though no picture is complete for long.
 #[tokio::test]
 async fn a_large_picture_on_a_slow_way_is_no_silence() {
