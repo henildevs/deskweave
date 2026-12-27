@@ -288,9 +288,9 @@ fn a_change_while_a_link_starts_is_not_lost() {
     );
 }
 
-/// The device whose link was closed is called once. One that is back is not.
+/// The device whose link was closed is called, and again if it does not come. One that is back is not.
 #[test]
-fn the_device_is_called_once_after_a_change() {
+fn the_device_is_called_after_a_change_until_it_is_back() {
     let ear = UdpSocket::bind(("127.0.0.1", 0)).expect("bind");
     ear.set_read_timeout(Some(Duration::from_millis(2500)))
         .expect("timeout");
@@ -315,7 +315,9 @@ fn the_device_is_called_once_after_a_change() {
         wait >= Duration::from_millis(1100),
         "a phone needs the pause: {wait:?}"
     );
-    assert!(!hears(), "once");
+    // Who has not noticed yet that the link ended does not listen to that.
+    assert!(hears() || hears(), "once more");
+    assert!(!hears(), "and then not soon");
 
     peer.connect_again(&d);
     // The daemon calls 1.1 s after the change. On a slow computer the device can be back later than
@@ -370,6 +372,21 @@ fn a_lost_device_is_called_more_than_once() {
     assert_eq!(calls_within(17, &ear), 3);
 }
 
+/// It can say so only once, and just then a firewall there keeps our own call waiting.
+#[test]
+fn a_lost_device_that_says_where_it_is_during_our_call_is_heard() {
+    let (d, mut peer, ear) = lost_device();
+    let _waiting = next_call(&d, &mut peer, &ear);
+    let there = TcpListener::bind(("127.0.0.1", 0)).expect("listen");
+    there.set_nonblocking(true).expect("nonblocking");
+    let port = there.local_addr().expect("address").port();
+    let announcement = packet::encode(&Packet::udp_announcement(ID, "One", port));
+    let udp = UdpSocket::bind(("127.0.0.1", 0)).expect("bind");
+    let sent = udp.send_to(&announcement, ("127.0.0.1", d.udp_port));
+    sent.expect("send");
+    wait_until("a call to where it is", || there.accept().is_ok());
+}
+
 /// It may have closed it for new lists, and calls by itself then.
 #[test]
 fn a_device_that_closed_its_link_goes_first() {
@@ -401,17 +418,7 @@ fn a_device_that_drops_each_link_is_not_called_in_a_storm() {
 #[test]
 fn a_call_to_the_last_address_does_not_say_whom_it_is_for() {
     let (d, mut peer, ear) = lost_device();
-    let address = ear.local_addr().expect("address");
-    let there = TcpListener::bind(address).expect("listen");
-    there.set_nonblocking(true).expect("nonblocking");
-    peer.connect_again(&d);
-    lose(&peer);
-    let mut call = None;
-    common::wait_for("a call", Duration::from_secs(20), || {
-        call = there.accept().ok();
-        call.is_some()
-    });
-    let (stream, _) = call.expect("a call");
+    let stream = next_call(&d, &mut peer, &ear);
     stream.set_nonblocking(false).expect("blocking");
     let mut said = String::new();
     std::io::BufReader::new(stream)
@@ -450,6 +457,7 @@ fn lost_device() -> (DaemonGuard, RawLinkPeer, UdpSocket) {
     ear.set_read_timeout(Some(Duration::from_secs(3)))
         .expect("timeout");
     let d = DaemonGuard::start(DaemonOptions {
+        udp_port: common::free_udp_port().to_string(),
         discovery_targets: ear.local_addr().expect("address").to_string(),
         ..DaemonOptions::default()
     });
@@ -459,6 +467,20 @@ fn lost_device() -> (DaemonGuard, RawLinkPeer, UdpSocket) {
     lose(&peer);
     assert!((0..3).any(|_| ear.recv(&mut [0; 8192]).is_ok()), "a call");
     (d, peer, ear)
+}
+
+/// It is lost once more, and this is our connection to it. That waits for as long as the stream is kept, up to 5 s.
+fn next_call(d: &DaemonGuard, peer: &mut RawLinkPeer, ear: &UdpSocket) -> std::net::TcpStream {
+    let there = TcpListener::bind(ear.local_addr().expect("address")).expect("listen");
+    there.set_nonblocking(true).expect("nonblocking");
+    peer.connect_again(d);
+    lose(peer);
+    let mut call = None;
+    common::wait_for("a call", Duration::from_secs(20), || {
+        call = there.accept().ok();
+        call.is_some()
+    });
+    call.expect("a call").0
 }
 
 fn lose(peer: &RawLinkPeer) {
