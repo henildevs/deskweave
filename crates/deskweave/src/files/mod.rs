@@ -1000,6 +1000,7 @@ impl Files {
                 peer_ip,
                 packet,
                 at,
+                is_awaited,
             } => {
                 let body = &packet.body;
                 if packet.packet_type == packet::TYPE_SHARE_UPDATE {
@@ -1009,7 +1010,7 @@ impl Files {
                     || packet.payload_transfer_info.is_some()
                     || body.contains_key("filename")
                 {
-                    self.add_file(&device_id, peer_ip, &packet, at);
+                    self.add_file(&device_id, peer_ip, &packet, at, is_awaited);
                 } else if let Some(text) = packet.body_str("text") {
                     self.add_text(&device_id, text);
                 } else if let Some(url) = packet.body_str("url") {
@@ -1124,13 +1125,14 @@ impl Files {
         true
     }
 
-    fn waits_for_answers(&self, device: &str) -> bool {
-        let registry = self.ctx.registry.borrow();
-        let device = registry.devices.get(device);
-        device.is_some_and(|d| d.outgoing_capabilities.contains(packet::TYPE_SAVED))
-    }
-
-    fn add_file(self: &Rc<Self>, device: &str, peer_ip: IpAddr, packet: &Packet, at: Instant) {
+    fn add_file(
+        self: &Rc<Self>,
+        device: &str,
+        peer_ip: IpAddr,
+        packet: &Packet,
+        at: Instant,
+        is_awaited: bool,
+    ) {
         let Some(guard) = self.guard(In) else {
             return;
         };
@@ -1152,7 +1154,7 @@ impl Files {
         let name = name.map(|name| name::clean_name(name, false));
         let name = name.unwrap_or_else(|| packet::now_millis().to_string());
         let (files, bytes) = (number_of_files(packet), total_bytes(packet));
-        let is_awaited = is_folder || self.waits_for_answers(device);
+        let is_awaited = is_folder || is_awaited;
         // Without a connection its sender would never hear that it was refused, and call it sent.
         let is_empty = has_no_connection(size, is_awaited, port);
         let goes_on = |s: &&mut Stopped| {
