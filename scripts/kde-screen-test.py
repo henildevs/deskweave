@@ -20,7 +20,7 @@ def window():
     def draw(_area, cairo, *_):
         cairo.set_source_rgb(0.9, 0.9, 0.8)
         cairo.paint()
-        cairo.set_source_rgb(1, 0, 1)
+        cairo.set_source_rgb(1, 0, 128 / 255)
         cairo.rectangle(*at)
         cairo.fill()
 

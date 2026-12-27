@@ -16,7 +16,7 @@ DISPLAYS = "org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig", 
 def rectangle(x, y, width, height):
     js(f"""(() => {{
         globalThis.box ??= (() => {{ const b = new imports.gi.St.Widget(); Main.uiGroup.add_child(b); return b; }})();
-        box.set_position({x}, {y + 60}); box.set_size({width}, {height}); box.style = 'background-color: #ff00ff'; return 1; }})()""")
+        box.set_position({x}, {y + 60}); box.set_size({width}, {height}); box.style = 'background-color: #ff0080'; return 1; }})()""")
 
 
 def sign():

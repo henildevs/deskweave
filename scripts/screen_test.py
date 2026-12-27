@@ -84,6 +84,15 @@ def screen(answer, rectangle, sign, lock, rounds, beside=True):
         check("nobody fetches the picture: the desktop draws no more", comes(lambda: not draws(), 2.5))
         rectangle(30, 30, 90 + i, 50)  # both changes are in the next picture
         check("a change during a pause arrives after it", look.says(f"secret {(90 + i) * 50}", 6), look.lines[-3:])
+    for i in range(rounds):
+        for late, what in (400, "two changes before a fetch both count"), (1500, "a picture that is fetched too late comes again"):
+            rectangle(30, 30, 100 + i, 50)
+            look.shows((100 + i) * 50)
+            look.order(f"late {late}")
+            rectangle(200, 30, 110 + i, 50)
+            time.sleep(0.15)
+            rectangle(200, 200, 120 + i, 50)
+            check(what, look.shows((120 + i) * 50), look.lines[-3:])
     # GNOME shows its sign for five seconds at least.
     time.sleep(max(0, look.since + 8 - time.monotonic()))
     check("the desktop shows its sign", sign())
