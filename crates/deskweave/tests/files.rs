@@ -1379,6 +1379,26 @@ fn only_silence_ends_a_transfer() {
     assert_eq!(computer.wait_for("failed")["error"], error);
 }
 
+/// The sender may count a folder before its first byte, but not for ever.
+#[test]
+fn only_a_folder_may_be_silent_for_longer_at_first() {
+    let computer = Computer::start(&[SHORT_LIMIT, ("DESKWEAVE_FILES_FOLDER_WAIT_MS", "5000")]);
+    let other = computer.device(0);
+    for is_folder in [false, true] {
+        let start = Instant::now();
+        match is_folder {
+            false => other.announce("silent", 10),
+            true => other.announce_folder("silent", json!({}), -1),
+        }
+        let _silent = other.accept();
+        wait_until("it has failed", || {
+            let all = computer.transfers();
+            all.len() == 1 + usize::from(is_folder) && all[0]["state"] == "failed"
+        });
+        assert_eq!(start.elapsed() >= Duration::from_secs(5), is_folder);
+    }
+}
+
 #[test]
 fn only_the_ports_for_files_are_called() {
     let computer = Computer::start(&[]);
@@ -3854,6 +3874,24 @@ fn a_sender_that_stood_still_goes_on_or_says_so() {
     }
 }
 
+/// To a device that cannot be asked for the rest. `wait_for_failure` compares the reason, which the app has words for.
+#[cfg(unix)]
+#[test]
+fn a_sender_that_stood_still_names_the_reason() {
+    let computer = Computer::sending(&FROM_A_CLOUD);
+    let other = computer.device(0);
+    let folder = many_files(&computer.daemon.tmp.path().join("cloud"), 1, b"1");
+    let id = computer.send(&other.peer.id, &[folder]);
+    let mut stream = other.fetch(&other.share_number(0));
+    stream.0.read_exact(&mut [0]).expect("a sign of life");
+    signal(&computer.daemon, "-STOP");
+    thread::sleep(Duration::from_secs(4));
+    drop(stream);
+    signal(&computer.daemon, "-CONT");
+    let error = computer.wait_for_failure(id);
+    assert!(error.contains("took too long to read this here"), "{error}");
+}
+
 #[test]
 fn a_file_ends_before_a_slow_one_is_there() {
     let computer = Computer::sending(&FROM_A_CLOUD);
@@ -4903,9 +4941,10 @@ fn a_question_waits_for_the_old_try() {
     assert_eq!(answer_to(&mut other.asks((8, 0), 1, "c")), Answer::No);
 }
 
+/// The sender counts it once more behind the answer, and that may take longer than the limit for silence.
 #[test]
 fn a_folder_begins_again_as_a_whole() {
-    let computer = Computer::start(&[]);
+    let computer = Computer::start(&[("DESKWEAVE_PAYLOAD_TIMEOUT_MS", "3000")]);
     let other = computer.one_that_asks(0);
     let body = |is_question: bool| {
         json!({ "name": "photos", "entries": 1, "bytes": 1, "numberOfFiles": 1, "job": 7, "place": 0,
@@ -4919,6 +4958,7 @@ fn a_folder_begins_again_as_a_whole() {
     other.send(packet::TYPE_FOLDER, body(true), Some(-1));
     let mut stream = other.accept();
     assert_eq!(answer_to(&mut stream), Answer::GoOn);
+    thread::sleep(Duration::from_secs(4));
     let all = [file("x", b"1", 0), b"E".to_vec()].concat();
     stream.write_all(&all).expect("all of it");
     stream.conn.send_close_notify();
