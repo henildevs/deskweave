@@ -47,6 +47,7 @@ const CAPS_LOCK: u16 = 58;
 const D: u16 = 32;
 const CONTROL: u16 = 29;
 const LEFT: u16 = 272;
+const RIGHT: u32 = 273;
 
 type Log = Arc<Mutex<Vec<String>>>;
 
@@ -393,6 +394,16 @@ struct Desk {
     _tmp: TempDir,
 }
 
+/// Weave and the desktop go on again, also when a test fails while they stand still.
+struct GoOn<'a>(&'a Desk);
+
+impl Drop for GoOn<'_> {
+    fn drop(&mut self) {
+        self.0.sway.signal("CONT");
+        self.0.daemon.signal("-CONT");
+    }
+}
+
 impl Desk {
     /// The program is on the output that has the focus.
     fn new(config: &str) -> Self {
@@ -426,7 +437,16 @@ impl Desk {
         let qh = queue.handle();
         conn.display().get_registry(&qh, ());
         let mut program = Program::default();
-        queue.roundtrip(&mut program).expect("what there is");
+        // Else a sway that stands still would hold the test for ever.
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let done = queue.roundtrip(&mut program);
+            let _ = tell.send((queue, program, done));
+        });
+        let (mut queue, mut program, done) = told
+            .recv_timeout(Duration::from_secs(20))
+            .expect("sway stands still");
+        done.expect("what there is");
         let compositor = program.compositor.as_ref().expect("wl_compositor");
         let surface = compositor.create_surface(&qh, ());
         let shell = program.shell.as_ref().expect("xdg_wm_base");
@@ -766,6 +786,32 @@ impl Desk {
         let mut got = self.until("key 32 Released");
         got.retain(is_used);
         got
+    }
+
+    /// These buttons are pressed in the program, before anybody lets them go.
+    fn are_there(&self, buttons: &[u32], what: &str) {
+        let log = self.log.lock().expect("log");
+        for button in buttons {
+            let button = format!("button {button} ");
+            let last = log.iter().rfind(|l| l.starts_with(&button));
+            let is_pressed = last.is_some_and(|l| l.ends_with("Pressed"));
+            assert!(is_pressed, "{what}: {log:?}");
+        }
+    }
+
+    /// Both buttons were pressed once in the program, and let go.
+    fn are_both_clicked(&mut self, what: &str) {
+        let got = self.used(&["both", "are", "pressed", "and let go"]);
+        for button in ["button 272", "button 273"] {
+            let its: Vec<_> = got.iter().filter(|l| l.starts_with(button)).collect();
+            let pressed = its.iter().filter(|l| l.ends_with("Pressed")).count();
+            assert_eq!(pressed, 1, "{what}: {got:?}");
+            // Some versions say that it is let go before it is pressed, too.
+            assert!(
+                its.last().is_some_and(|l| l.ends_with("Released")),
+                "{what}: {got:?}"
+            );
+        }
     }
 
     fn is_home(&mut self) {
@@ -1740,41 +1786,189 @@ fn sway_two_edges_can_be_clicked_and_lead_somewhere_afterwards() {
     }
 }
 
-/// The second is pressed before we have read of the first, and both are let go by then.
+/// The second is pressed before we have read of the first. Both are let go by then, or held for longer than the strip is open.
 #[test]
 fn sway_two_buttons_at_an_edge_are_both_let_go() {
-    const RIGHT: u32 = 0x111;
     let Some(_guard) = alone("sway_two_buttons") else {
         return;
     };
     let mut desk = Desk::new(ONE);
     desk.place("right");
+    let mut time = 0;
     for round in 0..rounds() {
-        desk.move_to(900, 300);
-        // A push here is over by then, and the strip is closed.
-        std::thread::sleep(Duration::from_millis(1200));
-        desk.move_to(1279, 300);
-        desk.log.lock().expect("log").clear();
-        for state in [
-            wl_pointer::ButtonState::Pressed,
-            wl_pointer::ButtonState::Released,
+        // How many ms apart the mouse says they are, and how many µs the second is sent later: some get in between when we
+        // read the first and when the desktop hears of it.
+        for (apart, later, held) in [
+            (0, 0, 0),
+            (0, 0, 700),
+            (1, 0, 700),
+            (1, 150, 50),
+            (1, 300, 50),
         ] {
-            for button in [LEFT.into(), RIGHT] {
-                desk.mouse.button(0, button, state);
+            desk.move_to(900, 300);
+            // A push here is over by then, and the strip is closed.
+            std::thread::sleep(Duration::from_millis(1200));
+            desk.move_to(1279, 300);
+            desk.log.lock().expect("log").clear();
+            time += 10_000;
+            for (i, button) in (0..).zip([LEFT.into(), RIGHT]) {
+                let pressed = wl_pointer::ButtonState::Pressed;
+                desk.mouse.button(time + i * apart, button, pressed);
+                desk.mouse.frame();
+                if later > 0 {
+                    desk.conn.flush().expect("sway");
+                    std::thread::sleep(Duration::from_micros(later));
+                }
+            }
+            if held > 0 {
+                desk.sent();
+                std::thread::sleep(Duration::from_millis(held));
+                // There the first lets the pointer go alone, and one that comes right after it is let go at once.
+                let is_alone = later > 0 && version().contains("labwc");
+                let there = if is_alone { 1 } else { 2 };
+                desk.are_there(
+                    &[LEFT.into(), RIGHT][..there],
+                    &format!("{apart} ms, {later} µs, held {held}, round {round}"),
+                );
+            }
+            let mut buttons = [LEFT.into(), RIGHT];
+            buttons.rotate_left(round % 2);
+            for button in buttons {
+                let released = wl_pointer::ButtonState::Released;
+                desk.mouse.button(time + 5000, button, released);
                 desk.mouse.frame();
             }
+            desk.sent();
+            desk.are_both_clicked(&format!(
+                "{apart} ms, {later} µs, held {held}, round {round}"
+            ));
         }
-        desk.sent();
-        let got = desk.used(&["both", "are", "pressed", "and let go"]);
-        for button in ["button 272", "button 273"] {
-            let its: Vec<_> = got.iter().filter(|l| l.starts_with(button)).collect();
-            let pressed = its.iter().filter(|l| l.ends_with("Pressed")).count();
-            assert_eq!(pressed, 1, "round {round}: {got:?}");
-            // Some versions say that it is let go before it is pressed, too.
-            assert!(
-                its.last().is_some_and(|l| l.ends_with("Released")),
-                "round {round}: {got:?}"
-            );
+    }
+}
+
+/// Weave and the desktop stand still by turns, so it does not depend on how quick they are: the desktop has all the clicks before
+/// it hears of ours, and the second button is up again before Weave hears that the pointer has gone.
+#[test]
+fn sway_a_button_that_is_up_again_does_not_stay_pressed() {
+    let Some(_guard) = alone("sway_a_button_that_is_up_again") else {
+        return;
+    };
+    let mut desk = Desk::new(ONE);
+    desk.place("right");
+    let left = u32::from(LEFT);
+    let pressed = |button| (button, wl_pointer::ButtonState::Pressed);
+    let released = |button| (button, wl_pointer::ButtonState::Released);
+    let mut time = 0;
+    for round in 0..rounds() {
+        // What comes while the desktop stands still, what before Weave goes on, and what at the end.
+        for (what, meanwhile, late, after) in [
+            (
+                "both held",
+                vec![pressed(RIGHT)],
+                vec![],
+                vec![released(left), released(RIGHT)],
+            ),
+            (
+                "the second is up again",
+                vec![pressed(RIGHT)],
+                vec![released(RIGHT)],
+                vec![released(left)],
+            ),
+            (
+                "a click, then the other",
+                vec![released(left), pressed(RIGHT)],
+                vec![released(RIGHT)],
+                vec![],
+            ),
+        ] {
+            let what = format!("{what}, round {round}");
+            desk.move_to(900, 300);
+            // A push here is over by then, and the strip is closed.
+            std::thread::sleep(Duration::from_millis(1200));
+            desk.move_to(1279, 300);
+            desk.status();
+            desk.log.lock().expect("log").clear();
+            let mut send = |clicks: Vec<(u32, wl_pointer::ButtonState)>| {
+                for (button, state) in clicks {
+                    time += 1;
+                    desk.mouse.button(time, button, state);
+                    desk.mouse.frame();
+                }
+                desk.conn.flush().expect("sway");
+                std::thread::sleep(Duration::from_millis(30));
+            };
+            let go_on = GoOn(&desk);
+            desk.daemon.signal("-STOP");
+            send(vec![pressed(left)]);
+            desk.sway.signal("STOP");
+            send(meanwhile);
+            desk.daemon.signal("-CONT");
+            std::thread::sleep(Duration::from_millis(30));
+            desk.daemon.signal("-STOP");
+            desk.sway.signal("CONT");
+            std::thread::sleep(Duration::from_millis(30));
+            send(late);
+            drop(go_on);
+            std::thread::sleep(Duration::from_millis(100));
+            let there = desk.log.lock().expect("log").clone();
+            for button in [left, RIGHT] {
+                let pressed = format!("button {button} Pressed");
+                assert!(there.contains(&pressed), "{what}: {there:?}");
+            }
+            send(after);
+            desk.are_both_clicked(&what);
+        }
+    }
+}
+
+/// While it is held, the keyboard is on the strip from the touch on. The click ends that.
+#[test]
+fn sway_a_click_with_the_key_that_is_needed_to_cross_arrives() {
+    let Some(_guard) = alone("sway_a_click_with_the_key") else {
+        return;
+    };
+    let mut desk = Desk::with(ONE, json!({"crossModifier": "control"}));
+    desk.place("right");
+    let want = ["button 272 Pressed", "button 272 Released"];
+    for round in 0..rounds() {
+        // How many ms after the touch, and how many µs later the second button, if any.
+        for (after, second) in [
+            (0, None),
+            (30, None),
+            (30, Some(0)),
+            (30, Some(150)),
+            (30, Some(300)),
+        ] {
+            let what = format!("{after} ms after the touch, {second:?}, round {round}");
+            desk.move_to(1200, 300);
+            std::thread::sleep(Duration::from_millis(1200));
+            desk.type_key(CONTROL, true);
+            desk.log.lock().expect("log").clear();
+            desk.move_to(1279, 300);
+            std::thread::sleep(Duration::from_millis(after));
+            let send = |button: u32, state| {
+                desk.mouse.button(0, button, state);
+                desk.mouse.frame();
+                desk.conn.flush().expect("sway");
+            };
+            let pressed = wl_pointer::ButtonState::Pressed;
+            send(LEFT.into(), pressed);
+            if let Some(later) = second {
+                std::thread::sleep(Duration::from_micros(later));
+                send(RIGHT, pressed);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            let released = wl_pointer::ButtonState::Released;
+            send(LEFT.into(), released);
+            if second.is_some() {
+                send(RIGHT, released);
+            }
+            desk.type_key(CONTROL, false);
+            if second.is_some() {
+                desk.are_both_clicked(&what);
+            } else {
+                assert_eq!(desk.used(&want), want, "{what}");
+            }
         }
     }
 }
@@ -1799,6 +1993,22 @@ fn sway_the_other_computer_can_click_at_an_edge_too() {
         let want = ["button 272 Pressed", "button 272 Released"];
         assert_eq!(desk.used(&want), want, "round {round}");
         assert_eq!(desk.status()["state"], "driven", "round {round}: a hand");
+        // Two at once, and longer than the strip is open. It is closed again by now, and the pointer gets into it.
+        std::thread::sleep(Duration::from_millis(600));
+        let body = json!({"route": desk.route, "moveSeq": 2, "dx": -40.0, "dy": 0.0});
+        desk.send(packet::TYPE_KVM_MOVE, body);
+        let body = json!({"route": desk.route, "moveSeq": 3, "dx": 3000.0, "dy": 0.0});
+        desk.send(packet::TYPE_KVM_MOVE, body);
+        desk.status();
+        let both = |pressed: bool| {
+            [u32::from(LEFT), RIGHT]
+                .map(|code| json!({"button": {"code": code, "pressed": pressed}}))
+        };
+        desk.events(&both(true));
+        std::thread::sleep(Duration::from_millis(700));
+        desk.are_there(&[LEFT.into(), RIGHT], &format!("both, round {round}"));
+        desk.events(&both(false));
+        desk.are_both_clicked(&format!("both, round {round}"));
         desk.send(packet::TYPE_KVM_LEAVE, json!({"route": desk.route}));
         std::thread::sleep(Duration::from_millis(1200));
     }
