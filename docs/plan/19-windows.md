@@ -555,7 +555,7 @@ A build without a feature has none of its code, calls or crates. The switches, t
 
 **Why the icon has limits of its own:** Windows loads user32, gdi32, shell32, windows.storage and combase for it, 0.7 MB private and 4.4 MB in all. The daemon links to them
 with `/DELAYLOAD`, so they come at the first use, and with the icon off they never come. If it is turned off while the daemon runs, they stay until the next start. The flag that keeps
-libraries to Windows' own folder (`/DEPENDENTLOADFLAG`, 19c1) counts only for the others, so the thread of the icon first tells Windows the same with `SetDefaultDllDirectories`,
+libraries to Windows' own folder (`/DEPENDENTLOADFLAG`, 19c1) counts only for the others, so each program first tells Windows the same with `SetDefaultDllDirectories`. The thread of the icon
 then loads these libraries and looks for the newest functions in them. A call into one that is missing would end the daemon; so it says "no icon in the panel" and goes on without.
 `budget.ps1` lays wrong libraries beside the program and looks which ones were loaded, in both cases. The limit of 2432 KiB is a tenth above the largest run (2220). To open the window the daemon calls `CreateProcessW` itself: Rust's `Command`
 would add 55 KB. The path is quoted and also given on its own, and no handle is passed on.
