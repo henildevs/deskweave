@@ -512,7 +512,7 @@ programs exchange it by UDP, and here they only learn of each other. Only with t
 - **`key`** is a public key in base64, at most `200` letters, made for this one time.
 - **`why`** with `no`: `no`, `no_answer` (nobody answered the question), `closed` (who asks was just here and went again), `stopped`, `busy`, `locked`, `off`, `no_sign`, and what the program says:
   `nothing_to_show`, `permission`, `broken`. With `end`: `closed` (who looks), `stopped` (who is seen, or its service ends), `silent`, `refused`,
-  `display_gone`, `nothing_to_show`, `no_view` (the program of who looks does not start, or the app gave it words that it does not know), `permission`, `no_answer` (to the question of the desktop), `locked`, `hidden` (nobody could see the picture for 30 s), `broken`, `version`, `no_sign`. An unknown one counts as `broken`, and no text of the other computer is shown.
+  `display_gone`, `nothing_to_show`, `no_view` (the program of who looks does not start, or the app gave it words that it does not know), `permission`, `no_answer` (to the question of the desktop), `locked`, `hidden` (nobody could see the picture for 30 s), `locked_home` (the computer of who looks was locked), `broken`, `version`, `no_sign`. An unknown one counts as `broken`, and no text of the other computer is shown.
 - **One session at a time** on a computer, in one direction. Everybody else hears `busy`. If both ask at the same moment, the request
   from the lower device ID stays, and the other one is dropped by both without a word. An `ask` that came on a link that is gone is dropped, too.
 - When the link ends or is replaced, or a right is taken away, the session is over at both sides without a packet.
@@ -544,7 +544,7 @@ stream of its own; the rest goes through one lasting stream each way, which begi
 |---|---|---|
 | `1` part | who is seen | up to `1 MiB`, one part. What is in it: `crates/deskweave-media/src/tiles.rs` |
 | `2` place | who is seen | where the pointer is in the picture: x and y (2 bytes each), or nothing while it is elsewhere |
-| `3` note | who is seen | `1`: the desktop asks, `2`: the network is slow, `3`: the computer is slow, `4`: the display is off to save power, `5`: it is on again |
+| `3` note | who is seen | `1`: the desktop asks, `2`: the network is slow, `3`: the computer is slow, `4`: the display is off to save power, `5`: it is on again, `6`: neither of the two any more (`2` and `3`) |
 | `4` got | who looks | number of a part that has arrived whole (4 bytes) |
 | `5` drawn | who looks | number of the newest picture that the view shows (4 bytes). Those before it count, too |
 | `6` seen | who looks | `1` if somebody can see the view, else `0`. The first message: only with it the two are connected |

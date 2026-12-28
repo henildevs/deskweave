@@ -31,8 +31,8 @@ impl Session {
     }
 
     #[cfg_attr(
-        not(feature = "kvm"),
-        expect(dead_code, reason = "only the mouse asks")
+        not(any(feature = "kvm", feature = "screen")),
+        expect(dead_code, reason = "only the mouse and the look ask")
     )]
     pub fn is(&self, key: &'static str) -> Option<bool> {
         let value = self.0.find(CFString::from_static_string(key))?;

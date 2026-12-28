@@ -953,8 +953,8 @@ fn when_windows_locks_the_capture_ends() {
         });
         let mut source = crate::screen::open(wish(ends)).expect("a screen");
         let why = loop {
-            let what = source.wait().and_then(|new| match new {
-                New::Picture => source.grab().map(|_| ()),
+            let what = source.wait(None).and_then(|new| match new {
+                Some(New::Picture) => source.grab().map(|_| ()),
                 _ => Ok(()),
             });
             match what {
@@ -1018,7 +1018,8 @@ fn the_last_change_wakes_the_program() {
         let mut source = crate::screen::open(wish(Box::new(|_| {}))).expect("a screen");
         let mut both = Both::new();
         loop {
-            assert!(matches!(source.wait().expect("it goes on"), New::Picture));
+            let new = source.wait(None).expect("it goes on");
+            assert!(matches!(new, Some(New::Picture)));
             count.fetch_add(1, SeqCst);
             let (frame, changes) = source.grab().expect("a picture");
             both.coder.offer(Instant::now(), frame, changes);
@@ -1128,7 +1129,8 @@ fn without_a_first_picture_it_ends() {
     };
     let mut screen = open().expect("a capture");
     screen.film.session.Close().expect("closed");
-    while screen.film.pool.TryGetNextFrame().is_ok() {}
+    // One can be on its way.
+    screen.film.pool.Close().expect("closed");
     // A dark display does not end it, however long. The time begins when it is light.
     screen.watch.signal().dark(true);
     assert!(screen.news().expect("news").again.is_none());

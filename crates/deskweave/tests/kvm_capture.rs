@@ -1657,6 +1657,8 @@ fn an_older_weave_moves_the_pointer_as_always() {
         let enter = json!({"edge": "left", "position": 0.5});
         peer.send(&Packet::kvm(packet::TYPE_KVM_ENTER, 1, enter));
         wait_until("it is driven", || status(&daemon)["state"] == "driven");
+        // The display puts the pointer at the edge a moment later.
+        wait_until("it is there", || screen.at().0 < 10);
         let start = screen.at();
         let go = json!({"moveSeq": 1, "dx": 100.0, "dy": 0.0});
         peer.send(&Packet::kvm(packet::TYPE_KVM_MOVE, 1, go));

@@ -73,7 +73,8 @@ pub async fn screen_command(req: &ipc::Request, app: &AppState) -> Result<Value,
 /// What the app hands over for the view, if it has room on the line.
 fn view(scale: &Value, dark: bool, words: &Value) -> Result<View, Refusal> {
     let scale = scale.as_f64().filter(|scale| (0.5..=8.0).contains(scale));
-    let has_room = words.to_string().len() <= MAX_LINE - REST_OF_LINE;
+    let size = serde_json::to_vec(words).map_or(usize::MAX, |line| line.len());
+    let has_room = size <= MAX_LINE - REST_OF_LINE;
     let bad = || {
         let text = "these words cannot be shown".to_owned();
         Refusal(ErrorCode::BadArgs, text, None)
@@ -108,5 +109,9 @@ impl Desk for Here {
             #[cfg(not(feature = "kvm"))]
             let _ = (app, on);
         })
+    }
+
+    fn locked(&self) -> Boxed<()> {
+        crate::task::boxed(crate::screen::locked())
     }
 }

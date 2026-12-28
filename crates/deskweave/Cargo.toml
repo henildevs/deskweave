@@ -48,7 +48,8 @@ icon = [
 # The other screen (plan 11). Not in `full` before it works on all three systems. It asks through the app, which `icon` opens.
 screen = [
     "icon",
-    "windows-sys/Win32_Security", "windows-sys/Win32_System_JobObjects", "windows-sys/Win32_System_SystemInformation", "windows-sys/Win32_System_Threading",
+    "windows-sys/Win32_Security", "windows-sys/Win32_System_JobObjects", "windows-sys/Win32_System_RemoteDesktop", "windows-sys/Win32_System_SystemInformation",
+    "windows-sys/Win32_System_Threading",
 ]
 
 [dependencies]

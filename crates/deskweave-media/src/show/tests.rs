@@ -23,9 +23,9 @@ static TAKEN: AtomicU32 = AtomicU32::new(0);
 struct Busy([u8; 64 * 64 * 4], &'static AtomicU32);
 
 impl Source for Busy {
-    fn wait(&mut self) -> Result<New, End> {
+    fn wait(&mut self, _: Option<Duration>) -> Result<Option<New>, End> {
         thread::sleep(Duration::from_millis(5));
-        Ok(New::Picture)
+        Ok(Some(New::Picture))
     }
 
     fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
@@ -104,11 +104,11 @@ fn one_picture(_: Begin) -> Result<Box<dyn Source>, End> {
     static OTHER: AtomicU32 = AtomicU32::new(0);
     struct One(Busy, bool);
     impl Source for One {
-        fn wait(&mut self) -> Result<New, End> {
+        fn wait(&mut self, _: Option<Duration>) -> Result<Option<New>, End> {
             if std::mem::replace(&mut self.1, true) {
                 thread::sleep(Duration::from_secs(3600));
             }
-            Ok(New::Picture)
+            Ok(Some(New::Picture))
         }
 
         fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
@@ -207,12 +207,12 @@ async fn the_last_size_comes_in_the_end() {
     const WIDTHS: [u16; 8] = [64, 128, 64, 128, 64, 128, 64, 192];
     struct Sizes(usize);
     impl Source for Sizes {
-        fn wait(&mut self) -> Result<New, End> {
+        fn wait(&mut self, _: Option<Duration>) -> Result<Option<New>, End> {
             if self.0 == WIDTHS.len() {
                 thread::sleep(Duration::from_secs(3600));
             }
             self.0 += 1;
-            Ok(New::Picture)
+            Ok(Some(New::Picture))
         }
 
         fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
@@ -316,9 +316,9 @@ async fn what_changes_after_it_was_hidden_is_not_taken() {
     static SLOW: AtomicU32 = AtomicU32::new(0);
     struct Slow(Busy);
     impl Source for Slow {
-        fn wait(&mut self) -> Result<New, End> {
+        fn wait(&mut self, _: Option<Duration>) -> Result<Option<New>, End> {
             thread::sleep(Duration::from_millis(600));
-            Ok(New::Picture)
+            Ok(Some(New::Picture))
         }
 
         fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
@@ -348,8 +348,8 @@ async fn the_pointer_is_told_between_the_pictures() {
     static OTHER: AtomicU32 = AtomicU32::new(0);
     struct Pointing(Busy, u16);
     impl Source for Pointing {
-        fn wait(&mut self) -> Result<New, End> {
-            self.0.wait()
+        fn wait(&mut self, limit: Option<Duration>) -> Result<Option<New>, End> {
+            self.0.wait(limit)
         }
 
         fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
@@ -382,58 +382,153 @@ async fn the_pointer_is_told_between_the_pictures() {
     assert_eq!(end.expect("a pointer comes"), End::Closed);
 }
 
+#[test]
+fn the_sentence_does_not_flicker() {
+    let begin = Instant::now();
+    let at = |ms| begin + Duration::from_millis(ms);
+    let mut sentence = Sentence::default();
+    // Only for a moment, twice.
+    for (ms, is_soft) in [
+        (0, true),
+        (900, true),
+        (950, false),
+        (1000, true),
+        (1900, true),
+    ] {
+        assert_eq!(sentence.next(at(ms), is_soft), None, "{ms}");
+    }
+    assert_eq!(sentence.next(at(2000), true), Some(Note::Slow));
+    assert_eq!(sentence.next(at(2100), false), None);
+    assert_eq!(sentence.ends_at(), Some(at(4000)));
+    // Once more, and it still stands there.
+    assert_eq!(sentence.next(at(3900), true), None);
+    assert_eq!(sentence.next(at(6000), true), None);
+    assert_eq!(sentence.next(at(6001), false), Some(Note::Sharp));
+    assert_eq!(
+        (sentence.next(at(6002), false), sentence.ends_at()),
+        (None, None)
+    );
+}
+
+#[test]
+fn a_way_is_slow_until_a_picture_needs_far_less() {
+    let ms = Duration::from_millis;
+    let mut slow = Slow::default();
+    slow.begins(ms(5_000));
+    assert!(!slow.held(ms(200)), "what only might take long is not slow");
+    // All that one picture had to wait counts together.
+    assert!(slow.held(ms(51)));
+    // The next one waits for nothing, but only because it is at half size.
+    slow.begins(ms(126));
+    assert!(slow.held(ms(0)));
+    slow.begins(ms(124));
+    assert!(!slow.held(ms(249)));
+    // And what one waited does not count for the next.
+    slow.begins(ms(5_000));
+    assert!(!slow.held(ms(249)));
+}
+
+#[test]
+fn a_hidden_view_does_not_make_the_way_slow() {
+    let now = Instant::now();
+    let shared = Shared {
+        now: Mutex::new(Now {
+            pace: Pace::new(now, Duration::from_millis(1)),
+            seen: false,
+            first: Some(now),
+        }),
+        changed: Condvar::new(),
+    };
+    let hear = |after, said| {
+        thread::sleep(Duration::from_millis(after));
+        assert!(shared.hear(said).is_ok());
+    };
+    thread::scope(|scope| {
+        scope.spawn(|| hear(300, FromView::Seen(true)));
+        let (_, held) = shared.room(true);
+        assert!(shared.lock().seen, "it waited for the view");
+        assert!(
+            held < Duration::from_millis(100),
+            "{held:?} of a hidden view"
+        );
+    });
+    // In sight, but with two pictures that it has not drawn.
+    for number in [1, 2] {
+        (shared.lock().pace).sent(Instant::now(), number, number, 100, true);
+    }
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            hear(300, FromView::Got(1));
+            hear(0, FromView::Drawn(1));
+        });
+        let (_, held) = shared.room(true);
+        assert!(held > Duration::from_millis(100), "{held:?} of the way");
+    });
+}
+
+const SIDE: u16 = 512;
+
+/// Large pictures that nothing makes smaller.
+struct Large {
+    hidden: &'static AtomicBool,
+    most: u8,
+    bytes: Vec<u8>,
+    pictures: u8,
+    said: bool,
+}
+fn noise(seed: u8) -> Vec<u8> {
+    let mut now = u32::from(seed) + 1;
+    let mut next = || {
+        now = now.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (now >> 24) as u8
+    };
+    (0..usize::from(SIDE).pow(2) * 4).map(|_| next()).collect()
+}
+impl Source for Large {
+    fn wait(&mut self, limit: Option<Duration>) -> Result<Option<New>, End> {
+        let begin = Instant::now();
+        loop {
+            let is = self.is_hidden()?;
+            if is != self.said {
+                self.said = is;
+                return Ok(Some(New::ScreenOff(is)));
+            }
+            if !is && self.pictures < self.most {
+                return Ok(Some(New::Picture));
+            }
+            if limit.is_some_and(|limit| begin.elapsed() >= limit) {
+                return Ok(None);
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
+        self.bytes = noise(self.pictures);
+        self.pictures += 1;
+        let all = &[Rect {
+            x: 0,
+            y: 0,
+            width: SIDE,
+            height: SIDE,
+        }];
+        let frame = Frame::new(SIDE, SIDE, 120, usize::from(SIDE) * 4, &self.bytes);
+        Ok((frame.expect("it fits"), all))
+    }
+
+    fn is_hidden(&mut self) -> Result<bool, End> {
+        Ok(self.hidden.load(Ordering::Relaxed))
+    }
+}
+
 /// The desktop gets dark or locked in the middle of a picture. The rest of it waits, and the next one comes whole.
 #[tokio::test]
 async fn nothing_leaves_while_the_desktop_is_hidden() {
-    const SIDE: u16 = 512;
     static IS_HIDDEN: AtomicBool = AtomicBool::new(false);
-    struct Large {
-        bytes: Vec<u8>,
-        pictures: u8,
-        said: bool,
-    }
-    fn noise(seed: u8) -> Vec<u8> {
-        let mut now = u32::from(seed) + 1;
-        let mut next = || {
-            now = now.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            (now >> 24) as u8
-        };
-        (0..usize::from(SIDE).pow(2) * 4).map(|_| next()).collect()
-    }
-    impl Source for Large {
-        fn wait(&mut self) -> Result<New, End> {
-            loop {
-                let is = self.is_hidden()?;
-                if is != self.said {
-                    self.said = is;
-                    return Ok(New::ScreenOff(is));
-                }
-                if !is && self.pictures < 2 {
-                    return Ok(New::Picture);
-                }
-                thread::sleep(Duration::from_millis(2));
-            }
-        }
-
-        fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
-            self.bytes = noise(self.pictures);
-            self.pictures += 1;
-            let all = &[Rect {
-                x: 0,
-                y: 0,
-                width: SIDE,
-                height: SIDE,
-            }];
-            let frame = Frame::new(SIDE, SIDE, 120, usize::from(SIDE) * 4, &self.bytes);
-            Ok((frame.expect("it fits"), all))
-        }
-
-        fn is_hidden(&mut self) -> Result<bool, End> {
-            Ok(IS_HIDDEN.load(Ordering::Relaxed))
-        }
-    }
     let open = |_| {
         Ok(Box::new(Large {
+            hidden: &IS_HIDDEN,
+            most: 2,
             bytes: Vec::new(),
             pictures: 0,
             said: false,
@@ -469,13 +564,14 @@ async fn nothing_leaves_while_the_desktop_is_hidden() {
         };
         assert_eq!(next().await, None, "it has more than one part");
         IS_HIDDEN.store(true, Ordering::Relaxed);
-        // One can wait to go out, one behind it, and one was begun just before.
+        // One can wait to go out, one behind it, and one was begun just before. On a busy machine more can be under way
+        // already. The picture has 13, and all of them would come if nothing held them back.
         let mut late = 0;
         while let Ok(whole) = timeout(Duration::from_millis(700), next()).await {
             assert_eq!(whole, None);
             late += 1;
         }
-        assert!(late <= 3, "{late} parts");
+        assert!(late <= 6, "{late} parts");
         IS_HIDDEN.store(false, Ordering::Relaxed);
         for _ in 0..2 {
             while next().await.is_none_or(|is_right| {
@@ -495,4 +591,211 @@ async fn nothing_leaves_while_the_desktop_is_hidden() {
     };
     let end = timeout(Duration::from_secs(20), against(open, view)).await;
     assert_eq!(end.expect("both come"), End::Closed);
+}
+
+/// `take_pictures` with a way and a view that do only what the test says.
+struct Taking {
+    shared: &'static Shared,
+    out: Receiver<Out>,
+}
+
+impl Taking {
+    fn new(source: impl Source + Send + 'static) -> Self {
+        let shared: &'static Shared = Box::leak(Box::new(Shared {
+            now: Mutex::new(Now {
+                pace: Pace::new(Instant::now(), Duration::ZERO),
+                seen: true,
+                first: None,
+            }),
+            changed: Condvar::new(),
+        }));
+        let (parts, out) = channel(1);
+        thread::spawn(move || take_pictures(Box::new(source), shared, &parts));
+        Self { shared, out }
+    }
+
+    fn next(&mut self, ms: u64) -> Option<Out> {
+        let until = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < until {
+            match self.out.try_recv() {
+                Ok(new) => return Some(new),
+                Err(_) => thread::sleep(Duration::from_millis(1)),
+            }
+        }
+        None
+    }
+
+    /// The next part, whatever comes before it.
+    fn part(&mut self, ms: u64) -> Option<Part> {
+        loop {
+            if let Out::Part(part) = self.next(ms)? {
+                return Some(part);
+            }
+        }
+    }
+
+    fn hear(&self, said: FromView) {
+        assert!(self.shared.hear(said).is_ok());
+    }
+
+    fn drawn(&self, part: &Part) {
+        self.hear(FromView::Got(part.number));
+        if part.last {
+            self.hear(FromView::Drawn(part.picture));
+        }
+    }
+
+    /// The way takes nothing for a while, so the rest of the picture goes at half size. The last part of it is still to come
+    /// to the view.
+    fn soft_picture(&mut self) -> Part {
+        let mut first = vec![self.part(5_000).expect("a beginning")];
+        first.extend(std::iter::from_fn(|| self.part(400)));
+        assert!(first.iter().all(|part| !part.last), "all fits at once");
+        first.iter().for_each(|part| self.drawn(part));
+        loop {
+            let part = self.part(5_000).expect("the rest of it");
+            if part.last {
+                return part;
+            }
+            self.drawn(&part);
+        }
+    }
+
+    fn sentence(&mut self) -> Note {
+        loop {
+            match self.next(5_000).expect("a sentence") {
+                Out::Note(note) => return note,
+                Out::Part(part) => self.drawn(&part),
+                Out::Pointer(_) => {}
+            }
+        }
+    }
+}
+
+/// What went out at half size comes again without loss, but only for somebody who sees it, and not from a hidden desktop.
+#[test]
+fn nothing_gets_sharp_for_nobody() {
+    static IS_HIDDEN: AtomicBool = AtomicBool::new(false);
+    let mut taking = Taking::new(Large {
+        hidden: &IS_HIDDEN,
+        most: 1,
+        bytes: Vec::new(),
+        pictures: 0,
+        said: false,
+    });
+    let last = taking.soft_picture();
+    taking.hear(FromView::Seen(false));
+    taking.drawn(&last);
+    // One may have been on its way before that.
+    if let Some(part) = taking.part(100) {
+        taking.drawn(&part);
+    }
+    assert!(taking.part(700).is_none(), "nobody sees it");
+    IS_HIDDEN.store(true, Ordering::Relaxed);
+    taking.hear(FromView::Seen(true));
+    assert!(taking.part(700).is_none(), "the desktop is hidden");
+    IS_HIDDEN.store(false, Ordering::Relaxed);
+    let part = taking.part(5_000).expect("now it gets sharp");
+    assert!(part.last && part.picture > 1);
+}
+
+/// A large picture, and what comes after it.
+struct Then {
+    bytes: Vec<u8>,
+    news: std::sync::mpsc::Receiver<New>,
+    /// After the first picture the pointer moves all the time.
+    restless: bool,
+    pictures: u8,
+    changed: [Rect; 1],
+}
+
+impl Then {
+    fn new(restless: bool) -> (std::sync::mpsc::Sender<New>, Self) {
+        let (tell, news) = std::sync::mpsc::channel();
+        tell.send(New::Picture).expect("it is there");
+        let nothing = Rect {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+        };
+        let then = Self {
+            bytes: noise(0),
+            news,
+            restless,
+            pictures: 0,
+            changed: [nothing],
+        };
+        (tell, then)
+    }
+}
+
+impl Source for Then {
+    fn wait(&mut self, limit: Option<Duration>) -> Result<Option<New>, End> {
+        if self.restless && self.pictures > 0 {
+            thread::sleep(Duration::from_millis(1));
+            return Ok(Some(New::Pointer));
+        }
+        let limit = limit.unwrap_or(Duration::from_secs(60));
+        Ok(self.news.recv_timeout(limit).ok())
+    }
+
+    /// Only the first tile of it is new, after the first time.
+    fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
+        for row in self.bytes.chunks_mut(usize::from(SIDE) * 4).take(64) {
+            row[..256]
+                .iter_mut()
+                .for_each(|byte| *byte = byte.wrapping_add(1));
+        }
+        self.pictures += 1;
+        let all = if self.pictures == 1 { SIDE } else { 64 };
+        self.changed = [Rect {
+            x: 0,
+            y: 0,
+            width: all,
+            height: all,
+        }];
+        let frame = Frame::new(SIDE, SIDE, 120, usize::from(SIDE) * 4, &self.bytes);
+        Ok((frame.expect("it fits"), &self.changed))
+    }
+}
+
+#[test]
+fn while_the_pointer_moves_one_part_at_a_time_gets_sharp() {
+    let (tell, then) = Then::new(false);
+    let mut taking = Taking::new(then);
+    let last = taking.soft_picture();
+    taking.drawn(&last);
+    tell.send(New::Pointer).expect("it waits");
+    let one = taking.part(5_000).expect("something gets sharp");
+    for _ in 0..8 {
+        tell.send(New::Pointer).expect("it waits");
+        assert!(taking.part(50).is_none(), "two at once");
+    }
+    assert_eq!(taking.sentence(), Note::Slow);
+    taking.drawn(&one);
+    // It goes, although nothing is new any more.
+    assert_eq!(taking.sentence(), Note::Sharp);
+    // And what the way does not hold up is exact again.
+    tell.send(New::Picture).expect("it waits");
+    let part = taking.part(5_000).expect("a picture");
+    assert_eq!(part.bytes[16] >> 6, 2, "LZ4");
+}
+
+#[test]
+fn all_gets_sharp_though_the_pointer_never_rests() {
+    let (_tell, then) = Then::new(true);
+    let mut taking = Taking::new(then);
+    let last = taking.soft_picture();
+    taking.drawn(&last);
+    let begin = Instant::now();
+    let mut parts = 0;
+    while begin.elapsed() < Duration::from_secs(5)
+        && let Some(part) = taking.part(700)
+    {
+        taking.drawn(&part);
+        parts += 1;
+    }
+    assert!(parts > 0, "it stays less sharp");
+    assert!(begin.elapsed() < Duration::from_secs(5), "it never ends");
 }

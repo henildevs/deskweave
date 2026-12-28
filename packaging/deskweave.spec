@@ -8,7 +8,7 @@ Version: @VERSION@
 Release: 1
 Summary: @NAME@: your computers and your phone, working as one desk
 License: GPL-3.0-only
-URL: https://github.com/henildevs/deskweave
+URL: https://github.com/withweave/weave
 BuildArch: x86_64
 # By hand: the window loads most of these only while it runs. By the names of the files, which Fedora and
 # openSUSE share.
@@ -33,7 +33,7 @@ cp -a "%{root}/." "%{buildroot}/"
 /usr/bin/deskweave-ui
 /usr/share/applications/deskweave.desktop
 /usr/share/icons/hicolor/512x512/apps/deskweave.png
-/usr/share/metainfo/io.github.henildevs.deskweave.metainfo.xml
+/usr/share/metainfo/io.github.withweave.weave.metainfo.xml
 /usr/share/doc/deskweave
 
 %preun

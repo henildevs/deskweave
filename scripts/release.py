@@ -160,7 +160,7 @@ def self_test():
     assert "    environment: ${{ github.ref == 'refs/heads/main' && 'release' || '' }}\n" in bare["mac"]
     assert re.findall(r"scripts/\S+", bare["mac"]) == ["scripts/mac-app.sh"] and "cargo" not in bare["mac"], "a program beside the key"
     assert "      RELEASED: ${{ github.ref == 'refs/heads/main' }}\n" in bare["mac-try"]
-    here = "github.repository == 'henildevs/deskweave'"  # a fork makes nothing that looks like our release
+    here = "github.repository == 'withweave/weave'"  # a fork makes nothing that looks like our release
     assert f"""    if: >-
       !cancelled() && inputs.draft && github.ref == 'refs/heads/main' && {here}
       && needs.linux-try.result == 'success' && needs.mac-try.result == 'success'

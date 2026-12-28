@@ -1185,6 +1185,7 @@ pub fn ended(
         "forbidden" => ("It was turned off here".into(), ITS_SCREEN_FIRST),
         "paused" => (concat!(name!(), " was off here").into(), CAN_LOOK_AGAIN),
         "hidden" => ("Ended while it was hidden".into(), CAN_LOOK_AGAIN),
+        "locked_home" => ("Ended as this computer was locked".into(), CAN_LOOK_AGAIN),
         "no_sign" => (
             format!(concat!(name!(), " is closed on {}"), it),
             "Open it there, then try again.",
@@ -1260,7 +1261,7 @@ pub fn of_the_view(it: &str) -> [(&'static str, String, String); 11] {
             format!("{it_is} does not answer"),
             format!("This picture is old. It goes on by itself when {within} is back."),
         ),
-        line("slow", "Less sharp, because the Wi-Fi is slow"),
+        line("slow", "Less sharp, because the network is slow"),
         line("weak", &format!("Less sharp, because {within} is busy")),
         (
             "desktop_asks",

@@ -237,6 +237,21 @@ pub async fn create_session(
     }
 }
 
+/// Nobody is started only to answer it.
+fn question(
+    to: &str,
+    path: &str,
+    interface: &str,
+    method: &str,
+    body: &(impl Serialize + DynamicType),
+) -> Result<Message, String> {
+    let question = Message::method_call(path, method).and_then(|m| {
+        let question = m.destination(to)?.interface(interface)?;
+        question.with_flags(Flags::NoAutoStart)?.build(body)
+    });
+    question.map_err(text)
+}
+
 /// Whether it is locked, in the words of the desktop.
 pub async fn ask_lock(
     bus: &mut dbus::Connection,
@@ -249,17 +264,37 @@ pub async fn ask_lock(
     } else {
         (SAVER, SAVER_PATH, SAVER)
     };
-    let question = Message::method_call(path, "GetActive").and_then(|m| {
-        let question = m.destination(to)?.interface(interface)?;
-        question.with_flags(Flags::NoAutoStart)?.build(&())
-    });
-    ask(bus, &question.map_err(|e| e.to_string())?, limit).await
+    let question = question(to, path, interface, "GetActive", &())?;
+    ask(bus, &question, limit).await
 }
 
 /// `None` if nobody can tell.
 pub async fn is_locked(bus: &mut dbus::Connection, is_gnome: bool) -> Option<bool> {
     let answer = ask_lock(bus, is_gnome, Duration::from_secs(1)).await;
     answer.ok()?.body().deserialize().ok()
+}
+
+/// Done when the login service says that this session is locked. A dark screen without a lock is none: the words of the
+/// desktop above do not tell the two apart. `Err`: the bus is gone. `bus`: the one of the system.
+pub async fn until_locked(bus: &mut dbus::Connection) -> Result<(), String> {
+    let (login, properties) = ("org.freedesktop.login1", "org.freedesktop.DBus.Properties");
+    let rule = format!(
+        "type='signal',sender='{login}',interface='{properties}',path_namespace='/org/freedesktop/login1/session'"
+    );
+    let watch = dbus::to_bus("AddMatch", &rule).map_err(text)?;
+    ask(bus, &watch, CALL).await?;
+    loop {
+        // The service runs in no session. This is then the one that the person sees.
+        let path = "/org/freedesktop/login1/session/auto";
+        let hint = ("org.freedesktop.login1.Session", "LockedHint");
+        let answer = ask(bus, &question(login, path, properties, "Get", &hint)?, CALL).await;
+        // Without an answer nobody can tell, until the next change.
+        if answer.is_ok_and(|a| matches!(a.body().deserialize(), Ok(Value::Bool(true)))) {
+            return Ok(());
+        }
+        // Of any session, and anything about it: the answer above is what counts.
+        while (dbus::next(bus).await?.header().member()).is_none_or(|m| m != "PropertiesChanged") {}
+    }
 }
 
 /// The version of this part of the portal. 0: it does not say.
@@ -304,5 +339,79 @@ mod tests {
         sent.expect("write");
         let refused = "the desktop refused: org.freedesktop.DBus.Error.LimitsExceeded";
         assert_eq!(asked.map(|_| ()), Err(refused.to_owned()));
+    }
+
+    #[tokio::test]
+    async fn only_a_real_lock_of_this_session_counts() {
+        use tokio::io::AsyncWriteExt;
+        let (mut connection, mut bus) = dbus::tests::greeted().await;
+        let login = async {
+            let watch = dbus::tests::message(&mut bus).await;
+            assert!(watch.header().member().is_some_and(|m| m == "AddMatch"));
+            assert!(watch.header().interface().is_some_and(|i| i == BUS_NAME));
+            let rule = "type='signal',sender='org.freedesktop.login1',interface='org.freedesktop.DBus.Properties',\
+                        path_namespace='/org/freedesktop/login1/session'";
+            assert_eq!(watch.body().deserialize::<&str>(), Ok(rule));
+            let done = Message::method_return(&watch.header()).expect("a reply");
+            let done = done.sender(BUS_NAME).expect("a sender").build(&());
+            // Locked between the two: it has to ask after it listens.
+            bus.write_all(done.expect("build").data())
+                .await
+                .expect("write");
+            // No login service, a dark screen or another session, and then the lock.
+            for hint in [None, Some(false), Some(true)] {
+                let asked = dbus::tests::message(&mut bus).await;
+                let (path, body) = (asked.header().path().map(ToString::to_string), asked.body());
+                let names = body.deserialize::<(&str, &str)>().expect("two names");
+                assert_eq!(names, ("org.freedesktop.login1.Session", "LockedHint"));
+                let header = asked.header();
+                let to = [
+                    header.destination().map(ToString::to_string),
+                    header.interface().map(ToString::to_string),
+                ];
+                let wanted = ["org.freedesktop.login1", "org.freedesktop.DBus.Properties"];
+                assert_eq!(to, wanted.map(|to| Some(to.to_owned())));
+                assert!(header.primary().flags().contains(Flags::NoAutoStart));
+                assert_eq!(
+                    path.as_deref(),
+                    Some("/org/freedesktop/login1/session/auto")
+                );
+                let answer = match hint {
+                    Some(is) => {
+                        let answer = Message::method_return(&asked.header()).expect("a reply");
+                        answer
+                            .sender(":1.4")
+                            .expect("a sender")
+                            .build(&Value::Bool(is))
+                    }
+                    None => {
+                        let name = "org.freedesktop.DBus.Error.ServiceUnknown";
+                        let answer = Message::error(&asked.header(), name).expect("an error");
+                        answer.sender(BUS_NAME).expect("a sender").build(&"")
+                    }
+                };
+                bus.write_all(answer.expect("build").data())
+                    .await
+                    .expect("write");
+                if hint == Some(true) {
+                    return bus;
+                }
+                // It goes on, and asks only when something has changed.
+                let quiet = dbus::tests::message(&mut bus);
+                let quiet = timeout(Duration::from_millis(50), quiet).await;
+                assert!(quiet.is_err(), "it asks without a reason");
+                let changed = Message::signal(
+                    "/org/freedesktop/login1/session/_32",
+                    "org.freedesktop.DBus.Properties",
+                    "PropertiesChanged",
+                );
+                let changed = changed.expect("a signal").build(&()).expect("build");
+                bus.write_all(changed.data()).await.expect("write");
+            }
+            bus
+        };
+        let both = async { tokio::join!(until_locked(&mut connection), login) };
+        let (locked, _bus) = timeout(dbus::TIMEOUT, both).await.expect("an end");
+        assert_eq!(locked, Ok(()));
     }
 }

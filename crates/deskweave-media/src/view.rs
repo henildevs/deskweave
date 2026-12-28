@@ -444,10 +444,20 @@ impl App {
         Ok(())
     }
 
+    fn look_for_display(&mut self, now: Instant) {
+        if self.answers.count {
+            let is_on = self.window().is_some_and(|w| w.current_monitor().is_some());
+            self.answers.is_on_display(is_on, now);
+        }
+    }
+
     /// Now that the desktop wants it drawn.
     fn can_be_seen(&mut self, now: Instant) -> bool {
-        // Where it says nothing, only one that shows the view wants that.
-        self.is_covered &= !self.answers.count;
+        if self.answers.count {
+            // It has just answered. That is enough, unless it says that the view is on no display.
+            self.look_for_display(now);
+            self.is_covered = self.answers.is_away();
+        }
         // On X11 the display has to answer that, so not for each move of the mouse.
         if !self.is_seen || self.show_all.is_none_or(|then| then <= now) {
             self.find_out();
@@ -856,10 +866,11 @@ impl App {
             self.look_at = None;
             self.find_out();
         }
+        self.look_for_display(now);
         if self.answers.is_hidden(now) {
             self.is_covered = true;
             self.find_out();
-        } else if self.answers.is_due(now) {
+        } else if self.answers.is_due(now) || self.answers.count && self.is_covered {
             self.redraw();
         }
         let is_due = |then: Option<Instant>| then.is_some_and(|then| then <= now);
@@ -883,7 +894,7 @@ impl App {
         // If it was asked for, it comes, or nobody can see the view. Nothing may wake us again and again until then.
         let draws =
             [self.show_all, self.fit.sharp_at()].map(|t| t.filter(|_| !self.answers.is_asked()));
-        let answer = self.answers.next(self.is_covered || self.is_over);
+        let answer = self.answers.next(self.is_covered).filter(|_| !self.is_over);
         let next = [
             self.look_at,
             self.bar_until,
@@ -915,6 +926,7 @@ impl App {
                     Note::DesktopAsks => self.before = "desktop_asks",
                     Note::Slow => self.state = "slow",
                     Note::Weak => self.state = "weak",
+                    Note::Sharp => self.state = "looking",
                     Note::ScreenOff => {
                         self.is_off = true;
                         self.is_there();

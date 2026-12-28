@@ -29,8 +29,16 @@ pub const ENDS: [&str; 12] = [
     "hidden",
     "no_view",
 ];
-/// Why there is no picture: what who is seen says before a yes, next to [`ENDS`].
-pub const NOES: [&str; 6] = ["no", "no_answer", "busy", "locked", "off", "no_sign"];
+/// What only the services say to each other, next to [`ENDS`]: why there is no picture, or that who looks is locked now.
+pub const NOES: [&str; 7] = [
+    "no",
+    "no_answer",
+    "busy",
+    "locked",
+    "off",
+    "no_sign",
+    "locked_home",
+];
 /// Why it is over without a word of the other computer: `Screen::why_lost`.
 pub const LOST: [&str; 5] = ["unpaired", "paused", "forbidden", "not_there", "lost"];
 /// What the view says. The app has the letters, so it draws each of them.

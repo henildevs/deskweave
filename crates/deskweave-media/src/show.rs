@@ -23,14 +23,26 @@ use crate::way::{Way, call, read_from_view};
 
 /// If nobody sees the view for so long, the session is over.
 const HIDDEN: Duration = Duration::from_secs(30);
+/// If the way holds up a picture for longer, dear tiles go at half size, until the next one would need less than half of this.
+const GOOD_TIME: Duration = Duration::from_millis(250);
+/// The view says that it is less sharp only after so long,
+const SOFT_FOR: Duration = Duration::from_secs(1);
+/// and then for at least so long.
+const SAID_FOR: Duration = Duration::from_secs(2);
+/// For so long after anything new, as somebody may be typing, only one part that makes something sharp is under way. So the
+/// next letter waits for that one at most.
+const LATELY: Duration = Duration::from_secs(1);
+/// How often it is looked whether that part has arrived.
+const LOOK: Duration = Duration::from_millis(5);
 
 /// A desktop that knows the token has its answer before that, and the view does not flicker.
 const REALLY_ASKS: Duration = Duration::from_secs(1);
 
 /// What takes the pictures. Its calls block, in a thread of their own.
 pub trait Source {
-    /// Waits until something may have changed since the last picture, and at the first call not at all.
-    fn wait(&mut self) -> Result<New, End>;
+    /// Waits until something may have changed since the last picture, and at the first call not at all. `None` if nothing
+    /// has within the limit.
+    fn wait(&mut self, limit: Option<Duration>) -> Result<Option<New>, End>;
     /// The screen as it is now, and where it may be different from the picture before.
     fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End>;
     /// Whether nothing may leave now, also not the rest of a picture. `wait` ends when that changes.
@@ -104,17 +116,24 @@ impl Shared {
         self.now.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Waits until a part may go out, and says how large it may be. `new`: it would be the first one of a new picture.
-    fn room(&self, new: bool) -> usize {
+    /// Waits until a part may go out, and says how large it may be, and how long the way held it up. `new`: it would be the
+    /// first one of a new picture.
+    fn room(&self, new: bool) -> (usize, Duration) {
+        let mut held = Duration::ZERO;
         let mut now = self.lock();
         loop {
             if let Some(room) = now.pace.room(Instant::now())
                 && (now.seen || now.first.is_none())
                 && (!new || now.pace.may_begin())
             {
-                return room;
+                return (room, held);
             }
+            let (goes, begun) = (now.seen || now.first.is_none(), Instant::now());
             now = (self.changed.wait(now)).unwrap_or_else(PoisonError::into_inner);
+            // While nobody can see the view, it is not the way.
+            if goes {
+                held += begun.elapsed();
+            }
         }
     }
 
@@ -245,6 +264,59 @@ fn says(mouth: &'static Mouth, view: Sender<Out>) -> Says {
 
 pub(crate) enum Never {}
 
+/// When the view says that it is less sharp because the network is slow. Not for a moment only, so it does not flicker.
+#[derive(Default)]
+struct Sentence {
+    /// Since when something is less sharp.
+    soft: Option<Instant>,
+    /// Since when it stands there.
+    said: Option<Instant>,
+}
+
+impl Sentence {
+    fn next(&mut self, now: Instant, is_soft: bool) -> Option<Note> {
+        self.soft = is_soft.then(|| self.soft.unwrap_or(now));
+        match (self.soft, self.said) {
+            (Some(since), None) if now >= since + SOFT_FOR => {
+                self.said = Some(now);
+                Some(Note::Slow)
+            }
+            (None, Some(since)) if now >= since + SAID_FOR => {
+                self.said = None;
+                Some(Note::Sharp)
+            }
+            _ => None,
+        }
+    }
+
+    fn ends_at(&self) -> Option<Instant> {
+        self.said.map(|since| since + SAID_FOR)
+    }
+}
+
+/// Whether the way is slow: by how long it holds up a picture, not by a number of Mbit/s.
+#[derive(Default)]
+struct Slow {
+    /// How long it held up this picture.
+    held: Duration,
+    /// Whether that was too long, for this one or for one before it.
+    is: bool,
+}
+
+impl Slow {
+    /// A new picture, that would need so long without any tile at half size.
+    fn begins(&mut self, takes: Duration) {
+        self.held = Duration::ZERO;
+        self.is &= takes > GOOD_TIME / 2;
+    }
+
+    fn held(&mut self, longer: Duration) -> bool {
+        self.held += longer;
+        self.is |= self.held > GOOD_TIME;
+        self.is
+    }
+}
+
 fn off(is: bool) -> Out {
     Out::Note(if is { Note::ScreenOff } else { Note::ScreenOn })
 }
@@ -255,24 +327,76 @@ fn take_pictures(
     out: &Sender<Out>,
 ) -> Result<Never, End> {
     let send = |new| out.blocking_send(new).map_err(|_| End::Stopped);
+    let send_part = |part: Part| {
+        let (size, at) = (part.bytes.len(), Instant::now());
+        {
+            let mut now = shared.lock();
+            now.pace
+                .sent(at, part.number, part.picture, size, part.last);
+            if part.last {
+                now.first.get_or_insert(at);
+            }
+        }
+        send(Out::Part(part))
+    };
     let mut coder = Coder::new();
+    let mut sentence = Sentence::default();
     // Something changed that could not be taken yet.
     let mut owed = false;
+    let mut slow = Slow::default();
+    let mut newest = Instant::now();
+    // The last picture that only made something sharp.
+    let mut sharpened = 0;
     loop {
         if coder.is_free() {
             shared.room(true);
-            let new = if owed { New::Picture } else { source.wait()? };
+            let now = Instant::now();
+            let sharpens_at = coder.sharpens_at();
+            if let Some(note) = sentence.next(now, sharpens_at.is_some()) {
+                send(Out::Note(note))?;
+            }
+            // What is sharp again may not leave either while the desktop is hidden. `wait` ends when that is over.
+            let hidden = source.is_hidden()?;
+            let until = sharpens_at.or(sentence.ends_at()).filter(|_| !hidden);
+            let limit = until.map(|at| at.saturating_duration_since(now));
+            // Before anything new, so nothing stays less sharp because something else never stops. While that part is under
+            // way, it is the turn of the new.
+            let its_turn = !hidden
+                && sharpens_at.is_some_and(|at| at <= now)
+                && !shared.lock().pace.waits_for(sharpened);
+            let new = if owed {
+                Some(New::Picture)
+            } else if its_turn {
+                None
+            } else {
+                source.wait(limit)?
+            };
             // Meanwhile somebody may have hidden the view.
-            shared.room(true);
+            let (room, _) = shared.room(true);
+            if new.is_some() {
+                newest = Instant::now();
+            }
             match new {
-                New::Picture => {}
-                New::Pointer => {
+                None => {
+                    if source.is_hidden()? {
+                        continue;
+                    }
+                    if newest.elapsed() < LATELY && shared.lock().pace.waits_for(sharpened) {
+                        thread::sleep(LOOK);
+                    } else if let Some(part) = coder.sharpen(Instant::now(), room) {
+                        sharpened = part.picture;
+                        send_part(part)?;
+                    }
+                    continue;
+                }
+                Some(New::Picture) => {}
+                Some(New::Pointer) => {
                     for new in source.pointer()? {
                         send(Out::Pointer(new))?;
                     }
                     continue;
                 }
-                New::ScreenOff(is) => {
+                Some(New::ScreenOff(is)) => {
                     send(off(is))?;
                     continue;
                 }
@@ -283,7 +407,10 @@ fn take_pictures(
                     owed = false;
                     continue;
                 }
-                Offer::Begun => owed = false,
+                Offer::Begun => {
+                    owed = false;
+                    slow.begins(shared.lock().pace.takes(coder.expects()));
+                }
                 Offer::Later(at) => {
                     owed = true;
                     thread::sleep(at.saturating_duration_since(Instant::now()));
@@ -291,10 +418,11 @@ fn take_pictures(
                 }
             }
         }
-        let room = shared.room(false);
+        let (room, longer) = shared.room(false);
+        coder.soften(slow.held(longer));
         if source.is_hidden()? {
             // The view shows only whole pictures, so the rest can wait. What is new comes after it.
-            if let New::ScreenOff(is) = source.wait()? {
+            if let Some(New::ScreenOff(is)) = source.wait(None)? {
                 send(off(is))?;
             }
             continue;
@@ -303,16 +431,7 @@ fn take_pictures(
         let Some(part) = coder.part(room) else {
             continue;
         };
-        let (size, at) = (part.bytes.len(), Instant::now());
-        {
-            let mut now = shared.lock();
-            now.pace
-                .sent(at, part.number, part.picture, size, part.last);
-            if part.last {
-                now.first.get_or_insert(at);
-            }
-        }
-        send(Out::Part(part))?;
+        send_part(part)?;
         // While much is under way, the pointer still moves.
         for new in source.pointer()? {
             send(Out::Pointer(new))?;

@@ -104,7 +104,14 @@ def main():
         look = begins(token)
         check(f"the next one has the scale {scale}", look.says(f"size Some((1280, 720, {wanted}))"), look.lines)
         look.gone()
-    two_computers(answer, rectangle, sign, stop, gnome.lock if gnome.VERSION >= 51 else None)
+
+    def hide(how):
+        does = {"workspace": "w.change_workspace_by_index(1, true)", "minimised": "w.minimize()",
+                None: "w.unminimize(); w.change_workspace_by_index(0, true)"}[how]
+        js("(() => { const w = global.get_window_actors().map(a => a.meta_window).find(w => w.title === 'Shown - Weave'); "
+           + does + "; return 1; })()")
+
+    two_computers(answer, rectangle, sign, stop, gnome.lock if gnome.VERSION >= 51 else None, hide)
     without_pipewire(token, sign)
 
 
