@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! When the next part of a picture may go out, and how large it may be. QUIC sends whatever it is given, so this alone
-//! keeps the way short: what waits in the network cannot be replaced by something newer.
+//! When the next part of a picture may go out, and how large it may be. QUIC lets out only what the network can take
+//! ([`crate::way`]), and this keeps short what waits before it: that cannot be replaced by something newer.
 //!
 //! Neither the network nor a clock is asked here. Whoever sends tells the time.
 
@@ -21,11 +21,10 @@ const NEW: f64 = 0.25;
 /// A shorter stretch says little, as many parts can arrive at the same moment.
 const STRETCH: Duration = Duration::from_millis(50);
 /// Beyond the way itself. So another part always comes behind the last one, which alone tells soon that something was lost.
-/// And on a Wi-Fi the usual way is much longer than the shortest one.
-// ponytail: a fixed time. A way measured in the middle could make it smaller where nothing wobbles (11e).
-const RESERVE: Duration = Duration::from_millis(75);
+/// More than [`crate::way`] ever lets out at once, so what waits does so here and not in the network.
+const RESERVE: Duration = Duration::from_millis(150);
 /// How long one part may keep the way busy.
-const ONE_PART: Duration = Duration::from_millis(50);
+const ONE_PART: Duration = Duration::from_millis(25);
 /// If the way was busy for so long before anything came, it is slow, however little was sent.
 const SLOW: Duration = Duration::from_millis(250);
 const LONGEST_WAY: Duration = Duration::from_millis(200);
