@@ -1,13 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! What sharing the screen costs: `measure <seconds> <pictures a second> [view]`. It takes pictures of the main display, makes
-//! parts of them and throws them away. With `view` it also puts them together again. `measure.sh` and `measure.ps1` draw
-//! something for it.
+//! parts of them and throws them away. With `view` it also puts them together again. `measure.sh`, `measure-mac.sh` and
+//! `measure.ps1` draw something for it.
 
-#[cfg(not(any(target_os = "linux", windows)))]
-fn main() {}
-
-#[cfg(any(target_os = "linux", windows))]
 fn main() {
     common::run();
 }
@@ -67,6 +63,56 @@ mod system {
     }
 }
 
+#[cfg(target_os = "macos")]
+mod system {
+    use std::time::Duration;
+
+    use deskweave_media::capture::{Ask, Screen};
+
+    pub fn open() -> Screen {
+        let tell = Box::new(|_| {});
+        Screen::open(Ask {
+            always: true,
+            token: None,
+            tell,
+        })
+        .expect("a display")
+    }
+
+    /// The processor time of this program so far.
+    pub fn used() -> Duration {
+        let mut time = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: it only writes into `time`.
+        unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &raw mut time) };
+        Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+    }
+
+    pub fn memory() -> String {
+        // SAFETY: numbers only, and exactly this structure is written.
+        let is = unsafe {
+            let mut is: libc::rusage_info_v4 = std::mem::zeroed();
+            let place = (&raw mut is).cast();
+            let failed = libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V4, place);
+            assert_eq!(failed, 0);
+            is
+        };
+        let mb = |bytes: u64| bytes as f64 / 1e6;
+        format!(
+            "{:.1} MB, its own {:.1}, most {:.1}",
+            mb(is.ri_resident_size),
+            mb(is.ri_phys_footprint),
+            mb(is.ri_lifetime_max_phys_footprint),
+        )
+    }
+
+    pub fn wait(screen: &Screen, time: Duration) {
+        screen.wait(Some(time));
+    }
+}
+
 #[cfg(windows)]
 mod system {
     use std::time::Duration;
@@ -116,7 +162,6 @@ mod system {
     }
 }
 
-#[cfg(any(target_os = "linux", windows))]
 mod common {
     use std::time::{Duration, Instant};
 

@@ -34,6 +34,23 @@ x11rb = { version = "=0.14.0", default-features = false, features = ["damage", "
 # For the portal of GNOME and KDE. The service has the same one.
 zbus = { version = "=5.19.0", default-features = false, features = ["tokio"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "=0.6.2"
+dispatch2 = { version = "=0.3.1", default-features = false, features = ["alloc", "objc2"] }
+# The same family as in the service and in `softbuffer`.
+objc2 = "=0.6.5"
+objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["std", "CFArray", "CFCGTypes", "CFDictionary", "CFNumber", "CFRunLoop", "CFString"] }
+objc2-core-graphics = { version = "=0.3.2", default-features = false, features = [
+    "std", "libc", "CGColorSpace", "CGDirectDisplay", "CGDisplayConfiguration", "CGGeometry", "CGSession", "CGWindow",
+] }
+objc2-core-media = { version = "=0.3.2", default-features = false, features = ["std", "objc2", "objc2-core-video", "CMSampleBuffer", "CMTime"] }
+objc2-core-video = { version = "=0.3.2", default-features = false, features = ["std", "bitflags", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSEnumerator", "NSError", "NSString", "NSValue"] }
+objc2-screen-capture-kit = { version = "=0.3.2", default-features = false, features = [
+    "std", "block2", "dispatch2", "objc2-core-foundation", "objc2-core-graphics", "objc2-core-media", "SCContentSharingPicker", "SCError",
+    "SCShareableContent", "SCStream",
+] }
+
 [target.'cfg(windows)'.dependencies]
 # The same one as in the app.
 windows = { version = "=0.62.2", features = [

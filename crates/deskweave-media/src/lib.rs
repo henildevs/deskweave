@@ -84,7 +84,9 @@ pub fn run(open: show::Open, view: fn(View)) {
         ..
     } = first
     else {
-        return mouth.say_end(block_on(show::session(socket, mine, orders, mouth, open)));
+        return beside_main(move || {
+            mouth.say_end(block_on(show::session(socket, mine, orders, mouth, open)));
+        });
     };
     // The service has not looked at them.
     let Ok(words) = serde_json::from_value::<Words>(words) else {
@@ -107,6 +109,24 @@ pub fn run(open: show::Open, view: fn(View)) {
         says,
         session: Box::new(session),
     });
+}
+
+#[cfg(not(target_os = "macos"))]
+fn beside_main(session: impl FnOnce()) {
+    session();
+}
+
+/// macOS tells some things only to the main thread, and only while that listens: one is that its own program, which takes the
+/// pictures, died.
+#[cfg(target_os = "macos")]
+fn beside_main(session: impl FnOnce() + Send + 'static) {
+    thread::spawn(move || {
+        session();
+        std::process::exit(0);
+    });
+    loop {
+        objc2_core_foundation::CFRunLoop::run();
+    }
 }
 
 /// Everything of the network in this thread.

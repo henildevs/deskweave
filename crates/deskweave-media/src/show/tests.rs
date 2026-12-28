@@ -3,7 +3,7 @@
 //! What a hostile view can do to whoever is seen.
 
 use std::pin::pin;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use quinn::SendStream;
 use tokio::sync::mpsc::unbounded_channel;
@@ -11,7 +11,8 @@ use tokio::time::timeout;
 
 use super::*;
 use crate::line::Peer;
-use crate::message::HEAD;
+use crate::message::{FromShow, HEAD};
+use crate::tiles::{Decoder, part_numbers};
 use crate::way::answer;
 
 /// How often the screen of `busy` was taken.
@@ -313,4 +314,119 @@ async fn the_pointer_is_told_between_the_pictures() {
     };
     let end = timeout(Duration::from_secs(5), against(open, view)).await;
     assert_eq!(end.expect("a pointer comes"), End::Closed);
+}
+
+/// The desktop gets dark or locked in the middle of a picture. The rest of it waits, and the next one comes whole.
+#[tokio::test]
+async fn nothing_leaves_while_the_desktop_is_hidden() {
+    const SIDE: u16 = 512;
+    static IS_HIDDEN: AtomicBool = AtomicBool::new(false);
+    struct Large {
+        bytes: Vec<u8>,
+        pictures: u8,
+        said: bool,
+    }
+    fn noise(seed: u8) -> Vec<u8> {
+        let mut now = u32::from(seed) + 1;
+        let mut next = || {
+            now = now.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (now >> 24) as u8
+        };
+        (0..usize::from(SIDE).pow(2) * 4).map(|_| next()).collect()
+    }
+    impl Source for Large {
+        fn wait(&mut self) -> Result<New, End> {
+            loop {
+                let is = self.is_hidden()?;
+                if is != self.said {
+                    self.said = is;
+                    return Ok(New::ScreenOff(is));
+                }
+                if !is && self.pictures < 2 {
+                    return Ok(New::Picture);
+                }
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+
+        fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
+            self.bytes = noise(self.pictures);
+            self.pictures += 1;
+            let all = &[Rect {
+                x: 0,
+                y: 0,
+                width: SIDE,
+                height: SIDE,
+            }];
+            let frame = Frame::new(SIDE, SIDE, 120, usize::from(SIDE) * 4, &self.bytes);
+            Ok((frame.expect("it fits"), all))
+        }
+
+        fn is_hidden(&mut self) -> Result<bool, End> {
+            Ok(IS_HIDDEN.load(Ordering::Relaxed))
+        }
+    }
+    let open = |_| {
+        Ok(Box::new(Large {
+            bytes: Vec::new(),
+            pictures: 0,
+            said: false,
+        }) as Box<dyn Source>)
+    };
+    let view = async |mut say: SendStream, connection: Connection| {
+        let mut decoder = Decoder::new();
+        let mut lasting = Vec::new();
+        // The number of the picture that is whole with it.
+        let mut next = async || loop {
+            let mut stream = connection.accept_uni().await.expect("a stream");
+            let mut head = [0; HEAD];
+            stream.read_exact(&mut head).await.expect("its beginning");
+            let Ok(FromShow::Part(_)) = FromShow::read(head) else {
+                lasting.push(stream);
+                continue;
+            };
+            let part = stream.read_to_end(1 << 20).await.expect("a part");
+            let (number, _) = part_numbers(&part).expect("its numbers");
+            let drawn = decoder.take(Instant::now(), part).expect("it is right");
+            let mut said = vec![FromView::Got(number)];
+            said.extend(drawn.as_ref().map(|drawn| FromView::Drawn(drawn.picture)));
+            for said in said {
+                say.write_all(&said.write()).await.expect("it listens");
+            }
+            let is = |seed| {
+                let picture = decoder.picture().expect("a picture");
+                let drawn = noise(seed);
+                let drawn = (drawn.as_chunks().0.iter()).map(|dot| u32::from_le_bytes(*dot) << 8);
+                drawn.eq(picture.pixels.iter().map(|dot| dot << 8))
+            };
+            break drawn.map(|drawn| is(drawn.picture as u8 - 1));
+        };
+        assert_eq!(next().await, None, "it has more than one part");
+        IS_HIDDEN.store(true, Ordering::Relaxed);
+        // One can wait to go out, one behind it, and one was begun just before.
+        let mut late = 0;
+        while let Ok(whole) = timeout(Duration::from_millis(700), next()).await {
+            assert_eq!(whole, None);
+            late += 1;
+        }
+        assert!(late <= 3, "{late} parts");
+        IS_HIDDEN.store(false, Ordering::Relaxed);
+        for _ in 0..2 {
+            while next().await.is_none_or(|is_right| {
+                assert!(is_right, "not as it was drawn");
+                false
+            }) {}
+        }
+        // The head of the first one is read already.
+        let mut notes = [0; HEAD + 2];
+        let [stream] = &mut lasting[..] else {
+            panic!("{} streams besides the parts", lasting.len());
+        };
+        stream.read_exact(&mut notes).await.expect("two notes");
+        let right = [Note::ScreenOff.write(), Note::ScreenOn.write()].concat();
+        assert_eq!(notes, right[HEAD..]);
+        connection.close(End::Closed.number().into(), b"");
+    };
+    let end = timeout(Duration::from_secs(20), against(open, view)).await;
+    assert_eq!(end.expect("both come"), End::Closed);
 }
