@@ -5,15 +5,10 @@
 use crate::End;
 use crate::show::{Ends, Source};
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub fn open(_: Ends) -> Result<Box<dyn Source>, End> {
-    // Windows with 11g.
-    Err(End::NothingToShow)
-}
-
 #[cfg(target_os = "linux")]
 pub fn open(_: Ends) -> Result<Box<dyn Source>, End> {
-    let screen = Screen::open().map_err(|NotThere(why)| {
+    // GNOME and KDE ask the person, and the service has to know of it. It does when the parts are joined.
+    let screen = Screen::open_unasked().map_err(|NotThere(why)| {
         log(&why);
         End::NothingToShow
     })?;
@@ -29,7 +24,12 @@ pub fn open(ends: Ends) -> Result<Box<dyn Source>, End> {
         }
     });
     // With the permission. The chooser for "Once" comes with 11f2, which hands over what was allowed.
-    let screen = Screen::open(Ask { always: true, tell }).map_err(|why| match why {
+    let screen = Screen::open(Ask {
+        always: true,
+        token: None,
+        tell,
+    })
+    .map_err(|why| match why {
         NotOpen::SaidNo => End::Permission,
         NotOpen::Locked => End::Locked,
         NotOpen::NotThere(why) => {
@@ -40,14 +40,30 @@ pub fn open(ends: Ends) -> Result<Box<dyn Source>, End> {
     Ok(Real::of(screen))
 }
 
+/// A lock ends it at once, also while nothing changes on the screen.
+#[cfg(windows)]
+pub fn open(ends: Ends) -> Result<Box<dyn Source>, End> {
+    let ended = Box::new(move || ends(over(Over::Locked)));
+    let screen = Screen::open(ended).map_err(|why| match why {
+        NotOpen::Locked => End::Locked,
+        NotOpen::SaidNo => End::Permission,
+        NotOpen::NotThere(why) => {
+            log(&why);
+            End::NothingToShow
+        }
+    })?;
+    Ok(Real::of(screen))
+}
+
+#[cfg(any(target_os = "macos", windows))]
+use crate::capture::NotOpen;
 #[cfg(target_os = "macos")]
-use crate::capture::{Ask, NotOpen, Told};
+use crate::capture::{Ask, Told};
 #[cfg(target_os = "linux")]
 use {
     crate::capture::NotThere,
     std::os::fd::{AsFd, AsRawFd},
 };
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 use {
     crate::capture::{End as Over, Screen},
     crate::message::Pointer,
@@ -59,7 +75,6 @@ use {
 };
 
 /// To the log of the service, which hears it if somebody asked for that.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn log(why: &str) {
     // `eprintln` would end the program if nobody can hear it.
     let _ = writeln!(std::io::stderr(), "screen: {why}");
@@ -67,10 +82,8 @@ fn log(why: &str) {
 
 /// A mouse can report 1000 times a second. More often than this nobody looks what is new, and the view takes no more
 /// than 200 news of the pointer in a second.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 const TURN: Duration = Duration::from_micros(16_667);
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 struct Real {
     screen: Screen,
     next: Instant,
@@ -79,7 +92,6 @@ struct Real {
     is_dark: bool,
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl Real {
     fn of(screen: Screen) -> Box<dyn Source> {
         Box::new(Self {
@@ -91,7 +103,6 @@ impl Real {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl Source for Real {
     fn wait(&mut self) -> Result<New, End> {
         self.screen.want_picture();
@@ -110,7 +121,7 @@ impl Source for Real {
                 return Ok(New::Pointer);
             }
             // Some desktops have to be asked whether the display is on again.
-            #[cfg(target_os = "macos")]
+            #[cfg(not(target_os = "linux"))]
             self.screen.wait(news.again);
             #[cfg(target_os = "linux")]
             {
@@ -146,16 +157,13 @@ impl Source for Real {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn over(end: Over) -> End {
     match end {
+        Over::Stopped => End::Stopped,
+        Over::Locked => End::Locked,
         Over::Gone => End::DisplayGone,
         #[cfg(target_os = "macos")]
         Over::Forbidden => End::Permission,
-        #[cfg(target_os = "macos")]
-        Over::Locked => End::Locked,
-        #[cfg(target_os = "macos")]
-        Over::Stopped => End::Stopped,
         Over::Broken(why) => {
             log(&why);
             End::Broken

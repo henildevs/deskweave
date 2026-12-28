@@ -965,8 +965,10 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "windows-sys 0.61.2",
+ "zbus",
 ]
 
 [[package]]
@@ -977,6 +979,7 @@ dependencies = [
  "deskweave",
  "deskweave-core",
  "dispatch2",
+ "embed-resource",
  "libc",
  "lz4_flex",
  "objc2 0.6.5",
@@ -997,9 +1000,11 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",
+ "windows 0.62.2",
  "windows-sys 0.61.2",
  "winit",
  "x11rb 0.14.0",
+ "zbus",
 ]
 
 [[package]]

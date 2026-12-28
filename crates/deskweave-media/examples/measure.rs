@@ -1,13 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! What sharing the screen costs: `measure <seconds> <pictures a second> [view]`. It takes pictures of the main display, makes
-//! parts of them and throws them away. With `view` it also puts them together again. `measure.sh` and `measure-mac.sh` draw
-//! something for it.
+//! parts of them and throws them away. With `view` it also puts them together again. `measure.sh`, `measure-mac.sh` and
+//! `measure.ps1` draw something for it.
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn main() {}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn main() {
     common::run();
 }
@@ -17,10 +13,15 @@ mod system {
     use std::os::fd::{AsFd as _, AsRawFd as _};
     use std::time::Duration;
 
-    use deskweave_media::capture::Screen;
+    use deskweave_media::capture::{Ask, Screen};
 
     pub fn open() -> Screen {
-        Screen::open().expect("a display")
+        let ask = Ask {
+            always: false,
+            token: None,
+            tell: Box::new(|_| {}),
+        };
+        Screen::open(ask).expect("a display")
     }
 
     /// The processor time of this program so far.
@@ -70,7 +71,12 @@ mod system {
 
     pub fn open() -> Screen {
         let tell = Box::new(|_| {});
-        Screen::open(Ask { always: true, tell }).expect("a display")
+        Screen::open(Ask {
+            always: true,
+            token: None,
+            tell,
+        })
+        .expect("a display")
     }
 
     /// The processor time of this program so far.
@@ -107,7 +113,55 @@ mod system {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(windows)]
+mod system {
+    use std::time::Duration;
+
+    use deskweave_media::capture::Screen;
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+
+    pub fn open() -> Screen {
+        Screen::open(Box::new(|| {})).expect("a display")
+    }
+
+    pub fn used() -> Duration {
+        let mut all = [FILETIME::default(); 4];
+        let [begin, end, system, user] = &mut all;
+        // SAFETY: it only writes the four times.
+        unsafe { GetProcessTimes(GetCurrentProcess(), begin, end, system, user) }.expect("times");
+        let steps = all[2..].iter().map(|t| {
+            Duration::from_nanos(
+                (u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime)) * 100,
+            )
+        });
+        steps.sum()
+    }
+
+    pub fn memory() -> String {
+        let mut is = PROCESS_MEMORY_COUNTERS_EX::default();
+        let (place, size) = (&raw mut is, size_of_val(&is) as u32);
+        let place = place.cast::<PROCESS_MEMORY_COUNTERS>();
+        // SAFETY: `size` says how much there is to write into.
+        let done = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), place, size) };
+        assert!(done.as_bool());
+        let mb = |bytes: usize| bytes as f64 / 1e6;
+        format!(
+            "{:.1} MB, its own {:.1}, most {:.1}",
+            mb(is.WorkingSetSize),
+            mb(is.PrivateUsage),
+            mb(is.PeakWorkingSetSize),
+        )
+    }
+
+    pub fn wait(screen: &Screen, time: Duration) {
+        screen.wait(Some(time));
+    }
+}
+
 mod common {
     use std::time::{Duration, Instant};
 

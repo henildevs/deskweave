@@ -4,9 +4,9 @@
 //! (`src/made_up.rs`). Between them there can be a network with a mind of its own.
 
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -34,6 +34,33 @@ struct End {
     port: u16,
     /// What the view has drawn.
     seen: Option<PathBuf>,
+}
+
+/// On Windows it lies in a folder where somebody has put a wrong library for each one that Windows has. If it loads one of
+/// them, it does not start, or it shows nothing.
+fn program() -> &'static Path {
+    static PROGRAM: OnceLock<PathBuf> = OnceLock::new();
+    PROGRAM.get_or_init(|| {
+        let program = PathBuf::from(env!("CARGO_BIN_EXE_deskweave-media"));
+        if !cfg!(windows) {
+            return program;
+        }
+        let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("beside");
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let windows = std::env::var_os("SystemRoot").expect("the folder of Windows");
+        for file in std::fs::read_dir(Path::new(&windows).join("System32")).expect("its files") {
+            let name = PathBuf::from(file.expect("a file").file_name());
+            if name
+                .extension()
+                .is_some_and(|end| end.eq_ignore_ascii_case("dll"))
+            {
+                std::fs::write(folder.join(name), "no library").expect("written");
+            }
+        }
+        let there = folder.join("deskweave-media.exe");
+        std::fs::copy(program, &there).expect("copied");
+        there
+    })
 }
 
 /// What a program started by `start` gets from us goes through our own environment.
@@ -64,10 +91,7 @@ impl End {
             // SAFETY: Nobody else in this program changes or reads the environment meanwhile, but through `std`.
             unsafe {
                 std::env::set_var("DESKWEAVE_TEST_MODE", "1");
-                std::env::set_var(
-                    "DESKWEAVE_MEDIA_PROGRAM",
-                    env!("CARGO_BIN_EXE_deskweave-media"),
-                );
+                std::env::set_var("DESKWEAVE_MEDIA_PROGRAM", program());
                 match moves {
                     "" => std::env::remove_var("MADE_UP"),
                     _ => std::env::set_var("MADE_UP", moves),
@@ -335,7 +359,7 @@ async fn a_strange_word_ends_the_session() {
     for words in [json!("close"), json!({ "close": 5 })] {
         let seen = Some(folder.path().join("seen"));
         let mut view = End::begin(Role::View, "typing", seen, None, 1.0, words).await;
-        assert_eq!(view.ends().await, "broken");
+        assert_eq!(view.ends().await, "no_view");
         view.is_gone_within(SECOND).await;
     }
 }
@@ -676,6 +700,23 @@ async fn when_macos_locks_everybody_hears_it() {
         let why = timeout(20 * SECOND, end.ends()).await;
         assert_eq!(why.as_deref(), Ok("locked"));
     }
+}
+
+/// Both real programs, as people have them.
+#[cfg(windows)]
+#[tokio::test]
+async fn the_real_screen_is_drawn() {
+    if std::env::var_os("DESKWEAVE_TEST_SCREEN").is_none_or(|on| on != "windows") {
+        println!("the_real_screen_is_drawn: skipped (requires DESKWEAVE_TEST_SCREEN=windows)");
+        return;
+    }
+    let mut show = End::begin(Role::Show, "", None, None, 1.0, json!({})).await;
+    let mut view = End::begin(Role::View, "", None, None, 1.0, json!(blocks())).await;
+    let port = view.port;
+    introduce(&mut show, &mut view, port).await;
+    are_connected(&mut show, &mut view).await;
+    view.tell(&ToMedia::Stop).await;
+    view.is_gone_within(SECOND).await;
 }
 
 /// The real view, for a desktop in a container: `WORDS` is a file with the words, `LASTS` a time in seconds. Without them

@@ -90,7 +90,7 @@ pub fn run(open: show::Open, view: fn(View)) {
     };
     // The service has not looked at them.
     let Ok(words) = serde_json::from_value::<Words>(words) else {
-        return mouth.say_end(End::Broken);
+        return mouth.say_end(End::NoView);
     };
     let (says, said) = look::mailbox();
     let answers = says.clone();

@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! A made-up screen for tests: `MADE_UP=typing`, `scrolling`, `film` or `still` chooses what moves on it. With `hanging` the view
+//! A made-up screen for tests: `MADE_UP=typing`, `scrolling`, `film`, `mouse` or `still` chooses what moves on it. With `hanging` the view
 //! stops at the first picture. With `MADE_UP_VIEW=<file>` nothing is shown: each picture is compared with the one that was
 //! sent, and the file has a line for each: its number, and how old it was in ms. Whoever is seen writes a line for each picture
 //! that is taken.
 
 use std::fs::File;
 use std::io::Write;
-use std::sync::mpsc;
+use std::sync::{LazyLock, mpsc};
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -19,8 +19,13 @@ use deskweave_media::show::{New, Source};
 use deskweave_media::tiles::{Decoder, Frame, Picture, Rect};
 use deskweave_media::{End, View, run};
 
-const WIDTH: usize = 1920;
-const HEIGHT: usize = 1080;
+/// `MADE_UP_SIZE=3840x2160` for another one.
+static SIZE: LazyLock<(usize, usize)> = LazyLock::new(|| {
+    let size = std::env::var("MADE_UP_SIZE").unwrap_or_else(|_| "1920x1080".to_owned());
+    let (width, height) = size.split_once('x').expect("two numbers");
+    let one = |text: &str| text.parse().expect("a number");
+    (one(width), one(height))
+});
 /// So many rows it scrolls each time, and after so many times it begins anew.
 const STEP: usize = 24;
 const TURN: usize = 30;
@@ -39,6 +44,8 @@ enum Moves {
     Scrolling,
     /// Thirty times a second a quarter of it, and nothing makes that smaller.
     Film,
+    /// Only the pointer, 125 times a second.
+    Mouse,
     Still,
 }
 
@@ -46,7 +53,8 @@ struct MadeUp {
     moves: Moves,
     number: u32,
     next: Instant,
-    has_pointed: bool,
+    /// How often the pointer has moved.
+    pointed: u16,
     /// Whether the display is off, the next one last.
     dark: Vec<bool>,
     /// All that comes along while it scrolls.
@@ -61,29 +69,30 @@ impl MadeUp {
         let moves = match std::env::var("MADE_UP").as_deref() {
             Ok("scrolling") => Moves::Scrolling,
             Ok("film") => Moves::Film,
+            Ok("mouse") => Moves::Mouse,
             Ok("still") => Moves::Still,
             _ => Moves::Typing,
         };
-        let rows = HEIGHT
+        let rows = SIZE.1
             + if moves == Moves::Scrolling {
                 TURN * STEP
             } else {
                 0
             };
-        let dots = (0..WIDTH * rows).flat_map(|n| text(n % WIDTH, n / WIDTH).to_le_bytes());
+        let dots = (0..SIZE.0 * rows).flat_map(|n| text(n % SIZE.0, n / SIZE.0).to_le_bytes());
         let page: Vec<u8> = dots.collect();
         Self {
             moves,
             number: 0,
             next: Instant::now(),
-            has_pointed: false,
+            pointed: 0,
             dark: match std::env::var("MADE_UP").as_deref() {
                 Ok("dark") => vec![false, true],
                 _ => Vec::new(),
             },
-            pixels: page[..WIDTH * HEIGHT * 4].to_vec(),
+            pixels: page[..SIZE.0 * SIZE.1 * 4].to_vec(),
             page,
-            changed: vec![rect(0, 0, WIDTH, HEIGHT)],
+            changed: vec![rect(0, 0, SIZE.0, SIZE.1)],
             taken: std::env::var_os("MADE_UP_VIEW").map(|file| File::create(file).expect("a file")),
         }
     }
@@ -93,7 +102,7 @@ impl MadeUp {
         for (tile, colour) in [(0, self.number), (1, clock())] {
             for y in 0..64 {
                 for x in tile * 64..tile * 64 + 64 {
-                    self.pixels[(y * WIDTH + x) * 4..][..4].copy_from_slice(&colour.to_le_bytes());
+                    self.pixels[(y * SIZE.0 + x) * 4..][..4].copy_from_slice(&colour.to_le_bytes());
                 }
             }
         }
@@ -109,7 +118,7 @@ fn scrolled(number: u32) -> usize {
 /// Where in the picture the letter of this picture stands.
 fn letter(number: u32) -> (usize, usize) {
     let number = number as usize;
-    (number * 10 % (WIDTH - 10), 128 + number / 191 * 20 % 800)
+    (number * 10 % (SIZE.0 - 10), 128 + number / 191 * 20 % 800)
 }
 
 fn rect(left: usize, top: usize, right: usize, bottom: usize) -> Rect {
@@ -135,7 +144,7 @@ fn text(x: usize, y: usize) -> u32 {
 
 /// Another colour for each dot of each picture.
 fn grain(number: u32, x: usize, y: usize) -> u32 {
-    let mix = (number.wrapping_mul(31) ^ (y * WIDTH + x) as u32).wrapping_mul(0x9e37_79b1);
+    let mix = (number.wrapping_mul(31) ^ (y * SIZE.0 + x) as u32).wrapping_mul(0x9e37_79b1);
     (mix ^ mix >> 15).wrapping_mul(0x85eb_ca6b) >> 8
 }
 
@@ -155,11 +164,15 @@ impl Source for MadeUp {
             _ if self.number == 0 => Duration::ZERO,
             Moves::Typing => Duration::from_millis(100),
             Moves::Scrolling | Moves::Film => Duration::from_nanos(1_000_000_000 / 30),
+            Moves::Mouse => Duration::from_millis(8),
             Moves::Still => Duration::from_secs(1_000_000),
         };
         sleep((self.next + every).saturating_duration_since(Instant::now()));
         self.next = Instant::now();
-        Ok(New::Picture)
+        Ok(match self.moves {
+            Moves::Mouse if self.number > 0 => New::Pointer,
+            _ => New::Picture,
+        })
     }
 
     fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
@@ -169,42 +182,57 @@ impl Source for MadeUp {
         }
         match self.moves {
             Moves::Scrolling => {
-                let start = scrolled(self.number) * WIDTH * 4;
+                let start = scrolled(self.number) * SIZE.0 * 4;
                 let page = &self.page[start..][..self.pixels.len()];
                 self.pixels.copy_from_slice(page);
-                self.changed = vec![rect(0, 0, WIDTH, HEIGHT)];
+                self.changed = vec![rect(0, 0, SIZE.0, SIZE.1)];
             }
             Moves::Film => {
-                for y in HEIGHT / 2..HEIGHT {
-                    for x in WIDTH / 2..WIDTH {
+                for y in SIZE.1 / 2..SIZE.1 {
+                    for x in SIZE.0 / 2..SIZE.0 {
                         let colour = grain(self.number, x, y).to_le_bytes();
-                        self.pixels[(y * WIDTH + x) * 4..][..4].copy_from_slice(&colour);
+                        self.pixels[(y * SIZE.0 + x) * 4..][..4].copy_from_slice(&colour);
                     }
                 }
-                self.changed = vec![rect(WIDTH / 2, HEIGHT / 2, WIDTH, HEIGHT)];
+                self.changed = vec![rect(SIZE.0 / 2, SIZE.1 / 2, SIZE.0, SIZE.1)];
             }
             _ => {
                 let (x, y) = letter(self.number);
-                let pixel = (y * WIDTH + x) * 4;
+                let pixel = (y * SIZE.0 + x) * 4;
                 self.pixels[pixel..pixel + 4].copy_from_slice(&0x00ff_0000_u32.to_le_bytes());
                 self.changed = vec![rect(x, y, x + 1, y + 1)];
             }
         }
         self.stamp();
-        let frame = Frame::new(WIDTH as u16, HEIGHT as u16, 120, WIDTH * 4, &self.pixels);
+        let frame = Frame::new(SIZE.0 as u16, SIZE.1 as u16, 120, SIZE.0 * 4, &self.pixels);
         Ok((frame.expect("it fits"), &self.changed))
     }
 
     fn pointer(&mut self) -> Result<Vec<Pointer>, End> {
-        if std::mem::replace(&mut self.has_pointed, true) {
-            return Ok(Vec::new());
+        self.pointed = self.pointed.wrapping_add(1);
+        let is_mouse = self.moves == Moves::Mouse;
+        if self.pointed > 1 {
+            let place = (40 + self.pointed % 1000, 90 + self.pointed % 700);
+            let moved = is_mouse.then_some(Pointer::Place(Some(place)));
+            return Ok(moved.into_iter().collect());
         }
-        let shape = Shape {
-            width: 2,
-            height: 1,
-            hot_x: 1,
-            hot_y: 0,
-            pixels: vec![0xff00_0000, 0x8080_8080],
+        // As large as that of a desktop, or as small as a test can count.
+        let shape = if is_mouse {
+            Shape {
+                width: 24,
+                height: 24,
+                hot_x: 4,
+                hot_y: 4,
+                pixels: vec![0xff31_4159; 24 * 24],
+            }
+        } else {
+            Shape {
+                width: 2,
+                height: 1,
+                hot_x: 1,
+                hot_y: 0,
+                pixels: vec![0xff00_0000, 0x8080_8080],
+            }
         };
         Ok(vec![Pointer::Shape(shape), Pointer::Place(Some((3, 4)))])
     }
@@ -248,8 +276,12 @@ fn see_nothing(mut view: View, mut file: File) {
             }
             News::Quiet(is) => writeln!(file, "quiet {is}").expect("room on the disk"),
             News::Note(note) => writeln!(file, "{note:?}").expect("room on the disk"),
-            News::Pointer(new, _room) => {
-                writeln!(file, "{new:?}").expect("room on the disk");
+            News::Pointer(newest) => {
+                let (place, shape) = newest.take();
+                let shape = shape.map(Pointer::Shape);
+                for new in shape.into_iter().chain(place.map(Pointer::Place)) {
+                    writeln!(file, "{new:?}").expect("room on the disk");
+                }
             }
             News::Connected => {}
         }
@@ -268,18 +300,18 @@ fn check(picture: &Picture, number: u32) {
     }
     assert_eq!(
         (picture.width, picture.height),
-        (WIDTH as u16, HEIGHT as u16)
+        (SIZE.0 as u16, SIZE.1 as u16)
     );
     let (is_scrolling, is_film) = (is("scrolling"), is("film"));
     let rows = if is_scrolling { scrolled(number) } else { 0 };
     if !is_scrolling && !is_film {
         let (x, y) = letter(number);
-        assert_eq!(picture.pixels[y * WIDTH + x], 0xff_0000, "letter {number}");
+        assert_eq!(picture.pixels[y * SIZE.0 + x], 0xff_0000, "letter {number}");
     }
-    for place in (WIDTH * 64..WIDTH * HEIGHT).step_by(997) {
-        let (x, y) = (place % WIDTH, place / WIDTH);
+    for place in (SIZE.0 * 64..SIZE.0 * SIZE.1).step_by(997) {
+        let (x, y) = (place % SIZE.0, place / SIZE.0);
         let is = picture.pixels[place];
-        let should = if is_film && x >= WIDTH / 2 && y >= HEIGHT / 2 {
+        let should = if is_film && x >= SIZE.0 / 2 && y >= SIZE.1 / 2 {
             grain(number, x, y)
         } else {
             text(x, y + rows)

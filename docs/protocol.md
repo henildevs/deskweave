@@ -512,7 +512,7 @@ programs exchange it by UDP, and here they only learn of each other. Only with t
 - **`key`** is a public key in base64, at most `200` letters, made for this one time.
 - **`why`** with `no`: `no`, `no_answer` (nobody answered the question), `closed` (who asks was just here and went again), `stopped`, `busy`, `locked`, `off`, `no_sign`, and what the program says:
   `nothing_to_show`, `permission`, `broken`. With `end`: `closed` (who looks), `stopped` (who is seen, or its service ends), `silent`, `refused`,
-  `display_gone`, `nothing_to_show`, `no_view` (the program of who looks does not start), `permission`, `no_answer` (to the question of the desktop), `locked`, `broken`, `version`, `no_sign`. An unknown one counts as `broken`, and no text of the other computer is shown.
+  `display_gone`, `nothing_to_show`, `no_view` (the program of who looks does not start, or the app gave it words that it does not know), `permission`, `no_answer` (to the question of the desktop), `locked`, `hidden` (nobody could see the picture for 30 s), `broken`, `version`, `no_sign`. An unknown one counts as `broken`, and no text of the other computer is shown.
 - **One session at a time** on a computer, in one direction. Everybody else hears `busy`. If both ask at the same moment, the request
   from the lower device ID stays, and the other one is dropped by both without a word. An `ask` that came on a link that is gone is dropped, too.
 - When the link ends or is replaced, or a right is taken away, the session is over at both sides without a packet.
@@ -550,12 +550,12 @@ stream of its own; the rest goes through one lasting stream each way, which begi
 | `6` seen | who looks | `1` if somebody can see the view, else `0`. The first message: only with it the two are connected |
 | `7` shape | who is seen | the pointer: width, height, and x and y of its tip (2 bytes each), then its dots `0xAARRGGBB`, the colours multiplied by A, packed with LZ4. At most `384` x `384` |
 
-What breaks this ends the session, as does a number that was not sent or comes twice, a second lasting stream, more than 4 notes in a second, or a third picture before the first of them is *drawn*. Of the places and shapes at most 200 count in a second, and the others wait.
+What breaks this ends the session, as does a number that was not sent or comes twice, a second lasting stream, more than 40 notes in 10 s, or a third picture before the first of them is *drawn*. Of the places and shapes the view takes only the newest, as often as its screen can show it.
 
 **The end.** Who ends it resets a stream of its own, and the other end answers by closing the connection. Both do it with the
 number of the reason: `0` `closed`, `1` `stopped`, `2` `silent`, `3` `refused`, `4` `display_gone`, `5` `nothing_to_show`, `6` `permission`,
-`7` `broken`, `8` `version`. From who looks, `0`, `1` and `4` all mean `closed`, and any other one `broken`. From who is seen, `2`, `3` and `8`
-mean `broken`. Without an answer it is over after `300 ms`.
+`7` `broken`, `8` `version`, `9` `locked`, `10` `hidden`. `11` is only a word for the own service, `no_view`. From who looks, `0`, `1` and `4` all mean `closed`, and any other one `broken`. From who is seen, `2`, `3`, `8` and `11`
+mean `broken`, and so does a number that the other end does not know: an older Weave takes `10` for `broken`, and its sentence is "The picture ended". Without an answer it is over after `300 ms`.
 
 | Limit | Value |
 |---|---|

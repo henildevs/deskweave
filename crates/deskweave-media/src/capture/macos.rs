@@ -587,12 +587,10 @@ struct Handed<T>(T);
 // SAFETY: see above.
 unsafe impl<T> Send for Handed<T> {}
 
-impl From<&NSError> for NotOpen {
-    fn from(error: &NSError) -> Self {
-        match SCStreamErrorCode(error.code()) {
-            SCStreamErrorCode::UserDeclined | SCStreamErrorCode::UserStopped => Self::SaidNo,
-            _ => Self::NotThere(text(error)),
-        }
+fn why_not(error: &NSError) -> NotOpen {
+    match SCStreamErrorCode(error.code()) {
+        SCStreamErrorCode::UserDeclined | SCStreamErrorCode::UserStopped => NotOpen::SaidNo,
+        _ => NotOpen::NotThere(text(error)),
     }
 }
 
@@ -604,7 +602,7 @@ fn displays(then: impl Fn(Result<Handed<Retained<SCShareableContent>>, NotOpen>)
         // SAFETY: each is there or null, as long as the call lasts.
         let (is, error) = unsafe { (Retained::retain(is), error.as_ref()) };
         then(match (is, error) {
-            (_, Some(error)) => Err(error.into()),
+            (_, Some(error)) => Err(why_not(error)),
             (Some(is), None) => Ok(Handed(is)),
             (None, None) => Err(NotOpen::NotThere("no list of displays".into())),
         });
@@ -662,7 +660,7 @@ define_class!(
 
         #[unsafe(method(contentSharingPickerStartDidFailWithError:))]
         fn failed(&self, error: &NSError) {
-            self.say(Err(error.into()));
+            self.say(Err(why_not(error)));
         }
     }
 );

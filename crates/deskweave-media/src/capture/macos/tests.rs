@@ -206,7 +206,11 @@ impl Both {
 
 fn open() -> Result<Mac, NotOpen> {
     let tell = Box::new(|_| {});
-    Mac::open(Ask { always: true, tell })
+    Mac::open(Ask {
+        always: true,
+        token: None,
+        tell,
+    })
 }
 
 fn median(mut all: Vec<Duration>) -> (Duration, Duration) {
@@ -428,7 +432,12 @@ fn ends(limit: Duration, what: impl FnOnce()) -> (End, Duration) {
     let tell = Box::new(move |told| {
         let _ = tell.send((told, Instant::now()));
     });
-    let mut screen = Mac::open(Ask { always: true, tell }).expect("a capture");
+    let mut screen = Mac::open(Ask {
+        always: true,
+        token: None,
+        tell,
+    })
+    .expect("a capture");
     screen.grab().expect("a picture");
     // The purple dot comes slowly, and its pictures would wake it, too.
     sleep(ms(2000));
@@ -781,6 +790,7 @@ fn only_what_a_person_chooses_is_shown() {
         let begin = Instant::now();
         let screen = Mac::open(Ask {
             always: false,
+            token: None,
             tell,
         });
         println!(
