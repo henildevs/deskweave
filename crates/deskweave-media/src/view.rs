@@ -45,8 +45,8 @@ const STAYS: Duration = Duration::from_secs(3);
 const AFTER_FOCUS: Duration = Duration::from_millis(500);
 /// Where our bar is the title bar, this many dots at the edge change the size, at 100 %.
 const EDGE: f64 = 6.0;
-/// The other pointer is drawn at most so often. A real mouse moves 125 times a second.
-const POINTER: Duration = Duration::from_millis(7);
+/// The other pointer is not drawn more often than the screen shows it. If nobody knows how often that is: in a second.
+const SHOWN: f64 = 60.0;
 /// While only parts are drawn, all of it is shown again this often. On X11 and Windows a part that another program had
 /// covered can get lost otherwise.
 const ALL: Duration = Duration::from_secs(1);
@@ -177,8 +177,9 @@ struct App {
 struct Seen {
     /// Not taken yet, as the last one was drawn a moment ago.
     newest: Option<Arc<Newest>>,
-    /// When it may be taken.
+    /// When it may be taken, and how long that is from one time to the next.
     next: Option<Instant>,
+    every: Duration,
     place: Option<(u16, u16)>,
     shape: Option<Rc<Shape>>,
     /// By how much its shape was made smaller for the scene.
@@ -190,7 +191,7 @@ impl Seen {
         let Some(newest) = self.newest.take() else {
             return;
         };
-        self.next = Some(Instant::now() + POINTER);
+        self.next = Some(Instant::now() + self.every);
         let (place, shape) = newest.take();
         self.place = place.unwrap_or(self.place);
         if let Some(shape) = shape {
@@ -374,6 +375,15 @@ impl App {
         self.changes.push_front(change);
         self.changes.truncate(BEFORE);
 
+        if show_all {
+            // It may be another screen now.
+            let rate = window
+                .current_monitor()
+                .and_then(|m| m.refresh_rate_millihertz());
+            let rate = rate.map_or(SHOWN, |rate| f64::from(rate) / 1000.0);
+            // A little less, so that no picture of the screen is missed.
+            self.pointer.every = Duration::from_secs_f64(0.9 / rate.clamp(30.0, 500.0));
+        }
         surface.resize(width, height)?;
         let mut dots = surface.buffer_mut()?;
         let missing = missing(&self.changes, dots.age().into(), all);
