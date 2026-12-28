@@ -11,6 +11,7 @@ import socket
 import time
 
 from desktop_test import DIR, Daemon, check, comes, lines, log, pair, start, wait
+from screen_test import draws
 
 WORDS = ["name", "looking", "close", "silent", "slow", "weak", "desktop_asks", "waiting", "not_here", "screen_off"]
 PINK = bytes([0x80, 0, 0xff])  # that of the rectangle
@@ -192,8 +193,8 @@ def look(answer, rectangle, sign, stop, lock):
     begins(None, False)
     programs = both.shown.media(), both.view.media()
     uncover = both.cover()
-    check("the sign goes while nobody can see the view", comes(lambda: not sign(), 6))
     rectangle(30, 30, 120, 50)
+    check("nobody can see the view: the desktop draws no more", comes(lambda: not draws(), 3))
     uncover()
     check("a new picture comes after that", both.shows(120 * 50))
     check("from the same programs", programs == (both.shown.media(), both.view.media()))
