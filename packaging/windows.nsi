@@ -526,6 +526,7 @@ Section Uninstall
   ${EndIf}
   Delete "$SMPROGRAMS\${NAME}.lnk"
   DeleteRegKey HKCU "${ENTRY}"
+  System::Call 'userenv::DeleteAppContainerProfile(w "deskweave.view")' ; of the view of another screen (`start.rs`)
   ${If} $AlsoSettings = ${BST_CHECKED}
     SetOutPath "$LOCALAPPDATA"
     nsExec::Exec '"$SYSDIR\cmd.exe" /d /c rmdir /s /q deskweave' ; it does not go through links
