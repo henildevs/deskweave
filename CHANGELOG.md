@@ -4,8 +4,8 @@
 
 **When a computer comes back**
 
-- A laptop that wakes up for a moment again and again, for example with its lid closed, is announced only once. After that, Weave says "connected" when it
-  has stayed for three minutes.
+- A computer that comes only for a moment again and again, for example a laptop with its lid closed, is announced only the first time. After such a short
+  visit, Weave says "connected" once it has stayed for three minutes.
 
 ## 0.3.1
 
