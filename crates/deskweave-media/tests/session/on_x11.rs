@@ -277,6 +277,25 @@ impl Desk {
         })
     }
 
+    /// In a taskbar and a title bar: by its name, and by its icon, which has round corners.
+    fn belongs_to_weave(&self, view: Window) {
+        let read = |what: Atom| {
+            let all = self
+                .conn
+                .get_property(false, view, what, AtomEnum::ANY, 0, 1 << 16);
+            all.expect("ask").reply().expect("it is there")
+        };
+        let class = read(AtomEnum::WM_CLASS.into()).value;
+        assert_eq!(class, b"view\0deskweave\0");
+        let icon = self.conn.intern_atom(false, b"_NET_WM_ICON").expect("ask");
+        let icon = read(icon.reply().expect("a name").atom);
+        let dots: Vec<u32> = icon.value32().expect("numbers").collect();
+        assert_eq!((dots[0], dots[1], dots.len()), (48, 48, 2 + 48 * 48));
+        let corner = dots[2] >> 24;
+        let seen = dots[2..].iter().filter(|dot| **dot >> 24 == 255).count();
+        assert!(corner == 0 && seen > 1000, "{corner}, {seen}");
+    }
+
     pub fn look(&self) -> Option<Look> {
         let (view, size) = self.view()?;
         let (width, height) = (size.width, size.height);
@@ -661,6 +680,7 @@ async fn the_bar_has_the_scale_of_its_screen() {
     let has = |look: &Look, bar: i16| look.at(2, bar - 1) == CORAL && look.at(2, bar) != CORAL;
     desk.shows("150 %", 5 * SECOND, |look| has(look, 72)).await;
     let view = desk.view().expect("a view").0;
+    desk.belongs_to_weave(view);
     let corner = ConfigureWindowAux::new().x(0).y(0);
     for (percent, bar) in [(200, 96), (125, 60), (100, 48)] {
         desk.set_scale(percent);
