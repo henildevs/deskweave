@@ -1258,7 +1258,8 @@ pub fn of_the_view(it: &str) -> [(&'static str, String, String); 10] {
         (
             "desktop_asks",
             format!("The desktop of {within} is asking"),
-            HAS_TO_ANSWER.into(),
+            // In the app it stands without a full stop, as in the sketch.
+            format!("{HAS_TO_ANSWER}."),
         ),
         line("waiting", A_MOMENT),
         line("not_here", NOT_HERE),
