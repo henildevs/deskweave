@@ -98,8 +98,9 @@ pub fn run(open: show::Open, view: fn(View)) {
                 process::fence(false)?;
                 Ok(source)
             };
-            block_on(show::session(socket, mine, orders, mouth, open));
-            return;
+            return beside_main(move || {
+                block_on(show::session(socket, mine, orders, mouth, open));
+            });
         }
         ToMedia::Peer { .. } | ToMedia::Stop => return mouth.say_end(End::Broken),
     };
@@ -124,6 +125,24 @@ pub fn run(open: show::Open, view: fn(View)) {
         says,
         session: Box::new(session),
     });
+}
+
+#[cfg(not(target_os = "macos"))]
+fn beside_main(session: impl FnOnce()) {
+    session();
+}
+
+/// macOS tells some things only to the main thread, and only while that listens: one is that its own program, which takes the
+/// pictures, died.
+#[cfg(target_os = "macos")]
+fn beside_main(session: impl FnOnce() + Send + 'static) {
+    thread::spawn(move || {
+        session();
+        std::process::exit(0);
+    });
+    loop {
+        objc2_core_foundation::CFRunLoop::run();
+    }
 }
 
 /// Everything of the network in this thread.

@@ -665,6 +665,118 @@ async fn the_view_draws_all_that_comes() {
     view.is_gone_within(SECOND).await;
 }
 
+/// This Mac itself. macOS says nothing any more some 10 to 20 s after the last change, and that is no end. That its own
+/// program for this died it says only to the main thread of ours.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_still_screen_stays_until_the_program_of_macos_dies() {
+    if std::env::var("DESKWEAVE_TEST_SCREEN").as_deref() != Ok("macos") {
+        println!("a still screen: skipped (requires DESKWEAVE_TEST_SCREEN=macos)");
+        return;
+    }
+    let folder = tempfile::tempdir().expect("a folder");
+    let mut show = End::new(Role::Show, "", &folder).await;
+    let mut view = End::new(Role::View, "any", &folder).await;
+    let port = view.port;
+    introduce(&mut show, &mut view, port).await;
+    are_connected(&mut show, &mut view).await;
+    view.sees("a picture", 20 * SECOND, |seen| {
+        seen.iter().any(|line| number(line).is_some())
+    })
+    .await;
+    tokio::time::sleep(40 * SECOND).await;
+    if !matches!(show.process.try_wait(), Ok(None)) {
+        panic!("it ended by itself: {}", show.ends().await);
+    }
+    let killed = std::process::Command::new("killall")
+        .args(["-9", "replayd"])
+        .status();
+    assert!(killed.expect("killall").success());
+    let ended = timeout(5 * SECOND, show.ends()).await;
+    assert_eq!(ended.as_deref(), Ok("broken"));
+}
+
+/// With the permission. On macOS there is nothing to say of the question yet.
+#[cfg(target_os = "macos")]
+fn wish(ends: deskweave_media::show::Ends) -> deskweave_media::show::Begin {
+    deskweave_media::show::Begin {
+        always: true,
+        token: None,
+        ends,
+        says: Box::new(|_| {}),
+    }
+}
+
+/// This Mac itself, alone and as the last one, with `DESKWEAVE_TEST_LOCK=macos`: nothing unlocks it again.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn when_macos_locks_everybody_hears_it() {
+    use deskweave_media::End as Why;
+    if std::env::var("DESKWEAVE_TEST_LOCK").as_deref() != Ok("macos") {
+        println!("the lock: skipped (requires DESKWEAVE_TEST_LOCK=macos)");
+        return;
+    }
+    let folder = tempfile::tempdir().expect("a folder");
+    let mut show = End::new(Role::Show, "", &folder).await;
+    let mut view = End::new(Role::View, "any", &folder).await;
+    let port = view.port;
+    introduce(&mut show, &mut view, port).await;
+    are_connected(&mut show, &mut view).await;
+    view.sees("a picture", 20 * SECOND, |seen| {
+        seen.iter().any(|line| number(line).is_some())
+    })
+    .await;
+    // One in this program, too, which shows when macOS says so.
+    let (tell, told) = std::sync::mpsc::channel();
+    let ends = Box::new(move |end| {
+        let _ = tell.send((end, Instant::now()));
+    });
+    let mut screen = deskweave_media::open(wish(ends)).expect("a capture");
+    assert_eq!(screen.is_hidden(), Ok(false));
+
+    let login = "/System/Library/PrivateFrameworks/login.framework/Versions/Current/login";
+    let lock = format!("import ctypes; ctypes.CDLL('{login}').SACLockScreenImmediate()");
+    let asked = std::process::Command::new("python3")
+        .args(["-c", &lock])
+        .status();
+    assert!(asked.expect("python3").success());
+    let asked = Instant::now();
+    // Nothing may leave from the first "locked" on, some 0.3 s before that is an end. Only a machine that was too slow to
+    // look in between finds the end.
+    let mut looked = Instant::now();
+    loop {
+        match screen.is_hidden() {
+            Ok(true) => break,
+            Err(Why::Locked) if looked.elapsed() > SECOND / 4 => break,
+            is => assert_eq!(is, Ok(false)),
+        }
+        assert!(asked.elapsed() < 5 * SECOND, "macOS does not lock");
+        looked = Instant::now();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let locked = Instant::now();
+    let (why, at) = told.recv_timeout(5 * SECOND).expect("it is told");
+    assert_eq!(why, Why::Locked);
+    assert!(at.saturating_duration_since(locked) < SECOND);
+    for end in [&mut show, &mut view] {
+        let why = timeout(5 * SECOND, end.ends()).await;
+        assert_eq!(why.as_deref(), Ok("locked"));
+    }
+
+    // It is still locked, so nobody begins.
+    let again = deskweave_media::open(wish(Box::new(|_| ())));
+    assert_eq!(again.err(), Some(Why::Locked));
+    let folder = tempfile::tempdir().expect("a folder");
+    let mut show = End::new(Role::Show, "", &folder).await;
+    let mut view = End::new(Role::View, "any", &folder).await;
+    let port = view.port;
+    introduce(&mut show, &mut view, port).await;
+    for end in [&mut show, &mut view] {
+        let why = timeout(20 * SECOND, end.ends()).await;
+        assert_eq!(why.as_deref(), Ok("locked"));
+    }
+}
+
 /// Both real programs, as people have them.
 #[cfg(windows)]
 #[tokio::test]

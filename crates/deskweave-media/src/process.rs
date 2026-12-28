@@ -77,7 +77,6 @@ pub fn fence(_may_open: bool) -> Result<(), End> {
 }
 
 /// To the log of the service, which hears it if somebody asked for that.
-#[cfg(any(target_os = "linux", windows))]
 pub fn log(why: &str) {
     use std::io::Write as _;
     // `eprintln` would end the program if nobody can hear it.

@@ -33,6 +33,10 @@ pub trait Source {
     fn wait(&mut self) -> Result<New, End>;
     /// The screen as it is now, and where it may be different from the picture before.
     fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End>;
+    /// Whether nothing may leave now, also not the rest of a picture. `wait` ends when that changes.
+    fn is_hidden(&mut self) -> Result<bool, End> {
+        Ok(false)
+    }
     /// What is new about the pointer, if it is not in the picture. Does not wait.
     fn pointer(&mut self) -> Result<Vec<Pointer>, End> {
         Ok(Vec::new())
@@ -241,6 +245,10 @@ fn says(mouth: &'static Mouth, view: Sender<Out>) -> Says {
 
 pub(crate) enum Never {}
 
+fn off(is: bool) -> Out {
+    Out::Note(if is { Note::ScreenOff } else { Note::ScreenOn })
+}
+
 fn take_pictures(
     mut source: Box<dyn Source>,
     shared: &Shared,
@@ -265,8 +273,7 @@ fn take_pictures(
                     continue;
                 }
                 New::ScreenOff(is) => {
-                    let note = if is { Note::ScreenOff } else { Note::ScreenOn };
-                    send(Out::Note(note))?;
+                    send(off(is))?;
                     continue;
                 }
             }
@@ -285,6 +292,13 @@ fn take_pictures(
             }
         }
         let room = shared.room(false);
+        if source.is_hidden()? {
+            // The view shows only whole pictures, so the rest can wait. What is new comes after it.
+            if let New::ScreenOff(is) = source.wait()? {
+                send(off(is))?;
+            }
+            continue;
+        }
         // There is one, as the picture is not out whole.
         let Some(part) = coder.part(room) else {
             continue;
