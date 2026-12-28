@@ -181,7 +181,7 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
     50 ms and twice the difference: each round shows only what was sent one way ago, so a larger step would go far beyond the limit before it is noticed. The rate comes back in small steps that become larger.
   - **What still waits while *extra* is as small as it gets** is not our doing, and becomes the new usual. So the rule finds its way after a Wi-Fi changes its access point.
   - **Signs of life.** If nothing went out for 0.9 s, there is room for one packet. If the network breaks while the window is full, QUIC may not send its signs of life either, only questions at doubling distance, so a network
-    that is back after 7 to 8 s is noticed after the limit of 9 s.
+    that is back after 7 to 8 s is noticed after the limit of 9 s. The goodbye and the closing get room for one packet each, too.
   - **Limits.** It remembers at most 1000 packets, as QUIC also tells of some that nobody confirms.
 
   Measured with the real programs, two rounds of 60 s for the first two lines, one for the others. "Mouse": 125 small packets a second on the same line, which need 20 ms without a picture.
