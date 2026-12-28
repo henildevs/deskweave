@@ -433,6 +433,7 @@ fn load_or_create_config(config_dir: &Path, device_id: &str) -> Result<Config, I
             return Ok(unread(true));
         }
     };
+    // From bytes, as everywhere in the service: with `from_str` the reader is in the program twice, 10 KB.
     let parsed: ConfigFile = match serde_json::from_slice(content.as_bytes()) {
         Ok(p) => p,
         Err(e) => {
