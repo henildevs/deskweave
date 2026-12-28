@@ -2,6 +2,11 @@
 
 ## Next
 
+**When a computer comes back**
+
+- A computer that comes only for a moment again and again, for example a laptop with its lid closed, is announced only the first time. After such a short
+  visit, Weave says "connected" once it has stayed for three minutes.
+
 **On a Mac**
 
 - While you control another computer and an app comes to the front on the Mac, the Mac's pointer is hidden again when you move the mouse. Before, it
