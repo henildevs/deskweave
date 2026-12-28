@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 use deskweave_core::dbus;
 use deskweave_core::portal::{
     CALL, GNOME, KDE, Options, PATH, Refused, Results, SAVER, SHIELD, SILENT, answer, ask,
-    ask_lock, call, create_session, find_portal, is_from, portal_number, read, take, text,
-    watch_name,
+    ask_lock, call, create_session, find_portal, is_from, portal_number, read, response, take,
+    text, watch_name,
 };
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
@@ -29,9 +29,10 @@ use zbus::message::Flags;
 use zbus::zvariant::{self, OwnedObjectPath, Value};
 
 use self::displays::Displays;
-use self::switch::{Came, NOBODY, Now, Switch};
+use self::switch::{Came, NOBODY, Now, Switch, Turn};
 use super::pipewire::{New, Number, Picture, PipeWire, Size, Stream};
 use super::{Ask, End, News, NotOpen, Pointer, Shape, Told};
+use crate::process;
 use crate::tiles::{Frame, Rect};
 
 mod displays;
@@ -156,6 +157,34 @@ impl Shared {
 }
 
 impl State {
+    /// The desktop gave something.
+    fn came(&mut self, mut new: New, now: Instant) {
+        let came = Came {
+            is_picture: new.picture.is_some(),
+            is_one_lost: new.is_one_lost,
+            is_next_lost: new.is_next_lost,
+        };
+        if self.switch.came(&came, now) {
+            new.changes = None;
+        }
+        let old = self.take(new);
+        self.done.extend(old);
+    }
+
+    fn turn(&mut self, is_paused: bool, at: Instant) -> Turn {
+        let turn = self.switch.turn(&Now {
+            at,
+            is_paused,
+            has_news: self.has_news(),
+        });
+        if !self.switch.is_wanted() {
+            // It will be old when somebody asks again. Where the pointer is stays right.
+            let old = self.waits.take().map(|(number, _)| number);
+            self.done.extend(old);
+        }
+        turn
+    }
+
     /// Takes over what is in it. Gives back the buffer that is not needed any more.
     fn take(&mut self, new: New) -> Option<Number> {
         if !self.has_news() {
@@ -497,7 +526,10 @@ async fn begin(mut bus: dbus::Connection, wish: &mut Ask) -> Result<(Session, Ow
     must_be_open(&mut bus).await?;
     let version = portal_number(&mut bus, &portal, CAST, "version").await?;
     let pointers = portal_number(&mut bus, &portal, CAST, "AvailableCursorModes").await?;
+    // The first request, and the portal keeps what it finds out about this connection. No picture is here yet.
+    process::can_be_seen(true);
     let path = create_session(&mut bus, &portal, CAST, "screen").await;
+    process::can_be_seen(false);
     let path = path.map_err(text)?;
     let wanted = if is_beside(&mut bus).await {
         [BESIDE, EMBEDDED]
@@ -623,10 +655,23 @@ async fn start(
     let options = Options::from([("handle_token", "start".into())]);
     let start = call(portal, PATH, CAST, "Start", &(session, "", options));
     ask(bus, &start, CALL).await?;
-    match answer(bus, portal, "/start", None).await {
-        // A lock may have taken the question away. That is no word of the person.
-        Err(Refused::No) => Err(must_be_open(bus).await.err().unwrap_or(NotOpen::SaidNo)),
-        started => Ok(started.map_err(text)?),
+    loop {
+        let message = read(bus).await?;
+        // The question would still be there after it, and whoever unlocks it could say yes without a thought.
+        if let Some(End::Locked) = reason_in(&message, portal, session) {
+            close(bus, portal, session).await;
+            return Err(NotOpen::Locked);
+        }
+        if !is_from(&message, portal) {
+            continue;
+        }
+        return match response(&message, "/start") {
+            None => continue,
+            Some(Ok(started)) => Ok(started),
+            Some(Err(2)) => Err(text(Refused::BrokenOff).into()),
+            // A lock may have taken the question away. That is no word of the person.
+            Some(Err(_)) => Err(must_be_open(bus).await.err().unwrap_or(NotOpen::SaidNo)),
+        };
     }
 }
 
@@ -679,22 +724,12 @@ async fn run(
             if state.is_over {
                 return Ok(());
             }
-            let now = Now {
-                is_paused: stream.is_paused(),
-                has_news: state.has_news(),
-                at: Instant::now(),
-            };
-            let turn = state.switch.turn(&now);
+            let turn = state.turn(stream.is_paused(), Instant::now());
             if let Some(is_on) = turn.tell {
                 stream.set_active(is_on);
             }
             if turn.call {
                 shared.ring();
-            }
-            if !state.switch.is_wanted() {
-                // It will be old when somebody asks again.
-                let old = state.waits.take().map(|(number, _)| number);
-                state.done.extend(old);
             }
             turn.wake
         };
@@ -725,18 +760,9 @@ async fn run(
 /// What came goes to the other thread, and what that has done with goes back.
 fn pass_on(stream: &mut Stream, shared: &Shared) -> Result<(), String> {
     let mut is_new = false;
-    while let Some(mut new) = stream.next()? {
+    while let Some(new) = stream.next()? {
         let mut state = shared.lock();
-        let came = Came {
-            is_picture: new.picture.is_some(),
-            is_one_lost: new.is_one_lost,
-            is_next_lost: new.is_next_lost,
-        };
-        if state.switch.came(&came, Instant::now()) {
-            new.changes = None;
-        }
-        let old = state.take(new);
-        state.done.extend(old);
+        state.came(new, Instant::now());
         is_new = true;
         give_back(stream, &mut state);
     }

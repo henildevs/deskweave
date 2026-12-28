@@ -751,6 +751,7 @@ impl Screen {
                 session.go(Stage::On { asks, drawn }, limit);
             }
             (FromMedia::Desktop { asks }, Stage::On { drawn, .. }) if session.shows => {
+                debug!("screen: the desktop asks: {asks}");
                 let limit = match (asks, drawn) {
                     (true, _) => Some(DESKTOP),
                     (false, false) => Some(FIRST_PICTURE),

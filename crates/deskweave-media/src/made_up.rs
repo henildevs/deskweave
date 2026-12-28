@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! A made-up screen for tests: `MADE_UP=typing`, `scrolling`, `film`, `mouse` or `still` chooses what moves on it. With `hanging` the view
+//! A made-up screen for tests: `MADE_UP=typing`, `scrolling`, `film`, `mouse` or `still` chooses what moves on it. With `asks` its desktop
+//! asks first, and with `stuck` the second picture never comes. With `hanging` the view
 //! stops at the first picture. With `MADE_UP_VIEW=<file>` nothing is shown: each picture is compared with the one that was
 //! sent, and the file has a line for each: its number, and how old it was in ms. Whoever is seen writes a line for each picture
 //! that is taken.
@@ -15,7 +16,7 @@ use deskweave_core::screen_line::FromMedia;
 use deskweave_media::capture::Shape;
 use deskweave_media::look::{News, Say};
 use deskweave_media::message::{FromView, Pointer};
-use deskweave_media::show::{New, Source};
+use deskweave_media::show::{Begin, New, Source};
 use deskweave_media::tiles::{Decoder, Frame, Picture, Rect};
 use deskweave_media::{End, View, run};
 
@@ -31,9 +32,24 @@ const STEP: usize = 24;
 const TURN: usize = 30;
 /// For so long the display of `dark` is off.
 const DARK: Duration = Duration::from_secs(2);
+/// For so long the desktop of `asks` asks.
+const ASKS: Duration = Duration::from_millis(1500);
 
 pub fn main() {
-    run(|_| Ok(Box::new(MadeUp::new())), view);
+    run(open, view);
+}
+
+fn open(begin: Begin) -> Result<Box<dyn Source>, End> {
+    if std::env::var("MADE_UP").as_deref() == Ok("asks") {
+        (begin.says)(FromMedia::Desktop { asks: true });
+        sleep(ASKS);
+        (begin.says)(FromMedia::Desktop { asks: false });
+        if begin.always {
+            let token = begin.token.unwrap_or_default() + "+";
+            (begin.says)(FromMedia::Token { token });
+        }
+    }
+    Ok(Box::new(MadeUp::new()))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -177,6 +193,11 @@ impl Source for MadeUp {
 
     fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
         self.number += 1;
+        if self.number == 2 && std::env::var("MADE_UP").as_deref() == Ok("stuck") {
+            loop {
+                std::thread::park();
+            }
+        }
         if let Some(file) = &mut self.taken {
             writeln!(file, "{}", self.number).expect("room on the disk");
         }

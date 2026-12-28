@@ -3,21 +3,41 @@
 //! The real screen as what takes the pictures.
 
 use crate::End;
-use crate::show::{Ends, Source};
+use crate::show::{Begin, Source};
 
 #[cfg(target_os = "linux")]
-pub fn open(_: Ends) -> Result<Box<dyn Source>, End> {
-    // GNOME and KDE ask the person, and the service has to know of it. It does when the parts are joined.
-    let screen = Screen::open_unasked().map_err(|NotThere(why)| {
-        log(&why);
-        End::NothingToShow
+pub fn open(begin: Begin) -> Result<Box<dyn Source>, End> {
+    let Begin {
+        always,
+        token,
+        ends,
+        says,
+    } = begin;
+    let ask = Ask {
+        always,
+        token,
+        tell: Box::new(move |told| match told {
+            Told::Asks(asks) => says(FromMedia::Desktop { asks }),
+            Told::Token(token) => says(FromMedia::Token { token }),
+            // Whoever takes the pictures may wait for the view just now.
+            Told::Ended(end) => ends(over(end)),
+        }),
+    };
+    let screen = Screen::open(ask).map_err(|why| match why {
+        // A no to the desktop's question.
+        NotOpen::SaidNo => End::Permission,
+        NotOpen::Locked => End::Locked,
+        NotOpen::NotThere(why) => {
+            log(&why);
+            End::NothingToShow
+        }
     })?;
     Ok(Real::of(screen))
 }
 
 /// A lock or a Stop in the sign of macOS ends it at once, also while nothing changes on the screen.
 #[cfg(target_os = "macos")]
-pub fn open(ends: Ends) -> Result<Box<dyn Source>, End> {
+pub fn open(Begin { ends, .. }: Begin) -> Result<Box<dyn Source>, End> {
     let tell = Box::new(move |told| {
         if let Told::Ended(end) = told {
             ends(over(end));
@@ -42,7 +62,7 @@ pub fn open(ends: Ends) -> Result<Box<dyn Source>, End> {
 
 /// A lock ends it at once, also while nothing changes on the screen.
 #[cfg(windows)]
-pub fn open(ends: Ends) -> Result<Box<dyn Source>, End> {
+pub fn open(Begin { ends, .. }: Begin) -> Result<Box<dyn Source>, End> {
     let ended = Box::new(move || ends(over(Over::Locked)));
     let screen = Screen::open(ended).map_err(|why| match why {
         NotOpen::Locked => End::Locked,
@@ -55,30 +75,23 @@ pub fn open(ends: Ends) -> Result<Box<dyn Source>, End> {
     Ok(Real::of(screen))
 }
 
-#[cfg(any(target_os = "macos", windows))]
-use crate::capture::NotOpen;
 #[cfg(target_os = "macos")]
 use crate::capture::{Ask, Told};
 #[cfg(target_os = "linux")]
 use {
-    crate::capture::NotThere,
+    crate::capture::{Ask, Told},
+    deskweave_core::screen_line::FromMedia,
     std::os::fd::{AsFd, AsRawFd},
 };
 use {
-    crate::capture::{End as Over, Screen},
+    crate::capture::{End as Over, NotOpen, Screen},
     crate::message::Pointer,
+    crate::process::log,
     crate::show::New,
     crate::tiles::{Frame, Rect},
-    std::io::Write,
     std::thread::sleep,
     std::time::{Duration, Instant},
 };
-
-/// To the log of the service, which hears it if somebody asked for that.
-fn log(why: &str) {
-    // `eprintln` would end the program if nobody can hear it.
-    let _ = writeln!(std::io::stderr(), "screen: {why}");
-}
 
 /// A mouse can report 1000 times a second. More often than this nobody looks what is new, and the view takes no more
 /// than 200 news of the pointer in a second.
