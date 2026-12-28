@@ -28,8 +28,8 @@ const CARDS: [u32; 2] = [0xfb_faf8, 0x1c_1e1f];
 /// The same of a dark view.
 const DARK_CORAL: u32 = 0x8a_3a25;
 
-const TAB: u32 = 0xff09;
-const ENTER: u32 = 0xff0d;
+pub const TAB: u32 = 0xff09;
+pub const ENTER: u32 = 0xff0d;
 const ESCAPE: u32 = 0xff1b;
 const RIGHT: u32 = 0xff53;
 

@@ -13,7 +13,7 @@ use x11rb::protocol::randr::{ConnectionExt as _, Rotation};
 use x11rb::protocol::xproto::*;
 use x11rb::wrapper::ConnectionExt as _;
 
-use super::on_x11::{BAR, Desk, Look, has};
+use super::on_x11::{BAR, Desk, ENTER, Look, TAB, has};
 use super::*;
 
 const GROUND: u32 = 0x33_6699;
@@ -102,7 +102,12 @@ async fn the_pointer_is_where_it_is_and_the_end_of_a_display_is_one() {
             look.at(x + dx, BAR + y + inside) == BLUE && look.at(x + dx, BAR + y + dy) == GROUND
         })
     };
-    desk.shows("the pointer", limit, |look| is_at(look, 100, 100))
+    // The display is larger than nine tenths of its like: at first all of it is there, smaller. The pointer is not smaller.
+    let is_whole = |look: &Look| look.width == 1363 && is_at(look, 85, 85);
+    desk.shows("the pointer", limit, is_whole).await;
+    desk.key(TAB);
+    desk.key(ENTER);
+    desk.shows("each dot", limit, |look| is_at(look, 100, 100))
         .await;
     shown.point(300, 200);
     let there = desk
