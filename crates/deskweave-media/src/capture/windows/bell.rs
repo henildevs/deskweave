@@ -27,11 +27,13 @@ use super::{Answer, MANY, not_ours};
 /// time always had it, in 399 changes: the reserve is for other graphics cards. In units of 100 ns, as Windows gives the time
 /// of a picture.
 const NEAR: i64 = 500_000;
-/// What it says can come later than the picture. That does no harm where the next picture comes by itself, 20 ms later. If
-/// none comes for so long, this Windows makes one only when something changed, or the computer is very busy.
+/// What it says can come later than the picture. That does no harm where Windows sends the next one by itself, 20 ms later. If
+/// none comes for so long after it said something, this Windows perhaps makes one only when something changed.
 pub const SILENCE: Duration = Duration::from_millis(300);
-/// So long the capture does without a bell then.
-const GIVEN_UP: Duration = Duration::from_secs(60);
+/// Windows sends pictures by itself if there are so many more of them than of reports within `COUNTS`. Reports that come late
+/// do not look like that: they would have to be half a second late, at 60 changes a second.
+const STEADY: i64 = 30;
+const COUNTS: Duration = Duration::from_secs(2);
 /// After more reports in a row than this that name more than a quarter of the display it goes: then it saves nothing, and
 /// Windows makes fewer pictures with it (33 instead of 45 a second while everything scrolls).
 const LARGE: u32 = 3;
@@ -45,13 +47,20 @@ const MOST: u32 = 4 << 20;
 
 pub struct Bell {
     source: Option<IDXGIOutputDuplication>,
-    pub try_again: Instant,
+    try_again: Instant,
     /// What changed and when, until a picture has it for certain.
     parts: Vec<(i64, RECT)>,
     /// It did not hear what happened before. The first picture that is certainly newer is compared as a whole.
     deaf_until: Option<i64>,
     /// How many reports in a row named much.
-    large: u32,
+    pub large: u32,
+    /// Since this look for a picture there was none for something that it said.
+    pub ahead: Option<Instant>,
+    /// Windows sends pictures by itself, so nothing can stay missing.
+    pub is_steady: bool,
+    /// How many more pictures than reports came, and since when.
+    more: i64,
+    since: Instant,
     /// How long it stays away the next time because of that.
     pause: Duration,
     /// How many dots the display has.
@@ -113,6 +122,10 @@ impl Bell {
             parts: Vec::new(),
             deaf_until: Some(now()),
             large: 0,
+            ahead: None,
+            is_steady: false,
+            more: 0,
+            since: Instant::now(),
             pause: TRY_AGAIN,
             whole: 0,
             pointer: RECT::default(),
@@ -155,12 +168,25 @@ impl Bell {
             };
         }
         self.whole = whole;
-        self.listen().then(|| self.pick(picture))?
+        self.ahead = None;
+        if self.since.elapsed() > COUNTS {
+            (self.more, self.since) = (0, Instant::now());
+        }
+        if !self.listen() {
+            return None;
+        }
+        self.more += 1;
+        self.is_steady |= self.more > STEADY;
+        self.pick(picture)
     }
 
-    /// Whether it said something that the last picture perhaps does not have.
+    /// Whether it said something, and no picture came for long after we heard it. Our own work does not count.
     pub fn is_ahead(&mut self) -> bool {
-        self.listen() && (self.deaf_until.is_some() || !self.parts.is_empty())
+        if !self.listen() || self.deaf_until.is_none() && self.parts.is_empty() {
+            self.ahead = None;
+            return false;
+        }
+        self.ahead.get_or_insert_with(Instant::now).elapsed() > SILENCE
     }
 
     fn listen(&mut self) -> bool {
@@ -169,12 +195,6 @@ impl Bell {
             *self = Self::with(None);
         }
         is_there
-    }
-
-    /// Without it all of each picture is compared. That costs little where no picture comes at rest.
-    pub fn give_up(&mut self) {
-        *self = Self::with(None);
-        self.try_again = Instant::now() + GIVEN_UP;
     }
 
     fn pick(&mut self, picture: i64) -> Option<Vec<RectInt32>> {
@@ -231,6 +251,7 @@ impl Bell {
         if (news.TotalMetadataBufferSize).max(news.PointerShapeBufferSize) > MOST {
             return Err(not_ours());
         }
+        self.more -= i64::from(news.AccumulatedFrames.max(1));
         if news.LastPresentTime != 0 {
             let bytes = news.TotalMetadataBufferSize;
             let mut moved = vec![

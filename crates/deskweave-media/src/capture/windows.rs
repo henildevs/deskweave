@@ -215,8 +215,6 @@ struct Film {
     session: GraphicsCaptureSession,
     /// Where the pictures do not say what changed.
     bell: Option<Bell>,
-    /// The last picture.
-    came: Instant,
     /// Kept until the next film has its own: with the last one Windows ends its connection to what makes the pictures, and leaves
     /// a handle behind each time.
     _item: GraphicsCaptureItem,
@@ -274,7 +272,6 @@ impl Film {
         let bell = says.is_err().then(|| Bell::new(&device, display.monitor));
         Ok(Self {
             bell,
-            came: Instant::now(),
             device,
             context,
             pool,
@@ -495,8 +492,11 @@ pub struct Windows {
     came: bool,
     changes: Vec<Rect>,
     handed_out: Vec<Rect>,
-    /// How often no picture came by itself. After the second time it goes on without a bell.
-    silences: u32,
+    /// Windows sends pictures by itself. Then a bell can be trusted, however late it tells.
+    is_steady: bool,
+    /// No picture came for something that the bell said. Until it is known that they come by themselves, all of each picture
+    /// is compared.
+    in_doubt: bool,
     says: Box<dyn Fn() + Send>,
 }
 
@@ -528,7 +528,8 @@ impl Windows {
             came: false,
             changes: Vec::new(),
             handed_out: Vec::new(),
-            silences: 0,
+            is_steady: false,
+            in_doubt: false,
             says,
         })
     }
@@ -549,7 +550,10 @@ impl Windows {
             return Err(End::Locked);
         }
         if self.watch.signal().was_dark() {
-            (self.since, self.film.came) = (Instant::now(), Instant::now());
+            self.since = Instant::now();
+            if let Some(bell) = &mut self.film.bell {
+                bell.ahead = None;
+            }
         }
         self.fetch()?;
         let is_dark = self.watch.signal().is_dark();
@@ -644,23 +648,22 @@ impl Windows {
             let taken = self.take(&frame);
             // Windows makes no new one in its place before this.
             let _ = frame.Close();
-            self.film.came = Instant::now();
             self.check(taken)?;
         }
         // Its last picture may have a change that the bell did not tell in time. A new beginning has a picture of its own.
-        let is_silent = !is_new && self.film.came.elapsed() > bell::SILENCE && self.needs_next();
-        if is_silent && self.film.bell.as_mut().is_some_and(Bell::is_ahead) {
-            self.silences += 1;
+        if !is_new && self.needs_next() && self.film.bell.as_mut().is_some_and(Bell::is_ahead) {
+            self.in_doubt = true;
             (self.says)();
             self.start_again(None)?;
         }
         Ok(())
     }
 
-    /// Whoever trusts a bell has to see that the next picture comes by itself.
+    /// Whoever trusts a bell has to see that the next picture comes, until it is known that they come by themselves.
     fn needs_next(&self) -> bool {
         let has_bell = self.film.bell.as_ref().is_some_and(Bell::is_there);
-        has_bell && !self.all && !self.watch.signal().is_dark()
+        let is_known = self.is_steady || self.in_doubt;
+        has_bell && !is_known && !self.all && !self.watch.signal().is_dark()
     }
 
     fn check(&mut self, taken: Answer<Option<SizeInt32>>) -> Result<(), End> {
@@ -690,8 +693,11 @@ impl Windows {
             width,
             height,
         };
-        let changes = match self.film.changes(frame, self.display.monitor) {
-            Some(changes) if !self.all => changes,
+        let changes = self.film.changes(frame, self.display.monitor);
+        self.is_steady |= self.film.bell.as_ref().is_some_and(|bell| bell.is_steady);
+        self.in_doubt &= !self.is_steady;
+        let changes = match changes {
+            Some(changes) if !self.all && !self.in_doubt => changes,
             _ => vec![whole],
         };
         // Older Windows sends the same picture again and again.
@@ -726,13 +732,6 @@ impl Windows {
             match Film::start(display, size, self.watch.signal()) {
                 Ok(film) => {
                     (self.film, self.display) = (film, display);
-                    if self.silences > 1 {
-                        self.film.bell = None;
-                    } else if self.silences == 1
-                        && let Some(bell) = &mut self.film.bell
-                    {
-                        bell.give_up();
-                    }
                     return Ok(());
                 }
                 Err(e) => end = e.into(),

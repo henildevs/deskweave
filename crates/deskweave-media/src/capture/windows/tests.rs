@@ -400,6 +400,7 @@ fn every_change_arrives_exactly() {
         // Two far from each other, some with odd edges.
         canvas.fill(5 + turn, 7, 3, 9, |x, y| (x * y + turn) as u32 * 0x01_0903);
         canvas.fill(301, 400 + turn, 90, 51, |x, y| (x * 31 + y * turn) as u32);
+        after_a_stop(&mut screen);
         took.push(both.until_exact(&mut screen, "a change").1);
         let parts = screen.handed_out.iter();
         let part: u32 = parts
@@ -414,17 +415,76 @@ fn every_change_arrives_exactly() {
         "from the change to the view, median and worst: {:?}",
         median(took)
     );
-    assert!(large < 30, "{large} of 60 times nearly everything");
+    let way = way(&screen);
+    assert!(large < 30, "{large} of 60 times nearly everything: {way}");
     assert!(!screen.all, "it began anew without a reason");
 }
 
-/// A machine that stops for a moment looks like a Windows that sends no pictures. That is another test.
+/// A machine that stops for a moment looks like a Windows that sends a picture only for a change. That is another test.
 fn after_a_stop(screen: &mut Windows) {
-    if std::mem::take(&mut screen.silences) > 0
-        && let Some(bell) = &mut screen.film.bell
-    {
-        bell.try_again = Instant::now();
+    if std::mem::take(&mut screen.in_doubt) {
+        println!("the machine stopped for a moment");
     }
+}
+
+/// For whoever reads why a test failed.
+fn way(screen: &Windows) -> &'static str {
+    match &screen.film.bell {
+        None => "Windows itself says what changed",
+        Some(bell) if !bell.is_there() && bell.large > 0 => "the bell stepped aside",
+        Some(bell) if !bell.is_there() => "the bell is lost, or was never there",
+        Some(_) if screen.in_doubt => "the bell is in doubt",
+        Some(_) if screen.is_steady => "the bell is there, and pictures come by themselves",
+        Some(_) => "the bell is there",
+    }
+}
+
+/// While we code a picture nobody looks for the next one. That says nothing about Windows.
+#[test]
+fn our_own_work_is_no_rest() {
+    let Some(_one) = is_on("our own work") else {
+        return;
+    };
+    let canvas = Canvas::new();
+    let mut screen = open().expect("a capture");
+    let mut both = Both::new();
+    canvas.lines();
+    both.until_exact(&mut screen, "lines");
+    let mut doubts = 0;
+    for turn in 0..6 {
+        canvas.fill(300, 300, 9, 9, |x, y| (x * y + turn) as u32 * 0x01_0903);
+        both.until_exact(&mut screen, "before the work");
+        sleep(bell::SILENCE + ms(50));
+        canvas.fill(300, 300, 9, 9, |x, y| {
+            (x * y + turn + 90) as u32 * 0x01_0903
+        });
+        both.until_exact(&mut screen, "after the work");
+        doubts += u32::from(std::mem::take(&mut screen.in_doubt));
+    }
+    // One of them can be a machine that stopped.
+    assert!(doubts < 3, "{doubts} of 6 times in doubt: {}", way(&screen));
+}
+
+/// Whatever it was: as soon as little happens, it is known that pictures come by themselves.
+#[test]
+fn a_doubt_ends_with_a_rest() {
+    let Some(_one) = is_on("a doubt") else {
+        return;
+    };
+    let mut screen = open().expect("a capture");
+    if screen.film.bell.is_none() || !is_older(&screen) {
+        return println!("here no picture comes by itself");
+    }
+    screen.in_doubt = true;
+    let begin = Instant::now();
+    while screen.in_doubt {
+        assert!(begin.elapsed() < ms(8000), "{}", way(&screen));
+        if screen.news().expect("news").picture {
+            screen.grab().expect("a picture");
+        }
+        screen.wait(Some(ms(300)));
+    }
+    println!("sure after {:?}: {}", begin.elapsed(), way(&screen));
 }
 
 /// Drawn at any time, and then a rest: no other picture comes that would bring what was left out.
@@ -462,7 +522,7 @@ fn the_last_change_before_a_rest_arrives() {
     }
     println!("before a rest, median and worst: {:?}", median(took));
     if let Some(bell) = &screen.film.bell {
-        assert!(bell.is_there(), "it did not come back");
+        assert!(bell.is_there(), "it did not come back: {}", way(&screen));
     }
 }
 
@@ -488,10 +548,6 @@ fn a_change_that_is_told_late_arrives_before_a_rest() {
             });
             if let Some(bell) = &mut screen.film.bell {
                 bell.late = Some(Instant::now() + ms(late as u64));
-                // As if it had been away for its minute.
-                if turn == 12 {
-                    bell.try_again = Instant::now();
-                }
             }
             took.push(both.until_exact(&mut screen, "told late").1);
             // As the program does it.
@@ -507,9 +563,14 @@ fn a_change_that_is_told_late_arrives_before_a_rest() {
             assert!(both.wrong().is_none(), "lost at rest");
         }
         let (said, took) = (said.load(SeqCst), median(took));
-        println!("told {late} ms late: {said} times without a bell, median and worst {took:?}");
-        assert_eq!(said, if has_bell && !is_older { 2 } else { 0 });
-        assert_eq!(screen.film.bell.is_some(), has_bell && is_older);
+        let way = way(&screen);
+        println!(
+            "told {late} ms late: {said} times in doubt, now {way}, median and worst {took:?}"
+        );
+        // Where pictures come by themselves it knows that soon. Where they do not, it never thinks so.
+        assert_eq!(screen.is_steady, has_bell && is_older, "{way}");
+        assert_eq!(screen.in_doubt, has_bell && !is_older, "{way}");
+        assert!(said <= 1, "it began anew {said} times");
     }
 }
 
@@ -533,7 +594,11 @@ fn a_rest_after_large_changes_brings_the_bell_back() {
     let mut comes_and_stays = |screen: &mut Windows, both: &mut Both| {
         let (begin, mut n) = (Instant::now(), 0);
         while n < 20 {
-            assert!(begin.elapsed() < ms(8000), "{n} small changes with it");
+            assert!(
+                begin.elapsed() < ms(8000),
+                "{n} small changes with it: {}",
+                way(screen)
+            );
             turn += 1;
             canvas.fill(5, 5, 9, 9, |x, y| (x * y + turn) as u32);
             both.until_exact(screen, "small");
@@ -546,7 +611,7 @@ fn a_rest_after_large_changes_brings_the_bell_back() {
     comes_and_stays(&mut screen, &mut both);
     let (begin, mut turn) = (Instant::now(), 0);
     while has_bell(&screen) {
-        assert!(begin.elapsed() < ms(3000), "still there");
+        assert!(begin.elapsed() < ms(3000), "still there: {}", way(&screen));
         turn += 1;
         canvas.fill(0, 0, 900, 700, |x, y| {
             ((x * 7 + y * turn) as u32).wrapping_mul(0x01_0305)
