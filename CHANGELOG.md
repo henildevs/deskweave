@@ -12,9 +12,11 @@
 - The project is now at [github.com/withweave/weave](https://github.com/withweave/weave). Old links still lead there. Your settings, your devices and the
   command `deskweave` stay as they are.
 - **On a Mac, before this update:** if Weave starts when you log in, turn that off in the old version, and on again in the new one. The app has a new ID,
-  and the new version does not know the old entry.
+  and the new version does not know the old entry. Already updated? Then delete `~/Library/LaunchAgents/io.github.henildevs.deskweave.plist`. If you
+  build Weave yourself, move the old app to the Trash first.
 - **On a Mac, after this update:** if you share the mouse and keyboard, macOS has to allow the app anew. In System Settings, "Privacy & Security",
-  "Accessibility", take Weave out of the list with "-", then turn sharing on again in Weave.
+  "Accessibility", take Weave out of the list with "-", then turn sharing on again in Weave. If macOS asks whether Weave may find devices in the local
+  network, allow it: without that Weave finds nobody.
 
 ## 0.3.1
 

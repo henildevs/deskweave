@@ -87,9 +87,10 @@ could build an app that macOS takes for Weave, on a Mac where Weave has the perm
 
 People see **Weave** everywhere: window, menus, pop-ups, `Weave.app`, the entry in the list of programs, texts of the packages, README, wiki, release
 page. **The technical names stay `deskweave`:** command, daemon, crates, `.deb`, downloads, folders for settings and data,
-variables, the `deskweave.*` packets. After 0.3.1 the repository became `withweave/weave` and the ID of the app `io.github.withweave.weave`. Why: `texlive-binaries` in Ubuntu and Debian contains `/usr/bin/weave` (looked up in the
-package), and a package of ours with that file could not be installed beside it; Homebrew has another `weave`, too; and pairings, settings and
-permissions depend on the technical names.
+variables, the `deskweave.*` packets. Why: `texlive-binaries` in Ubuntu and Debian contains `/usr/bin/weave` (looked up in the
+package), and a package of ours with that file could not be installed beside it; Homebrew has another `weave`, too; and pairings and
+settings depend on the technical names. After 0.3.1 the repository became `withweave/weave` and the ID of the app `io.github.withweave.weave`: that is
+what permissions on a Mac depend on.
 
 The name that people see stands in one place, `crates/deskweave-core/src/name.rs`, as a macro, so that `concat!` can build the sentences. The scripts
 for the packages read it there. A test fails if "Deskweave" or "Weave" is typed elsewhere in the program. What must not change although it looks like

@@ -151,7 +151,7 @@ ours() { [ "$(plutil -extract CFBundleIdentifier raw "$1/Contents/Info.plist" 2>
 no_other() {
   if [ -e "$to/$name.app" ] || [ -L "$to/$name.app" ]; then
     ours "$to/$name.app" && return
-    echo "$to/$name.app is another program with the same name. Rename it, then run this again." >&2
+    echo "$to/$name.app has the same name, but another ID. Move it to the Trash or rename it, then run this again." >&2
     exit 1
   fi
 }
