@@ -1489,10 +1489,9 @@ mod tests {
             (title.as_str(), line.as_str())
         };
         let old = "This picture is old. It goes on by itself when a device without a name is back.";
-        assert_eq!(
-            card("silent"),
-            ("A device without a name does not answer", old)
-        );
+        // A name keeps its own direction between these two.
+        let title = "\u{2068}A device without a name\u{2069} does not answer";
+        assert_eq!(card("silent"), (title, old));
         let asks = "The desktop of a device without a name is asking";
         assert_eq!(
             card("desktop_asks"),
