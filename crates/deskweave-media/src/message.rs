@@ -34,6 +34,8 @@ pub enum Note {
     /// Switched off to save power. No picture comes until it is on again.
     ScreenOff,
     ScreenOn,
+    /// Neither slow nor weak any more: everything is sharp.
+    Sharp,
 }
 
 /// From the side whose screen is seen: what comes after the first bytes of a message.
@@ -77,6 +79,7 @@ impl Note {
             3 => Ok(Self::Weak),
             4 => Ok(Self::ScreenOff),
             5 => Ok(Self::ScreenOn),
+            6 => Ok(Self::Sharp),
             _ => Err(Strange),
         }
     }
@@ -285,13 +288,13 @@ mod tests {
     #[test]
     fn every_note_comes_back() {
         use Note::*;
-        for note in [DesktopAsks, Slow, Weak, ScreenOff, ScreenOn] {
+        for note in [DesktopAsks, Slow, Weak, ScreenOff, ScreenOn, Sharp] {
             let bytes = note.write();
             let (head, content) = bytes.split_first_chunk().expect("a head");
             assert_eq!(FromShow::read(*head), Ok(FromShow::Note));
             assert_eq!(Note::read(content[0]), Ok(note));
         }
-        assert_eq!((Note::read(0), Note::read(6)), (Err(Strange), Err(Strange)));
+        assert_eq!((Note::read(0), Note::read(7)), (Err(Strange), Err(Strange)));
     }
 
     #[test]

@@ -9,7 +9,7 @@
 
 **On sway, labwc and the like**
 
-- What you drag quickly from an edge that leads to another computer is taken where you pressed the button, also while this computer is busy.
+- What you drag quickly from an edge that leads to another computer is taken where you pressed the button, also when Weave hears of it late because this computer is busy.
 
 ## 0.3.1
 
