@@ -173,6 +173,19 @@ fn drawn_anew(app: &App) -> Vec<u32> {
     dots
 }
 
+/// No old dot and no quick one is left in the smaller picture.
+fn is_sharp(app: &App) {
+    let Some(all) = app.decoder.picture() else {
+        return;
+    };
+    let (room, now) = (app.face.room(&app.scene), Instant::now());
+    let mut fresh = Fit::default();
+    fresh.is_one = app.fit.is_one;
+    fresh.prepare(all, (room.width, room.height), || now);
+    let (is, should) = (app.fit.shown(all), fresh.shown(all));
+    assert!((is.width, &is.pixels) == (should.width, &should.pixels));
+}
+
 /// What whoever looks can do, and their system.
 fn acts(app: &mut App, kind: i32, dice: &mut Dice) {
     match kind {
@@ -253,10 +266,13 @@ fn runs(seed: u32) {
                 now += Duration::from_millis(if kind == 0 { 600 } else { 0 });
                 other.changes(kind, &mut dice);
                 other.sends(now, &mut app);
-                // Two of them may come before the first one is drawn.
-                if dice.below(3) == 0 {
+                // More of them at once, and not each one is drawn before the next.
+                for _ in 0..(dice.below(6) - 2).max(0) {
+                    if dice.below(3) > 0 && app.answers.is_asked() {
+                        front.draw(&mut app, now, &mut dice);
+                    }
                     now += Duration::from_millis(40);
-                    other.changes(5, &mut dice);
+                    other.changes(dice.one(&[5, 8, 9]), &mut dice);
                     other.sends(now, &mut app);
                 }
             }
@@ -277,17 +293,20 @@ fn runs(seed: u32) {
             // At rest it has to come by itself to what the other computer shows.
             3 | 4 => {
                 front.loses = dice.below(2) == 0;
-                front.draw(&mut app, now, &mut dice);
                 for _ in 0..12 {
+                    // Nobody else asks for it.
+                    if app.answers.is_asked() {
+                        front.draw(&mut app, now, &mut dice);
+                    }
                     let Some(next) = app.next() else { break };
                     now = now.max(next);
                     app.wake(now);
-                    front.draw(&mut app, now, &mut dice);
                 }
                 front.loses = false;
                 if !app.scene.all().is_empty() {
                     assert!(app.new.is_none(), "a picture without an answer");
                     assert!(app.fit.sharp_at().is_none(), "it is not sharp at rest");
+                    is_sharp(&app);
                 }
                 assert_eq!(app.pointer.place, other.place, "the last place");
             }
@@ -362,4 +381,28 @@ fn a_view_without_an_answer_says_that_nobody_sees_it() {
     assert_eq!(app.next(), None, "nothing wakes it");
     assert!(app.can_be_seen(later));
     assert_eq!((app.is_seen, news()), (true, vec![true]));
+}
+
+#[test]
+fn closer_is_where_the_other_pointer_is() {
+    let (mut app, _said) = app();
+    let now = Instant::now();
+    let mut other = Other {
+        size: (800, 400),
+        bytes: vec![9; 800 * 400 * 4],
+        coder: Coder::new(),
+        place: None,
+    };
+    other.sends(now, &mut app);
+    app.resize(PhysicalSize::new(200, 160));
+    app.step(&|| now);
+    for (place, from) in [
+        (Some((600, 100)), (500, 44)),
+        (Some((790, 390)), (600, 288)),
+        (None, (300, 144)),
+    ] {
+        app.pointer.place = place;
+        app.look_closer(true);
+        assert_eq!(app.scene.from, from, "{place:?}");
+    }
 }
