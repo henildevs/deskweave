@@ -372,40 +372,6 @@ fn a_turned_display_is_known_by_its_sides() {
     }
 }
 
-#[test]
-fn the_desktop_may_have_had_no_memory_left() {
-    let start = Instant::now();
-    let at = |ms| start + Duration::from_millis(ms);
-    // Five in all, one is always here, and a picture comes now and then.
-    let mut memory = Memory::default();
-    for turn in 0..9 {
-        memory.came(4, false, at(turn * 100));
-        memory.back.push(at(turn * 100 + 10));
-    }
-    assert!(!memory.was_short);
-    // Many in a short time.
-    memory.came(4, false, at(820));
-    memory.back.push(at(821));
-    memory.came(4, false, at(830));
-    assert!(memory.was_short);
-    // With three in all: one more picture is asked for, and after that one it is silent.
-    let mut memory = Memory::default();
-    memory.back.push(at(0));
-    memory.came(2, false, at(20));
-    assert_eq!(memory.patience(), Some(QUIET));
-    assert!(std::mem::take(&mut memory.was_short));
-    // Also the first one after that can be missing.
-    for times in [2, 4, 8, 16, 32, 32] {
-        memory.begins();
-        assert_eq!(memory.patience(), Some(QUIET * times));
-    }
-    memory.came(2, true, at(40));
-    memory.has_begun();
-    assert_eq!(memory.patience(), None);
-    memory.begins();
-    assert_eq!(memory.patience(), Some(QUIET * 2));
-}
-
 const SMALL: Size = Size {
     width: 9,
     height: 5,
@@ -456,11 +422,15 @@ fn a_picture_that_is_fetched_too_late_comes_again() {
     let mut portal = looks(&shared);
     shared.lock().take(New::black(0, SMALL, None));
     assert!(portal.news().expect("news").picture);
-    // As `Switch::turn` does it when nobody comes.
-    {
+    // As `run` does it when nobody comes.
+    let pause = || {
         let mut state = shared.lock();
-        (state.waits, state.is_paused) = (None, true);
-    }
+        state.waits = None;
+        let later = Instant::now() + NOBODY;
+        state.switch.turn(false, true, later);
+        assert!(!state.switch.is_wanted());
+    };
+    pause();
     let desktop = thread::spawn({
         let shared = Arc::clone(&shared);
         move || {
@@ -486,37 +456,18 @@ fn a_picture_that_is_fetched_too_late_comes_again() {
     });
     let fetched = portal.grab().map(|_| ());
     assert_eq!(fetched, Ok(()));
-    assert!(!shared.lock().is_paused);
+    assert!(shared.lock().switch.is_wanted());
     desktop.join().expect("no panic");
     let rings = (&shared.bell).read(&mut [0; 8]).is_ok();
     assert!(rings, "who sleeps now has to hear of the pointer");
     assert!(portal.news().expect("news").pointer);
-}
-
-/// The desktop hears of the pause so late that somebody has asked again for longer than it takes to count as nobody.
-#[test]
-fn who_asks_before_the_pause_has_begun_is_not_forgotten() {
-    let start = Instant::now();
-    let shared = Arc::new(Shared::new().expect("a bell"));
-    let mut portal = looks(&shared);
-    let mut switch = Switch {
-        memory: Memory::default(),
-        came: start,
-        is_off: false,
-        is_first: false,
-    };
-    shared.lock().take(New::black(0, SMALL, None));
-    let mut turn = |is_paused, seconds| {
-        let now = start + Duration::from_secs(seconds);
-        switch.turn(&mut shared.lock(), is_paused, now).0
-    };
-    assert_eq!(turn(false, 0), None);
-    assert_eq!(turn(false, 3), Some(false), "nobody has come");
-    assert_eq!(turn(true, 4), None, "nor now");
-    assert_eq!(turn(false, 5), None);
-    portal.want_picture();
-    assert_eq!(turn(false, 6), None, "it has not heard yet");
-    assert_eq!(turn(true, 60), Some(true));
+    // Whoever asks for anything looks. Otherwise who comes too late and then sleeps would sleep for ever.
+    pause();
+    assert!(portal.news().is_ok());
+    assert!(shared.lock().switch.is_wanted());
+    pause();
+    assert!(portal.pointer().is_ok());
+    assert!(shared.lock().switch.is_wanted());
 }
 
 #[test]
@@ -540,14 +491,12 @@ fn who_sleeps_until_the_bell_rings_is_not_nobody() {
     let shared = Shared::new().expect("a bell");
     let mut state = shared.lock();
     let long_ago = Instant::now().checked_sub(NOBODY * 9).expect("a time");
-    let new = || New::black(0, SMALL, None);
-    state.asked = long_ago;
-    state.take(new());
-    let first = state.asked;
-    assert!(first > long_ago, "it counts from the first one");
-    state.take(new());
-    assert_eq!(state.asked, first, "and not from the others");
-    (state.waits, state.is_paused, state.asked) = (None, true, long_ago);
-    state.take(new());
-    assert_eq!(state.asked, long_ago, "one that was on its way");
+    state.switch = Switch::new(long_ago);
+    state.take(New::black(0, SMALL, None));
+    state.switch.turn(false, true, Instant::now());
+    assert!(state.switch.is_wanted(), "it counts from the first one");
+    state.switch = Switch::new(long_ago);
+    state.take(New::black(1, SMALL, None));
+    state.switch.turn(false, true, Instant::now());
+    assert!(!state.switch.is_wanted(), "and not from the others");
 }
