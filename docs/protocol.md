@@ -550,7 +550,7 @@ stream of its own; the rest goes through one lasting stream each way, which begi
 | `6` seen | who looks | `1` if somebody can see the view, else `0`. The first message: only with it the two are connected |
 | `7` shape | who is seen | the pointer: width, height, and x and y of its tip (2 bytes each), then its dots `0xAARRGGBB`, the colours multiplied by A, packed with LZ4. At most `384` x `384` |
 
-What breaks this ends the session, as does a number that was not sent or comes twice, a second lasting stream, more than 4 notes in a second, or a third picture before the first of them is *drawn*. Of the places and shapes the view takes only the newest, as often as its screen can show it.
+What breaks this ends the session, as does a number that was not sent or comes twice, a second lasting stream, more than 40 notes in 10 s, or a third picture before the first of them is *drawn*. Of the places and shapes the view takes only the newest, as often as its screen can show it.
 
 **The end.** Who ends it resets a stream of its own, and the other end answers by closing the connection. Both do it with the
 number of the reason: `0` `closed`, `1` `stopped`, `2` `silent`, `3` `refused`, `4` `display_gone`, `5` `nothing_to_show`, `6` `permission`,

@@ -516,7 +516,7 @@ pub(crate) mod tests {
                 own_keys: true,
                 last_seen: Some(1797865999),
                 follows: true,
-                always_sees: Some(Token("abc".to_owned())),
+                always_sees: Some(Token("x_y".to_owned())),
             })
             .wait()
             .expect("save");
@@ -558,8 +558,8 @@ pub(crate) mod tests {
         );
         assert_eq!(dev.own_colour.map(|own| own.picked), Some(true));
         assert!(dev.follows);
-        assert_eq!(dev.always_sees, Some(Token("abc".to_owned())));
-        assert!(!format!("{dev:?}").contains("abc"), "it is in no log");
+        assert_eq!(dev.always_sees, Some(Token("x_y".to_owned())));
+        assert!(!format!("{dev:?}").contains("x_y"), "it is in no log");
 
         let saved = fs::read_to_string(&file_path).expect("read");
         let again = reloaded.encoded(dev).expect("JSON");

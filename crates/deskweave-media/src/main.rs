@@ -8,6 +8,8 @@
 mod made_up;
 
 fn main() {
+    #[cfg(windows)]
+    deskweave_core::load_only_from_windows();
     #[cfg(debug_assertions)]
     if std::env::var_os("MADE_UP").is_some() {
         return made_up::main();

@@ -12,7 +12,7 @@ if [[ $1 != inside ]]; then
 fi
 if [[ $2 == gnome ]]; then
   install gnome-shell xorg-x11-server-Xwayland xorg-x11-server-Xvfb libX11 libXtst dbus-daemon dbus-tools procps-ng util-linux shadow-utils \
-    python3-dbusmock python3-gobject gtk4 dconf glib2 pipewire wireplumber xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk \
+    python3-dbusmock python3-gobject gtk4 dconf glib2 pipewire pipewire-utils wireplumber xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk \
     mesa-dri-drivers adwaita-icon-theme dejavu-sans-fonts
   rpm -q gnome-shell xdg-desktop-portal-gnome
   useradd -m tester
@@ -30,7 +30,8 @@ if [[ $2 == gnome ]]; then
   gdbus wait --system --timeout 20 "$gdm"
   gdbus call --system --dest "$gdm" --object-path /org/gnome/DisplayManager/Manager \
     --method org.freedesktop.DBus.Mock.AddProperty "$gdm.Manager" Version "<'51.0'>"
-  exec runuser -u tester -- /scripts/gnome-desktop-test.sh /weave
+  runuser -u tester -- /scripts/gnome-desktop-test.sh /weave
+  exec runuser -u tester -- env TEST=gnome-screen-test.py /scripts/gnome-desktop-test.sh /weave
 fi
 install sway labwc wlr-randr swaylock wl-clipboard dbus-daemon xorg-x11-server-Xvfb xclip xdotool setxkbmap xrandr xsetroot xprop xwininfo xterm procps-ng findutils util-linux \
   shadow-utils mesa-dri-drivers xkeyboard-config libxkbcommon-x11 libXcursor libXi

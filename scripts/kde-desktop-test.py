@@ -260,7 +260,7 @@ def locked_screen(far):
     check("and comes home", hand.push(-4, lambda: not driving(), 5))
 
 
-def start_kwin():
+def start_kwin(outputs=1):
     """Gives the process."""
     global hand
     path = os.environ["XDG_RUNTIME_DIR"] + "/wayland-try"
@@ -274,7 +274,8 @@ def start_kwin():
         os.makedirs(os.path.expanduser("~/.config"), exist_ok=True)
         with open(os.path.expanduser("~/.config/kwinrc"), "w") as config:
             config.write("[Windows]\nPlacement=Maximizing\n")
-    kwin = start("kwin", ["kwin_wayland", "--virtual", "--width", "1280", "--height", str(HEIGHT), "--socket", "wayland-try", *xwayland], **env)
+    kwin = start("kwin", ["kwin_wayland", "--virtual", "--width", "1280", "--height", str(HEIGHT), "--output-count", str(outputs),
+                          "--socket", "wayland-try", *xwayland], **env)
     wait("KWin", lambda: os.path.exists(path), 60)
     hand = Hand(path)
     return kwin
@@ -390,19 +391,25 @@ def strips(a, id_b, linked, far):
     check("and what is typed stays here", typed(far, False))
 
 
-def main():
-    start("pipewire", ["pipewire"])
-    kwin = start_kwin()
+def desktop(outputs=1):
+    """Starts KWin, and gives it, and what the programs in it need."""
+    kwin = start_kwin(outputs)
     version = os.environ["KDE_SESSION_VERSION"]
     env = dict(WAYLAND_DISPLAY="wayland-try", QT_QUICK_BACKEND="software", KDE_FULL_SESSION="true", KDE_SESSION_VERSION=version)
     subprocess.run(["dbus-update-activation-environment", "XDG_CURRENT_DESKTOP=KDE", "XDG_SESSION_TYPE=wayland",
                     *(f"{k}={v}" for k, v in env.items())], check=True)
+    return kwin, env
+
+
+def main():
+    start("pipewire", ["pipewire"])
+    kwin, env = desktop()
     a, b = Daemon("A", 1826, **env), Daemon("B", 1827, **far_screen())
     id_a, id_b, linked = pair(a, b)
     b.cli("allow", id_a, "be-controlled")
     a.cli("kvm", "place", id_b, "right")
     far = FarMouse(":77")
-    if version == "5":
+    if os.environ["KDE_SESSION_VERSION"] == "5":
         return strips(a, id_b, linked, far)
 
     a.cli("allow", id_b, "control")
@@ -477,4 +484,5 @@ def main():
     not_saved(a, id_b, far, linked)
 
 
-run(main)
+if __name__ == "__main__":
+    run(main)
