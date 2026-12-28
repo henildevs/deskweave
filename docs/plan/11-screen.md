@@ -22,7 +22,7 @@ Nothing of this is built yet.
 | Program | One new one, `deskweave-media`, for both ends: `show` takes the picture, `view` shows it. The service starts it, and it lives only while somebody looks | A crash ends the picture; mouse, clipboard and files go on. The service, which always runs, gets nothing heavy. To start the service's own file once more would save about 1.5 MB, but a Mac takes such a process for the app itself (plan 18b) |
 | How a picture is made | Our own changed tiles, 64 x 64, **without loss**, LZ4, and "copy from there" for what scrolled up or down | Text is exact, colour included. 2 to 5 ms for a picture at 1920 x 1080, H.264 in software 6 to 18. 12 KB of Rust, no system library, no patents |
 | H.264 | Later (11i), only by the graphics card and only for large moving parts, if both have it. Never in software | A film on the whole screen would need 25 to 35 MB/s with tiles (estimated) |
-| The way | QUIC (`quinn`), one stream for each part of a picture and one lasting one for small messages, a fixed window of 1 MB. Only in `deskweave-media`, never in the service | See the table below. It costs 0.42 MB. Its library had 12 security reports in all, 10 of them this year, so updates come quickly, and both ends are fenced on Linux (S14) |
+| The way | QUIC (`quinn`), one stream for each part of a picture and one lasting one for small messages, a window by a rule of our own (see "What may be in the network"). Only in `deskweave-media`, never in the service | See the table below. It costs 0.42 MB. Its library had 12 security reports in all, 10 of them this year, so updates come quickly, and both ends are fenced on Linux (S14) |
 | WebRTC (`str0m`) | No | 3.4 MB, and the slowest in the trial |
 | The view | `winit` and `softbuffer`, not Slint | 8 % of a core instead of 43 at 60 pictures a second. On macOS and Windows not measured yet |
 | Words in the view | The app draws them. Only the app can ask to look, so it is open then, and it has the letters for every language. With the request it hands over each sentence and the name as a small picture (16 levels, no colour), for its scale. The view lays them on its bar. On a screen with another scale it makes them larger or smaller itself | No font library, and the fence needs no file. On another scale they are a little soft |
@@ -162,28 +162,52 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
 - **Rate**: the bytes with a "Got", divided by the time in which something was under way, in stretches of at least 50 ms or one whole picture; a quarter of each new value. The clock
   stands still while nothing is under way, so rest does not pull it down. A stretch in which the rule held nothing back says only what was wanted, not what fits: it can raise the rate, but not lower it, unless it took 250 ms.
   So typing does not pull it down. It begins at 20 Mbit/s and never falls below 1. B measures it alone.
-- **What may be under way**: a new part goes out only while the bytes without "Got" are less than *rate x (way + 75 ms)*. One part has at most *rate x 50 ms*, but may always have 16 KB, and one
-  part may always be under way. Parts go out in the order of their numbers, not side by side.
-  The shortest way is far below the usual one where it wobbles, and a last part with nothing behind it is only missed after a while. So the reserve is larger than a part. Measured with a film of 1.4 MB
-  a picture on a Wi-Fi with a wall, as `tc qdisc add dev lo root netem delay 20ms 20ms loss 5% rate 50mbit limit 1000`, for 10 s:
+- **What waits before the network**: a new part goes out only while the bytes without "Got" are less than *rate x (way + 150 ms)*. One part has at most *rate x 25 ms*, but may always have 16 KB, and one
+  part may always be under way. Parts go out in the order of their numbers, not side by side. This is always a bit more than the next rule lets out, so what waits does so here. It still counts what the view says,
+  so a view that says something false makes only its own picture worse.
+- **What may be in the network** (`way/window.rs`): QUIC may have *rate x (usual way + extra)* bytes out that have not arrived, between 10 KB and 1 MB, and spreads them over the way. The rule is our own.
+  It knows neither a clock nor QUIC, and nothing that the view says; QUIC itself knows what has arrived. It decides after each round, which is one way and at least 50 ms. These thoughts are behind it:
 
-  | Reserve, one part | Pictures | Middle age | Slowest |
+  - **Usual way.** Only a packet that goes out while nothing else of ours is under way shows how long the way is without our doing. The other end confirms every fourth packet or after 2 ms, so such a packet counts for
+    the whole answer that confirms it. From these come the usual way and how much it differs. A cable differs by 1 ms, a Wi-Fi with a wall by 20.
+  - **Wobble or neighbour.** Where a download was there first, its queue is all that we see of the way, and that differs, too. But a Wi-Fi wobbles from packet to packet, and a queue changes slowly. So the difference
+    counts at most as three times what two packets differ that arrive 30 ms after each other.
+  - **Something waits** when the packets take longer than usual on average, by more than 20 ms and by more than three times the usual difference. Then *extra* shrinks by a tenth each round, but not below twice the difference:
+    with less than the way really needs, less arrives, that looks like a slower network, and so on until nothing is left.
+  - **Rate**: what arrived in the round. It counts downwards only while something waits. Otherwise the network could have taken more.
+  - **Lost because of us.** A Wi-Fi loses up to 5 of 100 whatever one sends, a full network only what is too much. The difference shows when one sends less: so after each time we gave way, the next 300 KB show what is still
+    lost, and that is the network's own. More than twice of that and 0.5 of 100 is our fault, and more than 11 of 100 always is, whatever was measured. At the start 5 of 100 are believed to be its own.
+  - **Fast down, slowly up.** After losses of our own, *extra* falls to 0.4 of itself and the rate to one half, as others who share the network give way as well. While nothing waits and nothing is lost, *extra* grows by only 3 ms a round, up to
+    50 ms and twice the difference: each round shows only what was sent one way ago, so a larger step would go far beyond the limit before it is noticed. The rate comes back in small steps that become larger.
+  - **What still waits while *extra* is as small as it gets** is not our doing, and becomes the new usual. So the rule finds its way after a Wi-Fi changes its access point.
+  - **Signs of life.** If nothing went out for 0.9 s, there is room for one packet. If the network breaks while the window is full, QUIC may not send its signs of life either, only questions at doubling distance, so a network
+    that is back after 7 to 8 s is noticed after the limit of 9 s.
+  - **Limits.** It remembers at most 1000 packets, as QUIC also tells of some that nobody confirms.
+
+  Measured with the real programs, two rounds of 60 s for the first two lines, one for the others. "Mouse": 125 small packets a second on the same line, which need 20 ms without a picture.
+
+  | Line | | Fixed window | This rule |
   |---|---|---|---|
-  | 25 ms, 50 ms | 13 | 0.80 s | 1.9 s |
-  | 50 ms, 25 ms | 12 | 0.96 s | 1.3 s |
-  | **75 ms, 50 ms** | 29 | 0.52 s | 1.0 s |
-  | 100 ms, 50 ms | 38 | 0.43 s | 0.9 s |
+  | `delay 20ms loss 2% 25% rate 50mbit limit 200` | lost | 23 % | 0.4 % |
+  | | pictures while scrolling | 179 | 235 to 238 |
+  | | mouse, 99 of 100 | 50 ms, 5 % lost | 39 ms, 0.1 % lost |
+  | `delay 20ms 20ms loss 5% rate 50mbit limit 1000` | pictures of a film | 146 to 159 | 177 to 181 |
+  | `delay 5ms rate 50mbit limit 300` | typing beside scrolling, middle and 99 of 100 | 37 and 131 ms | 18 and 23 ms |
 
-  On a clean network with 50 Mbit/s a page that scrolls comes 83 instead of 72 times in 20 s, in the middle after 0.31 s as before, but the slowest 1 % after 0.47 to 0.52 instead of 0.34 s. Typing stays at 6 ms.
-  More than 75 ms would let a letter beside a film wait longer. 11e may measure a middle way instead of the shortest one, and need less.
-- **What this reserve costs**: a network that can hold little loses what does not fit. Measured for an hour with `delay 20ms loss 2% 25% rate 50mbit limit 200`, one session that types and one that scrolls:
+  **Others on the same network**: one download over TCP (cubic) that lasts as long as we do, and one call (50 packets a second). The way is 20 ms there and back, for 75 s:
 
-  | Reserve | Lost packets | Typing, 99 of 100 | Typing, slowest | Pictures while scrolling |
+  | Network, and how long it lets wait | Our part of what both get, before | Now | Call lost, before | Now |
   |---|---|---|---|---|
-  | 25 ms | 1 in 17 | 64 ms | 0.25 s | 9,579 |
-  | **75 ms** | 1 in 4 | 127 ms | 0.55 s | 10,878 |
+  | 100 Mbit/s, 50 ms | 96 % | 54 to 60 % | 1.3 % | 0 to 0.1 % |
+  | 50 Mbit/s, 240 ms | 45 % | 8 to 17 % | 0 % | 0 % |
+  | 50 Mbit/s, 100 ms | 91 % | 41 % | 0.7 % | 0 % |
+  | 50 Mbit/s, 20 ms | 97 % | 40 % | 16 % | 0.2 % |
+  | 20 Mbit/s, 100 ms | 89 % | 47 to 49 % | 2.4 % | 0 % |
+  | 20 Mbit/s, 21 ms | 92 % | 40 % | 13 % | 0.7 % |
 
-  That also hits everything else on the network. So 11e has to change the rule before `screen` comes into `full`. First to try: a reserve that follows the room there is, and gets smaller as soon as losses or the way grow.
+  A way that gets longer in the middle of a film: with 50 ms more the oldest picture on the screen was 0.8 to 1.1 s old, with 100 ms more 1.4 to 1.7 s.
+
+  The price: a network that lets nothing wait longer than 20 ms is used only to about three quarters at 50 Mbit/s and two thirds at 20 when nobody else is there (before: 61 and 60 %), and beside a download on a fast network we can still get a bit more than half. Where 1 of 200 packets is lost by chance, short stretches of 4 s can fall to about half the speed. Beside a download in a network that lets much wait (240 ms), a film gets only 8 to 17 %, about 40 pictures a minute instead of 110: we give way when the wait gets longer, and the download does not. At 100 Mbit/s, half of the pictures while scrolling are older than 210 ms (before: 160 ms), but the oldest ones are 240 instead of 330 ms, there are 15 % more of them, and nothing is lost. Where both ends run on one busy computer, scrolling can have about 10 % fewer pictures than before.
 - **What may wait at the view**: at most two pictures without "Drawn". What changes meanwhile goes into the next one.
 - **Alive** goes both ways every second if nothing else did: the PING of QUIC, so it needs no message of ours. It is the only thing that is sent at rest, and only while a view is open. Silence means that no bytes came at all, not
   that no picture was completed. At both ends the network has a thread of its own, because on Windows moving a window can hold up everything else in it.
