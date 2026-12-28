@@ -168,9 +168,31 @@ def find(value, name):
         yield from find(inside, name)
 
 
-def look(answer, rectangle, sign, stop, lock):
+def hidden(both, hide):
+    """The view stands on the desktop that it shows. It does so without a question, which would be among the others there."""
+    both.view.process.kill()
+    both.view.process.wait()
+    both.view.env.update(DISPLAY=os.environ.get("DISPLAY"), WAYLAND_DISPLAY=os.environ["WAYLAND_DISPLAY"], XDG_SESSION_TYPE="wayland")
+    both.view.start()
+    both.b = App(both.view)
+    wait("link", both.linked)
+    both.look(None)
+    wait("the view", lambda: both.b.stage() == "on")
+    hide("workspace")
+    time.sleep(12)
+    hide(None)
+    # That is longer than the 30 s and what it takes to notice.
+    check("whoever comes back in time goes on", not comes(lambda: both.b.stage() != "on", 25), both.b.stage())
+    hide("minimised")
+    since = time.monotonic()
+    check("a view that nobody can see ends", comes(lambda: both.b.stage() == "hidden", 45), both.b.stage())
+    log(f"      after {time.monotonic() - since:.0f} s")
+    check("and the other end hears why", comes(lambda: both.a.stage() == "hidden", 3), both.a.stage())
+
+
+def look(answer, rectangle, sign, stop, lock, hide=None):
     """`answer(both, True)` says yes to the desktop. `sign()`: whether its sign is there, and `stop()` uses it.
-    Without `lock` the desktop cannot be locked here."""
+    Without `lock` the desktop cannot be locked here. `hide("workspace")`, `hide("minimised")` and `hide(None)` move the view."""
     both = Pair()
     # A large screen is shown smaller, but here never as small as half of it.
     area = 80 * 50 // 4
@@ -251,5 +273,11 @@ def look(answer, rectangle, sign, stop, lock):
         else:
             both.look("no")
         check("without a yes in Weave the desktop asks nobody", not comes(lambda: both.shown.media() or both.was_asked() > before, 2))
+    if hide:
+        # After a no it asks nobody for a while, but that is gone then.
+        again()
+        begins("always", True)
+        closes()
+        hidden(both, hide)
     for name in "Shown", "View":
         check("no token is in the log", not any(token and lines(name, token) for token in tokens))
