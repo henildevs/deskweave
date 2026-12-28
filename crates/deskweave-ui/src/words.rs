@@ -1148,7 +1148,8 @@ pub fn ended(
     let (title, text) = match why {
         "permission" if shows && cfg!(target_os = "macos") => (MACOS_FIRST.into(), MACOS_HERE),
         "nothing_to_show" | "permission" | "broken" | "version" if shows => {
-            ("This screen was not shown".into(), "")
+            // Perhaps it was, until just now.
+            ("This screen is not shown".into(), "")
         }
         // A device that is not paired any more has no page.
         _ if shows || why == "unpaired" => return None,
