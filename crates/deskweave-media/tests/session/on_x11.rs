@@ -552,13 +552,14 @@ async fn a_large_screen_is_all_there_or_dot_for_dot() {
         desk.conn.sync().expect("sync");
         let share = (f64::from(width) / 1920.0).min((f64::from(height) - 48.0) / 1080.0);
         let wide = (64.0 * share) as i16;
-        let left = (f64::from(width) - 1920.0 * share).max(0.0) / 2.0;
+        let left = (f64::from(width) - 1920.0 * share) / 2.0;
+        let top = (f64::from(height) - 48.0 - 1080.0 * share) / 2.0;
         let fits = |look: &Look| {
             if u32::from(look.width) != width {
                 return false;
             }
             // The first tile begins where the picture does, and has its size.
-            let (y, middle) = (BAR + 10, left as i16 + wide / 2);
+            let (y, middle) = (BAR + top as i16 + 10, left as i16 + wide / 2);
             let number = look.at(middle, y);
             let is_same = |x: &i16| look.at(*x, y) == number;
             let count = (0..look.width as i16).filter(is_same).count() as i16;
