@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // One device, this computer, or one half while connecting: always the same order.
 import { Now, Drag, Part, Ink, Look, Act, Do, Say, Tone } from "tokens.slint";
-import { Words, Button, Back, IconButton, Icons, Lines, FileView, ProblemView, SpotsView, DialogDrawing } from "parts.slint";
+import { Words, Button, Back, IconButton, Icons, Lines, FileView, ProblemView, SpotsView, DialogDrawing, SightView, RowButton } from "parts.slint";
 
 export component PartView inherits VerticalLayout {
     in property <Part> part;
@@ -50,6 +50,7 @@ export component PartView inherits VerticalLayout {
         background: root.ink.button;
         Rectangle { x: 0; width: parent.width * root.part.time; border-radius: 3px; background: root.ink.main; }
     }
+    if part.sight.title != "": SightView { sight: root.part.sight; ink: root.ink; }
     if part.files.length > 0: VerticalLayout {
         spacing: 5px;
         for file in root.part.files: FileView { file: file; ink: root.ink; }
@@ -73,6 +74,7 @@ export component PartView inherits VerticalLayout {
         }
         Words { text: Drag.over && Drag.on == "" ? Say.let-go : Say.or-drop; ink: root.ink.second; font-size: 13px; }
     }
+    if part.see.text != "": RowButton { icon: Icons.eye; press: root.part.see; ink: root.ink; }
     if part.theirs.length > 0: FlexboxLayout {
         spacing: 8px;
         alignment: start;

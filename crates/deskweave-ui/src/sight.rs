@@ -1,0 +1,437 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! Looking at a screen: what the app asks and answers. The service decides, and says how it stands.
+use super::*;
+
+impl Desk {
+    /// `of`: what to do, and mostly the session that it was shown for, see `Sight::press`.
+    pub(super) fn sight(&mut self, id: &str, of: &str) {
+        let (what, session) = of.split_once(' ').unwrap_or((of, ""));
+        let session = session
+            .split_once(' ')
+            .and_then(|(number, id)| Some((number.parse::<u64>().ok()?, id)));
+        let args = match (what, session) {
+            ("stay", _) => return self.leaves = false,
+            ("ask", _) => match self.words(id) {
+                Ok((scale, words)) => {
+                    let app = self.app.upgrade();
+                    let dark = app.is_some_and(|app| app.global::<Look>().get_dark());
+                    json!({ "do": what, "id": id, "scale": scale, "dark": dark, "words": words })
+                }
+                Err(e) => return self.explain("", &e.to_string()),
+            },
+            (_, None) => json!({ "do": what, "id": id }),
+            ("once" | "always" | "no", Some(session)) if !self.has_read(session) => return,
+            (_, Some((number, id))) => json!({ "do": what, "id": id, "number": number }),
+        };
+        self.ended = None;
+        self.press(vec![("screen", args)], |desk, mut said| {
+            // It ended by itself just before, and that is to be seen.
+            said.retain(
+                |said| !matches!(said, Err(no) if ["over", "too_early"].contains(&&*no.why)),
+            );
+            desk.complain(said);
+        });
+    }
+
+    /// The sentences of the view as pictures, for the screen where the app is.
+    fn words(&self, id: &str) -> Result<(f32, Value), slint::PlatformError> {
+        let Some(app) = self.app.upgrade() else {
+            return Ok((1.0, json!({})));
+        };
+        let scale = app.window().scale_factor();
+        let name = answers::other(&self.all, id).name;
+        let words = deskweave_ui::letters::drawn(&name, scale)?;
+        Ok((scale, json!(words)))
+    }
+
+    /// Who presses just when the question comes has not read it.
+    fn has_read(&self, (number, id): (u64, &str)) -> bool {
+        matches!(&self.question, Some((of, device, Some(at)))
+            if *of == number && device == id && at.elapsed() >= SEEN)
+    }
+
+    /// The service counts from the moment when the question can be read. Called whenever something was drawn.
+    pub(super) fn show_question(&mut self) {
+        let sight = answers::sight(&self.all["screen"]);
+        let asks = sight.filter(|it| it.shows && it.stage == Stage::Asks);
+        let Some((number, id)) = asks.map(|it| (it.number, it.device)) else {
+            self.question = None;
+            return;
+        };
+        // Each computer counts its own questions.
+        if matches!(&self.question, Some((of, device, _)) if *of == number && *device == id) {
+            return;
+        }
+        let app = self.app.upgrade();
+        if app.is_some_and(|app| !app.window().is_visible() || app.window().is_minimized()) {
+            // It is on its way to the front, and not every desktop says when it is there.
+            return later(SEEN, |_| {});
+        }
+        self.question = Some((number, id.clone(), None));
+        let shown = json!({ "do": "shown", "id": id, "number": number });
+        self.press(vec![("screen", shown)], move |desk, _| {
+            if let Some((of, device, at)) = &mut desk.question
+                && *of == number
+                && *device == id
+            {
+                *at = Some(Instant::now());
+            }
+        });
+    }
+
+    /// Something new was said of the screens. `was`: what was said before.
+    pub(super) fn see_end(&mut self, was: &Value) {
+        let screen = &self.all["screen"];
+        if screen["now"].is_object() {
+            self.ended = None;
+        } else if screen["last"].is_object()
+            // The reason comes first, while the programs still end. A short one is not seen before.
+            && (was["now"].is_object() || was.is_object() && screen["last"] != was["last"])
+        {
+            let last = screen["last"].clone();
+            // Until somebody can ask again, or has read it.
+            let time = Duration::from_secs(last["again"].as_u64().unwrap_or(0)).max(WARNED);
+            self.ended = Some(last.clone());
+            later(time, move |desk| {
+                desk.ended.take_if(|ended| *ended == last);
+            });
+        }
+        let is_sign = answers::sight(&self.all["screen"]).is_some_and(|it| it.leave_open);
+        self.leaves &= is_sign;
+    }
+
+    /// Whether closing has to ask first, as only the app says who sees this screen. It asks once.
+    pub(super) fn asks_to_stay(&mut self) -> bool {
+        let sight = answers::sight(&self.all["screen"]);
+        let is_sign = sight.is_some_and(|it| it.shows && it.stage == Stage::On && it.leave_open);
+        is_sign && !std::mem::replace(&mut self.leaves, true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::*;
+    use deskweave_core::screen_line::{ENDS, LOST, NOES};
+
+    /// A session with "b", of which the service says this.
+    fn with(stage: &str, more: Value) -> Desk {
+        let mut desk = beside_with(json!({ "screen-show": "on", "screen-look": "on" }));
+        desk.first()["offers"] = json!(["screen-show", "screen-look"]);
+        desk.first()["theyAllow"] = json!(["screen-show", "screen-look"]);
+        let mut now = json!({ "number": 7, "device": "b", "stage": stage, "leaveOpen": false });
+        for (key, value) in more.as_object().expect("an object") {
+            now[key] = value.clone();
+        }
+        desk.hears("screen", json!({ "now": now, "last": null }));
+        desk
+    }
+    fn shown(desk: &Desk) -> View {
+        view(&desk.known(), &desk.shown())
+    }
+    fn last(desk: &mut Desk, why: &str, shows: bool, again: Option<u64>) {
+        let mut last = json!({ "number": 7, "device": "b", "shows": shows, "why": why });
+        if let Some(again) = again {
+            last["again"] = json!(again);
+        }
+        desk.hears("screen", json!({ "now": null, "last": last }));
+    }
+
+    #[test]
+    fn the_question_counts_from_when_it_can_be_read() {
+        let mut desk = with("question", json!({ "shows": true }));
+        let question = shown(&desk).question;
+        let presses = question.presses.iter().map(|p| (&*p.text, &*p.of, p.main));
+        let three = [
+            ("Once", "once 7 b", false),
+            ("Always", "always 7 b", false),
+            ("No", "no 7 b", false),
+        ];
+        assert!(presses.eq(three), "none stands out");
+        desk.act(Act::Sight, "once 7 b");
+        assert!(desk.tried.is_empty(), "nobody has seen it yet");
+        desk.show_question();
+        desk.show_question();
+        let once = ("screen", json!({ "do": "shown", "id": "b", "number": 7 }));
+        assert_eq!(desk.tried, [once], "it is said one time");
+        desk.act(Act::Sight, "always 7 b");
+        assert_eq!(desk.tried.len(), 1, "the service has not heard of it");
+        answer(&mut desk, Ok(json!({})));
+        desk.act(Act::Sight, "always 7 b");
+        assert_eq!(desk.tried.len(), 1, "nobody reads so fast");
+        desk.question = Some((7, "b".into(), Instant::now().checked_sub(SEEN)));
+        desk.act(Act::Sight, "always 6 b");
+        assert_eq!(desk.tried.len(), 1, "that was another one");
+        desk.act(Act::Sight, "always 7 c");
+        assert_eq!(desk.tried.len(), 1, "that one has the same number");
+        desk.act(Act::Sight, "always 7 b");
+        assert_eq!(
+            desk.tried[1],
+            ("screen", json!({ "do": "always", "id": "b", "number": 7 }))
+        );
+    }
+
+    /// On its own page, on every other one, and on the map.
+    #[test]
+    fn who_looks_is_always_said_and_one_press_ends_it() {
+        for stage in ["starts", "on", "ends"] {
+            let mut desk = with(
+                stage,
+                json!({ "shows": true, "seen": true, "since": "10:38" }),
+            );
+            let id = "b".to_owned();
+            for open in [
+                Open::Map,
+                Open::Settings,
+                Open::Device(id.clone()),
+                Open::Edit(id),
+                Open::Pair(Step::Add),
+            ] {
+                desk.open = open.clone();
+                let view = shown(&desk);
+                let signs = [&view.sight, &view.right.said.sight].map(|it| it.title.to_string());
+                let sign = w::sees("laptop");
+                assert!(
+                    signs.iter().filter(|it| **it == sign).count() == 1,
+                    "{signs:?} {stage}"
+                );
+                desk.tried.clear();
+                let press = if view.sight.title.is_empty() {
+                    view.right.said.sight.press
+                } else {
+                    view.sight.press
+                };
+                desk.act(press.act, &press.of);
+                assert_eq!(
+                    desk.tried,
+                    [("screen", json!({ "do": "stop", "id": "b", "number": 7 }))]
+                );
+            }
+            desk.open = Open::Map;
+            let view = shown(&desk);
+            let seen: Vec<_> = view
+                .devices
+                .iter()
+                .chain(&view.shelf)
+                .filter(|d| d.has_inside)
+                .collect();
+            assert!(seen.len() == 1 && seen[0].id == "b");
+        }
+        // Neither who is away nor who is forgotten looks without a sign.
+        let mut desk = with(
+            "on",
+            json!({ "shows": true, "seen": true, "since": "10:38" }),
+        );
+        desk.open = Open::Device("b".into());
+        desk.first()["connected"] = json!(false);
+        assert_eq!(shown(&desk).sight.title, w::sees("laptop"));
+        desk.all["devices"] = json!({ "devices": [] });
+        assert_eq!(shown(&desk).sight.title, w::sees(""));
+        // Without a time zone there is no time, and the sign stands all the same.
+        let mut desk = with(
+            "on",
+            json!({ "shows": true, "seen": true, "leaveOpen": true }),
+        );
+        desk.open = Open::Map;
+        let sign = shown(&desk).sight;
+        assert_eq!(
+            (sign.title, sign.text),
+            (w::sees("laptop").into(), w::leave_open("laptop").into())
+        );
+        // It has not begun, so nothing says that it has.
+        let desk = with("starts", json!({ "shows": true }));
+        assert_eq!(shown(&desk).sight.title, "");
+    }
+
+    #[test]
+    fn it_asks_there_and_can_be_cancelled() {
+        let mut desk = with("asked", json!({}));
+        desk.hears("screen", json!({ "now": null, "last": null }));
+        desk.open = Open::Device("b".into());
+        let see = shown(&desk).right.said.see;
+        desk.act(see.act, &see.of);
+        assert_eq!(desk.tried[0].1["do"], "ask");
+        assert_eq!(desk.tried[0].1["id"], "b");
+        assert_eq!(desk.tried[0].1["dark"], false);
+        for (stage, line, button) in [
+            ("waits", w::HAS_TO_ANSWER, w::CANCEL),
+            ("starts", w::A_MOMENT, w::CANCEL),
+            ("on", "", w::CLOSE),
+        ] {
+            desk.all["screen"] =
+                json!({ "now": { "number": 7, "device": "b", "shows": false, "stage": stage } });
+            let said = shown(&desk).right.said;
+            assert_eq!((&*said.sight.text, &*said.sight.press.text), (line, button));
+            assert_eq!(
+                said.sight.press.of, "close 7 b",
+                "Stop is for who sees this screen"
+            );
+            assert_eq!(said.see.text, "", "one at a time");
+        }
+        // Without the right, or while the other one does not allow it, there is nothing to press.
+        desk.all["screen"] = Value::Null;
+        desk.first()["theyAllow"] = json!(["screen-look"]);
+        assert_eq!(shown(&desk).right.said.see.text, "");
+    }
+
+    #[test]
+    fn a_no_is_said_until_somebody_can_ask_again() {
+        let mut desk = with("waits", json!({}));
+        desk.open = Open::Device("b".into());
+        last(&mut desk, "no", false, Some(100));
+        on_the_clock(desk);
+        let said = || ask(|desk| shown(desk).right.said.problem);
+        let no = w::ended("no", "laptop", false, false, None).expect("it is told");
+        assert_eq!(said().title, no.0);
+        assert_eq!(said().text, "You can ask again in 2 minutes.");
+        after(99);
+        assert_eq!(said().title, no.0);
+        after(2);
+        assert_eq!(said().title, "");
+    }
+
+    #[test]
+    fn an_old_end_is_not_told_and_who_ended_it_knows_it() {
+        let mut desk = beside();
+        last(&mut desk, "no", false, None);
+        assert!(
+            desk.known().ended.is_none(),
+            "it was over before the app was opened"
+        );
+        // Who said what, and nobody is blamed for a no that nobody said.
+        for (why, again, title, text) in [
+            (
+                "no",
+                Some(60),
+                "laptop said no",
+                "You can ask again in a minute.",
+            ),
+            (
+                "stopped",
+                Some(240),
+                "laptop stopped it",
+                "You can ask again in 4 minutes.",
+            ),
+            ("stopped", None, "laptop does not show it any more", ""),
+            // Who has closed its own question can only ask again a moment later.
+            (
+                "closed",
+                Some(4),
+                "laptop was asked just now",
+                "You can ask again in a minute.",
+            ),
+            (
+                "no_answer",
+                Some(3600),
+                "Nobody at laptop answered",
+                "You can ask again in an hour.",
+            ),
+        ] {
+            let said = w::ended(why, "laptop", false, false, again).expect("it is told");
+            let plain = said.0.replace(['\u{2068}', '\u{2069}'], "");
+            assert_eq!((&*plain, &*said.1), (title, text));
+        }
+        for (why, shows, is_told) in [
+            ("closed", false, false),
+            ("stopped", false, true),
+            ("no_answer", false, true),
+            ("no_answer", true, false),
+            ("no_view", false, true),
+            ("stopped", true, false),
+            ("no", true, false),
+            ("nothing_to_show", true, true),
+            ("something_new", false, true),
+        ] {
+            let mut desk = with("on", json!({ "shows": shows }));
+            let mut ends = desk.all["screen"].clone();
+            ends["now"]["stage"] = json!("ends");
+            ends["last"] = json!({ "number": 7, "device": "b", "shows": shows, "why": why });
+            desk.hears("screen", ends);
+            assert!(desk.known().ended.is_none(), "it has not ended yet");
+            last(&mut desk, why, shows, None);
+            assert_eq!(desk.known().ended.is_some(), is_told, "{why}");
+        }
+    }
+
+    /// The service writes no other word: it looks each of them up in these lists.
+    #[test]
+    fn every_end_has_its_own_sentence() {
+        let all = NOES.iter().chain(&ENDS).chain(&LOST);
+        let unknown = w::ended("something_new", "laptop", false, false, None);
+        for why in all {
+            let told = w::ended(why, "laptop", false, false, None);
+            match *why {
+                "closed" | "unpaired" => assert_eq!(told, None, "whoever is here did it"),
+                "broken" => assert_eq!(told, unknown, "nobody knows more"),
+                _ => assert!(told.is_some() && told != unknown, "{why} has no sentence"),
+            }
+        }
+        let title = |why: &str, asked: bool| {
+            let mut desk = beside();
+            let last =
+                json!({ "number": 7, "device": "b", "shows": false, "why": why, "asked": asked });
+            desk.hears("screen", json!({ "now": { "number": 7 }, "last": null }));
+            desk.hears("screen", json!({ "now": null, "last": last }));
+            desk.known().ended.expect("it is told").1.title.to_string()
+        };
+        for why in ["lost", "broken"] {
+            assert_eq!(title(why, true), "The connection ended before an answer");
+        }
+        assert_eq!(title("lost", false), "The connection ended");
+        // What is off here is not blamed on the other one, and the other way round.
+        let line = |why| w::why(why).expect("a sentence").1;
+        assert!(line("not_allowed").contains("“Its screen”"));
+        assert!(line("not_there").contains("“This screen” there"));
+        let title = |why| w::ended(why, "laptop", false, false, None).expect("told").0;
+        assert_eq!(title("forbidden"), "It was turned off here");
+        assert!(title("not_there").ends_with(" does not allow it any more"));
+    }
+
+    /// Without an icon the app is the sign: closing it asks once, and then ends the picture.
+    #[test]
+    fn closing_the_sign_asks_once() {
+        let sign = json!({ "shows": true, "seen": true, "since": "10:38", "leaveOpen": true });
+        let mut desk = with("on", sign);
+        desk.open = Open::Map;
+        assert!(shown(&desk).sight.text.contains(&w::leave_open("laptop")));
+        assert!(desk.asks_to_stay());
+        let question = shown(&desk).question;
+        assert_eq!(question.title, w::leave_open("laptop"));
+        let stay = &question.presses[1];
+        desk.act(stay.act, &stay.of);
+        assert_eq!(shown(&desk).question.title, "");
+        assert!(
+            desk.asks_to_stay() && !desk.asks_to_stay(),
+            "the second time it closes"
+        );
+        last(&mut desk, "stopped", true, None);
+        assert!(
+            !desk.leaves && !desk.asks_to_stay(),
+            "nobody looks any more"
+        );
+        let mut desk = with(
+            "on",
+            json!({ "shows": true, "seen": true, "since": "10:38" }),
+        );
+        assert!(!desk.asks_to_stay(), "the icon says it");
+    }
+
+    #[test]
+    fn always_is_shown_and_can_only_be_taken_away() {
+        let mut desk = with("on", json!({}));
+        desk.all["screen"] = Value::Null;
+        let row = |desk: &Desk| {
+            let rows = shown(desk).right.lines;
+            rows.into_iter().find(|line| line.name == w::NEVER_ASKED)
+        };
+        desk.open = Open::Device("b".into());
+        assert!(row(&desk).is_none());
+        desk.first()["screenAlways"] = json!(true);
+        let press = row(&desk).expect("a row").press;
+        desk.act(press.act, &press.of);
+        assert_eq!(
+            desk.tried,
+            [("screen", json!({ "do": "forget", "id": "b" }))]
+        );
+    }
+}

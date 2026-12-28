@@ -20,6 +20,7 @@ mod put_program;
 #[cfg(all(test, target_os = "linux"))]
 mod real;
 mod sending;
+mod sight;
 #[cfg(all(test, windows))]
 mod windows_real;
 #[cfg(windows)]
@@ -156,6 +157,12 @@ struct Desk {
     dropped: Option<Dropped>,
     #[cfg(target_os = "linux")]
     listener: Option<drag::Listener>,
+    /// The question that is on the screen, and since when the service knows it.
+    question: Option<(u64, String, Option<Instant>)>,
+    /// How the last look at a screen ended, for the page of the other computer.
+    ended: Option<Value>,
+    /// Somebody wants to close the app, which has to stay.
+    leaves: bool,
     /// What a press would have sent, where there is no window.
     #[cfg(test)]
     tried: Steps,
@@ -328,6 +335,11 @@ fn open() -> Result<App, slint::PlatformError> {
         if let Some(app) = weak.upgrade() {
             end_typing(&app);
         }
+        let mut stays = false;
+        with(|desk| stays = desk.asks_to_stay());
+        if stays {
+            return slint::CloseRequestResponse::KeepWindowShown;
+        }
         quit();
         slint::CloseRequestResponse::HideWindow
     });
@@ -384,6 +396,7 @@ fn with(change: impl FnOnce(&mut Desk)) {
         app.global::<Look>().set_theme(theme);
         show(&app, view);
         see();
+        DESK.with_borrow_mut(|desk| desk.as_mut().map(Desk::show_question));
         #[cfg(target_os = "macos")]
         release_later();
     }
@@ -500,6 +513,9 @@ impl Desk {
             looks: 0,
             follows: false,
             dropped: None,
+            question: None,
+            ended: None,
+            leaves: false,
             #[cfg(target_os = "linux")]
             listener: None,
             #[cfg(test)]
@@ -581,6 +597,7 @@ impl Desk {
         self.away = Some(away);
         self.hide();
         self.all["notifications"] = Value::Null;
+        self.all["screen"] = Value::Null;
     }
 
     fn starts(&mut self) {
@@ -619,6 +636,7 @@ impl Desk {
             .collect();
         let not_got = answers::not_got(&self.all);
         let old_came = answers::came(&self.all);
+        let screen = self.all["screen"].clone();
         for (command, answer) in answers {
             let is_old = asked < self.since
                 && ["devices", "kvm", "notifications"].contains(&command)
@@ -630,6 +648,9 @@ impl Desk {
                 }
                 self.all[command] = answer;
             }
+        }
+        if self.all["screen"] != screen {
+            self.see_end(&screen);
         }
         if !id.is_empty() && side(&self.open) && entry(&self.all, &id)["paired"] != true {
             self.open = Open::Map;
@@ -886,7 +907,9 @@ impl Desk {
         match act {
             Act::None if of == "lost" => self.lost = self.all["kvm"]["lastEnd"].clone(),
             Act::None => {}
+            Act::Close if self.asks_to_stay() => {}
             Act::Close => quit(),
+            Act::Sight => self.sight(&id, of),
             Act::Map | Act::Cancel => self.open = Open::Map,
             Act::Done => {
                 self.unfinished = None;

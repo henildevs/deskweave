@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use deskweave_core::ipc::{ErrorCode, ScreenEnd, ScreenNow, ScreenStatus};
 use deskweave_core::name;
-use deskweave_core::screen_line::{ENDS, FromMedia, ToMedia, VERSION, is_base64};
+use deskweave_core::screen_line::{ENDS, FromMedia, LOST, NOES, ToMedia, VERSION, is_base64};
 use log::{debug, info};
 use serde_json::Value;
 use tokio::sync::Notify;
@@ -64,17 +64,6 @@ const AFTER_END: Duration = Duration::from_secs(5);
 const LONGEST_AFTER_END: Duration = Duration::from_secs(300);
 /// Both a key of P-256 with its frame and one for the curves of tomorrow fit.
 const MAX_KEY: usize = 200;
-/// Why there is no picture: what who is seen says before a yes, next to [`ENDS`].
-const NOES: [&str; 7] = [
-    "no",
-    "no_answer",
-    "busy",
-    "locked",
-    "off",
-    "no_sign",
-    "no_view",
-];
-
 /// The program for `Role::Show` or `Role::View` does not start.
 const NOTHING_COMES: [&str; 2] = ["nothing_to_show", "no_view"];
 
@@ -100,6 +89,7 @@ pub enum Answer {
 /// What the app gives for the view that opens here.
 pub struct View {
     pub scale: f64,
+    pub dark: bool,
     /// Only the program looks into them.
     pub words: Value,
 }
@@ -144,6 +134,8 @@ struct Session {
     version: u32,
     /// It was allowed here, and the sign stands.
     seen: bool,
+    /// The desktop asked the person here, too.
+    was_asked: bool,
     /// The time on the clock then.
     since: Option<String>,
     view: Option<View>,
@@ -157,7 +149,7 @@ struct Session {
 struct Rest {
     until: Instant,
     time: Duration,
-    /// "no", "stopped" or "no_answer".
+    /// "no", "stopped", "permission", "no_answer" or "closed".
     why: &'static str,
 }
 
@@ -205,6 +197,14 @@ fn known(why: &str) -> &'static str {
         .unwrap_or("broken")
 }
 
+/// The app has a sentence for each word of these lists, and for no other one.
+fn is_listed(why: &str) -> bool {
+    NOES.iter()
+        .chain(&ENDS)
+        .chain(&LOST)
+        .any(|name| *name == why)
+}
+
 fn link_id(registry: &Registry, device: &str) -> Option<u64> {
     let device = registry.devices.get(device)?;
     device.link.as_ref().map(|link| link.id)
@@ -234,6 +234,7 @@ impl Session {
             always: false,
             version: VERSION,
             seen: false,
+            was_asked: false,
             since: None,
             view: None,
             other: None,
@@ -296,8 +297,10 @@ impl State {
         let (why, least, longest) = match why {
             "no" => ("no", AFTER_NO, LONGEST_REST),
             "stopped" => ("stopped", AFTER_NO, LONGEST_REST),
+            "permission" => ("permission", AFTER_NO, LONGEST_REST),
             "no_answer" => ("no_answer", AFTER_NO, LONGEST_AFTER_END),
-            _ => ("no_answer", AFTER_END, LONGEST_AFTER_END),
+            // Most often who asked has closed it, so nobody here is blamed.
+            _ => ("closed", AFTER_END, LONGEST_AFTER_END),
         };
         let now = Instant::now();
         let before = self.rests.get(device);
@@ -559,7 +562,8 @@ impl Screen {
         if version == 0 {
             return no("broken", None);
         }
-        session.always = (self.registry.borrow().trust.get(device)).is_some_and(|d| d.always_sees);
+        session.always =
+            (self.registry.borrow().trust.get(device)).is_some_and(|d| d.always_sees.is_some());
         if !session.always {
             session.stage = Stage::Question { shown: None };
         }
@@ -678,17 +682,22 @@ impl Screen {
         session.port = port;
         let socket = started.socket.clone();
         let first = match session.view.take() {
-            Some(View { scale, words }) => ToMedia::View {
+            Some(View { scale, dark, words }) => ToMedia::View {
                 name: device.shown_name().to_owned(),
                 colour: device.shown_colour().unwrap_or_default().to_owned(),
                 scale,
+                dark,
                 words,
                 socket,
             },
-            None => ToMedia::Show {
-                always: session.always,
-                socket,
-            },
+            None => {
+                let token = device.always_sees.as_ref().filter(|_| session.always);
+                ToMedia::Show {
+                    always: session.always,
+                    token: token.map(|t| t.0.clone()).filter(|t| !t.is_empty()),
+                    socket,
+                }
+            }
         };
         let (media, program) = media::tie(self, session.own, started);
         media.tell(first);
@@ -741,6 +750,7 @@ impl Screen {
                     (false, true) => None,
                 };
                 session.go(Stage::On { asks, drawn }, limit);
+                session.was_asked |= asks;
                 drop(state);
                 if asks {
                     self.hold(own);
@@ -748,12 +758,32 @@ impl Screen {
                     self.let_go();
                 }
             }
+            (
+                FromMedia::Token { token },
+                Stage::On {
+                    asks: false,
+                    drawn: false,
+                },
+            ) if session.shows && session.always => {
+                // Without it the desktop asks once more. The answer to write it to is gone since long.
+                drop((self.registry.borrow_mut().trust).set_token(&session.device, token));
+            }
             (FromMedia::Drawing, Stage::On { .. }) => {
                 let (asks, drawn) = (false, true);
                 session.go(Stage::On { asks, drawn }, None);
                 if session.shows {
                     self.let_go();
                 }
+            }
+            // Somebody has stopped it in the desktop, or said no to it, and means the same as with our "Stop". Without a
+            // question it is only the permission of macOS that is missing.
+            (FromMedia::Ended { why }, _)
+                if session.shows
+                    && (why == "stopped" || why == "permission" && session.was_asked) =>
+            {
+                let device = session.device.clone();
+                drop(state);
+                drop(self.not_now(&device, known(&why)));
             }
             (FromMedia::Ended { why }, _) => {
                 drop(state);
@@ -786,7 +816,7 @@ impl Screen {
             Some((Stage::Question { shown: None } | Stage::NoSign, _)) => "no_sign",
             Some((Stage::Question { .. }, _)) => "no_answer",
             Some((Stage::Starts, shows)) => NOTHING_COMES[usize::from(!shows)],
-            Some((Stage::On { asks: true, .. }, _)) => "permission",
+            Some((Stage::On { asks: true, .. }, _)) => "no_answer",
             Some((Stage::On { .. }, _)) => "nothing_to_show",
             _ => "silent",
         };
@@ -828,6 +858,11 @@ impl Screen {
     /// question waits as after a no. It goes by the device alone, as the session that was meant may have ended just before,
     /// and with "Always" the next one may have begun. Gives back what is still to be saved.
     pub fn stop_device(&self, device: &str) -> Option<Saving> {
+        self.not_now(device, "stopped")
+    }
+
+    /// `why`: "stopped", or "permission" after a no to the question of the desktop.
+    fn not_now(&self, device: &str, why: &str) -> Option<Saving> {
         let saving = self.registry.borrow_mut().trust.set_always(device, false);
         self.changes.mark(changes::DEVICES);
         let mut state = self.state.borrow_mut();
@@ -840,10 +875,10 @@ impl Screen {
                 self.end("no", true);
             }
             seen => {
-                state.rest(device, "stopped");
+                state.rest(device, why);
                 drop(state);
                 if seen.is_some() {
-                    self.end("stopped", true);
+                    self.end(why, true);
                 }
             }
         }
@@ -861,8 +896,10 @@ impl Screen {
             return;
         }
         info!("screen: the session with {} is over: {why}", session.device);
+        debug_assert!(is_listed(why), "{why}");
         let is_asked = session.shows && session.is_asked();
-        if is_asked && !session.seen {
+        // The desktop may ask as well, and "Always" must not bring its question up again and again.
+        if is_asked && !session.seen || session.shows && why == "no_answer" {
             state.rest(&session.device, why);
         }
         if tell {
@@ -874,6 +911,7 @@ impl Screen {
             number: session.number,
             device: session.device.clone(),
             shows: session.shows,
+            asked: matches!(session.stage, Stage::Asked | Stage::Waits),
             why: why.to_owned(),
             again: None,
         });
@@ -905,6 +943,7 @@ impl Screen {
         if now.is_none()
             && let Some(last) = last
         {
+            debug_assert!(is_listed(why), "{why}");
             why.clone_into(&mut last.why);
             self.changes.mark(changes::SCREEN);
         }
@@ -928,7 +967,7 @@ impl Screen {
         if registry.trust.get(device).is_none() {
             "unpaired"
         } else if registry.features.is_paused() {
-            "off"
+            "paused"
         } else if !registry.allows(device, right) {
             "forbidden"
         } else if !shows
