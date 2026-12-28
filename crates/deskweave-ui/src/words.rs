@@ -1238,6 +1238,11 @@ fn ask_again(seconds: Option<u64>) -> String {
 /// app has the letters for every language.
 pub fn of_the_view(it: &str) -> [(&'static str, String, String); 10] {
     let it_is = seen(it);
+    let within = if shown(readable(it)) == NO_NAME {
+        "a device without a name".to_owned()
+    } else {
+        it_is.clone()
+    };
     let line = |name, title: &str| (name, title.to_owned(), String::new());
     [
         line("name", &shown(readable(it))),
@@ -1246,20 +1251,20 @@ pub fn of_the_view(it: &str) -> [(&'static str, String, String); 10] {
         (
             "silent",
             format!("{it_is} does not answer"),
-            format!("This picture is old. It goes on by itself when {it_is} is back."),
+            format!("This picture is old. It goes on by itself when {within} is back."),
         ),
         line("slow", "Less sharp, because the Wi-Fi is slow"),
-        line("weak", &format!("Less sharp, because {it_is} is busy")),
+        line("weak", &format!("Less sharp, because {within} is busy")),
         (
             "desktop_asks",
-            format!("The desktop of {it_is} is asking"),
+            format!("The desktop of {within} is asking"),
             HAS_TO_ANSWER.into(),
         ),
         line("waiting", A_MOMENT),
         line("not_here", NOT_HERE),
         (
             "screen_off",
-            format!("The screen of {it_is} is off"),
+            format!("The screen of {within} is off"),
             "The picture comes when it is on again.".into(),
         ),
     ]
