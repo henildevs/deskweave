@@ -18,6 +18,10 @@
   "Accessibility", take Weave out of the list with "-", then turn sharing on again in Weave. If macOS asks whether Weave may find devices in the local
   network, allow it: without that Weave finds nobody.
 
+**On sway, labwc and the like**
+
+- What you drag quickly from an edge that leads to another computer is taken where you pressed the button, also when Weave hears of it late because this computer is busy.
+
 ## 0.3.1
 
 **When a computer comes back**
