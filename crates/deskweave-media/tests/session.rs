@@ -541,6 +541,53 @@ async fn a_goodbye_always_arrives() {
     }
 }
 
+/// How many places of the film were not exact in this picture.
+fn soft(line: &str) -> Option<u32> {
+    line.split(' ').nth(2)?.parse().ok()
+}
+
+/// 5 Mbit/s. What stands still in the end is exact, though nothing new comes, and the view says so.
+#[tokio::test]
+async fn a_film_on_a_slow_way_is_soft_until_it_stops() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (mut show, mut view) = both("stops", &folder).await;
+    let net = Net::between(show.port, view.port, Some(5_000_000 / 8));
+    introduce(&mut show, &mut view, net.port).await;
+    are_connected(&mut show, &mut view).await;
+    // The word can come a moment before the last tile.
+    view.sees("a sharp end", 30 * SECOND, |seen| {
+        let last = seen.iter().rev().find_map(|line| soft(line));
+        last == Some(0) && seen.iter().any(|line| line == "Sharp")
+    })
+    .await;
+    let seen = view.seen();
+    let pictures: Vec<_> = seen.iter().filter_map(|line| soft(line)).collect();
+    assert!(pictures.iter().any(|soft| *soft > 100), "{seen:?}");
+    assert_eq!(seen.iter().filter(|line| *line == "Slow").count(), 1);
+    show.tell(&ToMedia::Stop).await;
+    show.is_gone_within(SECOND).await;
+}
+
+/// 300 Mbit/s. On a busy test machine the first pictures can be late, and then soft for a while.
+#[tokio::test]
+async fn a_film_on_a_good_way_is_exact() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (mut show, mut view) = both("film", &folder).await;
+    let net = Net::between(show.port, view.port, Some(300_000_000 / 8));
+    introduce(&mut show, &mut view, net.port).await;
+    are_connected(&mut show, &mut view).await;
+    view.sees("ten exact pictures in a row", 30 * SECOND, |seen| {
+        let pictures: Vec<_> = seen.iter().filter_map(|line| soft(line)).collect();
+        pictures
+            .rchunks_exact(10)
+            .next()
+            .is_some_and(|last| last.iter().all(|soft| *soft == 0))
+    })
+    .await;
+    show.tell(&ToMedia::Stop).await;
+    show.is_gone_within(SECOND).await;
+}
+
 /// The view gets everything, but what it says is lost. So nothing makes room behind the last picture.
 #[tokio::test]
 async fn a_goodbye_waits_for_no_answer() {
