@@ -518,6 +518,11 @@ async fn a_large_picture_can_be_dragged_and_a_minimised_view_gets_none() {
     let desk = Desk::new();
     let _both = seen_on(&desk, "typing", straight).await;
     desk.goes_on().await;
+    // Only dot for dot it is larger than the view.
+    desk.key(TAB);
+    desk.key(ENTER);
+    desk.shows("each dot", 5 * SECOND, |look| look.tile() == 64)
+        .await;
     let (view, place) = desk.view().expect("a view");
     let (x, y) = (place.x + 600, place.y + 400);
     let is_number = |look: &Look| (1..5000).contains(&look.number());
