@@ -61,6 +61,10 @@ pub struct Known {
     was_here: bool,
     /// What the user believes.
     seems_here: bool,
+    /// It came back while the user believed that it was gone.
+    is_return: bool,
+    /// Its last return was a short one.
+    was_brief: bool,
     /// When the last pop-up about it came.
     told: Time,
     /// When the last one said that the pointer came home from it.
@@ -125,6 +129,9 @@ impl Arrivals {
         // Between two pop-ups about the same computer: one that comes and goes all the time does not fill the
         // screen. And so long each pop-up has the screen for itself.
         let (pause, reading) = (self.away * 4, self.away * 2 / 3);
+        // A laptop with a closed lid wakes up for a moment again and again. After the first time, only a return that
+        // lasts so long is told.
+        let stay = self.away * 12;
         let is_lost = std::mem::replace(&mut self.lost, lost.1) != lost.1;
         let mut next = Time::MAX;
         let (mut names, mut several) = (String::new(), false);
@@ -135,6 +142,8 @@ impl Arrivals {
                 since: now,
                 was_here: is_here,
                 seems_here: true,
+                is_return: false,
+                was_brief: false,
                 told: 0,
                 lost: 0,
             });
@@ -147,6 +156,11 @@ impl Arrivals {
                 if known.told == self.last {
                     self.news.title.clear();
                 }
+                if known.is_return {
+                    // Not if the pointer was there: then somebody used it.
+                    known.was_brief = now < known.since + stay && known.lost < known.since;
+                }
+                known.is_return = is_here && !known.seems_here;
                 (known.is_here, known.since, known.was_here) = (is_here, now, true);
                 // A moment before, the pop-up about the pointer said it.
                 known.seems_here &= is_here || now >= known.lost + reading;
@@ -156,8 +170,12 @@ impl Arrivals {
             } else if is_here == known.seems_here {
                 continue;
             } else {
-                let away = if is_here { 0 } else { self.away };
-                let mut due = (known.since + away).max(known.told + pause);
+                let wait = match (is_here, known.was_brief) {
+                    (false, _) => self.away,
+                    (true, false) => 0,
+                    (true, true) => stay,
+                };
+                let mut due = (known.since + wait).max(known.told + pause);
                 due = due.max(self.last + reading);
                 // The pointer goes first, and one pop-up tells of one kind.
                 if is_lost || what.is_some_and(|what| what != is_here) {
@@ -325,6 +343,37 @@ mod tests {
         assert_eq!(desk.after(60), None, "once");
         assert_eq!(desk.is(0, true), says(BACK));
         assert_eq!(desk.after(60), None, "once");
+    }
+
+    #[test]
+    fn a_laptop_that_wakes_up_for_a_moment_all_night_is_told_only_the_first_time() {
+        let mut desk = Desk::new(&[("Mac", true)]);
+        assert_eq!(desk.after(3600), None);
+        assert_eq!(desk.is(0, false), None);
+        assert_eq!(desk.after(15), says(GONE));
+        // Its lid is closed. The first time nobody can know that it does not stay.
+        assert_eq!(desk.after(900), None);
+        assert_eq!(desk.is(0, true), says(BACK));
+        assert_eq!(desk.after(45), None);
+        assert_eq!(desk.is(0, false), None);
+        assert_eq!(desk.after(15), says(GONE));
+        for _ in 0..30 {
+            assert_eq!(desk.after(900), None);
+            assert_eq!(desk.is(0, true), None);
+            assert_eq!(desk.next(), Some(180));
+            assert_eq!(desk.after(179), None);
+            assert_eq!(desk.is(0, false), None);
+            assert_eq!(desk.next(), None, "nobody heard that it was back");
+        }
+        // Somebody opens it.
+        assert_eq!(desk.is(0, true), None);
+        assert_eq!(desk.after(180), says(BACK));
+        assert_eq!(desk.after(3600), None);
+        // From then on it is told at once again.
+        assert_eq!(desk.is(0, false), None);
+        assert_eq!(desk.after(15), says(GONE));
+        assert_eq!(desk.after(60), None);
+        assert_eq!(desk.is(0, true), says(BACK));
     }
 
     #[test]
