@@ -85,11 +85,17 @@ unsafe extern "C" {
     fn CGEventGetIntegerValueField(event: CGEventRef, field: u32) -> i64;
     fn CGEventGetDoubleValueField(event: CGEventRef, field: u32) -> f64;
     fn CGSetLocalEventsSuppressionInterval(seconds: f64) -> i32;
+    fn CGCursorIsVisible() -> u32;
 }
 
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
     fn IsSecureEventInputEnabled() -> u8;
+}
+
+fn is_visible() -> bool {
+    // SAFETY: takes nothing and only answers.
+    unsafe { CGCursorIsVisible() != 0 }
 }
 
 /// What the daemon and the thread of the tap both use.
@@ -556,6 +562,11 @@ impl MacCapture {
         let mut is_hidden = self.shared.is_hidden();
         if !std::mem::replace(&mut *is_hidden, true) {
             let _ = CGDisplay::main().hide_cursor();
+        } else if is_visible() {
+            // A program that comes to the front shows it again. First one `show`: hiding is counted, and coming home shows
+            // it only once.
+            let _ = CGDisplay::main().show_cursor();
+            let _ = CGDisplay::main().hide_cursor();
         }
         drop(is_hidden);
         let middle = CGPoint::new(self.middle.0, self.middle.1);
@@ -604,7 +615,7 @@ impl MacCapture {
                 if is_driving && now >= self.place_at && matches!(captured, Captured::Motion { .. })
                 {
                     self.place_at = now + PLACE_EVERY;
-                    if !self.is_in_the_middle() {
+                    if !self.is_in_the_middle() || is_visible() {
                         self.hold();
                     }
                 }
@@ -678,15 +689,6 @@ mod tests {
     use super::super::mac_events::MediaKey;
     use super::super::macos::{key_event, media_event};
     use super::*;
-
-    unsafe extern "C" {
-        fn CGCursorIsVisible() -> u32;
-    }
-
-    fn is_visible() -> bool {
-        // SAFETY: takes nothing and only answers.
-        unsafe { CGCursorIsVisible() != 0 }
-    }
 
     /// Whether the programs here know that this key is held.
     fn is_down(key: u16) -> bool {
@@ -962,7 +964,8 @@ mod tests {
         assert!(!is_down(0x00), "it is for the other computer");
         press(0x00, false);
         // Nobody calls `next`.
-        while !is_visible() {
+        // Not `is_visible`: a program that comes to the front shows the pointer, too.
+        while *capture.shared.is_hidden() {
             assert!(begin.elapsed() < Duration::from_secs(5), "still taken");
             move_a_bit(300.0);
         }
@@ -974,6 +977,7 @@ mod tests {
         );
         move_a_bit(321.0);
         std::thread::sleep(Duration::from_millis(50));
+        assert!(is_visible(), "at home");
         let at = pointer(&capture.source).expect("pointer");
         assert!((at.0 - 321.0).abs() < 2.0, "{at:?}");
         press(0x00, true);

@@ -1,5 +1,12 @@
 # What is new in Weave
 
+## Next
+
+**On a Mac**
+
+- While you control another computer, the pointer of the Mac stays hidden also when an app comes to the front there. Before, it stood still in the middle
+  of the screen until you came back.
+
 ## 0.3.1
 
 **When a computer comes back**
