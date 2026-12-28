@@ -1,6 +1,5 @@
 #!/bin/bash
-# Without arguments: builds Weave on this Mac and puts Weave.app into Applications, replacing an older one,
-# also one that is still called Deskweave.app.
+# Without arguments: builds Weave on this Mac and puts Weave.app into Applications, replacing an older one.
 # Needs Apple's command line tools (`xcode-select --install`). Gets Rust from rustup.rs if it is missing.
 #
 # scripts/mac-app.sh image <folder for it> <folder with the programs> [<the same for the other processor>]
@@ -30,7 +29,7 @@ name=$(sed -n 's/^ *"\(.*\)"$/\1/p' crates/deskweave-core/src/name.rs)
 [ -n "$name" ] || no "no name found in name.rs"
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml crates/deskweave/Cargo.toml | head -1)
 [ -n "$version" ] || no "no version found in Cargo.toml"
-id=io.github.henildevs.deskweave
+id=io.github.withweave.weave
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
@@ -202,10 +201,5 @@ if pgrep -x -U "$UID" 'deskweave-ui|deskweaved'; then
 fi
 rm -rf "$to/$name.app"
 mv "$new" "$to/$name.app"
-if ours "$to/Deskweave.app"; then
-  rm -rf "$to/Deskweave.app"
-  echo "Removed: $to/Deskweave.app, the same program under its old name."
-  echo "If it started when you log in, turn that on once more in the settings of $name."
-fi
 echo "Done: $to/$name.app"
 [ -n "${CI:-}" ] || open "$to/$name.app"

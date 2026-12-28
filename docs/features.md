@@ -179,7 +179,7 @@ connect.
 `deskweave login` shows how it is. This changes one entry and nothing else, and counts from the next login:
 
 - Linux: `~/.config/autostart/deskweave.desktop`
-- macOS: `~/Library/LaunchAgents/io.github.henildevs.deskweave.plist`
+- macOS: `~/Library/LaunchAgents/io.github.withweave.weave.plist`
 - Windows: the value `Weave` in the registry, in `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`
 
 Windows has a switch of its own for this, in Settings, Apps, Startup, and in the Task Manager. If you have turned Weave

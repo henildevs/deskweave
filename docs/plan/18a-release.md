@@ -86,8 +86,8 @@ could build an app that macOS takes for Weave, on a Mac where Weave has the perm
 ## The name
 
 People see **Weave** everywhere: window, menus, pop-ups, `Weave.app`, the entry in the list of programs, texts of the packages, README, wiki, release
-page. **The technical names stay `deskweave`:** command, daemon, crates, `.deb`, downloads, folders for settings and data, the ID of the app,
-variables, the `deskweave.*` packets, the repository. Why: `texlive-binaries` in Ubuntu and Debian contains `/usr/bin/weave` (looked up in the
+page. **The technical names stay `deskweave`:** command, daemon, crates, `.deb`, downloads, folders for settings and data,
+variables, the `deskweave.*` packets. After 0.3.1 the repository became `withweave/weave` and the ID of the app `io.github.withweave.weave`. Why: `texlive-binaries` in Ubuntu and Debian contains `/usr/bin/weave` (looked up in the
 package), and a package of ours with that file could not be installed beside it; Homebrew has another `weave`, too; and pairings, settings and
 permissions depend on the technical names.
 
@@ -95,7 +95,7 @@ The name that people see stands in one place, `crates/deskweave-core/src/name.rs
 for the packages read it there. A test fails if "Deskweave" or "Weave" is typed elsewhere in the program. What must not change although it looks like
 text: `# Made by Deskweave` in the entries of the file managers (we find our own by it), the folder `/Library/Application Support/Deskweave` of the
 policy, the names of the fonts inside the program. For those who test today: their builds are 0.1.0 too, so the new window does not notice an old
-daemon, and they quit the old one before installing; `mac-app.sh` also removes an older `Deskweave.app`, and "When you log in" has to be turned on
+daemon, and they quit the old one before installing, and "When you log in" has to be turned on
 once more on both systems, because the path is another one: else the old copy goes on starting at each login while the switch
 shows "off".
 
@@ -140,7 +140,11 @@ below. A mistake is repaired by a new version. (An environment that waits for an
 release and shows the SHA-256 of each file. This says where a file comes from, not that it is good. Somebody with write access could still make a
 release by hand, and publish a draft without asking; and a workflow on a branch of theirs can make such a statement, too. So the command on the page asks for this workflow **and** for
 `main`, where only the owner gets anything in without a review:
-`gh attestation verify <file> --repo henildevs/deskweave --signer-workflow henildevs/deskweave/.github/workflows/release.yml --source-ref refs/heads/main`
+`gh attestation verify <file> --repo withweave/weave --signer-workflow withweave/weave/.github/workflows/release.yml --source-ref refs/heads/main`
+
+**Up to 0.3.1** the files were built when the repository was still `henildevs/deskweave`. Their statements stayed with that account and name the old
+workflow, and `--repo` finds them under neither name. Tried with all four files of 0.3.1, this works:
+`gh attestation verify <file> --owner henildevs --signer-workflow henildevs/deskweave/.github/workflows/release.yml --source-ref refs/heads/main`
 
 **Versions and changelog.** The one place is `version` in `Cargo.toml`. The first release is 0.1.0. After each release a PR raises it, so a build of
 `main` never looks like a release. It is not marked as "pre-release", because then the links to the newest file do not work; the text says that things
@@ -157,7 +161,7 @@ nightly:** no nightly compiler, and no builds of `main` among the releases.
 | `/usr/bin/deskweave`, `deskweaved`, `deskweave-ui` | in one folder, because each looks for the others beside itself |
 | `/usr/share/applications/deskweave.desktop` | "Weave" in the list of programs. The file has the technical name of the window, or Wayland shows no icon |
 | `/usr/share/icons/hicolor/512x512/apps/deskweave.png` | the icon |
-| `/usr/share/metainfo/io.github.henildevs.deskweave.metainfo.xml` | AppStream: name, text, licence, two pictures and the colours for programs that list software |
+| `/usr/share/metainfo/io.github.withweave.weave.metainfo.xml` | AppStream: name, text, licence, two pictures and the colours for programs that list software |
 | `/usr/share/doc/deskweave/` | `copyright` with our licence, `licences.txt` for all libraries, `font-license.txt` |
 
 - **The icon:** a W with five bands woven through it, on a rounded square (an icon of another shape is made smaller by macOS 26 and put on a grey

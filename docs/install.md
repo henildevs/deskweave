@@ -2,20 +2,20 @@
 
 Install it on both computers. Then open Weave on both, and it leads you through the rest.
 
-**[The newest release](https://github.com/henildevs/deskweave/releases/latest)** has a file for each system:
+**[The newest release](https://github.com/withweave/weave/releases/latest)** has a file for each system:
 
 | You have | Take |
 |---|---|
-| Ubuntu 22.04 or newer, Debian 12 or newer, or a system that builds on them, like Linux Mint | [`deskweave-linux-x86_64.deb`](https://github.com/henildevs/deskweave/releases/latest/download/deskweave-linux-x86_64.deb) |
-| Fedora, openSUSE Leap 16 or Tumbleweed | [`deskweave-linux-x86_64.rpm`](https://github.com/henildevs/deskweave/releases/latest/download/deskweave-linux-x86_64.rpm) |
-| A Mac with macOS 13 or newer, with Intel or Apple silicon | [`deskweave-mac-universal.dmg`](https://github.com/henildevs/deskweave/releases/latest/download/deskweave-mac-universal.dmg) |
-| Windows 11, with Intel, AMD or ARM | [`deskweave-windows-x86_64.exe`](https://github.com/henildevs/deskweave/releases/latest/download/deskweave-windows-x86_64.exe) |
+| Ubuntu 22.04 or newer, Debian 12 or newer, or a system that builds on them, like Linux Mint | [`deskweave-linux-x86_64.deb`](https://github.com/withweave/weave/releases/latest/download/deskweave-linux-x86_64.deb) |
+| Fedora, openSUSE Leap 16 or Tumbleweed | [`deskweave-linux-x86_64.rpm`](https://github.com/withweave/weave/releases/latest/download/deskweave-linux-x86_64.rpm) |
+| A Mac with macOS 13 or newer, with Intel or Apple silicon | [`deskweave-mac-universal.dmg`](https://github.com/withweave/weave/releases/latest/download/deskweave-mac-universal.dmg) |
+| Windows 11, with Intel, AMD or ARM | [`deskweave-windows-x86_64.exe`](https://github.com/withweave/weave/releases/latest/download/deskweave-windows-x86_64.exe) |
 
 There is nothing for Linux on ARM yet. An Android phone needs only the free app
 [KDE Connect](https://f-droid.org/packages/org.kde.kdeconnect_tp/).
 
 What nobody has tried by hand yet says so: *(not tried)*. If something is different for you, please
-[tell us](https://github.com/henildevs/deskweave/issues).
+[tell us](https://github.com/withweave/weave/issues).
 
 ## Linux
 
@@ -97,9 +97,7 @@ If the firewall of your Mac is on, it asks about `deskweaved`, the part of Weave
 **Update:** in Weave, open the settings and press "Quit Weave". Then drag the new one to Applications and choose "Replace". macOS stops
 it once more, as at the first start. *(not tried)*
 
-**Once, when you come from 0.1.0:** if you share the mouse and keyboard, macOS has to be asked again, because Weave is signed in another
-way since 0.1.1. In System Settings, "Privacy & Security", "Accessibility", take Weave out of the list with "-", then turn sharing on
-again in Weave. The switch in that list can look on and still do nothing. After that, updates should keep the permission. *(not tried by hand)*
+An update should keep the permission "Accessibility". *(not tried by hand)*
 
 **From an external disk** Weave works too, but not "When you log in". It goes on when its window is closed, so press "Quit Weave" before
 you eject the disk. *(not tried)*
@@ -189,19 +187,24 @@ This finds a damaged download. It does not help against somebody who can change 
 at GitHub. Use the name of your own file, and type all of it in one line:
 
 ```sh
-gh attestation verify deskweave-windows-x86_64.exe --repo henildevs/deskweave --signer-workflow henildevs/deskweave/.github/workflows/release.yml --source-ref refs/heads/main
+gh attestation verify deskweave-windows-x86_64.exe --repo withweave/weave --signer-workflow withweave/weave/.github/workflows/release.yml --source-ref refs/heads/main
 ```
 
+For a file of 0.3.1 or older, take `--owner henildevs --signer-workflow henildevs/deskweave/.github/workflows/release.yml` instead: the project had
+another address then.
+
 It must say that the verification succeeded. Then this file was built by our
-[release workflow](https://github.com/henildevs/deskweave/blob/main/.github/workflows/release.yml), from our branch `main`.
+[release workflow](https://github.com/withweave/weave/blob/main/.github/workflows/release.yml), from our branch `main`.
 
 ## New versions
 
 Weave does not look for new versions, and tells you nothing about them. On the
-[page of the project](https://github.com/henildevs/deskweave), "Watch", "Custom", "Releases" lets GitHub write to you.
+[page of the project](https://github.com/withweave/weave), "Watch", "Custom", "Releases" lets GitHub write to you.
 
 ## Build it yourself
 
-On a Mac with Apple's command line tools: `git clone https://github.com/henildevs/deskweave`, then
-`deskweave/scripts/mac-app.sh`. It builds Weave and puts it into Applications. macOS does not stop what this Mac has built itself.
-But each build is another app for macOS: if you share the mouse and keyboard, allow it again after each one, as described above for 0.1.0.
+On a Mac with Apple's command line tools: `git clone https://github.com/withweave/weave`, then
+`weave/scripts/mac-app.sh`. It builds Weave and puts it into Applications. macOS does not stop what this Mac has built itself.
+But each build is another app for macOS: if you share the mouse and keyboard, allow it again after each one. In
+System Settings, "Privacy & Security", "Accessibility", take Weave out of the list with "-", then turn sharing on again in Weave. The switch in that
+list can look on and still do nothing.

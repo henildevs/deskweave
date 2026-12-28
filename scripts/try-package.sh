@@ -123,7 +123,7 @@ done
 
 step "checking the entry in the list of programs"
 as_root desktop-file-validate /usr/share/applications/deskweave.desktop
-as_root appstreamcli validate --no-net /usr/share/metainfo/io.github.henildevs.deskweave.metainfo.xml
+as_root appstreamcli validate --no-net /usr/share/metainfo/io.github.withweave.weave.metainfo.xml
 as_root grep -qx "Name=$name" /usr/share/applications/deskweave.desktop || no "it does not say $name"
 entry() { as_root sed -n "s/^$1=//p" /usr/share/applications/deskweave.desktop; }
 icon=/usr/share/icons/hicolor/512x512/apps/$(entry Icon).png

@@ -468,7 +468,7 @@ Section
   WriteRegStr HKCU "${ENTRY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${ENTRY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegStr HKCU "${ENTRY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
-  WriteRegStr HKCU "${ENTRY}" "URLInfoAbout" "https://github.com/henildevs/deskweave"
+  WriteRegStr HKCU "${ENTRY}" "URLInfoAbout" "https://github.com/withweave/weave"
   WriteRegDWORD HKCU "${ENTRY}" "EstimatedSize" ${KB}
   WriteRegDWORD HKCU "${ENTRY}" "NoModify" 1
   WriteRegDWORD HKCU "${ENTRY}" "NoRepair" 1

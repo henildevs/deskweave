@@ -10,7 +10,7 @@ version = "0.3.1"
 edition = "2024"
 license = "GPL-3.0-only"
 rust-version = "1.101"
-repository = "https://github.com/henildevs/deskweave"
+repository = "https://github.com/withweave/weave"
 
 # Our own code: small instead of fast saves 900 KB, with no difference in the processor time of
 # transfers and the pointer that we could measure. It has to be set here: with a line for our
@@ -68,4 +68,4 @@ i-slint-renderer-software.opt-level = 2
 # From a commit and not by its path: Cargo goes by the time of a file, and after each checkout all are new.
 # So GitHub built Slint again every time.
 [patch.crates-io]
-icu_segmenter_data = { git = "https://github.com/henildevs/deskweave", rev = "f153d52ea6b26c847a3c6b4b19b730900a198bc2" }
+icu_segmenter_data = { git = "https://github.com/withweave/weave", rev = "f153d52ea6b26c847a3c6b4b19b730900a198bc2" }

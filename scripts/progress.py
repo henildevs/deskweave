@@ -20,7 +20,7 @@ from pathlib import Path
 from statistics import median
 from urllib.parse import quote
 
-REPO = "henildevs/deskweave"
+REPO = "withweave/weave"
 AT_ONCE = 3
 STEP = re.compile(r"^(\d\d[a-z]?\d*):")
 # The CI jobs that measure each system. The job of the app was called "window" once.
