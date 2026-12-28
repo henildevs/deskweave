@@ -677,7 +677,8 @@ on_the_clock! {
         t.looks(json!({ "do": "end", "number": 1, "why": "locked" })).await;
         t.sent();
         t.is_asked(2).await;
-        assert_eq!(t.sent(), ["asking"]);
+        // Who takes a question back waits, as always.
+        assert_eq!(t.sent(), [r#"no "closed" 5"#]);
     }
 }
 
