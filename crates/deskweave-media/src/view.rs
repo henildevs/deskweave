@@ -434,7 +434,7 @@ impl App {
             if !self.scene.is_large && self.scene.focus == Some(Button::Size) {
                 self.scene.focus = None;
             }
-            news = self.fit.prepare(all, room, now);
+            news = self.fit.prepare(all, room, Instant::now);
             let small = self.fit.shown(all);
             self.pointer
                 .prepare(&mut self.scene, all, small, self.face.scale());

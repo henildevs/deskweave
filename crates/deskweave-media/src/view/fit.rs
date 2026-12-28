@@ -19,8 +19,9 @@ const PIECES: usize = 256;
 /// If large parts come faster one after another than this, they move, and nobody sees how fine they are. After such a
 /// time without any, all of it becomes sharp.
 const RESTS: Duration = Duration::from_millis(150);
-/// Large is more than one part of so many.
-const LARGE: i64 = 8;
+/// Large is more dots than these: a video in a small part of a large screen, but not a line of text across it. So many take
+/// some milliseconds.
+const LARGE: i64 = 260_000;
 
 /// How large a picture is shown if it has no room as it is. It is never made larger.
 pub fn size(picture: (i32, i32), room: (i32, i32)) -> Option<(i32, i32)> {
@@ -278,13 +279,14 @@ impl Fit {
         }));
     }
 
-    /// Before it is drawn. Says which areas of what is shown are new. `None`: all of it.
+    /// Before it is drawn. Says which areas of what is shown are new. `None`: all of it. `clock` says what time it is.
     pub fn prepare(
         &mut self,
         picture: &Picture,
         room: (i32, i32),
-        now: Instant,
+        clock: impl Fn() -> Instant,
     ) -> Option<Vec<Area>> {
+        let now = clock();
         let from = (picture.width.into(), picture.height.into());
         let wanted = size(from, room).filter(|_| !self.is_one);
         let has = self.smaller.as_ref();
@@ -308,12 +310,8 @@ impl Fit {
         }
         if let Some(smaller) = &mut self.smaller {
             let dots = |area: &Area| i64::from(area.width) * i64::from(area.height);
-            let is_large =
-                news.iter().map(dots).sum::<i64>() * LARGE > i64::from(from.0) * i64::from(from.1);
+            let is_large = news.iter().map(dots).sum::<i64>() > LARGE;
             let is_soon = self.large.is_some_and(|then| now < then + RESTS);
-            if is_large {
-                self.large = Some(now);
-            }
             if !is_large && !is_soon {
                 news.extend(self.rough.take());
             }
@@ -324,6 +322,10 @@ impl Fit {
                 } else {
                     smaller.redraw(&picture.pixels, *area)
                 };
+            }
+            if is_large {
+                // After the work: on a slow computer that alone may take longer than `RESTS`, for each picture.
+                self.large = Some(clock());
             }
         }
         (!is_new).then_some(news)
@@ -418,7 +420,7 @@ mod tests {
         for room in [(161, 130), (799, 400)] {
             let mut now = picture(800, 450, 1);
             let mut fit = Fit::default();
-            assert_eq!(fit.prepare(&now, room, Instant::now()), None);
+            assert_eq!(fit.prepare(&now, room, Instant::now), None);
             for (n, (x, y, width, height)) in [
                 (0, 0, 64, 64),
                 (768, 448, 32, 2),
@@ -445,11 +447,9 @@ mod tests {
                     }],
                 });
                 let before = fit.shown(&now).pixels.clone();
-                let areas = fit
-                    .prepare(&now, room, Instant::now())
-                    .expect("only a part");
+                let areas = fit.prepare(&now, room, Instant::now).expect("only a part");
                 let mut fresh = Fit::default();
-                fresh.prepare(&now, room, Instant::now());
+                fresh.prepare(&now, room, Instant::now);
                 let (is, should) = (fit.shown(&now), fresh.shown(&now));
                 assert!(is.pixels == should.pixels, "{room:?}, {n}");
                 // And nothing outside of what it says.
@@ -470,17 +470,17 @@ mod tests {
     fn dot_for_dot_nothing_is_calculated() {
         let now = picture(800, 450, 1);
         let mut fit = Fit::default();
-        fit.prepare(&now, (300, 200), Instant::now());
+        fit.prepare(&now, (300, 200), Instant::now);
         assert_eq!(fit.shown(&now).width, 300);
         fit.is_one = true;
         assert_eq!(
-            fit.prepare(&now, (300, 200), Instant::now()),
+            fit.prepare(&now, (300, 200), Instant::now),
             None,
             "all of it is new"
         );
         assert!(std::ptr::eq(fit.shown(&now), &raw const now));
         assert_eq!(
-            fit.prepare(&now, (300, 200), Instant::now()),
+            fit.prepare(&now, (300, 200), Instant::now),
             Some(Vec::new())
         );
     }
@@ -501,16 +501,16 @@ mod tests {
         };
         let sharp = |now: &Picture| {
             let mut fresh = Fit::default();
-            fresh.prepare(now, room, start);
+            fresh.prepare(now, room, || start);
             fresh.shown(now).pixels.clone()
         };
         let mut fit = Fit::default();
-        fit.prepare(&picture(800, 450, 1), room, start);
+        fit.prepare(&picture(800, 450, 1), room, || start);
         assert_eq!(fit.sharp_at(), None);
         for n in 1..5 {
             let now = picture(800, 450, 1 + n);
             fit.hear(&news(450));
-            fit.prepare(&now, room, at(40 * u64::from(n)))
+            fit.prepare(&now, room, || at(40 * u64::from(n)))
                 .expect("not all");
             assert!(fit.shown(&now).pixels != sharp(&now));
             // It is the mean of the four dots there.
@@ -522,16 +522,71 @@ mod tests {
         // Something small in between does not make all of it sharp.
         let now = picture(800, 450, 5);
         fit.hear(&news(4));
-        let areas = fit.prepare(&now, room, at(200)).expect("a part");
+        let areas = fit.prepare(&now, room, || at(200)).expect("a part");
         assert!(areas.iter().all(|area| area.height < 10));
         assert!(fit.shown(&now).pixels != sharp(&now));
-        let areas = fit.prepare(&now, room, at(310)).expect("not all");
+        let areas = fit.prepare(&now, room, || at(310)).expect("not all");
         assert_eq!(areas.len(), 1);
         assert!(fit.shown(&now).pixels == sharp(&now));
         assert_eq!(fit.sharp_at(), None);
         // Now and then something large, as with a page that is turned: it is sharp at once.
         fit.hear(&news(450));
-        fit.prepare(&now, room, at(1000));
+        fit.prepare(&now, room, || at(1000));
         assert_eq!(fit.sharp_at(), None);
+    }
+
+    /// Otherwise a slow computer would take the slow way for each picture.
+    #[test]
+    fn the_work_itself_is_no_rest() {
+        let (room, start) = ((400, 225), Instant::now());
+        // The first one takes 400 ms, and the next one is there at once.
+        let times = std::cell::RefCell::new([0, 400, 410, 413].into_iter());
+        let clock = || start + Duration::from_millis(times.borrow_mut().next().expect("a time"));
+        let mut fit = Fit::default();
+        fit.prepare(&picture(800, 450, 1), room, clock);
+        fit.hear(&Drawn {
+            picture: 2,
+            resized: false,
+            changed: vec![crate::tiles::Rect {
+                x: 0,
+                y: 0,
+                width: 800,
+                height: 450,
+            }],
+        });
+        fit.prepare(&picture(800, 450, 2), room, clock);
+        assert_eq!(
+            fit.sharp_at(),
+            Some(start + Duration::from_millis(413) + RESTS)
+        );
+    }
+
+    /// What is typed is sharp at once, also when a line of text goes along. A video is not made the slow way each time.
+    #[test]
+    fn a_line_of_text_is_not_large_and_a_small_video_is() {
+        let start = Instant::now();
+        for (screen, room, (width, height), is_large) in [
+            ((3840, 2160), (1920, 1080), (3840, 64), false),
+            ((1920, 1080), (1440, 810), (1920, 128), false),
+            ((3840, 2160), (1920, 1080), (1280, 704), true),
+        ] {
+            let now = picture(screen.0, screen.1, 1);
+            let mut fit = Fit::default();
+            fit.prepare(&now, room, || start);
+            for _ in 0..2 {
+                fit.hear(&Drawn {
+                    picture: 1,
+                    resized: false,
+                    changed: vec![crate::tiles::Rect {
+                        x: 0,
+                        y: 64,
+                        width,
+                        height,
+                    }],
+                });
+                fit.prepare(&now, room, || start);
+            }
+            assert_eq!(fit.sharp_at().is_some(), is_large, "{width}x{height}");
+        }
     }
 }
