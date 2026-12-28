@@ -635,3 +635,17 @@ fn who_sleeps_until_the_bell_rings_is_not_nobody() {
     state.switch.turn(&unfetched(Instant::now()));
     assert!(!state.switch.is_wanted(), "and not from the others");
 }
+
+/// Otherwise a hidden view would have the desktop draw for nobody.
+#[test]
+fn to_heed_is_not_to_look() {
+    let shared = Arc::new(Shared::new().expect("a bell"));
+    let portal = looks(&shared);
+    shared.lock().take(New::black(0, SMALL, None));
+    let later = Instant::now() + NOBODY;
+    shared.lock().switch.turn(&unfetched(later));
+    assert!(portal.heed().is_ok());
+    assert!(!shared.lock().switch.is_wanted());
+    shared.lock().end = Some(End::Locked);
+    assert!(matches!(portal.heed(), Err(End::Locked)));
+}

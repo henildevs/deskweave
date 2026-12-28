@@ -181,6 +181,16 @@ impl Screen {
         }
     }
 
+    /// For who looks at no picture now: takes what the desktop tells off its hands, and asks for nothing. So GNOME and KDE go
+    /// on drawing nothing for us.
+    pub fn heed(&mut self) -> Result<(), End> {
+        match self {
+            Self::X11(x11) => x11.news().map(drop),
+            Self::Wayland(wayland) => wayland.news().map(drop),
+            Self::Portal(portal) => portal.heed(),
+        }
+    }
+
     pub fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
         match self {
             Self::X11(x11) => x11.grab(),

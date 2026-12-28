@@ -191,6 +191,40 @@ async fn a_hidden_view_gets_nothing() {
     assert!((29..33).contains(&took.as_secs()), "{took:?}");
 }
 
+/// Also while nobody can see the view, the desktop is heard: here it tells that the display is gone.
+#[tokio::test]
+async fn a_display_that_goes_while_the_view_is_hidden_ends_it() {
+    struct Goes(Busy, Instant);
+    impl Source for Goes {
+        fn wait(&mut self, limit: Option<Duration>) -> Result<Option<New>, End> {
+            self.0.wait(limit)
+        }
+
+        fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
+            self.0.grab()
+        }
+
+        fn heed(&mut self) -> Result<(), End> {
+            let is_there = self.1.elapsed() < Duration::from_secs(2);
+            is_there.then_some(()).ok_or(End::DisplayGone)
+        }
+    }
+    static OTHER: AtomicU32 = AtomicU32::new(0);
+    let begin = Instant::now();
+    let goes = |_: Begin| -> Result<Box<dyn Source>, End> {
+        Ok(Box::new(Goes(
+            Busy([0; 64 * 64 * 4], &OTHER),
+            Instant::now(),
+        )))
+    };
+    let view = async |mut stream: SendStream, connection: Connection| {
+        let _ = stream.write_all(&FromView::Seen(false).write()).await;
+        let _ = connection.closed().await;
+    };
+    assert_eq!(against(goes, view).await, End::DisplayGone);
+    assert!(begin.elapsed() < Duration::from_secs(8));
+}
+
 /// A screen that cannot be taken ends it with its own reason, and the other side hears that one.
 #[tokio::test]
 async fn the_reason_of_the_screen_goes_to_both() {
@@ -444,13 +478,14 @@ fn a_hidden_view_does_not_make_the_way_slow() {
         }),
         changed: Condvar::new(),
     };
+    let mut source = Busy([0; 64 * 64 * 4], &TAKEN);
     let hear = |after, said| {
         thread::sleep(Duration::from_millis(after));
         assert!(shared.hear(said, takes(100_000)).is_ok());
     };
     thread::scope(|scope| {
         scope.spawn(|| hear(300, FromView::Seen(true)));
-        let (_, held) = shared.room(true);
+        let (_, held) = shared.room(true, &mut source).expect("it goes on");
         assert!(shared.lock().seen, "it waited for the view");
         assert!(
             held < Duration::from_millis(100),
@@ -466,7 +501,7 @@ fn a_hidden_view_does_not_make_the_way_slow() {
             hear(300, FromView::Got(1));
             hear(0, FromView::Drawn(1));
         });
-        let (_, held) = shared.room(true);
+        let (_, held) = shared.room(true, &mut source).expect("it goes on");
         assert!(held > Duration::from_millis(100), "{held:?} of the way");
     });
 }
