@@ -102,7 +102,7 @@ struct Resized {
     picture: Picture,
     across: Side,
     down: Side,
-    line: Vec<[i32; 4]>,
+    line: Vec<Two>,
 }
 
 impl Resized {
@@ -131,10 +131,10 @@ impl Resized {
         let left = self.across.first[columns.start] as usize;
         let right = self.across.first[columns.end - 1] as usize + self.across.count;
         let (old_width, width) = (self.from.0 as usize, usize::from(self.picture.width));
-        self.line.resize(right - left, [0; 4]);
+        self.line.resize(right - left, [0; 2]);
         for y in rows.clone() {
             // First up and down, for whole rows at once. That leaves far fewer rows for the slower step.
-            self.line.fill([0; 4]);
+            self.line.fill([0; 2]);
             let top = self.down.first[y] as usize;
             for (row, weight) in (top..).zip(self.down.weights(y)) {
                 if *weight == 0 {
@@ -143,8 +143,10 @@ impl Resized {
                 let row = &old[row * old_width + left..row * old_width + right];
                 add(&mut self.line, row, *weight);
             }
-            for sum in self.line.as_flattened_mut() {
-                *sum = (*sum + (ONE >> (FINER + 1))) >> (14 - FINER);
+            for two in self.line.as_flattened_mut() {
+                let less = |sum: i32| (sum + (ONE >> (FINER + 1))) >> (14 - FINER);
+                let (low, high) = apart(*two);
+                *two = pair(less(low), less(high));
             }
             let new = &mut self.picture.pixels[y * width + columns.start..y * width + columns.end];
             for (x, new) in columns.clone().zip(new) {
@@ -161,22 +163,37 @@ impl Resized {
     }
 }
 
-fn add(line: &mut [[i32; 4]], row: &[u32], weight: i32) {
+/// The four sums of a dot, two in each number. That is as exact as four, and half of the work.
+type Two = [i64; 2];
+
+fn pair(low: i32, high: i32) -> i64 {
+    i64::from(low).wrapping_add(i64::from(high) << 32)
+}
+
+fn apart(two: i64) -> (i32, i32) {
+    let low = two as i32;
+    (low, (two.wrapping_sub(i64::from(low)) >> 32) as i32)
+}
+
+fn add(line: &mut [Two], row: &[u32], weight: i32) {
+    let weight = i64::from(weight);
     for (sum, dot) in line.iter_mut().zip(row) {
-        for (sum, colour) in sum.iter_mut().zip(dot.to_le_bytes()) {
-            *sum += i32::from(colour) * weight;
-        }
+        let dot = i64::from(*dot);
+        sum[0] = sum[0].wrapping_add((dot & 0xff | (dot & 0xff00) << 24).wrapping_mul(weight));
+        let dot = dot >> 16;
+        sum[1] = sum[1].wrapping_add((dot & 0xff | (dot & 0xff00) << 24).wrapping_mul(weight));
     }
 }
 
-fn mean(line: &[[i32; 4]], weights: &[i32]) -> u32 {
-    let mut sums = [ONE << (FINER - 1); 4];
+fn mean(line: &[Two], weights: &[i32]) -> u32 {
+    let mut sums: Two = [pair(ONE << (FINER - 1), ONE << (FINER - 1)); 2];
     for (dot, weight) in line.iter().zip(weights) {
-        for (sum, colour) in sums.iter_mut().zip(dot) {
-            *sum += colour * weight;
-        }
+        let weight = i64::from(*weight);
+        sums[0] = sums[0].wrapping_add(dot[0].wrapping_mul(weight));
+        sums[1] = sums[1].wrapping_add(dot[1].wrapping_mul(weight));
     }
-    u32::from_le_bytes(sums.map(|sum| (sum >> (14 + FINER)).clamp(0, 255) as u8))
+    let [(a, b), (c, d)] = sums.map(apart);
+    u32::from_le_bytes([a, b, c, d].map(|sum| (sum >> (14 + FINER)).clamp(0, 255) as u8))
 }
 
 /// All of a small picture in another size, such as a word or a pointer.
