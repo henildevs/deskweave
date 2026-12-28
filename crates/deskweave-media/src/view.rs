@@ -4,10 +4,10 @@
 //! While the system does not want a new picture, as when nobody can see the view, "Drawn" stays out, and the other end
 //! takes no more pictures.
 
+mod answers;
 mod face;
 mod fit;
 
-use std::cell::Cell;
 use std::collections::VecDeque;
 use std::num::NonZeroU32;
 use std::rc::Rc;
@@ -29,6 +29,7 @@ use crate::look::{Newest, News, Say};
 use crate::message::{FromView, Note};
 use crate::tiles::{Decoder, Picture};
 use crate::{Mouth, View};
+use answers::Answers;
 use face::{Area, Button, Face, Scene};
 use fit::{Fit, resized};
 
@@ -45,6 +46,13 @@ const STAYS: Duration = Duration::from_secs(3);
 const AFTER_FOCUS: Duration = Duration::from_millis(500);
 /// Where our bar is the title bar, this many dots at the edge change the size, at 100 %.
 const EDGE: f64 = 6.0;
+/// Shown again only to be answered.
+const DOT: Area = Area {
+    x: 0,
+    y: 0,
+    width: 1,
+    height: 1,
+};
 /// The other pointer is not drawn more often than the screen shows it. If nobody knows how often that is: in a second.
 const SHOWN: f64 = 60.0;
 /// While only parts are drawn, all of it is shown again this often. On X11 and Windows a part that another program had
@@ -87,7 +95,7 @@ fn run(view: &mut View) -> Result<(), End> {
         fit: Fit::default(),
         drawn: None,
         changes: VecDeque::new(),
-        is_asked: Cell::new(false),
+        answers: Answers::new(Instant::now()),
         show_all: None,
         pointer: Seen::default(),
         before: "waiting",
@@ -140,8 +148,7 @@ struct App {
     drawn: Option<(Scene, Option<(u16, u16)>)>,
     /// What was new then and before, the newest first. `None`: all of it.
     changes: VecDeque<Option<Vec<Area>>>,
-    /// We want it drawn, and not only the system.
-    is_asked: Cell<bool>,
+    answers: Answers,
     show_all: Option<Instant>,
     pointer: Seen,
     /// The word on the card before the first picture.
@@ -258,11 +265,13 @@ impl App {
         let window = Rc::new(events.create_window(wanted)?);
         // Around ours there would be a frame of `winit` itself. The system's own title bar does not count as ours.
         #[cfg(target_os = "linux")]
-        if !is_wayland(events) {
-            self.is_x11 = true;
-        } else if window.outer_size() != window.inner_size() {
-            window.set_decorations(false);
-            self.is_title_bar = true;
+        {
+            let is_wayland = is_wayland(events);
+            (self.is_x11, self.answers.count) = (!is_wayland, is_wayland);
+            if is_wayland && window.outer_size() != window.inner_size() {
+                window.set_decorations(false);
+                self.is_title_bar = true;
+            }
         }
         let surface = Surface::new(&Context::new(window.clone())?, window.clone())?;
         let size = window.inner_size();
@@ -284,7 +293,7 @@ impl App {
     }
 
     fn redraw(&self) {
-        self.is_asked.set(true);
+        self.answers.ask(Instant::now());
         if let Some((window, _)) = &self.screen {
             window.request_redraw();
         }
@@ -352,7 +361,13 @@ impl App {
         if !self.is_seen {
             return Ok(());
         }
-        let change = self.prepare(now);
+        let mut change = self.prepare(now);
+        let is_asked = self.answers.may_draw(now);
+        if self.answers.is_due(now)
+            && let Some(nothing) = change.as_mut().filter(|change| change.is_empty())
+        {
+            nothing.push(DOT);
+        }
         let Some((window, surface)) = &mut self.screen else {
             return Ok(());
         };
@@ -363,9 +378,8 @@ impl App {
             height: self.scene.height,
         };
         // Somebody else wants to see it, or it is time.
-        let show_all = !self.is_asked.take()
-            || change.is_none()
-            || self.show_all.is_some_and(|then| then <= now);
+        let show_all =
+            !is_asked || change.is_none() || self.show_all.is_some_and(|then| then <= now);
         if !show_all && change.as_ref().is_some_and(Vec::is_empty) {
             self.is_drawn();
             return Ok(());
@@ -397,6 +411,7 @@ impl App {
         window.pre_present_notify();
         let shown: Vec<Rect> = shown.iter().filter_map(|area| rect(*area)).collect();
         dots.present_with_damage(&shown)?;
+        self.answers.has_drawn();
         let keeps = !cfg!(windows) && !self.is_x11;
         self.show_all = (!show_all && !keeps).then(|| self.show_all.unwrap_or(now + ALL));
         self.is_drawn();
@@ -767,6 +782,12 @@ impl ApplicationHandler<News> for App {
             self.look_at = None;
             self.find_out();
         }
+        if self.answers.is_hidden(now) {
+            self.is_covered = true;
+            self.find_out();
+        } else if self.answers.is_due(now) {
+            self.redraw();
+        }
         let is_due = |then: Option<Instant>| then.is_some_and(|then| then <= now);
         if is_due(self.show_all) || is_due(self.fit.sharp_at()) {
             self.redraw();
@@ -786,8 +807,16 @@ impl ApplicationHandler<News> for App {
         let pointer = self.pointer.next.filter(|_| self.pointer.newest.is_some());
         // If it was asked for, it comes, or nobody can see the view. Nothing may wake us again and again until then.
         let draws =
-            [self.show_all, self.fit.sharp_at()].map(|t| t.filter(|_| !self.is_asked.get()));
-        let next = [self.look_at, self.bar_until, draws[0], draws[1], pointer];
+            [self.show_all, self.fit.sharp_at()].map(|t| t.filter(|_| !self.answers.is_asked()));
+        let answer = self.answers.next(self.is_covered || self.is_over);
+        let next = [
+            self.look_at,
+            self.bar_until,
+            draws[0],
+            draws[1],
+            pointer,
+            answer,
+        ];
         let next = next.into_iter().flatten().min();
         events.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
@@ -828,6 +857,8 @@ impl ApplicationHandler<News> for App {
             WindowEvent::CloseRequested => self.end(End::Closed),
             WindowEvent::Destroyed => self.end(End::DisplayGone),
             WindowEvent::RedrawRequested => {
+                // Only a desktop that shows it asks for more.
+                self.is_covered &= !self.answers.count;
                 if self.draw().is_err() {
                     self.failed = Some(End::DisplayGone);
                     events.exit();

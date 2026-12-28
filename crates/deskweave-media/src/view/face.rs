@@ -188,16 +188,16 @@ pub struct Scene {
 impl Face {
     pub fn new(colour: &str, scale: f64, words: &Words) -> Result<Self, End> {
         if !SCALES.contains(&scale) || !deskweave_core::screen_line::are_whole(words) {
-            return Err(End::Broken);
+            return Err(End::NoView);
         }
         let tone = TONES.iter().find(|(name, _)| *name == colour);
         let mut letters = BTreeMap::new();
         for name in WORDS {
             let word = &words[name];
-            let bytes = from_base64(&word.dots).ok_or(End::Broken)?;
+            let bytes = from_base64(&word.dots).ok_or(End::NoView)?;
             let row = word.width.div_ceil(2) as usize;
             if bytes.len() != row * word.height as usize {
-                return Err(End::Broken);
+                return Err(End::NoView);
             }
             let dot = |place: usize| {
                 let (x, y) = (place % word.width as usize, place / word.width as usize);

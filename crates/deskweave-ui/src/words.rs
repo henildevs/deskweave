@@ -1171,7 +1171,7 @@ pub fn ended(
         "locked" => (
             // Windows does not tell which of the two.
             format!("{it} is locked, or asks for permission"),
-            "Answer there. Then you can look again.",
+            "Unlock it or answer there. Then you can look again.",
         ),
         "busy" => (
             format!("{it} is busy"),
@@ -1184,12 +1184,16 @@ pub fn ended(
         ),
         "forbidden" => ("It was turned off here".into(), ITS_SCREEN_FIRST),
         "paused" => (concat!(name!(), " was off here").into(), CAN_LOOK_AGAIN),
+        "hidden" => ("It ended, as the picture was hidden".into(), CAN_LOOK_AGAIN),
         "no_sign" => (
             format!(concat!(name!(), " is closed on {}"), it),
             "Open it there, then try again.",
         ),
         "nothing_to_show" => (format!("{it} cannot show its screen"), ""),
-        "no_view" => ("This computer cannot show the picture".into(), ""),
+        "no_view" => (
+            "This computer cannot show the picture".into(),
+            concat!("After an update, close ", name!(), " and open it again."),
+        ),
         "silent" => (
             format!("{it} does not answer"),
             "Look whether it is awake and in the same network.",

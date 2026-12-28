@@ -208,14 +208,14 @@ fn no_size_is_too_small() {
 fn a_strange_first_line_is_refused() {
     let new = |scale, words: &Words| Face::new("coral", scale, words).err();
     for scale in [0.0, -1.0, 100.0, f64::NAN, f64::INFINITY] {
-        assert_eq!(new(scale, &words()), Some(End::Broken));
+        assert_eq!(new(scale, &words()), Some(End::NoView));
     }
     // The service hands the words on without a look at them.
     let whole = words();
     let wrong = |change: fn(&mut Words)| {
         let mut words = whole.clone();
         change(&mut words);
-        assert_eq!(new(1.0, &words), Some(End::Broken));
+        assert_eq!(new(1.0, &words), Some(End::NoView));
     };
     fn close(words: &mut Words) -> &mut Word {
         words.get_mut("close").expect("it is there")
