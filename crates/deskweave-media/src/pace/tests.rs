@@ -207,9 +207,9 @@ fn a_way_ten_times_longer_holds_nothing_up_for_a_second() {
 fn a_way_that_is_always_full_does_not_seem_longer() {
     let changes: Vec<_> = scrolling(0, 60_000).collect();
     let seen = run(&Net::new(10.0, 5 * MS), &changes, WHOLE);
-    // Two pictures of 380 KB need 610 ms, and what waits in the way before them up to 125.
+    // Two pictures of 380 KB need 610 ms, and what waits in the way before them up to 175 and one part.
     let slowest = worst(&seen.lags);
-    assert!(slowest < 740 * MS, "{slowest:?}");
+    assert!(slowest < 840 * MS, "{slowest:?}");
 }
 
 #[test]
@@ -231,11 +231,11 @@ fn new() -> (Instant, Pace) {
 #[test]
 fn it_begins_with_twenty_mbit() {
     let (now, mut pace) = new();
-    // 50 ms at 20 Mbit/s, and 5 + 75 ms under way.
-    assert_eq!(pace.room(now), Some(125_000));
-    assert_eq!(pace.most(), 200_000);
-    pace.sent(now, 1, 1, 199_999, false);
-    assert_eq!(pace.room(now), Some(125_000));
+    // 25 ms at 20 Mbit/s, and 5 + 150 ms under way.
+    assert_eq!(pace.room(now), Some(62_500));
+    assert_eq!(pace.most(), 387_500);
+    pace.sent(now, 1, 1, 387_499, false);
+    assert_eq!(pace.room(now), Some(62_500));
     pace.sent(now, 2, 1, 1, false);
     assert_eq!(pace.room(now), None);
     assert_eq!(pace.got(now + 5 * MS, 1), Ok(()));
