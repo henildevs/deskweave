@@ -44,11 +44,11 @@ class Look:
         self.process.wait()
 
 
-def draws():
-    """The desktop draws for `look` now."""
+def draws(program="look"):
+    """The desktop draws for the program now."""
     things = json.loads(subprocess.run(["pw-dump"], capture_output=True, text=True, check=True).stdout)
     nodes = [thing["info"] for thing in things if thing["type"].endswith(":Node")]
-    return any(node["state"] == "running" and node["props"].get("node.name") == "look" for node in nodes)
+    return any(node["state"] == "running" and node["props"].get("node.name") == program for node in nodes)
 
 
 def begins(token):
@@ -56,6 +56,16 @@ def begins(token):
     look = Look("always", token)
     check("with the token it begins without a question", look.says("picture"), look.lines)
     return look
+
+
+def pointer_before_a_pause(look, move):
+    """It moves, and after that nobody looks for longer than a second."""
+    for place in (700, 400), (760, 440):
+        look.order("wait 1500")
+        time.sleep(0.3)
+        move(*place)
+        check("where the pointer went before a pause is told after it",
+              comes(lambda: look.last("pointer") == f"pointer Some({place})", 4), look.lines[-3:])
 
 
 def screen(answer, rectangle, sign, lock, rounds, beside=True):

@@ -31,6 +31,9 @@ wayland-client = "=0.31.15"
 wayland-protocols = { version = "=0.32.13", features = ["client", "staging", "unstable"] }
 wayland-protocols-wlr = { version = "=0.3.12", features = ["client"] }
 x11rb = { version = "=0.14.0", default-features = false, features = ["damage", "randr", "shm", "xfixes", "xinput"] }
+xcursor = "=0.3.12"
+# The same as in `winit`, only to load it early.
+xkbcommon-dl = "=0.4.2"
 # For the portal of GNOME and KDE. The service has the same one.
 zbus = { version = "=5.19.0", default-features = false, features = ["tokio"] }
 

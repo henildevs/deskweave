@@ -2,6 +2,7 @@
 
 //! What a hostile view can do to whoever is seen.
 
+use std::fs::File;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -46,12 +47,14 @@ async fn against<F: Future<Output = ()>>(
     open: Open,
     view: impl FnOnce(SendStream, Connection) -> F,
 ) -> End {
-    seen_by(true, open, view).await
+    let line = tempfile::tempfile().expect("a file");
+    seen_by(true, line, open, view).await
 }
 
-/// `seen`: whether anybody can see the view when it begins.
+/// `seen`: whether anybody can see the view when it begins. `line`: in place of that to the service.
 async fn seen_by<F: Future<Output = ()>>(
     seen: bool,
+    line: File,
     open: Open,
     view: impl FnOnce(SendStream, Connection) -> F,
 ) -> End {
@@ -65,7 +68,15 @@ async fn seen_by<F: Future<Output = ()>>(
     let (order, orders) = unbounded_channel();
     order.send(Ok(peer(&theirs, &other))).expect("it listens");
     let to_show = peer(&socket, &mine);
-    let mouth = Box::leak(Box::new(Mouth::to(tempfile::tempfile().expect("a file"))));
+    let mouth = Box::leak(Box::new(Mouth::to(line)));
+    let open = move |ends, says| {
+        open(Begin {
+            always: false,
+            token: None,
+            ends,
+            says,
+        })
+    };
     let session = session(socket, mine, orders, mouth, open);
     let mut attack = pin!(async {
         let (way, stream) = answer(theirs, &other, to_show, seen)
@@ -84,12 +95,12 @@ async fn seen_by<F: Future<Output = ()>>(
     end.expect("it ends")
 }
 
-fn busy(_: Ends) -> Result<Box<dyn Source>, End> {
+fn busy(_: Begin) -> Result<Box<dyn Source>, End> {
     Ok(Box::new(Busy([0; 64 * 64 * 4], &TAKEN)))
 }
 
 /// So the numbers that a view can confirm do not depend on the moment.
-fn one_picture(_: Ends) -> Result<Box<dyn Source>, End> {
+fn one_picture(_: Begin) -> Result<Box<dyn Source>, End> {
     static OTHER: AtomicU32 = AtomicU32::new(0);
     struct One(Busy, bool);
     impl Source for One {
@@ -234,7 +245,8 @@ async fn the_last_size_comes_in_the_end() {
 /// The computer is locked, say, while the thread that takes the pictures waits for the view, as nobody can see that.
 #[tokio::test]
 async fn the_screen_can_end_it_at_any_time() {
-    let open = |ends: Ends| {
+    let open = |begin: Begin| {
+        let ends = begin.ends;
         thread::spawn(move || {
             thread::sleep(Duration::from_secs(1));
             ends(End::Permission);
@@ -243,11 +255,59 @@ async fn the_screen_can_end_it_at_any_time() {
         static OTHER: AtomicU32 = AtomicU32::new(0);
         Ok(Box::new(Busy([0; 64 * 64 * 4], &OTHER)) as Box<dyn Source>)
     };
+    let line = tempfile::NamedTempFile::new().expect("a file");
     let view = async |_stream: SendStream, connection: Connection| {
         let _ = connection.closed().await;
+        // The other service may tell ours now, and that must not be the first to say it.
+        let said = std::fs::read_to_string(line.path()).expect("a file");
+        assert_eq!(said.matches(r#""why":"permission""#).count(), 1, "{said}");
     };
-    let end = timeout(Duration::from_secs(3), seen_by(false, open, view)).await;
+    let theirs = line.reopen().expect("a file");
+    let session = seen_by(false, theirs, open, view);
+    let end = timeout(Duration::from_secs(3), session).await;
     assert_eq!(end.expect("at once"), End::Permission);
+}
+
+/// Whoever asked works on elsewhere, and the desktop here asks for a while. The first picture goes out all the same, but only
+/// that one, and the time for coming back counts from there.
+#[tokio::test]
+async fn a_view_that_is_hidden_from_the_beginning_gets_one_picture() {
+    static HERE: AtomicU32 = AtomicU32::new(0);
+    let open = |_| {
+        thread::sleep(Duration::from_secs(3));
+        Ok(Box::new(Busy([0; 64 * 64 * 4], &HERE)) as Box<dyn Source>)
+    };
+    let since = Instant::now();
+    let view = async |mut stream: SendStream, connection: Connection| {
+        let mut part = connection.accept_uni().await.expect("a picture");
+        part.read_to_end(1 << 20).await.expect("a picture");
+        for said in [FromView::Got(1), FromView::Drawn(1)] {
+            stream.write_all(&said.write()).await.expect("it listens");
+        }
+        let _ = connection.closed().await;
+    };
+    let line = tempfile::tempfile().expect("a file");
+    assert_eq!(seen_by(false, line, open, view).await, End::Hidden);
+    let took = since.elapsed();
+    assert!((32..36).contains(&took.as_secs()), "{took:?}");
+    assert_eq!(HERE.load(Ordering::Relaxed), 1);
+}
+
+/// A desktop that has its answer at once is not worth a word.
+#[tokio::test]
+async fn the_view_hears_that_the_desktop_asks_only_while_it_does() {
+    let line = tempfile::tempfile().expect("a file");
+    let (view, mut heard) = channel(4);
+    let says = says(Box::leak(Box::new(Mouth::to(line))), view);
+    says(FromMedia::Desktop { asks: true });
+    says(FromMedia::Desktop { asks: false });
+    let soon = timeout(REALLY_ASKS + Duration::from_millis(500), heard.recv()).await;
+    assert!(soon.is_err(), "it was answered at once");
+    let since = Instant::now();
+    says(FromMedia::Desktop { asks: true });
+    let new = timeout(Duration::from_secs(5), heard.recv()).await;
+    assert!(matches!(new, Ok(Some(Out::Note(Note::DesktopAsks)))));
+    assert!(since.elapsed() >= REALLY_ASKS);
 }
 
 /// Something changes only after the view was hidden.
@@ -267,13 +327,19 @@ async fn what_changes_after_it_was_hidden_is_not_taken() {
     }
     let open = |_| Ok(Box::new(Slow(Busy([0; 64 * 64 * 4], &SLOW))) as Box<dyn Source>);
     let view = async |mut stream: SendStream, connection: Connection| {
+        // The first one goes out in any case. The next one is waited for when it is hidden.
+        let mut part = connection.accept_uni().await.expect("a picture");
+        part.read_to_end(1 << 20).await.expect("a picture");
+        for said in [FromView::Got(1), FromView::Drawn(1)] {
+            stream.write_all(&said.write()).await.expect("it listens");
+        }
         tokio::time::sleep(Duration::from_millis(200)).await;
         let _ = stream.write_all(&FromView::Seen(false).write()).await;
         tokio::time::sleep(Duration::from_millis(1000)).await;
         connection.close(End::Closed.number().into(), b"");
     };
     assert_eq!(against(open, view).await, End::Closed);
-    assert_eq!(SLOW.load(Ordering::Relaxed), 0);
+    assert_eq!(SLOW.load(Ordering::Relaxed), 1);
 }
 
 /// There is always another picture, so the pointer is never the only thing that is new.

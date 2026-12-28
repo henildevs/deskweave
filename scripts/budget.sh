@@ -331,7 +331,8 @@ sleep 30
 check "\`deskweaved\` file size" "$(wc -c < "$DAEMON_BIN" | tr -d '[:space:]')" "<=" "$MAX_DAEMON_BYTES" bytes
 check "\`deskweave\` file size" "$(wc -c < "$CLI_BIN" | tr -d '[:space:]')" "<=" "$MAX_CLI_BYTES" bytes
 if [[ "$KIND" == "minimal" ]]; then
-  check "\`deskweave-media\` file size" "$(wc -c < "$MEDIA_BIN" | tr -d '[:space:]')" "<=" 3500000 bytes
+  # What GNOME and KDE need for their question and for PipeWire is 0.5 MB of it (plan 11).
+  check "\`deskweave-media\` file size" "$(wc -c < "$MEDIA_BIN" | tr -d '[:space:]')" "<=" 3750000 bytes
 fi
 for name in $DAEMONS; do
   case "$name" in
