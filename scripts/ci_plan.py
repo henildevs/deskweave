@@ -41,7 +41,7 @@ JOBS = {
     "windows-tests": [""],
     "windows-app": [""],
 }
-# They use what another job builds. A pull request has them only when their own scripts have changed.
+# They use what another job builds. A pull request has them only when their own scripts or the code for just these desktops have changed.
 NEWEST = {"gnome-newest": "gnome", "sway-newest": "linux-tests", "x11-lockers": "linux-tests"}
 ALL = set(JOBS) - set(NEWEST)
 WINDOWS = {"windows", "windows-tests", "windows-app"}
@@ -88,6 +88,7 @@ RULES = [
     (r"crates/deskweave/tests/(common/)?mac_\w+\.rs$", {"lint", "features", "macos-tests"}),
     # The tests of the window use this helper, too.
     (r"crates/deskweave/tests/common/put_program\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests", "app"} | WINDOWS),
+    (r"crates/deskweave/tests/(kvm|common)/sway\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests", "sway-newest"} | WINDOWS - {"windows-app"}),
     (r"crates/deskweave/tests/.*\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests"} | WINDOWS - {"windows-app"}),
     (r"crates/deskweave/src/(clipboard|kvm)/macos\.rs$", {"lint", "features", "macos-intel", "macos-tests"}),
     (r"crates/deskweave/src/kvm/(x11|wayland)\.rs$", SERVICE - {"macos-intel", "mac-image", "macos-tests"} - WINDOWS),
@@ -108,6 +109,8 @@ RULES = [
     (r"crates/deskweave/(Cargo\.toml|build\.rs)$", ALL),
     (r"crates/deskweave/src/(bin/|login\.rs$)", SERVICE),
     # What else changes in the daemon cannot break the image: the full run after the merge tries it.
+    # Only sway, labwc and their like use these. A newer one can behave otherwise than the one of `linux-tests`.
+    (r"crates/deskweave/src/kvm/(edge_strips|virtual_input|wire)\.rs$", SERVICE - {"mac-image"} | {"sway-newest"}),
     (r"crates/deskweave/src/kvm/(edge_portal|macos|mac_drag|wayland|x)", SERVICE - {"mac-image"} - WINDOWS),
     (r"crates/deskweave/src/kvm/", SERVICE - {"mac-image"}),
     # `look_test.py` tries it there with two real services.
@@ -207,6 +210,9 @@ def self_test():
         "crates/deskweave-ui/src/windows_shell.rs": {"windows-app"}, "packaging/windows.rs": WINDOWS, "packaging/windows.ico": WINDOWS,
         "crates/deskweave/src/kvm/wayland_held.rs": other_ends | {"gnome"}, "crates/deskweave/src/kvm/crossing.rs": SERVICE - {"mac-image"},
         "crates/deskweave/src/kvm/mac_core.rs": SERVICE - {"mac-image"}, "crates/deskweave/src/kvm/mac_drag.rs": other_ends | {"gnome"},
+        "crates/deskweave/src/kvm/edge_strips.rs": SERVICE - {"mac-image"} | {"sway-newest"}, "crates/deskweave/src/kvm/virtual_input.rs": SERVICE - {"mac-image"} | {"sway-newest"},
+        "crates/deskweave/src/kvm/wire.rs": SERVICE - {"mac-image"} | {"sway-newest"},
+        "crates/deskweave/tests/kvm/sway.rs": tests | {"windows", "windows-tests", "sway-newest"}, "crates/deskweave/tests/common/sway.rs": tests | {"windows", "windows-tests", "sway-newest"},
         "crates/deskweave/src/kvm/windows_keys.rs": WINDOWS, "crates/deskweave/tests/kvm/windows.rs": {"windows", "windows-tests"},
         "crates/deskweave/src/files/mod.rs": SERVICE - {"mac-image", "gnome"}, "crates/deskweave/src/files/windows.rs": WINDOWS, "crates/deskweave/src/clipboard/mod.rs": SERVICE - {"mac-image", "gnome"},
         "crates/deskweave/src/clipboard/windows.rs": WINDOWS, "crates/deskweave/src/clipboard/dib.rs": WINDOWS | {"linux-tests"},
