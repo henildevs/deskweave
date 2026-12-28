@@ -197,6 +197,7 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
   | Network, and how long it lets wait | Our part of what both get, before | Now | Call lost, before | Now |
   |---|---|---|---|---|
   | 100 Mbit/s, 50 ms | 96 % | 54 to 60 % | 1.3 % | 0 to 0.1 % |
+  | 50 Mbit/s, 240 ms | 45 % | 8 to 17 % | 0 % | 0 % |
   | 50 Mbit/s, 100 ms | 91 % | 41 % | 0.7 % | 0 % |
   | 50 Mbit/s, 20 ms | 97 % | 40 % | 16 % | 0.2 % |
   | 20 Mbit/s, 100 ms | 89 % | 47 to 49 % | 2.4 % | 0 % |
@@ -204,7 +205,7 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
 
   A way that gets longer in the middle of a film: with 50 ms more the oldest picture on the screen was 0.8 to 1.1 s old, with 100 ms more 1.4 to 1.7 s.
 
-  The price: a network that lets nothing wait longer than 20 ms is used only to about three quarters at 50 Mbit/s and two thirds at 20 when nobody else is there (before: 61 and 60 %), and beside a download on a fast network we can still get a bit more than half. Where 1 of 200 packets is lost by chance, short stretches of 4 s can fall to about half the speed.
+  The price: a network that lets nothing wait longer than 20 ms is used only to about three quarters at 50 Mbit/s and two thirds at 20 when nobody else is there (before: 61 and 60 %), and beside a download on a fast network we can still get a bit more than half. Where 1 of 200 packets is lost by chance, short stretches of 4 s can fall to about half the speed. Beside a download in a network that lets much wait (240 ms), a film gets only 8 to 17 %, about 40 pictures a minute instead of 110: we give way when the wait gets longer, and the download does not.
 - **What may wait at the view**: at most two pictures without "Drawn". What changes meanwhile goes into the next one.
 - **Alive** goes both ways every second if nothing else did: the PING of QUIC, so it needs no message of ours. It is the only thing that is sent at rest, and only while a view is open. Silence means that no bytes came at all, not
   that no picture was completed. At both ends the network has a thread of its own, because on Windows moving a window can hold up everything else in it.
