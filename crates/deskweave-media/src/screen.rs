@@ -41,7 +41,6 @@ pub fn open(begin: Begin) -> Result<Box<dyn Source>, End> {
     Ok(Box::new(Real {
         screen,
         next: Instant::now(),
-        next_pointer: Instant::now(),
         place: None,
         is_dark: false,
     }))
@@ -69,7 +68,6 @@ const TURN: Duration = Duration::from_micros(16_667);
 struct Real {
     screen: Screen,
     next: Instant,
-    next_pointer: Instant,
     /// As the view knows it.
     place: Option<Option<(u16, u16)>>,
     is_dark: bool,
@@ -110,11 +108,6 @@ impl Source for Real {
     }
 
     fn pointer(&mut self) -> Result<Vec<Pointer>, End> {
-        let begin = Instant::now();
-        if begin < self.next_pointer {
-            return Ok(Vec::new());
-        }
-        self.next_pointer = begin + TURN;
         let now = self.screen.pointer().map_err(over)?;
         let mut new: Vec<_> = now.shape.map(Pointer::Shape).into_iter().collect();
         if self.place != Some(now.place) {

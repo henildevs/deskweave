@@ -30,7 +30,7 @@ const ONE_CALL: Duration = Duration::from_secs(3);
 const BEFORE_THE_NEXT_CALL: Duration = Duration::from_millis(200);
 /// Without a byte for so long the session is over.
 const SILENCE: Duration = Duration::from_secs(10);
-/// QUIC itself asks the other end after so long, if nothing else went out. So a way that is back after 8 s is noticed in time.
+/// QUIC itself asks the other end after so long, if nothing else went out. So a way that is back after 7 s is noticed in time.
 const ALIVE: Duration = Duration::from_secs(1);
 /// For the goodbye to arrive.
 const GOODBYE: Duration = Duration::from_millis(300);

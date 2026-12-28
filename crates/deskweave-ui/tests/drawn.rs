@@ -1857,6 +1857,97 @@ fn a_card_of_the_view_looks_as_in_the_sketch() {
     }
 }
 
+/// Windows gives names of up to 15 signs, such as the first two. They stand whole on each card, and on one line of it.
+#[test]
+fn an_ordinary_name_stays_whole_in_the_view() {
+    made_up::without_a_display();
+    // How wide each word of the large lines would be at 100 % and in the usual size, in which a line is 30 high.
+    let words_of = |word: &screen_line::Word, scale: f32, below: f32| {
+        let title = word.height as f32 - below * scale;
+        // The widest names stand alone on the second line of three.
+        let sizes = [2, 3].map(|lines| [1.0, 0.93, 0.86].map(|size| (lines, size)));
+        let off =
+            |(lines, size): &(usize, f32)| (title / scale - 30.0 * size * *lines as f32).abs();
+        let nearest = (sizes.iter().flatten()).min_by(|a, b| off(a).total_cmp(&off(b)));
+        let (lines, size) = *nearest.expect("a size");
+        let scale = scale * size;
+        let rows = rows(word);
+        let high = (title / lines as f32).round() as usize;
+        let mut all = Vec::new();
+        for line in rows.chunks(high).take(lines) {
+            let mut start = None;
+            let mut end = 0;
+            for (x, has) in columns(line).into_iter().enumerate() {
+                if !has {
+                    continue;
+                }
+                if start.is_some() && (x - end) as f32 > 3.0 * scale {
+                    all.extend(start.take().map(|from| (end - from) as f32 / scale));
+                }
+                start.get_or_insert(x);
+                end = x + 1;
+            }
+            all.extend(start.map(|from| (end - from) as f32 / scale));
+        }
+        all
+    };
+    for (name, is_one) in [
+        ("DESKTOP-4F7K2QX", true),
+        ("LAPTOP-9QF3M2TB", true),
+        ("WIN-MM0GWODB8NW", true),
+        ("Living room computer", false),
+        ("Anna's ThinkPad X1", false),
+        ("", false),
+    ] {
+        for scale in [1.0, 1.5, 2.0] {
+            let asked = std::cell::RefCell::new(Vec::new());
+            let sentences = |it: &str| {
+                asked.borrow_mut().push(it.to_owned());
+                words::of_the_view(it)
+            };
+            let words = deskweave_ui::letters::drawn_of(sentences, name, scale).unwrap();
+            let is_short = asked.borrow().iter().any(|it| it.contains('…'));
+            assert!(!is_short, "{name} at {scale} is shortened");
+            if !is_one {
+                // They have room without smaller letters.
+                for (card, below) in [
+                    ("silent", 45.0),
+                    ("desktop_asks", 25.0),
+                    ("screen_off", 25.0),
+                ] {
+                    let high = words[card].height as f32 / scale - below;
+                    assert!((high - 60.0).abs() < 2.0, "{name}, {card}, {scale}: {high}");
+                }
+                continue;
+            }
+            let alone = |_: &str| [("silent", format!("{name} {name}"), "a".to_owned())];
+            let alone = deskweave_ui::letters::drawn_of(alone, "", scale).unwrap();
+            let alone = words_of(&alone["silent"], scale, 25.0)[0];
+            for (card, below) in [
+                ("silent", 45.0),
+                ("desktop_asks", 25.0),
+                ("screen_off", 25.0),
+            ] {
+                let has = words_of(&words[card], scale, below);
+                // The narrowest letter takes 8.
+                let is = |wide: &f32| (wide - alone).abs() < 4.0;
+                assert!(
+                    has.iter().any(is),
+                    "{name}, {card}, {scale}: {alone} in {has:?}"
+                );
+            }
+        }
+    }
+    // The longest one still gives way to the sentence.
+    let asked = std::cell::Cell::new(false);
+    let sentences = |it: &str| {
+        asked.set(asked.get() || it.ends_with("W…"));
+        words::of_the_view(it)
+    };
+    deskweave_ui::letters::drawn_of(sentences, &"W".repeat(32), 1.0).unwrap();
+    assert!(asked.get());
+}
+
 /// The words of another language are longer. They stay whole and within what the line takes.
 #[test]
 fn longer_sentences_of_the_view_have_room() {
