@@ -18,7 +18,8 @@ class App:
     """The line of the app of one computer. While `watch` lives, its app is open."""
 
     def __init__(self, daemon):
-        self.daemon, self.watch = daemon, self.line()
+        self.daemon = daemon
+        self.watch = self.line()
         self.say(self.watch, "watch", window=True)
         self.work = self.line()
 
