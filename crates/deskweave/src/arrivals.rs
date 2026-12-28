@@ -71,6 +71,21 @@ pub struct Known {
     lost: Time,
 }
 
+impl Known {
+    /// It comes or goes. A visit that is shorter than `stay` is a short one.
+    fn changes(&mut self, is_here: bool, now: Time, stay: Time) {
+        if !is_here {
+            // Not if the pointer was there: then somebody used it. And who only lost the line for a moment did not come
+            // back, but a long stay after it counts.
+            self.was_brief = (self.is_return || self.was_brief)
+                && now < self.since + stay
+                && self.lost < self.since;
+        }
+        self.is_return = is_here && !self.seems_here;
+        (self.is_here, self.since, self.was_here) = (is_here, now, true);
+    }
+}
+
 /// A paired computer as it is now: its ID, its name, whether it is here, and what was known until now.
 pub type Computer<'a> = (&'a str, &'a str, bool, &'a mut Option<Known>);
 
@@ -156,15 +171,7 @@ impl Arrivals {
                 if known.told == self.last {
                     self.news.title.clear();
                 }
-                if !is_here {
-                    // Not if the pointer was there: then somebody used it. And who only lost the line for a moment did
-                    // not come back, but a long stay after it counts.
-                    known.was_brief = (known.is_return || known.was_brief)
-                        && now < known.since + stay
-                        && known.lost < known.since;
-                }
-                known.is_return = is_here && !known.seems_here;
-                (known.is_here, known.since, known.was_here) = (is_here, now, true);
+                known.changes(is_here, now, stay);
                 // A moment before, the pop-up about the pointer said it.
                 known.seems_here &= is_here || now >= known.lost + reading;
             }
