@@ -328,6 +328,7 @@ fn commands(topic: &Value) -> &'static [&'static str] {
         Some("clipboard") => &["clipboard"],
         Some("kvm") => &["kvm"],
         Some("notifications") => &["notifications"],
+        Some("screen") => &["screen"],
         Some("settings") => &["devices", "features", "settings", "status"],
         _ => &[],
     }

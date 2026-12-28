@@ -7,7 +7,7 @@ use serde_json::Value;
 use std::path::Path;
 
 /// The words of `offers` in the order of the window, and the features that each stands for.
-const WORDS: [(&str, &[&str]); 7] = [
+const WORDS: [(&str, &[&str]); 9] = [
     ("control", &["kvm-send"]),
     ("notifications", &["notifications-receive"]),
     ("clipboard", &["clipboard", "clipboard-images"]),
@@ -15,6 +15,8 @@ const WORDS: [(&str, &[&str]); 7] = [
     ("drag", &["files-drag"]),
     ("be-controlled", &["kvm-receive"]),
     (SWAP_CONTROL, &[SWAP_CONTROL]),
+    ("screen-show", &["screen-show"]),
+    ("screen-look", &["screen-look"]),
 ];
 /// It is only for who may type here, and needs nothing of the other computer.
 const SWAP_CONTROL: &str = "swap-control";
@@ -409,6 +411,42 @@ fn interrupted(all: &Value, device: &Value, now: u64) -> Option<Problem> {
     })
 }
 
+/// Who looks at a screen, or wants to. What only begins or ends here is said by nobody.
+pub fn sight(status: &Value) -> Option<Sight> {
+    let now = &status["now"];
+    let shows = now["shows"] == true;
+    let stage = match now["stage"].as_str()? {
+        "question" if shows => Stage::Asks,
+        // From the yes to the very end, so that nobody looks without a word here.
+        _ if shows && now["seen"] == true => Stage::On,
+        "asked" | "waits" if !shows => Stage::Asks,
+        "starts" if !shows => Stage::Begins,
+        "on" if !shows => Stage::On,
+        _ => return None,
+    };
+    Some(Sight {
+        number: now["number"].as_u64()?,
+        device: text(&now["device"]),
+        shows,
+        stage,
+        since: text(&now["since"]),
+        leave_open: now["leaveOpen"] == true,
+    })
+}
+
+/// What to say on the page of the other computer about a session that is over. `last`: of the command `screen`.
+pub fn ended(last: &Value, devices: &[Device]) -> Option<(String, Problem)> {
+    let device = devices.iter().find(|d| last["device"] == d.id)?;
+    let is_mac = device.other_system != cfg!(target_os = "macos");
+    let (shows, again) = (last["shows"] == true, last["again"].as_u64());
+    let why = match last["why"].as_str()? {
+        "lost" | "broken" if last["asked"] == true => w::BEFORE_A_YES,
+        why => why,
+    };
+    let (title, line) = w::ended(why, &device.name, shows, is_mac, again)?;
+    Some((device.id.clone(), say(&title, &line)))
+}
+
 fn is_here(device: &Value) -> bool {
     device["connected"] == true
 }
@@ -673,6 +711,7 @@ pub fn known(all: &Value, now: u64) -> Known {
             offer: offer(all, device).filter(|_| is_here(device)),
             told: told(all, device),
             older: is_older(all, device),
+            always_sees: device["screenAlways"] == true,
             other_system: device["mac"] == !cfg!(target_os = "macos"),
             message: message(all, |m| m["device"] == id),
             // Without the switch the daemon does not say it either.
@@ -747,6 +786,7 @@ pub fn known(all: &Value, now: u64) -> Known {
             _ => String::new(),
         },
         devices: devices.collect(),
+        sight: sight(&all["screen"]),
         sending: transfer(all).map(|t| {
             let [bytes, there, files, done] = ["bytes", "bytesDone", "files", "filesDone"]
                 .map(|key| t[key].as_u64().unwrap_or(0));
@@ -1767,7 +1807,7 @@ mod tests {
             "no_answer clock bad_address no_network portal_asks portal_refused no_permission \
             not_possible after_lock portal_gone stopped_here control_stopped desktop_ended bad_name bad_place login_blocked not_got policy_locked policy_unreadable paused disk_full folder_missing cannot_write is_folder folder_too_big \
             too_many drag_keys drag_cross_key drag_no_file drag_no_end drag_slow drag_needs_control drag_off \
-            cannot_read left_out peer_refused not_taken too_much_open broken_off timeout image_failed not_saved window_open silent gone"
+            not_allowed not_connected not_there busy over too_early cannot_read left_out peer_refused not_taken too_much_open broken_off timeout image_failed not_saved window_open silent gone"
                 .split_whitespace()
         {
             assert!(w::why(why).is_some(), "{why}");

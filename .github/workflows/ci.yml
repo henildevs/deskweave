@@ -216,6 +216,9 @@ jobs:
           diff -r -x README.md vendor/icu_segmenter_data "$(dirname "$built")"
       - run: cargo build --release --locked
         if: runner.os == 'Linux'
+      # The service with the screens, in a debug build: only that one takes a made-up program for the picture.
+      - run: cargo build -p deskweave --features screen --profile drawn --locked
+        if: runner.os == 'Linux'
       # The pictures are the same on both systems, to the last byte. So only one writes them.
       - run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
@@ -225,7 +228,7 @@ jobs:
           cargo test -p deskweave-ui --profile drawn --locked
         env:
           # On Linux two windows with a daemon each connect, and use everything.
-          DESKWEAVED: ${{ github.workspace }}/target/release/deskweaved
+          DESKWEAVED: ${{ github.workspace }}/target/drawn/deskweaved
       - name: Upload the pictures of every situation
         if: runner.os == 'Linux' && (success() || failure())
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

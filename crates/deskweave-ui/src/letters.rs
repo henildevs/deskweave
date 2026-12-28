@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! The sentences of the view of another screen as small pictures. The program that shows it has no letters of its own.
+use crate::{Letters, words};
+use deskweave_core::screen_line::{MAX_HEIGHT, MAX_WIDTH, Word, Words, base64};
+use slint::{ComponentHandle, PhysicalSize, PlatformError};
+use std::{cell::RefCell, collections::HashMap};
+
+/// What stands on a card. All else stands in the bar.
+const CARDS: [&str; 4] = ["silent", "desktop_asks", "waiting", "screen_off"];
+/// The most that a sentence takes on a screen at 100 %: two large lines and two small ones, or one line of the bar.
+/// So it has room in a picture up to 200 %.
+const ROOM: [f32; 2] = [1000.0, 108.0];
+/// How wide the large line of a card gets.
+const MOST: f32 = 300.0;
+
+/// All of them. `it`: the name of the other computer. `scale`: that of the screen where the view opens.
+pub fn drawn(it: &str, scale: f32) -> Result<Words, PlatformError> {
+    drawn_of(words::of_the_view, it, scale)
+}
+
+/// A name that is too long for a sentence ends with "…", so that the sentence itself is always there.
+pub fn drawn_of<const N: usize>(
+    sentences: impl Fn(&str) -> [(&'static str, String, String); N],
+    it: &str,
+    scale: f32,
+) -> Result<Words, PlatformError> {
+    let sheet = Letters::new()?;
+    sheet.set_most(MOST);
+    let it = words::shown(readable(it));
+    let letters: Vec<char> = it.chars().collect();
+    let shorter = (1..letters.len()).rev();
+    let shorter = shorter.map(|n| letters[..n].iter().collect::<String>() + "…");
+    let names: Vec<String> = std::iter::once(it.clone()).chain(shorter).collect();
+    let mut left: Vec<_> = sentences("").into_iter().map(|(name, ..)| name).collect();
+    let mut drawn = Words::new();
+    for (n, it) in names.iter().enumerate() {
+        for (name, title, line) in sentences(it) {
+            if !left.contains(&name) {
+                continue;
+            }
+            sheet.set_card(CARDS.contains(&name));
+            sheet.set_weight(match name {
+                "name" => 700,
+                "close" => 600,
+                _ => 400,
+            });
+            sheet.set_name(title.into());
+            sheet.set_line(line.into());
+            let [width, height] = size(&sheet, scale);
+            let has_room = width <= ROOM[0] * scale && height <= ROOM[1] * scale;
+            if has_room || n + 1 == names.len() {
+                // Lines of about the same length, as the page titles of the sketches have them, and no word alone.
+                let mut most = MOST;
+                while most > 100.0 {
+                    sheet.set_most(most - 10.0);
+                    if size(&sheet, scale)[1] > height {
+                        break;
+                    }
+                    most -= 10.0;
+                }
+                sheet.set_most(most);
+                drawn.insert(name.to_owned(), draw(&sheet, scale)?);
+                sheet.set_most(MOST);
+                left.retain(|other| *other != name);
+            }
+        }
+    }
+    Ok(drawn)
+}
+
+/// In pixels. Nobody shows the sheet, so its own scale is 1, or that of the system: either way it counts in pixels here.
+fn size(sheet: &Letters, scale: f32) -> [f32; 2] {
+    let own = sheet.window().scale_factor();
+    sheet.set_zoom(scale / own);
+    [sheet.get_wide(), sheet.get_high()].map(|side| (side * own).ceil().max(1.0))
+}
+
+/// This name, or "" if no font here has a letter of it: nobody would see anything of it, not even a box.
+pub fn readable(it: &str) -> &str {
+    thread_local!(static KNOWN: RefCell<HashMap<String, bool>> = RefCell::default());
+    // Our own font has these, so most names need no drawing.
+    if it.is_empty() || it.contains(|c: char| c.is_ascii_alphanumeric()) {
+        return it;
+    }
+    let known = KNOWN.with_borrow(|known| known.get(it).copied());
+    let draws = known.map_or_else(|| draws(it), Ok);
+    if let Ok(draws) = draws {
+        KNOWN.with_borrow_mut(|known| known.insert(it.to_owned(), draws));
+    }
+    // If it cannot be tried, the name stays.
+    if draws.unwrap_or(true) { it } else { "" }
+}
+
+fn draws(it: &str) -> Result<bool, PlatformError> {
+    let sheet = Letters::new()?;
+    sheet.set_name(words::shown(it).into());
+    let word = draw(&sheet, 1.0)?;
+    Ok(word.dots.contains(|dot| dot != 'A' && dot != '='))
+}
+
+fn draw(sheet: &Letters, scale: f32) -> Result<Word, PlatformError> {
+    // Above 200 % a card may be too large. Then it is a little smaller.
+    let [width, height] = size(sheet, scale);
+    let fits = (MAX_WIDTH as f32 / width).min(MAX_HEIGHT as f32 / height);
+    let [width, height] = if fits < 1.0 {
+        size(sheet, scale * fits * 0.98)
+    } else {
+        [width, height]
+    };
+    let (width, height) = (
+        (width as u32).min(MAX_WIDTH),
+        (height as u32).min(MAX_HEIGHT),
+    );
+    sheet.window().set_size(PhysicalSize::new(width, height));
+    let picture = sheet.window().take_snapshot()?;
+    let row = picture.width() as usize;
+    let dots = |row: &[slint::Rgba8Pixel]| {
+        let dot = |at: usize| {
+            row.get(at)
+                .map_or(0, |dot| (u16::from(dot.a) * 15 + 127) / 255) as u8
+        };
+        (0..row.len())
+            .step_by(2)
+            .map(|at| dot(at) << 4 | dot(at + 1))
+            .collect::<Vec<_>>()
+    };
+    let dots: Vec<u8> = picture.as_slice().chunks(row).flat_map(dots).collect();
+    Ok(Word {
+        width: picture.width(),
+        height: picture.height(),
+        dots: base64(&dots),
+    })
+}

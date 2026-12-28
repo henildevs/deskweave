@@ -165,6 +165,7 @@ fn act_on(world: &Shared, act: Act, on: &str) {
         | Act::Inside
         | Act::Copied
         | Act::Message
+        | Act::Sight
         | Act::Answer => {}
         Act::Close | Act::Quit => slint::quit_event_loop().expect("the loop runs"),
         Act::Map | Act::Cancel | Act::Done => {

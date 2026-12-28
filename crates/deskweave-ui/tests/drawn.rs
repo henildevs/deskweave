@@ -4,6 +4,7 @@
 mod made_up;
 mod measure;
 
+use deskweave_core::screen_line;
 use deskweave_ui::state::{COLOURS, Known, Open, Other, Step, Theme, Undo, view};
 use deskweave_ui::{Act, App, Do, Drag, Look, Page, Place, Switch, show, words};
 use i_slint_backend_testing::{ElementHandle, mock_elapsed_time};
@@ -44,7 +45,7 @@ impl Case {
         let label = |e: ElementHandle| {
             Some((e.accessible_label()?.to_string(), e)).filter(|t| !t.0.is_empty())
         };
-        let mut texts: Vec<_> = self.some("Words").into_iter().filter_map(label).collect();
+        let mut texts: Vec<_> = self.on_top("Words").into_iter().filter_map(label).collect();
         // The search gives some elements twice.
         let mut seen = std::collections::HashSet::new();
         texts.retain(|(text, e)| {
@@ -1288,7 +1289,7 @@ fn with_names_that_hurt(sizes: &[(u32, u32)]) {
                 let mut c = open_this(situation, &known, &open, Theme::Light, size);
                 c.what += &format!(" with {name:?}");
                 if let Some(folder) = std::env::var_os("PICTURES")
-                    && ["code", "forget", "phone-steps"].contains(situation)
+                    && ["code", "forget", "phone-steps", "screen-sign"].contains(situation)
                 {
                     let n = names.iter().position(|n| n == name).unwrap();
                     let file = format!("name-{n}-{situation}-{}x{}.png", size.0, size.1);
@@ -1727,4 +1728,198 @@ fn a_long_message_stays_in_the_shelf() {
         above >= 7.0 && below >= 7.0,
         "{above} above it, {below} below"
     );
+}
+
+/// Who answers never reads a question without a name. Most computers have no font for one of these.
+#[test]
+fn who_looks_has_a_name_also_without_a_font_for_it() {
+    open("screen-question", Theme::Light, SIZES[0]); // starts what draws
+    let nobody = words::shown("");
+    let whys =
+        "no no_answer stopped permission locked busy off no_sign nothing_to_show silent closed";
+    for name in ["\u{fdfd}".repeat(32), "\u{10fffd}".into()] {
+        let is_lost = deskweave_ui::letters::readable(&name).is_empty();
+        // Elsewhere the system may have a box for it.
+        assert!(is_lost || name.len() > 4 || !cfg!(target_os = "linux"));
+        let mut all = vec![
+            words::wants_to_see(&name),
+            words::sees(&name),
+            words::leave_open(&name),
+            words::is_asking(&name),
+            words::looks_at(&name),
+        ];
+        let ended = |why| {
+            words::ended(why, &name, false, false, Some(60))
+                .expect("it is told")
+                .0
+        };
+        all.extend(whys.split(' ').map(ended));
+        all.extend(words::screen_on_there("screen-look", &name));
+        for said in &all {
+            assert_eq!(said.contains(&nobody), is_lost, "{said}");
+        }
+        // The question and the sign use them.
+        for (situation, said) in [("screen-question", &all[0]), ("screen-seen-map", &all[1])] {
+            let (mut known, open) = made_up::situation(situation).unwrap();
+            known.devices[0].name.clone_from(&name);
+            let c = open_this(situation, &known, &open, Theme::Light, SIZES[0]);
+            let titles = [c.view.question.title.as_str(), c.view.sight.title.as_str()];
+            assert!(titles.contains(&said.as_str()), "{situation}: {titles:?}");
+        }
+    }
+}
+
+/// The rows of a word: 0 is nothing, 15 the full colour.
+fn rows(word: &screen_line::Word) -> Vec<Vec<u32>> {
+    let all = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let six = |c: u8| all.iter().position(|d| *d == c).unwrap_or(0) as u32;
+    let threes = word.dots.as_bytes().chunks(4);
+    let bits = threes.map(|four| four.iter().fold(0, |bits, c| bits << 6 | six(*c)));
+    let dots: Vec<u32> = bits
+        .flat_map(|bits| (0..6).rev().map(move |n| bits >> (4 * n) & 15))
+        .collect();
+    let rows = dots.chunks(word.width.div_ceil(2) as usize * 2);
+    rows.take(word.height as usize)
+        .map(<[u32]>::to_vec)
+        .collect()
+}
+
+/// Which columns have something of a letter, between the first and the last one.
+fn columns(rows: &[Vec<u32>]) -> Vec<bool> {
+    let has = |x: usize| rows.iter().any(|row| row[x] > 2);
+    let mut has: Vec<bool> = (0..rows[0].len()).map(has).collect();
+    let last = has.iter().rposition(|has| *has).expect("a letter");
+    has.truncate(last + 1);
+    let first = has.iter().position(|has| *has).expect("a letter");
+    has.split_off(first)
+}
+
+/// As the sketch has it: a card is always as wide, its large line breaks into two of about the same length, and the
+/// line below is softer.
+#[test]
+fn a_card_of_the_view_looks_as_in_the_sketch() {
+    made_up::without_a_display();
+    for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
+        let words = deskweave_ui::letters::drawn("MacBook", scale).unwrap();
+        // The gap between two words of the bar, as our font has it. It is not lost at a scale between two.
+        let here = columns(&rows(&words["not_here"]));
+        let gap = here.split(|has| *has).map(<[bool]>::len).max();
+        let gap = gap.unwrap_or(0) as f32 / scale;
+        assert!(
+            (3.5..5.5).contains(&gap),
+            "{gap} between the words at {scale}"
+        );
+        for (card, high) in [
+            ("silent", 105.0),
+            ("desktop_asks", 85.0),
+            ("waiting", 30.0),
+            ("screen_off", 85.0),
+        ] {
+            let word = &words[card];
+            // Above 200 % it is as large as a picture may be, and still whole.
+            let shown = word.height as f32 / high;
+            let is_whole = (shown - scale).abs() < 0.05;
+            assert!(
+                is_whole || scale > 2.0 && shown > 1.9,
+                "{card} at {scale}: {shown}"
+            );
+            let wide = word.width as f32 / shown;
+            assert!((345.0..360.0).contains(&wide), "{card} at {scale}: {wide}");
+            if card == "waiting" {
+                continue;
+            }
+            let rows = rows(word);
+            let (title, line) = rows.split_at((60.0 * shown) as usize);
+            // From the foot of the large letters to the top of the small ones, as in the sketch. In the others a
+            // letter reaches below the line.
+            if card == "silent" {
+                let has = |row: &Vec<u32>| row.iter().any(|dot| *dot > 4);
+                let foot = title.iter().rposition(has).expect("large letters");
+                let top = line.iter().position(has).expect("small letters");
+                let gap = (title.len() - foot - 1 + top) as f32 / shown;
+                assert!(
+                    (12.5..15.5).contains(&gap),
+                    "{gap} below the headline at {scale}"
+                );
+            }
+            let strong = |rows: &[Vec<u32>]| rows.iter().flatten().max().copied();
+            assert_eq!(strong(title), Some(15), "{card} at {scale}");
+            assert_eq!(strong(line), Some(10), "{card} at {scale}: the line below");
+        }
+        if scale <= 2.0 {
+            let first = rows(&words["silent"])[..(28.0 * scale) as usize].to_vec();
+            let wide = columns(&first).len() as f32 / scale;
+            assert!(
+                (150.0..230.0).contains(&wide),
+                "“MacBook does” at {scale}: {wide}"
+            );
+        }
+    }
+}
+
+/// The words of another language are longer. They stay whole and within what the line takes.
+#[test]
+fn longer_sentences_of_the_view_have_room() {
+    made_up::without_a_display();
+    let longer = |it: &str| {
+        words::of_the_view(it).map(|(name, title, line)| {
+            let more = |text: String| {
+                if text.is_empty() {
+                    text
+                } else {
+                    format!("{text} {text}")
+                }
+            };
+            (name, more(title), more(line))
+        })
+    };
+    for name in ["MacBook", &"W".repeat(32)] {
+        for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
+            let words = deskweave_ui::letters::drawn_of(longer, name, scale).unwrap();
+            assert!(screen_line::are_whole(&words), "{name} at {scale}");
+            let size: usize = words.values().map(|word| word.dots.len()).sum();
+            assert!(size < screen_line::MAX_LINE * 3 / 4, "{name}: {size}");
+        }
+    }
+}
+
+/// The view of another screen has no letters of its own.
+#[test]
+fn the_sentences_of_the_view_are_whole_pictures() {
+    made_up::without_a_display();
+    // Hardly any font has the last one.
+    for name in [
+        "MacBook",
+        &"W".repeat(32),
+        &"\u{fdfd}".repeat(32),
+        "",
+        "\u{10fffd}",
+    ] {
+        for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
+            let words = deskweave_ui::letters::drawn(name, scale).unwrap();
+            let what = format!("{name} at {scale}");
+            assert!(screen_line::are_whole(&words), "{what}");
+            let size: usize = words.values().map(|word| word.dots.len()).sum();
+            // The service takes a little less than the line has.
+            assert!(size < screen_line::MAX_LINE * 3 / 4, "{what}: {size}");
+            for (word, picture) in &words {
+                // "A" is the dark one.
+                assert!(
+                    picture.dots.contains(|c| c != 'A' && c != '='),
+                    "{what}: {word} is empty"
+                );
+            }
+            if scale <= 2.0 {
+                let lines = (words["silent"].height as f32 / scale).round();
+                assert!(lines <= 108.0, "{what}: a card of {lines}");
+            }
+            let high = words["looking"].height as f32 / scale;
+            assert!((14.0..24.0).contains(&high), "{what}: {high}");
+            if let Some(folder) = std::env::var_os("PICTURES") {
+                let name: String = name.chars().take(3).filter(char::is_ascii).collect();
+                let file = std::path::Path::new(&folder).join(format!("words-{name}-{scale}.json"));
+                std::fs::write(file, serde_json::to_string(&words).unwrap()).unwrap();
+            }
+        }
+    }
 }
