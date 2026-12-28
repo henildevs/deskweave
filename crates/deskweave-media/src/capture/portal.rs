@@ -29,7 +29,7 @@ use zbus::message::Flags;
 use zbus::zvariant::{self, OwnedObjectPath, Value};
 
 use self::displays::Displays;
-use self::switch::{NOBODY, Switch};
+use self::switch::{NOBODY, Now, Switch};
 use super::pipewire::{New, Number, Picture, PipeWire, Size, Stream};
 use super::{Ask, End, News, NotOpen, Pointer, Shape, Told};
 use crate::tiles::{Frame, Rect};
@@ -679,8 +679,13 @@ async fn run(
             if state.is_over {
                 return Ok(());
             }
-            let (has_news, now) = (state.has_news(), Instant::now());
-            let turn = state.switch.turn(stream.is_paused(), has_news, now);
+            let now = Now {
+                is_paused: stream.is_paused(),
+                is_next_free: stream.is_next_free(),
+                has_news: state.has_news(),
+                at: Instant::now(),
+            };
+            let turn = state.switch.turn(&now);
             if let Some(is_on) = turn.tell {
                 stream.set_active(is_on);
             }
@@ -723,9 +728,9 @@ async fn run(
 fn pass_on(stream: &mut Stream, shared: &Shared) -> Result<(), String> {
     let mut is_new = false;
     while let Some(mut new) = stream.next()? {
-        let (away, now) = (stream.away(), Instant::now());
         let mut state = shared.lock();
-        if state.switch.came(new.picture.is_some(), away, now) {
+        let (is_picture, is_one_lost) = (new.picture.is_some(), new.is_one_lost);
+        if (state.switch).came(is_picture, is_one_lost, Instant::now()) {
             new.changes = None;
         }
         let old = state.take(new);
@@ -743,7 +748,6 @@ fn pass_on(stream: &mut Stream, shared: &Shared) -> Result<(), String> {
 fn give_back(stream: &mut Stream, state: &mut State) {
     for number in state.done.drain(..) {
         stream.give_back(number);
-        state.switch.gave_back(Instant::now());
     }
 }
 

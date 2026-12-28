@@ -416,6 +416,15 @@ fn all_that_changed_since_the_last_fetch_counts() {
     assert_eq!(fetch(vec![new(1), small]), [rect(0, 8)]);
 }
 
+fn unfetched(at: Instant) -> Now {
+    Now {
+        at,
+        is_paused: false,
+        is_next_free: true,
+        has_news: true,
+    }
+}
+
 #[test]
 fn a_picture_that_is_fetched_too_late_comes_again() {
     let shared = Arc::new(Shared::new().expect("a bell"));
@@ -426,8 +435,7 @@ fn a_picture_that_is_fetched_too_late_comes_again() {
     let pause = || {
         let mut state = shared.lock();
         state.waits = None;
-        let later = Instant::now() + NOBODY;
-        state.switch.turn(false, true, later);
+        state.switch.turn(&unfetched(Instant::now() + NOBODY));
         assert!(!state.switch.is_wanted());
     };
     pause();
@@ -493,10 +501,10 @@ fn who_sleeps_until_the_bell_rings_is_not_nobody() {
     let long_ago = Instant::now().checked_sub(NOBODY * 9).expect("a time");
     state.switch = Switch::new(long_ago);
     state.take(New::black(0, SMALL, None));
-    state.switch.turn(false, true, Instant::now());
+    state.switch.turn(&unfetched(Instant::now()));
     assert!(state.switch.is_wanted(), "it counts from the first one");
     state.switch = Switch::new(long_ago);
     state.take(New::black(1, SMALL, None));
-    state.switch.turn(false, true, Instant::now());
+    state.switch.turn(&unfetched(Instant::now()));
     assert!(!state.switch.is_wanted(), "and not from the others");
 }

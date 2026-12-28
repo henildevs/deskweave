@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use super::memory::Anonymous;
 use super::pod::{self, Choice};
+use super::ring::Ring;
 use super::{LARGEST_POINTER, Shape, small};
 use crate::tiles::{LARGEST, Rect, fits};
 
@@ -209,6 +210,7 @@ struct Known {
     error: Option<String>,
     size: Option<Size>,
     buffers: Vec<Slot>,
+    ring: Ring,
     /// How many buffers there have been.
     count: u64,
 }
@@ -218,8 +220,6 @@ struct Slot {
     /// The library uses the same places again for new buffers, so the place alone does not say which one it is.
     number: Number,
     buffer: *mut Buffer,
-    /// It came, and was not given back.
-    is_here: bool,
     memory: Arc<Anonymous>,
     /// It belongs to this size, also while the next one is told already.
     size: Size,
@@ -288,10 +288,10 @@ unsafe extern "C" fn on_add(heard: *const Heard, buffer: *mut Buffer) {
         (Ok(memory), Some(size)) => {
             known.count += 1;
             let number = Number(known.count);
+            known.ring.add(number.0);
             known.buffers.push(Slot {
                 number,
                 buffer,
-                is_here: false,
                 memory,
                 size,
             });
@@ -305,7 +305,11 @@ extern "C" fn on_remove(heard: *const Heard, buffer: *mut Buffer) {
     // SAFETY: as in `on_state`. Who still has a picture in that memory keeps it.
     let heard = unsafe { &*heard };
     let mut known = heard.known.borrow_mut();
-    known.buffers.retain(|slot| slot.buffer != buffer);
+    let at = known.buffers.iter().position(|slot| slot.buffer == buffer);
+    if let Some(at) = at {
+        let slot = known.buffers.remove(at);
+        known.ring.remove(slot.number.0);
+    }
 }
 
 /// We look for a new picture after each turn. That one is there is all that this could say.
@@ -417,6 +421,8 @@ pub struct New {
     /// Where it is another one than before. `None`: the desktop does not say.
     pub changes: Option<Vec<Rect>>,
     pub pointer: Option<PointerNow>,
+    /// The one before it was lost.
+    pub is_one_lost: bool,
 }
 
 #[cfg(test)]
@@ -437,6 +443,7 @@ impl New {
             picture: Some(picture),
             changes,
             pointer: None,
+            is_one_lost: false,
         }
     }
 }
@@ -660,12 +667,13 @@ impl Stream {
         if buffer.is_null() {
             return Ok(None);
         }
-        let (number, memory, size) = {
+        let ((number, memory, size), is_one_lost) = {
             let mut known = self.heard.known.borrow_mut();
-            let slot = known.buffers.iter_mut().find(|slot| slot.buffer == buffer);
+            let slot = known.buffers.iter().find(|slot| slot.buffer == buffer);
             let slot = slot.ok_or("PipeWire: a picture that was not announced")?;
-            slot.is_here = true;
-            (slot.number, Arc::clone(&slot.memory), slot.size)
+            let slot = (slot.number, Arc::clone(&slot.memory), slot.size);
+            let is_one_lost = known.ring.came(slot.0.0);
+            (slot, is_one_lost)
         };
         // SAFETY: it is there, as `on_remove` did not come. The library made the lists, and they are as long as it says. What
         // lies in the memory of the desktop is copied before anybody looks at it.
@@ -703,6 +711,7 @@ impl Stream {
             picture,
             changes: damage.and_then(|damage| changes_in(&damage, size)),
             pointer,
+            is_one_lost,
         }))
     }
 
@@ -710,13 +719,10 @@ impl Stream {
     pub fn give_back(&mut self, number: Number) {
         let buffer = {
             let mut known = self.heard.known.borrow_mut();
-            let mut all = known.buffers.iter_mut();
-            // Else the size has changed, and with it all of them.
-            let slot = all.find(|slot| slot.number == number && slot.is_here);
-            slot.map(|slot| {
-                slot.is_here = false;
-                slot.buffer
-            })
+            let is_here = known.ring.give_back(number.0);
+            let mut all = known.buffers.iter();
+            all.find(|slot| is_here && slot.number == number)
+                .map(|slot| slot.buffer)
         };
         if let Some(buffer) = buffer {
             let stream = self.heard.stream.get();
@@ -725,11 +731,9 @@ impl Stream {
         }
     }
 
-    /// How many are not with us.
-    pub fn away(&self) -> usize {
-        let known = self.heard.known.borrow();
-        let all = known.buffers.iter();
-        all.filter(|slot| !slot.is_here).count()
+    /// If not, the next picture is lost.
+    pub fn is_next_free(&self) -> bool {
+        self.heard.known.borrow().ring.is_next_free()
     }
 
     /// It has heard that it shall draw nothing.

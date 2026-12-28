@@ -2,21 +2,18 @@
 
 //! When the desktop draws for us. This knows only what it is told, and when: nothing of PipeWire, and it has no clock.
 //!
-//! Nobody looks: then it is off. And a desktop can leave a picture out without a word, also when that was the last change for a
-//! long time. Where that may have happened, it is switched off and on: after that comes a picture of the whole screen.
+//! While nobody looks it is off. And where a picture is lost, or will be, it is switched off and on: after that comes one of the
+//! whole screen. Otherwise the last change could stay unseen for a long time.
 
 use std::time::{Duration, Instant};
 
 /// Something new lies here, and for so long nobody has asked for it: nobody looks.
 pub const NOBODY: Duration = Duration::from_secs(1);
-/// So long no picture came: then the desktop has time to draw one that may be missing.
-pub const QUIET: Duration = Duration::from_millis(250);
+/// While more pictures come, one that is lost needs nothing.
+const QUIET: Duration = Duration::from_millis(250);
 /// So long the first picture may take. Twice as long after each try, for a desktop that is slow or dark.
 const FIRST: Duration = Duration::from_millis(500);
 const LONGEST: Duration = Duration::from_secs(8);
-/// So long after the first picture that follows a pause it is done once more: until then changes can be missing, too. Not each
-/// desktop needs it, but it costs only one picture.
-const ONCE_MORE: Duration = Duration::from_secs(1);
 
 pub struct Switch {
     /// What the desktop was told.
@@ -28,18 +25,23 @@ pub struct Switch {
     asked: Instant,
     /// It rang only to hear whether somebody is there.
     has_called: bool,
-    /// When the last picture came, or when it was switched on.
+    /// When something came, or when it was switched on. While a picture is missing it stays.
     came: Instant,
     /// No picture has come since it was switched on.
     is_first: bool,
     patience: Duration,
-    /// Nobody had looked, and since then no picture has come.
-    was_pause: bool,
-    once_more: Option<Instant>,
-    /// The desktop may have had no memory for a picture.
-    was_short: bool,
-    /// When a buffer was given back. A desktop that has much to do sees it only after some pictures more.
-    back: Vec<Instant>,
+    /// One was lost, and since then only the pointer has come.
+    is_missing: bool,
+}
+
+pub struct Now {
+    pub at: Instant,
+    /// The desktop has heard that it shall not draw. That can take a while.
+    pub is_paused: bool,
+    /// Otherwise the next picture is lost.
+    pub is_next_free: bool,
+    /// Something can be fetched.
+    pub has_news: bool,
 }
 
 /// What is to be done.
@@ -64,10 +66,7 @@ impl Switch {
             came: now,
             is_first: true,
             patience: FIRST,
-            was_pause: true,
-            once_more: None,
-            was_short: false,
-            back: Vec::new(),
+            is_missing: false,
         }
     }
 
@@ -86,74 +85,61 @@ impl Switch {
         self.is_wanted
     }
 
-    pub fn gave_back(&mut self, now: Instant) {
-        self.back.push(now);
-    }
-
-    /// The desktop gave a picture, or only the pointer, and `away` buffers are not with us now. Whether all of the picture is new.
-    pub fn came(&mut self, is_picture: bool, away: usize, now: Instant) -> bool {
-        let is_first = self.is_first;
+    /// The desktop gave a picture, or only the pointer. Whether all of the picture counts as new.
+    pub fn came(&mut self, is_picture: bool, is_one_lost: bool, now: Instant) -> bool {
+        let is_whole = self.is_first || self.is_missing || is_one_lost;
         // Otherwise it was on its way, and after the next switch there is another first one.
-        if self.is_on {
-            self.back.retain(|at| now.duration_since(*at) < QUIET);
-            // The first one shows all that there is. With three buffers in all (KDE) this would never end otherwise.
-            self.was_short |= !is_first && away <= self.back.len() + 1;
-            if is_picture {
-                self.came = now;
-                if is_first {
-                    (self.is_first, self.patience) = (false, FIRST);
-                    let was_pause = std::mem::take(&mut self.was_pause);
-                    self.once_more = was_pause.then(|| now + ONCE_MORE);
-                }
-            }
+        if self.is_on && is_picture {
+            (self.came, self.is_first, self.is_missing) = (now, false, false);
+            self.patience = FIRST;
+        } else if !self.is_first && !self.is_missing {
+            (self.came, self.is_missing) = (now, is_one_lost);
         }
-        is_first
+        is_whole
     }
 
-    /// `is_paused`: the desktop has heard that it shall not draw, which can take a while. `has_news`: something can be fetched.
-    pub fn turn(&mut self, is_paused: bool, has_news: bool, now: Instant) -> Turn {
-        if self.nobody(has_news).is_some_and(|at| at <= now) {
+    pub fn turn(&mut self, now: &Now) -> Turn {
+        if self.nobody(now).is_some_and(|at| at <= now.at) {
             (self.is_wanted, self.has_called) = (false, false);
-            (self.was_pause, self.patience) = (true, FIRST);
+            self.patience = FIRST;
         }
         let mut turn = Turn::default();
         if !self.is_on {
-            if self.is_wanted && is_paused {
-                (self.is_on, self.is_first, self.came) = (true, true, now);
-                (self.once_more, self.was_short) = (None, false);
+            if self.is_wanted && now.is_paused {
+                (self.is_on, self.is_first, self.came) = (true, true, now.at);
+                self.is_missing = false;
                 turn.tell = Some(true);
             }
         } else if !self.is_wanted {
             self.is_on = false;
             turn.tell = Some(false);
-        } else if self.missing().is_some_and(|at| at <= now) {
+        } else if self.missing(now).is_some_and(|at| at <= now.at) {
             self.is_on = false;
             turn.tell = Some(false);
             if self.is_first {
                 self.patience = LONGEST.min(self.patience * 2);
                 // Nothing has come, so who looks may sleep, and may also be gone.
-                if !has_news && !self.has_called {
-                    (self.asked, self.has_called, turn.call) = (now, true, true);
+                if !now.has_news && !self.has_called {
+                    (self.asked, self.has_called, turn.call) = (now.at, true, true);
                 }
             }
         }
-        let missing = self.missing().filter(|_| self.is_on);
-        turn.wake = self.nobody(has_news).into_iter().chain(missing).min();
+        let missing = self.missing(now).filter(|_| self.is_on);
+        turn.wake = self.nobody(now).into_iter().chain(missing).min();
         turn
     }
 
     /// When it is sure that nobody looks.
-    fn nobody(&self, has_news: bool) -> Option<Instant> {
-        (self.is_wanted && (has_news || self.has_called)).then(|| self.asked + NOBODY)
+    fn nobody(&self, now: &Now) -> Option<Instant> {
+        (self.is_wanted && (now.has_news || self.has_called)).then(|| self.asked + NOBODY)
     }
 
-    /// When it is switched off and on, as a picture may be missing.
-    fn missing(&self) -> Option<Instant> {
+    /// When it is switched off and on for a picture that is missing, or will be.
+    fn missing(&self, now: &Now) -> Option<Instant> {
         if self.is_first {
             return Some(self.came + self.patience);
         }
-        let quiet = self.was_short.then(|| self.came + QUIET);
-        self.once_more.or(quiet)
+        (self.is_missing || !now.is_next_free).then(|| self.came + QUIET)
     }
 }
 
