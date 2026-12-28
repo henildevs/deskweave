@@ -13,6 +13,10 @@ const ROOM: [f32; 2] = [1000.0, 108.0];
 /// How wide the large line of a card gets.
 const MOST: f32 = 300.0;
 
+/// For a screen above 200 % the view makes the words larger itself. Drawn here, a card would have no room in its picture,
+/// and all words together none on the line.
+pub const LARGEST: f32 = 2.0;
+
 /// All of them. `it`: the name of the other computer. `scale`: that of the screen where the view opens.
 pub fn drawn(it: &str, scale: f32) -> Result<Words, PlatformError> {
     drawn_of(words::of_the_view, it, scale)

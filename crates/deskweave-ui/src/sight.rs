@@ -38,7 +38,7 @@ impl Desk {
         let Some(app) = self.app.upgrade() else {
             return Ok((1.0, json!({})));
         };
-        let scale = app.window().scale_factor();
+        let scale = (app.window().scale_factor()).min(deskweave_ui::letters::LARGEST);
         let name = answers::other(&self.all, id).name;
         let words = deskweave_ui::letters::drawn(&name, scale)?;
         Ok((scale, json!(words)))
