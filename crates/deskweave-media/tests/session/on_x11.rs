@@ -22,7 +22,7 @@ const DISPLAY: (u16, u16) = (1600, 1000);
 const VIEW: (u16, u16) = (1440, 858);
 pub const BAR: i16 = 48;
 /// Of `coral`, light: the bar.
-const CORAL: u32 = 0xea_7f5f;
+pub const CORAL: u32 = 0xea_7f5f;
 /// A light one and a dark one.
 const CARDS: [u32; 2] = [0xfb_faf8, 0x1c_1e1f];
 /// The same of a dark view.
