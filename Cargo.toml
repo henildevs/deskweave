@@ -30,7 +30,7 @@ trim-paths = "object"
 ring.opt-level = 3
 # Packs and unpacks the pictures of the screen. Only `deskweave-media` has it.
 lz4_flex.opt-level = 3
-# They open a window and hear of clicks, and nothing waits for that: 28 KB less in `deskweave-media`.
+# They open a window and hear of clicks, and nothing waits for that: 19 KB less in `deskweave-media`.
 "smithay-client-toolkit@0.19.2".opt-level = "z"
 softbuffer.opt-level = "z"
 wayland-backend.opt-level = "z"

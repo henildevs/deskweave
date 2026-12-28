@@ -61,10 +61,10 @@ fn no_core_dump() {
     unsafe { libc::setrlimit(libc::RLIMIT_CORE, &raw const none) };
 }
 
-/// When everything is open, and before anything of the other computer is read. Without it there is no picture.
+/// Once before the call, with `may_open`, and once when everything is open. Without it there is no picture.
 #[cfg(target_os = "linux")]
-pub fn fence() -> Result<(), End> {
-    crate::fence::close().map_err(|e| {
+pub fn fence(may_open: bool) -> Result<(), End> {
+    crate::fence::close(may_open).map_err(|e| {
         log(&format!("no fence: {e}"));
         End::Broken
     })
@@ -72,7 +72,7 @@ pub fn fence() -> Result<(), End> {
 
 /// Here there is none yet.
 #[cfg(not(target_os = "linux"))]
-pub fn fence() -> Result<(), End> {
+pub fn fence(_may_open: bool) -> Result<(), End> {
     Ok(())
 }
 

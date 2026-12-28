@@ -267,6 +267,48 @@ async fn the_screen_can_end_it_at_any_time() {
     assert_eq!(end.expect("at once"), End::Permission);
 }
 
+/// Whoever asked works on elsewhere, and the desktop here asks for a while. The first picture goes out all the same, but only
+/// that one, and the time for coming back counts from there.
+#[tokio::test]
+async fn a_view_that_is_hidden_from_the_beginning_gets_one_picture() {
+    static HERE: AtomicU32 = AtomicU32::new(0);
+    let open = |_| {
+        thread::sleep(Duration::from_secs(3));
+        Ok(Box::new(Busy([0; 64 * 64 * 4], &HERE)) as Box<dyn Source>)
+    };
+    let since = Instant::now();
+    let view = async |mut stream: SendStream, connection: Connection| {
+        let mut part = connection.accept_uni().await.expect("a picture");
+        part.read_to_end(1 << 20).await.expect("a picture");
+        for said in [FromView::Got(1), FromView::Drawn(1)] {
+            stream.write_all(&said.write()).await.expect("it listens");
+        }
+        let _ = connection.closed().await;
+    };
+    let line = tempfile::tempfile().expect("a file");
+    assert_eq!(seen_by(false, line, open, view).await, End::Closed);
+    let took = since.elapsed();
+    assert!((32..36).contains(&took.as_secs()), "{took:?}");
+    assert_eq!(HERE.load(Ordering::Relaxed), 1);
+}
+
+/// A desktop that has its answer at once is not worth a word.
+#[tokio::test]
+async fn the_view_hears_that_the_desktop_asks_only_while_it_does() {
+    let line = tempfile::tempfile().expect("a file");
+    let (view, mut heard) = channel(4);
+    let says = says(Box::leak(Box::new(Mouth::to(line))), view);
+    says(FromMedia::Desktop { asks: true });
+    says(FromMedia::Desktop { asks: false });
+    let soon = timeout(REALLY_ASKS + Duration::from_millis(500), heard.recv()).await;
+    assert!(soon.is_err(), "it was answered at once");
+    let since = Instant::now();
+    says(FromMedia::Desktop { asks: true });
+    let new = timeout(Duration::from_secs(5), heard.recv()).await;
+    assert!(matches!(new, Ok(Some(Out::Note(Note::DesktopAsks)))));
+    assert!(since.elapsed() >= REALLY_ASKS);
+}
+
 /// Something changes only after the view was hidden.
 #[tokio::test]
 async fn what_changes_after_it_was_hidden_is_not_taken() {
@@ -284,13 +326,19 @@ async fn what_changes_after_it_was_hidden_is_not_taken() {
     }
     let open = |_| Ok(Box::new(Slow(Busy([0; 64 * 64 * 4], &SLOW))) as Box<dyn Source>);
     let view = async |mut stream: SendStream, connection: Connection| {
+        // The first one goes out in any case. The next one is waited for when it is hidden.
+        let mut part = connection.accept_uni().await.expect("a picture");
+        part.read_to_end(1 << 20).await.expect("a picture");
+        for said in [FromView::Got(1), FromView::Drawn(1)] {
+            stream.write_all(&said.write()).await.expect("it listens");
+        }
         tokio::time::sleep(Duration::from_millis(200)).await;
         let _ = stream.write_all(&FromView::Seen(false).write()).await;
         tokio::time::sleep(Duration::from_millis(1000)).await;
         connection.close(End::Closed.number().into(), b"");
     };
     assert_eq!(against(open, view).await, End::Closed);
-    assert_eq!(SLOW.load(Ordering::Relaxed), 0);
+    assert_eq!(SLOW.load(Ordering::Relaxed), 1);
 }
 
 /// There is always another picture, so the pointer is never the only thing that is new.

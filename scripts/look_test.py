@@ -73,12 +73,12 @@ class Computer(Daemon):
                 return os.path.dirname(path)
         return None
 
-    def is_fenced(self):
-        """Each thread has one filter more than the service. A container has one around all."""
+    def fences(self):
+        """How many fences are around each of its threads, but those that a container has around all."""
         def filters(path):
             return int(re.search(r"Seccomp_filters:\t(\d+)", open(path + "/status").read())[1])
         threads = glob.glob(self.media() + "/task/*")
-        return bool(threads) and all(filters(path) == filters(f"/proc/{self.process.pid}") + 1 for path in threads)
+        return min(filters(path) for path in threads) - filters(f"/proc/{self.process.pid}")
 
 
 class Pair:
@@ -127,6 +127,7 @@ class Pair:
         if desktop:
             # The service holds the mouse of the other computers for so long.
             wait("the word that the desktop asks", lambda: self.was_asked() == before + 1)
+            check("no other program can come of it while the desktop asks", self.shown.fences() == 1)
             desktop()
             since = time.monotonic()
         return since
@@ -143,6 +144,8 @@ class Pair:
 
     def over(self, why, sign):
         check(f"it ends: {why}", comes(lambda: self.a.stage() == why, 3), self.a.stage())
+        # Only the person in front of the screen is told what it was exactly.
+        check("and for whoever looks", comes(lambda: self.b.stage() == why, 3), self.b.stage())
         self.is_gone(sign)
 
     def is_gone(self, sign):
@@ -178,7 +181,7 @@ def look(answer, rectangle, sign, stop, lock):
         check("the picture is there", both.shows(area), (both.a.stage(), both.b.stage(), both.pink()))
         log(f"      {time.monotonic() - since:.2f} s after the last answer")
         check("the desktop has its sign", comes(sign, 2))
-        check("both ends are fenced", both.shown.is_fenced() and both.view.is_fenced())
+        check("both ends are fenced", both.shown.fences() == both.view.fences() == 2)
 
     def closes():
         both.b.screen(do="close", id=both.at_view, number=both.b.screen()["now"]["number"])
@@ -196,15 +199,22 @@ def look(answer, rectangle, sign, stop, lock):
     begins("once", True)
     closes()
     check('"Once" leaves nothing', both.token() is None)
+    if lock:
+        # The question goes with it: nobody can say yes to it after that.
+        both.look("once", lambda: lock(True))
+        both.over("locked", sign)
+        lock(False)
+        time.sleep(2)
     begins("always", True)
     first = both.token()
     check('"Always" has a token', bool(first))
     closes()
     begins(None, False)
     programs, before = (both.shown.media(), both.view.media()), both.pink()
+    check("the desktop draws for it", draws("deskweave-media"))
     uncover = both.cover()
     rectangle(30, 30, 120, 50)
-    check("nobody can see the view: the desktop draws no more", comes(lambda: not draws(), 3))
+    check("nobody can see the view: the desktop draws no more", comes(lambda: not draws("deskweave-media"), 3))
     uncover()
     check("a new picture comes after that", both.shows(before * 5 // 4))
     check("from the same programs", programs == (both.shown.media(), both.view.media()))

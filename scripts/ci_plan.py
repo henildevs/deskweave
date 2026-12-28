@@ -104,6 +104,8 @@ RULES = [
     # What else changes in the daemon cannot break the image: the full run after the merge tries it.
     (r"crates/deskweave/src/kvm/(edge_portal|macos|mac_drag|wayland|x)", ALL - {"mac-image"} - WINDOWS),
     (r"crates/deskweave/src/kvm/", ALL - {"mac-image"}),
+    # `look_test.py` tries it there with two real services.
+    (r"crates/deskweave/src/screen/", ALL - {"mac-image"}),
     (r"crates/deskweave/src/", ALL - {"mac-image", "gnome"}),
     (r"crates/deskweave/", DAEMON),
 ]
@@ -230,6 +232,7 @@ def self_test():
         "crates/deskweave-ui/src/lib.rs": {"app", "windows-app", "mac-image"},
         "crates/deskweave-ui/ui/app.slint": {"app", "windows-app", "mac-image"},
         "vendor/icu_segmenter_data/Cargo.toml": {"app", "windows-app", "mac-image"},
+        "crates/deskweave/src/screen/mod.rs": ALL - {"mac-image"},
         "crates/deskweave/src/README.md": ALL - {"mac-image", "gnome"}, "docs/x.rs": ALL, "something/new": ALL,
         "crates/deskweave/src/bin/x11.rs": ALL, "crates/deskweave-core/src/lib.rs": ALL,
         "rust-toolchain.toml": ALL, "Cargo.lock": ALL, "crates/deskweave/Cargo.toml": ALL, "crates/deskweave/build.rs": ALL, ".github/workflows/ci.yml": set(JOBS), "scripts/ci_plan.py": set(JOBS),

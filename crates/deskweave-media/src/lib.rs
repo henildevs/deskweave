@@ -70,7 +70,8 @@ pub fn run(open: show::Open, view: fn(View)) {
         let mine = Mine::new().map_err(|_| End::Broken)?;
         Ok((first, socket, mine))
     };
-    let (first, socket, mine) = match begin() {
+    let begun = begin().and_then(|all| process::fence(true).map(|()| all));
+    let (first, socket, mine) = match begun {
         Ok(all) => all,
         Err(end) => return mouth.say_end(end),
     };
@@ -94,7 +95,7 @@ pub fn run(open: show::Open, view: fn(View)) {
                     ends,
                     says,
                 })?;
-                process::fence()?;
+                process::fence(false)?;
                 Ok(source)
             };
             block_on(show::session(socket, mine, orders, mouth, open));

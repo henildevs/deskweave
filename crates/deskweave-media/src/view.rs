@@ -603,8 +603,10 @@ impl ApplicationHandler<News> for App {
                 if is_wayland(events) {
                     self.pointers = pointers::load(events, self.scale());
                     self.show_pointer();
+                    // `winit` loads it only when there is a keyboard, and one may come later.
+                    let _ = xkbcommon_dl::xkbcommon_option();
                 }
-                if let Err(end) = process::fence() {
+                if let Err(end) = process::fence(false) {
                     self.end(end);
                 }
             }

@@ -3,6 +3,7 @@
 //! The end whose screen is seen. The network has a thread of its own, this one, and the pictures another one.
 
 use std::net::UdpSocket;
+use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -81,23 +82,31 @@ pub type Open = fn(Begin) -> Result<Box<dyn Source>, End>;
 
 /// What both threads need to know.
 struct Shared {
-    pace: Mutex<(Pace, bool)>,
+    now: Mutex<Now>,
     changed: Condvar,
 }
 
+struct Now {
+    pace: Pace,
+    /// Somebody can see the view.
+    seen: bool,
+    /// Since then the first picture is out whole. That one goes out also if nobody can see the view: whoever asked works on
+    /// elsewhere until the other person has answered.
+    first: Option<Instant>,
+}
+
 impl Shared {
-    fn lock(&self) -> MutexGuard<'_, (Pace, bool)> {
-        self.pace.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, Now> {
+        self.now.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Waits until a part may go out, and says how large it may be. `new`: it would be the first one of a new picture.
     fn room(&self, new: bool) -> usize {
         let mut now = self.lock();
         loop {
-            let (pace, seen) = &*now;
-            if let Some(room) = pace.room(Instant::now())
-                && *seen
-                && (!new || pace.may_begin())
+            if let Some(room) = now.pace.room(Instant::now())
+                && (now.seen || now.first.is_none())
+                && (!new || now.pace.may_begin())
             {
                 return room;
             }
@@ -108,10 +117,10 @@ impl Shared {
     fn hear(&self, said: FromView) -> Result<(), End> {
         let mut now = self.lock();
         match said {
-            FromView::Got(number) => now.0.got(Instant::now(), number),
-            FromView::Drawn(picture) => now.0.drawn(picture),
+            FromView::Got(number) => now.pace.got(Instant::now(), number),
+            FromView::Drawn(picture) => now.pace.drawn(picture),
             FromView::Seen(is) => {
-                now.1 = is;
+                now.seen = is;
                 Ok(())
             }
         }
@@ -181,7 +190,11 @@ async fn pictures(
     let pace = Pace::new(Instant::now(), connection.rtt());
     // It lives as long as the program.
     let shared: &'static Shared = Box::leak(Box::new(Shared {
-        pace: Mutex::new((pace, seen)),
+        now: Mutex::new(Now {
+            pace,
+            seen,
+            first: None,
+        }),
         changed: Condvar::new(),
     }));
     // One beside the one that is written.
@@ -276,8 +289,15 @@ fn take_pictures(
         let Some(part) = coder.part(room) else {
             continue;
         };
-        let size = part.bytes.len();
-        (shared.lock().0).sent(Instant::now(), part.number, part.picture, size, part.last);
+        let (size, at) = (part.bytes.len(), Instant::now());
+        {
+            let mut now = shared.lock();
+            now.pace
+                .sent(at, part.number, part.picture, size, part.last);
+            if part.last {
+                now.first.get_or_insert(at);
+            }
+        }
         send(Out::Part(part))?;
         // While much is under way, the pointer still moves.
         for new in source.pointer()? {
@@ -342,12 +362,21 @@ async fn hear(
 ) -> End {
     let mut until = tokio::time::Instant::now() + HIDDEN;
     loop {
-        let said = if seen {
-            read_from_view(connection, view).await
-        } else {
-            match tokio::time::timeout_at(until, read_from_view(connection, view)).await {
-                Ok(said) => said,
-                Err(_) => return End::Closed,
+        // Goes on where it was after the time has run out: half of a word may be there.
+        let mut said = pin!(read_from_view(connection, view));
+        let said = loop {
+            if seen {
+                break said.await;
+            }
+            match tokio::time::timeout_at(until, said.as_mut()).await {
+                Ok(said) => break said,
+                // The time counts from the first picture, if that came later.
+                Err(_) => match shared.lock().first {
+                    Some(first) if first.elapsed() >= HIDDEN => return End::Closed,
+                    first => {
+                        until = (first.unwrap_or_else(Instant::now) + HIDDEN).into();
+                    }
+                },
             }
         };
         let said = match said {

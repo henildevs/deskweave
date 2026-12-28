@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 use deskweave_core::dbus;
 use deskweave_core::portal::{
     CALL, GNOME, KDE, Options, PATH, Refused, Results, SAVER, SHIELD, SILENT, answer, ask,
-    ask_lock, call, create_session, find_portal, is_from, portal_number, read, take, text,
-    watch_name,
+    ask_lock, call, create_session, find_portal, is_from, portal_number, read, response, take,
+    text, watch_name,
 };
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
@@ -655,10 +655,23 @@ async fn start(
     let options = Options::from([("handle_token", "start".into())]);
     let start = call(portal, PATH, CAST, "Start", &(session, "", options));
     ask(bus, &start, CALL).await?;
-    match answer(bus, portal, "/start", None).await {
-        // A lock may have taken the question away. That is no word of the person.
-        Err(Refused::No) => Err(must_be_open(bus).await.err().unwrap_or(NotOpen::SaidNo)),
-        started => Ok(started.map_err(text)?),
+    loop {
+        let message = read(bus).await?;
+        // The question would still be there after it, and whoever unlocks it could say yes without a thought.
+        if let Some(End::Locked) = reason_in(&message, portal, session) {
+            close(bus, portal, session).await;
+            return Err(NotOpen::Locked);
+        }
+        if !is_from(&message, portal) {
+            continue;
+        }
+        return match response(&message, "/start") {
+            None => continue,
+            Some(Ok(started)) => Ok(started),
+            Some(Err(2)) => Err(text(Refused::BrokenOff).into()),
+            // A lock may have taken the question away. That is no word of the person.
+            Some(Err(_)) => Err(must_be_open(bus).await.err().unwrap_or(NotOpen::SaidNo)),
+        };
     }
 }
 

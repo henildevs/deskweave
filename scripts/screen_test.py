@@ -44,11 +44,11 @@ class Look:
         self.process.wait()
 
 
-def draws():
-    """The desktop draws for `look` now."""
+def draws(program="look"):
+    """The desktop draws for the program now."""
     things = json.loads(subprocess.run(["pw-dump"], capture_output=True, text=True, check=True).stdout)
     nodes = [thing["info"] for thing in things if thing["type"].endswith(":Node")]
-    return any(node["state"] == "running" and node["props"].get("node.name") == "look" for node in nodes)
+    return any(node["state"] == "running" and node["props"].get("node.name") == program for node in nodes)
 
 
 def begins(token):

@@ -3,12 +3,17 @@
 //! A fence around the whole process, for the time in which it reads what the other computer sends. If somebody takes over
 //! this program with a hostile picture, they find no files, no other programs and no new connections. Linux only so far.
 //!
+//! It is put up twice. The first time before the call, when the libraries and the desktop still have to be opened: then only
+//! against other programs, and against waiting for connections. The second time against all of it, once everything is open.
+//!
 //! It is seccomp alone and not Landlock with it: Landlock counts only for the thread that asks for it, unless the kernel is
 //! very new, and the threads of PipeWire are there before. This one counts for all of them at once, also for those that
 //! come later. Nothing in here can take it away again.
 //!
-//! What it does not do: whatever is open stays open, so this program can still send through its own socket, also elsewhere,
-//! and talk to the desktop. It can ask whether a file is there, and how large it is.
+//! What it does not do: it is only for what this program does itself. Whatever is open stays open, so it can still send
+//! through its own socket, also elsewhere, and talk to the desktop. On GNOME and KDE the end that is seen keeps its line to
+//! the desktop for the whole session, and what the desktop does when it is asked over that is outside of the fence. It can
+//! ask whether a file is there, and how large it is.
 
 use std::io;
 
@@ -18,6 +23,13 @@ const NUMBER: u32 = std::mem::offset_of!(seccomp_data, nr) as u32;
 const SYSTEM: u32 = std::mem::offset_of!(seccomp_data, arch) as u32;
 /// The lower half, as both systems have it first.
 const FIRST: u32 = std::mem::offset_of!(seccomp_data, args) as u32;
+const SECOND: u32 = FIRST + 8;
+
+/// Who hears of a file or a socket: the signal for that could go to any program. `libc` does not have all of them.
+const F_SETSIG: u32 = 10;
+const F_SETOWN_EX: u32 = 15;
+const FIOSETOWN: u32 = 0x8901;
+const SIOCSPGRP: u32 = 0x8902;
 
 /// `AUDIT_ARCH_X86_64`. Behind another number are the calls of 32 bits, which have other numbers.
 #[cfg(target_arch = "x86_64")]
@@ -30,8 +42,6 @@ const OURS: u32 = 0xc000_00b7;
 const OLD: &[c_long] = &[
     libc::SYS_open,
     libc::SYS_creat,
-    libc::SYS_fork,
-    libc::SYS_vfork,
     libc::SYS_link,
     libc::SYS_unlink,
     libc::SYS_symlink,
@@ -50,6 +60,11 @@ const OLD: &[c_long] = &[
 ];
 #[cfg(target_arch = "aarch64")]
 const OLD: &[c_long] = &[libc::SYS_renameat];
+
+#[cfg(target_arch = "x86_64")]
+const OLD_PROGRAMS: &[c_long] = &[libc::SYS_fork, libc::SYS_vfork];
+#[cfg(target_arch = "aarch64")]
+const OLD_PROGRAMS: &[c_long] = &[];
 
 const FORBIDDEN: &[c_long] = &[
     // Files
@@ -78,7 +93,25 @@ const FORBIDDEN: &[c_long] = &[
     libc::SYS_chroot,
     libc::SYS_unshare,
     libc::SYS_setns,
-    // Other programs
+    libc::SYS_inotify_add_watch,
+    // Connections, and memory and messages of other programs
+    libc::SYS_socket,
+    libc::SYS_socketpair,
+    libc::SYS_connect,
+    libc::SYS_shmget,
+    libc::SYS_shmat,
+    libc::SYS_shmctl,
+    libc::SYS_msgget,
+    libc::SYS_semget,
+    // Limits, also of other programs. PipeWire asks for some when it begins.
+    libc::SYS_prlimit64,
+    libc::SYS_setpriority,
+];
+
+/// Those that nobody needs even while everything is opened.
+const PROGRAMS: &[c_long] = &[
+    libc::SYS_bind,
+    libc::SYS_listen,
     libc::SYS_execve,
     libc::SYS_execveat,
     libc::SYS_ptrace,
@@ -89,12 +122,6 @@ const FORBIDDEN: &[c_long] = &[
     libc::SYS_tkill,
     libc::SYS_rt_sigqueueinfo,
     libc::SYS_rt_tgsigqueueinfo,
-    libc::SYS_prlimit64,
-    // Connections
-    libc::SYS_socket,
-    libc::SYS_connect,
-    libc::SYS_bind,
-    libc::SYS_listen,
     // Parts of the kernel that nobody here needs, and that had faults
     libc::SYS_bpf,
     libc::SYS_perf_event_open,
@@ -114,9 +141,9 @@ const NEW_AND_ALLOWED: &[c_long] = &[
     libc::SYS_futex_waitv,
 ];
 
-/// Holds for all threads, and for ever. Call it when everything is open.
-pub fn close() -> io::Result<()> {
-    let mut rules = rules(std::process::id());
+/// Holds for all threads, and for ever. `may_open`: the first time, when not everything is open.
+pub fn close(may_open: bool) -> io::Result<()> {
+    let mut rules = rules(std::process::id(), may_open);
     let program = libc::sock_fprog {
         len: rules.len() as u16,
         filter: rules.as_mut_ptr(),
@@ -138,7 +165,7 @@ pub fn close() -> io::Result<()> {
     }
 }
 
-fn rules(own: u32) -> Vec<sock_filter> {
+fn rules(own: u32, may_open: bool) -> Vec<sock_filter> {
     let rule = |code, jt, jf, k| sock_filter { code, jt, jf, k };
     let load = |from| {
         rule(
@@ -174,7 +201,9 @@ fn rules(own: u32) -> Vec<sock_filter> {
         NEW as u32,
     ));
     all.extend(unknown);
-    for &number in OLD.iter().chain(FORBIDDEN) {
+    let opens: &[&[c_long]] = if may_open { &[] } else { &[OLD, FORBIDDEN] };
+    let programs = [OLD_PROGRAMS, PROGRAMS];
+    for &number in programs.iter().chain(opens).copied().flatten() {
         all.extend([is(number as u32), forbid]);
     }
     // A thread is fine, another process is not.
@@ -185,6 +214,19 @@ fn rules(own: u32) -> Vec<sock_filter> {
     let is_signal = is(libc::SYS_tgkill as u32);
     all.extend([rule(is_signal.code, 0, 4, is_signal.k), load(FIRST)]);
     all.extend([is(own), allow, forbid]);
+    for (call, whats) in [
+        (
+            libc::SYS_fcntl,
+            [libc::F_SETOWN as u32, F_SETOWN_EX, F_SETSIG].as_slice(),
+        ),
+        (libc::SYS_ioctl, &[FIOSETOWN, SIOCSPGRP]),
+    ] {
+        let is_it = is(call as u32);
+        let skip = 1 + 2 * whats.len() as u8;
+        all.extend([rule(is_it.code, 0, skip, is_it.k), load(SECOND)]);
+        all.extend(whats.iter().flat_map(|&what| [is(what), forbid]));
+        all.push(load(NUMBER));
+    }
     all.push(allow);
     all
 }

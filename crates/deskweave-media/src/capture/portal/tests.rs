@@ -24,6 +24,8 @@ struct Desk {
     knows_no_token: bool,
     /// After so many looks at the lock it is there.
     locks_after: Option<usize>,
+    /// It gets locked while it asks. Nobody has answered then.
+    locks_at_start: bool,
     has_kwin: bool,
     /// The version of GNOME.
     shell: Option<&'static str>,
@@ -118,6 +120,10 @@ impl Desk {
             }
             "Start" => {
                 self.say("start");
+                if self.locks_at_start {
+                    let lock = signal(":1.3", "/a", SHIELD, "ActiveChanged", &true);
+                    return (nothing, Some(lock));
+                }
                 let size = Value::from((1280, 720));
                 let shown = Options::from([("size", size), ("mapping_id", "DP-1".into())]);
                 let mut results = Options::from([("streams", vec![(42_u32, shown)].into())]);
@@ -129,6 +135,10 @@ impl Desk {
                 let file = File::open("/dev/null").expect("a file");
                 let file = zvariant::Fd::from(OwnedFd::from(file));
                 (reply(&|reply| reply.build(&file)), None)
+            }
+            "Close" => {
+                self.say(format!("close {}", header.path().expect("a path")));
+                (nothing, None)
             }
             _ => (nothing, None),
         }
@@ -304,6 +314,20 @@ async fn nobody_is_asked_and_nothing_is_shown_while_it_is_locked() {
     let (begun, log) = begins(locks(2), true, None).await;
     assert_eq!(begun, Err("Locked".into()));
     assert!(log.contains(&"start".into()), "{log:?}");
+}
+
+#[tokio::test]
+async fn a_lock_while_the_desktop_asks_takes_the_question_away() {
+    let desk = Desk {
+        locks_at_start: true,
+        ..Desk::default()
+    };
+    let begins = begins(desk, true, None);
+    let begun = tokio::time::timeout(std::time::Duration::from_secs(5), begins).await;
+    let (begun, log) = begun.expect("it does not wait for an answer");
+    assert_eq!(begun, Err("Locked".into()));
+    let close = format!("close {SESSION}");
+    assert_eq!(log[1..], ["Asks(true)", "start", &close, "Asks(false)"]);
 }
 
 #[tokio::test]
