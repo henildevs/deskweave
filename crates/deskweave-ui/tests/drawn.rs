@@ -1939,6 +1939,11 @@ fn an_ordinary_name_stays_whole_in_the_view() {
                 }
                 continue;
             }
+            if name.starts_with("DESKTOP") {
+                // Never smaller than it has to be.
+                let high = words["screen_off"].height as f32 / scale - 25.0;
+                assert!((high - 60.0 * 0.93).abs() < 1.5, "{high} at {scale}");
+            }
             let alone = |_: &str| [("silent", format!("{name} {name}"), "a".to_owned())];
             let alone = deskweave_ui::letters::drawn_of(alone, "", scale).unwrap();
             let alone = words_of(&alone["silent"], scale, 25.0)[0];

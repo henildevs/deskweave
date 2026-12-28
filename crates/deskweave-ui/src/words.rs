@@ -1480,4 +1480,23 @@ mod tests {
             assert_eq!(desktop_will_ask(true, yes), *before, "{desktop} {language}");
         }
     }
+
+    #[test]
+    fn the_view_has_whole_sentences() {
+        let all = of_the_view("");
+        let card = |name| {
+            let (_, title, line) = all.iter().find(|(it, ..)| *it == name).unwrap();
+            (title.as_str(), line.as_str())
+        };
+        let old = "This picture is old. It goes on by itself when a device without a name is back.";
+        assert_eq!(
+            card("silent"),
+            ("A device without a name does not answer", old)
+        );
+        let asks = "The desktop of a device without a name is asking";
+        assert_eq!(
+            card("desktop_asks"),
+            (asks, "Somebody there has to answer.")
+        );
+    }
 }
