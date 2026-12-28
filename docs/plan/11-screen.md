@@ -225,7 +225,7 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
   | 50 Mbit/s | pictures of the film in 20 s | 104 | 210 |
   | 300 Mbit/s | pictures of the film in 20 s | 599 | 599, all exact |
 
-  The price: until all is exact, a third more bytes go out for a photo. And a film at 5 Mbit/s is still a slide show, with less than two pictures a second.
+  The price: until all is exact, a third more bytes go out for a photo. And a film at 5 Mbit/s is still a slide show, with less than two pictures a second. On a computer that is far too busy (15 % of a processor for both ends) the sentence can come although the network is fast. From 20 % on it did not.
 - **What may wait at the view**: at most two pictures without "Drawn". What changes meanwhile goes into the next one.
 - **Alive** goes both ways every second if nothing else did: the PING of QUIC, so it needs no message of ours. It is the only thing that is sent at rest, and only while a view is open. Silence means that no bytes came at all, not
   that no picture was completed. At both ends the network has a thread of its own, because on Windows moving a window can hold up everything else in it.

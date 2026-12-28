@@ -53,6 +53,7 @@ RULES = [
     (r"packaging/(about\.toml|copyright|licences\.hbs)$|LICENSE$|scripts/check-licences\.sh$", {"app", "mac-image", "windows-app"}),
     (r"packaging/windows(\.nsi$|-installer/)|scripts/(windows-installer|try-windows)\.ps1$", {"windows-app"}),
     (r"packaging/windows", WINDOWS),
+    (r"packaging/icon-48\.bin$", {"linux-tests"}),  # in the view, for X11
     (r"packaging/|scripts/(package-linux|try-package)\.sh$", {"app"}),
     (r"scripts/(mac-app|try-mac-image)\.sh$", {"mac-image"}),
     (r"scripts/(progress|stored_builds)\.py$|\.github/workflows/(progress|stored-builds)\.yml$", set()),
@@ -176,7 +177,7 @@ def self_test():
         "scripts/stored_builds.py": set(), ".github/workflows/stored-builds.yml": set(),
         "scripts/release.py": set(), ".github/workflows/release.yml": set(),
         "packaging/control": {"app"}, "LICENSE": {"app", "mac-image", "windows-app"},  # they are in what people install
-        "packaging/icon.png": {"app"}, "packaging/icon-mac.png": {"mac-image"}, "packaging/mac-image/layout.py": {"mac-image"}, "packaging/copyright": {"app", "mac-image", "windows-app"},
+        "packaging/icon-48.bin": {"linux-tests"}, "packaging/icon.png": {"app"}, "packaging/icon-mac.png": {"mac-image"}, "packaging/mac-image/layout.py": {"mac-image"}, "packaging/copyright": {"app", "mac-image", "windows-app"},
         "packaging/about.toml": {"app", "mac-image", "windows-app"}, "packaging/licences.hbs": {"app", "mac-image", "windows-app"},
         "scripts/check-licences.sh": {"app", "mac-image", "windows-app"},
         "packaging/windows.nsi": {"windows-app"}, "packaging/windows-installer/light.png": {"windows-app"},

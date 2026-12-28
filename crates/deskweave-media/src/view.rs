@@ -274,7 +274,14 @@ impl App {
         let wanted = {
             use winit::platform::wayland::WindowAttributesExtWayland;
             // The desktop finds the icon and the name by this.
-            wanted.with_name(APP_ID, "view")
+            wanted.with_name(APP_ID, "view").with_window_icon(icon())
+        };
+        #[cfg(windows)]
+        let wanted = {
+            use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
+            // The one of the program itself: 1 in `packaging/windows.rs`.
+            let icon = || winit::window::Icon::from_resource(1, None).ok();
+            wanted.with_window_icon(icon()).with_taskbar_icon(icon())
         };
         let window = Rc::new(events.create_window(wanted)?);
         // Around ours there would be a frame of `winit` itself. The system's own title bar does not count as ours.
@@ -778,8 +785,20 @@ fn is_full(window: &Window) -> bool {
     window.fullscreen().is_some()
 }
 
+/// Also the name of the file with which a desktop on Wayland finds name and icon.
 #[cfg(target_os = "linux")]
 const APP_ID: &str = "deskweave";
+
+/// X11 wants the dots. The file has 128 colours and then the number of one for each dot, from the 48 of `windows.ico`.
+#[cfg(target_os = "linux")]
+fn icon() -> Option<winit::window::Icon> {
+    let file: &[u8; 128 * 4 + 48 * 48] = include_bytes!("../../../packaging/icon-48.bin");
+    let (colours, dots) = file.split_at(128 * 4);
+    let dots = dots
+        .iter()
+        .flat_map(|n| &colours[usize::from(*n) * 4..][..4]);
+    winit::window::Icon::from_rgba(dots.copied().collect(), 48, 48).ok()
+}
 
 #[cfg(target_os = "linux")]
 fn is_wayland(events: &ActiveEventLoop) -> bool {
