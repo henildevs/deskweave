@@ -374,7 +374,7 @@ async fn drag_event(drag: &mut Drag) -> Option<End> {
     let until = drag.ending.as_ref().map(|(ending, _)| ending.until);
     tokio::select! {
         end = drag.ends.1.recv() => end,
-        () = super::service::wait_deadline(until) => None,
+        () = crate::task::wait_deadline(until) => None,
     }
 }
 
@@ -843,7 +843,7 @@ impl WaylandCapture {
                     self.on_drag_event(event);
                     continue;
                 }
-                () = super::service::wait_deadline(until) => {
+                () = crate::task::wait_deadline(until) => {
                     if matches!(self.mode, Mode::Looking(..)) {
                         self.release();
                         return Captured::Home; // What waits may go on.

@@ -10,8 +10,8 @@ use tokio::net::UnixStream;
 
 use super::LONGEST;
 use super::receiver::InjectOp;
-use super::service::wait_deadline;
 use crate::features::Reason;
+use crate::task::wait_deadline;
 
 /// Only a guard for the memory: nobody types so many keys within [`LONGEST`].
 const MOST: usize = 10_000;

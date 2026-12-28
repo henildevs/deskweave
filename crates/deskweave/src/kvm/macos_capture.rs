@@ -11,13 +11,14 @@
 use std::ffi::{CStr, c_void};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use core_foundation::base::TCFType;
 use core_foundation::boolean::CFBoolean;
-use core_foundation::mach_port::{CFMachPort, CFMachPortInvalidate, CFMachPortRef};
+use core_foundation::mach_port::{
+    CFMachPort, CFMachPortInvalidate, CFMachPortIsValid, CFMachPortRef,
+};
 use core_foundation::runloop::{
     CFRunLoop, CFRunLoopSource, CFRunLoopSourceContext, CFRunLoopSourceCreate,
     CFRunLoopSourceSignal, CFRunLoopWakeUp, kCFRunLoopDefaultMode,
@@ -37,12 +38,12 @@ use super::mac_core::{Core, Input, MEDIA, Tap};
 use super::mac_events::by_place;
 use super::macos::{MARK, displays, is_iso, media_key, no_permission, pointer};
 use super::receiver::Edge;
-use super::service::wait_deadline;
 #[cfg(feature = "drag")]
 use super::{carry, mac_core::LEFT_DOWN, mac_drag};
 use crate::autorelease;
 use crate::features::Reason;
 use crate::mac_session::Session;
+use crate::task::wait_deadline;
 
 /// While driving: how often to look for what no event tells, such as the locked screen.
 const LOOK_EVERY: Duration = Duration::from_secs(2);
@@ -132,6 +133,8 @@ struct Listener {
     /// The system says that a tap is turned off also when we end it, and that may come so late that the
     /// next one drives already.
     is_over: AtomicBool,
+    /// Held to end the port, and to turn the tap off from another thread: macOS crashes when both happen at once.
+    port: Mutex<()>,
 }
 
 /// A tap and its thread. Both end with it.
@@ -142,8 +145,6 @@ struct EventTap {
     /// A signal for the thread.
     end: CFRunLoopSource,
     run_loop: Arc<OnceLock<CFRunLoop>>,
-    /// Ends when the thread has turned the tap off.
-    turned_off: Option<Receiver<()>>,
 }
 
 /// All may be made on one thread and used on another.
@@ -161,6 +162,7 @@ impl EventTap {
         let listener = Arc::new(Listener {
             shared: Arc::clone(shared),
             is_over: AtomicBool::new(false),
+            port: Mutex::new(()),
         });
         let user = Arc::as_ptr(&listener).cast_mut().cast();
         // SAFETY: the callback has the right signature. `listener` lives as long as the thread, and
@@ -197,14 +199,12 @@ impl EventTap {
         let end = unsafe {
             CFRunLoopSource::wrap_under_create_rule(CFRunLoopSourceCreate(null(), 0, &mut stop))
         };
-        let (is_on, turned_off) = channel::<()>();
         let tap = Self {
             kind,
             listener: Arc::clone(&listener),
             port,
             end,
             run_loop: Arc::default(),
-            turned_off: Some(turned_off),
         };
         let parts = Parts(tap.port.clone(), source, tap.end.clone());
         let run_loop = Arc::clone(&tap.run_loop);
@@ -213,7 +213,7 @@ impl EventTap {
             .stack_size(256 * 1024);
         thread
             .spawn(move || {
-                let (Parts(port, source, end), _listener) = ({ parts }, listener);
+                let (Parts(port, source, end), listener) = ({ parts }, listener);
                 let here = CFRunLoop::get_current();
                 // SAFETY: a constant of the framework.
                 let mode = unsafe { kCFRunLoopDefaultMode };
@@ -226,7 +226,6 @@ impl EventTap {
                 // its source has to stay: else macOS loses the event that is on its way to us.
                 // SAFETY: the port is alive.
                 unsafe { CGEventTapEnable(port.as_concrete_TypeRef(), false) };
-                drop(is_on);
                 // If macOS says that the permission is gone, the tap goes at once. It may go on saying that we have it, so
                 // this is not certain. What counts is that the tap is off by now.
                 if kind == Tap::Keep && no_permission().is_none() {
@@ -234,8 +233,7 @@ impl EventTap {
                 }
                 // Here, where no callback can run any more: what the system does with the tap after
                 // a callback is not documented.
-                // SAFETY: the port is alive.
-                unsafe { CFMachPortInvalidate(port.as_concrete_TypeRef()) };
+                listener.end(&port);
             })
             .map_err(|e| {
                 give_up(&tap.port);
@@ -250,25 +248,41 @@ impl EventTap {
     }
 
     /// The daemon does not wait for it, and it needs no runtime: a tap also ends when the daemon does.
-    fn turn_off_if_it_hangs(&mut self) {
-        let (port, turned_off) = (Port(self.port.clone()), self.turned_off.take());
+    fn turn_off_if_it_hangs(&self) {
+        let (port, listener) = (Port(self.port.clone()), Arc::clone(&self.listener));
         let wait = move || {
-            let port = { port };
-            let hangs = |turned_off: Receiver<()>| {
-                turned_off.recv_timeout(TURN_OFF_WAIT) == Err(RecvTimeoutError::Timeout)
-            };
-            if turned_off.is_some_and(hangs) {
-                // An event on its way may be lost now. That is better than no key at all.
-                // SAFETY: `port` keeps it, and this may be called from any thread.
-                unsafe { CGEventTapEnable(port.0.as_concrete_TypeRef(), false) };
-            }
+            let port = { port }.0;
+            std::thread::sleep(TURN_OFF_WAIT);
+            // Most of the time it is off already, and this changes nothing. Else an event on its way may be lost now. That is
+            // better than no key at all.
+            listener.turn_off(&port);
         };
         let thread = std::thread::Builder::new()
             .name("kvm-tap-off".to_owned())
             .stack_size(256 * 1024);
         if thread.spawn(wait).is_err() {
-            // SAFETY: the same.
-            unsafe { CGEventTapEnable(self.port.as_concrete_TypeRef(), false) };
+            self.listener.turn_off(&self.port);
+        }
+    }
+}
+
+impl Listener {
+    /// The thread of the tap, when no callback can run any more.
+    fn end(&self, port: &CFMachPort) {
+        let _alone = self.port.lock();
+        // SAFETY: the port is alive.
+        unsafe { CFMachPortInvalidate(port.as_concrete_TypeRef()) };
+    }
+
+    /// From another thread than that of the tap, which may have ended it: then the number of the port may belong to
+    /// another one.
+    fn turn_off(&self, port: &CFMachPort) {
+        let _alone = self.port.lock();
+        // SAFETY: the port is alive, and nobody ends it meanwhile.
+        unsafe {
+            if CFMachPortIsValid(port.as_concrete_TypeRef()) != 0 {
+                CGEventTapEnable(port.as_concrete_TypeRef(), false);
+            }
         }
     }
 }
@@ -726,6 +740,7 @@ mod tests {
                     is_hidden: Mutex::new(false),
                 }),
                 is_over: AtomicBool::new(is_over),
+                port: Mutex::new(()),
             };
             let user = (&raw const listener).cast_mut().cast();
             // 0xFFFF_FFFF: turned off, which comes without an event. Not while driving: it would move the
@@ -830,8 +845,7 @@ mod tests {
             return;
         };
         let mut took = Vec::new();
-        // GitHub's Macs stand still for longer than this at times.
-        for _ in 0..3 {
+        for _ in 0..10 {
             capture.start().map_err(|e| e.text).expect("start");
             capture.stop(Edge::Right, 0.5);
             let shared = Arc::clone(&capture.shared);
@@ -843,17 +857,23 @@ mod tests {
             while !is_down(0x00) && home.elapsed() < Duration::from_secs(5) {
                 press(0x00, true);
             }
-            took.push(home.elapsed());
+            let after = home.elapsed();
             drop(core);
             // What still waits in the tap passes first.
             std::thread::sleep(Duration::from_millis(200));
             press(0x00, false);
             assert!(becomes(0x00, false), "it stays down");
-            if took.last().is_some_and(|took| *took < SOON) {
-                return;
+            // Sooner nobody turns it off: then its thread did not hang, as the motion had passed.
+            if after >= TURN_OFF_WAIT {
+                took.push(after);
+            }
+            // GitHub's Macs stand still for longer than this at times.
+            if took.len() == 3 || took.last().is_some_and(|took| *took < SOON) {
+                break;
             }
         }
-        panic!("no key for {took:?}");
+        let last = took.last();
+        assert!(last.is_some_and(|last| *last < SOON), "no key for {took:?}");
     }
 
     /// The same as with the key that waits, wherever it is on its way through macOS.
@@ -892,6 +912,42 @@ mod tests {
             assert!(becomes(0x00, false), "the tap at home only looks");
         }
         assert!(lost.is_empty(), "{} of {ROUNDS}: {lost:?}", lost.len());
+    }
+
+    /// Without the lock macOS ends the program.
+    #[test]
+    fn a_tap_is_not_turned_off_while_it_ends() {
+        let Some((capture, _rt)) = open() else {
+            return;
+        };
+        let listener = Listener {
+            shared: Arc::clone(&capture.shared),
+            is_over: AtomicBool::new(true),
+            port: Mutex::new(()),
+        };
+        let user = (&raw const listener).cast_mut().cast();
+        for round in 0..1000 {
+            let events = Tap::Moves.events();
+            // SAFETY: `listener` lives longer, and no loop has the port, so nobody calls `on_event`.
+            let port = unsafe {
+                let port = CGEventTapCreate(AT_HID, FIRST, ONLY_LOOK, events, on_event, user);
+                assert!(!port.is_null());
+                CFMachPort::wrap_under_create_rule(port)
+            };
+            let (other, listener, go) = (Port(port.clone()), &listener, &AtomicBool::new(false));
+            std::thread::scope(|scope| {
+                scope.spawn(move || {
+                    let other = { other }.0;
+                    while !go.load(Ordering::Acquire) {}
+                    listener.turn_off(&other);
+                });
+                std::thread::sleep(Duration::from_micros(100));
+                go.store(true, Ordering::Release);
+                let begin = Instant::now();
+                while begin.elapsed() < Duration::from_nanos(100) * (round % 40) {}
+                listener.end(&port);
+            });
+        }
     }
 
     #[test]

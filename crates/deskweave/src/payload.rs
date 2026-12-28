@@ -559,17 +559,11 @@ mod tests {
         let connect = |ip: IpAddr| {
             let (tx, sent) = tokio::sync::mpsc::unbounded_channel();
             let meta = LinkMeta {
-                id: id.clone(),
-                name: "Peer".to_owned(),
-                device_type: "desktop".to_owned(),
-                protocol_version: 8,
                 cert_der: cert.to_vec(),
                 addr: SocketAddr::new(ip, 1716),
                 ours: SocketAddr::new(ip, 1716),
                 incoming_capabilities: [TYPE_SHARE.to_owned()].into(),
-                outgoing_capabilities: [].into(),
-                listed: Features::default().capabilities(None),
-                lane_keys: None,
+                ..LinkMeta::example(&id, Features::default().capabilities(None))
             };
             let accepted = registry.borrow_mut().add_link(meta, tx.clone());
             accepted.expect("a link");

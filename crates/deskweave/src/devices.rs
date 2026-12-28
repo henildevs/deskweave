@@ -264,6 +264,27 @@ pub struct LinkMeta {
     pub lane_keys: Option<RawLaneKeys>,
 }
 
+#[cfg(test)]
+impl LinkMeta {
+    /// Of a computer on this one, which can do nothing.
+    pub(crate) fn example(id: &str, listed: Capabilities) -> Self {
+        let here = SocketAddr::from(([127, 0, 0, 1], 1716));
+        Self {
+            id: id.to_owned(),
+            name: "Laptop".to_owned(),
+            device_type: "laptop".to_owned(),
+            protocol_version: packet::PROTOCOL_VERSION,
+            cert_der: Vec::new(),
+            addr: here,
+            ours: here,
+            incoming_capabilities: HashSet::new(),
+            outgoing_capabilities: HashSet::new(),
+            listed,
+            lane_keys: None,
+        }
+    }
+}
+
 /// See [`end_pairings`].
 struct NewPairing {
     device_id: String,
@@ -1425,8 +1446,7 @@ mod tests {
     use crate::trust::tests::device;
 
     const ID: &str = "0123456789abcdef0123456789abcdef";
-    /// An address that each computer has, and one of the examples in books, which none has.
-    const HERE: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 1716);
+    /// One of the examples in books, which no computer has.
     const NOWHERE: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 1716);
 
     #[cfg(feature = "clipboard")]
@@ -1498,17 +1518,9 @@ mod tests {
             let (tx, link) = unbounded_channel();
             let types = FEATURES.iter().flat_map(|f| f.outgoing);
             let meta = LinkMeta {
-                id: ID.to_owned(),
-                name: "Laptop".to_owned(),
-                device_type: "laptop".to_owned(),
-                protocol_version: 8,
-                cert_der: Vec::new(),
-                addr: "127.0.0.1:1716".parse().expect("address"),
-                ours: HERE,
                 incoming_capabilities: types.map(|t| (*t).to_owned()).collect(),
                 outgoing_capabilities,
-                listed: registry.capabilities_for(&[]),
-                lane_keys: None,
+                ..LinkMeta::example(ID, registry.capabilities_for(&[]))
             };
             registry.add_link(meta, tx).expect("accepted");
             Self {
@@ -1936,17 +1948,8 @@ mod tests {
         let mut registry = Registry::new(trust, &ours.expect("identity"), Rc::default());
         for (cert, port) in [(1, None), (1, Some(1750)), (2, None)] {
             let meta = LinkMeta {
-                id: ID.to_owned(),
-                name: "Laptop".to_owned(),
-                device_type: "laptop".to_owned(),
-                protocol_version: 8,
                 cert_der: vec![cert],
-                addr: "127.0.0.1:1716".parse().expect("address"),
-                ours: HERE,
-                incoming_capabilities: HashSet::new(),
-                outgoing_capabilities: HashSet::new(),
-                listed: Features::default().capabilities(None),
-                lane_keys: None,
+                ..LinkMeta::example(ID, Features::default().capabilities(None))
             };
             registry.add_link(meta, unbounded_channel().0);
             let device = registry.devices.get_mut(ID).expect("listed");
@@ -1963,10 +1966,11 @@ mod tests {
         let (id, _, cert_pem, _) = identity::generate_self_signed().expect("certificate");
         let cert_der = identity::parse_cert_pem(&cert_pem).expect("parse").to_vec();
         let mut trust = TrustStore::load(tmp.path()).expect("load");
-        let phone = TrustedDevice {
+        // Named as in the example: a new name is saved, too, and the address with it.
+        let device = TrustedDevice {
             device_id: id.clone(),
-            device_name: "Phone".to_owned(),
-            device_type: "phone".to_owned(),
+            device_name: "Laptop".to_owned(),
+            device_type: "laptop".to_owned(),
             protocol_version: 8,
             cert_der: cert_der.clone(),
             cert_pem,
@@ -1982,22 +1986,14 @@ mod tests {
             follows: false,
             always_sees: None,
         };
-        trust.keep(phone).wait().expect("save");
+        trust.keep(device).wait().expect("save");
         let mut registry = Registry::new(trust, &ours.expect("identity"), Rc::default());
         let mut connect = |address: &str| {
             let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
             let meta = LinkMeta {
-                id: id.clone(),
-                name: "Phone".to_owned(),
-                device_type: "phone".to_owned(),
-                protocol_version: 8,
                 cert_der: cert_der.clone(),
                 addr: format!("{address}:1716").parse().expect("address"),
-                ours: HERE,
-                incoming_capabilities: HashSet::new(),
-                outgoing_capabilities: HashSet::new(),
-                listed: Features::default().capabilities(None),
-                lane_keys: None,
+                ..LinkMeta::example(&id, Features::default().capabilities(None))
             };
             registry.add_link(meta, tx).expect("accepted");
             saving::all_until(saving::Turn::Later).wait().expect("all");
