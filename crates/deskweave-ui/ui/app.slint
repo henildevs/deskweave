@@ -232,7 +232,7 @@ export component Letters inherits Window {
     in property <float> zoom: 1;
     // Every card is as wide as the others.
     out property <length> wide: card ? 352px * zoom : title.width;
-    out property <length> high: title.preferred-height + (line == "" ? 0px : small.preferred-height);
+    out property <length> high: title.preferred-height + (line == "" ? 0px : 5px * zoom + small.preferred-height);
     background: transparent;
     default-font-family: "Deskweave Text";
     title := Words {
@@ -252,14 +252,14 @@ export component Letters inherits Window {
     }
     small := Words {
         x: 0;
-        y: title.height;
+        y: title.height + 5px * root.zoom;
         width: 352px * root.zoom;
         height: self.preferred-height;
         visible: root.line != "";
         text: root.line;
         ink: #ffffffaa;
         font-size: 15px * root.zoom;
-        line-height-factor: 0.935;
+        line-height-factor: 0.952;
         wrap: word-wrap;
         overflow: clip;
     }

@@ -1810,10 +1810,10 @@ fn a_card_of_the_view_looks_as_in_the_sketch() {
             "{gap} between the words at {scale}"
         );
         for (card, high) in [
-            ("silent", 100.0),
-            ("desktop_asks", 80.0),
+            ("silent", 105.0),
+            ("desktop_asks", 85.0),
             ("waiting", 30.0),
-            ("screen_off", 80.0),
+            ("screen_off", 85.0),
         ] {
             let word = &words[card];
             // Above 200 % it is as large as a picture may be, and still whole.
@@ -1830,6 +1830,18 @@ fn a_card_of_the_view_looks_as_in_the_sketch() {
             }
             let rows = rows(word);
             let (title, line) = rows.split_at((60.0 * shown) as usize);
+            // From the foot of the large letters to the top of the small ones, as in the sketch. In the others a
+            // letter reaches below the line.
+            if card == "silent" {
+                let has = |row: &Vec<u32>| row.iter().any(|dot| *dot > 4);
+                let foot = title.iter().rposition(has).expect("large letters");
+                let top = line.iter().position(has).expect("small letters");
+                let gap = (title.len() - foot - 1 + top) as f32 / shown;
+                assert!(
+                    (12.5..15.5).contains(&gap),
+                    "{gap} below the headline at {scale}"
+                );
+            }
             let strong = |rows: &[Vec<u32>]| rows.iter().flatten().max().copied();
             assert_eq!(strong(title), Some(15), "{card} at {scale}");
             assert_eq!(strong(line), Some(10), "{card} at {scale}: the line below");
@@ -1899,7 +1911,7 @@ fn the_sentences_of_the_view_are_whole_pictures() {
             }
             if scale <= 2.0 {
                 let lines = (words["silent"].height as f32 / scale).round();
-                assert!(lines <= 100.0, "{what}: a card of {lines}");
+                assert!(lines <= 108.0, "{what}: a card of {lines}");
             }
             let high = words["looking"].height as f32 / scale;
             assert!((14.0..24.0).contains(&high), "{what}: {high}");

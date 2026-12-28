@@ -54,7 +54,7 @@ pub const WORDS: [&str; 10] = [
 ];
 /// More than the longest sentence needs on a screen of 4K.
 pub const MAX_WIDTH: u32 = 2000;
-pub const MAX_HEIGHT: u32 = 200;
+pub const MAX_HEIGHT: u32 = 220;
 
 /// A sentence as a small picture. 4 bits for a dot, the left one first, row by row, each row filled up to a whole byte.
 /// 0 is nothing, 15 is the full colour of the letters, which the view picks.
@@ -291,7 +291,7 @@ mod tests {
             word(5, 2, 9),
             word(0, 1, 0),
             word(2001, 1, 1001),
-            word(2, 201, 201),
+            word(2, 221, 221),
             word(u32::MAX, u32::MAX, 1),
         ] {
             assert!(!wrong.is_whole(), "{} x {}", wrong.width, wrong.height);
