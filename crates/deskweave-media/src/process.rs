@@ -7,13 +7,19 @@ use crate::end::End;
 /// Before it does anything else. Ends us with the service, and leaves nothing of the screen in a file if we crash.
 #[cfg(target_os = "linux")]
 pub fn protect() {
-    // SAFETY: plain calls with numbers. The signal comes when the thread ends that started us, and in the service that
+    // SAFETY: a plain call with numbers. The signal comes when the thread ends that started us, and in the service that
     // is the main one.
-    unsafe {
-        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
-        libc::prctl(libc::PR_SET_DUMPABLE, 0);
-    }
+    unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) };
+    can_be_seen(false);
     no_core_dump();
+}
+
+/// Whether other programs of the same person may look into this one, and the system keeps its memory if it crashes. The
+/// portal has to see once who it is that asks, or it refuses.
+#[cfg(target_os = "linux")]
+pub fn can_be_seen(on: bool) {
+    // SAFETY: a plain call with numbers.
+    unsafe { libc::prctl(libc::PR_SET_DUMPABLE, libc::c_ulong::from(on)) };
 }
 
 #[cfg(target_os = "macos")]

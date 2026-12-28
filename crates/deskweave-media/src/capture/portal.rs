@@ -31,6 +31,7 @@ use zbus::zvariant::{self, OwnedObjectPath, Value};
 use self::displays::Displays;
 use super::pipewire::{New, Number, Picture, PipeWire, Size, Stream};
 use super::{Ask, End, News, NotOpen, Pointer, Shape, Told};
+use crate::process;
 use crate::tiles::{Frame, Rect};
 
 mod displays;
@@ -500,7 +501,10 @@ async fn begin(mut bus: dbus::Connection, wish: &mut Ask) -> Result<(Session, Ow
     must_be_open(&mut bus).await?;
     let version = portal_number(&mut bus, &portal, CAST, "version").await?;
     let pointers = portal_number(&mut bus, &portal, CAST, "AvailableCursorModes").await?;
+    // The first request, and the portal keeps what it finds out about this connection. No picture is here yet.
+    process::can_be_seen(true);
     let path = create_session(&mut bus, &portal, CAST, "screen").await;
+    process::can_be_seen(false);
     let path = path.map_err(text)?;
     let wanted = if is_beside(&mut bus).await {
         [BESIDE, EMBEDDED]
