@@ -27,6 +27,7 @@ pub fn open(ends: Ends) -> Result<Box<dyn Source>, End> {
     let ended = Box::new(move || ends(over(Over::Locked)));
     let screen = Screen::open(ended).map_err(|why| match why {
         NotOpen::Locked => End::Locked,
+        NotOpen::SaidNo => End::Permission,
         NotOpen::NotThere(why) => {
             log(&why);
             End::NothingToShow
@@ -142,8 +143,6 @@ fn over(end: Over) -> End {
         Over::Stopped => End::Stopped,
         Over::Locked => End::Locked,
         Over::Gone => End::DisplayGone,
-        #[cfg(windows)]
-        Over::Locked => End::Locked,
         Over::Broken(why) => {
             log(&why);
             End::Broken

@@ -92,7 +92,7 @@ RULES = [
     (r"crates/deskweave/src/(clipboard/(x11|wayland)|notify/linux|icon)\.rs$", ALL - {"macos-intel", "mac-image", "macos-tests", "gnome"} - WINDOWS),
     (r"crates/deskweave-media/src/capture/x11", {"lint", "linux-tests", "minimal", "x11-lockers"}),
     (r"crates/deskweave-media/src/capture/wayland", {"lint", "linux-tests", "minimal", "sway-newest"}),
-    (r"crates/deskweave-media/src/capture/(portal|pipewire|pod)", {"lint", "linux-tests", "minimal", "gnome", "gnome-newest"}),
+    (r"crates/deskweave-media/src/capture/(portal|pipewire|pod|ring)", {"lint", "linux-tests", "minimal", "gnome", "gnome-newest"}),
     # What all of them share.
     (r"crates/deskweave-media/src/capture/memory\.rs$", {"lint", "linux-tests", "minimal", "x11-lockers", "gnome", "gnome-newest", "sway-newest"}),
     (r"crates/deskweave-media/src/capture\.rs$", {"lint", "linux-tests", "features", "minimal", "macos-tests", "windows", "x11-lockers", "gnome", "gnome-newest", "sway-newest"}),
