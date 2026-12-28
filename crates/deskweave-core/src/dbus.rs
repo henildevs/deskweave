@@ -302,7 +302,9 @@ pub async fn send(to: &Sender, message: &Message) -> Result<(), Problem> {
 
 pub fn to_bus(method: &str, body: &(impl Serialize + DynamicType)) -> zbus::Result<Message> {
     let message = Message::method_call("/org/freedesktop/DBus", method)?;
-    message.destination(BUS_NAME)?.build(body)
+    // The bus of the system refuses a call without the interface.
+    let message = message.destination(BUS_NAME)?.interface(BUS_NAME)?;
+    message.build(body)
 }
 
 #[cfg(test)]
@@ -384,10 +386,7 @@ pub mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
             bus.write_all(b"\n").await.expect("write");
             hears(&mut bus, "BEGIN\r\n").await;
-            let mut hello = [0; 1024];
-            let n = bus.read(&mut hello).await.expect("read");
-            let hello = Whole(hello[..n].to_vec(), Vec::new()).read().await;
-            let hello = hello.expect("a message");
+            let hello = message(&mut bus).await;
             let Some(gives_name) = gives_name else {
                 return bus;
             };
@@ -400,6 +399,14 @@ pub mod tests {
             bus
         };
         tokio::join!(connect(&path), bus)
+    }
+
+    /// The next one, if nothing else comes with it.
+    pub async fn message(bus: &mut UnixStream) -> Message {
+        let mut heard = [0; 1024];
+        let n = bus.read(&mut heard).await.expect("read");
+        let heard = Whole(heard[..n].to_vec(), Vec::new()).read().await;
+        heard.expect("a message")
     }
 
     async fn hears(bus: &mut UnixStream, wanted: &str) {

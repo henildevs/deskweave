@@ -337,6 +337,8 @@ mod tests {
             ("no_answer", false, true),
             ("no_answer", true, false),
             ("no_view", false, true),
+            ("locked_home", false, true),
+            ("locked_home", true, false),
             ("stopped", true, false),
             ("no", true, false),
             ("nothing_to_show", true, true),

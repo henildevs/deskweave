@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Whether anybody can see the view, where the desktop does not say it. On Wayland `winit` hears nothing of it, neither when
-//! it is minimised or covered nor on another workspace. But the desktop answers a drawing only when it shows it.
+//! Whether anybody can see the view on Wayland, where `winit` does not say it. There are two signs:
+//! 1. The desktop names the displays that the view is on. Named one before, and none now: nobody can see it, also if a
+//!    drawing is still answered.
+//! 2. In every other case the answers decide: a desktop answers a drawing when it shows it.
 
 use std::cell::Cell;
 use std::time::{Duration, Instant};
@@ -11,6 +13,9 @@ use std::time::{Duration, Instant};
 const PATIENCE: Duration = Duration::from_secs(3);
 /// At rest nothing is drawn. Then one dot is shown again this often, only to be answered.
 const REST: Duration = Duration::from_secs(10);
+/// Only while the view is on no display, so for half a minute at most: how often we look whether it is back, as `winit` does
+/// not wake us for that.
+const AWAY: Duration = Duration::from_secs(1);
 
 pub struct Answers {
     /// Whether it counts here.
@@ -20,6 +25,10 @@ pub struct Answers {
     /// Something was drawn, and the desktop has not answered yet.
     is_owed: bool,
     last: Instant,
+    /// The desktop has named a display once. Before that, none means nothing.
+    was_on_display: bool,
+    /// Since then it was on none, when we looked last.
+    away: Option<Instant>,
 }
 
 impl Answers {
@@ -29,7 +38,19 @@ impl Answers {
             waits: Cell::new(None),
             is_owed: false,
             last: now,
+            was_on_display: false,
+            away: None,
         }
+    }
+
+    /// Whether the desktop says now that the view is on a display.
+    pub fn is_on_display(&mut self, is: bool, now: Instant) {
+        self.was_on_display |= is;
+        if is && self.away.is_some() {
+            // Back again. What it owed before that says nothing about now.
+            self.waits.set(None);
+        }
+        self.away = (self.was_on_display && !is).then_some(now);
     }
 
     pub fn ask(&self, now: Instant) {
@@ -52,10 +73,15 @@ impl Answers {
         self.is_owed = true;
     }
 
+    /// It is on no display, so its answers do not count.
+    pub fn is_away(&self) -> bool {
+        self.away.is_some()
+    }
+
     /// Nobody can see it.
     pub fn is_hidden(&self, now: Instant) -> bool {
         let is_long = |since| now >= since + PATIENCE;
-        self.count && self.waits.get().is_some_and(is_long)
+        self.count && (self.is_away() || self.waits.get().is_some_and(is_long))
     }
 
     /// The last answer is so old that we have to draw for the next one.
@@ -63,10 +89,12 @@ impl Answers {
         self.count && now >= self.last + REST
     }
 
-    /// When to look again. While it is hidden only the desktop wakes us.
+    /// When to look again. While it does not answer only the desktop wakes us.
     pub fn next(&self, is_hidden: bool) -> Option<Instant> {
-        let next = self.waits.get().map_or(self.last + REST, |t| t + PATIENCE);
-        (self.count && !is_hidden).then_some(next)
+        let answer = self.waits.get().map_or(self.last + REST, |t| t + PATIENCE);
+        let away = self.away.map(|looked| looked + AWAY);
+        away.or((!is_hidden).then_some(answer))
+            .filter(|_| self.count)
     }
 }
 
@@ -128,6 +156,44 @@ mod tests {
         assert!(drawn < 9, "nothing is drawn while it is hidden: {drawn}");
         // A desktop that is busy for a moment.
         assert_eq!(runs(600, &always, &[(100, 128), (200, 229)]).0, []);
+    }
+
+    #[test]
+    fn on_no_display_it_is_hidden_whatever_it_answers() {
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        let mut answers = Answers::new(start);
+        answers.count = true;
+        // Not on one yet: that says nothing.
+        answers.is_on_display(false, at(1));
+        assert!(!answers.is_hidden(at(1)));
+        answers.is_on_display(true, at(2));
+        assert!(!answers.is_hidden(at(2)));
+        for t in 3..30 {
+            answers.is_on_display(false, at(t));
+            if t < 20 {
+                answers.may_draw(at(t));
+            }
+            answers.ask(at(t));
+            assert!(answers.is_hidden(at(t)), "it answers, but is on none");
+            assert_eq!(answers.next(true), Some(at(t + 1)), "it looks again");
+        }
+        answers.is_on_display(true, at(30));
+        assert!(!answers.is_hidden(at(30)), "back, and nothing old counts");
+        // From one to another, or across two of them: it is always on one.
+        for t in 30..60 {
+            answers.is_on_display(true, at(t));
+            assert!(!answers.is_hidden(at(t)) && !answers.is_away());
+        }
+        // Gone and back within a moment, again and again: each time it is seen at once.
+        for t in 60..90 {
+            answers.is_on_display(t % 2 == 0, at(t));
+            assert_eq!(answers.is_hidden(at(t)), t % 2 == 1);
+        }
+        answers.is_on_display(true, at(90));
+        // On a display it still has to answer.
+        answers.ask(at(91));
+        assert!(!answers.is_hidden(at(93)) && answers.is_hidden(at(94)));
     }
 
     #[test]

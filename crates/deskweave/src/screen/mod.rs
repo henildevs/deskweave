@@ -4,6 +4,7 @@
 //! at a time, in one direction. The picture itself is the work of another program, tied to this one by a line.
 
 mod clock;
+mod lock;
 mod media;
 pub mod start;
 #[cfg(test)]
@@ -34,6 +35,7 @@ use crate::packet::{
 };
 use crate::saving::Saving;
 use crate::task::{self, Boxed};
+pub use lock::locked;
 use media::Media;
 use start::{NotThere, Role, Started};
 
@@ -77,6 +79,8 @@ pub trait Desk {
     fn open_app(&self);
     /// While it holds, no other computer uses this one. Done when that counts.
     fn hold_mouse(&self, on: bool) -> Boxed<()>;
+    /// Done when this computer is locked.
+    fn locked(&self) -> Boxed<()>;
 }
 
 /// [`start::start`], or what a test puts there.
@@ -348,8 +352,14 @@ impl Screen {
         };
         let screen = Rc::clone(self);
         task::spawn(async move {
+            let mut lock = None;
             loop {
-                let limit = screen.state.borrow().now.as_ref().and_then(|s| s.limit);
+                let (limit, looks) = match &screen.state.borrow().now {
+                    Some(s) => (s.limit, !s.shows && s.stage != Stage::Ends),
+                    None => (None, false),
+                };
+                // Nobody sees the picture behind a lock.
+                lock = looks.then(|| lock.take().unwrap_or_else(|| screen.desk().locked()));
                 tokio::select! {
                     event = events.recv() => match event {
                         Some(ScreenEvent::Packet(device, link, packet)) => {
@@ -360,6 +370,9 @@ impl Screen {
                     },
                     () = screen.again.notified() => {}
                     () = task::wait_deadline(limit.map(Instant::into_std)) => screen.on_limit(),
+                    () = async { if let Some(lock) = &mut lock { lock.await } }, if looks => {
+                        screen.end("locked_home", true);
+                    }
                 }
                 screen.look_at_sign();
             }
