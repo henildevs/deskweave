@@ -449,6 +449,6 @@ async fn an_honest_end_is_never_too_fast() {
         () = sleep(Duration::from_secs(5)) => {}
     }
     let drawn = DRAWN.load(Ordering::Relaxed);
-    // Only that it went on all the time. A slow Mac draws about 40 beside the other tests.
+    // It went on. A slow Mac draws about 40 beside the other tests.
     assert!(drawn > 20, "{drawn}");
 }

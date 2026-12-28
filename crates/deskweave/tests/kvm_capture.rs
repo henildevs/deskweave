@@ -1304,7 +1304,7 @@ fn what_waits_for_a_display_keeps_its_order() {
         typed.len() >= want.len()
     });
     assert_eq!(typed, want);
-    assert!(desk.b.keys_held().is_empty());
+    wait_until("no key is down", || desk.b.keys_held().is_empty());
     assert_eq!(desk.state(), "driving");
 }
 
