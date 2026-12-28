@@ -406,3 +406,66 @@ fn closer_is_where_the_other_pointer_is() {
         assert_eq!(app.scene.from, from, "{place:?}");
     }
 }
+
+/// A minute at rest with a desktop that answers at once, and then it does not answer any more.
+#[test]
+fn at_rest_on_wayland_it_hardly_wakes() {
+    let (mut app, mut said) = app();
+    app.answers.count = true;
+    app.resize(PhysicalSize::new(200, 160));
+    let mut now = Instant::now();
+    let end = now + Duration::from_secs(60);
+    let (mut wakes, mut drawn) = (0, 0);
+    // The answer comes 16 ms after a drawing.
+    let mut free = now;
+    let mut turns = 0;
+    while now < end {
+        turns += 1;
+        assert!(turns < 2000, "it spins: {wakes} wakes, {drawn} drawn");
+        if app.answers.is_asked() && now >= free {
+            if app.can_be_seen(now)
+                && let Some((shown, all)) = app.step(&|| now)
+            {
+                assert!(!shown.is_empty());
+                app.has_shown(all, now);
+                drawn += 1;
+                free = now + Duration::from_millis(16);
+            }
+            continue;
+        }
+        let answer = app.answers.is_asked().then_some(free);
+        let next = app
+            .next()
+            .into_iter()
+            .chain(answer)
+            .min()
+            .expect("it wakes at rest");
+        now = now.max(next);
+        if app.next().is_some_and(|next| next <= now) {
+            app.wake(now);
+            wakes += 1;
+        }
+    }
+    assert!(
+        (5..=9).contains(&drawn) && wakes <= 16,
+        "{wakes} wakes, {drawn} drawn"
+    );
+    assert!(app.is_seen);
+    while said.try_recv().is_ok() {}
+    // Nobody answers any more.
+    let mut turns = 0;
+    let mut free = Some(());
+    while let Some(next) = app.next() {
+        turns += 1;
+        assert!(turns < 50, "it spins while hidden");
+        now = now.max(next);
+        app.wake(now);
+        if app.answers.is_asked() && free.take().is_some() && app.can_be_seen(now) {
+            // The last answer was still under way.
+            if let Some((_, all)) = app.step(&|| now) {
+                app.has_shown(all, now);
+            }
+        }
+    }
+    assert!(!app.is_seen);
+}

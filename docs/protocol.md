@@ -512,7 +512,7 @@ programs exchange it by UDP, and here they only learn of each other. Only with t
 - **`key`** is a public key in base64, at most `200` letters, made for this one time.
 - **`why`** with `no`: `no`, `no_answer` (nobody answered the question), `closed` (who asks was just here and went again), `stopped`, `busy`, `locked`, `off`, `no_sign`, and what the program says:
   `nothing_to_show`, `permission`, `broken`. With `end`: `closed` (who looks), `stopped` (who is seen, or its service ends), `silent`, `refused`,
-  `display_gone`, `nothing_to_show`, `no_view` (the program of who looks does not start), `permission`, `no_answer` (to the question of the desktop), `locked`, `hidden` (nobody could see the picture for 30 s), `broken`, `version`, `no_sign`. An unknown one counts as `broken`, and no text of the other computer is shown.
+  `display_gone`, `nothing_to_show`, `no_view` (the program of who looks does not start, or the app gave it words that it does not know), `permission`, `no_answer` (to the question of the desktop), `locked`, `hidden` (nobody could see the picture for 30 s), `broken`, `version`, `no_sign`. An unknown one counts as `broken`, and no text of the other computer is shown.
 - **One session at a time** on a computer, in one direction. Everybody else hears `busy`. If both ask at the same moment, the request
   from the lower device ID stays, and the other one is dropped by both without a word. An `ask` that came on a link that is gone is dropped, too.
 - When the link ends or is replaced, or a right is taken away, the session is over at both sides without a packet.
