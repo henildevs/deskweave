@@ -244,7 +244,10 @@ try {
             Assert-Installed $oldVersion
         }
         Press $page ([Win]::GetDlgItem($page, 2)) # Cancel
-        if (!$installer.WaitForExit(5000)) { throw 'it does not close' }
+        # Ours is done when the page is empty. Then Windows itself moves the focus away, and starts its text input for that if nothing
+        # has used it on this computer yet: on a fresh one this can take seconds. The next times it is there already.
+        $null = Wait-Until 'its page goes' { [Win]::Text($page) -notmatch 'takes the place' } 5
+        $null = Wait-Until 'it closes' { $installer.HasExited } $(if ($look -eq 'light') { 60 } else { 5 })
 
         $null = Start-Process "$place\uninstall.exe"
         $page = Get-Page
