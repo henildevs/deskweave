@@ -121,6 +121,7 @@ impl Shared {
     }
 }
 
+/// Says itself how it ended.
 pub async fn session(
     socket: UdpSocket,
     mine: Mine,
@@ -130,8 +131,8 @@ pub async fn session(
 ) -> End {
     let peer = match orders.recv().await {
         Some(Ok(peer)) => peer,
-        Some(Err(end)) => return end,
-        None => return End::Stopped,
+        Some(Err(end)) => return ended(mouth, end),
+        None => return ended(mouth, End::Stopped),
     };
     let called = tokio::select! {
         called = call(socket, &mine, peer) => called,
@@ -139,13 +140,23 @@ pub async fn session(
     };
     let (way, mut view, seen) = match called {
         Ok(all) => all,
-        Err(end) => return end,
+        Err(end) => return ended(mouth, end),
     };
     mouth.say(&FromMedia::Connected);
     // All streams have to stay until the goodbye has arrived. What ends too early is a mistake, and might be read first.
     let mut streams = Streams::default();
     let end = pictures(&way, &mut view, seen, orders, mouth, open, &mut streams).await;
+    if way.connection.close_reason().is_some() {
+        return ended(mouth, way.close(end, None).await);
+    }
+    // First the service here: a "Stop" in the desktop is more to it than the end that it hears from the other computer.
+    ended(mouth, end);
     way.close(end, None).await
+}
+
+fn ended(mouth: &Mouth, end: End) -> End {
+    mouth.say_end(end);
+    end
 }
 
 /// Nothing may come after the other end is known, but the last word.

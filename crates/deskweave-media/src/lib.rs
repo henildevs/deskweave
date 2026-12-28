@@ -97,7 +97,8 @@ pub fn run(open: show::Open, view: fn(View)) {
                 process::fence()?;
                 Ok(source)
             };
-            return mouth.say_end(block_on(show::session(socket, mine, orders, mouth, open)));
+            block_on(show::session(socket, mine, orders, mouth, open));
+            return;
         }
         ToMedia::Peer { .. } | ToMedia::Stop => return mouth.say_end(End::Broken),
     };

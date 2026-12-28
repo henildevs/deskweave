@@ -2,6 +2,7 @@
 
 //! What a hostile view can do to whoever is seen.
 
+use std::fs::File;
 use std::pin::pin;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -45,12 +46,14 @@ async fn against<F: Future<Output = ()>>(
     open: Open,
     view: impl FnOnce(SendStream, Connection) -> F,
 ) -> End {
-    seen_by(true, open, view).await
+    let line = tempfile::tempfile().expect("a file");
+    seen_by(true, line, open, view).await
 }
 
-/// `seen`: whether anybody can see the view when it begins.
+/// `seen`: whether anybody can see the view when it begins. `line`: in place of that to the service.
 async fn seen_by<F: Future<Output = ()>>(
     seen: bool,
+    line: File,
     open: Open,
     view: impl FnOnce(SendStream, Connection) -> F,
 ) -> End {
@@ -64,7 +67,7 @@ async fn seen_by<F: Future<Output = ()>>(
     let (order, orders) = unbounded_channel();
     order.send(Ok(peer(&theirs, &other))).expect("it listens");
     let to_show = peer(&socket, &mine);
-    let mouth = Box::leak(Box::new(Mouth::to(tempfile::tempfile().expect("a file"))));
+    let mouth = Box::leak(Box::new(Mouth::to(line)));
     let open = move |ends, says| {
         open(Begin {
             always: false,
@@ -251,10 +254,16 @@ async fn the_screen_can_end_it_at_any_time() {
         static OTHER: AtomicU32 = AtomicU32::new(0);
         Ok(Box::new(Busy([0; 64 * 64 * 4], &OTHER)) as Box<dyn Source>)
     };
+    let line = tempfile::NamedTempFile::new().expect("a file");
     let view = async |_stream: SendStream, connection: Connection| {
         let _ = connection.closed().await;
+        // The other service may tell ours now, and that must not be the first to say it.
+        let said = std::fs::read_to_string(line.path()).expect("a file");
+        assert_eq!(said.matches(r#""why":"permission""#).count(), 1, "{said}");
     };
-    let end = timeout(Duration::from_secs(3), seen_by(false, open, view)).await;
+    let theirs = line.reopen().expect("a file");
+    let session = seen_by(false, theirs, open, view);
+    let end = timeout(Duration::from_secs(3), session).await;
     assert_eq!(end.expect("at once"), End::Permission);
 }
 
