@@ -4,14 +4,18 @@
 //! While the system does not want a new picture, as when nobody can see the view, "Drawn" stays out, and the other end
 //! takes no more pictures.
 
+mod answers;
 mod face;
+mod fit;
 
+use std::collections::VecDeque;
 use std::num::NonZeroU32;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use deskweave_core::screen_line::FromMedia;
-use softbuffer::{Context, Surface};
+use softbuffer::{Context, Rect, Surface};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
@@ -19,12 +23,15 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{CursorIcon, Fullscreen, ResizeDirection, Theme, Window, WindowId};
 
+use crate::capture::Shape;
 use crate::end::End;
-use crate::look::{News, Say};
-use crate::message::{FromView, Note, Pointer};
-use crate::tiles::Decoder;
+use crate::look::{Newest, News, Say};
+use crate::message::{FromView, Note};
+use crate::tiles::{Decoder, Picture};
 use crate::{Mouth, View};
-use face::{Button, Face, Scene};
+use answers::Answers;
+use face::{Area, Button, Face, Scene};
+use fit::{Fit, resized};
 
 /// Before the first picture says how large it is.
 const FIRST_SIZE: LogicalSize<f64> = LogicalSize::new(960.0, 600.0);
@@ -39,6 +46,20 @@ const STAYS: Duration = Duration::from_secs(3);
 const AFTER_FOCUS: Duration = Duration::from_millis(500);
 /// Where our bar is the title bar, this many dots at the edge change the size, at 100 %.
 const EDGE: f64 = 6.0;
+/// Shown again only to be answered.
+const DOT: Area = Area {
+    x: 0,
+    y: 0,
+    width: 1,
+    height: 1,
+};
+/// The other pointer is not drawn more often than the screen shows it. If nobody knows how often that is: in a second.
+const SHOWN: f64 = 60.0;
+/// While only parts are drawn, all of it is shown again this often. On X11 and Windows a part that another program had
+/// covered can get lost otherwise.
+const ALL: Duration = Duration::from_secs(1);
+/// What was new in so many pictures before. Wayland takes turns with two buffers.
+const BEFORE: usize = 3;
 /// Where the pointer is while it is not on the view: on nothing of it.
 const AWAY: (i32, i32) = (-1, i32::MAX);
 /// A step of the wheel or of an arrow key, at 100 %.
@@ -60,35 +81,9 @@ fn run(view: &mut View) -> Result<(), End> {
     view.begin(move |new| drop(proxy.send_event(new)));
     // A line end in a title does strange things on some desktops.
     let name: String = view.name.chars().filter(|c| !c.is_control()).collect();
-    let mut app = App {
-        title: format!("{name} - {}", deskweave_core::name!()),
-        says: view.says.clone(),
-        mouth: view.mouth,
-        face,
-        scene: Scene {
-            has_bar: true,
-            is_dark: view.dark,
-            ..Scene::default()
-        },
-        decoder: Decoder::new(),
-        before: "waiting",
-        state: "looking",
-        screen: None,
-        new: None,
-        is_quiet: false,
-        is_off: false,
-        is_over: false,
-        is_drawing: false,
-        is_covered: false,
-        is_seen: true,
-        is_title_bar: false,
-        is_x11: false,
-        bar_until: None,
-        look_at: None,
-        hand: Hand::default(),
-        is_shift: false,
-        failed: None,
-    };
+    let mut app = App::new(face, view.says.clone(), view.mouth);
+    app.title = format!("{name} - {}", deskweave_core::name!());
+    app.scene.is_dark = view.dark;
     let _ = events.run_app(&mut app);
     // It never ends by itself.
     leave(
@@ -116,6 +111,14 @@ struct App {
     face: Face,
     scene: Scene,
     decoder: Decoder,
+    fit: Fit,
+    /// What was drawn last, and how large the picture was.
+    drawn: Option<(Scene, Option<(u16, u16)>)>,
+    /// What was new then and before, the newest first. `None`: all of it.
+    changes: VecDeque<Option<Vec<Area>>>,
+    answers: Answers,
+    show_all: Option<Instant>,
+    pointer: Seen,
     /// The word on the card before the first picture.
     before: &'static str,
     /// The word behind the name, while there is a picture.
@@ -144,7 +147,124 @@ struct App {
     failed: Option<End>,
 }
 
+/// The pointer of the other screen.
+#[derive(Default)]
+struct Seen {
+    /// Not taken yet, as the last one was drawn a moment ago.
+    newest: Option<Arc<Newest>>,
+    /// When it may be taken, and how long that is from one time to the next.
+    next: Option<Instant>,
+    every: Duration,
+    place: Option<(u16, u16)>,
+    shape: Option<Rc<Shape>>,
+    /// By how much its shape was made smaller for the scene.
+    share: f64,
+}
+
+impl Seen {
+    fn take(&mut self, now: Instant) {
+        let Some(newest) = self.newest.take() else {
+            return;
+        };
+        self.next = Some(now + self.every);
+        let (place, shape) = newest.take();
+        self.place = place.unwrap_or(self.place);
+        if let Some(shape) = shape {
+            (self.shape, self.share) = (Some(Rc::new(shape)), 0.0);
+        }
+    }
+
+    /// Its place and its shape on a picture that was made smaller. It stays as large as a pointer is on this screen.
+    fn prepare(&mut self, scene: &mut Scene, all: &Picture, shown: &Picture, scale: f64) {
+        let part = f64::from(shown.width) / f64::from(all.width);
+        let one = |at: u16, all: u16, shown: u16| {
+            let at = (u32::from(at) * 2 + 1) * u32::from(shown) / (u32::from(all) * 2);
+            at.min(u32::from(shown) - 1) as u16
+        };
+        let place = |(x, y)| {
+            (
+                one(x, all.width, shown.width),
+                one(y, all.height, shown.height),
+            )
+        };
+        scene.pointer = self.place.map(place);
+        let share = part.max((scale * 120.0 / f64::from(all.scale)).min(1.0));
+        let share = if part < 1.0 { share } else { 1.0 };
+        if (share - self.share).abs() > f64::EPSILON {
+            self.share = share;
+            scene.shape = self.shape.as_ref().map(|shape| smaller(shape, share));
+        }
+    }
+}
+
+/// All of the picture and the bar above it, on a part of the screen.
+fn first_size(picture: &Picture, screen: PhysicalSize<u32>, bar: i32) -> PhysicalSize<u32> {
+    let most = |length: u32| (f64::from(length) * OF_SCREEN) as i32;
+    let all = (picture.width.into(), picture.height.into());
+    let room = (most(screen.width), most(screen.height) - bar);
+    let (width, height) = fit::size(all, room).unwrap_or(all);
+    PhysicalSize::new(width as u32, (height + bar) as u32)
+}
+
+fn smaller(shape: &Rc<Shape>, share: f64) -> Rc<Shape> {
+    if share >= 1.0 || shape.width == 0 || shape.height == 0 {
+        return shape.clone();
+    }
+    let one = |side: u16| (f64::from(side) * share).round().max(1.0) as u16;
+    let (width, height) = (one(shape.width), one(shape.height));
+    let hot = |at: u16, side: u16| ((f64::from(at) * share) as u16).min(side - 1);
+    let sides = |width: u16, height: u16| (i32::from(width), i32::from(height));
+    Rc::new(Shape {
+        width,
+        height,
+        hot_x: hot(shape.hot_x, width),
+        hot_y: hot(shape.hot_y, height),
+        pixels: resized(
+            &shape.pixels,
+            sides(shape.width, shape.height),
+            sides(width, height),
+        ),
+    })
+}
+
 impl App {
+    fn new(face: Face, says: tokio::sync::mpsc::Sender<Say>, mouth: &'static Mouth) -> Self {
+        Self {
+            title: String::new(),
+            says,
+            mouth,
+            face,
+            scene: Scene {
+                has_bar: true,
+                ..Scene::default()
+            },
+            decoder: Decoder::new(),
+            fit: Fit::default(),
+            drawn: None,
+            changes: VecDeque::new(),
+            answers: Answers::new(Instant::now()),
+            show_all: None,
+            pointer: Seen::default(),
+            before: "waiting",
+            state: "looking",
+            screen: None,
+            new: None,
+            is_quiet: false,
+            is_off: false,
+            is_over: false,
+            is_drawing: false,
+            is_covered: false,
+            is_seen: true,
+            is_title_bar: false,
+            is_x11: false,
+            bar_until: None,
+            look_at: None,
+            hand: Hand::default(),
+            is_shift: false,
+            failed: None,
+        }
+    }
+
     fn open(&mut self, events: &ActiveEventLoop) -> Result<(), Box<dyn std::error::Error>> {
         let wanted = Window::default_attributes()
             .with_title(&self.title)
@@ -159,14 +279,17 @@ impl App {
         let window = Rc::new(events.create_window(wanted)?);
         // Around ours there would be a frame of `winit` itself. The system's own title bar does not count as ours.
         #[cfg(target_os = "linux")]
-        if !is_wayland(events) {
-            self.is_x11 = true;
-        } else if window.outer_size() != window.inner_size() {
-            window.set_decorations(false);
-            self.is_title_bar = true;
+        {
+            let is_wayland = is_wayland(events);
+            (self.is_x11, self.answers.count) = (!is_wayland, is_wayland);
+            if is_wayland && window.outer_size() != window.inner_size() {
+                window.set_decorations(false);
+                self.is_title_bar = true;
+            }
         }
         let surface = Surface::new(&Context::new(window.clone())?, window.clone())?;
         let size = window.inner_size();
+        self.face.set_scale(window.scale_factor());
         self.screen = Some((window, surface));
         self.resize(size);
         Ok(())
@@ -184,6 +307,7 @@ impl App {
     }
 
     fn redraw(&self) {
+        self.answers.ask(Instant::now());
         if let Some((window, _)) = &self.screen {
             window.request_redraw();
         }
@@ -199,6 +323,12 @@ impl App {
             self.bar_until = is_full.then(|| Instant::now() + STAYS);
         }
         self.find_out();
+        self.redraw();
+    }
+
+    fn scale_to(&mut self, scale: f64) {
+        self.face.set_scale(scale);
+        self.drawn = None;
         self.redraw();
     }
 
@@ -243,14 +373,89 @@ impl App {
         ) else {
             return Ok(());
         };
-        self.find_out();
+        let now = Instant::now();
+        if !self.can_be_seen(now) {
+            return Ok(());
+        }
+        let Some((shown, show_all)) = self.step(&Instant::now) else {
+            return Ok(());
+        };
         let Some((window, surface)) = &mut self.screen else {
             return Ok(());
         };
-        if !self.is_seen {
-            return Ok(());
+        if show_all {
+            // It may be another screen now.
+            let rate = window
+                .current_monitor()
+                .and_then(|m| m.refresh_rate_millihertz());
+            let rate = rate.map_or(SHOWN, |rate| f64::from(rate) / 1000.0);
+            // A little less, so that no picture of the screen is missed.
+            self.pointer.every = Duration::from_secs_f64(0.9 / rate.clamp(30.0, 500.0));
         }
-        let now = Instant::now();
+        surface.resize(width, height)?;
+        let mut dots = surface.buffer_mut()?;
+        let missing = missing(&self.changes, dots.age().into(), self.scene.all());
+        let picture = self.decoder.picture().map(|all| self.fit.shown(all));
+        for area in missing {
+            self.face.draw(&self.scene, picture, &mut dots, area);
+        }
+        window.pre_present_notify();
+        let shown: Vec<Rect> = shown.iter().filter_map(|area| rect(*area)).collect();
+        dots.present_with_damage(&shown)?;
+        self.has_shown(show_all, now);
+        Ok(())
+    }
+
+    /// Now that the desktop wants it drawn.
+    fn can_be_seen(&mut self, now: Instant) -> bool {
+        // Where it says nothing, only one that shows the view wants that.
+        self.is_covered &= !self.answers.count;
+        // On X11 the display has to answer that, so not for each move of the mouse.
+        if !self.is_seen || self.show_all.is_none_or(|then| then <= now) {
+            self.find_out();
+        }
+        self.is_seen
+    }
+
+    /// What is new on the screen, and whether all of it is shown. `None`: nothing.
+    fn step(&mut self, clock: &dyn Fn() -> Instant) -> Option<(Vec<Area>, bool)> {
+        let now = clock();
+        let mut change = self.prepare(now, clock);
+        let is_asked = self.answers.may_draw(now);
+        if self.answers.is_due(now)
+            && let Some(nothing) = change.as_mut().filter(|change| change.is_empty())
+        {
+            nothing.push(DOT);
+        }
+        // Somebody else wants to see it, or it is time.
+        let show_all =
+            !is_asked || change.is_none() || self.show_all.is_some_and(|then| then <= now);
+        if !show_all && change.as_ref().is_some_and(Vec::is_empty) {
+            self.is_drawn();
+            return None;
+        }
+        let shown = change.clone().filter(|_| !show_all);
+        self.changes.push_front(change);
+        self.changes.truncate(BEFORE);
+        Some((shown.unwrap_or_else(|| vec![self.scene.all()]), show_all))
+    }
+
+    fn has_shown(&mut self, all: bool, now: Instant) {
+        self.answers.has_drawn();
+        let keeps = !cfg!(windows) && !self.is_x11;
+        self.show_all = (!all && !keeps).then(|| self.show_all.unwrap_or(now + ALL));
+        self.is_drawn();
+    }
+
+    fn is_drawn(&mut self) {
+        if let Some(number) = self.new.take() {
+            let _ = self.says.try_send(Say::Tell(FromView::Drawn(number)));
+            self.is_there();
+        }
+    }
+
+    /// Everything in the scene, before it is drawn. Says what looks different from the last time: `None` is all of it.
+    fn prepare(&mut self, now: Instant, clock: &dyn Fn() -> Instant) -> Option<Vec<Area>> {
         let is_wanted =
             self.scene.focus.is_some() || self.bar_until.is_some_and(|until| now < until);
         self.scene.has_bar = !self.scene.is_full || is_wanted;
@@ -263,26 +468,41 @@ impl App {
             (false, Some(_)) => (self.state, None),
             (false, None) => ("", Some(self.before)),
         };
-        surface.resize(width, height)?;
-        let mut dots = surface.buffer_mut()?;
-        // ponytail: all of it each time, 8 MB at 1920 x 1080. With `present_with_damage` only what changed, if a large
-        // screen needs it.
-        self.face.draw(&self.scene, picture, &mut dots);
-        window.pre_present_notify();
-        dots.present()?;
-        if let Some(number) = self.new.take() {
-            let _ = self.says.try_send(Say::Tell(FromView::Drawn(number)));
-            self.is_there();
+        let mut news = Some(Vec::new());
+        let mut shown = None;
+        if let Some(all) = picture {
+            let room = self.face.room(&self.scene);
+            let room = (room.width, room.height);
+            self.scene.is_large = fit::size((all.width.into(), all.height.into()), room).is_some();
+            self.scene.is_one = self.fit.is_one;
+            if !self.scene.is_large && self.scene.focus == Some(Button::Size) {
+                self.scene.focus = None;
+            }
+            news = self.fit.prepare(all, room, clock);
+            let small = self.fit.shown(all);
+            self.pointer
+                .prepare(&mut self.scene, all, small, self.face.scale());
+            shown = Some(small);
         }
-        Ok(())
+        let size = shown.map(|p| (p.width, p.height));
+        let drawn = self.drawn.replace((self.scene.clone(), size));
+        let mut areas = (drawn.as_ref())
+            .and_then(|(old, size)| self.face.changed((old, *size), &self.scene, shown))?;
+        let news = news?.into_iter();
+        if let Some(shown) = shown {
+            areas.extend(news.map(|part| self.face.on_view(&self.scene, shown, part)));
+        }
+        areas.retain(|area| !area.is_empty());
+        Some(areas)
     }
 
-    fn part(&mut self, bytes: Vec<u8>) {
+    fn part(&mut self, bytes: Vec<u8>, now: Instant) {
         let is_first = self.decoder.picture().is_none();
-        match self.decoder.take(Instant::now(), bytes) {
+        match self.decoder.take(now, bytes) {
             Err(_) => self.end(End::Broken),
             Ok(None) => {}
             Ok(Some(drawn)) => {
+                self.fit.hear(&drawn);
                 self.new = Some(drawn.picture);
                 if is_first {
                     self.fit();
@@ -310,11 +530,7 @@ impl App {
         if self.scene.is_full || window.is_maximized() {
             return;
         }
-        let most = |length: u32| (f64::from(length) * OF_SCREEN) as u32;
-        let size = PhysicalSize::new(
-            u32::from(picture.width).min(most(screen.width)),
-            (u32::from(picture.height) + self.face.bar() as u32).min(most(screen.height)),
-        );
+        let size = first_size(picture, screen, self.face.bar());
         let at_once = window.request_inner_size(size);
         // It grew to the right and down. On Wayland only the desktop decides where it is.
         let middle =
@@ -333,7 +549,24 @@ impl App {
         match button {
             Button::Close => self.end(End::Closed),
             Button::FullScreen => self.full_screen(!self.scene.is_full),
+            Button::Size => self.look_closer(!self.fit.is_one),
         }
+    }
+
+    /// Dot for dot, around the pointer of the other screen if there is one. Or all of the picture again.
+    fn look_closer(&mut self, is: bool) {
+        self.fit.is_one = is;
+        if let Some(picture) = self.decoder.picture() {
+            let room = self.face.room(&self.scene);
+            let middle = (picture.width / 2, picture.height / 2);
+            let at = self.pointer.place.unwrap_or(middle);
+            self.scene.from = (
+                i32::from(at.0) - room.width / 2,
+                i32::from(at.1) - room.height / 2,
+            );
+        }
+        self.move_by(0, 0);
+        self.redraw();
     }
 
     /// Only a press of the person who looks comes here.
@@ -361,10 +594,16 @@ impl App {
             Key::Named(NamedKey::Escape) if self.scene.is_full => self.full_screen(false),
             Key::Named(NamedKey::Escape) => self.scene.focus = None,
             Key::Named(NamedKey::Tab) => {
-                self.scene.focus = match (self.scene.focus, self.is_shift) {
-                    (None, false) | (Some(Button::Close), _) => Some(Button::FullScreen),
-                    (None, true) | (Some(Button::FullScreen), _) => Some(Button::Close),
+                let all = Face::buttons(&self.scene);
+                let now = all.iter().position(|b| Some(*b) == self.scene.focus);
+                let last = all.len() - 1;
+                let next = match (now, self.is_shift) {
+                    (None, false) => 0,
+                    (None, true) => last,
+                    (Some(now), false) => (now + 1) % all.len(),
+                    (Some(now), true) => now.checked_sub(1).unwrap_or(last),
                 };
+                self.scene.focus = Some(all[next]);
             }
             Key::Named(NamedKey::Enter | NamedKey::Space) => {
                 if let Some(button) = self.scene.focus.filter(|_| !repeats) {
@@ -380,8 +619,17 @@ impl App {
         self.redraw();
     }
 
+    /// Only the newest place counts. Whatever comes too early waits, and gives way to a newer one.
+    fn pointer_moves(&mut self, now: Instant) {
+        if self.pointer.newest.is_some() && self.pointer.next.is_none_or(|next| next <= now) {
+            self.pointer.take(now);
+            self.redraw();
+        }
+    }
+
     fn move_by(&mut self, x: i32, y: i32) {
-        if let Some(picture) = self.decoder.picture() {
+        // Smaller, all of it is there already.
+        if let Some(picture) = self.decoder.picture().filter(|_| self.fit.is_one) {
             self.face.move_by(&mut self.scene, picture, (x, y));
             self.redraw();
         }
@@ -484,6 +732,26 @@ impl Hand {
     }
 }
 
+/// What a buffer lacks that was drawn `age` times ago. 0: it has nothing that counts.
+fn missing(changes: &VecDeque<Option<Vec<Area>>>, age: usize, all: Area) -> Vec<Area> {
+    let since: Option<Vec<_>> = changes.iter().take(age).map(Option::as_ref).collect();
+    match since {
+        Some(since) if (1..=changes.len()).contains(&age) => {
+            since.into_iter().flatten().copied().collect()
+        }
+        _ => vec![all],
+    }
+}
+
+fn rect(area: Area) -> Option<Rect> {
+    Some(Rect {
+        x: area.x.try_into().ok()?,
+        y: area.y.try_into().ok()?,
+        width: NonZeroU32::new(area.width.try_into().ok()?)?,
+        height: NonZeroU32::new(area.height.try_into().ok()?)?,
+    })
+}
+
 fn edge((x, y): (i32, i32), (width, height): (i32, i32), near: i32) -> Option<ResizeDirection> {
     use ResizeDirection::{East, North, NorthEast, NorthWest, South, SouthEast, SouthWest, West};
     let (left, right) = (x < near, x >= width - near);
@@ -519,22 +787,26 @@ fn is_wayland(events: &ActiveEventLoop) -> bool {
     events.is_wayland()
 }
 
-impl ApplicationHandler<News> for App {
-    fn resumed(&mut self, events: &ActiveEventLoop) {
-        if self.screen.is_none() && self.open(events).is_err() {
-            self.failed = Some(End::DisplayGone);
-            events.exit();
-        }
-    }
-
-    fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
-        if !matches!(cause, StartCause::ResumeTimeReached { .. }) {
-            return;
-        }
-        let now = Instant::now();
+/// What comes from outside, and the times.
+impl App {
+    /// It is time for something.
+    fn wake(&mut self, now: Instant) {
         if self.look_at.is_some_and(|at| at <= now) {
             self.look_at = None;
             self.find_out();
+        }
+        if self.answers.is_hidden(now) {
+            self.is_covered = true;
+            self.find_out();
+        } else if self.answers.is_due(now) {
+            self.redraw();
+        }
+        let is_due = |then: Option<Instant>| then.is_some_and(|then| then <= now);
+        if is_due(self.show_all) || is_due(self.fit.sharp_at()) {
+            self.redraw();
+        }
+        if self.pointer.next.is_some_and(|next| next <= now) {
+            self.pointer_moves(now);
         }
         if self.bar_until.is_some_and(|until| until <= now) {
             // Still on it? Then it stays.
@@ -544,28 +816,38 @@ impl ApplicationHandler<News> for App {
         }
     }
 
-    fn about_to_wait(&mut self, events: &ActiveEventLoop) {
-        let next = [self.look_at, self.bar_until].into_iter().flatten().min();
-        events.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+    /// When it wakes by itself. Without a time only something new wakes it.
+    fn next(&self) -> Option<Instant> {
+        let pointer = self.pointer.next.filter(|_| self.pointer.newest.is_some());
+        // If it was asked for, it comes, or nobody can see the view. Nothing may wake us again and again until then.
+        let draws =
+            [self.show_all, self.fit.sharp_at()].map(|t| t.filter(|_| !self.answers.is_asked()));
+        let answer = self.answers.next(self.is_covered || self.is_over);
+        let next = [
+            self.look_at,
+            self.bar_until,
+            draws[0],
+            draws[1],
+            pointer,
+            answer,
+        ];
+        next.into_iter().flatten().min()
     }
 
-    fn user_event(&mut self, _: &ActiveEventLoop, new: News) {
+    fn hear(&mut self, new: News, now: Instant) {
         if self.is_over {
             return;
         }
         match new {
             News::Connected => {}
-            News::Part(bytes, _room) => self.part(bytes),
+            News::Part(bytes, _room) => self.part(bytes, now),
             News::Quiet(is) => {
                 self.is_quiet = is;
                 self.redraw();
             }
-            News::Pointer(new, _room) => {
-                match new {
-                    Pointer::Place(at) => self.scene.pointer = at,
-                    Pointer::Shape(shape) => self.scene.shape = Some(shape),
-                }
-                self.redraw();
+            News::Pointer(newest) => {
+                self.pointer.newest = Some(newest);
+                self.pointer_moves(now);
             }
             News::Note(note) => {
                 match note {
@@ -583,6 +865,31 @@ impl ApplicationHandler<News> for App {
             }
         }
     }
+}
+
+impl ApplicationHandler<News> for App {
+    fn resumed(&mut self, events: &ActiveEventLoop) {
+        if self.screen.is_none() && self.open(events).is_err() {
+            self.failed = Some(End::DisplayGone);
+            events.exit();
+        }
+    }
+
+    fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
+        if !matches!(cause, StartCause::ResumeTimeReached { .. }) {
+            return;
+        }
+        self.wake(Instant::now());
+    }
+
+    fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        let next = self.next();
+        events.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+    }
+
+    fn user_event(&mut self, _: &ActiveEventLoop, new: News) {
+        self.hear(new, Instant::now());
+    }
 
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         match event {
@@ -595,6 +902,28 @@ impl ApplicationHandler<News> for App {
                 }
             }
             WindowEvent::Resized(size) => self.resize(size),
+            // Another screen, or this one was set anew. Its size comes with an event of its own.
+            WindowEvent::ScaleFactorChanged {
+                scale_factor,
+                mut inner_size_writer,
+            } => {
+                // It keeps its size for the eye, but does not become larger than the screen.
+                let screen = self.window().and_then(|window| window.current_monitor());
+                if let Some(screen) = screen {
+                    let grows = scale_factor / self.face.scale();
+                    let is_full = self.scene.is_full;
+                    let one = |size: i32, most: u32| {
+                        let size = (f64::from(size) * grows).round() as u32;
+                        if is_full { most } else { size.min(most) }
+                    };
+                    let (width, height) = (self.scene.width, self.scene.height);
+                    let most = screen.size();
+                    let size = PhysicalSize::new(one(width, most.width), one(height, most.height));
+                    // Whoever does not take it decides alone.
+                    let _ = inner_size_writer.request_inner_size(size);
+                }
+                self.scale_to(scale_factor);
+            }
             WindowEvent::Occluded(is) => {
                 self.is_covered = is;
                 self.find_out();
@@ -647,13 +976,98 @@ impl ApplicationHandler<News> for App {
 }
 
 #[cfg(test)]
+mod rounds;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn at_first_the_whole_view_is_on_the_screen() {
+        let picture = |(width, height)| Picture {
+            width,
+            height,
+            scale: 120,
+            pixels: Vec::new(),
+        };
+        for (of, screen, bar, expected) in [
+            // Limited by the width of the screen, by its height, and not at all.
+            ((1920, 1080), (1600, 1000), 48, (1440, 858)),
+            ((1920, 1080), (2400, 1000), 48, (1515, 900)),
+            ((1920, 1080), (2400, 1000), 96, (1429, 900)),
+            ((640, 400), (1600, 1000), 60, (640, 460)),
+        ] {
+            let size = first_size(&picture(of), PhysicalSize::from(screen), bar);
+            assert_eq!((size.width, size.height), expected);
+        }
+    }
+
+    /// In full screen it is in the middle of the whole display, and the bar lies over it. Else it begins below the bar.
+    #[test]
+    fn the_picture_begins_where_it_should() {
+        for (scale, bar) in [(1.0, 48), (1.25, 60), (1.5, 72), (2.0, 96)] {
+            let mut face = face::tests::face();
+            face.set_scale(scale);
+            let mut scene = Scene {
+                width: 1920,
+                height: 1200,
+                has_bar: true,
+                ..Scene::default()
+            };
+            let picture = |height| Picture {
+                width: 1920,
+                height,
+                scale: 120,
+                pixels: vec![0x12_3456; 1920 * usize::from(height)],
+            };
+            let first = |scene: &Scene, picture: &Picture| {
+                let mut dots = vec![0; 1920 * 1200];
+                face.draw(scene, Some(picture), &mut dots, scene.all());
+                let rows = dots.chunks(1920);
+                let is = |row: &&[u32]| row[900] == 0x12_3456;
+                (
+                    rows.clone().position(|row| is(&row)),
+                    rows.filter(is).count(),
+                )
+            };
+            let all = (1200 - bar) as u16;
+            let begins = |is| (Some(is), usize::from(all));
+            assert_eq!(first(&scene, &picture(all)), begins(bar), "{scale}");
+            scene.is_full = true;
+            let covered = 1080 + 60 - bar.max(60);
+            assert_eq!(first(&scene, &picture(1080)), (Some(bar.max(60)), covered));
+            scene.has_bar = false;
+            assert_eq!(first(&scene, &picture(1080)), (Some(60), 1080), "{scale}");
+        }
+    }
+
+    #[test]
+    fn a_smaller_pointer_points_with_its_tip() {
+        let shape = |hot_x, hot_y| {
+            Rc::new(Shape {
+                width: 48,
+                height: 30,
+                hot_x,
+                hot_y,
+                pixels: vec![0; 48 * 30],
+            })
+        };
+        for (tip, share, expected) in [
+            ((24, 15), 0.5, (12, 7)),
+            ((40, 2), 0.25, (10, 0)),
+            ((47, 29), 0.02, (0, 0)),
+            ((24, 15), 1.0, (24, 15)),
+        ] {
+            let small = smaller(&shape(tip.0, tip.1), share);
+            assert_eq!((small.hot_x, small.hot_y), expected, "{tip:?} {share}");
+        }
+    }
 
     #[test]
     fn a_picture_follows_the_hand_past_the_edge() {
         let mut hand = Hand::default();
         assert_eq!(hand.at, AWAY, "it may never have been there");
+        assert_eq!(Hand::default().moves((-5, -5)), None);
         assert_eq!(hand.moves((10, 20)), None);
         hand.holds = true;
         hand.leaves();
@@ -663,6 +1077,76 @@ mod tests {
         assert_eq!(hand.moves((30, 40)), None);
         hand.holds = true;
         assert_eq!(hand.moves((31, 41)), Some((-1, -1)));
+    }
+
+    #[test]
+    fn a_buffer_gets_all_that_came_since() {
+        let one = |x| Area {
+            x,
+            y: 0,
+            width: 1,
+            height: 1,
+        };
+        let all = one(99);
+        let mut changes = VecDeque::from([Some(vec![one(3)]), Some(vec![one(2), one(1)]), None]);
+        assert_eq!(missing(&changes, 1, all), [one(3)]);
+        assert_eq!(missing(&changes, 2, all), [one(3), one(2), one(1)]);
+        for age in [0, 3, 4, 255] {
+            assert_eq!(missing(&changes, age, all), [all], "{age}");
+        }
+        changes.clear();
+        assert_eq!(missing(&changes, 1, all), [all]);
+    }
+
+    fn screen(width: u16, height: u16, scale: u16) -> Picture {
+        Picture {
+            width,
+            height,
+            scale,
+            pixels: Vec::new(),
+        }
+    }
+
+    /// It points at the same thing, and is as large as a pointer is on this screen.
+    #[test]
+    fn the_other_pointer_fits_to_the_smaller_picture() {
+        let shape = Shape {
+            width: 48,
+            height: 48,
+            hot_x: 10,
+            hot_y: 47,
+            pixels: vec![0xff00_0000; 48 * 48],
+        };
+        let mut seen = Seen {
+            shape: Some(Rc::new(shape)),
+            ..Seen::default()
+        };
+        let mut scene = Scene::default();
+        let shown = screen(1920, 1080, 240);
+        for (of_other, own, side) in [
+            (240, 1.0, 24),
+            (120, 1.0, 48),
+            (240, 2.0, 48),
+            (180, 1.0, 32),
+        ] {
+            let all = screen(3840, 2160, of_other);
+            for (at, should) in [
+                ((0, 0), (0, 0)),
+                ((3839, 2159), (1919, 1079)),
+                ((1000, 501), (500, 250)),
+            ] {
+                seen.place = Some(at);
+                seen.prepare(&mut scene, &all, &shown, own);
+                assert_eq!(scene.pointer, Some(should));
+            }
+            let shape = scene.shape.as_ref().expect("it has one");
+            assert_eq!((shape.width, shape.height), (side, side), "{of_other}");
+            assert_eq!(shape.pixels.len(), usize::from(side).pow(2));
+            assert!(shape.hot_x < side && shape.hot_y < side);
+        }
+        // Dot for dot it is as it came.
+        seen.prepare(&mut scene, &shown, &shown, 1.0);
+        assert_eq!(scene.shape.as_ref().map(|shape| shape.width), Some(48));
     }
 
     #[test]

@@ -16,21 +16,22 @@ use x11rb::wrapper::ConnectionExt as _;
 
 use super::*;
 
-/// Larger than nine tenths of the display. So it can be moved.
+/// Smaller than the screen that is seen, which has 1920 x 1080.
 const DISPLAY: (u16, u16) = (1600, 1000);
-/// Then the view has nine tenths of it.
-const VIEW: (u16, u16) = (1440, 900);
+/// The view has at most nine tenths of it. The picture fits: 75 %, and the bar.
+const VIEW: (u16, u16) = (1440, 858);
 pub const BAR: i16 = 48;
 /// Of `coral`, light: the bar.
-const CORAL: u32 = 0xea_7f5f;
+pub const CORAL: u32 = 0xea_7f5f;
 /// A light one and a dark one.
 const CARDS: [u32; 2] = [0xfb_faf8, 0x1c_1e1f];
 /// The same of a dark view.
 const DARK_CORAL: u32 = 0x8a_3a25;
 
-const TAB: u32 = 0xff09;
-const ENTER: u32 = 0xff0d;
+pub const TAB: u32 = 0xff09;
+pub const ENTER: u32 = 0xff0d;
 const ESCAPE: u32 = 0xff1b;
+const RIGHT: u32 = 0xff53;
 
 fn is_on(test: &str) -> bool {
     has("x11", test)
@@ -46,6 +47,7 @@ pub fn has(desktop: &str, test: &str) -> bool {
 
 pub struct Desk {
     server: Child,
+    size: (u16, u16),
     pub name: String,
     pub conn: RustConnection,
     pub root: Window,
@@ -74,6 +76,13 @@ impl Look {
     /// The first tile of the picture has its number as its colour.
     fn number(&self) -> u32 {
         self.at(10, BAR + 10)
+    }
+
+    /// How wide that tile is here: 64 dots of the picture.
+    fn tile(&self) -> usize {
+        let (y, first) = (BAR + 10, self.number());
+        let is_same = |x: &i16| self.at(*x, y) == first;
+        (0..self.width as i16).take_while(is_same).count()
     }
 
     /// For whoever reads why a test failed.
@@ -116,11 +125,15 @@ impl Look {
 
 impl Desk {
     pub fn new() -> Self {
-        let size = format!("{}x{}x24", DISPLAY.0, DISPLAY.1);
+        Self::sized(DISPLAY)
+    }
+
+    fn sized(size: (u16, u16)) -> Self {
+        let screen = format!("{}x{}x24", size.0, size.1);
         // It takes a free number, and ends with the test, however that ends.
         let mut server = Command::new("setpriv")
             .args(["--pdeathsig", "KILL", "Xvfb", "-displayfd", "1"])
-            .args(["-screen", "0", &size, "-noreset", "-nolisten", "tcp"])
+            .args(["-screen", "0", &screen, "-noreset", "-nolisten", "tcp"])
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
@@ -133,12 +146,13 @@ impl Desk {
         let root = conn.setup().roots[0].root;
         let desk = Self {
             server,
+            size,
             name,
             conn,
             root,
         };
         // Neither over the view nor, in full screen, over its bar.
-        desk.point(DISPLAY.0 as i16 - 1, DISPLAY.1 as i16 - 1);
+        desk.point(size.0 as i16 - 1, size.1 as i16 - 1);
         desk
     }
 
@@ -152,6 +166,7 @@ impl Desk {
         asked.check().expect("no other desktop");
         let full = self.atom("_NET_WM_STATE_FULLSCREEN");
         let state = self.atom("_NET_WM_STATE");
+        let size = self.size;
         thread::spawn(move || {
             let mut before = None;
             // Until the display is gone.
@@ -174,7 +189,7 @@ impl Desk {
                         }
                         let now = conn.get_geometry(e.window).expect("ask");
                         let now = now.reply().expect("its size");
-                        let to = before.take().unwrap_or((0, 0, DISPLAY.0, DISPLAY.1));
+                        let to = before.take().unwrap_or((0, 0, size.0, size.1));
                         if is {
                             before = Some((now.x, now.y, now.width, now.height));
                         }
@@ -203,6 +218,31 @@ impl Desk {
     fn atom(&self, name: &str) -> Atom {
         let atom = self.conn.intern_atom(false, name.as_bytes());
         atom.expect("ask").reply().expect("an atom").atom
+    }
+
+    /// As the settings of the desktop do it.
+    fn set_scale(&self, percent: u32) {
+        let text = format!("Xft.dpi:\t{}\n", 96 * percent / 100);
+        let (name, kind) = (AtomEnum::RESOURCE_MANAGER, AtomEnum::STRING);
+        self.conn
+            .change_property8(PropMode::REPLACE, self.root, name, kind, text.as_bytes())
+            .expect("change");
+        // `winit` asks again only when a monitor changes or when it is told, so it is told.
+        if let Some((view, _)) = self.view() {
+            let event = PropertyNotifyEvent {
+                response_type: PROPERTY_NOTIFY_EVENT,
+                sequence: 0,
+                window: self.root,
+                atom: name.into(),
+                time: CURRENT_TIME,
+                state: Property::NEW_VALUE,
+            };
+            let sent = self
+                .conn
+                .send_event(false, view, EventMask::NO_EVENT, event);
+            sent.expect("send");
+        }
+        self.conn.sync().expect("sync");
     }
 
     /// The desktop itself begins or ends full screen, as with a key of its own.
@@ -237,7 +277,7 @@ impl Desk {
         })
     }
 
-    fn look(&self) -> Option<Look> {
+    pub fn look(&self) -> Option<Look> {
         let (view, size) = self.view()?;
         let (width, height) = (size.width, size.height);
         let image = self
@@ -254,11 +294,15 @@ impl Desk {
     pub async fn shows(&self, what: &str, limit: Duration, is: impl Fn(&Look) -> bool) -> Look {
         let end = Instant::now() + limit;
         loop {
-            if let Some(look) = self.look().filter(&is) {
-                return look;
+            let look = self.look();
+            if look.as_ref().is_some_and(&is) {
+                return look.expect("it is there");
             }
-            let now = self.look().map(|look| look.what());
-            assert!(Instant::now() < end, "{what}: {now:?}");
+            assert!(
+                Instant::now() < end,
+                "{what}: {:?}",
+                look.map(|look| look.what())
+            );
             tokio::time::sleep(SECOND / 20).await;
         }
     }
@@ -317,7 +361,7 @@ impl Desk {
         let aux = CreateWindowAux::new()
             .background_pixel(0)
             .override_redirect(1);
-        let ((width, height), class) = (DISPLAY, WindowClass::INPUT_OUTPUT);
+        let ((width, height), class) = (self.size, WindowClass::INPUT_OUTPUT);
         self.conn
             .create_window(0, window, self.root, 0, 0, width, height, 0, class, 0, &aux)
             .expect("create");
@@ -328,6 +372,15 @@ impl Desk {
 }
 
 /// A made-up screen, seen by the real view on this display.
+/// How much processor time a process has taken, in thousandths of a second.
+fn spent(process: String) -> f64 {
+    let stat = std::fs::read_to_string(format!("/proc/{process}/stat")).expect("it runs");
+    let after_name = stat.rsplit_once(')').expect("a name").1;
+    let of = |n| after_name.split(' ').nth(n)?.parse::<f64>().ok();
+    // Its own time and that of the system for it, in hundredths of a second.
+    (of(12).expect("a number") + of(13).expect("a number")) * 10.0
+}
+
 async fn seen_on(desk: &Desk, moves: &str, net: impl Fn(u16, u16) -> Net) -> (End, End, Net) {
     desk.manage();
     let mut show = End::begin(Role::Show, moves, None, None, 1.0, json!({})).await;
@@ -351,8 +404,8 @@ fn straight(show: u16, view: u16) -> Net {
 }
 
 #[tokio::test]
-async fn new_pictures_come_and_an_old_one_says_so() {
-    if !is_on("new_pictures_come_and_an_old_one_says_so") {
+async fn new_pictures_come_also_after_a_break() {
+    if !is_on("new_pictures_come_also_after_a_break") {
         return;
     }
     let desk = Desk::new();
@@ -363,19 +416,12 @@ async fn new_pictures_come_and_an_old_one_says_so() {
         })
         .await;
     assert_eq!(at.at(2, 2), CORAL);
-    let looking = desk.look().expect("a view").letters();
     desk.goes_on().await;
 
+    // It gets old after 7 s at the latest, and has to come back also from there. Nobody looks meanwhile: that takes long on
+    // a busy computer, and would make the break longer.
     net.is_cut.store(true, Ordering::Relaxed);
-    let cut = tokio::time::Instant::now();
-    let old = desk
-        .shows("that it is old", 9 * SECOND, |look| look.has_card("silent"))
-        .await;
-    assert_eq!(old.letters() + wide("looking"), looking + wide("not_here"));
-    // The ground of the letters was almost white.
-    assert!(old.at(700, 400) & 0xff < 0xc0, "{:x}", old.at(700, 400));
-    // It gets old after 7 s at the latest, and has to come back also from there.
-    tokio::time::sleep_until(cut + 7 * SECOND + SECOND * 3 / 4).await;
+    tokio::time::sleep(7 * SECOND + SECOND * 3 / 4).await;
     net.is_cut.store(false, Ordering::Relaxed);
     desk.shows("no card", 5 * SECOND, Look::has_no_card).await;
     desk.goes_on().await;
@@ -386,6 +432,27 @@ async fn new_pictures_come_and_an_old_one_says_so() {
     assert_eq!(view.ends().await, "closed");
     assert_eq!(show.ends().await, "closed");
     view.is_gone_within(SECOND).await;
+}
+
+#[tokio::test]
+async fn an_old_picture_says_so() {
+    if !is_on("an_old_picture_says_so") {
+        return;
+    }
+    let desk = Desk::new();
+    let (_show, mut view, net) = seen_on(&desk, "typing", straight).await;
+    desk.goes_on().await;
+    let looking = desk.look().expect("a view").letters();
+    net.is_cut.store(true, Ordering::Relaxed);
+    let old = desk
+        .shows("that it is old", 10 * SECOND, |look| {
+            look.has_card("silent")
+        })
+        .await;
+    assert_eq!(old.letters() + wide("looking"), looking + wide("not_here"));
+    // The ground of the letters was almost white.
+    assert!(old.at(700, 400) & 0xff < 0xc0, "{:x}", old.at(700, 400));
+    assert_eq!(view.ends().await, "silent");
 }
 
 #[tokio::test]
@@ -405,6 +472,7 @@ async fn full_screen_begins_and_ends_with_the_keys_or_by_the_desktop() {
     desk.shows("all of it", 5 * SECOND, |look| is(look, DISPLAY, true))
         .await;
     desk.key(TAB);
+    desk.key(TAB);
     desk.key(ENTER);
     tokio::time::sleep(SECOND / 2).await;
     desk.full(false);
@@ -412,6 +480,8 @@ async fn full_screen_begins_and_ends_with_the_keys_or_by_the_desktop() {
         .await;
     desk.key(ESCAPE);
     for by_the_desktop in [true, false, false] {
+        // The first button is for the size.
+        desk.key(TAB);
         desk.key(TAB);
         desk.key(ENTER);
         desk.shows("full screen", 5 * SECOND, |look| is(look, DISPLAY, true))
@@ -437,12 +507,16 @@ async fn nothing_comes_while_nobody_can_see_it() {
         return;
     }
     let desk = Desk::new();
-    let _both = seen_on(&desk, "typing", straight).await;
+    let (_show, view, _net) = seen_on(&desk, "typing", straight).await;
     let before = desk.goes_on().await;
     let start = Instant::now();
     let other = desk.cover();
     let covered = 3 * SECOND;
-    tokio::time::sleep(covered).await;
+    tokio::time::sleep(SECOND).await;
+    let one = spent(view.process.id().to_string());
+    tokio::time::sleep(covered - SECOND).await;
+    let waits = spent(view.process.id().to_string()) - one;
+    assert!(waits < 200.0, "it waits, and takes {waits} ms of 2000");
     desk.conn.destroy_window(other).expect("destroy");
     desk.conn.sync().expect("sync");
     let after = desk.goes_on().await;
@@ -462,6 +536,11 @@ async fn a_large_picture_can_be_dragged_and_a_minimised_view_gets_none() {
     let desk = Desk::new();
     let _both = seen_on(&desk, "typing", straight).await;
     desk.goes_on().await;
+    // Only dot for dot it is larger than the view.
+    desk.key(TAB);
+    desk.key(ENTER);
+    desk.shows("each dot", 5 * SECOND, |look| look.tile() == 64)
+        .await;
     let (view, place) = desk.view().expect("a view");
     let (x, y) = (place.x + 600, place.y + 400);
     let is_number = |look: &Look| (1..5000).contains(&look.number());
@@ -511,4 +590,149 @@ async fn a_display_that_is_off_has_a_card_until_it_is_on() {
     net.is_cut.store(false, Ordering::Relaxed);
     desk.shows("no card", 10 * SECOND, Look::has_no_card).await;
     desk.goes_on().await;
+}
+
+#[tokio::test]
+async fn a_large_screen_is_all_there_or_dot_for_dot() {
+    if !is_on("a_large_screen_is_all_there_or_dot_for_dot") {
+        return;
+    }
+    let desk = Desk::new();
+    let _both = seen_on(&desk, "typing", straight).await;
+    // The dots at the edge of a tile are mixed with those beside it.
+    let has = |look: &Look, wide: usize| (wide - 3..=wide).contains(&look.tile());
+    let is_whole = |look: &Look| (look.width, look.height) == VIEW && has(look, 48);
+    desk.shows("all of it", 5 * SECOND, is_whole).await;
+    desk.goes_on().await;
+
+    desk.key(TAB);
+    desk.key(ENTER);
+    let is_one = |look: &Look| (look.width, look.height) == VIEW && look.tile() == 64;
+    desk.shows("each dot", 5 * SECOND, is_one).await;
+    desk.goes_on().await;
+    desk.key(RIGHT);
+    // 60 further there are only four dots of the first tile.
+    let is_moved = |look: &Look| {
+        let [last, next] = [3, 4].map(|x| look.at(x, BAR + 10));
+        (1..5000).contains(&last) && last != next
+    };
+    desk.shows("a part of it", 5 * SECOND, is_moved).await;
+    desk.key(ENTER);
+    desk.shows("all of it again", 5 * SECOND, is_whole).await;
+
+    // While somebody looks, the view gets another size.
+    let view = desk.view().expect("a view").0;
+    for (width, height) in [(800, 498), (1600, 400), (1500, 1000)] {
+        let aux = ConfigureWindowAux::new()
+            .x(0)
+            .y(0)
+            .width(width)
+            .height(height);
+        desk.conn.configure_window(view, &aux).expect("ask");
+        desk.conn.sync().expect("sync");
+        let share = (f64::from(width) / 1920.0).min((f64::from(height) - 48.0) / 1080.0);
+        let wide = (64.0 * share) as i16;
+        let left = (f64::from(width) - 1920.0 * share) / 2.0;
+        let top = (f64::from(height) - 48.0 - 1080.0 * share) / 2.0;
+        let fits = |look: &Look| {
+            if u32::from(look.width) != width {
+                return false;
+            }
+            // The first tile begins where the picture does, and has its size.
+            let (y, middle) = (BAR + top as i16 + 10, left as i16 + wide / 2);
+            let number = look.at(middle, y);
+            let is_same = |x: &i16| look.at(*x, y) == number;
+            let count = (0..look.width as i16).filter(is_same).count() as i16;
+            (1..5000).contains(&number) && (wide - 4..=wide + 2).contains(&count)
+        };
+        desk.shows("the new size", 5 * SECOND, fits).await;
+    }
+}
+
+/// The words were made for 100 %, and the view goes to a screen with another scale.
+#[tokio::test]
+async fn the_bar_has_the_scale_of_its_screen() {
+    if !is_on("the_bar_has_the_scale_of_its_screen") {
+        return;
+    }
+    let desk = Desk::new();
+    desk.set_scale(150);
+    let _both = seen_on(&desk, "typing", straight).await;
+    let has = |look: &Look, bar: i16| look.at(2, bar - 1) == CORAL && look.at(2, bar) != CORAL;
+    desk.shows("150 %", 5 * SECOND, |look| has(look, 72)).await;
+    let view = desk.view().expect("a view").0;
+    let corner = ConfigureWindowAux::new().x(0).y(0);
+    for (percent, bar) in [(200, 96), (125, 60), (100, 48)] {
+        desk.set_scale(percent);
+        // From there on it can be seen whole, as it is never larger than the display.
+        desk.conn.configure_window(view, &corner).expect("ask");
+        desk.conn.sync().expect("sync");
+        let what = format!("{percent} %");
+        desk.shows(&what, 5 * SECOND, |look| has(look, bar)).await;
+    }
+    desk.goes_on().await;
+}
+
+/// The mouse of the other computer goes over the picture, and leaves nothing behind.
+#[tokio::test]
+async fn a_mouse_leaves_no_trace() {
+    if !is_on("a_mouse_leaves_no_trace") {
+        return;
+    }
+    let desk = Desk::new();
+    let _both = seen_on(&desk, "mouse", straight).await;
+    // Its shape has 18 x 18 dots here, all in one colour that is nowhere else.
+    let marks = |look: &Look| {
+        let all = (0..look.height as i16).flat_map(|y| (0..look.width as i16).map(move |x| (x, y)));
+        all.filter(|(x, y)| look.at(*x, *y) == 0x31_4159).count()
+    };
+    let one = 200..=24 * 24;
+    desk.shows("the mouse", 5 * SECOND, |look| one.contains(&marks(look)))
+        .await;
+    for _ in 0..10 {
+        tokio::time::sleep(SECOND / 5).await;
+        let marks = marks(&desk.look().expect("a view"));
+        assert!(marks <= 24 * 24, "{marks}");
+    }
+}
+
+/// Not a test: it says how much processor time the view takes for one second. `MADE_UP=mouse,typing LASTS=10 DESK=1920x1080
+/// FULL=1 MADE_UP_SIZE=3840x2160`, in a build with `--release` and `debug-assertions`.
+#[tokio::test]
+#[ignore = "takes as long as LASTS says"]
+async fn what_the_view_costs() {
+    let var = |name, other: &str| std::env::var(name).unwrap_or_else(|_| other.to_owned());
+    let lasts: f64 = var("LASTS", "10").parse().expect("a number");
+    let size = var("DESK", "2400x1400");
+    let (width, height) = size.split_once('x').expect("a size");
+    let size = [width, height].map(|side| side.parse().expect("a number"));
+    for moves in var("MADE_UP", "mouse").split(',') {
+        let desk = Desk::sized((size[0], size[1]));
+        let (_show, view, _net) = seen_on(&desk, moves, straight).await;
+        tokio::time::sleep(SECOND).await;
+        // So many steps to the button of the full screen.
+        if let Ok(steps) = std::env::var("FULL") {
+            (0..steps.parse().expect("a number")).for_each(|_: u32| desk.key(TAB));
+            desk.key(ENTER);
+            // Until the bar is gone.
+            tokio::time::sleep(4 * SECOND).await;
+        }
+        let look = desk.look().expect("a view");
+        let own = view.process.id();
+        // The first thread draws. Whatever else it takes is the network.
+        let all = || {
+            let first = format!("{own}/task/{own}");
+            [own.to_string(), first, desk.server.id().to_string()].map(spent)
+        };
+        let before = all();
+        tokio::time::sleep(Duration::from_secs_f64(lasts)).await;
+        let after = all();
+        let [own, first, display] = [0, 1, 2].map(|n| (after[n] - before[n]) / lasts);
+        println!(
+            "{moves} {}x{}: view {own:.1} ms/s ({first:.1} draw), display {display:.1} ms/s, {} KiB",
+            look.width,
+            look.height,
+            own_memory(&view)
+        );
+    }
 }

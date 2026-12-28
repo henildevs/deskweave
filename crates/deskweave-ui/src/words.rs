@@ -1169,8 +1169,9 @@ pub fn ended(
         }
         "stopped" => (format!("{it} does not show it any more"), ""),
         "locked" => (
-            format!("{it} is locked"),
-            "Unlock it there. Then you can look again.",
+            // Windows does not tell which of the two.
+            format!("{it} is locked, or asks for permission"),
+            "Unlock it or answer there. Then you can look again.",
         ),
         "busy" => (
             format!("{it} is busy"),
@@ -1183,12 +1184,16 @@ pub fn ended(
         ),
         "forbidden" => ("It was turned off here".into(), ITS_SCREEN_FIRST),
         "paused" => (concat!(name!(), " was off here").into(), CAN_LOOK_AGAIN),
+        "hidden" => ("Ended while it was hidden".into(), CAN_LOOK_AGAIN),
         "no_sign" => (
             format!(concat!(name!(), " is closed on {}"), it),
             "Open it there, then try again.",
         ),
         "nothing_to_show" => (format!("{it} cannot show its screen"), ""),
-        "no_view" => ("This computer cannot show the picture".into(), ""),
+        "no_view" => (
+            "This computer cannot show the picture".into(),
+            concat!("After an update, close ", name!(), " and open it again."),
+        ),
         "silent" => (
             format!("{it} does not answer"),
             "Look whether it is awake and in the same network.",
@@ -1236,7 +1241,7 @@ fn ask_again(seconds: Option<u64>) -> String {
 
 /// The sentences of the view, each with the line below it, by the names of the private line. All are drawn here, as only the
 /// app has the letters for every language.
-pub fn of_the_view(it: &str) -> [(&'static str, String, String); 10] {
+pub fn of_the_view(it: &str) -> [(&'static str, String, String); 11] {
     let it_is = seen(it);
     let within = if shown(readable(it)) == NO_NAME {
         "a device without a name".to_owned()
@@ -1246,6 +1251,8 @@ pub fn of_the_view(it: &str) -> [(&'static str, String, String); 10] {
     let line = |name, title: &str| (name, title.to_owned(), String::new());
     [
         line("name", &shown(readable(it))),
+        // Behind what has no room in the bar.
+        line("more", "…"),
         line("looking", "You are looking"),
         line("close", CLOSE),
         (
@@ -1477,5 +1484,23 @@ mod tests {
             };
             assert_eq!(desktop_will_ask(true, yes), *before, "{desktop} {language}");
         }
+    }
+
+    #[test]
+    fn the_view_has_whole_sentences() {
+        let all = of_the_view("");
+        let card = |name| {
+            let (_, title, line) = all.iter().find(|(it, ..)| *it == name).unwrap();
+            (title.as_str(), line.as_str())
+        };
+        let old = "This picture is old. It goes on by itself when a device without a name is back.";
+        // A name keeps its own direction between these two.
+        let title = "\u{2068}A device without a name\u{2069} does not answer";
+        assert_eq!(card("silent"), (title, old));
+        let asks = "The desktop of a device without a name is asking";
+        assert_eq!(
+            card("desktop_asks"),
+            (asks, "Somebody there has to answer.")
+        );
     }
 }

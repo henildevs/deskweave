@@ -227,6 +227,29 @@ impl Sentence {
     }
 }
 
+/// Whether the way is slow: by how long it holds up a picture, not by a number of Mbit/s.
+#[derive(Default)]
+struct Slow {
+    /// How long it held up this picture.
+    held: Duration,
+    /// Whether that was too long, for this one or for one before it.
+    is: bool,
+}
+
+impl Slow {
+    /// A new picture, that would need so long without any tile at half size.
+    fn begins(&mut self, takes: Duration) {
+        self.held = Duration::ZERO;
+        self.is &= takes > GOOD_TIME / 2;
+    }
+
+    fn held(&mut self, longer: Duration) -> bool {
+        self.held += longer;
+        self.is |= self.held > GOOD_TIME;
+        self.is
+    }
+}
+
 fn take_pictures(
     mut source: Box<dyn Source>,
     shared: &Shared,
@@ -242,9 +265,7 @@ fn take_pictures(
     let mut sentence = Sentence::default();
     // Something changed that could not be taken yet.
     let mut owed = false;
-    // How long the way held up this picture, and whether that was too long, for this one or for one before it.
-    let mut held = Duration::ZERO;
-    let mut is_slow = false;
+    let mut slow = Slow::default();
     let mut newest = Instant::now();
     loop {
         if coder.is_free() {
@@ -295,8 +316,8 @@ fn take_pictures(
                     continue;
                 }
                 Offer::Begun => {
-                    (owed, held) = (false, Duration::ZERO);
-                    is_slow &= shared.lock().0.takes(coder.expects()) > GOOD_TIME / 2;
+                    owed = false;
+                    slow.begins(shared.lock().0.takes(coder.expects()));
                 }
                 Offer::Later(at) => {
                     owed = true;
@@ -306,9 +327,7 @@ fn take_pictures(
             }
         }
         let (room, longer) = shared.room(false);
-        held += longer;
-        is_slow |= held > GOOD_TIME;
-        coder.soften(is_slow);
+        coder.soften(slow.held(longer));
         // There is one, as the picture is not out whole.
         let Some(part) = coder.part(room) else {
             continue;
@@ -382,7 +401,7 @@ async fn hear(
         } else {
             match tokio::time::timeout_at(until, read_from_view(connection, view)).await {
                 Ok(said) => said,
-                Err(_) => return End::Closed,
+                Err(_) => return End::Hidden,
             }
         };
         let said = match said {

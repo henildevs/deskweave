@@ -17,7 +17,7 @@ use crate::tiles::{Decoder, Frame, LARGEST_PART, Rect};
 use crate::way::{call, read_from_view};
 
 /// Runs a session, with `sender` at the other end. Gives why it ended, how many bytes of parts lay with the view at most
-/// if it takes nothing, and how many parts and news of the pointer there were.
+/// if it takes nothing, and how many parts, notes and news of the pointer there were.
 async fn against<F: Future<Output = ()>>(
     takes: bool,
     sender: impl FnOnce(Connection) -> F,
@@ -39,7 +39,7 @@ async fn against<F: Future<Output = ()>>(
         let (held, parts) = (held.clone(), parts.clone());
         let hoard = std::sync::Mutex::new(Vec::new());
         Arc::new(move |new| {
-            if let News::Pointer(..) = new {
+            if let News::Pointer(..) | News::Note(..) = new {
                 parts.fetch_add(1, Ordering::Relaxed);
             }
             if let News::Part(bytes, room) = new {
@@ -118,7 +118,7 @@ async fn a_flood_of_notes_or_of_lasting_streams_ends_the_session() {
     // They stay open: an end of a lasting stream would be a reason, too.
     let mut streams = Vec::new();
     // Once too often, and a place that is none.
-    for flood in [note.repeat(5), vec![0, 0, 0, 3, 2, 0, 0, 0]] {
+    for flood in [note.repeat(41), vec![0, 0, 0, 3, 2, 0, 0, 0]] {
         let sender = async |connection: Connection| {
             let mut stream = connection.open_uni().await.expect("a stream");
             stream.write_all(&flood).await.expect("it goes out");
@@ -136,20 +136,59 @@ async fn a_flood_of_notes_or_of_lasting_streams_ends_the_session() {
     assert_eq!(against(true, sender).await.0, End::Broken);
 }
 
-/// As after a few seconds without a network, while the mouse moves on the other computer.
+#[test]
+fn notes_may_come_for_hours() {
+    let start = Instant::now();
+    let mut notes = Notes::new(start);
+    // Four in a second are never too many, and neither are all of them at once after a pause.
+    for n in 0..40_000 {
+        let now = start + Duration::from_millis(250) * n;
+        assert!(!notes.are_too_many(now), "after {n}");
+    }
+    let later = start + Duration::from_secs(20_000);
+    assert!((0..NOTES).all(|_| !notes.are_too_many(later)));
+    assert!(notes.are_too_many(later + NOTES_WITHIN / 2));
+}
+
+/// As after a few seconds without a network, while the mouse moves on the other computer. What is said after it does not
+/// wait, and neither does the end.
 #[tokio::test]
-async fn too_many_places_at_once_come_later() {
-    let places = Pointer::Place(Some((1, 2))).write().repeat(500);
+async fn many_places_at_once_are_one_and_hold_up_nothing() {
+    let places = Pointer::Place(Some((1, 2))).write().repeat(5000);
+    let notes = [0, 0, 0, 1, 3, 1].repeat(20);
     let mut streams = Vec::new();
     let sender = async |connection: Connection| {
         let mut stream = connection.open_uni().await.expect("a stream");
-        stream.write_all(&places).await.expect("it goes out");
+        let all = [&places[..], &notes].concat();
+        stream.write_all(&all).await.expect("it goes out");
         streams.push(stream);
-        sleep(Duration::from_millis(1500)).await;
+        sleep(Duration::from_millis(700)).await;
         connection.close(End::Closed.number().into(), b"");
     };
+    // Nobody takes the place here, so the view hears of it only once.
     let (end, _, news) = against(true, sender).await;
-    assert_eq!((end, news), (End::Closed, 400));
+    assert_eq!((end, news), (End::Closed, 1 + 20));
+}
+
+#[test]
+fn only_the_newest_place_and_shape_are_there() {
+    let shape = |width| Shape {
+        width,
+        height: 1,
+        hot_x: 0,
+        hot_y: 0,
+        pixels: vec![0; width.into()],
+    };
+    let newest = Newest::default();
+    assert!(newest.put(Pointer::Shape(shape(1))));
+    for x in 0..100 {
+        assert!(!newest.put(Pointer::Place(Some((x, 5)))), "it knows");
+    }
+    assert!(!newest.put(Pointer::Shape(shape(2))));
+    assert_eq!(newest.take(), (Some(Some((99, 5))), Some(shape(2))));
+    assert_eq!(newest.take(), (None, None));
+    assert!(newest.put(Pointer::Place(None)), "it has to hear of it");
+    assert_eq!(newest.take(), (Some(None), None));
 }
 
 /// The view does not get round to it, as while it is moved on Windows. The sender goes on and on.

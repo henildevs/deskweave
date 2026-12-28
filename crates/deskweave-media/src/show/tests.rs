@@ -169,7 +169,7 @@ async fn a_hidden_view_gets_nothing() {
         assert_eq!(TAKEN.load(Ordering::Relaxed), before);
         let _ = connection.closed().await;
     };
-    assert_eq!(against(busy, view).await, End::Closed);
+    assert_eq!(against(busy, view).await, End::Hidden);
     let took = hidden.get().elapsed();
     assert!((29..33).contains(&took.as_secs()), "{took:?}");
 }
@@ -341,4 +341,56 @@ fn the_sentence_does_not_flicker() {
         (sentence.next(at(6002), false), sentence.ends_at()),
         (None, None)
     );
+}
+
+#[test]
+fn a_way_is_slow_until_a_picture_needs_far_less() {
+    let ms = Duration::from_millis;
+    let mut slow = Slow::default();
+    slow.begins(ms(5_000));
+    assert!(!slow.held(ms(200)), "what only might take long is not slow");
+    // All that one picture had to wait counts together.
+    assert!(slow.held(ms(51)));
+    // The next one waits for nothing, but only because it is at half size.
+    slow.begins(ms(126));
+    assert!(slow.held(ms(0)));
+    slow.begins(ms(124));
+    assert!(!slow.held(ms(249)));
+    // And what one waited does not count for the next.
+    slow.begins(ms(5_000));
+    assert!(!slow.held(ms(249)));
+}
+
+#[test]
+fn a_hidden_view_does_not_make_the_way_slow() {
+    let now = Instant::now();
+    let shared = Shared {
+        pace: Mutex::new((Pace::new(now, Duration::from_millis(1)), false)),
+        changed: Condvar::new(),
+    };
+    let hear = |after, said| {
+        thread::sleep(Duration::from_millis(after));
+        assert!(shared.hear(said).is_ok());
+    };
+    thread::scope(|scope| {
+        scope.spawn(|| hear(300, FromView::Seen(true)));
+        let (_, held) = shared.room(true);
+        assert!(shared.lock().1, "it waited for the view");
+        assert!(
+            held < Duration::from_millis(100),
+            "{held:?} of a hidden view"
+        );
+    });
+    // In sight, but with two pictures that it has not drawn.
+    for number in [1, 2] {
+        (shared.lock().0).sent(Instant::now(), number, number, 100, true);
+    }
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            hear(300, FromView::Got(1));
+            hear(0, FromView::Drawn(1));
+        });
+        let (_, held) = shared.room(true);
+        assert!(held > Duration::from_millis(200), "{held:?} of the way");
+    });
 }

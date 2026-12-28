@@ -21,6 +21,10 @@ pub enum End {
     Version,
     /// The screen that was seen is locked now.
     Locked,
+    /// Nobody could see the view for a while.
+    Hidden,
+    /// The app and this program do not fit, as after an update while the app was open. Only for the own service.
+    NoView,
 }
 
 impl End {
@@ -35,6 +39,8 @@ impl End {
         Self::Broken,
         Self::Version,
         Self::Locked,
+        Self::Hidden,
+        Self::NoView,
     ];
 
     pub fn word(self) -> &'static str {
@@ -57,7 +63,7 @@ impl End {
     /// What whoever is seen said.
     pub fn from_show(number: u64) -> Self {
         match Self::from_number(number) {
-            Self::Silent | Self::Refused | Self::Version => Self::Broken,
+            Self::Silent | Self::Refused | Self::Version | Self::NoView => Self::Broken,
             end => end,
         }
     }
@@ -86,6 +92,8 @@ mod tests {
             (End::Broken, "broken"),
             (End::Version, "version"),
             (End::Locked, "locked"),
+            (End::Hidden, "hidden"),
+            (End::NoView, "no_view"),
         ];
         assert_eq!(words.len(), End::ALL.len());
         for (end, word) in words {
@@ -100,7 +108,8 @@ mod tests {
         let from = |of: fn(u64) -> End| End::ALL.map(|end| of(end.number().into()));
         use End::*;
         let view = [
-            Closed, Closed, Broken, Broken, Closed, Broken, Broken, Broken, Broken, Broken,
+            Closed, Closed, Broken, Broken, Closed, Broken, Broken, Broken, Broken, Broken, Broken,
+            Broken,
         ];
         let show = [
             Closed,
@@ -113,6 +122,8 @@ mod tests {
             Broken,
             Broken,
             Locked,
+            Hidden,
+            Broken,
         ];
         assert_eq!((from(End::from_view), from(End::from_show)), (view, show));
     }
