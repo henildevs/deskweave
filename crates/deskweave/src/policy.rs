@@ -84,7 +84,7 @@ fn read(path: &Path, owner: u32) -> Result<Policy, String> {
     }
     // `{e:?}`: the message repeats parts of the file.
     let parsed: PolicyFile =
-        serde_json::from_str(&content).map_err(|e| format!("is not valid: {e:?}"))?;
+        serde_json::from_slice(content.as_bytes()).map_err(|e| format!("is not valid: {e:?}"))?;
     Ok(Policy::Off(parsed.off))
 }
 
@@ -122,7 +122,7 @@ mod tests {
         (tmp, path, me)
     }
 
-    fn write(path: &Path, content: &str) {
+    fn write(path: &Path, content: impl AsRef<[u8]>) {
         fs::write(path, content).expect("write");
         chmod(path, 0o644);
     }
@@ -205,6 +205,9 @@ mod tests {
             let shown: String = content.chars().take(40).collect();
             assert!(read(&path, me).is_err(), "content {shown}");
         }
+        write(&path, b"{\"off\": [\"\xff\"]}");
+        let error = read(&path, me).expect_err("no text");
+        assert_eq!(error, "cannot be read: stream did not contain valid UTF-8");
         fs::remove_file(&path).expect("remove");
         symlink("nowhere", &path).expect("link");
         assert!(read(&path, me).is_err(), "a dangling link");

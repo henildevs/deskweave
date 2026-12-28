@@ -928,7 +928,8 @@ fn without_a_first_picture_it_ends() {
     };
     let mut screen = open().expect("a capture");
     screen.film.session.Close().expect("closed");
-    while screen.film.pool.TryGetNextFrame().is_ok() {}
+    // One can be on its way.
+    screen.film.pool.Close().expect("closed");
     // A dark display does not end it, however long. The time begins when it is light.
     screen.watch.signal().dark(true);
     assert!(screen.news().expect("news").again.is_none());
