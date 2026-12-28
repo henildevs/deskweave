@@ -103,7 +103,7 @@ mod tests {
         }
     }
 
-    /// As it was with GNOME 46: the picture for the third buffer did not come.
+    /// This order was seen, and the picture for the third buffer did not come.
     #[test]
     fn who_gives_back_more_than_one_at_once_loses_one_later() {
         let mut ring = ring(5);
