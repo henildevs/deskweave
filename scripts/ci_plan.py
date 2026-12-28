@@ -70,7 +70,7 @@ RULES = [
     (r"scripts/interop-android\.sh$", {"android"}),
     (r"scripts/interop-common\.sh$", {"interop", "android"}),
     (r"scripts/kde-(desktop|screen)-test\.(sh|py)$", {"gnome"}),  # this job tries KDE, too
-    (r"scripts/(gnome-(desktop|screen)-test\.(sh|py)|(desktop|screen)_test\.py)$", {"gnome", "gnome-newest"}),
+    (r"scripts/(gnome-(desktop|screen)-test\.(sh|py)|(desktop|screen|look)_test\.py)$", {"gnome", "gnome-newest"}),
     (r"scripts/fedora\.sh$", {"gnome", "gnome-newest", "sway-newest"}),
     (r"scripts/newest-desktops\.sh$", {"gnome-newest", "sway-newest"}),
     (r"scripts/x11-lockers\.sh$", {"x11-lockers"}),
@@ -103,14 +103,15 @@ RULES = [
     # `windows` looks at their format, too.
     (r"crates/deskweave-media/src/capture/windows", {"windows"}),
     (r"crates/deskweave-media/src/capture/macos", {"lint", "features", "mac-media"}),
-    (r"crates/deskweave-media/", {"lint", "linux-tests", "features", "minimal", "mac-media", "windows"}),
+    (r"crates/deskweave-media/", {"lint", "linux-tests", "gnome", "features", "minimal", "mac-media", "windows"}),
     (r"crates/deskweave-ui/|vendor/", {"app", "windows-app", "mac-image"}),
     (r"crates/deskweave/(Cargo\.toml|build\.rs)$", ALL),
     (r"crates/deskweave/src/(bin/|login\.rs$)", SERVICE),
     # What else changes in the daemon cannot break the image: the full run after the merge tries it.
     (r"crates/deskweave/src/kvm/(edge_portal|macos|mac_drag|wayland|x)", SERVICE - {"mac-image"} - WINDOWS),
     (r"crates/deskweave/src/kvm/", SERVICE - {"mac-image"}),
-    (r"crates/deskweave/src/screen/", ALL - {"mac-image", "gnome"}),  # the tests of `deskweave-media` start it with this
+    # `look_test.py` tries it there with two real services.
+    (r"crates/deskweave/src/screen/", ALL - {"mac-image"}),
     (r"crates/deskweave/src/", SERVICE - {"mac-image", "gnome"}),
     (r"crates/deskweave/", DAEMON),
 ]
@@ -231,16 +232,17 @@ def self_test():
         "crates/deskweave/src/daemon.rs": SERVICE - {"mac-image", "gnome"}, "crates/deskweave/src/login.rs": SERVICE, "crates/deskweave/src/bin/macos.rs": SERVICE,
         "crates/deskweave-media/src/capture/x11/tests.rs": {"lint", "linux-tests", "minimal", "x11-lockers"},
         "crates/deskweave-media/src/capture/wayland.rs": {"lint", "linux-tests", "minimal", "sway-newest"},
-        "crates/deskweave/src/screen/start.rs": ALL - {"mac-image", "gnome"},
+        "crates/deskweave/src/screen/start.rs": ALL - {"mac-image"},
         "crates/deskweave-media/src/capture/macos.rs": {"lint", "features", "mac-media"},
         "crates/deskweave-media/src/capture/macos/canvas.m": {"lint", "features", "mac-media"},
-        "crates/deskweave-media/src/capture/portal/tests.rs": {"lint", "linux-tests", "minimal", "gnome", "gnome-newest"}, "scripts/kde-screen-test.py": {"gnome"},
+        "crates/deskweave-media/src/capture/portal/tests.rs": {"lint", "linux-tests", "minimal", "gnome", "gnome-newest"}, "scripts/kde-screen-test.py": {"gnome"}, "scripts/look_test.py": {"gnome", "gnome-newest"},
         "scripts/gnome-screen-test.py": {"gnome", "gnome-newest"}, "scripts/screen_test.py": {"gnome", "gnome-newest"},
         "crates/deskweave-media/src/capture/windows.rs": {"windows"}, "crates/deskweave-media/src/capture/windows/watch.rs": {"windows"},
-        "crates/deskweave-media/src/way.rs": {"lint", "linux-tests", "features", "minimal", "mac-media", "windows"},
+        "crates/deskweave-media/src/way.rs": {"lint", "linux-tests", "gnome", "features", "minimal", "mac-media", "windows"},
         "crates/deskweave-ui/src/lib.rs": {"app", "windows-app", "mac-image"},
         "crates/deskweave-ui/ui/app.slint": {"app", "windows-app", "mac-image"},
         "vendor/icu_segmenter_data/Cargo.toml": {"app", "windows-app", "mac-image"},
+        "crates/deskweave/src/screen/mod.rs": ALL - {"mac-image"},
         "crates/deskweave/src/README.md": SERVICE - {"mac-image", "gnome"}, "docs/x.rs": ALL, "something/new": ALL,
         "crates/deskweave/src/bin/x11.rs": SERVICE, "crates/deskweave-core/src/lib.rs": ALL,
         "rust-toolchain.toml": ALL, "Cargo.lock": ALL, "crates/deskweave/Cargo.toml": ALL, "crates/deskweave/build.rs": ALL, ".github/workflows/ci.yml": set(JOBS), "scripts/ci_plan.py": set(JOBS),

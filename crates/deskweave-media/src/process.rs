@@ -1,17 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! What holds for the whole process, before it does anything else.
+//! What holds for the whole process.
 
-/// Ends us with the service, and leaves nothing of the screen in a file if we crash.
+use crate::end::End;
+
+/// Before it does anything else. Ends us with the service, and leaves nothing of the screen in a file if we crash.
 #[cfg(target_os = "linux")]
 pub fn protect() {
-    // SAFETY: plain calls with numbers. The signal comes when the thread ends that started us, and in the service that
+    // SAFETY: a plain call with numbers. The signal comes when the thread ends that started us, and in the service that
     // is the main one.
-    unsafe {
-        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
-        libc::prctl(libc::PR_SET_DUMPABLE, 0);
-    }
+    unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) };
+    can_be_seen(false);
     no_core_dump();
+}
+
+/// Whether other programs of the same person may look into this one, and the system keeps its memory if it crashes. The
+/// portal has to see once who it is that asks, or it refuses.
+#[cfg(target_os = "linux")]
+pub fn can_be_seen(on: bool) {
+    // SAFETY: a plain call with numbers.
+    unsafe { libc::prctl(libc::PR_SET_DUMPABLE, libc::c_ulong::from(on)) };
 }
 
 #[cfg(target_os = "macos")]
@@ -51,4 +59,26 @@ fn no_core_dump() {
     };
     // SAFETY: `none` lives until the call returns.
     unsafe { libc::setrlimit(libc::RLIMIT_CORE, &raw const none) };
+}
+
+/// Once before the call, with `may_open`, and once when everything is open. Without it there is no picture.
+#[cfg(target_os = "linux")]
+pub fn fence(may_open: bool) -> Result<(), End> {
+    crate::fence::close(may_open).map_err(|e| {
+        log(&format!("no fence: {e}"));
+        End::Broken
+    })
+}
+
+/// Here there is none yet.
+#[cfg(not(target_os = "linux"))]
+pub fn fence(_may_open: bool) -> Result<(), End> {
+    Ok(())
+}
+
+/// To the log of the service, which hears it if somebody asked for that.
+pub fn log(why: &str) {
+    use std::io::Write as _;
+    // `eprintln` would end the program if nobody can hear it.
+    let _ = writeln!(std::io::stderr(), "screen: {why}");
 }

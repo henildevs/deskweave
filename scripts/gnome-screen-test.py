@@ -6,7 +6,8 @@ import subprocess
 import time
 
 from desktop_test import check, comes, run, start, wait
-from screen_test import begins, screen, without_pipewire
+from look_test import look as two_computers
+from screen_test import begins, pointer_before_a_pause, screen, without_pipewire
 
 gnome = importlib.import_module("gnome-desktop-test")
 js, windows = gnome.js, gnome.windows
@@ -83,12 +84,17 @@ def main():
                 covers = lambda: look.last("secret") != f"secret {80 * 50}"
                 check("the pointer moves in the picture", comes(lambda: covers() == is_over, 3), look.lines[-3:])
                 check("and does not come beside it", not look.has("pointer Some"))
+    if beside:
+        pointer_before_a_pause(look, move)
     look.gone()
 
+    def stop():
+        x, y, width, height = js("""(() => { const s = Main.panel.statusArea.screenSharing;
+            return [...s.get_transformed_position(), s.width, s.height]; })()""")
+        click(x + width / 2, y + height / 2)
+
     look = begins(token)
-    x, y, width, height = js("""(() => { const s = Main.panel.statusArea.screenSharing;
-        return [...s.get_transformed_position(), s.width, s.height]; })()""")
-    click(x + width / 2, y + height / 2)
+    stop()
     check("who stops it at the sign stops it", look.says("end Stopped"), look.lines[-3:])
     for scale, wanted in (1.25, 150), (1.0, 120):
         look = begins(token)
@@ -98,6 +104,7 @@ def main():
         look = begins(token)
         check(f"the next one has the scale {scale}", look.says(f"size Some((1280, 720, {wanted}))"), look.lines)
         look.gone()
+    two_computers(answer, rectangle, sign, stop, gnome.lock if gnome.VERSION >= 51 else None)
     without_pipewire(token, sign)
 
 

@@ -24,6 +24,8 @@ struct Desk {
     knows_no_token: bool,
     /// After so many looks at the lock it is there.
     locks_after: Option<usize>,
+    /// It gets locked while it asks. Nobody has answered then.
+    locks_at_start: bool,
     has_kwin: bool,
     /// The version of GNOME.
     shell: Option<&'static str>,
@@ -118,6 +120,10 @@ impl Desk {
             }
             "Start" => {
                 self.say("start");
+                if self.locks_at_start {
+                    let lock = signal(":1.3", "/a", SHIELD, "ActiveChanged", &true);
+                    return (nothing, Some(lock));
+                }
                 let size = Value::from((1280, 720));
                 let shown = Options::from([("size", size), ("mapping_id", "DP-1".into())]);
                 let mut results = Options::from([("streams", vec![(42_u32, shown)].into())]);
@@ -129,6 +135,10 @@ impl Desk {
                 let file = File::open("/dev/null").expect("a file");
                 let file = zvariant::Fd::from(OwnedFd::from(file));
                 (reply(&|reply| reply.build(&file)), None)
+            }
+            "Close" => {
+                self.say(format!("close {}", header.path().expect("a path")));
+                (nothing, None)
             }
             _ => (nothing, None),
         }
@@ -307,6 +317,20 @@ async fn nobody_is_asked_and_nothing_is_shown_while_it_is_locked() {
 }
 
 #[tokio::test]
+async fn a_lock_while_the_desktop_asks_takes_the_question_away() {
+    let desk = Desk {
+        locks_at_start: true,
+        ..Desk::default()
+    };
+    let begins = begins(desk, true, None);
+    let begun = tokio::time::timeout(std::time::Duration::from_secs(5), begins).await;
+    let (begun, log) = begun.expect("it does not wait for an answer");
+    assert_eq!(begun, Err("Locked".into()));
+    let close = format!("close {SESSION}");
+    assert_eq!(log[1..], ["Asks(true)", "start", &close, "Asks(false)"]);
+}
+
+#[tokio::test]
 async fn the_true_reason_comes_a_moment_after_the_end() {
     let closed = |from, path| signal(from, path, "org.freedesktop.portal.Session", "Closed", &());
     let ours = || closed(THEM, SESSION);
@@ -475,6 +499,59 @@ fn a_picture_that_is_fetched_too_late_comes_again() {
     pause();
     assert!(portal.pointer().is_ok());
     assert!(shared.lock().switch.is_wanted());
+}
+
+#[test]
+fn after_one_that_was_lost_or_will_be_all_is_new() {
+    let all = [Rect {
+        x: 0,
+        y: 0,
+        width: 9,
+        height: 5,
+    }];
+    for (is_one_lost, is_next_lost) in [(false, false), (true, false), (false, true)] {
+        let shared = Arc::new(Shared::new().expect("a bell"));
+        let mut portal = looks(&shared);
+        let mut now = Instant::now();
+        let mut comes = |is_one_lost, is_next_lost, now| {
+            let part = Rect { width: 1, ..all[0] };
+            let new = New {
+                is_one_lost,
+                is_next_lost,
+                ..New::black(0, SMALL, Some(vec![part]))
+            };
+            shared.lock().came(new, now);
+            portal.want_picture();
+            portal.grab().expect("a picture").1 == all
+        };
+        assert!(comes(false, false, now), "the first one");
+        assert_eq!(comes(is_one_lost, is_next_lost, now), is_one_lost);
+        // The desktop draws anew where the next one will be lost.
+        now += Duration::from_millis(300);
+        let tell = shared.lock().turn(false, now).tell;
+        assert_eq!(tell, is_next_lost.then_some(false));
+    }
+}
+
+#[test]
+fn after_a_pause_the_picture_is_old_and_the_place_of_the_pointer_is_not() {
+    let shared = Arc::new(Shared::new().expect("a bell"));
+    let mut portal = looks(&shared);
+    let mut new = New::black(0, SMALL, None);
+    new.pointer = Some(PointerNow {
+        place: Some((3, 2)),
+        shape: None,
+    });
+    let now = Instant::now();
+    shared.lock().came(new, now);
+    assert_eq!(
+        shared.lock().turn(false, now + NOBODY * 2).tell,
+        Some(false)
+    );
+    assert_eq!(shared.lock().done.len(), 1);
+    let news = portal.news().expect("news");
+    assert_eq!((news.picture, news.pointer), (false, true));
+    assert_eq!(portal.pointer().expect("it").place, Some((3, 2)));
 }
 
 #[test]
