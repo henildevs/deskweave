@@ -642,9 +642,17 @@ async fn when_macos_locks_everybody_hears_it() {
         .status();
     assert!(asked.expect("python3").success());
     let asked = Instant::now();
-    // Nothing may leave from the first "locked" on, some 0.3 s before that is an end.
-    while !screen.is_hidden().expect("hidden, before it ends") {
+    // Nothing may leave from the first "locked" on, some 0.3 s before that is an end. Only a machine that was too slow to
+    // look in between finds the end.
+    let mut looked = Instant::now();
+    loop {
+        match screen.is_hidden() {
+            Ok(true) => break,
+            Err(Why::Locked) if looked.elapsed() > SECOND / 4 => break,
+            is => assert_eq!(is, Ok(false)),
+        }
         assert!(asked.elapsed() < 5 * SECOND, "macOS does not lock");
+        looked = Instant::now();
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     let locked = Instant::now();
