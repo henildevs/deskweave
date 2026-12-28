@@ -138,19 +138,22 @@ pub enum Screen {
 impl Screen {
     /// Waits as long as the person takes to answer, where the desktop asks.
     pub fn open(ask: Ask) -> Result<Self, NotOpen> {
-        // On Wayland there is mostly an X11 as well, for old programs. It shows nothing else.
-        if std::env::var_os("WAYLAND_DISPLAY").is_none_or(|name| name.is_empty()) {
-            let x11 = x11::X11::open().map_err(|NotThere(why)| why)?;
-            return Ok(Self::X11(x11));
-        }
-        match wayland::Wayland::open() {
-            Ok(wayland) => Ok(Self::Wayland(wayland)),
+        match Self::open_unasked() {
             // GNOME and KDE.
             Err(NotThere(why)) if why == wayland::LETS_NOBODY => {
                 portal::Portal::open(ask).map(Self::Portal)
             }
-            Err(NotThere(why)) => Err(why.into()),
+            other => other.map_err(|NotThere(why)| why.into()),
         }
+    }
+
+    /// Only where the desktop asks nobody.
+    pub fn open_unasked() -> Result<Self, NotThere> {
+        // On Wayland there is mostly an X11 as well, for old programs. It shows nothing else.
+        if std::env::var_os("WAYLAND_DISPLAY").is_none_or(|name| name.is_empty()) {
+            return x11::X11::open().map(Self::X11);
+        }
+        wayland::Wayland::open().map(Self::Wayland)
     }
 
     /// The next picture could go out now. X11 makes it only when it is fetched, so there is nothing to ask for.

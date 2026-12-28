@@ -279,14 +279,47 @@ fn it_is_not_tried_again_until_something_new_comes() {
         desk.asked(ms + 560);
         assert_eq!(desk.turn(ms + 900), (None, None));
     }
-    // After a pause of who looks all begins anew.
-    desk.picture(10_000);
-    assert_eq!(desk.turn(11_000), (OFF, None));
-    desk.asked(12_000);
-    desk.on_again(12_000, 12_500);
-    desk.picture(12_010);
-    desk.asked(12_010);
-    assert_eq!(desk.turn(12_010), (None, Some(12_260)));
+}
+
+/// What comes and is fetched at `ms` and after that has both tries.
+fn has_two_tries(desk: &mut Desk, mut ms: u64) {
+    for tell in [OFF, OFF, None] {
+        assert!(desk.picture(ms));
+        desk.asked(ms);
+        ms += 250;
+        assert_eq!(desk.turn(ms).0, tell);
+        if tell.is_some() {
+            desk.on_again(ms, ms + 500);
+        }
+    }
+}
+
+#[test]
+fn after_a_pause_it_is_tried_again() {
+    let mut desk = Desk::at_rest();
+    desk.is_next_lost = true;
+    desk.came(false, true, 100);
+    assert_eq!(desk.turn(350), (OFF, None));
+    desk.on_again(350, 850);
+    // That one was missing for sure, and is no try.
+    has_two_tries(&mut desk, 360);
+    // The answer to the second one is there. Something new comes for the pointer, and nobody fetches it.
+    desk.switch.has_news(desk.at(2000));
+    desk.has_news = true;
+    assert_eq!(desk.turn(3000), (OFF, None));
+    desk.asked(4000);
+    desk.on_again(4000, 4500);
+    has_two_tries(&mut desk, 4010);
+}
+
+#[test]
+fn who_asks_is_there_for_another_second() {
+    let mut desk = Desk::at_rest();
+    desk.picture(100);
+    // For the pointer, say. The picture stays where it is.
+    desk.switch.asked(desk.at(900));
+    assert_eq!(desk.turn(1500), (None, Some(1900)));
+    assert_eq!(desk.turn(1900), (OFF, None));
 }
 
 #[test]
