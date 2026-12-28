@@ -17,6 +17,10 @@ WORDS = ["name", "looking", "close", "silent", "slow", "weak", "desktop_asks", "
 PINK = bytes([0x80, 0, 0xff])  # that of the rectangle
 
 
+def words():
+    return {name: {"width": 8, "height": 8, "dots": "/" * 43 + "="} for name in WORDS}
+
+
 class App:
     """The line of the app of one computer. While `watch` lives, its app is open."""
 
@@ -110,20 +114,25 @@ class Pair:
         """Looks. `ours`: the answer in Weave, `None` if nothing asks. `desktop`: how to answer that. Gives the seconds from the
         last answer to the picture."""
         wait("rest", lambda: self.a.screen()["now"] is None and self.b.screen()["now"] is None)
-        words = {name: {"width": 8, "height": 8, "dots": "/" * 43 + "="} for name in WORDS}
-        since = time.monotonic()
-        self.b.screen(do="ask", id=self.at_view, scale=1.0, words=words)
+        since, before = time.monotonic(), self.was_asked()
+        self.b.screen(do="ask", id=self.at_view, scale=1.0, words=words())
         if ours:
             wait("question", lambda: self.a.stage() == "question")
             number = self.a.screen()["now"]["number"]
             self.a.screen(do="shown", id=self.at_shown, number=number)
             time.sleep(0.7)
+            check("before the yes nothing of ours can ask the desktop", self.was_asked() == before and not self.shown.media())
             since = time.monotonic()
             self.a.screen(do=ours, id=self.at_shown, number=number)
         if desktop:
+            # The service holds the mouse of the other computers for so long.
+            wait("the word that the desktop asks", lambda: self.was_asked() == before + 1)
             desktop()
             since = time.monotonic()
         return since
+
+    def was_asked(self):
+        return lines("Shown", "screen: the desktop asks: true")
 
     def has(self, word):
         """For whoever answers."""
@@ -218,5 +227,16 @@ def look(answer, rectangle, sign, stop, lock):
     both.look("always", lambda: answer(both, False))
     both.over("permission", sign)
     check("a no to the desktop is a no here", comes(lambda: both.token() is None, 2))
+    # Nobody says yes in Weave: whoever looks has gone, or the answer is no.
+    for goes in True, False:
+        again()
+        before = both.was_asked()
+        if goes:
+            both.b.screen(do="ask", id=both.at_view, scale=1.0, words=words())
+            wait("question", lambda: both.a.stage() == "question")
+            both.b.screen(do="close", id=both.at_view, number=both.b.screen()["now"]["number"])
+        else:
+            both.look("no")
+        check("without a yes in Weave the desktop asks nobody", not comes(lambda: both.shown.media() or both.was_asked() > before, 2))
     for name in "Shown", "View":
         check("no token is in the log", not any(token and lines(name, token) for token in tokens))

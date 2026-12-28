@@ -7,7 +7,7 @@ import time
 
 from desktop_test import check, comes, run, start, wait
 from look_test import look as two_computers
-from screen_test import begins, screen, without_pipewire
+from screen_test import begins, pointer_before_a_pause, screen, without_pipewire
 
 gnome = importlib.import_module("gnome-desktop-test")
 js, windows = gnome.js, gnome.windows
@@ -84,6 +84,8 @@ def main():
                 covers = lambda: look.last("secret") != f"secret {80 * 50}"
                 check("the pointer moves in the picture", comes(lambda: covers() == is_over, 3), look.lines[-3:])
                 check("and does not come beside it", not look.has("pointer Some"))
+    if beside:
+        pointer_before_a_pause(look, move)
     look.gone()
 
     def stop():

@@ -58,6 +58,16 @@ def begins(token):
     return look
 
 
+def pointer_before_a_pause(look, move):
+    """It moves, and after that nobody looks for longer than a second."""
+    for place in (700, 400), (760, 440):
+        look.order("wait 1500")
+        time.sleep(0.3)
+        move(*place)
+        check("where the pointer went before a pause is told after it",
+              comes(lambda: look.last("pointer") == f"pointer Some({place})", 4), look.lines[-3:])
+
+
 def screen(answer, rectangle, sign, lock, rounds, beside=True):
     """`answer` waits for the question of the desktop and says yes or no to it. Without `beside` the desktop draws the pointer into the
     picture. Gives the token."""
