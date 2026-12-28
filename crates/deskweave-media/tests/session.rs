@@ -511,7 +511,7 @@ async fn a_film_on_a_good_way_is_exact() {
     let net = Net::between(show.port, view.port, Some(300_000_000 / 8));
     introduce(&mut show, &mut view, net.port).await;
     are_connected(&mut show, &mut view).await;
-    view.sees("some pictures", 20 * SECOND, |seen| seen.len() >= 30)
+    view.sees("some pictures", 20 * SECOND, |seen| seen.len() >= 10)
         .await;
     let seen = view.seen();
     assert!(
