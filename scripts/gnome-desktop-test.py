@@ -440,8 +440,9 @@ def two_screens(far):
         far.push(20, lambda: not driving("B"))
 
 
-def main():
-    global mouse, VERSION
+def desktop():
+    """Starts GNOME, and gives what the programs in it need."""
+    global VERSION
     subprocess.run(["gsettings", "set", "org.gnome.desktop.input-sources", "sources",
                     "[('xkb', 'us'), ('xkb', 'de'), ('xkb', 'fr'), ('xkb', 'pl')]"], check=True)
     os.environ["MALLOC_PERTURB_"] = "165"  # a mistake with memory shows at once, and not only sometimes
@@ -470,6 +471,12 @@ def main():
     env["WAYLAND_DISPLAY"] = "wayland-try"
     subprocess.run(["dbus-update-activation-environment", "XDG_CURRENT_DESKTOP=GNOME", "XDG_SESSION_TYPE=wayland",
                     *(f"{k}={v}" for k, v in env.items())], check=True)
+    return env
+
+
+def main():
+    global mouse
+    env = desktop()
     # XWayland runs only while a program uses it. The clipboard does that in a real session, and is off here.
     start("x11", [sys.executable, __file__, "window", "x11"], **env, GDK_BACKEND="x11")
     start("window", [sys.executable, __file__, "window", "window"], **env, GDK_BACKEND="wayland")
@@ -541,4 +548,5 @@ def main():
     check("the strip was not given up", not lines("A", "does not say whether a window"))
 
 
-run(main)
+if __name__ == "__main__":
+    run(main)

@@ -17,10 +17,15 @@ mod system {
     use std::os::fd::{AsFd as _, AsRawFd as _};
     use std::time::Duration;
 
-    use deskweave_media::capture::Screen;
+    use deskweave_media::capture::{Ask, Screen};
 
     pub fn open() -> Screen {
-        Screen::open().expect("a display")
+        let ask = Ask {
+            always: false,
+            token: None,
+            tell: Box::new(|_| {}),
+        };
+        Screen::open(ask).expect("a display")
     }
 
     /// The processor time of this program so far.

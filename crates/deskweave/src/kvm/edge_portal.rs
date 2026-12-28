@@ -5,7 +5,7 @@
 //! brings the input. Both are read in [`Portal::next`] only. It can be dropped at any time: what goes
 //! on lies in the struct.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -21,11 +21,16 @@ use zbus::Message;
 use zbus::export::futures_core::Stream;
 use zbus::export::serde::Serialize;
 use zbus::message::Type;
-use zbus::zvariant::{self, DynamicType, OwnedObjectPath, OwnedValue, Value};
+use zbus::zvariant::{self, DynamicType, OwnedObjectPath, Value};
 
-use super::again::{
-    End, LOCKED, LOCKS, SAVER, SAVER_PATH, SHIELD, SHIELD_PATH, ask_lock, is_locked, was_locked,
+use deskweave_core::portal::{BROKEN_OFF, Refused, response, serial};
+pub(super) use deskweave_core::portal::{
+    CALL, GNOME, KDE, Options, PATH, PORTAL_ENDED, Results, SAVER, SAVER_PATH, SHIELD, SHIELD_PATH,
+    SILENT, START, answer, ask, ask_lock, call, create_session, find_portal, is_from, is_locked,
+    portal_version, read, session_in, take, text, watch_name,
 };
+
+use super::again::{End, LOCKED, LOCKS, was_locked};
 use super::crossing::{desktop, entry_point, in_top_corner, outer_edges, position};
 use super::lane::{EventKind, ScrollAxis};
 use super::receiver::{Edge, ScreenRect};
@@ -35,8 +40,6 @@ use crate::dbus::{self, BUS_NAME, Problem};
 use crate::features::Reason;
 use crate::task::{spawn, wait_deadline};
 
-/// For each question that needs no answer of the user. The first one may have to start the portal.
-pub(super) const CALL: Duration = Duration::from_secs(10);
 /// For all that the pointer waits for: giving the input back, and what the portal says about a
 /// capture that has begun already. After that the socket is dropped, and home has the input again.
 pub(super) const RELEASE: Duration = Duration::from_secs(1);
@@ -45,29 +48,17 @@ const TRIES: u32 = 5;
 const AGAIN: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 2000 });
 /// So long after the first sign of a hand it has moved the mouse onto a screen that is there. See [`Wait`].
 const MOVES: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 10_000 });
-/// So long the desktop's own part of the portal may take to start. If it has not, the portal says why.
-pub(super) const START: Duration = Duration::from_secs(2);
-const PORTAL: &str = "org.freedesktop.portal.Desktop";
-pub(super) const PATH: &str = "/org/freedesktop/portal/desktop";
 const CAPTURE: &str = "org.freedesktop.portal.InputCapture";
 /// Of GNOME. It says when somebody uses the mouse or the keyboard, and needs no permission.
 const IDLE: &str = "org.gnome.Mutter.IdleMonitor";
 const IDLE_PATH: &str = "/org/gnome/Mutter/IdleMonitor/Core";
-/// The part of the portal that is the desktop's own.
-pub(super) const GNOME: &str = "org.freedesktop.impl.portal.desktop.gnome";
-pub(super) const KDE: &str = "org.freedesktop.impl.portal.desktop.kde";
 
 const SCREENS: &str = "org.gnome.Mutter.DisplayConfig";
 const SCREENS_PATH: &str = "/org/gnome/Mutter/DisplayConfig";
 
-pub(super) const PORTAL_ENDED: &str = "the portal of the desktop ended";
-const BROKEN_OFF: &str = "the desktop has not let it, or broke off its question";
-pub(super) const SILENT: &str = "the desktop does not answer";
 /// On GNOME 46 to 48 the input does not come back if GNOME's part of the portal hangs.
 pub const STUCK: &str = "the desktop does not take the mouse back; if it does not come back by itself, press Super+Shift+Escape";
 
-pub(super) type Options<'a> = HashMap<&'a str, Value<'a>>;
-pub(super) type Results = HashMap<String, OwnedValue>;
 /// From here to there, both included.
 type Line = (i32, i32, i32, i32);
 
@@ -153,84 +144,6 @@ pub struct Portal {
     ready: VecDeque<Told>,
 }
 
-pub(super) fn call(
-    to: &str,
-    path: &str,
-    interface: &str,
-    method: &str,
-    body: &(impl Serialize + DynamicType),
-) -> Message {
-    let build = || {
-        let message = Message::method_call(path, method)?;
-        message.destination(to)?.interface(interface)?.build(body)
-    };
-    build().expect("the names are right, and it is short")
-}
-
-pub(super) fn text(e: impl std::fmt::Display) -> String {
-    e.to_string()
-}
-
-fn serial(message: &Message) -> u32 {
-    message.primary_header().serial_num().get()
-}
-
-/// Whether the portal has ended, or its part that is the desktop's own if that is watched. Both are started on demand, so
-/// they may also begin only now.
-fn has_ended(message: &Message) -> bool {
-    let header = message.header();
-    let changed = header.member().is_some_and(|m| m == "NameOwnerChanged");
-    let body = message.body();
-    let names = body.deserialize::<(&str, &str, &str)>();
-    is_from(message, BUS_NAME)
-        && changed
-        && names.is_ok_and(|(name, old, _)| [PORTAL, GNOME, KDE].contains(&name) && !old.is_empty())
-}
-
-pub(super) async fn read(bus: &mut dbus::Connection) -> Result<Message, String> {
-    let message = dbus::next(bus).await?;
-    match has_ended(&message) {
-        true => Err(PORTAL_ENDED.into()),
-        false => Ok(message),
-    }
-}
-
-pub(super) fn is_from(message: &Message, name: &str) -> bool {
-    message
-        .header()
-        .sender()
-        .is_some_and(|s| s.as_str() == name)
-}
-
-/// The reply to a call. If it went to the bus or to one program, nobody else can answer it.
-pub(super) async fn ask(
-    bus: &mut dbus::Connection,
-    message: &Message,
-    limit: Duration,
-) -> Result<Message, String> {
-    let to = message.header().destination().map(ToString::to_string);
-    let to = to.filter(|to| to == BUS_NAME || to.starts_with(':'));
-    let reply = async {
-        dbus::send(&bus.to, message).await?;
-        loop {
-            let reply = read(bus).await?;
-            // The bus itself answers for a program that is gone.
-            let from_it = |to| is_from(&reply, to) || is_from(&reply, BUS_NAME);
-            if to.as_deref().is_some_and(|to| !from_it(to)) {
-                continue;
-            }
-            let header = reply.header();
-            if header.reply_serial().map(std::num::NonZero::get) == Some(serial(message)) {
-                return match header.error_name() {
-                    Some(name) => Err(format!("the desktop refused: {name}")),
-                    None => Ok(reply.clone()),
-                };
-            }
-        }
-    };
-    timeout(limit, reply).await.unwrap_or(Err(SILENT.into()))
-}
-
 /// See [`Portal::scales`], from GNOME's answer: a number, what is plugged in, the screens, and more. GNOME 46 counts its
 /// desktop in real pixels, and so the steps, too ("physical", 2). Newer ones count both scaled ("logical", 1).
 /// Read bit by bit: a type for all of it would cost 70 KB.
@@ -261,21 +174,6 @@ fn scales(message: &Message) -> Option<Vec<((i32, i32), f64)>> {
         }
     };
     screens.iter().map(screen).collect()
-}
-
-/// What a request has brought, if this is the answer to it. `Err`: 1 when the user said no, 2 when it ended in another way.
-fn response(message: &Message, request: &str) -> Option<Result<Results, u32>> {
-    let header = message.header();
-    let ours = header.path().is_some_and(|p| p.ends_with(request));
-    if !ours || header.member().is_none_or(|m| m != "Response") {
-        return None;
-    }
-    let (code, results) = message.body().deserialize::<(u32, Results)>().ok()?;
-    Some(if code == 0 { Ok(results) } else { Err(code) })
-}
-
-pub(super) fn take<T: TryFrom<Value<'static>>>(results: &mut Results, name: &str) -> Option<T> {
-    T::try_from(results.remove(name)?.into()).ok()
 }
 
 /// The major version of GNOME. One that is newer than all that were tried is taken for the newest one. `None`: another
@@ -369,72 +267,13 @@ fn distance((x1, y1, x2, y2): Line, (x, y): (f64, f64)) -> f64 {
     dx.hypot(dy)
 }
 
-/// The bus says from now on who has this name.
-pub(super) async fn watch_name(bus: &mut dbus::Connection, name: &str) -> Result<(), String> {
-    let rule = format!("type='signal',sender='{BUS_NAME}',member='NameOwnerChanged',arg0='{name}'");
-    let watch = dbus::to_bus("AddMatch", &rule).map_err(text)?;
-    ask(bus, &watch, CALL).await.map(drop)
-}
-
-/// Starts the portal if it does not run, and gives its name on the bus. [`read`] tells from then on that it ended.
-pub(super) async fn find_portal(bus: &mut dbus::Connection) -> Result<String, Reason> {
-    watch_name(bus, PORTAL).await?;
-    let start = dbus::to_bus("StartServiceByName", &(PORTAL, 0_u32)).map_err(text)?;
-    ask(bus, &start, CALL).await?;
-    let owner = dbus::to_bus("GetNameOwner", &PORTAL).map_err(text)?;
-    let owner = ask(bus, &owner, CALL).await?.body();
-    Ok(owner.deserialize().map_err(text)?)
-}
-
-/// What the portal says to a request. Without a limit where the user is asked.
-pub(super) async fn answer(
-    bus: &mut dbus::Connection,
-    portal: &str,
-    request: &str,
-    limit: Option<Duration>,
-) -> Result<Results, Reason> {
-    let answer = async {
-        loop {
-            let message = read(bus).await?;
-            if is_from(&message, portal)
-                && let Some(answer) = response(&message, request)
-            {
-                let refused = |code| match code {
-                    2 => Reason::new("portal_refused", BROKEN_OFF),
-                    _ => Reason::new("portal_refused", "the desktop or the user said no"),
-                };
-                return answer.map_err(refused);
-            }
+impl From<Refused> for Reason {
+    fn from(refused: Refused) -> Self {
+        match refused {
+            Refused::Else(text) => text.into(),
+            no => Self::new("portal_refused", no.to_string()),
         }
-    };
-    match limit {
-        Some(limit) => timeout(limit, answer).await.unwrap_or(Err(SILENT.into())),
-        None => answer.await,
     }
-}
-
-/// A text by the specification, and so `RemoteDesktop` sends it. `InputCapture` sends a path.
-pub(super) fn session_in(created: &mut Results) -> Result<OwnedObjectPath, Reason> {
-    let session = created.remove("session_handle").map(Value::from);
-    let session = match session {
-        Some(Value::ObjectPath(path)) => Some(path.into()),
-        Some(Value::Str(text)) => OwnedObjectPath::try_from(text.as_str()).ok(),
-        _ => None,
-    };
-    Ok(session.ok_or("the desktop gave no session")?)
-}
-
-/// The version of this part of the portal. 0: it does not say.
-pub(super) async fn portal_version(
-    bus: &mut dbus::Connection,
-    portal: &str,
-    interface: &str,
-) -> Result<u32, String> {
-    let get = ("org.freedesktop.DBus.Properties", "Get");
-    let version = call(portal, PATH, get.0, get.1, &(interface, "version"));
-    let version = ask(bus, &version, CALL).await?.body();
-    let version = version.deserialize::<Value>().map(u32::try_from);
-    Ok(version.map_or(0, |v| v.unwrap_or(0)))
 }
 
 type Connected = (ei::Context, reis::event::Connection, EiConvertEventStream);
@@ -1316,6 +1155,8 @@ pub(super) mod tests {
     use zbus::connection::Builder;
     use zbus::zvariant::ObjectPath;
 
+    use deskweave_core::portal::PORTAL;
+
     use super::*;
     use crate::task::spawn;
 
@@ -1663,7 +1504,7 @@ pub(super) mod tests {
                         Results::new(),
                     );
                     let plugged = vec![(name(), vec![hz], Results::new())];
-                    let mode = OwnedValue::try_from(Value::from(mode)).expect("a number");
+                    let mode = zvariant::OwnedValue::try_from(Value::from(mode)).expect("a number");
                     let state: State = (
                         7,
                         plugged,
@@ -3192,23 +3033,6 @@ pub(super) mod tests {
             portal.step.as_mut().expect("a step").3 = Instant::now();
             assert_eq!(soon(portal.next()).await, Err(SILENT.into()));
         });
-    }
-
-    #[tokio::test]
-    async fn a_call_with_far_too_long_an_answer_ends_with_an_error() {
-        let (mut connection, mut bus) = dbus::tests::greeted().await;
-        let call = dbus::to_bus("GetId", &()).expect("a call");
-        let answer = Message::method_return(&call.header()).expect("an answer");
-        let answer = answer.sender(BUS_NAME).expect("a sender");
-        let answer = answer.build(&"x".repeat(2_000_000)).expect("build");
-        let bus = tokio::io::AsyncWriteExt::write_all(&mut bus, answer.data());
-        // It does not wait until its time is over.
-        let asked = ask(&mut connection, &call, Duration::from_secs(600));
-        let both = async { tokio::join!(asked, bus) };
-        let (asked, sent) = timeout(dbus::TIMEOUT, both).await.expect("an end");
-        sent.expect("write");
-        let refused = "the desktop refused: org.freedesktop.DBus.Error.LimitsExceeded";
-        assert_eq!(asked.map(|_| ()), Err(refused.to_owned()));
     }
 
     #[test]

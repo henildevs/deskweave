@@ -5,6 +5,14 @@
 #[cfg(target_os = "linux")]
 mod memory;
 #[cfg(target_os = "linux")]
+mod pipewire;
+#[cfg(target_os = "linux")]
+mod pod;
+#[cfg(target_os = "linux")]
+pub mod portal;
+#[cfg(target_os = "linux")]
+mod ring;
+#[cfg(target_os = "linux")]
 pub mod wayland;
 #[cfg(windows)]
 pub mod windows;
@@ -25,23 +33,65 @@ pub const LARGEST_POINTER: u16 = 384;
 #[derive(Debug)]
 pub struct NotThere(pub String);
 
+/// What the desktop does while the capture begins.
+#[derive(PartialEq, Eq)]
+pub enum Told {
+    /// It may ask the person now, or has its answer.
+    Asks(bool),
+    /// For the next time, in place of the old one, so that it does not ask again. An empty one: there is none.
+    /// Whoever has it can see the screen, so it is a secret.
+    Token(String),
+    /// The capture is over. The next `news()` says the same, but whoever fetches the pictures may be waiting for something else.
+    /// Not each desktop tells it.
+    Ended(End),
+}
+
+/// Without the token, so that it gets into no log.
+impl std::fmt::Debug for Told {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Asks(asks) => f.debug_tuple("Asks").field(asks).finish(),
+            Self::Token(_) => f.write_str("Token"),
+            Self::Ended(end) => f.debug_tuple("Ended").field(end).finish(),
+        }
+    }
+}
+
+/// How the capture begins on a desktop that asks the person itself.
+pub struct Ask {
+    /// The person has allowed it once and for all.
+    pub always: bool,
+    /// The last one that came as [`Told::Token`].
+    pub token: Option<String>,
+    /// Called in the thread of the capture. That one ends with the [`Screen`], so it cannot be dropped in there.
+    pub tell: Box<dyn FnMut(Told) + Send>,
+}
+
 /// Why there is no capture.
-#[cfg(windows)]
 #[derive(Debug)]
 pub enum NotOpen {
-    /// The screen is locked.
+    /// The person said no to the desktop.
+    SaidNo,
+    /// The screen is locked, and nobody was asked.
     Locked,
     /// The text is for the log.
     NotThere(String),
 }
 
+impl<T: Into<String>> From<T> for NotOpen {
+    fn from(text: T) -> Self {
+        Self::NotThere(text.into())
+    }
+}
+
 /// The capture is over.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum End {
-    /// The screen was locked, or the person there went away from this desktop in another way.
-    #[cfg(windows)]
+    /// The person stopped it in the desktop.
+    Stopped,
+    /// The screen was locked. On Windows also: the person there went away from this desktop in another way.
     Locked,
-    /// The display that is shown was taken away.
+    /// The display that is shown was taken away or switched off. On GNOME this is also any other change of the displays.
     Gone,
     /// The connection ended. The text is for the log.
     Broken(String),
@@ -83,22 +133,37 @@ pub struct Shape {
 pub enum Screen {
     X11(x11::X11),
     Wayland(wayland::Wayland),
+    Portal(portal::Portal),
 }
 
 #[cfg(target_os = "linux")]
 impl Screen {
-    pub fn open() -> Result<Self, NotThere> {
-        // On Wayland there is mostly an X11 as well, for old programs. It shows nothing else.
-        if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|name| !name.is_empty()) {
-            return wayland::Wayland::open().map(Self::Wayland);
+    /// Waits as long as the person takes to answer, where the desktop asks.
+    pub fn open(ask: Ask) -> Result<Self, NotOpen> {
+        match Self::open_unasked() {
+            // GNOME and KDE.
+            Err(NotThere(why)) if why == wayland::LETS_NOBODY => {
+                portal::Portal::open(ask).map(Self::Portal)
+            }
+            other => other.map_err(|NotThere(why)| why.into()),
         }
-        x11::X11::open().map(Self::X11)
+    }
+
+    /// Only where the desktop asks nobody.
+    pub fn open_unasked() -> Result<Self, NotThere> {
+        // On Wayland there is mostly an X11 as well, for old programs. It shows nothing else.
+        if std::env::var_os("WAYLAND_DISPLAY").is_none_or(|name| name.is_empty()) {
+            return x11::X11::open().map(Self::X11);
+        }
+        wayland::Wayland::open().map(Self::Wayland)
     }
 
     /// The next picture could go out now. X11 makes it only when it is fetched, so there is nothing to ask for.
     pub fn want_picture(&mut self) {
-        if let Self::Wayland(wayland) = self {
-            wayland.want_picture();
+        match self {
+            Self::X11(_) => {}
+            Self::Wayland(wayland) => wayland.want_picture(),
+            Self::Portal(portal) => portal.want_picture(),
         }
     }
 
@@ -107,6 +172,7 @@ impl Screen {
         match self {
             Self::X11(x11) => x11.news(),
             Self::Wayland(wayland) => wayland.news(),
+            Self::Portal(portal) => portal.news(),
         }
     }
 
@@ -114,6 +180,7 @@ impl Screen {
         match self {
             Self::X11(x11) => x11.grab(),
             Self::Wayland(wayland) => wayland.grab(),
+            Self::Portal(portal) => portal.grab(),
         }
     }
 
@@ -121,6 +188,7 @@ impl Screen {
         match self {
             Self::X11(x11) => x11.pointer(),
             Self::Wayland(wayland) => wayland.pointer(),
+            Self::Portal(portal) => portal.pointer(),
         }
     }
 }
@@ -131,6 +199,7 @@ impl AsFd for Screen {
         match self {
             Self::X11(x11) => x11.as_fd(),
             Self::Wayland(wayland) => wayland.as_fd(),
+            Self::Portal(portal) => portal.as_fd(),
         }
     }
 }
