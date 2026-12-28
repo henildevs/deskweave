@@ -46,6 +46,7 @@ pub fn has(desktop: &str, test: &str) -> bool {
 
 pub struct Desk {
     server: Child,
+    size: (u16, u16),
     pub name: String,
     pub conn: RustConnection,
     pub root: Window,
@@ -116,11 +117,15 @@ impl Look {
 
 impl Desk {
     pub fn new() -> Self {
-        let size = format!("{}x{}x24", DISPLAY.0, DISPLAY.1);
+        Self::sized(DISPLAY)
+    }
+
+    fn sized(size: (u16, u16)) -> Self {
+        let screen = format!("{}x{}x24", size.0, size.1);
         // It takes a free number, and ends with the test, however that ends.
         let mut server = Command::new("setpriv")
             .args(["--pdeathsig", "KILL", "Xvfb", "-displayfd", "1"])
-            .args(["-screen", "0", &size, "-noreset", "-nolisten", "tcp"])
+            .args(["-screen", "0", &screen, "-noreset", "-nolisten", "tcp"])
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
@@ -133,12 +138,13 @@ impl Desk {
         let root = conn.setup().roots[0].root;
         let desk = Self {
             server,
+            size,
             name,
             conn,
             root,
         };
         // Neither over the view nor, in full screen, over its bar.
-        desk.point(DISPLAY.0 as i16 - 1, DISPLAY.1 as i16 - 1);
+        desk.point(size.0 as i16 - 1, size.1 as i16 - 1);
         desk
     }
 
@@ -152,6 +158,7 @@ impl Desk {
         asked.check().expect("no other desktop");
         let full = self.atom("_NET_WM_STATE_FULLSCREEN");
         let state = self.atom("_NET_WM_STATE");
+        let size = self.size;
         thread::spawn(move || {
             let mut before = None;
             // Until the display is gone.
@@ -174,7 +181,7 @@ impl Desk {
                         }
                         let now = conn.get_geometry(e.window).expect("ask");
                         let now = now.reply().expect("its size");
-                        let to = before.take().unwrap_or((0, 0, DISPLAY.0, DISPLAY.1));
+                        let to = before.take().unwrap_or((0, 0, size.0, size.1));
                         if is {
                             before = Some((now.x, now.y, now.width, now.height));
                         }
@@ -317,7 +324,7 @@ impl Desk {
         let aux = CreateWindowAux::new()
             .background_pixel(0)
             .override_redirect(1);
-        let ((width, height), class) = (DISPLAY, WindowClass::INPUT_OUTPUT);
+        let ((width, height), class) = (self.size, WindowClass::INPUT_OUTPUT);
         self.conn
             .create_window(0, window, self.root, 0, 0, width, height, 0, class, 0, &aux)
             .expect("create");
@@ -455,4 +462,52 @@ async fn a_display_that_is_off_has_a_card_until_it_is_on() {
     assert_eq!(off.at(2, 2), DARK_CORAL);
     desk.shows("no card", 10 * SECOND, Look::has_no_card).await;
     desk.goes_on().await;
+}
+
+/// Not a test: it says how much processor time the view takes for one second. `MADE_UP=mouse,typing LASTS=10 DESK=1920x1080
+/// FULL=1 MADE_UP_SIZE=3840x2160`, in a build with `--release` and `debug-assertions`.
+#[tokio::test]
+#[ignore = "takes as long as LASTS says"]
+async fn what_the_view_costs() {
+    let var = |name, other: &str| std::env::var(name).unwrap_or_else(|_| other.to_owned());
+    let lasts: f64 = var("LASTS", "10").parse().expect("a number");
+    let size = var("DESK", "2400x1400");
+    let (width, height) = size.split_once('x').expect("a size");
+    let size = [width, height].map(|side| side.parse().expect("a number"));
+    let spent = |process: String| {
+        let stat = std::fs::read_to_string(format!("/proc/{process}/stat")).expect("it runs");
+        let after_name = stat.rsplit_once(')').expect("a name").1;
+        let of = |n| after_name.split(' ').nth(n)?.parse::<f64>().ok();
+        // Its own time and that of the system for it, in hundredths of a second.
+        (of(12).expect("a number") + of(13).expect("a number")) * 10.0
+    };
+    for moves in var("MADE_UP", "mouse").split(',') {
+        let desk = Desk::sized((size[0], size[1]));
+        let (_show, view, _net) = seen_on(&desk, moves, straight).await;
+        tokio::time::sleep(SECOND).await;
+        // So many steps to the button of the full screen.
+        if let Ok(steps) = std::env::var("FULL") {
+            (0..steps.parse().expect("a number")).for_each(|_: u32| desk.key(TAB));
+            desk.key(ENTER);
+            // Until the bar is gone.
+            tokio::time::sleep(4 * SECOND).await;
+        }
+        let look = desk.look().expect("a view");
+        let own = view.process.id();
+        // The first thread draws. Whatever else it takes is the network.
+        let all = || {
+            let first = format!("{own}/task/{own}");
+            [own.to_string(), first, desk.server.id().to_string()].map(&spent)
+        };
+        let before = all();
+        tokio::time::sleep(Duration::from_secs_f64(lasts)).await;
+        let after = all();
+        let [own, first, display] = [0, 1, 2].map(|n| (after[n] - before[n]) / lasts);
+        println!(
+            "{moves} {}x{}: view {own:.1} ms/s ({first:.1} draw), display {display:.1} ms/s, {} KiB",
+            look.width,
+            look.height,
+            own_memory(&view)
+        );
+    }
 }
