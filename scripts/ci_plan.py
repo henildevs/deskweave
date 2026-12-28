@@ -30,6 +30,7 @@ JOBS = {
     "macos-intel": [""],
     "mac-image": [""],
     "macos-tests": [""],
+    "mac-media": [""],
     "gnome": [""],
     "gnome-newest": [""],
     "sway-newest": [""],
@@ -44,7 +45,8 @@ JOBS = {
 NEWEST = {"gnome-newest": "gnome", "sway-newest": "linux-tests", "x11-lockers": "linux-tests"}
 ALL = set(JOBS) - set(NEWEST)
 WINDOWS = {"windows", "windows-tests", "windows-app"}
-DAEMON = ALL - {"app", "windows-app", "mac-image", "gnome"}  # they need only the program itself
+SERVICE = ALL - {"mac-media"}  # what else changes there cannot break the program that films
+DAEMON = SERVICE - {"app", "windows-app", "mac-image", "gnome"}  # they need only the program itself
 # The first match wins. A file that matches nothing concerns every job, so a new file is never missed.
 RULES = [
     (r"docs/images/readme/window-(light|dark)\.png$", {"app"}),  # the Linux packages name them
@@ -53,6 +55,7 @@ RULES = [
     (r"packaging/(about\.toml|copyright|licences\.hbs)$|LICENSE$|scripts/check-licences\.sh$", {"app", "mac-image", "windows-app"}),
     (r"packaging/windows(\.nsi$|-installer/)|scripts/(windows-installer|try-windows)\.ps1$", {"windows-app"}),
     (r"packaging/windows", WINDOWS),
+    (r"packaging/icon-48\.bin$", {"linux-tests"}),  # in the view, for X11
     (r"packaging/|scripts/(package-linux|try-package)\.sh$", {"app"}),
     (r"scripts/(mac-app|try-mac-image)\.sh$", {"mac-image"}),
     (r"scripts/(progress|stored_builds)\.py$|\.github/workflows/(progress|stored-builds)\.yml$", set()),
@@ -67,7 +70,7 @@ RULES = [
     (r"scripts/interop-android\.sh$", {"android"}),
     (r"scripts/interop-common\.sh$", {"interop", "android"}),
     (r"scripts/kde-(desktop|screen)-test\.(sh|py)$", {"gnome"}),  # this job tries KDE, too
-    (r"scripts/(gnome-(desktop|screen)-test\.(sh|py)|(desktop|screen)_test\.py)$", {"gnome", "gnome-newest"}),
+    (r"scripts/(gnome-(desktop|screen)-test\.(sh|py)|(desktop|screen|look)_test\.py)$", {"gnome", "gnome-newest"}),
     (r"scripts/fedora\.sh$", {"gnome", "gnome-newest", "sway-newest"}),
     (r"scripts/newest-desktops\.sh$", {"gnome-newest", "sway-newest"}),
     (r"scripts/x11-lockers\.sh$", {"x11-lockers"}),
@@ -87,26 +90,29 @@ RULES = [
     (r"crates/deskweave/tests/common/put_program\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests", "app"} | WINDOWS),
     (r"crates/deskweave/tests/.*\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests"} | WINDOWS - {"windows-app"}),
     (r"crates/deskweave/src/(clipboard|kvm)/macos\.rs$", {"lint", "features", "macos-intel", "macos-tests"}),
-    (r"crates/deskweave/src/kvm/(x11|wayland)\.rs$", ALL - {"macos-intel", "mac-image", "macos-tests"} - WINDOWS),
-    (r"crates/deskweave-core/src/(dbus|portal)\.rs$", ALL - {"macos-intel", "mac-image", "macos-tests"} - WINDOWS | {"gnome-newest"}),
-    (r"crates/deskweave/src/(clipboard/(x11|wayland)|notify/linux|icon)\.rs$", ALL - {"macos-intel", "mac-image", "macos-tests", "gnome"} - WINDOWS),
+    (r"crates/deskweave/src/kvm/(x11|wayland)\.rs$", SERVICE - {"macos-intel", "mac-image", "macos-tests"} - WINDOWS),
+    (r"crates/deskweave-core/src/(dbus|portal)\.rs$", SERVICE - {"macos-intel", "mac-image", "macos-tests"} - WINDOWS | {"gnome-newest"}),
+    (r"crates/deskweave/src/(clipboard/(x11|wayland)|notify/linux|icon)\.rs$", SERVICE - {"macos-intel", "mac-image", "macos-tests", "gnome"} - WINDOWS),
     (r"crates/deskweave-media/src/capture/x11", {"lint", "linux-tests", "minimal", "x11-lockers"}),
     (r"crates/deskweave-media/src/capture/wayland", {"lint", "linux-tests", "minimal", "sway-newest"}),
     (r"crates/deskweave-media/src/capture/(portal|pipewire|pod|ring)", {"lint", "linux-tests", "minimal", "gnome", "gnome-newest"}),
     # What all of them share.
     (r"crates/deskweave-media/src/capture/memory\.rs$", {"lint", "linux-tests", "minimal", "x11-lockers", "gnome", "gnome-newest", "sway-newest"}),
-    (r"crates/deskweave-media/src/capture\.rs$", {"lint", "linux-tests", "features", "minimal", "macos-tests", "windows", "x11-lockers", "gnome", "gnome-newest", "sway-newest"}),
+    (r"crates/deskweave-media/src/capture\.rs$", {"lint", "linux-tests", "features", "minimal", "mac-media", "windows", "x11-lockers", "gnome", "gnome-newest", "sway-newest"}),
     (r"crates/deskweave-media/examples/look\.rs$", {"lint", "linux-tests", "gnome", "gnome-newest"}),
     # `windows` looks at their format, too.
     (r"crates/deskweave-media/src/capture/windows", {"windows"}),
-    (r"crates/deskweave-media/", {"lint", "linux-tests", "features", "minimal", "macos-tests", "windows"}),
+    (r"crates/deskweave-media/src/capture/macos", {"lint", "features", "mac-media"}),
+    (r"crates/deskweave-media/", {"lint", "linux-tests", "gnome", "features", "minimal", "mac-media", "windows"}),
     (r"crates/deskweave-ui/|vendor/", {"app", "windows-app", "mac-image"}),
     (r"crates/deskweave/(Cargo\.toml|build\.rs)$", ALL),
-    (r"crates/deskweave/src/(bin/|login\.rs$)", ALL),
+    (r"crates/deskweave/src/(bin/|login\.rs$)", SERVICE),
     # What else changes in the daemon cannot break the image: the full run after the merge tries it.
-    (r"crates/deskweave/src/kvm/(edge_portal|macos|mac_drag|wayland|x)", ALL - {"mac-image"} - WINDOWS),
-    (r"crates/deskweave/src/kvm/", ALL - {"mac-image"}),
-    (r"crates/deskweave/src/", ALL - {"mac-image", "gnome"}),
+    (r"crates/deskweave/src/kvm/(edge_portal|macos|mac_drag|wayland|x)", SERVICE - {"mac-image"} - WINDOWS),
+    (r"crates/deskweave/src/kvm/", SERVICE - {"mac-image"}),
+    # `look_test.py` tries it there with two real services.
+    (r"crates/deskweave/src/screen/", ALL - {"mac-image"}),
+    (r"crates/deskweave/src/", SERVICE - {"mac-image", "gnome"}),
     (r"crates/deskweave/", DAEMON),
 ]
 
@@ -176,7 +182,7 @@ def self_test():
         "scripts/stored_builds.py": set(), ".github/workflows/stored-builds.yml": set(),
         "scripts/release.py": set(), ".github/workflows/release.yml": set(),
         "packaging/control": {"app"}, "LICENSE": {"app", "mac-image", "windows-app"},  # they are in what people install
-        "packaging/icon.png": {"app"}, "packaging/icon-mac.png": {"mac-image"}, "packaging/mac-image/layout.py": {"mac-image"}, "packaging/copyright": {"app", "mac-image", "windows-app"},
+        "packaging/icon-48.bin": {"linux-tests"}, "packaging/icon.png": {"app"}, "packaging/icon-mac.png": {"mac-image"}, "packaging/mac-image/layout.py": {"mac-image"}, "packaging/copyright": {"app", "mac-image", "windows-app"},
         "packaging/about.toml": {"app", "mac-image", "windows-app"}, "packaging/licences.hbs": {"app", "mac-image", "windows-app"},
         "scripts/check-licences.sh": {"app", "mac-image", "windows-app"},
         "packaging/windows.nsi": {"windows-app"}, "packaging/windows-installer/light.png": {"windows-app"},
@@ -199,10 +205,10 @@ def self_test():
         "crates/deskweave/src/windows_pipe.rs": WINDOWS, "crates/deskweave/tests/windows.rs": {"windows", "windows-tests"},
         "crates/deskweave-core/src/pipe.rs": WINDOWS, "crates/deskweave-core/tests/pipe.rs": {"windows", "windows-tests"},
         "crates/deskweave-ui/src/windows_shell.rs": {"windows-app"}, "packaging/windows.rs": WINDOWS, "packaging/windows.ico": WINDOWS,
-        "crates/deskweave/src/kvm/wayland_held.rs": other_ends | {"gnome"}, "crates/deskweave/src/kvm/crossing.rs": ALL - {"mac-image"},
-        "crates/deskweave/src/kvm/mac_core.rs": ALL - {"mac-image"}, "crates/deskweave/src/kvm/mac_drag.rs": other_ends | {"gnome"},
+        "crates/deskweave/src/kvm/wayland_held.rs": other_ends | {"gnome"}, "crates/deskweave/src/kvm/crossing.rs": SERVICE - {"mac-image"},
+        "crates/deskweave/src/kvm/mac_core.rs": SERVICE - {"mac-image"}, "crates/deskweave/src/kvm/mac_drag.rs": other_ends | {"gnome"},
         "crates/deskweave/src/kvm/windows_keys.rs": WINDOWS, "crates/deskweave/tests/kvm/windows.rs": {"windows", "windows-tests"},
-        "crates/deskweave/src/files/mod.rs": ALL - {"mac-image", "gnome"}, "crates/deskweave/src/files/windows.rs": WINDOWS, "crates/deskweave/src/clipboard/mod.rs": ALL - {"mac-image", "gnome"},
+        "crates/deskweave/src/files/mod.rs": SERVICE - {"mac-image", "gnome"}, "crates/deskweave/src/files/windows.rs": WINDOWS, "crates/deskweave/src/clipboard/mod.rs": SERVICE - {"mac-image", "gnome"},
         "crates/deskweave/src/clipboard/windows.rs": WINDOWS, "crates/deskweave/src/clipboard/dib.rs": WINDOWS | {"linux-tests"},
         "crates/deskweave/tests/clipboard.rs": tests | {"windows", "windows-tests"}, "crates/deskweave/tests/clipboard/windows.rs": {"windows", "windows-tests"},
         "crates/deskweave/tests/kvm.rs": tests | {"windows", "windows-tests"}, "crates/deskweave/tests/files.rs": tests | {"windows", "windows-tests"},
@@ -212,29 +218,33 @@ def self_test():
         "crates/deskweave/src/kvm/macos.rs": {"lint", "features", "macos-intel", "macos-tests"},
         "crates/deskweave/src/kvm/x11.rs": on_linux | {"app", "gnome"}, "crates/deskweave/src/kvm/wayland.rs": on_linux | {"app", "gnome"},
         "crates/deskweave/src/clipboard/wayland.rs": on_linux | {"app"},
-        "crates/deskweave/src/notify/linux.rs": on_linux | {"app"}, "crates/deskweave/src/notify/mod.rs": ALL - {"mac-image", "gnome"},
+        "crates/deskweave/src/notify/linux.rs": on_linux | {"app"}, "crates/deskweave/src/notify/mod.rs": SERVICE - {"mac-image", "gnome"},
         "crates/deskweave/src/mac_icon.rs": {"lint", "features", "linux-tests", "macos-intel", "macos-tests"},
         "crates/deskweave/src/mac_panel.rs": {"lint", "features", "macos-intel", "macos-tests", "mac-image"},
         "crates/deskweave/src/bin/deskweave-icon.rs": {"lint", "features", "macos-intel", "macos-tests", "mac-image"},
         "crates/deskweave/tests/mac_icon.rs": {"lint", "features", "macos-tests"}, "crates/deskweave/tests/common/mac_bar.rs": {"lint", "features", "macos-tests"},
         "crates/deskweave/src/icon.rs": on_linux | {"app"}, "crates/deskweave-core/src/dbus.rs": on_linux | {"app", "gnome", "gnome-newest"},
         "crates/deskweave-core/src/portal.rs": on_linux | {"app", "gnome", "gnome-newest"},
-        "crates/deskweave-media/src/capture.rs": {"lint", "linux-tests", "features", "minimal", "macos-tests", "windows", "x11-lockers", "gnome", "gnome-newest", "sway-newest"},
+        "crates/deskweave-media/src/capture.rs": {"lint", "linux-tests", "features", "minimal", "mac-media", "windows", "x11-lockers", "gnome", "gnome-newest", "sway-newest"},
         "crates/deskweave-media/src/capture/memory.rs": {"lint", "linux-tests", "minimal", "x11-lockers", "gnome", "gnome-newest", "sway-newest"},
         "crates/deskweave-media/examples/look.rs": {"lint", "linux-tests", "gnome", "gnome-newest"},
         "crates/deskweave/tests/fixtures/tiny.png": daemon,  # the desktop and interop scripts use it
-        "crates/deskweave/src/daemon.rs": ALL - {"mac-image", "gnome"}, "crates/deskweave/src/login.rs": ALL, "crates/deskweave/src/bin/macos.rs": ALL,
+        "crates/deskweave/src/daemon.rs": SERVICE - {"mac-image", "gnome"}, "crates/deskweave/src/login.rs": SERVICE, "crates/deskweave/src/bin/macos.rs": SERVICE,
         "crates/deskweave-media/src/capture/x11/tests.rs": {"lint", "linux-tests", "minimal", "x11-lockers"},
         "crates/deskweave-media/src/capture/wayland.rs": {"lint", "linux-tests", "minimal", "sway-newest"},
-        "crates/deskweave-media/src/capture/portal/tests.rs": {"lint", "linux-tests", "minimal", "gnome", "gnome-newest"}, "scripts/kde-screen-test.py": {"gnome"},
+        "crates/deskweave/src/screen/start.rs": ALL - {"mac-image"},
+        "crates/deskweave-media/src/capture/macos.rs": {"lint", "features", "mac-media"},
+        "crates/deskweave-media/src/capture/macos/canvas.m": {"lint", "features", "mac-media"},
+        "crates/deskweave-media/src/capture/portal/tests.rs": {"lint", "linux-tests", "minimal", "gnome", "gnome-newest"}, "scripts/kde-screen-test.py": {"gnome"}, "scripts/look_test.py": {"gnome", "gnome-newest"},
         "scripts/gnome-screen-test.py": {"gnome", "gnome-newest"}, "scripts/screen_test.py": {"gnome", "gnome-newest"},
         "crates/deskweave-media/src/capture/windows.rs": {"windows"}, "crates/deskweave-media/src/capture/windows/watch.rs": {"windows"},
-        "crates/deskweave-media/src/way.rs": {"lint", "linux-tests", "features", "minimal", "macos-tests", "windows"},
+        "crates/deskweave-media/src/way.rs": {"lint", "linux-tests", "gnome", "features", "minimal", "mac-media", "windows"},
         "crates/deskweave-ui/src/lib.rs": {"app", "windows-app", "mac-image"},
         "crates/deskweave-ui/ui/app.slint": {"app", "windows-app", "mac-image"},
         "vendor/icu_segmenter_data/Cargo.toml": {"app", "windows-app", "mac-image"},
-        "crates/deskweave/src/README.md": ALL - {"mac-image", "gnome"}, "docs/x.rs": ALL, "something/new": ALL,
-        "crates/deskweave/src/bin/x11.rs": ALL, "crates/deskweave-core/src/lib.rs": ALL,
+        "crates/deskweave/src/screen/mod.rs": ALL - {"mac-image"},
+        "crates/deskweave/src/README.md": SERVICE - {"mac-image", "gnome"}, "docs/x.rs": ALL, "something/new": ALL,
+        "crates/deskweave/src/bin/x11.rs": SERVICE, "crates/deskweave-core/src/lib.rs": ALL,
         "rust-toolchain.toml": ALL, "Cargo.lock": ALL, "crates/deskweave/Cargo.toml": ALL, "crates/deskweave/build.rs": ALL, ".github/workflows/ci.yml": set(JOBS), "scripts/ci_plan.py": set(JOBS),
     }
 

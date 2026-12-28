@@ -5,6 +5,8 @@
 
 pub mod capture;
 mod end;
+#[cfg(target_os = "linux")]
+mod fence;
 mod keys;
 mod line;
 pub mod look;
@@ -68,23 +70,39 @@ pub fn run(open: show::Open, view: fn(View)) {
         let mine = Mine::new().map_err(|_| End::Broken)?;
         Ok((first, socket, mine))
     };
-    let (first, socket, mine) = match begin() {
+    let begun = begin().and_then(|all| process::fence(true).map(|()| all));
+    let (first, socket, mine) = match begun {
         Ok(all) => all,
         Err(end) => return mouth.say_end(end),
     };
     let key = base64(mine.public());
     mouth.say(&FromMedia::Key { key });
     let orders = ears.listen();
-    let ToMedia::View {
-        name,
-        colour,
-        scale,
-        dark,
-        words,
-        ..
-    } = first
-    else {
-        return mouth.say_end(block_on(show::session(socket, mine, orders, mouth, open)));
+    let (name, colour, scale, dark, words) = match first {
+        ToMedia::View {
+            name,
+            colour,
+            scale,
+            dark,
+            words,
+            ..
+        } => (name, colour, scale, dark, words),
+        ToMedia::Show { always, token, .. } => {
+            let open = move |ends, says| {
+                let source = open(show::Begin {
+                    always,
+                    token,
+                    ends,
+                    says,
+                })?;
+                process::fence(false)?;
+                Ok(source)
+            };
+            return beside_main(move || {
+                block_on(show::session(socket, mine, orders, mouth, open));
+            });
+        }
+        ToMedia::Peer { .. } | ToMedia::Stop => return mouth.say_end(End::Broken),
     };
     // The service has not looked at them.
     let Ok(words) = serde_json::from_value::<Words>(words) else {
@@ -107,6 +125,24 @@ pub fn run(open: show::Open, view: fn(View)) {
         says,
         session: Box::new(session),
     });
+}
+
+#[cfg(not(target_os = "macos"))]
+fn beside_main(session: impl FnOnce()) {
+    session();
+}
+
+/// macOS tells some things only to the main thread, and only while that listens: one is that its own program, which takes the
+/// pictures, died.
+#[cfg(target_os = "macos")]
+fn beside_main(session: impl FnOnce() + Send + 'static) {
+    thread::spawn(move || {
+        session();
+        std::process::exit(0);
+    });
+    loop {
+        objc2_core_foundation::CFRunLoop::run();
+    }
 }
 
 /// Everything of the network in this thread.

@@ -22,7 +22,7 @@ Nothing of this is built yet.
 | Program | One new one, `deskweave-media`, for both ends: `show` takes the picture, `view` shows it. The service starts it, and it lives only while somebody looks | A crash ends the picture; mouse, clipboard and files go on. The service, which always runs, gets nothing heavy. To start the service's own file once more would save about 1.5 MB, but a Mac takes such a process for the app itself (plan 18b) |
 | How a picture is made | Our own changed tiles, 64 x 64, **without loss**, LZ4, and "copy from there" for what scrolled up or down | Text is exact, colour included. 2 to 5 ms for a picture at 1920 x 1080, H.264 in software 6 to 18. 12 KB of Rust, no system library, no patents |
 | H.264 | Later (11i), only by the graphics card and only for large moving parts, if both have it. Never in software | A film on the whole screen would need 25 to 35 MB/s with tiles (estimated) |
-| The way | QUIC (`quinn`), one stream for each part of a picture and one lasting one for small messages, a fixed window of 1 MB. Only in `deskweave-media`, never in the service | See the table below. It costs 0.42 MB. Its library had 12 security reports in all, 10 of them this year, so updates come quickly, and both ends are fenced on Linux (S14) |
+| The way | QUIC (`quinn`), one stream for each part of a picture and one lasting one for small messages, a window by a rule of our own (see "What may be in the network"). Only in `deskweave-media`, never in the service | See the table below. It costs 0.42 MB. Its library had 12 security reports in all, 10 of them this year, so updates come quickly, and both ends are fenced on Linux (S14) |
 | WebRTC (`str0m`) | No | 3.4 MB, and the slowest in the trial |
 | The view | `winit` and `softbuffer`, not Slint | 8 % of a core instead of 43 at 60 pictures a second. On macOS and Windows not measured yet |
 | Words in the view | The app draws them. Only the app can ask to look, so it is open then, and it has the letters for every language. With the request it hands over each sentence and the name as a small picture (16 levels, no colour), for its scale. The view lays them on its bar. On a screen with another scale it makes them larger or smaller itself | No font library, and the fence needs no file. On another scale they are a little soft |
@@ -162,28 +162,52 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
 - **Rate**: the bytes with a "Got", divided by the time in which something was under way, in stretches of at least 50 ms or one whole picture; a quarter of each new value. The clock
   stands still while nothing is under way, so rest does not pull it down. A stretch in which the rule held nothing back says only what was wanted, not what fits: it can raise the rate, but not lower it, unless it took 250 ms.
   So typing does not pull it down. It begins at 20 Mbit/s and never falls below 1. B measures it alone.
-- **What may be under way**: a new part goes out only while the bytes without "Got" are less than *rate x (way + 75 ms)*. One part has at most *rate x 50 ms*, but may always have 16 KB, and one
-  part may always be under way. Parts go out in the order of their numbers, not side by side.
-  The shortest way is far below the usual one where it wobbles, and a last part with nothing behind it is only missed after a while. So the reserve is larger than a part. Measured with a film of 1.4 MB
-  a picture on a Wi-Fi with a wall, as `tc qdisc add dev lo root netem delay 20ms 20ms loss 5% rate 50mbit limit 1000`, for 10 s:
+- **What waits before the network**: a new part goes out only while the bytes without "Got" are less than *rate x (way + 150 ms)*. One part has at most *rate x 25 ms*, but may always have 16 KB, and one
+  part may always be under way. Parts go out in the order of their numbers, not side by side. This is always a bit more than the next rule lets out, so what waits does so here. It still counts what the view says,
+  so a view that says something false makes only its own picture worse.
+- **What may be in the network** (`way/window.rs`): QUIC may have *rate x (usual way + extra)* bytes out that have not arrived, between 10 KB and 1 MB, and spreads them over the way. The rule is our own.
+  It knows neither a clock nor QUIC, and nothing that the view says; QUIC itself knows what has arrived. It decides after each round, which is one way and at least 50 ms. These thoughts are behind it:
 
-  | Reserve, one part | Pictures | Middle age | Slowest |
+  - **Usual way.** Only a packet that goes out while nothing else of ours is under way shows how long the way is without our doing. The other end confirms every fourth packet or after 2 ms, so such a packet counts for
+    the whole answer that confirms it. From these come the usual way and how much it differs. A cable differs by 1 ms, a Wi-Fi with a wall by 20.
+  - **Wobble or neighbour.** Where a download was there first, its queue is all that we see of the way, and that differs, too. But a Wi-Fi wobbles from packet to packet, and a queue changes slowly. So the difference
+    counts at most as three times what two packets differ that arrive 30 ms after each other.
+  - **Something waits** when the packets take longer than usual on average, by more than 20 ms and by more than three times the usual difference. Then *extra* shrinks by a tenth each round, but not below twice the difference:
+    with less than the way really needs, less arrives, that looks like a slower network, and so on until nothing is left.
+  - **Rate**: what arrived in the round. It counts downwards only while something waits. Otherwise the network could have taken more.
+  - **Lost because of us.** A Wi-Fi loses up to 5 of 100 whatever one sends, a full network only what is too much. The difference shows when one sends less: so after each time we gave way, the next 300 KB show what is still
+    lost, and that is the network's own. More than twice of that and 0.5 of 100 is our fault, and more than 11 of 100 always is, whatever was measured. At the start 5 of 100 are believed to be its own.
+  - **Fast down, slowly up.** After losses of our own, *extra* falls to 0.4 of itself and the rate to one half, as others who share the network give way as well. While nothing waits and nothing is lost, *extra* grows by only 3 ms a round, up to
+    50 ms and twice the difference: each round shows only what was sent one way ago, so a larger step would go far beyond the limit before it is noticed. The rate comes back in small steps that become larger.
+  - **What still waits while *extra* is as small as it gets** is not our doing, and becomes the new usual. So the rule finds its way after a Wi-Fi changes its access point.
+  - **Signs of life.** If nothing went out for 0.9 s, there is room for one packet. If the network breaks while the window is full, QUIC may not send its signs of life either, only questions at doubling distance, so a network
+    that is back after 7 to 8 s is noticed after the limit of 9 s.
+  - **Limits.** It remembers at most 1000 packets, as QUIC also tells of some that nobody confirms.
+
+  Measured with the real programs, two rounds of 60 s for the first two lines, one for the others. "Mouse": 125 small packets a second on the same line, which need 20 ms without a picture.
+
+  | Line | | Fixed window | This rule |
   |---|---|---|---|
-  | 25 ms, 50 ms | 13 | 0.80 s | 1.9 s |
-  | 50 ms, 25 ms | 12 | 0.96 s | 1.3 s |
-  | **75 ms, 50 ms** | 29 | 0.52 s | 1.0 s |
-  | 100 ms, 50 ms | 38 | 0.43 s | 0.9 s |
+  | `delay 20ms loss 2% 25% rate 50mbit limit 200` | lost | 23 % | 0.4 % |
+  | | pictures while scrolling | 179 | 235 to 238 |
+  | | mouse, 99 of 100 | 50 ms, 5 % lost | 39 ms, 0.1 % lost |
+  | `delay 20ms 20ms loss 5% rate 50mbit limit 1000` | pictures of a film | 146 to 159 | 177 to 181 |
+  | `delay 5ms rate 50mbit limit 300` | typing beside scrolling, middle and 99 of 100 | 37 and 131 ms | 18 and 23 ms |
 
-  On a clean network with 50 Mbit/s a page that scrolls comes 83 instead of 72 times in 20 s, in the middle after 0.31 s as before, but the slowest 1 % after 0.47 to 0.52 instead of 0.34 s. Typing stays at 6 ms.
-  More than 75 ms would let a letter beside a film wait longer. 11e may measure a middle way instead of the shortest one, and need less.
-- **What this reserve costs**: a network that can hold little loses what does not fit. Measured for an hour with `delay 20ms loss 2% 25% rate 50mbit limit 200`, one session that types and one that scrolls:
+  **Others on the same network**: one download over TCP (cubic) that lasts as long as we do, and one call (50 packets a second). The way is 20 ms there and back, for 75 s:
 
-  | Reserve | Lost packets | Typing, 99 of 100 | Typing, slowest | Pictures while scrolling |
+  | Network, and how long it lets wait | Our part of what both get, before | Now | Call lost, before | Now |
   |---|---|---|---|---|
-  | 25 ms | 1 in 17 | 64 ms | 0.25 s | 9,579 |
-  | **75 ms** | 1 in 4 | 127 ms | 0.55 s | 10,878 |
+  | 100 Mbit/s, 50 ms | 96 % | 54 to 60 % | 1.3 % | 0 to 0.1 % |
+  | 50 Mbit/s, 240 ms | 45 % | 8 to 17 % | 0 % | 0 % |
+  | 50 Mbit/s, 100 ms | 91 % | 41 % | 0.7 % | 0 % |
+  | 50 Mbit/s, 20 ms | 97 % | 40 % | 16 % | 0.2 % |
+  | 20 Mbit/s, 100 ms | 89 % | 47 to 49 % | 2.4 % | 0 % |
+  | 20 Mbit/s, 21 ms | 92 % | 40 % | 13 % | 0.7 % |
 
-  That also hits everything else on the network. So 11e has to change the rule before `screen` comes into `full`. First to try: a reserve that follows the room there is, and gets smaller as soon as losses or the way grow.
+  A way that gets longer in the middle of a film: with 50 ms more the oldest picture on the screen was 0.8 to 1.1 s old, with 100 ms more 1.4 to 1.7 s.
+
+  The price: a network that lets nothing wait longer than 20 ms is used only to about three quarters at 50 Mbit/s and two thirds at 20 when nobody else is there (before: 61 and 60 %), and beside a download on a fast network we can still get a bit more than half. Where 1 of 200 packets is lost by chance, short stretches of 4 s can fall to about half the speed. Beside a download in a network that lets much wait (240 ms), a film gets only 8 to 17 %, about 40 pictures a minute instead of 110: we give way when the wait gets longer, and the download does not. At 100 Mbit/s, half of the pictures while scrolling are older than 210 ms (before: 160 ms), but the oldest ones are 240 instead of 330 ms, there are 15 % more of them, and nothing is lost. Where both ends run on one busy computer, scrolling can have about 10 % fewer pictures than before.
 - **What may wait at the view**: at most two pictures without "Drawn". What changes meanwhile goes into the next one.
 - **Alive** goes both ways every second if nothing else did: the PING of QUIC, so it needs no message of ours. It is the only thing that is sent at rest, and only while a view is open. Silence means that no bytes came at all, not
   that no picture was completed. At both ends the network has a thread of its own, because on Windows moving a window can hold up everything else in it.
@@ -197,15 +221,17 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
 | S3 | **Who asks cannot answer.** While the question is open, no other computer moves the mouse or types here, also while the desktop or macOS asks. The buttons count only 0.5 s after they are there. A key presses one of them only after a second without any key, so that whoever types when the question comes up does not answer it. A computer without a mouse and keyboard of its own cannot say yes, and the sentence at A says so | the asking computer clicks and presses Enter |
 | S4 | "Always" is set only as the answer to an open question. The page of the computer shows it and can only take it away. No command of `deskweave` sets it or answers | |
 | S5 | The sign is there before the first picture. It counts as there if the panel shows our icon, or the app is open. If the icon is not shown, the app is the sign: after the yes it says "Leave this open while MacBook looks", minimised is enough, and closing it asks once and then ends the picture. If neither works: `no_sign`, no picture | no icon; the app killed. If the service is killed, the capture ends within 1 s |
-| S6 | Nobody looks: no sign, no process, no permission in use. A view that is hidden (the table below says when) stops the capture at once. After 30 s the session ends, both sides hear `hidden`, and A has to press again | GNOME's own sign stays 5 s |
+| S6 | Nobody looks: no sign, no process, no permission in use. A view that is hidden (the table below says when) stops the capture at once. After 30 s the session ends, both sides hear `hidden`, and A has to press again. Only the first picture comes in any case, and the 30 s begin with it: A may work on elsewhere until B has answered | GNOME's own sign stays 5 s |
 | S7 | Stop works within 1 s without network and without the view: else the process is killed. At the computer that is seen it means "not now": "Always" is over for the other one, and it waits as after a no, so the next time is a question again. It goes by the computer and not by the session, so it counts also when that has just ended. Closing the view, a lost link, sleep and the end of the service leave "Always" as it is | an end that never answers; one that asks again without a pause after Stop |
 | S8 | **A lock, another user, logout or sleep always ends the session** within 1 s. After the unlock A presses again, and "always" answers without a question. Where nothing tells us about a lock (sway, some lockers on X11), the lock screen itself may be seen, but never what is behind it | each desktop, and the list in `scripts/x11-lockers.sh` |
-| S9 | Unpaired, forbidden, turned off, or the link lost or replaced: it ends, and the sentence says which. With the first three "always" and the token of the desktop are forgotten ("turned off": everything off for now). A changed policy counts after a restart, as everywhere | while it runs, and after a restart |
+| S9 | Unpaired, forbidden, turned off, or the link lost or replaced: it ends, and the sentence says which. With the first three "always" and the token of the desktop are forgotten ("turned off": everything off for now). The desktop keeps its own note of the yes, as the portal has no call to take one back; without the token Weave cannot use it, and the desktop asks again. A changed policy counts after a restart, as everywhere | while it runs, and after a restart |
 | S10 | Silence: after 5 to 7 s the picture gets darker and says so, after 10 s it ends. A way that is back after 7 s goes on | cable pulled; a large picture on a slow way must not end it |
 | S11 | The shared display goes away: it ends. Never another one by itself | |
 | S12 | Full screen only by a press of the person who looks. Escape always leaves it, and the name of the computer stands there for a moment | |
 | S13 | No picture, title or token in a log. No core dump of `deskweave-media` | |
-| S14 | A fence around both ends, put up by the process itself once everything is open. Linux: Landlock without files, seccomp against new sockets and programs (11c for X11, sway and labwc, tried for `view`). With PipeWire: when 11d comes together with the service. macOS (11f): one that a running process puts on itself; if that fails, two bundles, and the App Sandbox for `view`. Windows (11g): a job without children and a restricted token. The last two were not tried | open a file from inside |
+| S14 | A fence around both ends, put up by the process itself in two parts. Linux, on every desktop: seccomp for all threads at once. The first part comes before the call and is against other programs and against waiting for connections. The second one comes once everything is open, and is also against opening and changing files and against new connections. No picture and nothing of a picture is read before that, but while the desktop asks its question, the few short messages of the other computer are read behind the first part alone. Not Landlock: on most kernels it counts only for the thread that asks, and those of PipeWire are there before. macOS (11f2): one that a running process puts on itself, tried while it films; if that fails, two bundles, and the App Sandbox for `view`. Windows (11g): a job without children and a restricted token. The last two were not tried | open a file from inside |
+
+**What a fence does not do:** it is for what the program does itself. On GNOME and KDE the end that is seen keeps its line to the desktop for the whole session, and what the desktop does when it is asked over that is outside of the fence. **Condition: before `screen` comes into `full` or into a package, that line lies in another process,** which never reads anything of the other computer. Then the whole fence can also stand before the desktop asks. Besides, on X11 every program can read all keys and type, also this one, and it can send what it reads through its open socket. On Windows the fence comes with 11g, on macOS with 11f2; until then a broken view there can do what the person can.
 
 **When a view counts as hidden** (S6):
 
@@ -220,8 +246,6 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
 On Wayland `winit` says none of it. But a desktop answers a drawing only when it shows it: without an answer for 3 s the view is hidden, and at rest one
 dot is shown again every 10 s to ask. So it ends 33 to 43 s after somebody has hidden it. Seen on GNOME 46, KDE Plasma 6.8 and sway 1.9. KDE answers also for a view that is
 covered.
-
-**What a fence does not do:** on X11 every program can read all keys and type, also this one, and it can send what it reads through its open socket. Until 11f and 11g a broken view on a Mac or Windows can do what the person can.
 
 What cannot be prevented stands in the wiki: a photo of the screen, and that on X11 no window can keep itself out of the picture.
 
@@ -253,12 +277,27 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
   - **Nobody fetches a picture for a second: the desktop is told to stop drawing for us**, until somebody looks again. Its sign goes when the session ends, in less than 0.1 s, also when the program was killed. GNOME
     shows its sign for at least 5 s from the beginning, so after a very short look it stays up to 4.8 s longer. No program can change that.
   - **A picture can be lost on its way through PipeWire, and nobody says so.** The order of the buffers tells which one will be lost. Then the desktop is told to stop for a moment and to draw all of the screen again, at most
-    twice until something new comes. So also the last change before a long rest is seen.
+    twice until something new comes. So also the last change before a long rest is seen. For 11e, by the code and never seen: if a change is lost, and
+    another one in the same way just while whoever looks works with the second answer, that one stays unseen until something changes again.
   - The person can stop it at the sign of the desktop. That is our own Stop. It is told apart from a display that goes and from a portal or PipeWire that ends, which take nothing away.
   - **On GNOME a display that goes dark by itself ends the session**, because GNOME locks at that moment. On KDE it does not.
   - On GNOME every change of the displays ends it, another scale too, because the picture could be of something else then. A can press again at once. KDE says nothing about a change: another scale
-    counts from the next session on, and a display that is turned by 90 degrees meanwhile looks squeezed until then. One that is turned from the beginning we refuse, and say why.
+    counts from the next session on, and a display that gets another size meanwhile, or is turned by 90 degrees, looks squeezed until then, because KDE keeps the first size of the picture. That is for 11e. One that is turned from the beginning we refuse, and say why.
   - Both see a lock within 0.03 s. While GNOME moves its curtain, up to 0.3 s, pictures still come, but only of the curtain. While it is locked nobody can begin, also not with "Always".
+- **macOS goes on filming behind its lock, too, and lets a capture begin there.** So we look at the session before a picture leaves, and twice a second when none comes: some 10 to 20 s after the last change
+  macOS says nothing at all. That is no sign that something is broken. When the permission is taken away macOS lets a capture that runs go on as well: we ask it again each time it says that a permission changed.
+- **On a Mac with a dark display nobody can say whether it is locked.** macOS says "locked" each time, up to 40 ms before the dark, also when it wants the password only minutes later. So from the first "locked" or
+  dark on nothing leaves, also not the rest of a picture that is half out. The view says that the screen is off, as on the other systems. When it is light again the lock is asked first: "not locked" comes within
+  0.15 s, and then the capture begins again without a new question. What is still locked after 2 s ends. Without a dark display a lock counts after 0.3 s. Nobody can begin in the dark.
+- Two things follow from that. A Mac that is locked in the dark keeps the session, without a picture, until it is light. And who unlocks it within these 2 s, with a finger or a watch, goes on being seen without a new
+  question: the person is there, and the sign of macOS stands in the menu bar.
+- macOS tells the end of its own program for this only to the main thread of ours, and only while that listens. So the session has a thread of its own there.
+- To try on the first real Mac: whether each change comes when nothing moved for 10 s before it, as with slides. On the display of a rented Mac, a virtual one, macOS sometimes reported only every second change; on
+  displays that a test makes it never missed one. The remedy would be a whole picture each second while nothing comes. It is not built, as it would cost every Mac power: it is needed only if a real Mac misses a
+  change, too.
+- What macOS stopped never begins anew by itself, but after the dark: else a "Stop" in its own sign could be undone.
+- Colours on macOS are asked for in sRGB: what a page or a program meant, and not what this display needs for it. On a display with the profile sRGB each pixel is exact, on another one each colour is right to
+  one or two steps of 256.
 - **macOS already films while its second question is still open.** No picture leaves before it is answered; where no answer can be seen, the sign is there and says who looks.
 - The tests cannot reach: the way through System Settings, Retina, two real screens, a real graphics card and what happens when Windows loses it, HDR, the lock on Windows 11, macOS 13 and 27. The owner tries what they have; the rest is
   named as not tried.
@@ -275,9 +314,9 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
 |---|---|---|
 | Service, Linux / Windows / Mac | 4.27 / 2.60 / 2.57 MB | the goal is + 0.1 MB; the limit is set after 11a and again after 11b. Memory the same |
 | App, Linux / Windows / Mac | 9.65 / 6.01 / 6.03 MB | the goal was + 0.15 MB; measured after 11a: + 0.20 / 0.17 / 0.17 MB |
-| `deskweave-media` on disk | 3.13 MB on Linux with X11, sway and labwc | at most 3.5 MB, about 1.5 MB more in each download. The limit of the Windows installer stays 4 MiB: with this program and `screen` it has 4,025,606 bytes |
-| Its memory, 1920 x 1080 | | 40 MB of its own at each end. Capture and coder on X11 need 19 of them |
-| Its processor time at B, 30 pictures a second at 1920 x 1080 | | X11, capture and tiles together, of one core: typing 2 %, scrolling 20 %, moving a window 25 %, a video of 800 x 600 25 %. Measured with our profile: 0.7, about 19, 21 and 20 %, on a fast core. Sending and encrypting comes on top. On sway and labwc the same: typing at most 0.8, scrolling at most 21 %, 19 MB of memory. On GNOME 46: typing 6 %, scrolling 25 %, at rest nothing, and GNOME itself needs 9 and 10 % more for it. Windows Server 2025 without a graphics card, on five machines: typing 0.3 to 3.7 %, scrolling 19 to 32 %, moving a window 11 to 22 %, only the mouse 0.3 to 1.6 %, 20 MB of its own memory and 55 with the libraries of Windows. `lz4_flex` is built for speed, not for size |
+| `deskweave-media` on disk | 3.13 MB on Linux with X11, sway and labwc | at most 3.75 MB on Linux: GNOME and KDE need about 0.5 MB more, for the messages of the session bus (`zbus`), the portal and PipeWire. Code of our own for the bus would save about 0.2 MB, and would be 400 lines that read what other programs send. About 1.7 MB more in each download. On a Mac 1.61 MB (Intel) and 1.43 MB (Apple silicon) with the capture and without the view, which is 0.04 MB for the capture; at most 1.7 MB for each. The limit of the Windows installer stays 4 MiB: with this program and `screen` it has 4,025,606 bytes |
+| Its memory, 1920 x 1080 | | 40 MB of its own at each end. Capture and coder on X11 need 19 of them, on macOS 12 |
+| Its processor time at B, 30 pictures a second at 1920 x 1080 | | X11, capture and tiles together, of one core: typing 2 %, scrolling 20 %, moving a window 25 %, a video of 800 x 600 25 %. Measured with our profile: 0.7, about 19, 21 and 20 %, on a fast core. Sending and encrypting comes on top. On sway and labwc the same: typing at most 0.8, scrolling at most 21 %, 19 MB of memory. On GNOME 46: typing 6 %, scrolling 25 %, at rest nothing, and GNOME itself needs 9 and 10 % more for it. Windows Server 2025 without a graphics card, on five machines: typing 0.3 to 3.7 %, scrolling 19 to 32 %, moving a window 11 to 22 %, only the mouse 0.3 to 1.6 %, 20 MB of its own memory and 55 with the libraries of Windows. macOS on a rented Intel Mac without a graphics card: typing 5, scrolling 29, moving a window 23 %. `lz4_flex` is built for speed, not for size |
 | At rest while somebody looks | | one small packet every second |
 
 A build without the feature stays as small as today.
@@ -286,12 +325,13 @@ A build without the feature stays as small as today.
 
 | Step | What | Done when |
 |---|---|---|
-| **11a** | Linux, macOS, Windows, all of the service and the app: rights, packets, question, "always", sign, Stop, all sentences, the words as pictures, and the service's side of the line. Without `deskweave-media` the yes ends with `nothing_to_show` | S1 to S5, S7 and S9 have tests with a made-up program behind the line, also with the app closed and without an icon. S3 for questions of the desktop: when 11d comes together with it, and 11f |
+| **11a** | Linux, macOS, Windows, all of the service and the app: rights, packets, question, "always", sign, Stop, all sentences, the words as pictures, and the service's side of the line. Without `deskweave-media` the yes ends with `nothing_to_show` | S1 to S5, S7 and S9 have tests with a made-up program behind the line, also with the app closed and without an icon. S3 for questions of the desktop: when 11d comes together with it, and 11f2 |
 | **11b** | All three: `crates/deskweave-media`, and one new file in the service that starts it and hands the socket over (tried first). Keys, QUIC, every end, the view with its bar, a made-up picture. No other file of the service until 11a is in | S7, S10, S13, and the rule for sending on a slow way. An hour of running without a standstill |
 | **11c** | Linux: X11 (DAMAGE, MIT-SHM), sway and labwc (`ext-image-copy-capture`, else `wlr-screencopy`). Tiles, the rule for sending, pointer, fence | A pattern of one-pixel lines arrives exactly. S8, S14. With 5 % loss and with bursts no change comes later than 1 s while somebody types or scrolls, and 1.5 s if the whole screen is new. The mouse of Weave is not slower while a window moves in the view |
-| **11d** | GNOME and KDE: portal, its token, PipeWire loaded at run time | The desktop asks as often as the table says. Its sign goes when nobody looks. Not in this step, but when it comes together with the service: S3 while the desktop asks, and S14 with PipeWire |
+| **11d** | GNOME and KDE: portal, its token, PipeWire loaded at run time | The desktop asks as often as the table says. Its sign goes when nobody looks |
 | **11e** | Fit to the view, scaled screens, full screen, change of size; busy tiles at half size, fewer pictures on a slow way or computer, and the sentence why | 125 %, 150 %, 200 %, a large screen on a small laptop; 5 Mbit/s stays usable. On the line of the hour run (`limit 200`, see the reserve) no more than 1 packet in 17 is lost, the wobbling Wi-Fi keeps about its 29 pictures in 10 s, and the mouse of Weave stays quick beside a picture that scrolls on such a line |
-| **11f** | macOS: chooser, permission, sandbox | S8; the permission survives an update |
+| **11f** | macOS: the picture, with the permission or the chooser; lock, dark display | S8 |
+| **11f2** | macOS, directly after 11f: the fence, the bundle, the chooser for "Once" in a session, and no capture while nobody looks (S6). **`screen` goes into no package for the Mac before this** | S3 while macOS asks; S14; the permission survives an update |
 | **11g** | Windows: capture, lock, fence. Then, and only when 11e has met its conditions for losses and for the mouse, `screen` comes into `full` and `deskweave-media` into the installers | A lock and another desktop in front end the picture within 1 s |
 | **11h** | Choosing one of several displays, also rotated ones and those left of zero | |
 | **11i** | The graphics card for large moving parts | A film on the whole screen, both have it |

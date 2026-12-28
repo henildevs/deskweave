@@ -565,7 +565,7 @@ mean `broken`, and so does a number that the other end does not know: an older W
 | Silence | after `5 s` to `7 s` the picture counts as old, after `10 s` the session ends |
 | Parts at the same time | `32` |
 | Pictures that are not drawn | `2` |
-| The view cannot be seen | no new picture, and after `30 s` the end |
+| The view cannot be seen | no new picture after the first one, and after `30 s` the end. They begin with the first picture, if that comes later |
 
 ### Limits and timeouts
 

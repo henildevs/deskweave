@@ -1,0 +1,255 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""For the tests of the desktops: two computers with Weave, and one looks at the real screen of the other one. This here says
+what their apps would say. The view is on an Xvfb of its own."""
+import ctypes
+import glob
+import json
+import mmap
+import os
+import re
+import socket
+import time
+
+from desktop_test import DIR, Daemon, check, comes, lines, log, pair, start, wait
+from screen_test import draws
+
+WORDS = ["name", "more", "looking", "close", "silent", "slow", "weak", "desktop_asks", "waiting", "not_here", "screen_off"]
+PINK = bytes([0x80, 0, 0xff])  # that of the rectangle
+
+
+def words():
+    return {name: {"width": 8, "height": 8, "dots": "/" * 43 + "="} for name in WORDS}
+
+
+class App:
+    """The line of the app of one computer. While `watch` lives, its app is open."""
+
+    def __init__(self, daemon):
+        self.daemon = daemon
+        self.watch = self.line()
+        self.say(self.watch, "watch", window=True)
+        self.work = self.line()
+
+    def line(self):
+        line = socket.socket(socket.AF_UNIX)
+        line.settimeout(20)
+        line.connect(self.daemon.env["DESKWEAVE_RUNTIME_DIR"] + "/ctl.sock")
+        return line.makefile("rw")
+
+    def say(self, line, cmd, **args):
+        line.write(json.dumps({"id": 1, "cmd": cmd, "args": args}) + "\n")
+        line.flush()
+        while True:  # of the first line comes also what is new
+            answer = json.loads(line.readline())
+            if answer.get("id") == 1:
+                break
+        if not answer["ok"]:
+            raise RuntimeError(f"{self.daemon.name}: {cmd} {args.get('do')}: {answer}")
+        return answer["result"]
+
+    def screen(self, **args):
+        return self.say(self.work, "screen", **args)
+
+    def stage(self):
+        """Or why the last one ended."""
+        status = self.screen()
+        return status["now"]["stage"] if status["now"] else (status["last"] or {}).get("why")
+
+
+class Computer(Daemon):
+    def start(self):
+        # In a test it starts no `deskweave-media`.
+        self.env["DESKWEAVE_TEST_MODE"] = None
+        super().start()
+
+    def media(self):
+        """Its process with the picture, in `/proc`."""
+        for path in glob.glob("/proc/[0-9]*/stat"):
+            try:
+                name, _, rest = open(path).read().partition(") ")
+            except OSError:
+                continue
+            if "(deskweave-media" in name and int(rest.split()[1]) == self.process.pid and rest[0] != "Z":
+                return os.path.dirname(path)
+        return None
+
+    def fences(self):
+        """How many fences are around each of its threads, but those that a container has around all."""
+        def filters(path):
+            return int(re.search(r"Seccomp_filters:\t(\d+)", open(path + "/status").read())[1])
+        threads = glob.glob(self.media() + "/task/*")
+        return min(filters(path) for path in threads) - filters(f"/proc/{self.process.pid}")
+
+
+class Pair:
+    def __init__(self):
+        start("view-screen", ["Xvfb", ":78", "-screen", "0", "1600x1000x24", "-nolisten", "tcp", "-fbdir", DIR])
+        wait("Xvfb", lambda: os.path.exists("/tmp/.X11-unix/X78"))
+        self.shown = Computer("Shown", 1891)
+        self.view = Computer("View", 1892, DISPLAY=":78", WAYLAND_DISPLAY=None, XDG_SESSION_TYPE="x11")
+        self.at_shown, self.at_view, self.linked = pair(self.view, self.shown)
+        self.shown.cli("allow", self.at_shown, "screen-look")
+        self.view.cli("allow", self.at_view, "screen-show")
+        wait("link", self.linked)
+        self.a, self.b = App(self.shown), App(self.view)
+
+    def pink(self):
+        """So many dots of the rectangle are in the view."""
+        with open(f"{DIR}/Xvfb_screen0", "rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as dots:
+            return dots[:].count(PINK)
+
+    def cover(self):
+        """Nobody can see the view any more. Gives what takes that away."""
+        x11 = ctypes.CDLL("libX11.so.6")
+        x11.XOpenDisplay.restype = ctypes.c_void_p
+        x11.XDefaultRootWindow.restype = x11.XCreateSimpleWindow.restype = ctypes.c_ulong
+        display = ctypes.c_void_p(x11.XOpenDisplay(b":78"))
+        root = ctypes.c_ulong(x11.XDefaultRootWindow(display))
+        window = x11.XCreateSimpleWindow(display, root, 0, 0, 1600, 1000, 0, ctypes.c_ulong(0), ctypes.c_ulong(0))
+        x11.XMapWindow(display, ctypes.c_ulong(window))
+        x11.XSync(display, 0)
+        return lambda: x11.XCloseDisplay(display)
+
+    def look(self, ours, desktop=None):
+        """Looks. `ours`: the answer in Weave, `None` if nothing asks. `desktop`: how to answer that. Gives the seconds from the
+        last answer to the picture."""
+        wait("rest", lambda: self.a.screen()["now"] is None and self.b.screen()["now"] is None)
+        since, before = time.monotonic(), self.was_asked()
+        self.b.screen(do="ask", id=self.at_view, scale=1.0, words=words())
+        if ours:
+            wait("question", lambda: self.a.stage() == "question")
+            number = self.a.screen()["now"]["number"]
+            self.a.screen(do="shown", id=self.at_shown, number=number)
+            time.sleep(0.7)
+            check("before the yes nothing of ours can ask the desktop", self.was_asked() == before and not self.shown.media())
+            since = time.monotonic()
+            self.a.screen(do=ours, id=self.at_shown, number=number)
+        if desktop:
+            # The service holds the mouse of the other computers for so long.
+            wait("the word that the desktop asks", lambda: self.was_asked() == before + 1)
+            check("no other program can come of it while the desktop asks", self.shown.fences() == 1)
+            desktop()
+            since = time.monotonic()
+        return since
+
+    def was_asked(self):
+        return lines("Shown", "screen: the desktop asks: true")
+
+    def has(self, word):
+        """For whoever answers."""
+        return self.pink() > 0 if word == "picture" else self.a.screen()["now"] is None
+
+    def shows(self, area, limit=8):
+        return comes(lambda: self.pink() >= area * 0.9, limit)
+
+    def over(self, why, sign):
+        check(f"it ends: {why}", comes(lambda: self.a.stage() == why, 3), self.a.stage())
+        # Only the person in front of the screen is told what it was exactly.
+        check("and for whoever looks", comes(lambda: self.b.stage() == why, 3), self.b.stage())
+        self.is_gone(sign)
+
+    def is_gone(self, sign):
+        check("both programs are gone", comes(lambda: not (self.shown.media() or self.view.media()), 1.5))
+        # GNOME shows it for five seconds at least, also if somebody has looked for less.
+        check("the sign is gone", comes(lambda: not sign(), 6))
+
+    def token(self):
+        """What is saved for "Always". `None`: nothing is."""
+        for path in glob.glob(f"{DIR}/Shown/**/*.json", recursive=True):
+            for device in find(json.load(open(path)), "alwaysSees"):
+                return device
+        return None
+
+
+def find(value, name):
+    if isinstance(value, dict):
+        yield from ([value[name]] if name in value else [])
+    for inside in value.values() if isinstance(value, dict) else value if isinstance(value, list) else []:
+        yield from find(inside, name)
+
+
+def look(answer, rectangle, sign, stop, lock):
+    """`answer(both, True)` says yes to the desktop. `sign()`: whether its sign is there, and `stop()` uses it.
+    Without `lock` the desktop cannot be locked here."""
+    both = Pair()
+    # A large screen is shown smaller, but here never as small as half of it.
+    area = 80 * 50 // 4
+    rectangle(30, 30, 80, 50)
+
+    def begins(ours, asks):
+        since = both.look(ours, (lambda: answer(both, True)) if asks else None)
+        check("the picture is there", both.shows(area), (both.a.stage(), both.b.stage(), both.pink()))
+        log(f"      {time.monotonic() - since:.2f} s after the last answer")
+        check("the desktop has its sign", comes(sign, 2))
+        check("both ends are fenced", both.shown.fences() == both.view.fences() == 2)
+
+    def closes():
+        both.b.screen(do="close", id=both.at_view, number=both.b.screen()["now"]["number"])
+        both.over("closed", sign)
+
+    def again():
+        """The service is killed, and comes back."""
+        both.shown.process.kill()
+        both.is_gone(sign)
+        both.shown.process.wait()
+        both.shown.start()
+        both.a = App(both.shown)
+        wait("link", both.linked)
+
+    begins("once", True)
+    closes()
+    check('"Once" leaves nothing', both.token() is None)
+    if lock:
+        # The question goes with it: nobody can say yes to it after that.
+        both.look("once", lambda: lock(True))
+        both.over("locked", sign)
+        lock(False)
+        time.sleep(2)
+    begins("always", True)
+    first = both.token()
+    check('"Always" has a token', bool(first))
+    closes()
+    begins(None, False)
+    programs, before = (both.shown.media(), both.view.media()), both.pink()
+    check("the desktop draws for it", draws("deskweave-media"))
+    uncover = both.cover()
+    rectangle(30, 30, 120, 50)
+    check("nobody can see the view: the desktop draws no more", comes(lambda: not draws("deskweave-media"), 3))
+    uncover()
+    check("a new picture comes after that", both.shows(before * 5 // 4))
+    check("from the same programs", programs == (both.shown.media(), both.view.media()))
+    rectangle(30, 30, 80, 50)
+    closes()
+    tokens = {first, both.token()}
+    if lock:
+        begins(None, False)
+        lock(True)
+        both.over("locked", sign)
+        lock(False)
+        # Nothing begins sooner after a lock.
+        time.sleep(2)
+        check("after a lock nobody has to answer again", bool(both.token()))
+    begins(None, False)
+    again()
+    tokens.add(both.token())
+    begins(None, False)
+    stop()
+    both.over("stopped", sign)
+    check("who stops it at the desktop's sign has stopped it here", comes(lambda: both.token() is None, 2))
+    again()
+    both.look("always", lambda: answer(both, False))
+    both.over("permission", sign)
+    check("a no to the desktop is a no here", comes(lambda: both.token() is None, 2))
+    # Nobody says yes in Weave: whoever looks has gone, or the answer is no.
+    for goes in True, False:
+        again()
+        before = both.was_asked()
+        if goes:
+            both.b.screen(do="ask", id=both.at_view, scale=1.0, words=words())
+            wait("question", lambda: both.a.stage() == "question")
+            both.b.screen(do="close", id=both.at_view, number=both.b.screen()["now"]["number"])
+        else:
+            both.look("no")
+        check("without a yes in Weave the desktop asks nobody", not comes(lambda: both.shown.media() or both.was_asked() > before, 2))
+    for name in "Shown", "View":
+        check("no token is in the log", not any(token and lines(name, token) for token in tokens))

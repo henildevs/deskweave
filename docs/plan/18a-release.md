@@ -163,7 +163,9 @@ nightly:** no nightly compiler, and no builds of `main` among the releases.
 - **The icon:** a W with five bands woven through it, on a rounded square (an icon of another shape is made smaller by macOS 26 and put on a grey
   one). Linux takes `packaging/icon.png`, 512 pixels. The Mac wants a wider margin: `packaging/icon-mac.png`, 1024 pixels with a square of 824 in the
   middle, and `sips` and `iconutil` of the Mac make its format from it. Windows takes `packaging/windows.ico`: its pictures must be PNG files with
-  8 bits for each colour and for the transparency, without a palette. A new icon is a change of these three files.
+  8 bits for each colour and for the transparency, without a palette. The view of another screen (11) has its icon for X11
+  in `packaging/icon-48.bin`: the picture of 48 pixels out of `windows.ico`, as 128 colours of 4 bytes (red, green, blue, opacity) and then one byte for each dot,
+  the number of its colour. A new icon is a change of these four files.
 - **Licences.** Most libraries ask for their text to go along. `cargo-about` (pinned, only in the workflow) collects them, by
   `packaging/about.toml`. By itself it loses the names of the authors of seven libraries, because it does not recognise their
   file or chooses another. MIT asks for these names, so `about.toml` points to the files. Five libraries bring no file with their
