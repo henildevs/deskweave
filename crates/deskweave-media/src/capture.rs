@@ -2,6 +2,8 @@
 
 //! The picture of the main display, for each system in its own way. For who uses it they all look the same.
 
+#[cfg(target_os = "macos")]
+pub mod macos;
 #[cfg(target_os = "linux")]
 mod memory;
 #[cfg(target_os = "linux")]
@@ -23,9 +25,49 @@ pub const LARGEST_POINTER: u16 = 384;
 #[derive(Debug)]
 pub struct NotThere(pub String);
 
-/// The capture is over.
+/// What macOS does while the capture begins, and later.
+#[cfg(target_os = "macos")]
+#[derive(Debug, PartialEq, Eq)]
+pub enum Told {
+    /// It asks the person now, or has its answer.
+    Asks(bool),
+    /// The capture is over. The next `news()` says the same, but whoever fetches the pictures may be waiting for something else.
+    Ended(End),
+}
+
+/// How the capture begins where macOS asks the person itself.
+#[cfg(target_os = "macos")]
+pub struct Ask {
+    /// The person has allowed it once and for all.
+    pub always: bool,
+    /// Called in a thread of macOS.
+    pub tell: Box<dyn FnMut(Told) + Send>,
+}
+
+/// Why there is no capture.
+#[cfg(target_os = "macos")]
 #[derive(Debug)]
+pub enum NotOpen {
+    /// The person said no to macOS, or has not given the permission.
+    SaidNo,
+    /// The screen is locked, and nobody was asked.
+    Locked,
+    /// The text is for the log.
+    NotThere(String),
+}
+
+/// The capture is over.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum End {
+    /// The person stopped it in the desktop.
+    #[cfg(target_os = "macos")]
+    Stopped,
+    /// The screen was locked, or the person there went away from this desktop in another way.
+    #[cfg(target_os = "macos")]
+    Locked,
+    /// The permission was taken away.
+    #[cfg(target_os = "macos")]
+    Forbidden,
     /// The display that is shown was taken away.
     Gone,
     /// The connection ended. The text is for the log.
@@ -119,6 +161,10 @@ impl AsFd for Screen {
         }
     }
 }
+
+/// The main display of macOS.
+#[cfg(target_os = "macos")]
+pub use macos::Mac as Screen;
 
 /// The pointer's picture, with every second, third, ... pixel if it is too large.
 #[cfg(target_os = "linux")]
