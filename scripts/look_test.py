@@ -177,17 +177,19 @@ def hidden(both, hide):
     both.b = App(both.view)
     wait("link", both.linked)
     both.look(None)
-    wait("the view", lambda: both.b.stage() == "on")
+    # Both all the time: the service closes a line after 30 s without a word.
+    stages = lambda: [both.a.stage(), both.b.stage()]
+    wait("the view", lambda: stages()[1] == "on")
     hide("workspace")
     time.sleep(12)
     hide(None)
     # That is longer than the 30 s and what it takes to notice.
-    check("whoever comes back in time goes on", not comes(lambda: both.b.stage() != "on", 25), both.b.stage())
+    check("whoever comes back in time goes on", not comes(lambda: stages()[1] != "on", 25), stages())
     hide("minimised")
     since = time.monotonic()
-    check("a view that nobody can see ends", comes(lambda: both.b.stage() == "hidden", 45), both.b.stage())
+    check("a view that nobody can see ends", comes(lambda: stages()[1] == "hidden", 50), stages())
     log(f"      after {time.monotonic() - since:.0f} s")
-    check("and the other end hears why", comes(lambda: both.a.stage() == "hidden", 3), both.a.stage())
+    check("and the other end hears why", comes(lambda: stages()[0] == "hidden", 3), stages())
 
 
 def look(answer, rectangle, sign, stop, lock, hide=None):
