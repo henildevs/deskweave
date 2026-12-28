@@ -35,7 +35,7 @@ const WAY_SECONDS: usize = 3;
 /// After so long the way has to be empty once. Otherwise what waits there because of us would count as a part of it.
 const EMPTY_AFTER: Duration = Duration::from_secs(2);
 /// Pictures that the view has not drawn.
-const WAITING_PICTURES: usize = 2;
+pub const WAITING_PICTURES: usize = 2;
 
 /// The view confirms what cannot be, so the session has to end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
