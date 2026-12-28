@@ -993,6 +993,37 @@ mod tests {
         assert!(matches!(next, Captured::Lost(_)), "{next:?}");
     }
 
+    /// As when an app comes to the front. The mouse does not move the pointer out of the middle.
+    #[test]
+    fn a_pointer_that_is_shown_while_driving_is_hidden_again() {
+        let Some((mut capture, rt)) = open() else {
+            return;
+        };
+        capture.start().map_err(|e| e.text).expect("start");
+        let _ = CGDisplay::main().show_cursor();
+        let begin = Instant::now();
+        while !is_visible() {
+            assert!(begin.elapsed() < Duration::from_secs(5), "never shown");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let begin = Instant::now();
+        while is_visible() {
+            assert!(begin.elapsed() < Duration::from_secs(5), "it stays");
+            let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState).expect("source");
+            let at = CGPoint::new(capture.middle.0, capture.middle.1);
+            let event =
+                CGEvent::new_mouse_event(source, CGEventType::MouseMoved, at, CGMouseButton::Left);
+            let event = event.expect("event");
+            event.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_X, 1);
+            event.post(CGEventTapLocation::HID);
+            let wait = Duration::from_millis(20);
+            let _ = rt.block_on(async { tokio::time::timeout(wait, capture.next()).await });
+        }
+        capture.stop(Edge::Right, 0.5);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(is_visible(), "at home");
+    }
+
     /// The left button, which is let go also when a test fails.
     #[cfg(feature = "drag")]
     struct Hand;
