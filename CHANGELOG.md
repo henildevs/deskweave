@@ -4,8 +4,8 @@
 
 **On a Mac**
 
-- While you control another computer, the pointer of the Mac stays hidden also when an app comes to the front there. Before, it stood still in the middle
-  of the screen until you came back.
+- While you control another computer and an app comes to the front on the Mac, the Mac's pointer is hidden again as soon as you move the mouse. Before, it
+  stood still in the middle of the screen until you came back.
 
 ## 0.3.1
 
