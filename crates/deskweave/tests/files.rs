@@ -2255,6 +2255,8 @@ fn what_is_cancelled_during_a_break_does_not_go_on_after_it() {
     offer(&phone, 1, "a", 1, false);
     finish(phone.accept(), b"1");
     wait_until("the first file", || computer.names() == ["a"]);
+    // It has its name a moment before it counts as here.
+    wait_until("its end", || computer.transfers()[0]["filesDone"] == 1);
     phone.hang_up();
     let stopped = computer.transfers()[0]["id"].clone();
     computer.cancel(stopped);
