@@ -1966,10 +1966,11 @@ mod tests {
         let (id, _, cert_pem, _) = identity::generate_self_signed().expect("certificate");
         let cert_der = identity::parse_cert_pem(&cert_pem).expect("parse").to_vec();
         let mut trust = TrustStore::load(tmp.path()).expect("load");
-        let phone = TrustedDevice {
+        // Named as in the example: a new name is saved, too, and the address with it.
+        let device = TrustedDevice {
             device_id: id.clone(),
-            device_name: "Phone".to_owned(),
-            device_type: "phone".to_owned(),
+            device_name: "Laptop".to_owned(),
+            device_type: "laptop".to_owned(),
             protocol_version: 8,
             cert_der: cert_der.clone(),
             cert_pem,
@@ -1985,7 +1986,7 @@ mod tests {
             follows: false,
             always_sees: false,
         };
-        trust.keep(phone).wait().expect("save");
+        trust.keep(device).wait().expect("save");
         let mut registry = Registry::new(trust, &ours.expect("identity"), Rc::default());
         let mut connect = |address: &str| {
             let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();

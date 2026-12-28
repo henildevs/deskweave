@@ -1331,6 +1331,7 @@ fn what_waits_for_a_display_is_typed_only_with_the_right() {
     let typed: Vec<u16> = typed.into_iter().map(|(code, _)| code).collect();
     assert_eq!(typed, text);
 
+    has_asked_for_the_device(&it.daemon);
     let (first, last) = (KEY_A, KEY_A + 1);
     types(&[&[first; 120][..], &[last; 8]].concat());
     it.loses("deny");
