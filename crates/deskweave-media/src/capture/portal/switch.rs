@@ -16,6 +16,8 @@ const FIRST: Duration = Duration::from_millis(500);
 /// After the second one it is not lost any more. Without a limit it would never end where the guess is wrong.
 const TRIES: u8 = 2;
 const LONGEST: Duration = Duration::from_secs(8);
+/// So long somebody counts as slow. A copy of each picture costs something, and perhaps the computer only had much to do.
+const SLOW: Duration = Duration::from_secs(60);
 
 pub struct Switch {
     /// What the desktop was told.
@@ -38,6 +40,8 @@ pub struct Switch {
     is_next_lost: bool,
     /// So often it was switched off and on for that, since the last picture that was new.
     tries: u8,
+    /// When whoever looks had kept a picture for so long that another one was lost, or may be.
+    was_slow: Option<Instant>,
 }
 
 pub struct Came {
@@ -80,6 +84,7 @@ impl Switch {
             is_missing: false,
             is_next_lost: false,
             tries: 0,
+            was_slow: None,
         }
     }
 
@@ -96,6 +101,11 @@ impl Switch {
 
     pub fn is_wanted(&self) -> bool {
         self.is_wanted
+    }
+
+    /// Whoever looks shall keep no buffer.
+    pub fn is_slow(&self, now: Instant) -> bool {
+        self.was_slow.is_some_and(|was| now < was + SLOW)
     }
 
     /// The desktop gave something. Whether all of the picture counts as new.
@@ -133,8 +143,9 @@ impl Switch {
             turn.tell = Some(false);
         } else if self.missing(now).is_some_and(|at| at <= now.at) {
             self.is_on = false;
-            if !self.is_first && !self.is_missing {
-                self.tries += 1;
+            if !self.is_first {
+                self.tries += u8::from(!self.is_missing);
+                self.was_slow = Some(now.at);
             }
             turn.tell = Some(false);
             if self.is_first {
