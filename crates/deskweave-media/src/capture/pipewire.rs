@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use super::memory::Anonymous;
 use super::pod::{self, Choice};
-use super::ring::{Next, Ring};
+use super::ring::Ring;
 use super::{LARGEST_POINTER, Shape, small};
 use crate::tiles::{LARGEST, Rect, fits};
 
@@ -423,7 +423,7 @@ pub struct New {
     pub pointer: Option<PointerNow>,
     /// The one before it was lost.
     pub is_one_lost: bool,
-    pub next: Next,
+    pub is_next_lost: bool,
 }
 
 #[cfg(test)]
@@ -445,7 +445,7 @@ impl New {
             changes,
             pointer: None,
             is_one_lost: false,
-            next: Next::Comes,
+            is_next_lost: false,
         }
     }
 }
@@ -669,13 +669,13 @@ impl Stream {
         if buffer.is_null() {
             return Ok(None);
         }
-        let ((number, memory, size), is_one_lost, next) = {
+        let ((number, memory, size), is_one_lost, is_next_lost) = {
             let mut known = self.heard.known.borrow_mut();
             let slot = known.buffers.iter().find(|slot| slot.buffer == buffer);
             let slot = slot.ok_or("PipeWire: a picture that was not announced")?;
             let slot = (slot.number, Arc::clone(&slot.memory), slot.size);
             let is_one_lost = known.ring.came(slot.0.0);
-            (slot, is_one_lost, known.ring.next())
+            (slot, is_one_lost, known.ring.is_next_lost())
         };
         // SAFETY: it is there, as `on_remove` did not come. The library made the lists, and they are as long as it says. What
         // lies in the memory of the desktop is copied before anybody looks at it.
@@ -714,7 +714,7 @@ impl Stream {
             changes: damage.and_then(|damage| changes_in(&damage, size)),
             pointer,
             is_one_lost,
-            next,
+            is_next_lost,
         }))
     }
 

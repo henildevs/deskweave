@@ -7,14 +7,14 @@
 
 use std::time::{Duration, Instant};
 
-use crate::capture::ring::Next;
-
 /// Something new lies here, and for so long nobody has asked for it: nobody looks.
 pub const NOBODY: Duration = Duration::from_secs(1);
 /// While more pictures come, one that is lost needs nothing.
 const QUIET: Duration = Duration::from_millis(250);
 /// So long the first picture may take. Twice as long after each try, for a desktop that is slow or dark.
 const FIRST: Duration = Duration::from_millis(500);
+/// After the second one it is not lost any more. Without a limit it would never end where the guess is wrong.
+const TRIES: u8 = 2;
 const LONGEST: Duration = Duration::from_secs(8);
 
 pub struct Switch {
@@ -35,7 +35,7 @@ pub struct Switch {
     /// One was lost, and since then only the pointer has come.
     is_missing: bool,
     /// One that followed the last one may be lost, and nobody says so.
-    next: Next,
+    is_next_lost: bool,
     /// So often it was switched off and on for that, since the last picture that was new.
     tries: u8,
 }
@@ -44,7 +44,7 @@ pub struct Came {
     /// Otherwise only the pointer.
     pub is_picture: bool,
     pub is_one_lost: bool,
-    pub next: Next,
+    pub is_next_lost: bool,
 }
 
 pub struct Now {
@@ -78,7 +78,7 @@ impl Switch {
             is_first: true,
             patience: FIRST,
             is_missing: false,
-            next: Next::Comes,
+            is_next_lost: false,
             tries: 0,
         }
     }
@@ -107,13 +107,11 @@ impl Switch {
                 self.tries = 0;
             }
             (self.came, self.is_first, self.is_missing) = (now, false, false);
-            self.next = new.next;
+            self.is_next_lost = new.is_next_lost;
             self.patience = FIRST;
         } else if !self.is_first && !self.is_missing {
             (self.came, self.is_missing) = (now, new.is_one_lost);
-            if new.next != Next::Comes {
-                self.next = new.next;
-            }
+            self.is_next_lost |= new.is_next_lost;
         }
         is_whole
     }
@@ -166,13 +164,7 @@ impl Switch {
         if now.has_news {
             return None;
         }
-        let most = match self.next {
-            Next::Comes => 0,
-            Next::LostNow => 1,
-            // After the second one it is not lost. More of them would never end where the guess is wrong.
-            Next::Lost => 2,
-        };
-        (self.is_missing || self.tries < most).then(|| self.came + QUIET)
+        (self.is_missing || self.is_next_lost && self.tries < TRIES).then(|| self.came + QUIET)
     }
 }
 

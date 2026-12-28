@@ -734,7 +734,7 @@ fn pass_on(stream: &mut Stream, shared: &Shared) -> Result<(), String> {
         let came = Came {
             is_picture: new.picture.is_some(),
             is_one_lost: new.is_one_lost,
-            next: new.next,
+            is_next_lost: new.is_next_lost,
         };
         if state.switch.came(&came, Instant::now()) {
             new.changes = None;
