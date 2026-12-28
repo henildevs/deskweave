@@ -3,8 +3,8 @@
 //! Which picture is lost on its way through PipeWire. The desktop draws into its buffers one after the other, in a ring. If the next
 //! one is not free, that picture is lost, nobody is told, and the one after it goes into the next buffer.
 //!
-//! Not free is a buffer that is still here. And so is one that was given back until PipeWire has taken it: it takes one each
-//! time that a picture comes, so after two at once the last one waits for two pictures.
+//! Not free is a buffer that is still here. With PipeWire 1.0 so is one that was given back until PipeWire has taken it: it takes
+//! one each time that a picture comes, so after two at once the last one waits for two pictures. Newer ones take all at once.
 
 use std::collections::VecDeque;
 
@@ -14,6 +14,8 @@ pub struct Ring {
     here: Vec<u64>,
     /// Given back, but not taken yet.
     back: VecDeque<u64>,
+    /// It has been seen that one that was given back is free at once.
+    takes_all: bool,
     /// The desktop draws into this one.
     next: Option<u64>,
 }
@@ -43,9 +45,9 @@ impl Ring {
             }
             self.next = self.after(next);
         }
-        // It came, so it was free, whatever we believed.
-        while self.back.contains(&number) {
-            self.back.pop_front();
+        if self.back.contains(&number) {
+            self.takes_all = true;
+            self.back.clear();
         }
         self.back.pop_front();
         self.here.push(number);
@@ -57,7 +59,10 @@ impl Ring {
     pub fn give_back(&mut self, number: u64) -> bool {
         let at = self.here.iter().position(|one| *one == number);
         if let Some(at) = at {
-            self.back.push_back(self.here.remove(at));
+            let number = self.here.remove(at);
+            if !self.takes_all {
+                self.back.push_back(number);
+            }
         }
         at.is_some()
     }
@@ -116,6 +121,10 @@ mod tests {
         ring.give_back(1);
         assert!(!ring.is_next_free(), "however long it takes");
         assert!(ring.came(4));
+        assert_eq!(
+            ring.back, [0; 0],
+            "the third was thrown away, but it was taken"
+        );
         ring.give_back(2);
         assert!(ring.is_next_free());
         assert!(!ring.came(5));
@@ -146,9 +155,14 @@ mod tests {
         }
         assert!(!ring.is_next_free());
         assert!(!ring.came(1), "but it was");
+        assert!(ring.is_next_free());
         assert!(!ring.came(2));
-        ring.remove(3);
-        assert!(ring.is_next_free(), "nobody knows which one is next");
+        ring.give_back(2);
+        ring.give_back(1);
+        ring.came(3);
+        assert!(ring.is_next_free(), "all are taken at once here");
+        // Another size.
+        (1..=3).for_each(|number| ring.remove(number));
         (4..7).for_each(|number| ring.add(number));
         assert!(!ring.came(4));
     }
