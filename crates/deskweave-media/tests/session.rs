@@ -5,7 +5,7 @@
 
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -541,7 +541,55 @@ async fn a_goodbye_always_arrives() {
     }
 }
 
-/// The view gets everything, but what it says is lost. So nothing makes room behind the last picture.
+/// How many places of the film were not exact in this picture.
+fn soft(line: &str) -> Option<u32> {
+    line.split(' ').nth(2)?.parse().ok()
+}
+
+/// 5 Mbit/s. What stands still in the end is exact, though nothing new comes, and the view says so.
+#[tokio::test]
+async fn a_film_on_a_slow_way_is_soft_until_it_stops() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (mut show, mut view) = both("stops", &folder).await;
+    let net = Net::between(show.port, view.port, Some(5_000_000 / 8));
+    introduce(&mut show, &mut view, net.port).await;
+    are_connected(&mut show, &mut view).await;
+    // The word can come a moment before the last tile.
+    view.sees("a sharp end", 30 * SECOND, |seen| {
+        let last = seen.iter().rev().find_map(|line| soft(line));
+        last == Some(0) && seen.iter().any(|line| line == "Sharp")
+    })
+    .await;
+    let seen = view.seen();
+    let pictures: Vec<_> = seen.iter().filter_map(|line| soft(line)).collect();
+    assert!(pictures.iter().any(|soft| *soft > 100), "{seen:?}");
+    assert_eq!(seen.iter().filter(|line| *line == "Slow").count(), 1);
+    show.tell(&ToMedia::Stop).await;
+    show.is_gone_within(SECOND).await;
+}
+
+/// 300 Mbit/s. On a busy test machine the first pictures can be late, and then soft for a while.
+#[tokio::test]
+async fn a_film_on_a_good_way_is_exact() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (mut show, mut view) = both("film", &folder).await;
+    let net = Net::between(show.port, view.port, Some(300_000_000 / 8));
+    introduce(&mut show, &mut view, net.port).await;
+    are_connected(&mut show, &mut view).await;
+    view.sees("ten exact pictures in a row", 30 * SECOND, |seen| {
+        let pictures: Vec<_> = seen.iter().filter_map(|line| soft(line)).collect();
+        pictures
+            .rchunks_exact(10)
+            .next()
+            .is_some_and(|last| last.iter().all(|soft| *soft == 0))
+    })
+    .await;
+    show.tell(&ToMedia::Stop).await;
+    show.is_gone_within(SECOND).await;
+}
+
+/// The view gets everything, but what it says is lost. So nothing makes room behind the last picture, and QUIC itself only
+/// asks now and then. After 2 s, more than a second is between two of these packets.
 #[tokio::test]
 async fn a_goodbye_waits_for_no_answer() {
     let folder = tempfile::tempdir().expect("a folder");
@@ -552,7 +600,16 @@ async fn a_goodbye_waits_for_no_answer() {
     view.sees("some pictures", 20 * SECOND, |seen| seen.len() >= 5)
         .await;
     net.is_deaf.store(true, Ordering::Relaxed);
-    tokio::time::sleep(SECOND / 5).await;
+    tokio::time::sleep(2 * SECOND).await;
+    let before = net.to_view.load(Ordering::Relaxed);
+    let asks = timeout(5 * SECOND, async {
+        while net.to_view.load(Ordering::Relaxed) == before {
+            tokio::time::sleep(SECOND / 100).await;
+        }
+    });
+    asks.await.expect("it still asks");
+    // It asks with two packets.
+    tokio::time::sleep(SECOND / 20).await;
     show.tell(&ToMedia::Stop).await;
     let begin = Instant::now();
     assert_eq!(view.ends().await, "stopped");
@@ -585,6 +642,8 @@ struct Net {
     is_cut: Arc<AtomicBool>,
     /// Nothing comes back from the view.
     is_deaf: Arc<AtomicBool>,
+    /// So many packets have gone to the view.
+    to_view: Arc<AtomicUsize>,
 }
 
 impl Net {
@@ -596,9 +655,17 @@ impl Net {
         let port = front.local_addr().expect("a port").port();
         let is_cut = Arc::new(AtomicBool::new(false));
         let is_deaf = Arc::new(AtomicBool::new(false));
-        for (from, out, target, rate, is_lost) in [
-            (front.clone(), back.clone(), to(view), rate, is_cut.clone()),
-            (back, front, to(show), None, is_deaf.clone()),
+        let to_view = Arc::new(AtomicUsize::new(0));
+        for (from, out, target, rate, is_lost, count) in [
+            (
+                front.clone(),
+                back.clone(),
+                to(view),
+                rate,
+                is_cut.clone(),
+                to_view.clone(),
+            ),
+            (back, front, to(show), None, is_deaf.clone(), Arc::default()),
         ] {
             let is_cut = is_cut.clone();
             thread::spawn(move || {
@@ -612,9 +679,15 @@ impl Net {
                         // Some systems wake it up late. It catches up on that.
                         free = free.max(Instant::now() - SECOND / 10)
                             + Duration::from_secs_f64(length as f64 / rate as f64);
-                        thread::sleep(free.saturating_duration_since(Instant::now()));
+                        // On Windows a sleep of 0 gives the processor away, too. On a busy machine it comes back after 10 ms, and
+                        // with one for each packet 300 Mbit/s would be 1.
+                        let early = free.saturating_duration_since(Instant::now());
+                        if !early.is_zero() {
+                            thread::sleep(early);
+                        }
                     }
                     let _ = out.send_to(&packet[..length], target);
+                    count.fetch_add(1, Ordering::Relaxed);
                 }
             });
         }
@@ -622,6 +695,7 @@ impl Net {
             port,
             is_cut,
             is_deaf,
+            to_view,
         }
     }
 }

@@ -754,8 +754,8 @@ fn when_windows_locks_the_capture_ends() {
         });
         let mut source = crate::screen::open(wish(ends)).expect("a screen");
         let why = loop {
-            let what = source.wait().and_then(|new| match new {
-                New::Picture => source.grab().map(|_| ()),
+            let what = source.wait(None).and_then(|new| match new {
+                Some(New::Picture) => source.grab().map(|_| ()),
                 _ => Ok(()),
             });
             match what {
@@ -818,7 +818,8 @@ fn the_last_change_wakes_the_program() {
         let mut source = crate::screen::open(wish(Box::new(|_| {}))).expect("a screen");
         let mut both = Both::new();
         loop {
-            assert!(matches!(source.wait().expect("it goes on"), New::Picture));
+            let new = source.wait(None).expect("it goes on");
+            assert!(matches!(new, Some(New::Picture)));
             count.fetch_add(1, SeqCst);
             let (frame, changes) = source.grab().expect("a picture");
             both.coder.offer(Instant::now(), frame, changes);

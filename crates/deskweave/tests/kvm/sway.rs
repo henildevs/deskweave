@@ -1687,7 +1687,16 @@ fn sway_an_edge_that_leads_somewhere_can_be_used() {
     for (edge, (dx, dy)) in edges {
         desk.place(edge);
         for round in 0..rounds() {
-            for what in ["click", "at once", "twice", "late", "held", "drag", "wheel"] {
+            for what in [
+                "click",
+                "at once",
+                "twice",
+                "late",
+                "held",
+                "drag",
+                "drag, and Weave hears it late",
+                "wheel",
+            ] {
                 desk.move_to(1000, 200);
                 desk.sent();
                 for _ in 0..30 {
@@ -1707,17 +1716,45 @@ fn sway_an_edge_that_leads_somewhere_can_be_used() {
                             desk.sent();
                         }
                     }
-                    "held" | "drag" => {
+                    "held" => {
                         desk.click(true);
-                        if what == "drag" {
-                            for _ in 0..12 {
+                        // Longer than the strip is open.
+                        std::thread::sleep(Duration::from_millis(700));
+                        desk.click(false);
+                    }
+                    "drag" | "drag, and Weave hears it late" => {
+                        // The pointer goes from `place(0)` to `place(12)`. What it passes on a busy computer before Weave
+                        // hears of the button, the program never knows.
+                        let place = |moves: i32| match edge {
+                            "right" => format!("at {} 200", 1279 - 6 * moves),
+                            _ => format!("at 1000 {}", 6 * moves),
+                        };
+                        let drag = |moves| {
+                            for _ in 0..moves {
                                 desk.move_by(-6.0 * dx, -6.0 * dy);
                             }
-                            wait_until("the program is told of each move", || {
-                                let log = desk.log.lock().expect("log");
-                                log.iter().filter(|l| l.starts_with("at ")).count() > 12
+                        };
+                        let is_at = |moves| {
+                            let log = desk.log.lock().expect("log");
+                            log.iter().rfind(|l| l.starts_with("at ")) == Some(&place(moves))
+                        };
+                        if what == "drag" {
+                            desk.click(true);
+                            drag(12);
+                        } else {
+                            desk.daemon.signal("-STOP");
+                            desk.click(true);
+                            drag(3);
+                            desk.daemon.signal("-CONT");
+                            wait_until("the drag has begun", || {
+                                desk.log.lock().expect("log").iter().any(|l| l == down) && is_at(3)
                             });
+                            let log = desk.log.lock().expect("log").clone();
+                            let at = log.iter().position(|l| l == down).expect("pressed");
+                            assert_eq!(log[..at].last(), Some(&place(0)), "{log:?}");
+                            drag(9);
                         }
+                        wait_until("the program knows where the pointer is", || is_at(12));
                         // Longer than the strip is open.
                         std::thread::sleep(Duration::from_millis(700));
                         desk.click(false);
@@ -2271,4 +2308,39 @@ fn sway_as_a_kde_or_a_gnome_whose_portal_has_no_such_part_gets_strips() {
         let _ = stop.send(());
         portal.join().expect("the portal");
     }
+}
+
+/// Weave goes back to where the first was pressed while sway still leaves the pointer in the strip, for the second. After a
+/// push that was too short, that must not be the rest of it.
+#[test]
+fn sway_the_way_back_to_a_press_is_no_push() {
+    let Some(_guard) = alone("sway_the_way_back") else {
+        return;
+    };
+    let mut desk = Desk::new(ONE);
+    desk.place("right");
+    let press = |time, button| {
+        let pressed = wl_pointer::ButtonState::Pressed;
+        desk.mouse.button(time, button, pressed);
+        desk.mouse.frame();
+        desk.sent();
+    };
+    desk.leave_the_edge();
+    desk.move_to(1279, 300);
+    for _ in 0..14 {
+        desk.move_by(3.0, 0.0);
+        std::thread::sleep(Duration::from_millis(13));
+    }
+    desk.status();
+    let go_on = GoOn(&desk);
+    desk.daemon.signal("-STOP");
+    press(1000, LEFT.into());
+    desk.move_by(-80.0, 0.0);
+    desk.sway.signal("STOP");
+    press(1010, RIGHT);
+    desk.daemon.signal("-CONT");
+    std::thread::sleep(Duration::from_millis(50));
+    drop(go_on);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(desk.status()["state"], "home");
 }

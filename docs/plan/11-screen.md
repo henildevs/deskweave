@@ -143,9 +143,9 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
 
 | From B | Content | Limit at A |
 |---|---|---|
-| Part | its own number, the number of the picture, and in the last one how many parts it has; the first one also has width, height and scale. Then tiles: *copy*, *same colour*, *LZ4*, *half size* (11e) | 1 to 8192 each side and at most 40 million pixels, as for a picture in the clipboard; another size at most 4 times a second. Each tile gives exactly its size, all tiles of a picture together at most the pixels of the screen; else the session ends |
+| Part | its own number, the number of the picture, and in the last one how many parts it has; the first one also has width, height and scale. Then tiles: *copy*, *same colour*, *LZ4*, *half size* (only on a slow way) | 1 to 8192 each side and at most 40 million pixels, as for a picture in the clipboard; another size at most 4 times a second. Each tile gives exactly its size, all tiles of a picture together at most the pixels of the screen; else the session ends |
 | Pointer | place, or shape at most 384 x 384 with its hot spot inside | only the newest counts, so nothing piles up |
-| Note | `desktop_asks`, `slow`, `weak`, the display is off, it is on again | 40 in 10 s |
+| Note | `desktop_asks`, `slow`, `weak`, neither of the two any more, the display is off, it is on again | 40 in 10 s |
 
 | From A | Content | Limit at B |
 |---|---|---|
@@ -181,7 +181,7 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
     50 ms and twice the difference: each round shows only what was sent one way ago, so a larger step would go far beyond the limit before it is noticed. The rate comes back in small steps that become larger.
   - **What still waits while *extra* is as small as it gets** is not our doing, and becomes the new usual. So the rule finds its way after a Wi-Fi changes its access point.
   - **Signs of life.** If nothing went out for 0.9 s, there is room for one packet. If the network breaks while the window is full, QUIC may not send its signs of life either, only questions at doubling distance, so a network
-    that is back after 7 to 8 s is noticed after the limit of 9 s.
+    that is back after 7 to 8 s is noticed after the limit of 9 s. The goodbye and the closing get room for one packet each, too.
   - **Limits.** It remembers at most 1000 packets, as QUIC also tells of some that nobody confirms.
 
   Measured with the real programs, two rounds of 60 s for the first two lines, one for the others. "Mouse": 125 small packets a second on the same line, which need 20 ms without a picture.
@@ -208,6 +208,24 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
   A way that gets longer in the middle of a film: with 50 ms more the oldest picture on the screen was 0.8 to 1.1 s old, with 100 ms more 1.4 to 1.7 s.
 
   The price: a network that lets nothing wait longer than 20 ms is used only to about three quarters at 50 Mbit/s and two thirds at 20 when nobody else is there (before: 61 and 60 %), and beside a download on a fast network we can still get a bit more than half. Where 1 of 200 packets is lost by chance, short stretches of 4 s can fall to about half the speed. Beside a download in a network that lets much wait (240 ms), a film gets only 8 to 17 %, about 40 pictures a minute instead of 110: we give way when the wait gets longer, and the download does not. At 100 Mbit/s, half of the pictures while scrolling are older than 210 ms (before: 160 ms), but the oldest ones are 240 instead of 330 ms, there are 15 % more of them, and nothing is lost. Where both ends run on one busy computer, scrolling can have about 10 % fewer pictures than before.
+- **On a slow way** a part of the picture goes at half size, so it comes sooner. No number of Mbit/s decides it, but the picture itself: if the way held it up for more than 250 ms, it is slow, until a picture would need less than half of that. Then each tile that
+  needs more than 4 KB goes with one pixel for 2 x 2, and the view enlarges it smoothly. These are photos and films. Text and plain areas need less, so they stay as they are. Each such tile that has not changed for 200 ms comes again without loss, the oldest first. These parts and what is new take turns, so a small thing that never stops does not keep the rest less sharp.
+  One of these parts is a picture of its own, and in the second after a new letter or a move of the pointer only one is under way, so the next letter waits for one at most.
+  "Less sharp, because the network is slow" comes when that lasts for more than a second, and stays for at least two. Measured with pictures of 1920 x 1080 and a film of 800 x 600 in a page of text:
+
+  | Network | | Before | Now |
+  |---|---|---|---|
+  | 5 Mbit/s | first picture: a page of text | 0.8 s | 0.8 s |
+  | | first picture: text with two photos | 2.7 s | 1.9 s, exact after 3.2 s |
+  | | first picture: a photo on the whole screen | 7.7 s | 3.0 s, exact after 10.4 s |
+  | | pictures of the film in 20 s | 11 | 31 |
+  | | a letter, while a photo gets exact again: half, and the slowest | 24 and 28 ms | 25 to 36 and 49 to 63 ms |
+  | 20 Mbit/s | pictures of the film in 20 s | 43 | 130 |
+  | 50 Mbit/s, wobbles, loses 5 % | pictures of the film in 20 s | 78 | 108 to 131 |
+  | 50 Mbit/s | pictures of the film in 20 s | 104 | 210 to 300 |
+  | 300 Mbit/s | pictures of the film in 20 s | 599 | 599, all exact |
+
+  The price: until all is exact, a third more bytes go out for a photo. And a film at 5 Mbit/s is still a slide show, with less than two pictures a second. On a computer that is far too busy (20 % of a processor or less for an end) the sentence can come although the network is fast: with a film at 300 Mbit/s for 6 to 10 of 36 s. With 50 % it did not.
 - **What may wait at the view**: at most two pictures without "Drawn". What changes meanwhile goes into the next one.
 - **Alive** goes both ways every second if nothing else did: the PING of QUIC, so it needs no message of ours. It is the only thing that is sent at rest, and only while a view is open. Silence means that no bytes came at all, not
   that no picture was completed. At both ends the network has a thread of its own, because on Windows moving a window can hold up everything else in it.
