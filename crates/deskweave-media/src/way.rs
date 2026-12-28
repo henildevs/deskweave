@@ -3,6 +3,8 @@
 //! The way between the two ends: QUIC on the socket that the service opened. Whoever is seen calls, so it knows the other
 //! one before anything of its screen leaves.
 
+mod window;
+
 use std::any::Any;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::sync::Arc;
@@ -22,6 +24,7 @@ use crate::keys::Mine;
 use crate::line::Peer;
 use crate::message::{FromView, HEAD};
 use crate::tiles::LARGEST_PART;
+use window::Window;
 
 /// From the yes to the connection.
 const TIME_TO_CONNECT: Duration = Duration::from_secs(10);
@@ -38,8 +41,6 @@ const _: () = assert!(8 + ALIVE.as_secs() <= SILENCE.as_secs() - ALIVE.as_secs()
 const GOODBYE: Duration = Duration::from_millis(300);
 /// For the last packet to go out.
 const LAST: Duration = Duration::from_millis(100);
-/// [`crate::pace`] decides how much is under way. So QUIC does not slow down at losses, which Wi-Fi always has.
-const WINDOW: u64 = 1_000_000;
 /// Calls that have a place at the same time: from the address that the service named, and from all others together.
 const CALLS: usize = 8;
 /// Parts that are on the way at the same time.
@@ -212,7 +213,7 @@ fn transport(streams: u32, bytes: u32) -> Arc<TransportConfig> {
         .datagram_receive_buffer_size(None)
         .stream_receive_window(bytes.min((LARGEST_PART + HEAD) as u32).into())
         .receive_window(bytes.into())
-        .send_window(4 * WINDOW)
+        .send_window(4 * window::MOST)
         .initial_rtt(Duration::from_millis(30))
         .ack_frequency_config(Some(acks))
         .keep_alive_interval(Some(ALIVE))
@@ -220,7 +221,7 @@ fn transport(streams: u32, bytes: u32) -> Arc<TransportConfig> {
         .max_idle_timeout(IdleTimeout::try_from(SILENCE - ALIVE).ok())
         // Measured like this: 64 KB at once from the card is what a weak Wi-Fi loses at once.
         .enable_segmentation_offload(false)
-        .congestion_controller_factory(Arc::new(Fixed));
+        .congestion_controller_factory(Arc::new(New));
     Arc::new(config)
 }
 
@@ -312,30 +313,44 @@ pub async fn read_from_view(
     FromView::read(head, content).map_err(|_| End::Broken)
 }
 
+/// Lets QUIC ask [`Window`].
 #[derive(Clone)]
-struct Fixed;
+struct Asks(Window);
 
-impl ControllerFactory for Fixed {
-    fn build(self: Arc<Self>, _: Instant, _: u16) -> Box<dyn Controller> {
-        Box::new(Self)
+struct New;
+
+impl ControllerFactory for New {
+    fn build(self: Arc<Self>, now: Instant, _: u16) -> Box<dyn Controller> {
+        Box::new(Asks(Window::new(now)))
     }
 }
 
-impl Controller for Fixed {
-    fn on_congestion_event(&mut self, _: Instant, _: Instant, _: bool, _: u64) {}
+impl Controller for Asks {
+    fn on_sent(&mut self, now: Instant, bytes: u64, number: u64) {
+        self.0.sent(now, number, bytes);
+    }
+
+    fn on_congestion_event(&mut self, _: Instant, _: Instant, _: bool, lost: u64) {
+        // A line can also mark packets instead of losing them. That says the same, with 0 bytes.
+        self.0.lost(if lost == 0 { 1_400 } else { lost });
+    }
+
+    fn on_end_acks(&mut self, now: Instant, under_way: u64, _: bool, newest: Option<u64>) {
+        self.0.arrived(now, under_way, newest);
+    }
 
     fn on_mtu_update(&mut self, _: u16) {}
 
     fn window(&self) -> u64 {
-        WINDOW
+        self.0.bytes(Instant::now())
     }
 
     fn clone_box(&self) -> Box<dyn Controller> {
-        Box::new(Self)
+        Box::new(self.clone())
     }
 
     fn initial_window(&self) -> u64 {
-        WINDOW
+        self.0.bytes(Instant::now())
     }
 
     fn into_any(self: Box<Self>) -> Box<dyn Any> {
