@@ -307,9 +307,9 @@ mod tests {
             .map(|name| ((*name).to_owned(), word(5, 2, 6)))
             .collect();
         assert!(are_whole(&words));
-        words.insert("more".to_owned(), word(5, 2, 6));
+        words.insert("other".to_owned(), word(5, 2, 6));
         assert!(!are_whole(&words));
-        words.remove("more");
+        words.remove("other");
         words.remove("name");
         assert!(!are_whole(&words));
     }
