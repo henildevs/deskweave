@@ -277,7 +277,7 @@ impl Desk {
         })
     }
 
-    fn look(&self) -> Option<Look> {
+    pub fn look(&self) -> Option<Look> {
         let (view, size) = self.view()?;
         let (width, height) = (size.width, size.height);
         let image = self
