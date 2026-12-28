@@ -1314,59 +1314,32 @@ fn what_waits_for_a_display_is_typed_only_with_the_right() {
     if !mode_is("not without the right", "x11") {
         return;
     }
-    let screen = Screen::new();
-    let daemon = DaemonGuard::start(DaemonOptions {
-        x_display: Some(screen.display.clone()),
-        allow: &["be-controlled"],
-        ..DaemonOptions::default()
-    });
-    let peer = RawLinkPeer::connect_and_pair(&daemon, &"1".repeat(32), "Drives");
-    wait_until("it can be driven", || status(&daemon)["backend"] == "x11");
-    let enter = json!({"edge": "left", "position": 0.5});
-    peer.send(&Packet::kvm(packet::TYPE_KVM_ENTER, 1, enter));
-    wait_until("it is driven", || status(&daemon)["state"] == "driven");
+    let it = Rightless::new();
+    it.drives();
     // One packet. The way to the display is full long before its end.
-    let mut seq = 0;
-    let mut types = |codes: &[u16]| {
-        let events = codes.iter().flat_map(|code| [(code, true), (code, false)]);
-        let events = events.map(|(code, pressed)| {
-            seq += 1;
-            let key = json!({"code": code, "pressed": pressed});
-            json!({"seq": seq, "moveSeq": 0, "fence": [0.0, 0.0], "key": key})
-        });
-        let events: Vec<Value> = events.collect();
-        screen.signal("-STOP");
-        let events = json!({ "events": events });
-        peer.send(&Packet::kvm(packet::TYPE_KVM_EVENTS, 1, events));
-        sleep(ms(300));
+    let types = |codes: &[u16]| {
+        it.screen.signal("-STOP");
+        it.sends(&(codes.iter().copied().flat_map(tap)).collect::<Vec<_>>());
     };
     let text: Vec<u16> = (0..128).map(|i| KEY_A + i % 5).collect();
-    screen.typed();
     types(&text);
-    screen.signal("-CONT");
+    it.screen.signal("-CONT");
     let mut typed = Vec::new();
     wait_until("all is typed", || {
-        typed.extend(screen.typed());
+        typed.extend(it.screen.typed());
         typed.len() >= text.len()
     });
     let typed: Vec<u16> = typed.into_iter().map(|(code, _)| code).collect();
     assert_eq!(typed, text);
 
+    has_asked_for_the_device(&it.daemon);
     let (first, last) = (KEY_A, KEY_A + 1);
     types(&[&[first; 120][..], &[last; 8]].concat());
-    std::thread::scope(|scope| {
-        // Its answer waits for the display.
-        scope.spawn(|| daemon.run_cli(&["deny", &peer.id, "be-controlled"]));
-        wait_until("the right is gone", || {
-            daemon.find_device(&peer.id).expect("device")["connected"] == false
-        });
-        screen.signal("-CONT");
-    });
-    wait_until("it is over", || status(&daemon)["backend"] == "none");
-    let typed = screen.typed();
+    it.loses("deny");
+    let typed = it.screen.typed();
     assert!(typed.contains(&(first, false)), "nothing came");
     assert!(!typed.contains(&(last, false)), "{} keys", typed.len());
-    assert!(screen.keys_held().is_empty());
+    assert!(it.screen.keys_held().is_empty());
 }
 
 /// How many events of the input fit on the way to this display, which stands still.
@@ -1397,6 +1370,12 @@ struct Rightless {
     screen: Screen,
     daemon: DaemonGuard,
     peer: RawLinkPeer,
+    seq: AtomicU32,
+}
+
+/// For [`Rightless::sends`].
+fn tap(code: u16) -> [(f64, &'static str, u16, bool); 2] {
+    [(0.0, "key", code, true), (0.0, "key", code, false)]
 }
 
 impl Rightless {
@@ -1420,6 +1399,7 @@ impl Rightless {
             screen,
             daemon,
             peer,
+            seq: AtomicU32::new(1),
         }
     }
 
@@ -1440,8 +1420,8 @@ impl Rightless {
     }
 
     fn sends(&self, events: &[(f64, &str, u16, bool)]) {
-        let events = events.iter().zip(1..);
-        let events = events.map(|(&(x, what, code, pressed), seq)| {
+        let events = events.iter().map(|&(x, what, code, pressed)| {
+            let seq = self.seq.fetch_add(1, Ordering::Relaxed);
             let moved = i32::from(x != 0.0);
             let mut event = json!({"seq": seq, "moveSeq": moved, "fence": [x, 0.0]});
             event[what] = json!({"code": code, "pressed": pressed});
@@ -1500,7 +1480,7 @@ fn what_waited_for_a_display_ends_with_the_right() {
         let mut events = Vec::new();
         events.extend(buttons.iter().map(|&code| (0.0, "button", code, true)));
         for _ in 0..60 {
-            events.extend([(0.0, "key", KEY_A, true), (0.0, "key", KEY_A, false)]);
+            events.extend(tap(KEY_A));
         }
         events.extend(buttons.iter().map(|&code| (200.0, "button", code, false)));
         assert!(events.len() > fit + 10, "{fit}");
@@ -1521,26 +1501,15 @@ fn a_key_that_is_held_stays_down_while_the_display_stands_still() {
     }
     let it = Rightless::new();
     it.drives();
-    let mut seq = 0;
-    let mut sends = |keys: &[(u16, bool)]| {
-        let events = keys.iter().map(|&(code, pressed)| {
-            seq += 1;
-            let key = json!({"code": code, "pressed": pressed});
-            json!({"seq": seq, "moveSeq": 0, "fence": [0.0, 0.0], "key": key})
-        });
-        let events = json!({ "events": events.collect::<Vec<_>>() });
-        it.peer
-            .send(&Packet::kvm(packet::TYPE_KVM_EVENTS, 1, events));
-    };
-    sends(&[(KEY_SHIFT, true)]);
+    it.sends(&[(0.0, "key", KEY_SHIFT, true)]);
     wait_until("Shift is held", || it.screen.keys_held() == [KEY_SHIFT]);
     has_asked_for_the_device(&it.daemon);
     it.screen.signal("-STOP");
-    sends(&[(KEY_A, true), (KEY_A, false)].repeat(60));
-    sleep(ms(3_500));
+    it.sends(&tap(KEY_A).repeat(60));
+    sleep(ms(3_200));
     it.screen.signal("-CONT");
     sleep(ms(300));
-    sends(&[(KEY_A + 1, true), (KEY_A + 1, false)]);
+    it.sends(&tap(KEY_A + 1));
     let mut typed = Vec::new();
     wait_until("all is typed", || {
         typed.extend(it.screen.typed());
@@ -1566,7 +1535,7 @@ fn a_display_that_stands_still_for_long_reads_the_end() {
     it.screen.signal("-STOP");
     // There is room for everything, and for letting go of the last one.
     let keys = fit_on_the_way(&it.screen) / 2 - 2;
-    let mut events = [(0.0, "key", KEY_A, true), (0.0, "key", KEY_A, false)].repeat(keys);
+    let mut events = tap(KEY_A).repeat(keys);
     events.push((0.0, "key", KEY_A + 1, true));
     it.sends(&events);
     goes_on(&it.daemon, || {

@@ -85,10 +85,12 @@ UninstPage custom un.Start un.Chosen
 !insertmacro MUI_LANGUAGE "English"
 
 ; Every file. A name that a later version no longer has stays in this list: an older one is still updated and removed.
+; And `deskweave-media.exe` is there already: so far only a build for trying brings it.
 !macro FILES do
   !insertmacro ${do} "deskweaved.exe"
   !insertmacro ${do} "deskweave.exe"
   !insertmacro ${do} "deskweave-ui.exe"
+  !insertmacro ${do} "deskweave-media.exe"
   !insertmacro ${do} "uninstall.exe"
   !insertmacro ${do} "licence.txt"
   !insertmacro ${do} "licences.txt"
@@ -271,13 +273,14 @@ Function ${un}EndPrograms
   ${Do}
     nsExec::Exec /TIMEOUT=10000 '"$Command" stop' ; keys are let go, files are closed
     Pop $0
-    nsExec::Exec /TIMEOUT=10000 '"$SYSDIR\taskkill.exe" /im deskweave-ui.exe' ; without /f: it only asks
+    nsExec::Exec /TIMEOUT=10000 '"$SYSDIR\taskkill.exe" /im deskweave-ui.exe /im deskweave-media.exe' ; without /f: it only asks
     Pop $0
     ${For} $1 1 50
       StrCpy $Failed ""
       !insertmacro RUNS "deskweaved.exe"
       !insertmacro RUNS "deskweave-ui.exe"
       !insertmacro RUNS "deskweave.exe"
+      !insertmacro RUNS "deskweave-media.exe"
       ${If} $Failed == ""
         Return
       ${EndIf}

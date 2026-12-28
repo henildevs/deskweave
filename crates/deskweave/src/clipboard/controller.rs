@@ -840,17 +840,8 @@ mod tests {
             let (tx, link) = mpsc::unbounded_channel();
             let types = [packet::TYPE_CLIPBOARD, packet::TYPE_CLIPBOARD_FILE];
             let meta = crate::devices::LinkMeta {
-                id,
-                name: "Laptop".to_owned(),
-                device_type: "laptop".to_owned(),
-                protocol_version: 8,
-                cert_der: Vec::new(),
-                addr: "127.0.0.1:1716".parse().expect("address"),
-                ours: "127.0.0.1:1716".parse().expect("address"),
                 incoming_capabilities: types.map(str::to_owned).into(),
-                outgoing_capabilities: std::collections::HashSet::new(),
-                listed: registry.capabilities_for(&[]),
-                lane_keys: None,
+                ..crate::devices::LinkMeta::example(&id, registry.capabilities_for(&[]))
             };
             registry.add_link(meta, tx).expect("accepted");
             links.push(link);

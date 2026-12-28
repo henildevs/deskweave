@@ -583,8 +583,8 @@ mod tests {
     use super::super::late::Reader as _;
     use super::super::receiver::InjectOp;
     use super::super::remote_desktop::tests::{World, serve};
-    use super::super::service::wait_deadline;
     use super::super::tests::{PEER, Rig};
+    use crate::task::wait_deadline;
     use serde_json::json;
 
     use super::*;

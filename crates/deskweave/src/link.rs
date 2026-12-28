@@ -1587,19 +1587,9 @@ mod tests {
     ) {
         let allowed = registry.trust.set_allowed(id, &[feature], true);
         allowed.expect("save");
-        let addr = SocketAddr::from(([127, 0, 0, 1], 1716));
         let meta = LinkMeta {
-            id: id.to_owned(),
-            name: "Peer".to_owned(),
-            device_type: "laptop".to_owned(),
-            protocol_version: packet::PROTOCOL_VERSION,
             cert_der: registry.trust.get(id).expect("paired").cert_der.clone(),
-            addr,
-            ours: addr,
-            incoming_capabilities: Default::default(),
-            outgoing_capabilities: Default::default(),
-            listed: registry.capabilities_for(&[]),
-            lane_keys: None,
+            ..LinkMeta::example(id, registry.capabilities_for(&[]))
         };
         assert_eq!(registry.add_link(meta, tx), Some((1, true)));
     }

@@ -545,8 +545,8 @@ impl X11Capture {
         tokio::select! {
             () = locks => self.make_way("the screen is about to lock"),
             ready = self.async_fd.readable() => ready.map_err(text)?.clear_ready(),
-            () = super::service::wait_deadline(release_by) => self.end_grab(),
-            () = super::service::wait_deadline(no_focus) => {
+            () = crate::task::wait_deadline(release_by) => self.end_grab(),
+            () = crate::task::wait_deadline(no_focus) => {
                 self.no_focus = None;
                 if self.closed.is_some_and(|at| at.elapsed() < 2 * FOCUS_MOVES) {
                     let number = keep(self.conn.get_input_focus().map_err(text)?);
