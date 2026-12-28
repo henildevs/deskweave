@@ -414,6 +414,38 @@ mod tests {
         }
     }
 
+    /// Before any of it is drawn.
+    #[test]
+    fn a_small_change_does_not_hide_a_large_one() {
+        let one = crate::tiles::Rect {
+            x: 0,
+            y: 0,
+            width: 8,
+            height: 8,
+        };
+        // Another picture, or more pieces than are kept.
+        for (resized, count) in [(true, 0), (false, PIECES + 1)] {
+            for room in [(200, 100), (800, 400)] {
+                let (old, new) = (picture(800, 400, 1), picture(800, 400, 2));
+                let mut fit = Fit::default();
+                fit.prepare(&old, room, Instant::now);
+                for (resized, count) in [(resized, count), (false, 1)] {
+                    fit.hear(&Drawn {
+                        picture: 1,
+                        resized,
+                        changed: vec![one; count],
+                    });
+                }
+                // Not while the first one still moves.
+                let later = Instant::now() + 2 * RESTS;
+                assert_eq!(fit.prepare(&new, room, || later), None);
+                let mut fresh = Fit::default();
+                fresh.prepare(&new, room, Instant::now);
+                assert!(fit.shown(&new).pixels == fresh.shown(&new).pixels);
+            }
+        }
+    }
+
     /// Only what is new is calculated, and it is as if all of it were.
     #[test]
     fn a_part_is_the_same_as_all_of_it() {
