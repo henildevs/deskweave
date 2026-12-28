@@ -368,6 +368,15 @@ impl Desk {
 }
 
 /// A made-up screen, seen by the real view on this display.
+/// How much processor time a process has taken, in thousandths of a second.
+fn spent(process: String) -> f64 {
+    let stat = std::fs::read_to_string(format!("/proc/{process}/stat")).expect("it runs");
+    let after_name = stat.rsplit_once(')').expect("a name").1;
+    let of = |n| after_name.split(' ').nth(n)?.parse::<f64>().ok();
+    // Its own time and that of the system for it, in hundredths of a second.
+    (of(12).expect("a number") + of(13).expect("a number")) * 10.0
+}
+
 async fn seen_on(desk: &Desk, moves: &str, net: impl Fn(u16, u16) -> Net) -> (End, End, Net) {
     desk.manage();
     let mut show = End::begin(Role::Show, moves, None, None, 1.0, json!({})).await;
@@ -468,12 +477,16 @@ async fn nothing_comes_while_nobody_can_see_it() {
         return;
     }
     let desk = Desk::new();
-    let _both = seen_on(&desk, "typing", straight).await;
+    let (_show, view, _net) = seen_on(&desk, "typing", straight).await;
     let before = desk.goes_on().await;
     let start = Instant::now();
     let other = desk.cover();
     let covered = 3 * SECOND;
-    tokio::time::sleep(covered).await;
+    tokio::time::sleep(SECOND).await;
+    let one = spent(view.process.id().to_string());
+    tokio::time::sleep(covered - SECOND).await;
+    let waits = spent(view.process.id().to_string()) - one;
+    assert!(waits < 200.0, "it waits, and takes {waits} ms of 2000");
     desk.conn.destroy_window(other).expect("destroy");
     desk.conn.sync().expect("sync");
     let after = desk.goes_on().await;
@@ -529,7 +542,7 @@ async fn a_large_screen_is_all_there_or_dot_for_dot() {
 
     // While somebody looks, the view gets another size.
     let view = desk.view().expect("a view").0;
-    for (width, height, wide) in [(800, 498, 26), (1600, 400, 20), (1500, 1000, 50)] {
+    for (width, height) in [(800, 498), (1600, 400), (1500, 1000)] {
         let aux = ConfigureWindowAux::new()
             .x(0)
             .y(0)
@@ -537,7 +550,8 @@ async fn a_large_screen_is_all_there_or_dot_for_dot() {
             .height(height);
         desk.conn.configure_window(view, &aux).expect("ask");
         desk.conn.sync().expect("sync");
-        let share = f64::from(wide) / 64.0;
+        let share = (f64::from(width) / 1920.0).min((f64::from(height) - 48.0) / 1080.0);
+        let wide = (64.0 * share) as i16;
         let left = (f64::from(width) - 1920.0 * share).max(0.0) / 2.0;
         let fits = |look: &Look| {
             if u32::from(look.width) != width {
@@ -611,13 +625,6 @@ async fn what_the_view_costs() {
     let size = var("DESK", "2400x1400");
     let (width, height) = size.split_once('x').expect("a size");
     let size = [width, height].map(|side| side.parse().expect("a number"));
-    let spent = |process: String| {
-        let stat = std::fs::read_to_string(format!("/proc/{process}/stat")).expect("it runs");
-        let after_name = stat.rsplit_once(')').expect("a name").1;
-        let of = |n| after_name.split(' ').nth(n)?.parse::<f64>().ok();
-        // Its own time and that of the system for it, in hundredths of a second.
-        (of(12).expect("a number") + of(13).expect("a number")) * 10.0
-    };
     for moves in var("MADE_UP", "mouse").split(',') {
         let desk = Desk::sized((size[0], size[1]));
         let (_show, view, _net) = seen_on(&desk, moves, straight).await;
@@ -634,7 +641,7 @@ async fn what_the_view_costs() {
         // The first thread draws. Whatever else it takes is the network.
         let all = || {
             let first = format!("{own}/task/{own}");
-            [own.to_string(), first, desk.server.id().to_string()].map(&spent)
+            [own.to_string(), first, desk.server.id().to_string()].map(spent)
         };
         let before = all();
         tokio::time::sleep(Duration::from_secs_f64(lasts)).await;

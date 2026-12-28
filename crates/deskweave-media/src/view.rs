@@ -429,7 +429,7 @@ impl App {
             if !self.scene.is_large && self.scene.focus == Some(Button::Size) {
                 self.scene.focus = None;
             }
-            news = self.fit.prepare(all, room);
+            news = self.fit.prepare(all, room, now);
             let small = self.fit.shown(all);
             self.pointer
                 .prepare(&mut self.scene, all, small, self.face.scale());
@@ -758,7 +758,8 @@ impl ApplicationHandler<News> for App {
             self.look_at = None;
             self.find_out();
         }
-        if self.show_all.is_some_and(|then| then <= now) {
+        let is_due = |then: Option<Instant>| then.is_some_and(|then| then <= now);
+        if is_due(self.show_all) || is_due(self.fit.sharp_at()) {
             self.redraw();
         }
         if self.pointer.next.is_some_and(|next| next <= now) {
@@ -774,7 +775,10 @@ impl ApplicationHandler<News> for App {
 
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
         let pointer = self.pointer.next.filter(|_| self.pointer.newest.is_some());
-        let next = [self.look_at, self.bar_until, self.show_all, pointer];
+        // If it was asked for, it comes, or nobody can see the view. Nothing may wake us again and again until then.
+        let draws =
+            [self.show_all, self.fit.sharp_at()].map(|t| t.filter(|_| !self.is_asked.get()));
+        let next = [self.look_at, self.bar_until, draws[0], draws[1], pointer];
         let next = next.into_iter().flatten().min();
         events.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }

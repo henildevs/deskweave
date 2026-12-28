@@ -88,6 +88,17 @@ impl Area {
         }
     }
 
+    /// The smallest one that has both.
+    pub fn around(self, other: Self) -> Self {
+        let (x, y) = (self.x.min(other.x), self.y.min(other.y));
+        Self {
+            x,
+            y,
+            width: (self.x + self.width).max(other.x + other.width) - x,
+            height: (self.y + self.height).max(other.y + other.height) - y,
+        }
+    }
+
     pub fn is_empty(self) -> bool {
         self.width <= 0 || self.height <= 0
     }

@@ -5,6 +5,7 @@
 //! of the dots below makes some of them weak, and straight lines between the dots make all of them soft.
 
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 use super::face::Area;
 use crate::tiles::{Drawn, Picture};
@@ -15,6 +16,11 @@ const ONE: i32 = 1 << 14;
 const FINER: i32 = 4;
 /// With more pieces than this all of it is drawn anew.
 const PIECES: usize = 256;
+/// If large parts come faster one after another than this, they move, and nobody sees how fine they are. After such a
+/// time without any, all of it becomes sharp.
+const RESTS: Duration = Duration::from_millis(150);
+/// Large is more than one part of so many.
+const LARGE: i64 = 8;
 
 /// How large a picture is shown if it has no room as it is. It is never made larger.
 pub fn size(picture: (i32, i32), room: (i32, i32)) -> Option<(i32, i32)> {
@@ -37,6 +43,8 @@ struct Side {
     count: usize,
     first: Vec<i32>,
     weights: Vec<i32>,
+    /// The old dot at its middle, and the next one.
+    near: Vec<[usize; 2]>,
 }
 
 impl Side {
@@ -44,7 +52,7 @@ impl Side {
         let step = f64::from(from) / f64::from(to);
         let wide = step.max(1.0);
         let count = ((4.0 * wide).ceil() as i32 + 1).min(from);
-        let (mut first, mut weights) = (Vec::new(), Vec::new());
+        let (mut first, mut weights, mut near) = (Vec::new(), Vec::new(), Vec::new());
         for n in 0..to {
             let middle = (f64::from(n) + 0.5) * step - 0.5;
             let start = ((middle - 2.0 * wide).ceil() as i32).clamp(0, from - count);
@@ -64,11 +72,14 @@ impl Side {
                 *most += rest;
             }
             first.push(start);
+            let at = (middle.max(0.0) as usize).min(from as usize - 1);
+            near.push([at, (at + 1).min(from as usize - 1)]);
         }
         Self {
             count: count as usize,
             first,
             weights,
+            near,
         }
     }
 
@@ -121,6 +132,24 @@ impl Resized {
         }
     }
 
+    /// As `redraw`, but only with the mean of four dots. It takes a tenth of the time.
+    fn redraw_quickly(&mut self, old: &[u32], what: Area) -> Area {
+        let columns = self.across.of(what.x, what.width);
+        let rows = self.down.of(what.y, what.height);
+        let (old_width, width) = (self.from.0 as usize, usize::from(self.picture.width));
+        for y in rows.clone() {
+            let [above, below] = self.down.near[y].map(|y| &old[y * old_width..][..old_width]);
+            let new = &mut self.picture.pixels[y * width..][columns.clone()];
+            for ([left, right], new) in self.across.near[columns.clone()].iter().zip(new) {
+                *new = between(
+                    between(above[*left], above[*right]),
+                    between(below[*left], below[*right]),
+                );
+            }
+        }
+        area(&columns, &rows)
+    }
+
     /// Calculates what has something of this area of the old one, and says where that is.
     fn redraw(&mut self, old: &[u32], what: Area) -> Area {
         let columns = self.across.of(what.x, what.width);
@@ -154,13 +183,22 @@ impl Resized {
                 *new = mean(&self.line[first..], self.across.weights(x));
             }
         }
-        Area {
-            x: columns.start as i32,
-            y: rows.start as i32,
-            width: columns.len() as i32,
-            height: rows.len() as i32,
-        }
+        area(&columns, &rows)
     }
+}
+
+fn area(columns: &Range<usize>, rows: &Range<usize>) -> Area {
+    Area {
+        x: columns.start as i32,
+        y: rows.start as i32,
+        width: columns.len() as i32,
+        height: rows.len() as i32,
+    }
+}
+
+/// The mean of two dots, all four bytes at once.
+fn between(a: u32, b: u32) -> u32 {
+    (a & b) + (((a ^ b) & 0xfefe_fefe) >> 1)
 }
 
 /// The four sums of a dot, two in each number. That is as exact as four, and half of the work.
@@ -220,6 +258,10 @@ pub struct Fit {
     /// What of the picture came since it was drawn.
     news: Vec<Area>,
     is_new: bool,
+    /// When something large came the last time.
+    large: Option<Instant>,
+    /// This part of the picture was only made quickly.
+    rough: Option<Area>,
 }
 
 impl Fit {
@@ -237,7 +279,12 @@ impl Fit {
     }
 
     /// Before it is drawn. Says which areas of what is shown are new. `None`: all of it.
-    pub fn prepare(&mut self, picture: &Picture, room: (i32, i32)) -> Option<Vec<Area>> {
+    pub fn prepare(
+        &mut self,
+        picture: &Picture,
+        room: (i32, i32),
+        now: Instant,
+    ) -> Option<Vec<Area>> {
         let from = (picture.width.into(), picture.height.into());
         let wanted = size(from, room).filter(|_| !self.is_one);
         let has = self.smaller.as_ref();
@@ -247,6 +294,7 @@ impl Fit {
             self.smaller = None;
             self.smaller = wanted.map(|to| Resized::new(from, to, picture.scale));
             self.is_new = true;
+            self.rough = None;
         }
         let mut news = std::mem::take(&mut self.news);
         let is_new = std::mem::take(&mut self.is_new);
@@ -259,11 +307,31 @@ impl Fit {
             }];
         }
         if let Some(smaller) = &mut self.smaller {
+            let dots = |area: &Area| i64::from(area.width) * i64::from(area.height);
+            let is_large =
+                news.iter().map(dots).sum::<i64>() * LARGE > i64::from(from.0) * i64::from(from.1);
+            let is_soon = self.large.is_some_and(|then| now < then + RESTS);
+            if is_large {
+                self.large = Some(now);
+            }
+            if !is_large && !is_soon {
+                news.extend(self.rough.take());
+            }
             for area in &mut news {
-                *area = smaller.redraw(&picture.pixels, *area);
+                *area = if is_large && is_soon {
+                    self.rough = Some(self.rough.map_or(*area, |rough| rough.around(*area)));
+                    smaller.redraw_quickly(&picture.pixels, *area)
+                } else {
+                    smaller.redraw(&picture.pixels, *area)
+                };
             }
         }
         (!is_new).then_some(news)
+    }
+
+    /// Then it should be drawn again, to become sharp.
+    pub fn sharp_at(&self) -> Option<Instant> {
+        self.rough.and(self.large).map(|then| then + RESTS)
     }
 
     /// What was prepared.
@@ -350,7 +418,7 @@ mod tests {
         for room in [(300, 200), (161, 130), (640, 90), (799, 400)] {
             let mut now = picture(800, 450, 1);
             let mut fit = Fit::default();
-            assert_eq!(fit.prepare(&now, room), None);
+            assert_eq!(fit.prepare(&now, room, Instant::now()), None);
             for (n, (x, y, width, height)) in [
                 (0, 0, 64, 64),
                 (768, 448, 32, 2),
@@ -377,9 +445,11 @@ mod tests {
                     }],
                 });
                 let before = fit.shown(&now).pixels.clone();
-                let areas = fit.prepare(&now, room).expect("only a part");
+                let areas = fit
+                    .prepare(&now, room, Instant::now())
+                    .expect("only a part");
                 let mut fresh = Fit::default();
-                fresh.prepare(&now, room);
+                fresh.prepare(&now, room, Instant::now());
                 let (is, should) = (fit.shown(&now), fresh.shown(&now));
                 assert!(is.pixels == should.pixels, "{room:?}, {n}");
                 // And nothing outside of what it says.
@@ -400,11 +470,68 @@ mod tests {
     fn dot_for_dot_nothing_is_calculated() {
         let now = picture(800, 450, 1);
         let mut fit = Fit::default();
-        fit.prepare(&now, (300, 200));
+        fit.prepare(&now, (300, 200), Instant::now());
         assert_eq!(fit.shown(&now).width, 300);
         fit.is_one = true;
-        assert_eq!(fit.prepare(&now, (300, 200)), None, "all of it is new");
+        assert_eq!(
+            fit.prepare(&now, (300, 200), Instant::now()),
+            None,
+            "all of it is new"
+        );
         assert!(std::ptr::eq(fit.shown(&now), &raw const now));
-        assert_eq!(fit.prepare(&now, (300, 200)), Some(Vec::new()));
+        assert_eq!(
+            fit.prepare(&now, (300, 200), Instant::now()),
+            Some(Vec::new())
+        );
+    }
+
+    #[test]
+    fn what_moves_is_made_quickly_and_is_sharp_when_it_rests() {
+        let (room, start) = ((400, 225), Instant::now());
+        let at = |ms| start + Duration::from_millis(ms);
+        let news = |height| Drawn {
+            picture: 1,
+            resized: false,
+            changed: vec![crate::tiles::Rect {
+                x: 0,
+                y: 0,
+                width: 800,
+                height,
+            }],
+        };
+        let sharp = |now: &Picture| {
+            let mut fresh = Fit::default();
+            fresh.prepare(now, room, start);
+            fresh.shown(now).pixels.clone()
+        };
+        let mut fit = Fit::default();
+        fit.prepare(&picture(800, 450, 1), room, start);
+        assert_eq!(fit.sharp_at(), None);
+        for n in 1..5 {
+            let now = picture(800, 450, 1 + n);
+            fit.hear(&news(450));
+            fit.prepare(&now, room, at(40 * u64::from(n)))
+                .expect("not all");
+            assert!(fit.shown(&now).pixels != sharp(&now));
+            // It is the mean of the four dots there.
+            let blue = |x: usize, y: usize| now.pixels[y * 800 + x] & 0xff;
+            let mean = (blue(100, 60) + blue(101, 60) + blue(100, 61) + blue(101, 61)) / 4;
+            assert!(mean.abs_diff(fit.shown(&now).pixels[30 * 400 + 50] & 0xff) <= 1);
+        }
+        assert_eq!(fit.sharp_at(), Some(at(160 + 150)));
+        // Something small in between does not make all of it sharp.
+        let now = picture(800, 450, 5);
+        fit.hear(&news(4));
+        let areas = fit.prepare(&now, room, at(200)).expect("a part");
+        assert!(areas.iter().all(|area| area.height < 10));
+        assert!(fit.shown(&now).pixels != sharp(&now));
+        let areas = fit.prepare(&now, room, at(310)).expect("not all");
+        assert_eq!(areas.len(), 1);
+        assert!(fit.shown(&now).pixels == sharp(&now));
+        assert_eq!(fit.sharp_at(), None);
+        // Now and then something large, as with a page that is turned: it is sharp at once.
+        fit.hear(&news(450));
+        fit.prepare(&now, room, at(1000));
+        assert_eq!(fit.sharp_at(), None);
     }
 }
