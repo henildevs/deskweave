@@ -415,8 +415,9 @@ jobs:
         run: |
           cargo test -p deskweave --test clipboard --test kvm --test kvm_capture --test icon --locked --no-run 2>&1 |
             sed -n 's|.*Executable tests/\([a-z_]*\)\.rs (\(.*\))|\2 target/debug/\1|p' | xargs -L 1 cp
-          cargo test -p deskweave-media --lib --locked --no-run 2>&1 |
-            sed -n 's|.*Executable unittests src/lib.rs (\(.*\))|\1 target/debug/deskweave_media|p' | xargs -L 1 cp
+          cargo test -p deskweave-media --lib --test session --locked --no-run 2>&1 |
+            sed -n 's|.*Executable unittests src/lib.rs (\(.*\))|\1 target/debug/deskweave_media|p
+              s|.*Executable tests/session.rs (\(.*\))|\1 target/debug/session|p' | xargs -L 1 cp
       - if: fromJSON(needs.plan.outputs.todo)['sway-newest'] || fromJSON(needs.plan.outputs.todo)['x11-lockers']
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -424,7 +425,9 @@ jobs:
           path: |
             target/debug/deskweaved
             target/debug/deskweave
+            target/debug/deskweave-media
             target/debug/deskweave_media
+            target/debug/session
             target/debug/clipboard
             target/debug/kvm
             target/debug/kvm_capture

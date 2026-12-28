@@ -71,13 +71,10 @@ group drag-pop-up-x11 env DESKWEAVE_TEST_KVM=x11 \
 group kvm-capture-x11 env DESKWEAVE_TEST_KVM=x11 \
   "${desktop_test[@]}" --test kvm_capture -- --nocapture --test-threads=4
 group screen-x11 env DESKWEAVE_TEST_SCREEN=x11 cargo test -p deskweave-media --lib --locked -- --nocapture
-# What the view really shows. The other tests of `session` need no display and are in the job `minimal`.
-group view-x11 env DESKWEAVE_TEST_SCREEN=x11 cargo test -p deskweave-media --test session --locked -- --nocapture on_x11:: real::
 group screen-sway env DESKWEAVE_TEST_SCREEN=wayland \
   cargo test -p deskweave-media --lib --locked capture::wayland -- --nocapture --test-threads=3
 group screen-labwc env PATH="${OUT}/labwc:$PATH" DESKWEAVE_TEST_SCREEN=wayland \
   cargo test -p deskweave-media --lib --locked capture::wayland -- --nocapture --test-threads=3
-group view-sway env DESKWEAVE_TEST_SCREEN=wayland cargo test -p deskweave-media --test session --locked real:: -- --nocapture
 group wayland env XDG_RUNTIME_DIR="$OUT" WAYLAND_DISPLAY="$WL_SOCK" SWAYSOCK="$SWAY_SOCK" \
   DESKWEAVE_TEST_CLIPBOARD=wayland DESKWEAVE_TEST_KVM=wayland \
   "${desktop_test[@]}" --test clipboard --test kvm --test kvm_capture "${one_at_a_time[@]}" --skip sway_
@@ -87,11 +84,23 @@ group kvm-labwc env PATH="${OUT}/labwc:$PATH" DESKWEAVE_TEST_KVM=wayland \
   "${desktop_test[@]}" --test kvm sway_ "${one_at_a_time[@]}" --skip two_screens --skip the_right_screen
 
 failed=0
-for i in "${!pids[@]}"; do
-  rc=0
-  wait "${pids[$i]}" || rc=$?
-  echo "=== ${names[$i]}: exit code ${rc} ==="
-  cat "${OUT}/${names[$i]}.out"
-  if (( rc != 0 )); then failed=1; fi
-done
+finish() {
+  local i rc
+  for i in "${!pids[@]}"; do
+    rc=0
+    wait "${pids[$i]}" || rc=$?
+    echo "=== ${names[$i]}: exit code ${rc} ==="
+    cat "${OUT}/${names[$i]}.out"
+    if (( rc != 0 )); then failed=1; fi
+  done
+  pids=()
+  names=()
+}
+finish
+
+# What the view really shows. The other tests of `session` need no display and are in the job `minimal`.
+# They read what is drawn, which took up to 0.7 s for one look beside the groups above.
+group view-x11 env DESKWEAVE_TEST_SCREEN=x11 cargo test -p deskweave-media --test session --locked -- --nocapture on_x11:: real::
+group view-sway env DESKWEAVE_TEST_SCREEN=wayland cargo test -p deskweave-media --test session --locked real:: -- --nocapture
+finish
 exit "$failed"
