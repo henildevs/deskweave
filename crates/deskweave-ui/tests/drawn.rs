@@ -1829,7 +1829,7 @@ fn a_card_of_the_view_looks_as_in_the_sketch() {
                 continue;
             }
             let rows = rows(word);
-            let (title, line) = rows.split_at((60.0 * shown) as usize);
+            let (title, line) = rows.split_at((65.0 * shown) as usize);
             // From the foot of the large letters to the top of the small ones, as in the sketch. In the others a
             // letter reaches below the line.
             if card == "silent" {
@@ -1854,6 +1854,24 @@ fn a_card_of_the_view_looks_as_in_the_sketch() {
                 "“MacBook does” at {scale}: {wide}"
             );
         }
+    }
+}
+
+/// What reaches below the last large line is as whole as below the first one.
+#[test]
+fn no_letter_of_a_card_is_cut_at_its_foot() {
+    made_up::without_a_display();
+    let word = "gypq,gypq,gypq,";
+    let sentences = |_: &str| [("silent", format!("{word} {word}"), "a".to_owned())];
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        let words = deskweave_ui::letters::drawn_of(sentences, "", scale).unwrap();
+        let rows = rows(&words["silent"]);
+        let has = |row: &Vec<u32>| row.iter().any(|dot| *dot > 0);
+        let lines: Vec<usize> = (rows.split(|row| !has(row)).map(<[_]>::len))
+            .filter(|high| *high > 0)
+            .collect();
+        assert_eq!(lines.len(), 3, "{scale}: {lines:?}");
+        assert!(lines[0] == lines[1], "{scale}: {lines:?}");
     }
 }
 
@@ -1895,6 +1913,7 @@ fn an_ordinary_name_stays_whole_in_the_view() {
         ("DESKTOP-4F7K2QX", true),
         ("LAPTOP-9QF3M2TB", true),
         ("WIN-MM0GWODB8NW", true),
+        ("my_work_station_number_12", true),
         ("Living room computer", false),
         ("Anna's ThinkPad X1", false),
         ("", false),
