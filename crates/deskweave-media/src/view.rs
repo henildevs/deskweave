@@ -792,7 +792,8 @@ const APP_ID: &str = "deskweave";
 /// X11 wants the dots. The file has 128 colours and then the number of one for each dot, from the 48 of `windows.ico`.
 #[cfg(target_os = "linux")]
 fn icon() -> Option<winit::window::Icon> {
-    let (colours, dots) = include_bytes!("../../../packaging/icon-48.bin").split_at(128 * 4);
+    let file: &[u8; 128 * 4 + 48 * 48] = include_bytes!("../../../packaging/icon-48.bin");
+    let (colours, dots) = file.split_at(128 * 4);
     let dots = dots
         .iter()
         .flat_map(|n| &colours[usize::from(*n) * 4..][..4]);

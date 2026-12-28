@@ -294,6 +294,8 @@ impl Desk {
         let corner = dots[2] >> 24;
         let seen = dots[2..].iter().filter(|dot| **dot >> 24 == 255).count();
         assert!(corner == 0 && seen > 1000, "{corner}, {seen}");
+        // One in the yellow band: red before green before blue.
+        assert_eq!(dots[2 + 18 * 48 + 44], 0xffe1_bb68);
     }
 
     pub fn look(&self) -> Option<Look> {
