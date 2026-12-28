@@ -1169,8 +1169,9 @@ pub fn ended(
         }
         "stopped" => (format!("{it} does not show it any more"), ""),
         "locked" => (
-            format!("{it} is locked"),
-            "Unlock it there. Then you can look again.",
+            // Windows does not tell which of the two.
+            format!("{it} is locked, or asks for permission"),
+            "Answer there. Then you can look again.",
         ),
         "busy" => (
             format!("{it} is busy"),
