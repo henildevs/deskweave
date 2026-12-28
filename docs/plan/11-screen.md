@@ -230,7 +230,8 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
   - **Nobody fetches a picture for a second: the desktop is told to stop drawing for us**, until somebody looks again. Its sign goes when the session ends, in less than 0.1 s, also when the program was killed. GNOME
     shows its sign for at least 5 s from the beginning, so after a very short look it stays up to 4.8 s longer. No program can change that.
   - **A picture can be lost on its way through PipeWire, and nobody says so.** The order of the buffers tells which one will be lost. Then the desktop is told to stop for a moment and to draw all of the screen again, at most
-    twice until something new comes. So also the last change before a long rest is seen.
+    twice until something new comes. So also the last change before a long rest is seen. For 11e, by the code and never seen: if a change is lost, and
+    another one in the same way just while whoever looks works with the second answer, that one stays unseen until something changes again.
   - The person can stop it at the sign of the desktop. That is our own Stop. It is told apart from a display that goes and from a portal or PipeWire that ends, which take nothing away.
   - **On GNOME a display that goes dark by itself ends the session**, because GNOME locks at that moment. On KDE it does not.
   - On GNOME every change of the displays ends it, another scale too, because the picture could be of something else then. A can press again at once. KDE says nothing about a change: another scale
@@ -252,7 +253,7 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
 |---|---|---|
 | Service, Linux / Windows / Mac | 4.27 / 2.60 / 2.57 MB | the goal is + 0.1 MB; the limit is set after 11a and again after 11b. Memory the same |
 | App, Linux / Windows / Mac | 9.65 / 6.01 / 6.03 MB | the goal was + 0.15 MB; measured after 11a: + 0.20 / 0.17 / 0.17 MB |
-| `deskweave-media` on disk | 3.13 MB on Linux with X11, sway and labwc | at most 3.5 MB, about 1.5 MB more in each download. The limit of the Windows installer goes from 4 to 5.5 MiB in 11g, for this |
+| `deskweave-media` on disk | 3.13 MB on Linux with X11, sway and labwc | at most 3.75 MB on Linux: GNOME and KDE need about 0.5 MB more, for the messages of the session bus (`zbus`), the portal and PipeWire. Code of our own for the bus would save about 0.2 MB, and would be 400 lines that read what other programs send. About 1.7 MB more in each download. The limit of the Windows installer goes from 4 to 5.5 MiB in 11g, for this |
 | Its memory, 1920 x 1080 | | 40 MB of its own at each end. Capture and coder on X11 need 19 of them |
 | Its processor time at B, 30 pictures a second at 1920 x 1080 | | X11, capture and tiles together, of one core: typing 2 %, scrolling 20 %, moving a window 25 %, a video of 800 x 600 25 %. Measured with our profile: 0.7, about 19, 21 and 20 %, on a fast core. Sending and encrypting comes on top. On sway and labwc the same: typing at most 0.8, scrolling at most 21 %, 19 MB of memory. On GNOME 46: typing 6 %, scrolling 25 %, at rest nothing, and GNOME itself needs 9 and 10 % more for it. `lz4_flex` is built for speed, not for size |
 | At rest while somebody looks | | one small packet every second |
