@@ -43,7 +43,7 @@ if [[ "$OS" == "Linux" ]]; then
   # Linux links the libraries for the desktop's portals and for Wayland input, macOS does not.
   MAX_DAEMON_BYTES=4354048
   # Total RSS is mostly the program file itself, which the system can drop at any time, and swings by
-  # several 100 KiB from run to run (6128 to 6588 for one daemon in six runs): a backstop. What the
+  # several 100 KiB from run to run (at most 6668 in 47 runs of CI): a backstop. What the
   # daemon allocates itself (RssAnon) is the strict, repeatable limit.
   MAX_RSS_KIB=7168
   MAX_ANON_KIB=768
