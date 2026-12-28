@@ -5,7 +5,7 @@
 
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -588,7 +588,8 @@ async fn a_film_on_a_good_way_is_exact() {
     show.is_gone_within(SECOND).await;
 }
 
-/// The view gets everything, but what it says is lost. So nothing makes room behind the last picture.
+/// The view gets everything, but what it says is lost. So nothing makes room behind the last picture, and QUIC itself only
+/// asks now and then. After 2 s, more than a second is between two of these packets.
 #[tokio::test]
 async fn a_goodbye_waits_for_no_answer() {
     let folder = tempfile::tempdir().expect("a folder");
@@ -599,7 +600,16 @@ async fn a_goodbye_waits_for_no_answer() {
     view.sees("some pictures", 20 * SECOND, |seen| seen.len() >= 5)
         .await;
     net.is_deaf.store(true, Ordering::Relaxed);
-    tokio::time::sleep(SECOND / 5).await;
+    tokio::time::sleep(2 * SECOND).await;
+    let before = net.to_view.load(Ordering::Relaxed);
+    let asks = timeout(5 * SECOND, async {
+        while net.to_view.load(Ordering::Relaxed) == before {
+            tokio::time::sleep(SECOND / 100).await;
+        }
+    });
+    asks.await.expect("it still asks");
+    // It asks with two packets.
+    tokio::time::sleep(SECOND / 20).await;
     show.tell(&ToMedia::Stop).await;
     let begin = Instant::now();
     assert_eq!(view.ends().await, "stopped");
@@ -632,6 +642,8 @@ struct Net {
     is_cut: Arc<AtomicBool>,
     /// Nothing comes back from the view.
     is_deaf: Arc<AtomicBool>,
+    /// So many packets have gone to the view.
+    to_view: Arc<AtomicUsize>,
 }
 
 impl Net {
@@ -643,9 +655,17 @@ impl Net {
         let port = front.local_addr().expect("a port").port();
         let is_cut = Arc::new(AtomicBool::new(false));
         let is_deaf = Arc::new(AtomicBool::new(false));
-        for (from, out, target, rate, is_lost) in [
-            (front.clone(), back.clone(), to(view), rate, is_cut.clone()),
-            (back, front, to(show), None, is_deaf.clone()),
+        let to_view = Arc::new(AtomicUsize::new(0));
+        for (from, out, target, rate, is_lost, count) in [
+            (
+                front.clone(),
+                back.clone(),
+                to(view),
+                rate,
+                is_cut.clone(),
+                to_view.clone(),
+            ),
+            (back, front, to(show), None, is_deaf.clone(), Arc::default()),
         ] {
             let is_cut = is_cut.clone();
             thread::spawn(move || {
@@ -662,6 +682,7 @@ impl Net {
                         thread::sleep(free.saturating_duration_since(Instant::now()));
                     }
                     let _ = out.send_to(&packet[..length], target);
+                    count.fetch_add(1, Ordering::Relaxed);
                 }
             });
         }
@@ -669,6 +690,7 @@ impl Net {
             port,
             is_cut,
             is_deaf,
+            to_view,
         }
     }
 }

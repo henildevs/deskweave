@@ -8,6 +8,7 @@ mod window;
 use std::any::Any;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use quinn::congestion::{Controller, ControllerFactory};
@@ -236,8 +237,8 @@ impl Way {
                 None => self.connection.open_uni().await,
             };
             if let Ok(mut stream) = stream {
-                // This is sent again until it has arrived, also while the window is full. What closes the connection is
-                // sent only once, and not before there is room.
+                self.makes_room();
+                // This is sent again until it has arrived. What closes the connection is sent only once.
                 let _ = stream.reset(number);
             }
             // The other end does that when it has read it.
@@ -250,9 +251,23 @@ impl Way {
                 end
             }
         };
+        self.makes_room();
         self.connection.close(number, b"");
         let _ = timeout(LAST, self.endpoint.wait_idle()).await;
         end
+    }
+
+    /// If the other end can hear us but we do not hear it, the window stays full, and the goodbye would wait in front of it
+    /// until we are gone.
+    fn makes_room(&self) {
+        if let Ok(asks) = self
+            .connection
+            .congestion_state()
+            .into_any()
+            .downcast::<Asks>()
+        {
+            asks.1.store(true, Ordering::Relaxed);
+        }
     }
 
     fn why_closed(&self, e: &ConnectionError, ours: End) -> End {
@@ -313,21 +328,22 @@ pub async fn read_from_view(
     FromView::read(head, content).map_err(|_| End::Broken)
 }
 
-/// Lets QUIC ask [`Window`].
+/// Lets QUIC ask [`Window`]. All clones share the second: the next packet may go out, however much is under way.
 #[derive(Clone)]
-struct Asks(Window);
+struct Asks(Window, Arc<AtomicBool>);
 
 struct New;
 
 impl ControllerFactory for New {
     fn build(self: Arc<Self>, now: Instant, _: u16) -> Box<dyn Controller> {
-        Box::new(Asks(Window::new(now)))
+        Box::new(Asks(Window::new(now), Arc::default()))
     }
 }
 
 impl Controller for Asks {
     fn on_sent(&mut self, now: Instant, bytes: u64, number: u64) {
         self.0.sent(now, number, bytes);
+        self.1.store(false, Ordering::Relaxed);
     }
 
     fn on_congestion_event(&mut self, _: Instant, _: Instant, _: bool, lost: u64) {
@@ -342,7 +358,11 @@ impl Controller for Asks {
     fn on_mtu_update(&mut self, _: u16) {}
 
     fn window(&self) -> u64 {
-        self.0.bytes(Instant::now())
+        let bytes = self.0.bytes(Instant::now());
+        if self.1.load(Ordering::Relaxed) {
+            return bytes.max(self.0.one_more());
+        }
+        bytes
     }
 
     fn clone_box(&self) -> Box<dyn Controller> {
