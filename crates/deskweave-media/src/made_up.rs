@@ -276,8 +276,12 @@ fn see_nothing(mut view: View, mut file: File) {
             }
             News::Quiet(is) => writeln!(file, "quiet {is}").expect("room on the disk"),
             News::Note(note) => writeln!(file, "{note:?}").expect("room on the disk"),
-            News::Pointer(new, _room) => {
-                writeln!(file, "{new:?}").expect("room on the disk");
+            News::Pointer(newest) => {
+                let (place, shape) = newest.take();
+                let shape = shape.map(Pointer::Shape);
+                for new in shape.into_iter().chain(place.map(Pointer::Place)) {
+                    writeln!(file, "{new:?}").expect("room on the disk");
+                }
             }
             News::Connected => {}
         }

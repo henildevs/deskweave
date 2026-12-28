@@ -1236,11 +1236,13 @@ fn ask_again(seconds: Option<u64>) -> String {
 
 /// The sentences of the view, each with the line below it, by the names of the private line. All are drawn here, as only the
 /// app has the letters for every language.
-pub fn of_the_view(it: &str) -> [(&'static str, String, String); 10] {
+pub fn of_the_view(it: &str) -> [(&'static str, String, String); 11] {
     let it_is = seen(it);
     let line = |name, title: &str| (name, title.to_owned(), String::new());
     [
         line("name", &shown(readable(it))),
+        // Behind what has no room in the bar.
+        line("more", "…"),
         line("looking", "You are looking"),
         line("close", CLOSE),
         (

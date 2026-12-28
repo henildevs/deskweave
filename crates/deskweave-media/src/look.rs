@@ -5,8 +5,8 @@
 
 use std::cell::Cell;
 use std::net::UdpSocket;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use deskweave_core::screen_line::FromMedia;
@@ -16,6 +16,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::sleep;
 
+use crate::capture::Shape;
 use crate::end::End;
 use crate::keys::Mine;
 use crate::line::{Mouth, Orders};
@@ -31,12 +32,9 @@ const QUIET: Duration = Duration::from_secs(5);
 const LOOK: Duration = Duration::from_secs(2);
 /// While it is old, so that it is not for longer than it has to be.
 const LOOK_AGAIN: Duration = Duration::from_millis(250);
-/// Notes in a second.
-const NOTES: u32 = 4;
-/// News of the pointer in a second.
-const POINTERS: u32 = 200;
-/// So many of them wait for the view. Then the other end has to wait.
-const POINTERS_WAITING: usize = 8;
+/// So many notes in this time: after some seconds without a network they come at once.
+const NOTES: u32 = 40;
+const NOTES_WITHIN: Duration = Duration::from_secs(10);
 /// Answers that wait to go out. Far more than there can be parts under way.
 const ANSWERS: usize = 1024;
 
@@ -46,10 +44,34 @@ pub enum News {
     /// The content of a part. While it is held, no other one can take its room.
     Part(Vec<u8>, OwnedSemaphorePermit),
     Note(Note),
-    /// Its place or its new shape. As with a part.
-    Pointer(Pointer, OwnedSemaphorePermit),
+    /// There is something new about it, to be taken.
+    Pointer(Arc<Newest>),
     /// Nothing comes any more, or it does again.
     Quiet(bool),
+}
+
+/// The place of the other pointer and its shape. What the view has not taken yet gives way to what is newer, so nothing
+/// piles up, and nothing waits behind it.
+#[derive(Default)]
+pub struct Newest(Mutex<(Option<Place>, Option<Shape>)>);
+
+type Place = Option<(u16, u16)>;
+
+impl Newest {
+    /// Whether the view has to hear of it: it took all that was there before.
+    fn put(&self, new: Pointer) -> bool {
+        let mut now = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_first = now.0.is_none() && now.1.is_none();
+        match new {
+            Pointer::Place(place) => now.0 = Some(place),
+            Pointer::Shape(shape) => now.1 = Some(shape),
+        }
+        is_first
+    }
+
+    pub fn take(&self) -> (Option<Place>, Option<Shape>) {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
 }
 
 /// From the view.
@@ -192,40 +214,31 @@ async fn read_stream(
     if lasting.swap(true, Ordering::Relaxed) {
         return Err(End::Broken.into());
     }
-    let room = Arc::new(Semaphore::new(POINTERS_WAITING));
-    let (mut second, mut notes, mut pointers) = (Instant::now(), 0, 0);
+    let pointer = Arc::new(Newest::default());
+    let (mut since, mut notes) = (Instant::now(), 0);
     loop {
-        if second.elapsed() >= Duration::from_secs(1) {
-            (second, notes, pointers) = (Instant::now(), 0, 0);
-        }
         let what = FromShow::read(head).map_err(|_| End::Broken)?;
-        let (count, most, length) = match what {
+        let length = match what {
             FromShow::Part(_) => break,
-            FromShow::Note => (&mut notes, NOTES, 1),
-            FromShow::Place(length) | FromShow::Shape(length) => (&mut pointers, POINTERS, length),
-        };
-        *count += 1;
-        if *count > most {
-            if matches!(what, FromShow::Note) {
-                break;
+            FromShow::Note => {
+                if since.elapsed() >= NOTES_WITHIN {
+                    (since, notes) = (Instant::now(), 0);
+                }
+                notes += 1;
+                if notes > NOTES {
+                    break;
+                }
+                1
             }
-            // After some seconds without a network all of them come at once. They wait, and so does the other end.
-            sleep(Duration::from_secs(1).saturating_sub(second.elapsed())).await;
-            (second, notes, pointers) = (Instant::now(), 0, 1);
-        }
+            FromShow::Place(length) | FromShow::Shape(length) => length,
+        };
         let mut content = vec![0; length];
         stream.read_exact(&mut content).await.map_err(over)?;
-        let new = match what {
-            FromShow::Note => Note::read(content[0]).map(News::Note),
-            _ => {
-                let Ok(permit) = room.clone().acquire_owned().await else {
-                    break;
-                };
-                let new = what.pointer(&content);
-                new.map(|new| News::Pointer(new, permit))
-            }
-        };
-        tell(new.map_err(|_| End::Broken)?);
+        if let FromShow::Note = what {
+            tell(News::Note(Note::read(content[0]).map_err(|_| End::Broken)?));
+        } else if pointer.put(what.pointer(&content).map_err(|_| End::Broken)?) {
+            tell(News::Pointer(pointer.clone()));
+        }
         stream.read_exact(&mut head).await.map_err(over)?;
     }
     Err(End::Broken.into())

@@ -4,6 +4,8 @@
 //! calculated here, dot for dot, without the desktop, so that tests can look at it. Each dot is `0x00RRGGBB`.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
+use std::rc::Rc;
 
 use deskweave_core::screen_line::{WORDS, Words};
 
@@ -11,6 +13,7 @@ use crate::capture::Shape;
 use crate::end::End;
 use crate::line::from_base64;
 use crate::tiles::Picture;
+use crate::view::fit::resized;
 
 /// The measures of the bar, for a screen at 100 %.
 const BAR: f64 = 48.0;
@@ -26,6 +29,8 @@ const SIGN: f64 = 18.0;
 const IN_CARD: f64 = 24.0;
 const ROUND: f64 = 8.0;
 const RING: f64 = 2.0;
+/// Fewer letters of a sentence than have room here say nothing.
+const LEAST: f64 = 32.0;
 /// How much of the colour of the letters a button has, of 255.
 const REST: u32 = 28;
 const HOVER: u32 = 56;
@@ -51,6 +56,8 @@ const INK: [u32; 2] = [0x1c_1e1f, 0xf4_f4f2];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
+    /// All of the picture, or dot for dot. Only while there is something to choose.
+    Size,
     FullScreen,
     Close,
 }
@@ -66,6 +73,23 @@ pub struct Area {
 impl Area {
     pub fn has(self, (x, y): (i32, i32)) -> bool {
         (self.x..self.x + self.width).contains(&x) && (self.y..self.y + self.height).contains(&y)
+    }
+
+    /// What both have.
+    pub fn and(self, other: Self) -> Self {
+        let (x, y) = (self.x.max(other.x), self.y.max(other.y));
+        let right = (self.x + self.width).min(other.x + other.width);
+        let bottom = (self.y + self.height).min(other.y + other.height);
+        Self {
+            x,
+            y,
+            width: (right - x).max(0),
+            height: (bottom - y).max(0),
+        }
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.width <= 0 || self.height <= 0
     }
 
     fn within(self, by: i32) -> Self {
@@ -85,15 +109,47 @@ struct Letters {
     dots: Vec<u8>,
 }
 
-/// What is always the same in one session.
+impl Letters {
+    /// The same on a screen with another scale. A little soft, as the app made them for its own.
+    fn at(&self, share: f64) -> Self {
+        let one = |side: i32| ((f64::from(side) * share).round() as i32).max(1);
+        let (width, height) = (one(self.width), one(self.height));
+        let old: Vec<u32> = self.dots.iter().map(|dot| u32::from(*dot)).collect();
+        let new = resized(&old, (self.width, self.height), (width, height));
+        Self {
+            width,
+            height,
+            dots: new.into_iter().map(|dot| dot as u8).collect(),
+        }
+    }
+
+    /// Where it can end if only this much has room: after a letter, never within one.
+    fn end(&self, room: i32) -> Option<i32> {
+        let row = self.width as usize;
+        let is_empty = |x: i32| {
+            self.dots
+                .iter()
+                .skip(x as usize)
+                .step_by(row)
+                .all(|dot| *dot == 0)
+        };
+        (1..=room.min(self.width - 1))
+            .rev()
+            .find(|x| is_empty(*x) && !is_empty(x - 1))
+    }
+}
+
+/// What changes only with the scale.
 pub struct Face {
     scale: f64,
     tone: [u32; 4],
     words: BTreeMap<String, Letters>,
+    /// The words as the app made them, and for which scale.
+    made: (f64, BTreeMap<String, Letters>),
 }
 
 /// What changes.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Scene {
     pub width: i32,
     pub height: i32,
@@ -101,13 +157,17 @@ pub struct Scene {
     pub is_full: bool,
     /// In full screen the bar comes and goes. Otherwise it is always there.
     pub has_bar: bool,
+    /// The picture has no room as it is.
+    pub is_large: bool,
+    /// It is shown dot for dot all the same.
+    pub is_one: bool,
     pub focus: Option<Button>,
     pub hover: Option<Button>,
     /// Which dot of a picture that is too large stands first.
     pub from: (i32, i32),
     /// Where the pointer of the other screen is, and what it looks like.
     pub pointer: Option<(u16, u16)>,
-    pub shape: Option<Shape>,
+    pub shape: Option<Rc<Shape>>,
     /// The word behind the name.
     pub says: &'static str,
     /// The word on the card.
@@ -142,11 +202,32 @@ impl Face {
                 },
             );
         }
-        Ok(Self {
-            scale,
+        let mut face = Self {
+            scale: 0.0,
             tone: tone.map_or(OTHER, |(_, tone)| *tone),
-            words: letters,
-        })
+            words: BTreeMap::new(),
+            made: (scale, letters),
+        };
+        face.set_scale(scale);
+        Ok(face)
+    }
+
+    /// Of the screen where the view is now.
+    pub fn set_scale(&mut self, scale: f64) {
+        let scale = scale.clamp(*SCALES.start(), *SCALES.end());
+        if (scale - self.scale).abs() < f64::EPSILON {
+            return;
+        }
+        self.scale = scale;
+        let share = scale / self.made.0;
+        let words = self.made.1.iter();
+        self.words = words
+            .map(|(name, word)| (name.clone(), word.at(share)))
+            .collect();
+    }
+
+    pub fn scale(&self) -> f64 {
+        self.scale
     }
 
     fn dots(&self, length: f64) -> i32 {
@@ -158,7 +239,7 @@ impl Face {
     }
 
     /// Where the picture may stand.
-    fn room(&self, scene: &Scene) -> Area {
+    pub fn room(&self, scene: &Scene) -> Area {
         let bar = if scene.is_full { 0 } else { self.bar() };
         Area {
             x: 0,
@@ -168,13 +249,20 @@ impl Face {
         }
     }
 
+    /// From left to right.
+    pub fn buttons(scene: &Scene) -> &'static [Button] {
+        let all = &[Button::Size, Button::FullScreen, Button::Close];
+        if scene.is_large { all } else { &all[1..] }
+    }
+
     pub fn button(&self, scene: &Scene, button: Button) -> Area {
         let around = 2 * self.dots(IN_BUTTON);
         let (gap, height) = (self.dots(GAP), self.dots(BUTTON));
-        let close = self.words["close"].width + around;
+        let (close, sign) = (self.words["close"].width + around, self.dots(SIGN) + around);
         let (width, right) = match button {
             Button::Close => (close, gap),
-            Button::FullScreen => (self.dots(SIGN) + around, close + 2 * gap),
+            Button::FullScreen => (sign, close + 2 * gap),
+            Button::Size => (sign, sign + close + 3 * gap),
         };
         Area {
             x: scene.width - right - width,
@@ -186,8 +274,8 @@ impl Face {
 
     /// The button at this place.
     pub fn hit(&self, scene: &Scene, place: (i32, i32)) -> Option<Button> {
-        let mut both = [Button::FullScreen, Button::Close].into_iter();
-        both.find(|button| scene.has_bar && self.button(scene, *button).has(place))
+        let mut all = Self::buttons(scene).iter().copied();
+        all.find(|button| scene.has_bar && self.button(scene, *button).has(place))
     }
 
     /// Where a picture of this size begins: in the middle, or as far as it is moved if it is too large.
@@ -218,17 +306,85 @@ impl Face {
         scene.from = self.place(scene, picture).1;
     }
 
-    /// `dots` has `width` times `height`. All of them are written.
-    pub fn draw(&self, scene: &Scene, picture: Option<&Picture>, dots: &mut [u32]) {
+    /// Where this part of the picture is on the view.
+    pub fn on_view(&self, scene: &Scene, picture: &Picture, part: Area) -> Area {
+        let (area, from) = self.place(scene, picture);
+        let part = Area {
+            x: area.x + part.x - from.0,
+            y: area.y + part.y - from.1,
+            ..part
+        };
+        part.and(area)
+    }
+
+    fn pointer(&self, scene: &Scene, picture: &Picture) -> Area {
+        let (Some((x, y)), Some(shape)) = (scene.pointer, &scene.shape) else {
+            return Area::default();
+        };
+        let part = Area {
+            x: i32::from(x) - i32::from(shape.hot_x),
+            y: i32::from(y) - i32::from(shape.hot_y),
+            width: shape.width.into(),
+            height: shape.height.into(),
+        };
+        self.on_view(scene, picture, part)
+    }
+
+    /// What looks different now, but for what is new in the picture itself. `None`: all of it. It was drawn with the first
+    /// scene and picture size.
+    pub fn changed(
+        &self,
+        (old, size): (&Scene, Option<(u16, u16)>),
+        new: &Scene,
+        picture: Option<&Picture>,
+    ) -> Option<Vec<Area>> {
+        let all = |s: &Scene| {
+            let place = (s.width, s.height, s.from);
+            (place, s.is_dark, s.is_full, s.card)
+        };
+        if all(old) != all(new) || size != picture.map(|p| (p.width, p.height)) {
+            return None;
+        }
+        let mut areas = Vec::new();
+        let bar = |s: &Scene| (s.has_bar, s.is_large, s.is_one, s.focus, s.hover, s.says);
+        if bar(old) != bar(new) {
+            areas.push(self.bar_area(new));
+        }
+        let shape = |s: &Scene| s.shape.as_ref().map(Rc::as_ptr);
+        if let Some(picture) = picture
+            && (old.pointer != new.pointer || shape(old) != shape(new))
+        {
+            areas.extend([old, new].map(|scene| self.pointer(scene, picture)));
+        }
+        Some(areas)
+    }
+
+    fn bar_area(&self, scene: &Scene) -> Area {
+        Area {
+            x: 0,
+            y: 0,
+            width: scene.width,
+            height: self.bar(),
+        }
+    }
+
+    /// `dots` has `width` times `height`. All of them in this area are written, and no other one.
+    pub fn draw(&self, scene: &Scene, picture: Option<&Picture>, dots: &mut [u32], only: Area) {
         let mode = usize::from(scene.is_dark);
-        let mut sheet = Sheet {
+        let all = Area {
+            x: 0,
+            y: 0,
             width: scene.width,
             height: scene.height,
+        };
+        let mut sheet = Sheet {
+            width: scene.width,
+            only: only.and(all),
             dots,
         };
         let room = self.room(scene);
         match picture {
-            None => sheet.dots.fill(GROUND[mode]),
+            None => sheet.fill(all, 0, GROUND[mode], 255),
             Some(picture) => {
                 let (area, from) = self.place(scene, picture);
                 sheet.picture(area, from, picture, GROUND[mode]);
@@ -258,39 +414,55 @@ impl Face {
             sheet.fill(card, self.dots(ROUND + 4.0), CARD[mode], 255);
             sheet.word(card.x + around, card, word, INK[mode]);
         }
-        if scene.has_bar {
-            self.draw_bar(
-                scene,
-                &mut sheet,
-                self.tone[mode * 2],
-                self.tone[mode * 2 + 1],
+        if scene.has_bar && !sheet.only.and(self.bar_area(scene)).is_empty() {
+            let [ground, ink] = [self.tone[mode * 2], self.tone[mode * 2 + 1]];
+            self.draw_bar(scene, &mut sheet, ground, ink);
+        }
+    }
+
+    /// The name and what is going on. Whatever has no room ends with "…" after a letter, or is left out. The name gives way
+    /// first, but keeps half of the room.
+    fn draw_words(&self, scene: &Scene, sheet: &mut Sheet<'_>, ink: u32) {
+        let bar = self.bar_area(scene);
+        let start = self.dots(BEFORE);
+        let end = self.button(scene, Self::buttons(scene)[0]).x - self.dots(GAP);
+        let between = self.dots(BETWEEN);
+        let says = self.words.get(scene.says);
+        let beside = says.map_or(0, |word| word.width + between);
+        let of_name = (end - start - beside).max((end - start) / 2);
+        let more = &self.words["more"];
+        let mut one = |x: i32, room: i32, word: &Letters| {
+            if word.width <= room {
+                sheet.word(x, bar, word, ink);
+                return word.width;
+            }
+            let air = self.dots(1.0).max(1);
+            let cut = word.end(room - more.width - air);
+            let Some(cut) = cut.filter(|cut| *cut >= self.dots(LEAST)) else {
+                return -between;
+            };
+            sheet.word(
+                x,
+                Area {
+                    width: x + cut,
+                    ..bar
+                },
+                word,
+                ink,
             );
+            sheet.word(x + cut + air, bar, more, ink);
+            cut + air + more.width
+        };
+        let x = start + one(start, of_name, &self.words["name"]) + between;
+        if let Some(says) = says {
+            one(x, end - x, says);
         }
     }
 
     fn draw_bar(&self, scene: &Scene, sheet: &mut Sheet<'_>, ground: u32, ink: u32) {
-        let bar = Area {
-            x: 0,
-            y: 0,
-            width: scene.width,
-            height: self.bar(),
-        };
-        sheet.fill(bar, 0, ground, 255);
-        // The words end where the buttons begin.
-        let mut room = Area {
-            width: self.button(scene, Button::FullScreen).x - self.dots(GAP),
-            ..bar
-        };
-        room.width = room.width.max(0);
-        let mut x = self.dots(BEFORE);
-        for name in ["name", scene.says] {
-            let Some(word) = self.words.get(name) else {
-                continue;
-            };
-            sheet.word(x, room, word, ink);
-            x += word.width + self.dots(BETWEEN);
-        }
-        for button in [Button::FullScreen, Button::Close] {
+        sheet.fill(self.bar_area(scene), 0, ground, 255);
+        self.draw_words(scene, sheet, ink);
+        for &button in Self::buttons(scene) {
             let area = self.button(scene, button);
             let mut inside = area;
             if scene.focus == Some(button) {
@@ -310,7 +482,7 @@ impl Face {
                     let word = &self.words["close"];
                     sheet.word(area.x + self.dots(IN_BUTTON), area, word, ink);
                 }
-                Button::FullScreen => {
+                Button::FullScreen | Button::Size => {
                     let size = self.dots(SIGN);
                     let sign = Area {
                         x: area.x + (area.width - size) / 2,
@@ -318,7 +490,11 @@ impl Face {
                         width: size,
                         height: size,
                     };
-                    sheet.corners(sign, scene.is_full, ink);
+                    if button == Button::Size {
+                        sheet.glass(sign, !scene.is_one, ink);
+                    } else {
+                        sheet.corners(sign, scene.is_full, ink);
+                    }
                 }
             }
         }
@@ -336,15 +512,17 @@ fn mix(old: u32, new: u32, share: u32) -> u32 {
 
 struct Sheet<'a> {
     width: i32,
-    height: i32,
+    /// Nothing outside of it is touched. It is on the sheet.
+    only: Area,
     dots: &'a mut [u32],
 }
 
 impl Sheet<'_> {
-    /// The dots of one row, as far as they are on the sheet. With the first `x` of them.
+    /// The dots of one row, as far as they may be drawn. With the first `x` of them.
     fn row(&mut self, y: i32, from: i32, to: i32) -> (i32, &mut [u32]) {
-        let (from, to) = (from.clamp(0, self.width), to.clamp(0, self.width));
-        if !(0..self.height).contains(&y) || to <= from {
+        let (left, right) = (self.only.x, self.only.x + self.only.width);
+        let (from, to) = (from.clamp(left, right), to.clamp(left, right));
+        if !(self.only.y..self.only.y + self.only.height).contains(&y) || to <= from {
             return (from, &mut []);
         }
         let start = y as usize * self.width as usize;
@@ -354,19 +532,30 @@ impl Sheet<'_> {
         )
     }
 
+    /// The rows of it that may be drawn.
+    fn rows(&self, area: Area) -> Range<i32> {
+        let area = area.and(self.only);
+        area.y..area.y + area.height
+    }
+
     fn picture(&mut self, area: Area, from: (i32, i32), picture: &Picture, ground: u32) {
-        for y in 0..self.height {
-            let (_, row) = self.row(y, 0, i32::MAX);
+        for y in self.rows(self.only) {
+            let (first, row) = self.row(y, 0, i32::MAX);
             if !(area.y..area.y + area.height).contains(&y) {
                 row.fill(ground);
                 continue;
             }
-            let (left, right) = (area.x as usize, (area.x + area.width) as usize);
-            let start = (y - area.y + from.1) as usize * usize::from(picture.width);
-            let start = start + from.0 as usize;
+            let end = row.len() as i32;
+            let [left, right] =
+                [area.x, area.x + area.width].map(|x| (x - first).clamp(0, end) as usize);
             row[..left].fill(ground);
-            row[left..right].copy_from_slice(&picture.pixels[start..start + right - left]);
             row[right..].fill(ground);
+            if left < right {
+                let x = first + left as i32 - area.x + from.0;
+                let start = (y - area.y + from.1) as usize * usize::from(picture.width);
+                let start = start + x as usize;
+                row[left..right].copy_from_slice(&picture.pixels[start..start + right - left]);
+            }
         }
     }
 
@@ -374,16 +563,16 @@ impl Sheet<'_> {
     fn pointer(&mut self, (left, top): (i32, i32), picture: Area, shape: &Shape) {
         let end = (left + i32::from(shape.width)).min(picture.x + picture.width);
         let start = left.max(picture.x);
-        // On a picture that is moved it can be beside the part that is seen.
-        if start >= end {
-            return;
-        }
         for (y, dots) in (top..).zip(shape.pixels.chunks_exact(shape.width.into())) {
             if !(picture.y..picture.y + picture.height).contains(&y) {
                 continue;
             }
             let (first, row) = self.row(y, start, end);
-            for (dot, new) in row.iter_mut().zip(&dots[(first - left).max(0) as usize..]) {
+            // On a picture that is moved it can be beside the part that is seen.
+            if row.is_empty() {
+                continue;
+            }
+            for (dot, new) in row.iter_mut().zip(&dots[(first - left) as usize..]) {
                 // The colours have their share already.
                 let under = mix(*dot, 0, new >> 24);
                 let one = |shift: u32| {
@@ -397,20 +586,49 @@ impl Sheet<'_> {
     /// The sign for full screen: four corners, or with `inwards` those for the way back. Drawn in a square of 24, as the app
     /// draws its signs, with round ends.
     fn corners(&mut self, area: Area, inwards: bool, ink: u32) {
-        let one = area.width as f32 / 24.0;
         // They meet at 8 from the middle, and are 5 long. Inwards at 3.
         let meet = if inwards { 3.0 } else { 8.0 };
         let line = |across: f32, along: f32| {
             let beside = (3.0 - along).max(along - 8.0).max(0.0);
             (across - meet).hypot(beside)
         };
-        for y in area.y..area.y + area.height {
+        self.stroke(area, ink, |x, y| {
+            let (x, y) = ((x - 12.0).abs(), (y - 12.0).abs());
+            line(x, y).min(line(y, x))
+        });
+    }
+
+    /// A magnifying glass: with a plus for a closer look, with a minus for all of it.
+    fn glass(&mut self, area: Area, is_plus: bool, ink: u32) {
+        // How far a place is from a line between two others.
+        let line = |(x, y): (f32, f32), from: (f32, f32), to: (f32, f32)| {
+            let (wide, high) = (to.0 - from.0, to.1 - from.1);
+            let along = ((x - from.0) * wide + (y - from.1) * high) / (wide * wide + high * high);
+            let along = along.clamp(0.0, 1.0);
+            (x - from.0 - along * wide).hypot(y - from.1 - along * high)
+        };
+        self.stroke(area, ink, |x, y| {
+            let at = (x, y);
+            let ring = ((x - 10.5).hypot(y - 10.5) - 6.5).abs();
+            let far = ring.min(line(at, (15.25, 15.25), (20.0, 20.0)));
+            let far = far.min(line(at, (8.0, 10.5), (13.0, 10.5)));
+            if is_plus {
+                far.min(line(at, (10.5, 8.0), (10.5, 13.0)))
+            } else {
+                far
+            }
+        });
+    }
+
+    /// A sign out of lines, in a square of 24 as the app draws its signs. `far` says how far a place in it is from the
+    /// nearest line.
+    fn stroke(&mut self, area: Area, ink: u32, far: impl Fn(f32, f32) -> f32) {
+        let one = area.width as f32 / 24.0;
+        for y in self.rows(area) {
             let (first, row) = self.row(y, area.x, area.x + area.width);
             for (x, dot) in (first..).zip(row) {
-                let from_middle =
-                    |at: i32, start: i32| (((at - start) as f32 + 0.5) / one - 12.0).abs();
-                let (x, y) = (from_middle(x, area.x), from_middle(y, area.y));
-                let far = line(x, y).min(line(y, x));
+                let place = |at: i32, start: i32| ((at - start) as f32 + 0.5) / one;
+                let far = far(place(x, area.x), place(y, area.y));
                 let share = ((0.85 - far) * one + 0.5).clamp(0.0, 1.0);
                 *dot = mix(*dot, ink, (share * 255.0) as u32);
             }
@@ -418,7 +636,7 @@ impl Sheet<'_> {
     }
 
     fn darken(&mut self, area: Area) {
-        for y in area.y..area.y + area.height {
+        for y in self.rows(area) {
             for dot in self.row(y, area.x, area.x + area.width).1 {
                 *dot = mix(0, *dot, OLD);
             }
@@ -432,7 +650,7 @@ impl Sheet<'_> {
             let (from_start, from_end) = (2 * (at - from) + 1, 2 * (from + length - at) - 1);
             (2 * round - from_start.min(from_end)).max(0) as f32 / 2.0
         };
-        for y in area.y..area.y + area.height {
+        for y in self.rows(area) {
             let down = depth(y, area.y, area.height);
             let (first, row) = self.row(y, area.x, area.x + area.width);
             // No corner in this row, and nothing shines through.
