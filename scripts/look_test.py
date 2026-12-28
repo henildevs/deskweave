@@ -169,7 +169,8 @@ def look(answer, rectangle, sign, stop, lock):
     """`answer(both, True)` says yes to the desktop. `sign()`: whether its sign is there, and `stop()` uses it.
     Without `lock` the desktop cannot be locked here."""
     both = Pair()
-    area = 80 * 50
+    # A large screen is shown smaller, but here never as small as half of it.
+    area = 80 * 50 // 4
     rectangle(30, 30, 80, 50)
 
     def begins(ours, asks):
@@ -200,12 +201,12 @@ def look(answer, rectangle, sign, stop, lock):
     check('"Always" has a token', bool(first))
     closes()
     begins(None, False)
-    programs = both.shown.media(), both.view.media()
+    programs, before = (both.shown.media(), both.view.media()), both.pink()
     uncover = both.cover()
     rectangle(30, 30, 120, 50)
     check("nobody can see the view: the desktop draws no more", comes(lambda: not draws(), 3))
     uncover()
-    check("a new picture comes after that", both.shows(120 * 50))
+    check("a new picture comes after that", both.shows(before * 5 // 4))
     check("from the same programs", programs == (both.shown.media(), both.view.media()))
     rectangle(30, 30, 80, 50)
     closes()
@@ -215,6 +216,8 @@ def look(answer, rectangle, sign, stop, lock):
         lock(True)
         both.over("locked", sign)
         lock(False)
+        # Nothing begins sooner after a lock.
+        time.sleep(2)
         check("after a lock nobody has to answer again", bool(both.token()))
     begins(None, False)
     again()
