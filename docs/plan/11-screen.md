@@ -229,6 +229,8 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
     a second of 1920 x 1080, and 2 % without us.
   - **Nobody fetches a picture for a second: the desktop is told to stop drawing for us**, until somebody looks again. Its sign goes when the session ends, in less than 0.1 s, also when the program was killed. GNOME
     shows its sign for at least 5 s from the beginning, so after a very short look it stays up to 4.8 s longer. No program can change that.
+  - **A picture can be lost on its way through PipeWire, and nobody says so.** The order of the buffers tells which one will be lost. Then the desktop is told to stop for a moment and to draw all of the screen again. So also the
+    last change before a long rest is seen.
   - The person can stop it at the sign of the desktop. That is our own Stop. It is told apart from a display that goes and from a portal or PipeWire that ends, which take nothing away.
   - **On GNOME a display that goes dark by itself ends the session**, because GNOME locks at that moment. On KDE it does not.
   - On GNOME every change of the displays ends it, another scale too, because the picture could be of something else then. A can press again at once. KDE says nothing about a change: another scale

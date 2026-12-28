@@ -29,12 +29,14 @@ use zbus::message::Flags;
 use zbus::zvariant::{self, OwnedObjectPath, Value};
 
 use self::displays::Displays;
+use self::switch::{NOBODY, Now, Switch};
 use super::pipewire::{New, Number, Picture, PipeWire, Size, Stream};
 use super::{Ask, End, News, NotOpen, Pointer, Shape, Told};
 use crate::process;
 use crate::tiles::{Frame, Rect};
 
 mod displays;
+mod switch;
 
 const CAST: &str = "org.freedesktop.portal.ScreenCast";
 /// From this version on it can remember a yes. GNOME and KDE have it since 2022.
@@ -46,10 +48,6 @@ const EMBEDDED: u32 = 2;
 const BESIDE: u32 = 4;
 /// From this version on GNOME gives the pointer beside the picture.
 const GNOME_BESIDE: u32 = 51;
-/// Something new lies here, and for so long nobody has asked for it: nobody looks.
-const NOBODY: Duration = Duration::from_secs(1);
-/// So long no picture came: then the desktop has time to draw one that may be missing.
-const QUIET: Duration = Duration::from_millis(250);
 /// So many places, and it is taken for all of the screen.
 const MOST_CHANGES: usize = 256;
 /// The desktop's sign has to go, also if it is slow to answer.
@@ -75,11 +73,7 @@ struct State {
     place: Option<(i32, i32)>,
     moved: bool,
     shape: Option<Shape>,
-    /// When somebody asked for something the last time, or when something new came after all was fetched. Who sleeps until
-    /// the bell rings has asked long ago.
-    asked: Instant,
-    /// Nobody has, so the desktop draws nothing for us until somebody does.
-    is_paused: bool,
+    switch: Switch,
     end: Option<End>,
     /// Nobody needs it any more.
     is_over: bool,
@@ -108,8 +102,7 @@ impl Shared {
             place: None,
             moved: false,
             shape: None,
-            asked: Instant::now(),
-            is_paused: false,
+            switch: Switch::new(Instant::now()),
             end: None,
             is_over: false,
         };
@@ -131,6 +124,13 @@ impl Shared {
         match &state.end {
             Some(end) => Err(end.clone()),
             None => Ok(state),
+        }
+    }
+
+    /// Whoever asks for anything looks, so the desktop shall draw.
+    fn somebody_asks(&self, state: &mut State) {
+        if state.switch.asked(Instant::now()) {
+            self.wake.notify_one();
         }
     }
 
@@ -159,9 +159,8 @@ impl Shared {
 impl State {
     /// Takes over what is in it. Gives back the buffer that is not needed any more.
     fn take(&mut self, new: New) -> Option<Number> {
-        // While it is paused only a person who looks counts, and no picture that was on its way.
-        if !self.is_paused && self.waits_since().is_none() {
-            self.asked = Instant::now();
+        if !self.has_news() {
+            self.switch.has_news(Instant::now());
         }
         if let Some(pointer) = new.pointer {
             self.moved |= pointer.place != self.place;
@@ -185,15 +184,8 @@ impl State {
         old.map(|(number, _)| number)
     }
 
-    /// So the desktop shall draw, also if it hears of the pause only after this. Whether there was one.
-    fn somebody_asks(&mut self) -> bool {
-        self.asked = Instant::now();
-        std::mem::take(&mut self.is_paused)
-    }
-
-    /// Since when somebody could have fetched something.
-    fn waits_since(&self) -> Option<Instant> {
-        (self.waits.is_some() || self.moved).then_some(self.asked)
+    fn has_news(&self) -> bool {
+        self.waits.is_some() || self.moved
     }
 }
 
@@ -268,10 +260,9 @@ impl Portal {
     /// Somebody looks, so the desktop shall go on.
     pub fn want_picture(&mut self) {
         let mut state = self.shared.lock();
-        let was_paused = state.somebody_asks();
-        let old = self.here.take().map(|(number, _)| number);
-        if was_paused || old.is_some() {
-            state.done.extend(old);
+        self.shared.somebody_asks(&mut state);
+        if let Some((old, _)) = self.here.take() {
+            state.done.push(old);
             self.shared.wake.notify_one();
         }
     }
@@ -280,7 +271,7 @@ impl Portal {
     pub fn news(&mut self) -> Result<News, End> {
         self.shared.silence();
         let mut state = self.shared.lock_open()?;
-        state.asked = Instant::now();
+        self.shared.somebody_asks(&mut state);
         Ok(News {
             picture: state.waits.is_some(),
             pointer: state.moved,
@@ -296,8 +287,7 @@ impl Portal {
         let mut has_waited = false;
         while self.here.is_none() && state.waits.is_none() {
             has_waited = true;
-            state.somebody_asks();
-            self.shared.wake.notify_one();
+            self.shared.somebody_asks(&mut state);
             drop(state);
             self.shared.wait(NOBODY / 2);
             state = self.shared.lock_open()?;
@@ -340,7 +330,8 @@ impl Portal {
 
     pub fn pointer(&mut self) -> Result<Pointer, End> {
         let mut state = self.shared.lock_open()?;
-        (state.asked, state.moved) = (Instant::now(), false);
+        self.shared.somebody_asks(&mut state);
+        state.moved = false;
         let place = state.place.zip(state.size).and_then(|((x, y), size)| {
             let on = |at: i32, all: u16| u16::try_from(at).ok().filter(|at| *at < all);
             Some((on(x, size.width)?, on(y, size.height)?))
@@ -392,7 +383,7 @@ async fn work(mut wish: Ask, shared: &Shared, tell: &mpsc::Sender<Result<Logical
         Ok(all) => all,
         Err(e) => return drop(tell.send(Err(e))),
     };
-    shared.lock().asked = Instant::now();
+    shared.lock().switch = Switch::new(Instant::now());
     if tell.send(Ok(session.shown.logical)).is_err() {
         return;
     }
@@ -677,36 +668,41 @@ async fn run(
     bus: &mut dbus::Connection,
     portal: &str,
     session: &str,
-    stream: Stream,
+    mut stream: Stream,
     shared: &Shared,
 ) -> Result<(), End> {
     let file = stream.file().map_err(broken)?;
     // SAFETY: it owns the file, and nobody takes it out.
     let file = unsafe { AsyncFd::register_with_interest(file, Interest::READABLE) };
     let file = file.map_err(broken)?;
-    let mut switch = Switch {
-        memory: Memory::default(),
-        came: Instant::now(),
-        is_off: false,
-        is_first: true,
-    };
-    // Also the very first picture can be missing.
-    switch.memory.begins();
-    let mut flow = Flow { stream, switch };
     loop {
-        let is_done = flow.stream.turn().map_err(End::Broken)?;
-        flow.pass_on(shared).map_err(End::Broken)?;
+        let is_done = stream.turn().map_err(End::Broken)?;
+        pass_on(&mut stream, shared).map_err(End::Broken)?;
         let limit = {
             let mut state = shared.lock();
             if state.is_over {
                 return Ok(());
             }
-            let is_paused = flow.stream.is_paused();
-            let (active, limit) = flow.switch.turn(&mut state, is_paused, Instant::now());
-            if let Some(active) = active {
-                flow.stream.set_active(active);
+            let now = Now {
+                is_paused: stream.is_paused(),
+                is_next_free: stream.is_next_free(),
+                has_news: state.has_news(),
+                at: Instant::now(),
+            };
+            let turn = state.switch.turn(&now);
+            if let Some(is_on) = turn.tell {
+                stream.set_active(is_on);
             }
-            limit
+            if turn.call {
+                shared.ring();
+            }
+            if !state.switch.is_wanted() {
+                // It will be old when somebody asks again.
+                let old = state.waits.take().map(|(number, _)| number);
+                state.done.extend(old);
+                state.moved = false;
+            }
+            turn.wake
         };
         if !is_done {
             tokio::task::yield_now().await;
@@ -732,128 +728,30 @@ async fn run(
     }
 }
 
-/// Guesses whether the desktop had memory for each picture. If it has none, it leaves the picture out, also when that was the
-/// last change for a long time (GNOME 46). It does not tell us.
-#[derive(Default)]
-struct Memory {
-    /// When a buffer was given back. A desktop that has much to do sees it only after some pictures more.
-    back: Vec<Instant>,
-    /// It may have been too little.
-    was_short: bool,
-    /// So often it was switched on, and no picture came.
-    tries: u32,
+/// What came goes to the other thread, and what that has done with goes back.
+fn pass_on(stream: &mut Stream, shared: &Shared) -> Result<(), String> {
+    let mut is_new = false;
+    while let Some(mut new) = stream.next()? {
+        let mut state = shared.lock();
+        let (is_picture, is_one_lost) = (new.picture.is_some(), new.is_one_lost);
+        if (state.switch).came(is_picture, is_one_lost, Instant::now()) {
+            new.changes = None;
+        }
+        let old = state.take(new);
+        state.done.extend(old);
+        is_new = true;
+        give_back(stream, &mut state);
+    }
+    if is_new {
+        shared.ring();
+    }
+    give_back(stream, &mut shared.lock());
+    Ok(())
 }
 
-impl Memory {
-    /// Something has come, and `away` buffers are not with us now. After the first picture of a stream nothing is missing: it
-    /// shows all that there is. With three buffers in all (KDE) this would never end otherwise.
-    fn came(&mut self, away: usize, is_first: bool, now: Instant) {
-        self.back.retain(|at| now.duration_since(*at) < QUIET);
-        self.was_short |= !is_first && away <= self.back.len() + 1;
-    }
-
-    /// It was switched on again. The desktop draws at once then, but that picture can be left out, too.
-    fn begins(&mut self) {
-        self.was_short = true;
-        self.tries = (self.tries + 1).min(5);
-    }
-
-    fn has_begun(&mut self) {
-        (self.was_short, self.tries) = (false, 0);
-    }
-
-    /// So long after the last sign of life it is switched off and on. Longer each time, for a desktop that is slow or dark.
-    fn patience(&self) -> Option<Duration> {
-        self.was_short.then(|| QUIET * (1 << self.tries))
-    }
-}
-
-struct Flow {
-    stream: Stream,
-    switch: Switch,
-}
-
-struct Switch {
-    memory: Memory,
-    /// When the last picture came, or when it was switched on again.
-    came: Instant,
-    /// The desktop draws nothing for us, until it is switched on again. Then it draws all of the screen.
-    is_off: bool,
-    /// The next picture is the first one after that.
-    is_first: bool,
-}
-
-impl Flow {
-    fn give_back(&mut self, number: Number) {
-        self.stream.give_back(number);
-        self.switch.memory.back.push(Instant::now());
-    }
-
-    /// What came goes to the other thread, and what that has done with goes back.
-    fn pass_on(&mut self, shared: &Shared) -> Result<(), String> {
-        let mut is_new = false;
-        while let Some(mut new) = self.stream.next()? {
-            let away = self.stream.away();
-            let switch = &mut self.switch;
-            switch.memory.came(away, switch.is_first, Instant::now());
-            if new.picture.is_some() {
-                switch.came = Instant::now();
-                if std::mem::take(&mut switch.is_first) {
-                    new.changes = None;
-                    switch.memory.has_begun();
-                }
-            }
-            let old = shared.lock().take(new);
-            if let Some(old) = old {
-                self.give_back(old);
-            }
-            is_new = true;
-        }
-        if is_new {
-            shared.ring();
-        }
-        let done = std::mem::take(&mut shared.lock().done);
-        for number in done {
-            self.give_back(number);
-        }
-        Ok(())
-    }
-}
-
-impl Switch {
-    /// Whether the desktop shall draw from now on, if that is new: not while nobody looks, and not for a moment when a picture may
-    /// be missing. Then until when somebody has to come here again, if nothing happens. `is_paused`: the desktop has heard that it
-    /// shall not draw. That can take a while.
-    fn turn(
-        &mut self,
-        state: &mut State,
-        is_paused: bool,
-        now: Instant,
-    ) -> (Option<bool>, Option<Instant>) {
-        if self.is_off {
-            if state.is_paused || !is_paused {
-                return (None, None);
-            }
-            (self.is_off, self.is_first, self.came) = (false, true, now);
-            self.memory.begins();
-            return (Some(true), None);
-        }
-        let nobody = state.waits_since().map(|since| since + NOBODY);
-        let quiet = (self.memory.patience()).map(|patience| self.came + patience);
-        let limit = nobody.into_iter().chain(quiet).min();
-        if limit.is_none_or(|limit| limit > now) {
-            return (None, limit);
-        }
-        if nobody.is_some_and(|nobody| nobody <= now) {
-            state.is_paused = true;
-            // It will be old when somebody asks again.
-            let old = state.waits.take().map(|(number, _)| number);
-            state.done.extend(old);
-            state.moved = false;
-        }
-        self.memory.was_short = false;
-        self.is_off = true;
-        (Some(false), None)
+fn give_back(stream: &mut Stream, state: &mut State) {
+    for number in state.done.drain(..) {
+        stream.give_back(number);
     }
 }
 
