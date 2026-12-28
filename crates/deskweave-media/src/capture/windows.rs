@@ -24,7 +24,7 @@ use windows::Graphics::Capture::{
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
-use windows::Win32::Foundation::{HANDLE, HMODULE, LPARAM, POINT, RECT};
+use windows::Win32::Foundation::{CO_E_NOTINITIALIZED, HANDLE, HMODULE, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BOX, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ,
@@ -39,6 +39,7 @@ use windows::Win32::Graphics::Gdi::{
     DISPLAY_DEVICEW, EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR,
     MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MONITORINFOEXW, MonitorFromPoint,
 };
+use windows::Win32::System::Com::CoIncrementMTAUsage;
 use windows::Win32::System::RemoteDesktop::{
     WTS_CONNECTSTATE_CLASS, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_UNLOCK, WTSActive, WTSFreeMemory,
     WTSINFOEXW, WTSQuerySessionInformationW, WTSSessionInfoEx,
@@ -51,12 +52,15 @@ use windows::Win32::System::WinRT::Direct3D11::{
     CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
 };
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
+use windows::Win32::System::WinRT::RoGetActivationFactory;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
     SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::EDD_GET_DEVICE_INTERFACE_NAME;
-use windows::core::{BOOL, Error, Interface, PCWSTR, PWSTR, Result as Answer, factory};
+use windows::core::{
+    BOOL, Error, HSTRING, IUnknown, Interface, PCWSTR, PWSTR, Result as Answer, RuntimeName,
+};
 
 pub use super::{End, News, NotOpen, Pointer};
 use crate::tiles::{Frame, Rect, fits};
@@ -224,7 +228,8 @@ impl Film {
         let (device, context) = device()?;
         // SAFETY: the calls take what the ones before them gave.
         let (item, for_pool) = unsafe {
-            let items = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
+            let items: IGraphicsCaptureItemInterop = of_windows(GraphicsCaptureItem::NAME)?;
+            of_windows::<IUnknown>(Direct3D11CaptureFramePool::NAME)?;
             let item: GraphicsCaptureItem = items.CreateForMonitor(display.monitor)?;
             let device = CreateDirect3D11DeviceFromDXGIDevice(&device.cast::<IDXGIDevice>()?)?;
             (item, device.cast::<IDirect3DDevice>()?)
@@ -373,6 +378,21 @@ impl Drop for Film {
         self.give_back();
         let _ = self.session.Close();
         let _ = self.pool.Close();
+    }
+}
+
+/// What makes objects of this class. Only Windows is asked for it, and its answer counts.
+fn of_windows<T: Interface>(class: &str) -> Answer<T> {
+    let class = HSTRING::from(class);
+    // SAFETY: the calls take nothing but the name.
+    unsafe {
+        match RoGetActivationFactory(&class) {
+            Err(e) if e.code() == CO_E_NOTINITIALIZED => {
+                CoIncrementMTAUsage()?; // for the whole program, until it ends
+                RoGetActivationFactory(&class)
+            }
+            found => found,
+        }
     }
 }
 

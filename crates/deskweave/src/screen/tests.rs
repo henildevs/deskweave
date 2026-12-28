@@ -637,6 +637,27 @@ on_the_clock! {
 }
 
 on_the_clock! {
+    async fn a_locked_screen_starts_nothing_for_a_while(t) {
+        t.is_asked(1).await;
+        t.reads(1).await;
+        let answer = t.screen.answer(LAPTOP, 1, &Answer::Always);
+        answer.expect("a question").expect("something new").wait().expect("saved");
+        t.program().says(r#"{"say":"ended","why":"locked"}"#).await;
+        assert_eq!(t.why(), "locked");
+        for number in 2..6 {
+            sleep(ms(400)).await;
+            t.sent();
+            t.is_asked(number).await;
+            assert_eq!(t.sent(), [r#"no "locked""#]);
+            assert!(t.programs.borrow().is_empty());
+        }
+        sleep(ms(400)).await;
+        t.is_asked(6).await;
+        assert_eq!(t.stage(), "starts");
+    }
+}
+
+on_the_clock! {
     async fn closing_the_question_is_a_no(t) {
         t.is_asked(1).await;
         t.reads(1).await;

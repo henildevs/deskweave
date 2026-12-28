@@ -244,7 +244,7 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
 |---|---|---|
 | Service, Linux / Windows / Mac | 4.27 / 2.60 / 2.57 MB | the goal is + 0.1 MB; the limit is set after 11a and again after 11b. Memory the same |
 | App, Linux / Windows / Mac | 9.65 / 6.01 / 6.03 MB | the goal was + 0.15 MB; measured after 11a: + 0.20 / 0.17 / 0.17 MB |
-| `deskweave-media` on disk | 3.13 MB on Linux with X11, sway and labwc | at most 3.5 MB, about 1.5 MB more in each download. The limit of the Windows installer goes from 4 to 5.5 MiB in 11g, for this |
+| `deskweave-media` on disk | 3.13 MB on Linux with X11, sway and labwc | at most 3.5 MB, about 1.5 MB more in each download. The limit of the Windows installer stays 4 MiB: with this program and `screen` it has 4,025,606 bytes |
 | Its memory, 1920 x 1080 | | 40 MB of its own at each end. Capture and coder on X11 need 19 of them |
 | Its processor time at B, 30 pictures a second at 1920 x 1080 | | X11, capture and tiles together, of one core: typing 2 %, scrolling 20 %, moving a window 25 %, a video of 800 x 600 25 %. Measured with our profile: 0.7, about 19, 21 and 20 %, on a fast core. Sending and encrypting comes on top. On sway and labwc the same: typing at most 0.8, scrolling at most 21 %, 19 MB of memory. Windows Server 2025 without a graphics card, on five machines: typing 0.3 to 3.7 %, scrolling 19 to 32 %, moving a window 11 to 22 %, only the mouse 0.3 to 1.6 %, 20 MB of its own memory and 55 with the libraries of Windows. `lz4_flex` is built for speed, not for size |
 | At rest while somebody looks | | one small packet every second |

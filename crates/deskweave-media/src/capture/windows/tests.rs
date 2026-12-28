@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 use std::sync::mpsc::channel;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use windows::Win32::Foundation::{GENERIC_ALL, HWND, LRESULT, WPARAM};
+use windows::Win32::Foundation::{GENERIC_ALL, HWND, LRESULT, REGDB_E_CLASSNOTREG, WPARAM};
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
@@ -39,6 +39,20 @@ use crate::tiles::{Coder, Decoder, Offer};
 
 fn ms(ms: u64) -> Duration {
     Duration::from_millis(ms)
+}
+
+#[test]
+fn only_windows_makes_the_objects() {
+    let windows = std::env::var("SystemRoot").expect("Windows");
+    let ours = std::env::current_exe().expect("this program");
+    let file = ours.with_file_name("Weave.Not.dll");
+    std::fs::copy(windows + r"\System32\GraphicsCapture.dll", &file).expect("a copy");
+    let answer = of_windows::<IUnknown>("Weave.Not.There").map(drop);
+    // SAFETY: a name that ends with a 0.
+    let is_loaded = unsafe { GetModuleHandleW(w!("Weave.Not.dll")) }.is_ok();
+    let _ = std::fs::remove_file(&file);
+    assert_eq!(answer.map_err(|e| e.code()), Err(REGDB_E_CLASSNOTREG));
+    assert!(!is_loaded);
 }
 
 /// `None`: these tests are not wanted. Else only one of them runs at a time.
@@ -752,6 +766,8 @@ fn when_windows_locks_the_capture_ends() {
     let last = std::iter::from_fn(|| said.recv_timeout(ms(1000)).ok()).find_map(|end| end);
     assert_eq!(last, Some(crate::End::Locked));
     assert!(matches!(open(), Err(NotOpen::Locked)));
+    let begun = crate::screen::open(Box::new(|_| {}));
+    assert_eq!(begun.err(), Some(crate::End::Locked));
 }
 
 #[test]
