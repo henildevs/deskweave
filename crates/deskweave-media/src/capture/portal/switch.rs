@@ -7,6 +7,8 @@
 
 use std::time::{Duration, Instant};
 
+use crate::capture::ring::Next;
+
 /// Something new lies here, and for so long nobody has asked for it: nobody looks.
 pub const NOBODY: Duration = Duration::from_secs(1);
 /// While more pictures come, one that is lost needs nothing.
@@ -32,18 +34,17 @@ pub struct Switch {
     patience: Duration,
     /// One was lost, and since then only the pointer has come.
     is_missing: bool,
-    /// If another one came right after the last one, it is lost, and nobody will say so.
-    is_unsure: bool,
-    /// For that it was switched off and on. What is unsure again waits until something new comes, or it would never rest.
-    is_tried: bool,
+    /// One that followed the last one may be lost, and nobody says so.
+    next: Next,
+    /// So often it was switched off and on for that, since the last picture that was new.
+    tries: u8,
 }
 
 pub struct Came {
     /// Otherwise only the pointer.
     pub is_picture: bool,
     pub is_one_lost: bool,
-    /// If one came right after it.
-    pub is_next_lost: bool,
+    pub next: Next,
 }
 
 pub struct Now {
@@ -77,8 +78,8 @@ impl Switch {
             is_first: true,
             patience: FIRST,
             is_missing: false,
-            is_unsure: false,
-            is_tried: false,
+            next: Next::Comes,
+            tries: 0,
         }
     }
 
@@ -102,13 +103,17 @@ impl Switch {
         let is_whole = self.is_first || self.is_missing || new.is_one_lost;
         // Otherwise it was on its way, and after the next switch there is another first one.
         if self.is_on && new.is_picture {
-            self.is_tried &= self.is_first;
+            if !self.is_first {
+                self.tries = 0;
+            }
             (self.came, self.is_first, self.is_missing) = (now, false, false);
-            self.is_unsure = new.is_next_lost;
+            self.next = new.next;
             self.patience = FIRST;
         } else if !self.is_first && !self.is_missing {
             (self.came, self.is_missing) = (now, new.is_one_lost);
-            self.is_unsure |= new.is_next_lost;
+            if new.next != Next::Comes {
+                self.next = new.next;
+            }
         }
         is_whole
     }
@@ -116,7 +121,7 @@ impl Switch {
     pub fn turn(&mut self, now: &Now) -> Turn {
         if self.nobody(now).is_some_and(|at| at <= now.at) {
             (self.is_wanted, self.has_called) = (false, false);
-            (self.patience, self.is_tried) = (FIRST, false);
+            (self.patience, self.tries) = (FIRST, 0);
         }
         let mut turn = Turn::default();
         if !self.is_on {
@@ -130,7 +135,9 @@ impl Switch {
             turn.tell = Some(false);
         } else if self.missing().is_some_and(|at| at <= now.at) {
             self.is_on = false;
-            self.is_tried |= !self.is_first && !self.is_missing;
+            if !self.is_first && !self.is_missing {
+                self.tries += 1;
+            }
             turn.tell = Some(false);
             if self.is_first {
                 self.patience = LONGEST.min(self.patience * 2);
@@ -155,7 +162,13 @@ impl Switch {
         if self.is_first {
             return Some(self.came + self.patience);
         }
-        (self.is_missing || self.is_unsure && !self.is_tried).then(|| self.came + QUIET)
+        let most = match self.next {
+            Next::Comes => 0,
+            Next::LostNow => 1,
+            // After the second one it is not lost. More of them would never end where the guess is wrong.
+            Next::Lost => 2,
+        };
+        (self.is_missing || self.tries < most).then(|| self.came + QUIET)
     }
 }
 

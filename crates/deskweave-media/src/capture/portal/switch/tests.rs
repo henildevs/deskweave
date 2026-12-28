@@ -7,7 +7,7 @@ struct Desk {
     switch: Switch,
     start: Instant,
     is_paused: bool,
-    is_next_lost: bool,
+    next: Next,
     has_news: bool,
 }
 
@@ -21,7 +21,7 @@ impl Desk {
             switch: Switch::new(start),
             start,
             is_paused: false,
-            is_next_lost: false,
+            next: Next::Comes,
             has_news: false,
         }
     }
@@ -42,7 +42,7 @@ impl Desk {
         let new = Came {
             is_picture,
             is_one_lost,
-            is_next_lost: self.is_next_lost,
+            next: self.next,
         };
         self.switch.came(&new, self.at(ms))
     }
@@ -150,12 +150,12 @@ fn the_first_picture_is_tried_again_and_each_time_for_longer() {
             desk.on_again(now, now + 8000.min(wait * 2));
         }
         // After a picture all begins anew.
-        desk.is_next_lost = true;
+        desk.next = Next::LostNow;
         assert!(desk.picture(now));
         desk.asked(now);
         assert_eq!(desk.turn(now + 250).0, OFF);
         desk.on_again(now + 250, now + 750);
-        desk.is_next_lost = false;
+        desk.next = Next::Comes;
         desk.picture(now + 251);
         assert_eq!(desk.turn(now + 2000), (OFF, None));
         assert!(desk.asked(100_000));
@@ -206,7 +206,7 @@ fn nobody_looks_and_no_picture_ever_came() {
 #[test]
 fn where_one_may_be_lost_unseen_it_is_switched_off_and_on() {
     let mut desk = Desk::at_rest();
-    desk.is_next_lost = true;
+    desk.next = Next::LostNow;
     for ms in [100, 349] {
         // While more pictures come, it is not needed. Whoever looks has given all back long ago, but that is too late.
         desk.picture(ms);
@@ -216,24 +216,24 @@ fn where_one_may_be_lost_unseen_it_is_switched_off_and_on() {
     assert_eq!(desk.turn(598), (None, Some(599)));
     assert_eq!(desk.turn(599), (OFF, None));
     desk.on_again(599, 1099);
-    desk.is_next_lost = false;
+    desk.next = Next::Comes;
     assert!(desk.picture(610));
     desk.asked(610);
     assert_eq!(desk.turn(610), (None, None));
     // Nor after the next picture, if that one was sure.
-    desk.is_next_lost = true;
+    desk.next = Next::LostNow;
     desk.picture(700);
-    desk.is_next_lost = false;
+    desk.next = Next::Comes;
     desk.picture(800);
     desk.asked(800);
     assert_eq!(desk.turn(800), (None, None));
 }
 
-/// Where each picture is unsure, also the one after a switch: it must not go on for ever.
+/// Where that is so with each picture, also with the one after a switch: it must not go on for ever.
 #[test]
-fn once_is_enough_until_something_new_comes() {
+fn it_is_not_tried_again_until_something_new_comes() {
     let mut desk = Desk::at_rest();
-    desk.is_next_lost = true;
+    desk.next = Next::LostNow;
     for ms in [1000, 2000, 3000] {
         desk.picture(ms);
         desk.asked(ms);
@@ -246,14 +246,25 @@ fn once_is_enough_until_something_new_comes() {
         desk.asked(ms + 300);
         assert_eq!(desk.turn(ms + 900), (None, None));
     }
-    // After a pause of who looks it may be tried again.
-    desk.picture(4000);
-    assert_eq!(desk.turn(5000), (OFF, None));
-    desk.asked(6000);
-    desk.on_again(6000, 6500);
-    desk.picture(6010);
-    desk.asked(6010);
-    assert_eq!(desk.turn(6010), (None, Some(6260)));
+    // Twice where the next one is lost whenever it comes.
+    desk.next = Next::Lost;
+    desk.picture(3500);
+    desk.asked(3500);
+    for ms in [3750, 4000] {
+        assert_eq!(desk.turn(ms), (OFF, None));
+        desk.on_again(ms, ms + 500);
+        desk.picture(ms);
+        desk.asked(ms);
+    }
+    assert_eq!(desk.turn(9999), (None, None));
+    // After a pause of who looks all begins anew.
+    desk.picture(10_000);
+    assert_eq!(desk.turn(11_000), (OFF, None));
+    desk.asked(12_000);
+    desk.on_again(12_000, 12_500);
+    desk.picture(12_010);
+    desk.asked(12_010);
+    assert_eq!(desk.turn(12_010), (None, Some(12_260)));
 }
 
 #[test]
