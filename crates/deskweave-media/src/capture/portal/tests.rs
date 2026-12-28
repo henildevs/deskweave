@@ -456,7 +456,7 @@ fn a_picture_that_is_fetched_too_late_comes_again() {
     let mut portal = looks(&shared);
     shared.lock().take(New::black(0, SMALL, None));
     assert!(portal.news().expect("news").picture);
-    // As `Flow::switch` does it when nobody comes.
+    // As `Switch::turn` does it when nobody comes.
     {
         let mut state = shared.lock();
         (state.waits, state.is_paused) = (None, true);
@@ -486,10 +486,37 @@ fn a_picture_that_is_fetched_too_late_comes_again() {
     });
     let fetched = portal.grab().map(|_| ());
     assert_eq!(fetched, Ok(()));
+    assert!(!shared.lock().is_paused);
     desktop.join().expect("no panic");
     let rings = (&shared.bell).read(&mut [0; 8]).is_ok();
     assert!(rings, "who sleeps now has to hear of the pointer");
     assert!(portal.news().expect("news").pointer);
+}
+
+/// The desktop hears of the pause so late that somebody has asked again for longer than it takes to count as nobody.
+#[test]
+fn who_asks_before_the_pause_has_begun_is_not_forgotten() {
+    let start = Instant::now();
+    let shared = Arc::new(Shared::new().expect("a bell"));
+    let mut portal = looks(&shared);
+    let mut switch = Switch {
+        memory: Memory::default(),
+        came: start,
+        is_off: false,
+        is_first: false,
+    };
+    shared.lock().take(New::black(0, SMALL, None));
+    let mut turn = |is_paused, seconds| {
+        let now = start + Duration::from_secs(seconds);
+        switch.turn(&mut shared.lock(), is_paused, now).0
+    };
+    assert_eq!(turn(false, 0), None);
+    assert_eq!(turn(false, 3), Some(false), "nobody has come");
+    assert_eq!(turn(true, 4), None, "nor now");
+    assert_eq!(turn(false, 5), None);
+    portal.want_picture();
+    assert_eq!(turn(false, 6), None, "it has not heard yet");
+    assert_eq!(turn(true, 60), Some(true));
 }
 
 #[test]

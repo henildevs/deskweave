@@ -184,6 +184,12 @@ impl State {
         old.map(|(number, _)| number)
     }
 
+    /// So the desktop shall draw, also if it hears of the pause only after this. Whether there was one.
+    fn somebody_asks(&mut self) -> bool {
+        self.asked = Instant::now();
+        std::mem::take(&mut self.is_paused)
+    }
+
     /// Since when somebody could have fetched something.
     fn waits_since(&self) -> Option<Instant> {
         (self.waits.is_some() || self.moved).then_some(self.asked)
@@ -261,9 +267,9 @@ impl Portal {
     /// Somebody looks, so the desktop shall go on.
     pub fn want_picture(&mut self) {
         let mut state = self.shared.lock();
-        state.asked = Instant::now();
+        let was_paused = state.somebody_asks();
         let old = self.here.take().map(|(number, _)| number);
-        if state.is_paused || old.is_some() {
+        if was_paused || old.is_some() {
             state.done.extend(old);
             self.shared.wake.notify_one();
         }
@@ -289,7 +295,7 @@ impl Portal {
         let mut has_waited = false;
         while self.here.is_none() && state.waits.is_none() {
             has_waited = true;
-            state.asked = Instant::now();
+            state.somebody_asks();
             self.shared.wake.notify_one();
             drop(state);
             self.shared.wait(NOBODY / 2);
@@ -674,13 +680,15 @@ async fn run(
     // SAFETY: it owns the file, and nobody takes it out.
     let file = unsafe { AsyncFd::register_with_interest(file, Interest::READABLE) };
     let file = file.map_err(broken)?;
-    let mut flow = Flow {
-        stream,
+    let mut switch = Switch {
         memory: Memory::default(),
         came: Instant::now(),
         is_off: false,
         is_first: true,
     };
+    // Also the very first picture can be missing.
+    switch.memory.begins();
+    let mut flow = Flow { stream, switch };
     loop {
         let is_done = flow.stream.turn().map_err(End::Broken)?;
         flow.pass_on(shared).map_err(End::Broken)?;
@@ -689,7 +697,12 @@ async fn run(
             if state.is_over {
                 return Ok(());
             }
-            flow.switch(&mut state)
+            let is_paused = flow.stream.is_paused();
+            let (active, limit) = flow.switch.turn(&mut state, is_paused, Instant::now());
+            if let Some(active) = active {
+                flow.stream.set_active(active);
+            }
+            limit
         };
         if !is_done {
             tokio::task::yield_now().await;
@@ -753,6 +766,10 @@ impl Memory {
 
 struct Flow {
     stream: Stream,
+    switch: Switch,
+}
+
+struct Switch {
     memory: Memory,
     /// When the last picture came, or when it was switched on again.
     came: Instant,
@@ -765,7 +782,7 @@ struct Flow {
 impl Flow {
     fn give_back(&mut self, number: Number) {
         self.stream.give_back(number);
-        self.memory.back.push(Instant::now());
+        self.switch.memory.back.push(Instant::now());
     }
 
     /// What came goes to the other thread, and what that has done with goes back.
@@ -773,12 +790,13 @@ impl Flow {
         let mut is_new = false;
         while let Some(mut new) = self.stream.next()? {
             let away = self.stream.away();
-            self.memory.came(away, self.is_first, Instant::now());
+            let switch = &mut self.switch;
+            switch.memory.came(away, switch.is_first, Instant::now());
             if new.picture.is_some() {
-                self.came = Instant::now();
-                if std::mem::take(&mut self.is_first) {
+                switch.came = Instant::now();
+                if std::mem::take(&mut switch.is_first) {
                     new.changes = None;
-                    self.memory.has_begun();
+                    switch.memory.has_begun();
                 }
             }
             let old = shared.lock().take(new);
@@ -796,39 +814,42 @@ impl Flow {
         }
         Ok(())
     }
+}
 
-    /// Switches the pictures off while nobody looks, and for a moment when one may be missing. Until when somebody has to
-    /// come here again, if nothing happens.
-    fn switch(&mut self, state: &mut State) -> Option<Instant> {
-        let now = Instant::now();
+impl Switch {
+    /// Whether the desktop shall draw from now on, if that is new: not while nobody looks, and not for a moment when a picture may
+    /// be missing. Then until when somebody has to come here again, if nothing happens. `is_paused`: the desktop has heard that it
+    /// shall not draw. That can take a while.
+    fn turn(
+        &mut self,
+        state: &mut State,
+        is_paused: bool,
+        now: Instant,
+    ) -> (Option<bool>, Option<Instant>) {
         if self.is_off {
-            let nobody = state.is_paused && now.duration_since(state.asked) >= NOBODY;
-            if !nobody && self.stream.is_paused() {
-                (self.is_off, self.is_first, state.is_paused) = (false, true, false);
-                self.came = now;
-                self.memory.begins();
-                self.stream.set_active(true);
+            if state.is_paused || !is_paused {
+                return (None, None);
             }
-            return None;
+            (self.is_off, self.is_first, self.came) = (false, true, now);
+            self.memory.begins();
+            return (Some(true), None);
         }
         let nobody = state.waits_since().map(|since| since + NOBODY);
         let quiet = (self.memory.patience()).map(|patience| self.came + patience);
-        let limit = nobody.into_iter().chain(quiet).min()?;
-        if limit > now {
-            return Some(limit);
+        let limit = nobody.into_iter().chain(quiet).min();
+        if limit.is_none_or(|limit| limit > now) {
+            return (None, limit);
         }
         if nobody.is_some_and(|nobody| nobody <= now) {
             state.is_paused = true;
             // It will be old when somebody asks again.
-            state
-                .done
-                .extend(state.waits.take().map(|(number, _)| number));
+            let old = state.waits.take().map(|(number, _)| number);
+            state.done.extend(old);
             state.moved = false;
         }
         self.memory.was_short = false;
         self.is_off = true;
-        self.stream.set_active(false);
-        None
+        (Some(false), None)
     }
 }
 
