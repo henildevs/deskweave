@@ -53,10 +53,17 @@ pub struct Desk {
     pub root: Window,
 }
 
-impl Drop for Desk {
-    fn drop(&mut self) {
+impl Desk {
+    /// As a logout does it: the X server is gone.
+    pub fn log_out(&mut self) {
         let _ = self.server.kill();
         let _ = self.server.wait();
+    }
+}
+
+impl Drop for Desk {
+    fn drop(&mut self) {
+        self.log_out();
     }
 }
 

@@ -3,6 +3,7 @@
 //! What a hostile sender can do to whoever looks. It has the right key: the other computer is paired, but somebody else
 //! may have it.
 
+use std::future::pending;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU32, AtomicUsize};
 
@@ -63,11 +64,13 @@ async fn against_and_count<F: Future<Output = ()>>(
     let mouth = Box::leak(Box::new(Mouth::to(tempfile::tempfile().expect("a file"))));
     let session = session(socket, mine, orders, mouth, tell, (says, said));
     let attack = async {
-        let (way, _stream, _) = call(theirs, &other, to_view).await.expect("the right key");
+        let (way, _stream, _) = call(theirs, &other, to_view, pending())
+            .await
+            .expect("the right key");
         sender(way.connection.clone()).await;
         // It does not say goodbye.
         let _ = way.connection.closed().await;
-        std::future::pending().await
+        pending().await
     };
     let end = tokio::select! {
         end = timeout(Duration::from_secs(60), session) => end.expect("it ends"),
@@ -300,7 +303,9 @@ async fn who_hides_it_before_the_connection_has_hidden_it() {
         // First it reads that nobody sees it.
         sleep(Duration::from_millis(100)).await;
         order.send(Ok(to_show)).expect("it listens");
-        let (way, mut stream, _) = call(theirs, &other, to_view).await.expect("the right key");
+        let (way, mut stream, _) = call(theirs, &other, to_view, pending())
+            .await
+            .expect("the right key");
         let last = read_from_view(&way.connection, &mut stream);
         let next = timeout(Duration::from_secs(2), last).await;
         assert_eq!(next.expect("it says so"), Ok(FromView::Seen(false)));
@@ -365,7 +370,9 @@ async fn an_end_does_not_wait_until_the_answers_have_room() {
     );
     let other = async {
         // It never reads.
-        let _all = call(theirs, &other, to_view).await.expect("the right key");
+        let _all = call(theirs, &other, to_view, pending())
+            .await
+            .expect("the right key");
         std::future::pending::<()>().await;
     };
     let view = async {

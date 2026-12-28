@@ -96,7 +96,8 @@ pub enum End {
     /// The permission was taken away.
     #[cfg(target_os = "macos")]
     Forbidden,
-    /// The display that is shown was taken away or switched off. On GNOME this is also any other change of the displays.
+    /// The display that is shown was taken away or switched off, or its desktop ended (X11, wlroots). On GNOME this is also any
+    /// other change of the displays.
     Gone,
     /// The connection ended. The text is for the log.
     Broken(String),

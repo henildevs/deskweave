@@ -781,8 +781,8 @@ fn a_display_that_ends_is_an_answer() {
     desk.server.kill().expect("kill");
     let _ = desk.server.wait();
     assert!(is_readable(&x11, ms(5000)));
-    assert!(matches!(x11.grab(), Err(End::Broken(_))));
-    assert!(matches!(x11.news(), Err(End::Broken(_))));
+    assert_eq!(x11.grab().map(drop), Err(End::Gone));
+    assert_eq!(x11.news().map(drop), Err(End::Gone));
     assert!(look(&desk.display).is_err());
 }
 

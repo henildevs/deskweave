@@ -870,7 +870,7 @@ fn a_desktop_that_ends_is_an_answer() {
             Ok(_) => assert!(Instant::now() < end),
         }
     };
-    assert!(matches!(over, End::Broken(_)), "{over:?}");
+    assert_eq!(over, End::Gone);
 }
 
 /// The desktop itself covers everything, also when the lock screen dies. With `DESKWEAVE_TEST_LOCKER` another one is tried,

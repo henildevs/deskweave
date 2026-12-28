@@ -239,6 +239,35 @@ async fn the_reason_of_the_screen_goes_to_both() {
     assert_eq!(heard.get(), Some(End::NothingToShow));
 }
 
+/// The view was let in, and that it can be seen is still on its way.
+#[tokio::test]
+async fn a_stop_before_the_first_word_of_the_view_is_told() {
+    let free = || UdpSocket::bind("127.0.0.1:0").expect("a socket");
+    let (socket, theirs) = (free(), free());
+    let (mine, other) = (Mine::new().expect("a key"), Mine::new().expect("a key"));
+    let peer = |socket: &UdpSocket, key: &Mine| Peer {
+        address: socket.local_addr().expect("an address"),
+        key: key.public().to_vec(),
+    };
+    let (order, orders) = unbounded_channel();
+    order.send(Ok(peer(&theirs, &other))).expect("it listens");
+    let to_show = peer(&socket, &mine);
+    let line = tempfile::tempfile().expect("a file");
+    let mouth = Box::leak(Box::new(Mouth::to(line)));
+    let session = session(socket, mine, orders, mouth, |_, _| Err(End::Broken));
+    let view = async {
+        let (way, _stream) = (answer(theirs, &other, to_show, true).await).expect("the right key");
+        order.send(Err(End::Stopped)).expect("it listens");
+        timeout(Duration::from_secs(1), way.connection.closed()).await
+    };
+    let (end, heard) = tokio::join!(session, view);
+    assert_eq!(end, End::Stopped);
+    let Ok(quinn::ConnectionError::ApplicationClosed(said)) = heard else {
+        panic!("{heard:?}");
+    };
+    assert_eq!(End::from_show(said.error_code.into()), End::Stopped);
+}
+
 /// Each picture has another size, and then nothing changes any more. A new size may only come now and then, but the last
 /// one has to come.
 #[tokio::test]

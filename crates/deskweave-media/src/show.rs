@@ -184,10 +184,7 @@ pub async fn session(
         Some(Err(end)) => return ended(mouth, end),
         None => return ended(mouth, End::Stopped),
     };
-    let called = tokio::select! {
-        called = call(socket, &mine, peer) => called,
-        end = last_order(&mut orders) => Err(end),
-    };
+    let called = call(socket, &mine, peer, last_order(&mut orders)).await;
     let (way, mut view, seen) = match called {
         Ok(all) => all,
         Err(end) => return ended(mouth, end),

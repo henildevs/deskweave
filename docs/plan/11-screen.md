@@ -104,7 +104,7 @@ This is the border between 11a and 11b. One line of JSON for each message, at mo
 | The desktop or macOS asks the person, or has its answer. While it asks, S3 holds | `{"say":"desktop","asks":true}` |
 | `show`: the first picture leaves. `view`: it is drawn. Or both know that the display is off | `{"say":"drawing"}` |
 | What the desktop wants to see the next time; only from `show` with `always`, after its answer and before the first picture. Saved in place of the old one, beside "always" of this computer. Empty: there is none. At most 4096 bytes of printable ASCII | `{"say":"token","token":"..."}` |
-| It is over. `stopped` from `show`: somebody stopped it in the desktop, which is the same as "Stop" here. `permission` after a question of the desktop: a no to it, which is the same, too. `locked`: the desktop is locked, or gets locked. `hidden`: S6. `no_view` from `view`: the app gave it words that it does not know, as after an update while the app was open | `{"say":"ended","why":"closed"}`, or `stopped`, `silent`, `refused`, `display_gone`, `nothing_to_show`, `permission`, `broken`, `version`, `locked`, `hidden`, `no_view` |
+| It is over. `stopped` from `show`: somebody stopped it in the desktop, which is the same as "Stop" here. `permission` after a question of the desktop: a no to it, which is the same, too. `locked`: the desktop is locked, or gets locked. `display_gone`: also after a logout on X11 and wlroots. If the view was there, `show` says `closed`. `hidden`: S6. `no_view` from `view`: the app gave it words that it does not know, as after an update while the app was open | `{"say":"ended","why":"closed"}`, or `stopped`, `silent`, `refused`, `display_gone`, `nothing_to_show`, `permission`, `broken`, `version`, `locked`, `hidden`, `no_view` |
 
 - **The words**, each `{"width":212,"height":28,"dots":"<base64>"}` with 4 bits for a dot, row by row, each row filled up to a whole byte: `name`, `more` (the "…" behind what has no room), `looking`, `close`, `silent`,
   `slow`, `weak`, `desktop_asks`, `waiting`, `not_here`, `screen_off`. The sentence on a card (`silent`, `desktop_asks`, `waiting`, `screen_off`) has large letters, and a smaller and softer line below it if there is more to say. 0 is nothing, 15 is the full colour of the letters. `media` picks that colour. At most 2000 x 220 dots each. The service hands them on as they are, if they have room on the line; `media` checks them. Every card is as wide as the others, and its large line breaks into lines of about the same length. A name that is too long for its sentence ends with "…", so the sentence itself is always there up to 200 %; above that a card is drawn a little smaller.
@@ -271,6 +271,9 @@ On Wayland `winit` says none of it, so there are two signs:
 somebody has hidden it (GNOME 46 and 51, 48 times); one that stands still and is not in use can take up to 40 s. While it is on none we look once a second whether it is back, and then the time starts anew.
 2. In every other case the answers decide: a desktop answers a drawing when it shows it. Without an answer for 3 s the view is hidden, and at rest one dot is shown again every
 10 s to ask. It ends after 33 to 44 s (KDE Plasma 6.8, sway 1.9). A desktop that names no display at all is treated like this, too. KDE answers also for a view that is covered.
+
+Until then no picture is fetched, but once a second `show` reads what its desktop tells. An X server keeps each move of the mouse until it is read, and so it also shows that a display
+is gone. With the portal of GNOME and KDE `show` only looks whether it is over: to ask for news would have them draw for nobody.
 
 What cannot be prevented stands in the wiki: a photo of the screen, and that on X11 no window can keep itself out of the picture.
 

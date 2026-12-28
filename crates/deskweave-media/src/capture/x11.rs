@@ -47,13 +47,20 @@ const LOOK_AGAIN: [Duration; 3] = [
 
 impl From<ConnectionError> for End {
     fn from(e: ConnectionError) -> Self {
-        Self::Broken(e.to_string())
+        match e {
+            // The X server is gone, as after a logout.
+            ConnectionError::IoError(_) => Self::Gone,
+            e => Self::Broken(e.to_string()),
+        }
     }
 }
 
 impl From<ReplyError> for End {
     fn from(e: ReplyError) -> Self {
-        Self::Broken(e.to_string())
+        match e {
+            ReplyError::ConnectionError(e) => e.into(),
+            e => Self::Broken(e.to_string()),
+        }
     }
 }
 
