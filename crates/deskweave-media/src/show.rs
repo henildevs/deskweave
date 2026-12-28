@@ -345,6 +345,8 @@ fn take_pictures(
     let mut owed = false;
     let mut slow = Slow::default();
     let mut newest = Instant::now();
+    // The last picture that only made something sharp.
+    let mut sharpened = 0;
     loop {
         if coder.is_free() {
             shared.room(true);
@@ -354,14 +356,18 @@ fn take_pictures(
                 send(Out::Note(note))?;
             }
             // What is sharp again may not leave either while the desktop is hidden. `wait` ends when that is over.
-            let until = if source.is_hidden()? {
-                None
-            } else {
-                sharpens_at.or(sentence.ends_at())
-            };
+            let hidden = source.is_hidden()?;
+            let until = sharpens_at.or(sentence.ends_at()).filter(|_| !hidden);
             let limit = until.map(|at| at.saturating_duration_since(now));
+            // Before anything new, so nothing stays less sharp because something else never stops. While that part is under
+            // way, it is the turn of the new.
+            let its_turn = !hidden
+                && sharpens_at.is_some_and(|at| at <= now)
+                && !shared.lock().pace.waits_for(sharpened);
             let new = if owed {
                 Some(New::Picture)
+            } else if its_turn {
+                None
             } else {
                 source.wait(limit)?
             };
@@ -375,9 +381,10 @@ fn take_pictures(
                     if source.is_hidden()? {
                         continue;
                     }
-                    if newest.elapsed() < LATELY && !shared.lock().pace.is_idle() {
+                    if newest.elapsed() < LATELY && shared.lock().pace.waits_for(sharpened) {
                         thread::sleep(LOOK);
                     } else if let Some(part) = coder.sharpen(Instant::now(), room) {
+                        sharpened = part.picture;
                         send_part(part)?;
                     }
                     continue;

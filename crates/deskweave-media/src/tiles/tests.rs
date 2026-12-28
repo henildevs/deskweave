@@ -646,13 +646,13 @@ fn lz4(index: u16, raw: &[u8]) -> Vec<u8> {
     bytes
 }
 
-/// The first picture, 100 x 64, is there.
 fn half(index: u16, raw: &[u8]) -> Vec<u8> {
     let mut tile = lz4(index, raw);
     tile[0] |= 0xc0;
     tile
 }
 
+/// The first picture, 100 x 64, is there.
 fn begun() -> (Decoder, Instant) {
     let (mut decoder, now) = (Decoder::new(), Instant::now());
     let first = part((1, 1, 1), SMALL, &[&same(0), &same(1)]);
@@ -978,4 +978,36 @@ fn spoil(bytes: &mut Vec<u8>, dice: &mut Dice) {
     {
         size.copy_from_slice(&[0, 200, 1, 74]);
     }
+}
+
+/// A copy takes the soft mark of all it was made from, above and below.
+#[test]
+fn what_was_copied_from_something_soft_gets_sharp() {
+    for by in [37, -37, -64] {
+        let mut both = Both::new();
+        // Text in the middle, so it can be seen where things went.
+        let mut screen = Screen::new(640, 832, |x, y| {
+            if (256..512).contains(&y) {
+                lines(x, y)
+            } else {
+                photo(x, y)
+            }
+        });
+        both.show_soft(&screen, &[]);
+        let whole = screen.whole();
+        screen.scroll(whole[0], by, |x, y| photo(x, y + 1000));
+        assert!(both.show_soft(&screen, &whole) < 60_000, "not copied");
+        both.now += QUIET;
+        while both.sharpen().is_some() {}
+        both.same(&screen);
+    }
+}
+
+#[test]
+fn a_plain_tile_in_the_place_of_a_soft_one_is_exact() {
+    let mut both = Both::new();
+    both.show_soft(&Screen::new(64, 64, photo), &[]);
+    let screen = Screen::new(64, 64, plain);
+    both.show_soft(&screen, &screen.whole());
+    assert_eq!(both.coder.sharpens_at(), None);
 }

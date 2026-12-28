@@ -119,9 +119,9 @@ impl Pace {
         Duration::from_secs_f64(bytes as f64 / self.rate)
     }
 
-    /// Whether the view has everything and has drawn it.
-    pub fn is_idle(&self) -> bool {
-        self.pictures.is_empty()
+    /// Whether the view has not drawn this picture yet.
+    pub fn waits_for(&self, picture: u32) -> bool {
+        self.pictures.iter().any(|p| p.number == picture)
     }
 
     /// Whether the view keeps up, so that a new picture is worth taking.
