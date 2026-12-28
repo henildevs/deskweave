@@ -212,13 +212,14 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
 | The view is | Wayland | X11 | macOS | Windows |
 |---|---|---|---|---|
 | minimised | yes | yes | yes | yes |
-| covered completely | yes | without a compositor yes, with one it goes on | yes | it goes on |
+| covered completely | yes, but on KDE it goes on | without a compositor yes, with one it goes on | yes | it goes on |
 | on another workspace | yes | not tried | not tried | not tried |
 | covered, but a bit is seen | it goes on | it goes on | it goes on | it goes on |
 | behind the lock, or the display is off | it goes on (GNOME) | not tried | not tried | not tried |
 
 On Wayland `winit` says none of it. But a desktop answers a drawing only when it shows it: without an answer for 3 s the view is hidden, and at rest one
-dot is shown again every 10 s to ask. So it ends 33 to 43 s after somebody has hidden it. Seen on GNOME 46.
+dot is shown again every 10 s to ask. So it ends 33 to 43 s after somebody has hidden it. Seen on GNOME 46, KDE Plasma 6.8 and sway 1.9. KDE answers also for a view that is
+covered.
 
 **What a fence does not do:** on X11 every program can read all keys and type, also this one, and it can send what it reads through its open socket. Until 11f and 11g a broken view on a Mac or Windows can do what the person can.
 
