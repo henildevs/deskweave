@@ -11,7 +11,7 @@ if [[ $1 != inside ]]; then
   in_fedora "$2" "$1" "$REPO"
 fi
 if [[ $2 == gnome ]]; then
-  install gnome-shell xorg-x11-server-Xwayland xorg-x11-server-Xvfb libX11 libXtst dbus-daemon dbus-tools procps-ng util-linux shadow-utils \
+  install gnome-shell xorg-x11-server-Xwayland xorg-x11-server-Xvfb libX11 libXtst libxkbcommon-x11 dbus-daemon dbus-tools procps-ng util-linux shadow-utils \
     python3-dbusmock python3-gobject gtk4 dconf glib2 pipewire pipewire-utils wireplumber xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk \
     mesa-dri-drivers adwaita-icon-theme dejavu-sans-fonts
   rpm -q gnome-shell xdg-desktop-portal-gnome
