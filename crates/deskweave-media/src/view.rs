@@ -326,6 +326,12 @@ impl App {
         self.redraw();
     }
 
+    fn scale_to(&mut self, scale: f64) {
+        self.face.set_scale(scale);
+        self.drawn = None;
+        self.redraw();
+    }
+
     fn is_full(&self, size: PhysicalSize<u32>) -> bool {
         let Some(window) = self.window().filter(|window| is_full(window)) else {
             return false;
@@ -368,11 +374,7 @@ impl App {
             return Ok(());
         };
         let now = Instant::now();
-        // On X11 the display has to answer that, so not for each move of the mouse.
-        if !self.is_seen || self.show_all.is_none_or(|then| then <= now) {
-            self.find_out();
-        }
-        if !self.is_seen {
+        if !self.can_be_seen(now) {
             return Ok(());
         }
         let Some((shown, show_all)) = self.step(&Instant::now) else {
@@ -402,6 +404,17 @@ impl App {
         dots.present_with_damage(&shown)?;
         self.has_shown(show_all, now);
         Ok(())
+    }
+
+    /// Now that the desktop wants it drawn.
+    fn can_be_seen(&mut self, now: Instant) -> bool {
+        // Where it says nothing, only one that shows the view wants that.
+        self.is_covered &= !self.answers.count;
+        // On X11 the display has to answer that, so not for each move of the mouse.
+        if !self.is_seen || self.show_all.is_none_or(|then| then <= now) {
+            self.find_out();
+        }
+        self.is_seen
     }
 
     /// What is new on the screen, and whether all of it is shown. `None`: nothing.
@@ -882,8 +895,6 @@ impl ApplicationHandler<News> for App {
             WindowEvent::CloseRequested => self.end(End::Closed),
             WindowEvent::Destroyed => self.end(End::DisplayGone),
             WindowEvent::RedrawRequested => {
-                // Only a desktop that shows it asks for more.
-                self.is_covered &= !self.answers.count;
                 if self.draw().is_err() {
                     self.failed = Some(End::DisplayGone);
                     events.exit();
@@ -910,9 +921,7 @@ impl ApplicationHandler<News> for App {
                     // Whoever does not take it decides alone.
                     let _ = inner_size_writer.request_inner_size(size);
                 }
-                self.face.set_scale(scale_factor);
-                self.drawn = None;
-                self.redraw();
+                self.scale_to(scale_factor);
             }
             WindowEvent::Occluded(is) => {
                 self.is_covered = is;

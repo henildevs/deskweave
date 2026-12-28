@@ -538,6 +538,16 @@ fn a_sentence_without_room_ends_after_a_letter() {
             .map(<[u32]>::len)
             .filter(|run| *run > 0)
             .collect();
+        // One letter and three dots say nothing: either there are more of them, or none.
+        let (mut count, mut gap) = (0, 0);
+        for dot in row.iter().chain(&[ground; 20]) {
+            gap = if *dot == ground { gap + 1 } else { 0 };
+            count += i32::from(gap == 1);
+            if gap == 8 {
+                assert!(count <= 1 || count > 4, "{width}: {runs:?}");
+                count = 0;
+            }
+        }
         // Each letter is whole, and there is air before the button.
         assert!(runs.iter().all(|run| *run == 7), "{width}: {runs:?}");
         assert!(row[end as usize - 8..].iter().all(|dot| *dot == ground));

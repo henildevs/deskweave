@@ -12,16 +12,17 @@ use super::*;
 use crate::message::Pointer;
 use crate::tiles::{Coder, Frame, Offer, Rect as Tile};
 
+/// From 800 x 400 on, a change of all of it is a large one in `fit.rs`, and in the last one also of a half.
 const SIZES: [(u16, u16); 9] = [
     (1, 1),
     (1, 300),
     (900, 2),
-    (65, 63),
     (333, 217),
-    (640, 400),
     (801, 100),
-    (1000, 700),
     (3000, 7),
+    (800, 400),
+    (1000, 600),
+    (1000, 600),
 ];
 const VIEWS: [(u32, u32); 9] = [
     (1, 1),
@@ -64,7 +65,11 @@ impl Other {
                 self.bytes = vec![7; (all.0 * all.1 * 4) as usize];
                 self.fill((0, 0), all, dice);
             }
-            1 => self.fill((0, 0), all, dice),
+            1 | 8 | 9 => {
+                let half = dice.one(&[(0, 2), (0, 1), (1, 1)]);
+                let rows = (all.1 / 2).max(1);
+                self.fill((0, half.0 * rows), (all.0, half.1 * rows), dice);
+            }
             // It scrolls.
             2..=4 => {
                 let rows = (1 + dice.below(40)).min(all.1);
@@ -108,6 +113,8 @@ struct Front {
     buffers: VecDeque<(Vec<u32>, usize)>,
     count: usize,
     size: (i32, i32),
+    /// The next part gets lost on its way to the screen, as it can on X11 and Windows.
+    loses: bool,
 }
 
 impl Front {
@@ -135,7 +142,8 @@ impl Front {
         for area in missing(&app.changes, age, all) {
             app.face.draw(&app.scene, picture, &mut buffer, area);
         }
-        for area in shown {
+        let is_lost = std::mem::take(&mut self.loses) && !show_all;
+        for area in shown.into_iter().filter(|_| !is_lost) {
             let area = area.and(all);
             for y in area.y..area.y + area.height {
                 let row = (y * all.width + area.x) as usize..;
@@ -172,11 +180,7 @@ fn acts(app: &mut App, kind: i32, dice: &mut Dice) {
             let (width, height) = dice.one(&VIEWS);
             app.resize(PhysicalSize::new(width, height));
         }
-        2 => {
-            app.face
-                .set_scale(dice.one(&[0.5, 1.0, 1.25, 1.5, 2.0, 3.0]));
-            app.drawn = None;
-        }
+        2 => app.scale_to(dice.one(&[0.5, 1.0, 1.25, 1.5, 2.0, 3.0])),
         3 => app.scene.is_full = !app.scene.is_full,
         4 | 5 => app.look_closer(!app.fit.is_one),
         6 => app.scene.is_dark = !app.scene.is_dark,
@@ -242,13 +246,19 @@ fn runs(seed: u32) {
     let mut now = Instant::now();
     other.sends(now, &mut app);
     for _ in 0..250 {
-        now += Duration::from_millis(dice.one(&[0, 3, 8, 16, 40, 160, 1200]));
+        now += Duration::from_millis(dice.one(&[0, 3, 8, 16, 40, 40, 160, 1200]));
         match dice.below(3) {
             0 => {
                 let kind = dice.below(12);
                 now += Duration::from_millis(if kind == 0 { 600 } else { 0 });
                 other.changes(kind, &mut dice);
                 other.sends(now, &mut app);
+                // Two of them may come before the first one is drawn.
+                if dice.below(3) == 0 {
+                    now += Duration::from_millis(40);
+                    other.changes(5, &mut dice);
+                    other.sends(now, &mut app);
+                }
             }
             1 => acts(&mut app, dice.below(16), &mut dice),
             _ => points(&mut app, &mut other, &newest, now, &mut dice),
@@ -265,15 +275,16 @@ fn runs(seed: u32) {
                 front.draw(&mut app, now, &mut dice);
             }
             // At rest it has to come by itself to what the other computer shows.
-            3 => {
-                let mut wakes = 0;
-                while let Some(next) = app.next().filter(|_| wakes < 9) {
-                    front.draw(&mut app, now, &mut dice);
+            3 | 4 => {
+                front.loses = dice.below(2) == 0;
+                front.draw(&mut app, now, &mut dice);
+                for _ in 0..12 {
+                    let Some(next) = app.next() else { break };
                     now = now.max(next);
                     app.wake(now);
-                    wakes += 1;
+                    front.draw(&mut app, now, &mut dice);
                 }
-                front.draw(&mut app, now, &mut dice);
+                front.loses = false;
                 if !app.scene.all().is_empty() {
                     assert!(app.new.is_none(), "a picture without an answer");
                     assert!(app.fit.sharp_at().is_none(), "it is not sharp at rest");
@@ -323,4 +334,32 @@ fn a_button_that_is_gone_has_no_keys() {
     assert_eq!(app.scene.focus, None);
     app.key(&Key::Named(NamedKey::Enter), false);
     assert!(!app.fit.is_one);
+}
+
+/// On Wayland: the desktop does not answer, and then it does.
+#[test]
+fn a_view_without_an_answer_says_that_nobody_sees_it() {
+    let (mut app, mut said) = app();
+    app.answers.count = true;
+    app.resize(PhysicalSize::new(200, 160));
+    let now = Instant::now();
+    assert!(app.can_be_seen(now) && app.step(&|| now).is_some());
+    app.has_shown(true, now);
+    app.redraw();
+    // It was asked before this moment.
+    let later = Instant::now() + Duration::from_secs(3);
+    assert!(app.next().is_some_and(|next| next <= later));
+    app.wake(later);
+    let mut news = || {
+        let all = std::iter::from_fn(|| said.try_recv().ok());
+        let seen = all.filter_map(|say| match say {
+            Say::Tell(FromView::Seen(is)) => Some(is),
+            _ => None,
+        });
+        seen.collect::<Vec<_>>()
+    };
+    assert_eq!((app.is_seen, news()), (false, vec![false]));
+    assert_eq!(app.next(), None, "nothing wakes it");
+    assert!(app.can_be_seen(later));
+    assert_eq!((app.is_seen, news()), (true, vec![true]));
 }
