@@ -168,7 +168,9 @@ impl App {
             window.set_decorations(false);
             self.is_title_bar = true;
         }
-        let mut surface = Surface::new(&Context::new(window.clone())?, window.clone())?;
+        let surface = Surface::new(&Context::new(window.clone())?, window.clone())?;
+        #[cfg(target_os = "linux")]
+        let mut surface = surface;
         // Behind the fence X11 gives no more memory for a larger picture, and no other pointer. What is not used costs none.
         #[cfg(target_os = "linux")]
         if self.is_x11 {
