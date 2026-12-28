@@ -23,27 +23,48 @@ use windows::core::Interface;
 
 use super::{Answer, MANY, not_ours};
 
-/// The clocks of picture and bell differ by up to 20 ms, in both directions (measured). In units of 100 ns, as Windows gives
-/// the time of a picture.
+/// The time of a picture that has a change can be up to 20 ms before the one of the change (measured). A picture with a later
+/// time always had it, in 399 changes: the reserve is for other graphics cards. In units of 100 ns, as Windows gives the time
+/// of a picture.
 const NEAR: i64 = 500_000;
-/// After a picture, it is asked once more: what it says can come later than the picture.
-pub const LATER: Duration = Duration::from_millis(50);
+/// What it says can come later than the picture. That does no harm where the next picture comes by itself, 20 ms later. If
+/// none comes for so long, this Windows makes one only when something changed.
+pub const SILENCE: Duration = Duration::from_millis(300);
+/// So long the capture does without a bell then.
+const GIVEN_UP: Duration = Duration::from_secs(60);
+/// After more reports in a row than this that name more than a quarter of the display it goes: then it saves nothing, and
+/// Windows makes fewer pictures with it (33 instead of 45 a second while everything scrolls).
+const LARGE: u32 = 3;
+/// It looks again whether that is over: after 2 seconds, then after twice as long each time, up to this.
+const LONGEST: Duration = Duration::from_secs(8);
 /// It is lost with a lock, a game that takes the whole display, or another size.
 const TRY_AGAIN: Duration = Duration::from_secs(2);
 
+/// More bytes than Windows needs for a long list or the largest pointer.
+const MOST: u32 = 4 << 20;
+
 pub struct Bell {
     source: Option<IDXGIOutputDuplication>,
-    tried: Instant,
+    pub try_again: Instant,
     /// What changed and when, until a picture has it for certain.
     parts: Vec<(i64, RECT)>,
     /// It did not hear what happened before. The first picture that is certainly newer is compared as a whole.
     deaf_until: Option<i64>,
+    /// How many reports in a row named much.
+    large: u32,
+    /// How long it stays away the next time because of that.
+    pause: Duration,
+    /// How many dots the display has.
+    whole: i64,
     /// Where the pointer was drawn last, and its size.
     pointer: RECT,
     size: (i32, i32),
     /// Until then nothing is heard, as if Windows told it later than the picture came.
     #[cfg(test)]
     pub late: Option<Instant>,
+    /// The next time it is lost.
+    #[cfg(test)]
+    pub breaks: bool,
 }
 
 /// A time of Windows' exact clock in units of 100 ns.
@@ -82,79 +103,100 @@ fn open(device: &ID3D11Device, monitor: HMONITOR) -> Answer<IDXGIOutputDuplicati
 
 impl Bell {
     pub fn new(device: &ID3D11Device, monitor: HMONITOR) -> Self {
+        Self::with(open(device, monitor).ok())
+    }
+
+    fn with(source: Option<IDXGIOutputDuplication>) -> Self {
         Self {
-            source: open(device, monitor).ok(),
-            tried: Instant::now(),
+            source,
+            try_again: Instant::now() + TRY_AGAIN,
             parts: Vec::new(),
             deaf_until: Some(now()),
+            large: 0,
+            pause: TRY_AGAIN,
+            whole: 0,
             pointer: RECT::default(),
             size: (0, 0),
             #[cfg(test)]
             late: None,
+            #[cfg(test)]
+            breaks: false,
         }
-    }
-
-    #[cfg(test)]
-    pub fn lose(&mut self) {
-        (self.source, self.tried) = (None, Instant::now());
-    }
-
-    /// Something changed that no picture has for certain.
-    pub fn is_waiting(&self) -> bool {
-        !self.parts.is_empty()
     }
 
     pub fn is_there(&self) -> bool {
         self.source.is_some()
     }
 
-    /// What may be different in a picture of this time. `None`: nobody knows. `is_last`: it was asked for this one already, and
-    /// there is no newer one.
+    /// What may be different in a picture of this time. `None`: nobody knows.
     pub fn changes(
         &mut self,
         device: &ID3D11Device,
         monitor: HMONITOR,
         picture: i64,
-        is_last: bool,
+        whole: i64,
     ) -> Option<Vec<RectInt32>> {
-        if self.source.is_none() && self.tried.elapsed() > TRY_AGAIN {
-            *self = Self::new(device, monitor);
+        // Only now, with a picture of which all is compared: so nothing is lost that it would have told later.
+        if self.large > LARGE {
+            *self = Self {
+                try_again: Instant::now() + self.pause,
+                pause: LONGEST.min(self.pause * 2),
+                // Its first report always names all of the display. The next one that names much sends it away again.
+                large: LARGE - 1,
+                ..Self::with(None)
+            };
         }
-        let Some(source) = self.source.clone() else {
-            return is_last.then(Vec::new);
-        };
-        let was_deaf = self.deaf_until;
-        if let Err(_lost) = self.hear(source) {
-            self.source = None;
-            self.tried = Instant::now();
-            return None;
+        if self.source.is_none() && self.try_again < Instant::now() {
+            let (large, pause) = (self.large, self.pause);
+            *self = Self {
+                large,
+                pause,
+                ..Self::new(device, monitor)
+            };
         }
-        // Since then, all of the last picture is copied already.
-        let is_deaf = self.deaf_until.is_some() && !(is_last && self.deaf_until == was_deaf);
-        self.deaf_until = self.deaf_until.filter(|until| picture < until + NEAR);
-        let area = |part: RECT| RectInt32 {
-            X: part.left,
-            Y: part.top,
-            Width: part.right - part.left,
-            Height: part.bottom - part.top,
-        };
+        self.whole = whole;
+        self.listen().then(|| self.pick(picture))?
+    }
+
+    /// Whether it said something that the last picture perhaps does not have.
+    pub fn is_ahead(&mut self) -> bool {
+        self.listen() && (self.deaf_until.is_some() || !self.parts.is_empty())
+    }
+
+    fn listen(&mut self) -> bool {
+        let is_there = self.source.clone().is_some_and(|it| self.hear(it).is_ok());
+        if !is_there && self.source.is_some() {
+            *self = Self::with(None);
+        }
+        is_there
+    }
+
+    /// Without it all of each picture is compared. That costs little where no picture comes at rest.
+    pub fn give_up(&mut self) {
+        *self = Self::with(None);
+        self.try_again = Instant::now() + GIVEN_UP;
+    }
+
+    fn pick(&mut self, picture: i64) -> Option<Vec<RectInt32>> {
+        let is_deaf = self.deaf_until.is_some();
         // What scrolls is named again with each picture, and is copied once.
         let mut parts = Vec::new();
-        for part in self.parts.iter().map(|(_, part)| area(*part)) {
+        for (_, part) in &self.parts {
+            let part = RectInt32 {
+                X: part.left,
+                Y: part.top,
+                Width: part.right - part.left,
+                Height: part.bottom - part.top,
+            };
             if !parts.contains(&part) {
                 parts.push(part);
             }
         }
-        let is_over = now() - 2 * NEAR;
-        let deaf_until = &mut self.deaf_until;
-        self.parts.retain(|&(told, _)| {
-            let is_done = is_last && told < is_over;
-            if is_done && picture + NEAR < told {
-                // The picture of it never came. The next one is compared as a whole.
-                *deaf_until = Some(told);
-            }
-            !is_done && picture < told + NEAR
-        });
+        // Only a picture that is newer has it for certain. However old a change is, its picture can still be on the way: Windows
+        // makes none while nobody fetches.
+        let is_certain = |told: i64| picture >= told + NEAR;
+        self.deaf_until = self.deaf_until.filter(|told| !is_certain(*told));
+        self.parts.retain(|(told, _)| !is_certain(*told));
         (!is_deaf).then_some(parts)
     }
 
@@ -162,6 +204,10 @@ impl Bell {
         #[cfg(test)]
         if self.late.is_some_and(|until| Instant::now() < until) {
             return Ok(());
+        }
+        #[cfg(test)]
+        if std::mem::take(&mut self.breaks) {
+            return Err(not_ours());
         }
         loop {
             let (mut news, mut picture) = (DXGI_OUTDUPL_FRAME_INFO::default(), None);
@@ -182,26 +228,27 @@ impl Bell {
         source: &IDXGIOutputDuplication,
         news: &DXGI_OUTDUPL_FRAME_INFO,
     ) -> Answer<()> {
-        let (told, bytes) = (time(news.LastPresentTime), news.TotalMetadataBufferSize);
-        if news.LastPresentTime != 0 && bytes == 0 {
-            self.deaf_until = Some(told);
-        } else if news.LastPresentTime != 0 {
+        if (news.TotalMetadataBufferSize).max(news.PointerShapeBufferSize) > MOST {
+            return Err(not_ours());
+        }
+        if news.LastPresentTime != 0 {
+            let bytes = news.TotalMetadataBufferSize;
             let mut moved = vec![
                 DXGI_OUTDUPL_MOVE_RECT::default();
                 bytes as usize / size_of::<DXGI_OUTDUPL_MOVE_RECT>() + 1
             ];
             let mut drawn = vec![RECT::default(); bytes as usize / size_of::<RECT>() + 1];
             let (mut moves, mut draws) = (0, 0);
-            // SAFETY: both lists have room for so many bytes.
-            unsafe {
-                source.GetFrameMoveRects(bytes, moved.as_mut_ptr(), &raw mut moves)?;
-                source.GetFrameDirtyRects(bytes, drawn.as_mut_ptr(), &raw mut draws)?;
+            if bytes > 0 {
+                // SAFETY: both lists have room for so many bytes.
+                unsafe {
+                    source.GetFrameMoveRects(bytes, moved.as_mut_ptr(), &raw mut moves)?;
+                    source.GetFrameDirtyRects(bytes, drawn.as_mut_ptr(), &raw mut draws)?;
+                }
             }
             moved.truncate(moves as usize / size_of::<DXGI_OUTDUPL_MOVE_RECT>());
             drawn.truncate(draws as usize / size_of::<RECT>());
-            let moved = moved.iter().map(|part| part.DestinationRect);
-            self.parts
-                .extend(moved.chain(drawn).map(|part| (told, part)));
+            self.changed(time(news.LastPresentTime), &moved, &drawn);
         }
         if news.LastMouseUpdateTime != 0 {
             if news.PointerShapeBufferSize > 0 {
@@ -230,14 +277,43 @@ impl Bell {
                 },
                 false => RECT::default(),
             };
-            let old = std::mem::replace(&mut self.pointer, new);
-            self.parts.extend([(told, old), (told, new)]);
-        }
-        // Nobody has asked for long: comparing all is cheaper than a long list.
-        if self.parts.len() > MANY {
-            self.deaf_until = self.parts.last().map(|(told, _)| *told);
-            self.parts.clear();
+            self.pointed(told, new);
         }
         Ok(())
     }
+
+    fn changed(&mut self, told: i64, moved: &[DXGI_OUTDUPL_MOVE_RECT], drawn: &[RECT]) {
+        if moved.is_empty() && drawn.is_empty() {
+            // Something, but nobody says where.
+            self.deaf_until = Some(told);
+        }
+        let moved = moved.iter().map(|part| part.DestinationRect);
+        let parts: Vec<_> = moved.chain(drawn.iter().copied()).collect();
+        let area =
+            |part: &RECT| i64::from(part.right - part.left) * i64::from(part.bottom - part.top);
+        if parts.len() > MANY || parts.iter().map(area).sum::<i64>() > self.whole / 4 {
+            self.large += 1;
+        } else {
+            (self.large, self.pause) = (0, TRY_AGAIN);
+        }
+        self.add(told, parts);
+    }
+
+    fn pointed(&mut self, told: i64, new: RECT) {
+        let old = std::mem::replace(&mut self.pointer, new);
+        self.add(told, [old, new]);
+    }
+
+    fn add(&mut self, told: i64, parts: impl IntoIterator<Item = RECT>) {
+        self.parts
+            .extend(parts.into_iter().map(|part| (told, part)));
+        // Nobody has asked for long: comparing all is cheaper than a long list.
+        if self.parts.len() > MANY {
+            self.deaf_until = Some(told);
+            self.parts.clear();
+        }
+    }
 }
+
+#[cfg(test)]
+mod tests;

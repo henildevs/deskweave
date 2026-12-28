@@ -62,9 +62,10 @@ pub fn open(Begin { ends, .. }: Begin) -> Result<Box<dyn Source>, End> {
 
 /// A lock ends it at once, also while nothing changes on the screen.
 #[cfg(windows)]
-pub fn open(Begin { ends, .. }: Begin) -> Result<Box<dyn Source>, End> {
+pub fn open(Begin { ends, says, .. }: Begin) -> Result<Box<dyn Source>, End> {
     let ended = Box::new(move || ends(over(Over::Locked)));
-    let screen = Screen::open(ended).map_err(|why| match why {
+    let compares = Box::new(move || says(deskweave_core::screen_line::FromMedia::Compares));
+    let screen = Screen::open(ended, compares).map_err(|why| match why {
         NotOpen::Locked => End::Locked,
         NotOpen::SaidNo => End::Permission,
         NotOpen::NotThere(why) => {

@@ -776,6 +776,9 @@ impl Screen {
                 // Without it the desktop asks once more. The answer to write it to is gone since long.
                 drop((self.registry.borrow_mut().trust).set_token(&session.device, token));
             }
+            (FromMedia::Compares, _) if session.shows => {
+                info!("screen: Windows sends a picture only for a change, so each one is compared");
+            }
             (FromMedia::Drawing, Stage::On { .. }) => {
                 let (asks, drawn) = (false, true);
                 session.go(Stage::On { asks, drawn }, None);

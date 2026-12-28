@@ -213,9 +213,10 @@ struct Film {
     context: ID3D11DeviceContext,
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
-    /// Where the pictures do not say what changed, and the last one of them.
+    /// Where the pictures do not say what changed.
     bell: Option<Bell>,
-    last: Option<(Direct3D11CaptureFrame, Instant)>,
+    /// The last picture.
+    came: Instant,
     /// Kept until the next film has its own: with the last one Windows ends its connection to what makes the pictures, and leaves
     /// a handle behind each time.
     _item: GraphicsCaptureItem,
@@ -273,7 +274,7 @@ impl Film {
         let bell = says.is_err().then(|| Bell::new(&device, display.monitor));
         Ok(Self {
             bell,
-            last: None,
+            came: Instant::now(),
             device,
             context,
             pool,
@@ -293,15 +294,11 @@ impl Film {
     }
 
     /// Where it differs from the picture before. `None`: nobody knows.
-    fn changes(
-        &mut self,
-        frame: &Direct3D11CaptureFrame,
-        monitor: HMONITOR,
-        is_last: bool,
-    ) -> Option<Vec<Rect>> {
+    fn changes(&mut self, frame: &Direct3D11CaptureFrame, monitor: HMONITOR) -> Option<Vec<Rect>> {
         let parts = if let Some(bell) = &mut self.bell {
             let time = frame.SystemRelativeTime().ok()?.Duration;
-            bell.changes(&self.device, monitor, time, is_last)?
+            let whole = i64::from(self.width) * i64::from(self.height);
+            bell.changes(&self.device, monitor, time, whole)?
         } else {
             let regions = frame.DirtyRegions().ok()?;
             if self.session.DirtyRegionMode().ok()? != GraphicsCaptureDirtyRegionMode::ReportOnly {
@@ -324,24 +321,6 @@ impl Film {
                 })
                 .collect(),
         )
-    }
-
-    /// The bell may still have something to say about the last picture.
-    fn asks_again(&self) -> Option<Duration> {
-        let (bell, (_, came)) = (self.bell.as_ref()?, self.last.as_ref()?);
-        let is_open = bell.is_waiting() || came.elapsed() < bell::LATER;
-        (bell.is_there() && is_open).then_some(bell::LATER)
-    }
-
-    /// Windows makes no new one in its place before this.
-    fn done(&mut self, frame: Direct3D11CaptureFrame) {
-        let old = match self.bell {
-            Some(_) => self.last.replace((frame, Instant::now())),
-            None => Some((frame, Instant::now())),
-        };
-        if let Some((old, _)) = old {
-            let _ = old.Close();
-        }
     }
 
     /// Takes these parts of a picture into our memory.
@@ -516,17 +495,18 @@ pub struct Windows {
     came: bool,
     changes: Vec<Rect>,
     handed_out: Vec<Rect>,
+    /// How often no picture came by itself. After the second time it goes on without a bell.
+    silences: u32,
+    says: Box<dyn Fn() + Send>,
 }
 
 impl Windows {
     /// `ended` is called in another thread as soon as the capture is over because of a lock and the like. [`Self::news`] then
     /// says so, too.
-    pub fn open(ended: Box<dyn Fn() + Send + Sync>) -> Result<Self, NotOpen> {
-        Self::of(None, ended)
-    }
-
-    /// The main display if none is given.
-    fn of(display: Option<Display>, ended: Box<dyn Fn() + Send + Sync>) -> Result<Self, NotOpen> {
+    pub fn open(
+        ended: Box<dyn Fn() + Send + Sync>,
+        says: Box<dyn Fn() + Send>,
+    ) -> Result<Self, NotOpen> {
         // Else Windows tells of smaller displays than there are. An error: it is set already.
         // SAFETY: a number for this program.
         let _ =
@@ -537,9 +517,7 @@ impl Windows {
         if !is_in_front() {
             return Err(NotOpen::Locked);
         }
-        let display = display
-            .or_else(Display::main)
-            .ok_or(NotOpen::NotThere("no display".into()))?;
+        let display = Display::main().ok_or(NotOpen::NotThere("no display".into()))?;
         Ok(Self {
             film: Film::start(display, None, watch.signal()).map_err(text)?,
             watch,
@@ -550,6 +528,8 @@ impl Windows {
             came: false,
             changes: Vec::new(),
             handed_out: Vec::new(),
+            silences: 0,
+            says,
         })
     }
 
@@ -568,11 +548,11 @@ impl Windows {
         if self.watch.signal().is_over() {
             return Err(End::Locked);
         }
+        if self.watch.signal().was_dark() {
+            (self.since, self.film.came) = (Instant::now(), Instant::now());
+        }
         self.fetch()?;
         let is_dark = self.watch.signal().is_dark();
-        if self.watch.signal().was_dark() {
-            self.since = Instant::now();
-        }
         let is_late = self.all && !is_dark;
         if is_late && self.since.elapsed() > FIRST_PICTURE {
             return Err(no_picture());
@@ -583,7 +563,7 @@ impl Windows {
             again: if is_late {
                 Some(FIRST_PICTURE)
             } else {
-                self.film.asks_again()
+                self.needs_next().then_some(bell::SILENCE)
             },
             ..News::default()
         })
@@ -661,15 +641,26 @@ impl Windows {
         // Without a picture this is an error as well.
         while let Ok(frame) = self.film.pool.TryGetNextFrame() {
             is_new = true;
-            let taken = self.take(&frame, false);
-            self.film.done(frame);
+            let taken = self.take(&frame);
+            // Windows makes no new one in its place before this.
+            let _ = frame.Close();
+            self.film.came = Instant::now();
             self.check(taken)?;
         }
-        if !is_new && let Some((frame, _)) = self.film.last.clone() {
-            let taken = self.take(&frame, true);
-            self.check(taken)?;
+        // Its last picture may have a change that the bell did not tell in time. A new beginning has a picture of its own.
+        let is_silent = !is_new && self.film.came.elapsed() > bell::SILENCE && self.needs_next();
+        if is_silent && self.film.bell.as_mut().is_some_and(Bell::is_ahead) {
+            self.silences += 1;
+            (self.says)();
+            self.start_again(None)?;
         }
         Ok(())
+    }
+
+    /// Whoever trusts a bell has to see that the next picture comes by itself.
+    fn needs_next(&self) -> bool {
+        let has_bell = self.film.bell.as_ref().is_some_and(Bell::is_there);
+        has_bell && !self.all && !self.watch.signal().is_dark()
     }
 
     fn check(&mut self, taken: Answer<Option<SizeInt32>>) -> Result<(), End> {
@@ -682,7 +673,7 @@ impl Windows {
     }
 
     /// If the picture has another size, everything has to be made anew with that.
-    fn take(&mut self, frame: &Direct3D11CaptureFrame, is_last: bool) -> Answer<Option<SizeInt32>> {
+    fn take(&mut self, frame: &Direct3D11CaptureFrame) -> Answer<Option<SizeInt32>> {
         let size = frame.ContentSize()?;
         let (width, height) = (self.film.width, self.film.height);
         if (size.Width, size.Height) != (width.into(), height.into()) {
@@ -699,7 +690,7 @@ impl Windows {
             width,
             height,
         };
-        let changes = match self.film.changes(frame, self.display.monitor, is_last) {
+        let changes = match self.film.changes(frame, self.display.monitor) {
             Some(changes) if !self.all => changes,
             _ => vec![whole],
         };
@@ -723,6 +714,8 @@ impl Windows {
         self.changes.clear();
         self.handed_out.clear();
         let _ = self.film.session.Close();
+        // Windows gives no program two of them.
+        self.film.bell = None;
         let mut end = End::Gone;
         for pause in LOOK_AGAIN {
             sleep(pause);
@@ -733,6 +726,13 @@ impl Windows {
             match Film::start(display, size, self.watch.signal()) {
                 Ok(film) => {
                     (self.film, self.display) = (film, display);
+                    if self.silences > 1 {
+                        self.film.bell = None;
+                    } else if self.silences == 1
+                        && let Some(bell) = &mut self.film.bell
+                    {
+                        bell.give_up();
+                    }
                     return Ok(());
                 }
                 Err(e) => end = e.into(),

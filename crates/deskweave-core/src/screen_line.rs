@@ -128,6 +128,8 @@ pub enum FromMedia {
     Desktop { asks: bool },
     /// What the desktop wants to see the next time, in place of the last one. Empty: nothing. In no log.
     Token { token: String },
+    /// This Windows sends a picture only when something changed, so all of each one is compared for now. Only for the log.
+    Compares,
     /// `show`: the first picture leaves. `view`: it is drawn.
     Drawing,
     /// One of [`ENDS`].
@@ -153,6 +155,7 @@ impl fmt::Debug for FromMedia {
             Self::Connected => "Connected",
             Self::Desktop { .. } => "Desktop",
             Self::Token { .. } => "Token",
+            Self::Compares => "Compares",
             Self::Drawing => "Drawing",
             Self::Ended { .. } => "Ended",
         })
