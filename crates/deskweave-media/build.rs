@@ -7,8 +7,7 @@ fn main() {
     #[cfg(windows)]
     {
         describe("deskweave-media", None);
-        // At once these need others that they do not look for in the folder of Windows only. So they come when `main` has
-        // told Windows to look nowhere else.
+        // These come after `main` has told Windows where to look for libraries.
         for library in ["advapi32", "d3d11", "wtsapi32"] {
             println!("cargo:rustc-link-arg-bin=deskweave-media=/DELAYLOAD:{library}.dll");
         }
