@@ -84,13 +84,14 @@ function Invoke-Program($file, $options, $seconds = 60) {
     $process.ExitCode
 }
 function Get-Ours { Get-Process deskweaved, deskweave-ui, deskweave, deskweave-media -ErrorAction Ignore | Where-Object Path -like "$place\*" }
-# A program of a build for trying, which the installers here do not have. This one only shows a window.
+# A program of a build for trying, which the installers here do not have. This one only shows a window, and lives two
+# seconds longer than that: so the installer has to wait for its end.
 function Start-Media {
     $source = "$folder\media.cs"
-    'class Media { static void Main() { System.Windows.Forms.Application.Run(new System.Windows.Forms.Form()); } }' | Set-Content $source
+    'class Media { static void Main() { System.Windows.Forms.Application.Run(new System.Windows.Forms.Form()); System.Threading.Thread.Sleep(2000); } }' | Set-Content $source
     & "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe "/out:$place\deskweave-media.exe" $source | Out-Host
     $null = Start-Process "$place\deskweave-media.exe"
-    $null = Wait-Until 'the program for trying' { (Get-Ours | Where-Object Name -eq deskweave-media).MainWindowHandle }
+    $null = Wait-Until 'the program for trying' { [long](Get-Ours | Where-Object Name -eq deskweave-media).MainWindowHandle }
 }
 # The content of all files, and what Windows knows.
 function Get-State($folder) {
