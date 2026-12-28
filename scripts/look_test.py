@@ -187,7 +187,7 @@ def hidden(both, hide):
     check("whoever comes back in time goes on", not comes(lambda: stages()[1] != "on", 25), stages())
     hide("minimised")
     since = time.monotonic()
-    check("a view that nobody can see ends", comes(lambda: stages()[1] == "hidden", 50), stages())
+    check("a view that nobody can see ends", comes(lambda: stages()[1] == "hidden", 40), stages())
     log(f"      after {time.monotonic() - since:.0f} s")
     check("and the other end hears why", comes(lambda: stages()[0] == "hidden", 3), stages())
 

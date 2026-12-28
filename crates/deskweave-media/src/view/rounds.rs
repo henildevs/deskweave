@@ -383,6 +383,35 @@ fn a_view_without_an_answer_says_that_nobody_sees_it() {
     assert_eq!((app.is_seen, news()), (true, vec![true]));
 }
 
+/// The displays that the desktop names, as a made-up one: here there is no window, so none.
+#[test]
+fn a_view_on_no_display_says_that_nobody_sees_it() {
+    let (mut app, mut said) = app();
+    let mut news = || std::iter::from_fn(|| said.try_recv().ok()).count();
+    app.answers.count = true;
+    app.resize(PhysicalSize::new(200, 160));
+    let now = Instant::now();
+    // It has never named one, as before the first picture.
+    app.wake(now);
+    assert!(app.can_be_seen(now));
+    news();
+    app.answers.is_on_display(true, now);
+    app.wake(now);
+    assert_eq!((app.is_seen, news()), (false, 1));
+    // An answer changes nothing, and we look again after a second.
+    assert!(!app.can_be_seen(now));
+    assert_eq!(
+        (news(), app.next()),
+        (0, Some(now + Duration::from_secs(1)))
+    );
+    // Where the system says it itself, on X11, Windows and macOS, this counts for nothing.
+    app.answers.count = false;
+    app.is_covered = false;
+    app.wake(now);
+    app.find_out();
+    assert!(app.is_seen && app.next().is_none_or(|next| next > now));
+}
+
 #[test]
 fn closer_is_where_the_other_pointer_is() {
     let (mut app, _said) = app();

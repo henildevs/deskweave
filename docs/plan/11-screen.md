@@ -241,11 +241,13 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
 | covered completely | yes, but on KDE it goes on | without a compositor yes, with one it goes on | yes | it goes on |
 | on another workspace | yes | not tried | not tried | not tried |
 | covered, but a bit is seen | it goes on | it goes on | it goes on | it goes on |
-| behind a display that is off, without a lock | it goes on (GNOME) | not tried | not tried | not tried |
+| behind a display that is off, without a lock | GNOME: it goes on. sway: yes | not tried | not tried | not tried |
 
-On Wayland `winit` says none of it. But a desktop answers a drawing only when it shows it: without an answer for 3 s the view is hidden, and at rest one
-dot is shown again every 10 s to ask. So it ends 33 to 43 s after somebody has hidden it. Seen on GNOME 46, KDE Plasma 6.8 and sway 1.9. KDE answers also for a view that is
-covered.
+On Wayland `winit` says none of it, so there are two signs:
+1. A desktop names the displays that the view is on. Named one before, and none now: the view is hidden, also if a drawing is still answered. It ends 30 to 34 s after
+somebody has hidden it (GNOME 46 and 51, 48 times). While it is on none we look once a second whether it is back, and then the time starts anew.
+2. In every other case the answers decide: a desktop answers a drawing when it shows it. Without an answer for 3 s the view is hidden, and at rest one dot is shown again every
+10 s to ask. It ends after 33 to 44 s (KDE Plasma 6.8, sway 1.9). A desktop that names no display at all is treated like this, too. KDE answers also for a view that is covered.
 
 What cannot be prevented stands in the wiki: a photo of the screen, and that on X11 no window can keep itself out of the picture.
 
