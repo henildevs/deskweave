@@ -334,25 +334,41 @@ impl Both {
     fn until_exact(&mut self, screen: &mut Windows, what: &str) -> (u32, Duration) {
         let (begin, mut pictures) = (Instant::now(), 0);
         loop {
-            if screen.news().expect("news").picture {
+            // First of all: a change that only this look brings has woken nobody.
+            assert!(
+                begin.elapsed() < ms(3000),
+                "{what}: after {pictures} pictures {:?}",
+                self.wrong()
+            );
+            let news = screen.news().expect("news");
+            if news.picture {
                 self.send(screen);
                 pictures += 1;
                 if self.wrong().is_none() {
                     return (pictures, begin.elapsed());
                 }
             }
-            assert!(
-                begin.elapsed() < ms(3000),
-                "{what}: after {pictures} pictures {:?}",
-                self.wrong()
-            );
-            screen.wait(Some(ms(100)));
+            // As the program does it: what is new has to wake it.
+            screen.wait(news.again.or(Some(ms(3000))));
         }
+    }
+}
+
+/// With `DESKWEAVE_TEST_BELL` as before Windows 11 24H2.
+pub fn says_what_changed() -> Answer<()> {
+    match std::env::var_os("DESKWEAVE_TEST_BELL") {
+        Some(_) => Err(not_ours()),
+        None => Ok(()),
     }
 }
 
 fn open() -> Result<Windows, NotOpen> {
     Windows::open(Box::new(|| {}))
+}
+
+/// There the same picture comes again and again, and wakes us.
+fn is_older(screen: &Windows) -> bool {
+    screen.film.session.DirtyRegionMode().is_err()
 }
 
 fn median(mut all: Vec<Duration>) -> (Duration, Duration) {
@@ -402,6 +418,57 @@ fn every_change_arrives_exactly() {
     assert!(!screen.all, "it began anew without a reason");
 }
 
+/// Drawn at any time, and then a rest: no other picture comes that would bring what was left out.
+#[test]
+fn the_last_change_before_a_rest_arrives() {
+    let Some(_one) = is_on("before a rest") else {
+        return;
+    };
+    let canvas = Canvas::new();
+    let mut screen = open().expect("a capture");
+    let mut both = Both::new();
+    canvas.lines();
+    both.until_exact(&mut screen, "lines");
+    let (mut took, mut took_late) = (Vec::new(), Vec::new());
+    for turn in 0..120i32 {
+        if turn == 60
+            && let Some(bell) = &mut screen.film.bell
+        {
+            println!("the bell is there: {}", bell.is_there());
+            bell.lose();
+        }
+        for n in 0..=turn % 4 {
+            let (x, y) = ((turn * 97 + n * 311) % 900, (turn * 53 + n * 131) % 700);
+            canvas.fill(x, y, 11 + n, 23, |x, y| {
+                ((x * 7 + y * turn + n) as u32).wrapping_mul(0x01_0305)
+            });
+            sleep(ms((turn * 7 % 23) as u64));
+        }
+        // Every second time the bell comes after the picture.
+        let is_late = turn % 2 == 0;
+        if let Some(bell) = &mut screen.film.bell {
+            bell.late = is_late.then(|| Instant::now() + ms(40));
+        }
+        let (_, after) = both.until_exact(&mut screen, "a change before a rest");
+        if is_late {
+            took_late.push(after);
+        } else {
+            took.push(after);
+        }
+        sleep(ms((turn * 13 % 61) as u64));
+    }
+    let late = median(took_late);
+    println!(
+        "before a rest, median and worst: {:?}, and with a late bell {late:?}",
+        median(took)
+    );
+    // Else only the next picture brings it, and at rest there is none.
+    assert!(late.0 < ms(200), "nobody asked again");
+    if let Some(bell) = &screen.film.bell {
+        assert!(bell.is_there(), "it did not come back");
+    }
+}
+
 /// While the parts of a picture go out nobody fetches. What was drawn meanwhile must be there afterwards.
 #[test]
 fn what_is_drawn_while_nobody_fetches_is_not_lost() {
@@ -438,19 +505,23 @@ fn at_rest_nothing_comes() {
     canvas.lines();
     both.until_exact(&mut screen, "lines");
     sleep(ms(500));
-    let (begin, mut wakes, mut pictures) = (Instant::now(), 0, 0);
+    let (begin, mut wakes, mut fetched, mut pictures) = (Instant::now(), 0, 0, 0);
     while begin.elapsed() < ms(4000) {
-        if screen.news().expect("news").picture {
+        let news = screen.news().expect("news");
+        if news.picture {
+            fetched += 1;
             let (frame, changes) = screen.grab().expect("a picture");
             let offer = both.coder.offer(Instant::now(), frame, changes);
             pictures += u32::from(offer != Offer::Nothing);
         }
-        screen.wait(Some(ms(4000).saturating_sub(begin.elapsed())));
+        let rest = ms(4000).saturating_sub(begin.elapsed());
+        screen.wait(Some(news.again.map_or(rest, |again| again.min(rest))));
         wakes += 1;
     }
-    println!("in 4 s of rest: {wakes} wakes, {pictures} pictures");
+    println!("in 4 s of rest: {wakes} wakes, {fetched} fetched, {pictures} pictures");
     // The caret of a program below blinks, and wakes us twice a second.
-    assert!(pictures == 0 && wakes <= 20);
+    assert!(pictures == 0 && fetched <= 20);
+    assert!(is_older(&screen) || wakes <= 40);
 }
 
 /// Without a mouse Windows shows no pointer, unless the keys move it.
@@ -479,17 +550,29 @@ fn the_pointer_is_in_the_picture() {
     paint().has_pointer = true;
     let mut screen = open().expect("a capture");
     let mut both = Both::new();
+    while !screen.news().expect("news").picture {
+        screen.wait(Some(ms(100)));
+    }
+    both.send(&mut screen);
     for (x, y) in [(400, 300), (700, 200), (90, 600)] {
         move_pointer(x, y);
-        // One picture with it at the new place, and nothing at the old one.
-        sleep(ms(300));
-        while screen.news().expect("news").picture {
-            both.send(&mut screen);
+        // One picture with it at the new place, and nothing at the old one. The first one can still be from before.
+        let begin = Instant::now();
+        loop {
+            if screen.news().expect("news").picture {
+                both.send(&mut screen);
+            }
+            let is = both.wrong();
+            let is_there = is.as_ref().is_some_and(|&(many, at_x, at_y, _)| {
+                many < 2000 && at_x.abs_diff(x as usize) < 64 && at_y.abs_diff(y as usize) < 64
+            });
+            if is_there {
+                println!("at {x}, {y}: {is:?} after {:?}", begin.elapsed());
+                break;
+            }
+            assert!(begin.elapsed() < ms(3000), "at {x}, {y}: {is:?}");
+            screen.wait(Some(ms(100)));
         }
-        let (many, at_x, at_y, _) = both.wrong().expect("a pointer");
-        println!("at {x}, {y}: {many} pixels, the first at {at_x}, {at_y}");
-        assert!(many < 2000, "more than one pointer");
-        assert!(at_x.abs_diff(x as usize) < 64 && at_y.abs_diff(y as usize) < 64);
         assert_eq!(screen.pointer().expect("a pointer").place, None);
     }
     // A program can hide it.
@@ -814,6 +897,7 @@ fn the_last_change_wakes_the_program() {
     let (tell, told) = channel();
     let waits = Arc::new(AtomicU32::new(0));
     let count = waits.clone();
+    let is_older = is_older(&open().expect("a capture"));
     std::thread::spawn(move || {
         let mut source = crate::screen::open(wish(Box::new(|_| {}))).expect("a screen");
         let mut both = Both::new();
@@ -847,8 +931,9 @@ fn the_last_change_wakes_the_program() {
     let pictures = waits.load(SeqCst) - before.0;
     let turns = TURNS.load(SeqCst) - before.1;
     println!("2 s of rest: {pictures} pictures, {turns} turns");
+    assert!(pictures <= 10, "it is not at rest");
     // A picture is one, and to look once more before it sleeps another one.
-    assert!(turns <= 2 * pictures + 10, "it does not sleep");
+    assert!(is_older || turns <= 2 * pictures + 10, "it does not sleep");
 }
 
 #[test]

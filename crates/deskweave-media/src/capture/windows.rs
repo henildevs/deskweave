@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The main display on Windows 11. Windows.Graphics.Capture makes a picture when something changed, and says where. It
-//! comes through ordinary memory, with the pointer in it. The yellow border around the display stays, and is not in the
-//! picture: Windows itself says "this is seen".
+//! The main display on Windows. Windows.Graphics.Capture makes a picture when something changed, and says where. Before
+//! Windows 11 24H2 it does neither, and [`bell`] says it. The picture comes through ordinary memory, with the pointer in
+//! it. The yellow border around the display stays, and is not in the picture: Windows itself says "this is seen".
 //!
 //! **Windows goes on filming behind the lock and behind the question for administrator rights.** So nothing leaves here
 //! without a look at the desktop in front ([`is_in_front`]), and [`watch`] hears of a lock while nothing else happens.
 //!
 //! It is for a thread of its own.
 
+mod bell;
 mod watch;
 
 use std::slice;
@@ -64,6 +65,7 @@ use windows::core::{
 
 pub use super::{End, News, NotOpen, Pointer};
 use crate::tiles::{Frame, Rect, fits};
+use bell::Bell;
 use watch::{Signal, Watch};
 
 /// One is filled while the other one is fetched.
@@ -211,6 +213,9 @@ struct Film {
     context: ID3D11DeviceContext,
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
+    /// Where the pictures do not say what changed, and the last one of them.
+    bell: Option<Bell>,
+    last: Option<(Direct3D11CaptureFrame, Instant)>,
     /// Kept until the next film has its own: with the last one Windows ends its connection to what makes the pictures, and leaves
     /// a handle behind each time.
     _item: GraphicsCaptureItem,
@@ -255,8 +260,9 @@ impl Film {
             Ok(())
         }))?;
         let session = pool.CreateCaptureSession(&item)?;
-        // Where this Windows cannot say what changed, everything is compared.
-        let _ = session.SetDirtyRegionMode(GraphicsCaptureDirtyRegionMode::ReportOnly);
+        let says = session.SetDirtyRegionMode(GraphicsCaptureDirtyRegionMode::ReportOnly);
+        #[cfg(test)]
+        let says = says.and(tests::says_what_changed());
         let memory = memory(&device, FORM, width, height)?;
         // Else a driver that starts anew leaves us waiting for a picture.
         if let Ok(device) = device.cast::<ID3D11Device4>() {
@@ -264,7 +270,10 @@ impl Film {
             let _ = unsafe { device.RegisterDeviceRemovedEvent(signal.event()) };
         }
         session.StartCapture()?;
+        let bell = says.is_err().then(|| Bell::new(&device, display.monitor));
         Ok(Self {
+            bell,
+            last: None,
             device,
             context,
             pool,
@@ -284,14 +293,25 @@ impl Film {
     }
 
     /// Where it differs from the picture before. `None`: nobody knows.
-    fn changes(&self, frame: &Direct3D11CaptureFrame) -> Option<Vec<Rect>> {
-        let regions = frame.DirtyRegions().ok()?;
-        if self.session.DirtyRegionMode().ok()? != GraphicsCaptureDirtyRegionMode::ReportOnly {
-            return None;
-        }
-        let parts = regions.into_iter();
+    fn changes(
+        &mut self,
+        frame: &Direct3D11CaptureFrame,
+        monitor: HMONITOR,
+        is_last: bool,
+    ) -> Option<Vec<Rect>> {
+        let parts = if let Some(bell) = &mut self.bell {
+            let time = frame.SystemRelativeTime().ok()?.Duration;
+            bell.changes(&self.device, monitor, time, is_last)?
+        } else {
+            let regions = frame.DirtyRegions().ok()?;
+            if self.session.DirtyRegionMode().ok()? != GraphicsCaptureDirtyRegionMode::ReportOnly {
+                return None;
+            }
+            regions.into_iter().collect()
+        };
         Some(
             parts
+                .into_iter()
                 .filter_map(|part| {
                     let (x, width) = inside(part.X, part.Width, self.width)?;
                     let (y, height) = inside(part.Y, part.Height, self.height)?;
@@ -304,6 +324,24 @@ impl Film {
                 })
                 .collect(),
         )
+    }
+
+    /// The bell may still have something to say about the last picture.
+    fn asks_again(&self) -> Option<Duration> {
+        let (bell, (_, came)) = (self.bell.as_ref()?, self.last.as_ref()?);
+        let is_open = bell.is_waiting() || came.elapsed() < bell::LATER;
+        (bell.is_there() && is_open).then_some(bell::LATER)
+    }
+
+    /// Windows makes no new one in its place before this.
+    fn done(&mut self, frame: Direct3D11CaptureFrame) {
+        let old = match self.bell {
+            Some(_) => self.last.replace((frame, Instant::now())),
+            None => Some((frame, Instant::now())),
+        };
+        if let Some((old, _)) = old {
+            let _ = old.Close();
+        }
     }
 
     /// Takes these parts of a picture into our memory.
@@ -542,7 +580,11 @@ impl Windows {
         Ok(News {
             picture: self.came,
             is_dark,
-            again: is_late.then_some(FIRST_PICTURE),
+            again: if is_late {
+                Some(FIRST_PICTURE)
+            } else {
+                self.film.asks_again()
+            },
             ..News::default()
         })
     }
@@ -615,22 +657,32 @@ impl Windows {
                 _ => self.start_again(None)?,
             }
         }
+        let mut is_new = false;
         // Without a picture this is an error as well.
         while let Ok(frame) = self.film.pool.TryGetNextFrame() {
-            let taken = self.take(&frame);
-            let _ = frame.Close();
-            match taken {
-                Ok(None) => {}
-                Ok(size) => self.start_again(size)?,
-                Err(_) if self.film.is_lost() => self.start_again(None)?,
-                Err(e) => return Err(e.into()),
-            }
+            is_new = true;
+            let taken = self.take(&frame, false);
+            self.film.done(frame);
+            self.check(taken)?;
+        }
+        if !is_new && let Some((frame, _)) = self.film.last.clone() {
+            let taken = self.take(&frame, true);
+            self.check(taken)?;
         }
         Ok(())
     }
 
+    fn check(&mut self, taken: Answer<Option<SizeInt32>>) -> Result<(), End> {
+        match taken {
+            Ok(None) => Ok(()),
+            Ok(size) => self.start_again(size),
+            Err(_) if self.film.is_lost() => self.start_again(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     /// If the picture has another size, everything has to be made anew with that.
-    fn take(&mut self, frame: &Direct3D11CaptureFrame) -> Answer<Option<SizeInt32>> {
+    fn take(&mut self, frame: &Direct3D11CaptureFrame, is_last: bool) -> Answer<Option<SizeInt32>> {
         let size = frame.ContentSize()?;
         let (width, height) = (self.film.width, self.film.height);
         if (size.Width, size.Height) != (width.into(), height.into()) {
@@ -647,10 +699,14 @@ impl Windows {
             width,
             height,
         };
-        let changes = match self.film.changes(frame) {
+        let changes = match self.film.changes(frame, self.display.monitor, is_last) {
             Some(changes) if !self.all => changes,
             _ => vec![whole],
         };
+        // Older Windows sends the same picture again and again.
+        if changes.is_empty() {
+            return Ok(None);
+        }
         self.film.copy(&picture, &changes)?;
         self.all = false;
         self.came |= !changes.is_empty();
