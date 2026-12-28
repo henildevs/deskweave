@@ -243,7 +243,8 @@ export component Letters inherits Window {
         x: 0;
         y: 0;
         width: root.card ? root.most * root.zoom : self.preferred-width;
-        height: self.preferred-height;
+        // The lines stand so close that a "g" of the last one reaches below them.
+        height: self.preferred-height + 5px * root.zoom;
         text: root.name;
         ink: white;
         font-family: root.card ? "Deskweave Headings" : "Deskweave Text";
@@ -256,7 +257,7 @@ export component Letters inherits Window {
     }
     small := Words {
         x: 0;
-        y: title.height + 5px * root.zoom;
+        y: title.height;
         width: 352px * root.zoom;
         height: self.preferred-height;
         visible: root.line != "";
