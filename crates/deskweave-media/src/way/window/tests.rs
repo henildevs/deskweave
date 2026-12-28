@@ -46,6 +46,26 @@ struct Run {
     sent: u64,
     lost: u64,
     random: u64,
+    other: Option<Other>,
+}
+
+/// Somebody else on the same line who always has more to send, as a download has.
+struct Other {
+    window: f64,
+    under_way: VecDeque<(Instant, bool)>,
+    settles: Instant,
+    got: u64,
+}
+
+impl Other {
+    fn new(run: &Run) -> Self {
+        Self {
+            window: run.line.place / PACKET as f64,
+            under_way: VecDeque::new(),
+            settles: run.now,
+            got: 0,
+        }
+    }
 }
 
 impl Run {
@@ -65,6 +85,7 @@ impl Run {
             sent: 0,
             lost: 0,
             random: 1,
+            other: None,
         }
     }
 
@@ -83,12 +104,13 @@ impl Run {
         while self.now < end {
             self.now += MS / 4;
             self.arrives();
+            self.neighbour();
             if self.under_way.is_empty() {
                 (self.empty, self.drains) = (self.now, false);
             }
             self.drains |= self.now > self.empty + 2_000 * MS;
             // QUIC spreads a window over a bit less than one way.
-            let window = self.window.bytes();
+            let window = self.window.bytes(self.now);
             let way = self.window.way.as_ref().map_or(30.0, |way| way.now * 1e3);
             self.may = (self.may + 1.25 * window as f64 / way / 4.0).min(15_000.0);
             while !self.drains
@@ -107,6 +129,14 @@ impl Run {
         self.sent += 1;
         self.window.sent(self.now, self.number, PACKET);
         self.under_way_bytes += PACKET;
+        let (at, is_lost) = self.crosses();
+        // They keep their order.
+        let at = self.under_way.back().map_or(at, |last| last.0.max(at));
+        self.under_way.push_back((at, self.number, is_lost));
+    }
+
+    /// When one packet arrives, and whether it does not.
+    fn crosses(&mut self) -> (Instant, bool) {
         let rate = self.line.rate * 1e6 / 8.0;
         let waits = self.free.saturating_duration_since(self.now);
         let is_lost = waits.as_secs_f64() * rate > self.line.place
@@ -116,12 +146,38 @@ impl Run {
         }
         let way = self.line.way + self.random() * self.line.wobbles;
         let at = self.free.max(self.now) + Duration::from_secs_f64(way / 1e3);
-        // They keep their order.
-        let at = self.under_way.back().map_or(at, |last| last.0.max(at));
-        self.under_way.push_back((at, self.number, is_lost));
+        (at, is_lost)
+    }
+
+    /// One more packet with each way, and only half after a loss.
+    fn neighbour(&mut self) {
+        let Some(mut other) = self.other.take() else {
+            return;
+        };
+        while let Some((_, is_lost)) = other.under_way.pop_front_if(|p| p.0 <= self.now) {
+            if !is_lost {
+                other.got += 1;
+                other.window += 1.0 / other.window;
+            } else if self.now > other.settles {
+                other.window = (other.window / 2.0).max(2.0);
+                other.settles = self.now + MS * self.line.way as u32 * 2;
+            }
+        }
+        // At most two at once, as it also hears of two at once.
+        for _ in 0..2 {
+            if (other.under_way.len() as f64) < other.window {
+                other.under_way.push_back(self.crosses());
+            }
+        }
+        self.other = Some(other);
     }
 
     fn arrives(&mut self) {
+        // As we ask QUIC to: every fourth is confirmed at once, and fewer after 2 ms.
+        let is_there = |i: usize, ago| self.under_way.get(i).is_some_and(|p| p.0 + ago <= self.now);
+        if !is_there(3, Duration::ZERO) && !is_there(0, 2 * MS) {
+            return;
+        }
         let mut newest = None;
         while let Some((_, number, is_lost)) = self.under_way.pop_front_if(|p| p.0 <= self.now) {
             self.under_way_bytes -= PACKET;
@@ -165,20 +221,41 @@ fn it_fills_the_line_and_loses_nothing() {
     }
 }
 
-/// What is lost there by chance must not count as our fault, also not after a while.
+/// What is lost by chance must not count as our fault, also not after a while.
 #[test]
-fn a_line_that_wobbles_and_loses_is_used_too() {
-    for seed in 1..9 {
-        let mut run = Run::new(Line {
-            wobbles: 40.0,
-            loses: 20,
+fn a_line_that_loses_by_chance_is_used_too() {
+    // On average one of so many, and in ms how much it wobbles.
+    for (loses, wobbles) in [
+        (200, 0.0),
+        (100, 0.0),
+        (50, 0.0),
+        (33, 0.0),
+        (20, 0.0),
+        (20, 40.0),
+    ] {
+        let line = Line {
+            wobbles,
+            loses,
             place: 1.4e6,
             ..LINE
-        });
-        run.random = seed;
+        };
+        let mut run = Run::new(line);
         run.lasts(3_000 * MS);
-        for _ in 0..10 {
-            run.is_sound();
+        // Fifteen times 4 s are a minute.
+        for minute in 1..=20 {
+            let parts: Vec<f64> = (0..15)
+                .map(|_| run.lasts(4_000 * MS).got(4_000 * MS))
+                .collect();
+            let all = parts.iter().sum::<f64>() / 15.0;
+            let least = parts.iter().copied().fold(f64::MAX, f64::min);
+            assert!(
+                all > 0.8 * line.rate,
+                "minute {minute}, 1 of {loses} lost: {all} Mbit/s"
+            );
+            assert!(
+                least > 0.4 * line.rate,
+                "minute {minute}, 1 of {loses} lost: {least} Mbit/s for 4 s"
+            );
         }
     }
 }
@@ -208,8 +285,10 @@ fn a_clock_that_stood_still() {
     let mut run = Run::new(LINE);
     run.lasts(5_000 * MS).is_sound();
     // Everything under way arrives while the program stands.
-    run.now += 2_000 * MS;
-    run.lasts(1_000 * MS).is_sound();
+    for time in [2_000, 8_000] {
+        run.now += time * MS;
+        run.lasts(1_000 * MS).is_sound();
+    }
 }
 
 /// Little can wait there, so losses alone tell that it is too much.
@@ -223,5 +302,130 @@ fn a_short_queue_is_not_kept_full() {
             ..LINE
         };
         Run::new(line).lasts(3_000 * MS).is_sound();
+    }
+}
+
+/// Mbit/s and bytes that may wait.
+const SHARED: [(f64, f64); 4] = [
+    (20.0, 49_000.0),
+    (20.0, 238_000.0),
+    (50.0, 119_000.0),
+    (50.0, 588_000.0),
+];
+
+/// The part of both that is ours, in the 60 s after the next 10. The other one keeps the queue full.
+fn part_beside(run: &mut Run, other: Other) -> f64 {
+    run.other = Some(other);
+    run.lasts(10_000 * MS);
+    run.other.as_mut().expect("it is there").got = 0;
+    run.lasts(60_000 * MS);
+    let theirs = run.other.take().expect("it is there").got;
+    let ours = run.sent - run.lost;
+    ours as f64 / (ours + theirs) as f64
+}
+
+/// It is there before us, so its queue is all that we know of the way, and something is lost also while we give way.
+/// Neither is the line's own.
+#[test]
+fn a_neighbour_gets_its_part_and_we_get_ours() {
+    for (rate, place) in SHARED {
+        let mut run = Run::new(Line {
+            rate,
+            way: 20.0,
+            place,
+            ..LINE
+        });
+        run.other = Some(Other::new(&run));
+        for _ in 0..8_000 {
+            run.now += MS / 4;
+            run.neighbour();
+        }
+        (run.window, run.empty) = (Window::new(run.now), run.now);
+        let other = run.other.take().expect("it is there");
+        let part = part_beside(&mut run, other);
+        assert!(
+            (0.15..0.56).contains(&part),
+            "{rate} Mbit/s, {place} bytes: {part}"
+        );
+        // Alone again, the line is ours, and still nothing is lost.
+        run.lasts(5_000 * MS).is_sound();
+    }
+}
+
+#[test]
+fn a_neighbour_that_comes_while_we_measure_is_not_the_line() {
+    let line = Line {
+        way: 20.0,
+        place: 119_000.0,
+        ..LINE
+    };
+    let mut run = Run::new(line);
+    run.lasts(5_000 * MS);
+    for _ in 0..3 {
+        for _ in 0..60_000 {
+            if run.window.asks.is_some() {
+                break;
+            }
+            run.lasts(MS);
+        }
+        assert!(run.window.asks.is_some(), "it never gave way");
+        let other = Other::new(&run);
+        let part = part_beside(&mut run, other);
+        assert!((0.15..0.56).contains(&part), "{part}");
+        run.lasts(5_000 * MS).is_sound();
+    }
+}
+
+#[test]
+fn a_line_that_loses_no_longer_is_not_believed_to() {
+    let line = Line {
+        place: 1.4e6,
+        ..LINE
+    };
+    let mut run = Run::new(line);
+    assert!(run.window.own > 0.04);
+    run.lasts(20_000 * MS);
+    assert!(run.window.own < 0.01, "{}", run.window.own);
+}
+
+/// Whatever the other end or somebody between us makes of the losses.
+#[test]
+fn a_line_that_loses_very_much_gets_little() {
+    let mut run = Run::new(Line { loses: 4, ..LINE });
+    let time = 10_000 * MS;
+    run.lasts(time);
+    let got = run.lasts(time).got(time);
+    assert!(got < 0.1 * LINE.rate, "{got} Mbit/s");
+}
+
+#[test]
+fn what_nobody_confirms_takes_no_room() {
+    let now = Instant::now();
+    let mut window = Window::new(now);
+    for number in 0..100_000 {
+        window.sent(now, number, 40);
+    }
+    assert!(window.packets.len() <= MOST_PACKETS);
+}
+
+/// A way that is back after some seconds is only noticed if something is sent.
+#[test]
+fn a_break_with_a_full_window_does_not_hold_back_signs_of_life() {
+    let mut now = Instant::now();
+    let mut window = Window::new(now);
+    let mut number = 0;
+    let mut fill = |now: Instant| {
+        let before = number;
+        while window.under_way + PACKET < window.bytes(now) {
+            number += 1;
+            window.sent(now, number, PACKET);
+        }
+        number - before
+    };
+    assert!(fill(now) > 5);
+    for _ in 0..8 {
+        assert_eq!(fill(now + 100 * MS), 0);
+        now += 1_000 * MS;
+        assert_eq!(fill(now), 1);
     }
 }

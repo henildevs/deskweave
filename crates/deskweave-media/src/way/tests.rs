@@ -144,3 +144,27 @@ async fn a_goodbye_in_place_of_the_first_word_counts() {
         () = view => {}
     }
 }
+
+/// QUIC tells of a marked packet as of a loss of 0 bytes.
+#[test]
+fn a_marked_packet_counts_as_a_lost_one() {
+    let begin = Instant::now();
+    let ends_with = |marks: u64| {
+        let mut asks = Asks(Window::new(begin));
+        for round in 0..40 {
+            let now = begin + Duration::from_millis(60) * round;
+            let last = u64::from(round + 1) * 40;
+            for number in last - 40..last {
+                asks.on_sent(now, 1_400, number);
+            }
+            for _ in 0..marks {
+                asks.on_congestion_event(now, now, false, 0);
+            }
+            let there = now + Duration::from_millis(20);
+            asks.on_end_acks(there, 0, false, Some(last - 1));
+        }
+        asks.0.bytes(begin)
+    };
+    let (none, many) = (ends_with(0), ends_with(8));
+    assert!(many < none / 2, "{many} and {none} bytes");
+}

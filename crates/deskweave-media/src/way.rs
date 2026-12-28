@@ -329,7 +329,8 @@ impl Controller for Asks {
     }
 
     fn on_congestion_event(&mut self, _: Instant, _: Instant, _: bool, lost: u64) {
-        self.0.lost(lost);
+        // A line can also mark packets instead of losing them. That says the same, with 0 bytes.
+        self.0.lost(lost.max(1_400));
     }
 
     fn on_end_acks(&mut self, now: Instant, under_way: u64, _: bool, newest: Option<u64>) {
@@ -339,7 +340,7 @@ impl Controller for Asks {
     fn on_mtu_update(&mut self, _: u16) {}
 
     fn window(&self) -> u64 {
-        self.0.bytes()
+        self.0.bytes(Instant::now())
     }
 
     fn clone_box(&self) -> Box<dyn Controller> {
@@ -347,7 +348,7 @@ impl Controller for Asks {
     }
 
     fn initial_window(&self) -> u64 {
-        self.0.bytes()
+        self.0.bytes(Instant::now())
     }
 
     fn into_any(self: Box<Self>) -> Box<dyn Any> {
