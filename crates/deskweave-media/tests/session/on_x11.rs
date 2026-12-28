@@ -530,7 +530,11 @@ async fn a_large_screen_is_all_there_or_dot_for_dot() {
     // While somebody looks, the view gets another size.
     let view = desk.view().expect("a view").0;
     for (width, height, wide) in [(800, 498, 26), (1600, 400, 20), (1500, 1000, 50)] {
-        let aux = ConfigureWindowAux::new().width(width).height(height);
+        let aux = ConfigureWindowAux::new()
+            .x(0)
+            .y(0)
+            .width(width)
+            .height(height);
         desk.conn.configure_window(view, &aux).expect("ask");
         desk.conn.sync().expect("sync");
         let share = f64::from(wide) / 64.0;
@@ -561,8 +565,13 @@ async fn the_bar_has_the_scale_of_its_screen() {
     let _both = seen_on(&desk, "typing", straight).await;
     let has = |look: &Look, bar: i16| look.at(2, bar - 1) == CORAL && look.at(2, bar) != CORAL;
     desk.shows("150 %", 5 * SECOND, |look| has(look, 72)).await;
+    let view = desk.view().expect("a view").0;
+    let corner = ConfigureWindowAux::new().x(0).y(0);
     for (percent, bar) in [(200, 96), (125, 60), (100, 48)] {
         desk.set_scale(percent);
+        // From there on it can be seen whole, as it is never larger than the display.
+        desk.conn.configure_window(view, &corner).expect("ask");
+        desk.conn.sync().expect("sync");
         let what = format!("{percent} %");
         desk.shows(&what, 5 * SECOND, |look| has(look, bar)).await;
     }

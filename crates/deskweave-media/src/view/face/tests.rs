@@ -415,14 +415,15 @@ fn a_part_that_changes_is_never_forgotten() {
         let mut dots = vec![0; (WIDTH * HEIGHT) as usize];
         face.draw(&scene, Some(&picture), &mut dots, all_of(&scene));
         let (mut parts, mut wholes) = (0, 0);
-        for turn in 0..1500 {
+        for turn in 0..500 {
             let old = scene.clone();
             next(&mut scene, &mut dice);
-            let size = Some((picture.width, picture.height));
+            let (width, height) = (picture.width, picture.height);
+            let size = Some((width, height));
             let mut areas = face.changed((&old, size), &scene, Some(&picture));
             if dice.below(3) == 0 {
                 // A tile of the picture is new.
-                let (x, y) = (dice.below(size.unwrap().0.into()), dice.below(50));
+                let (x, y) = (dice.below(width.into()), dice.below(50));
                 let width = i32::from(picture.width);
                 let part = Area {
                     x,

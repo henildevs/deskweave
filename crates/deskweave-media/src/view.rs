@@ -822,7 +822,25 @@ impl ApplicationHandler<News> for App {
             }
             WindowEvent::Resized(size) => self.resize(size),
             // Another screen, or this one was set anew. Its size comes with an event of its own.
-            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+            WindowEvent::ScaleFactorChanged {
+                scale_factor,
+                mut inner_size_writer,
+            } => {
+                // It keeps its size for the eye, but does not become larger than the screen.
+                let screen = self.window().and_then(|window| window.current_monitor());
+                if let Some(screen) = screen {
+                    let grows = scale_factor / self.face.scale();
+                    let is_full = self.scene.is_full;
+                    let one = |size: i32, most: u32| {
+                        let size = (f64::from(size) * grows).round() as u32;
+                        if is_full { most } else { size.min(most) }
+                    };
+                    let (width, height) = (self.scene.width, self.scene.height);
+                    let most = screen.size();
+                    let size = PhysicalSize::new(one(width, most.width), one(height, most.height));
+                    // Whoever does not take it decides alone.
+                    let _ = inner_size_writer.request_inner_size(size);
+                }
                 self.face.set_scale(scale_factor);
                 self.drawn = None;
                 self.redraw();
