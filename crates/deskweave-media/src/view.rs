@@ -256,7 +256,9 @@ impl App {
         self.scene.has_bar = !self.scene.is_full || is_wanted;
         let picture = self.decoder.picture();
         (self.scene.says, self.scene.card) = match (self.is_quiet, picture) {
-            (true, _) => ("not_here", Some("silent")),
+            (true, Some(_)) => ("not_here", Some("silent")),
+            // That sentence speaks of an old picture, and there is none.
+            (true, None) => ("not_here", Some(self.before)),
             (false, _) if self.is_off => ("", Some("screen_off")),
             (false, Some(_)) => (self.state, None),
             (false, None) => ("", Some(self.before)),
@@ -345,6 +347,10 @@ impl App {
             use winit::platform::macos::WindowExtMacOS;
             window.set_simple_fullscreen(is);
             return;
+        }
+        // The desktop may have begun or ended it. Then `winit` believes something else, and would do nothing.
+        if is && self.is_x11 {
+            window.set_fullscreen(None);
         }
         window.set_fullscreen(is.then_some(Fullscreen::Borderless(None)));
     }
@@ -467,7 +473,7 @@ impl Hand {
     /// By how much it moves the picture.
     fn moves(&mut self, to: (i32, i32)) -> Option<(i32, i32)> {
         let from = std::mem::replace(&mut self.at, to);
-        self.holds.then_some((from.0 - to.0, from.1 - to.1))
+        self.holds.then(|| (from.0 - to.0, from.1 - to.1))
     }
 
     /// What it holds follows it outside, too.
