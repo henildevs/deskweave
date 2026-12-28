@@ -754,6 +754,8 @@ fn when_windows_locks_the_capture_ends() {
             }
         };
         say.send(Some(why)).expect("somebody listens");
+        // The look at the desktop may have come first. `ends` is called only while the source is there.
+        std::thread::park();
     });
     let first = said.recv_timeout(ms(5000)).expect("a first picture");
     assert!(first.is_none(), "{first:?}");
