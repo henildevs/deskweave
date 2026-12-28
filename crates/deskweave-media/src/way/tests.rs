@@ -150,7 +150,7 @@ async fn a_goodbye_in_place_of_the_first_word_counts() {
 fn a_marked_packet_counts_as_a_lost_one() {
     let begin = Instant::now();
     let ends_with = |marks: u64| {
-        let mut asks = Asks(Window::new(begin));
+        let mut asks = Asks(Window::new(begin), Arc::default());
         for round in 0..40 {
             let now = begin + Duration::from_millis(60) * round;
             let last = u64::from(round + 1) * 40;
@@ -173,7 +173,7 @@ fn a_marked_packet_counts_as_a_lost_one() {
 #[test]
 fn a_small_lost_packet_counts_as_small() {
     let begin = Instant::now();
-    let mut asks = Asks(Window::new(begin));
+    let mut asks = Asks(Window::new(begin), Arc::default());
     let before = asks.0.bytes(begin);
     for number in 0..30_000 {
         let now = begin + Duration::from_millis(8) * number;
@@ -190,4 +190,23 @@ fn a_small_lost_packet_counts_as_small() {
     }
     let after = asks.0.bytes(begin + Duration::from_secs(240));
     assert!(after > before / 2, "{after} of {before} bytes");
+}
+
+/// QUIC compares what is under way and one packet with it.
+#[test]
+fn a_goodbye_finds_room_for_one_packet_in_a_full_window() {
+    let (now, mut asks) = (
+        Instant::now(),
+        Asks(Window::new(Instant::now()), Arc::default()),
+    );
+    let mut under_way = 0;
+    let mut send = |asks: &mut Asks| {
+        under_way += 1_400;
+        asks.on_sent(now, 1_400, under_way / 1_400);
+        under_way + 1_400 < asks.window()
+    };
+    while send(&mut asks) {}
+    asks.clone().1.store(true, Ordering::Relaxed);
+    assert!(asks.window() > asks.0.bytes(now) + 1_400);
+    assert!(!send(&mut asks), "only for one");
 }

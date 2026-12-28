@@ -163,9 +163,14 @@ impl Window {
         let bytes = self.rate * (usual.min(LONGEST_WAY) + self.extra);
         let bytes = bytes.clamp(LEAST, MOST as f64) as u64;
         if now > self.sent + SIGN {
-            return bytes.max(self.under_way + EMPTY);
+            return bytes.max(self.one_more());
         }
         bytes
+    }
+
+    /// So large it has room for one more packet.
+    pub fn one_more(&self) -> u64 {
+        self.under_way + EMPTY
     }
 
     pub fn sent(&mut self, now: Instant, number: u64, bytes: u64) {
