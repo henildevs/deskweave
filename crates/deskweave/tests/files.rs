@@ -4906,7 +4906,8 @@ fn what_was_stopped_before_a_break_does_not_go_on() {
     computer.cancel(&computer.wait_for("running")["id"]);
     assert_eq!(answer_to(&mut stream), Answer::Nothing);
     assert_eq!(answer_to(&mut other.asks((8, 1), 2, "b")), Answer::No);
-    assert_eq!(computer.names(), ["a"]);
+    // The partial file goes a moment later.
+    wait_until("only the first file", || computer.names() == ["a"]);
 }
 
 #[test]

@@ -18,7 +18,23 @@ pub mod daemon;
     target_os = "linux",
     any(feature = "notifications", feature = "icon", feature = "kvm-portal")
 ))]
-mod dbus;
+mod dbus {
+    pub use deskweave_core::dbus::*;
+
+    /// What our packages call the icon and the entry of the app. A desktop finds both by it.
+    #[cfg(any(feature = "notifications", feature = "icon"))]
+    pub const ENTRY: &str = env!("CARGO_PKG_NAME");
+
+    #[cfg(all(test, feature = "kvm-portal"))]
+    pub mod tests {
+        /// For a test that plays the bus.
+        pub async fn heard(stream: &mut zbus::MessageStream) -> Option<zbus::Message> {
+            use zbus::export::futures_core::Stream;
+            let next = std::future::poll_fn(|cx| std::pin::Pin::new(&mut *stream).poll_next(cx));
+            next.await?.ok()
+        }
+    }
+}
 pub mod devices;
 pub mod discovery;
 #[cfg(all(target_os = "linux", feature = "icon", feature = "drag"))]

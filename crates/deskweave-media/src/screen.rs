@@ -13,7 +13,8 @@ pub fn open(_: Ends) -> Result<Box<dyn Source>, End> {
 
 #[cfg(target_os = "linux")]
 pub fn open(_: Ends) -> Result<Box<dyn Source>, End> {
-    let screen = Screen::open().map_err(|NotThere(why)| {
+    // GNOME and KDE ask the person, and the service has to know of it. It does when the parts are joined.
+    let screen = Screen::open_unasked().map_err(|NotThere(why)| {
         log(&why);
         End::NothingToShow
     })?;
@@ -26,6 +27,7 @@ pub fn open(ends: Ends) -> Result<Box<dyn Source>, End> {
     let ended = Box::new(move || ends(over(Over::Locked)));
     let screen = Screen::open(ended).map_err(|why| match why {
         NotOpen::Locked => End::Locked,
+        NotOpen::SaidNo => End::Permission,
         NotOpen::NotThere(why) => {
             log(&why);
             End::NothingToShow
@@ -138,9 +140,9 @@ impl Source for Real {
 #[cfg(any(target_os = "linux", windows))]
 fn over(end: Over) -> End {
     match end {
-        Over::Gone => End::DisplayGone,
-        #[cfg(windows)]
+        Over::Stopped => End::Stopped,
         Over::Locked => End::Locked,
+        Over::Gone => End::DisplayGone,
         Over::Broken(why) => {
             log(&why);
             End::Broken
