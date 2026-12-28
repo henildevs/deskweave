@@ -320,6 +320,133 @@ fn what_scrolled_is_copied() {
     }
 }
 
+impl Both {
+    /// As [`Both::show`], on a slow way. It may look different.
+    fn show_soft(&mut self, screen: &Screen, changed: &[Rect]) -> usize {
+        self.coder.soften(true);
+        let offer = self.coder.offer(self.now, screen.frame(), changed);
+        assert_eq!(offer, Offer::Begun);
+        let parts = self.parts(0);
+        let bytes = parts.iter().map(|part| part.bytes.len()).sum();
+        self.arrive(parts);
+        bytes
+    }
+
+    /// The next picture that only makes something sharp.
+    fn sharpen(&mut self) -> Option<Vec<Rect>> {
+        let part = self.coder.sharpen(self.now, 0)?;
+        assert!(part.last && part.bytes.len() <= SMALLEST_ROOM && self.coder.is_free());
+        Some(self.arrive(vec![part]).changed)
+    }
+}
+
+#[test]
+fn on_a_slow_way_all_is_sharp_in_the_end() {
+    for (width, height) in [(1, 1), (3, 200), (65, 63), (127, 129), (640, 400)] {
+        for colour in [photo, noise] {
+            let screen = Screen::new(width, height, colour);
+            let mut both = Both::new();
+            let exact = both.show(&screen, &[], 0);
+            let mut both = Both::new();
+            let soft = both.show_soft(&screen, &[]);
+            if width == 640 {
+                assert!(soft * 5 < exact * 2, "{soft} of {exact} bytes");
+                assert!(
+                    both.coder.expects() == 0 && both.sharpen().is_none(),
+                    "too early"
+                );
+                assert!(both.decoder.picture().expect("one").pixels != screen.pixels());
+            }
+            both.now += QUIET;
+            for _ in 0..200 {
+                both.sharpen();
+            }
+            assert_eq!(both.coder.sharpens_at(), None);
+            both.same(&screen);
+        }
+    }
+}
+
+#[test]
+fn what_is_cheap_stays_sharp_on_a_slow_way() {
+    let mut both = Both::new();
+    let screen = Screen::new(
+        640,
+        400,
+        |x, y| if y % 20 < 9 { lines(x / 3, y) } else { 0xff },
+    );
+    both.show_soft(&screen, &[]);
+    both.same(&screen);
+    assert_eq!(both.coder.sharpens_at(), None);
+}
+
+#[test]
+fn what_is_copied_is_as_soft_as_before_and_gets_sharp() {
+    let mut both = Both::new();
+    // Below the middle it is dear. So some tiles are copied from a sharp one and a soft one.
+    let mut screen = Screen::new(
+        640,
+        832,
+        |x, y| if y < 384 { lines(x, y) } else { photo(x, y) },
+    );
+    both.show_soft(&screen, &[]);
+    let whole = screen.whole();
+    screen.scroll(whole[0], 37, |x, y| photo(x, y + 1000));
+    both.now += QUIET;
+    let bytes = both.show_soft(&screen, &whole);
+    assert!(bytes < 60_000, "{bytes}: it was not copied");
+    both.now += QUIET;
+    while both.sharpen().is_some() {}
+    both.same(&screen);
+}
+
+#[test]
+fn what_waited_longest_gets_sharp_first() {
+    let mut both = Both::new();
+    let mut screen = Screen::new(640, 448, photo);
+    both.show_soft(&screen, &[]);
+    // The two uppermost rows change once more. So they are the last ones.
+    let above = Rect {
+        x: 0,
+        y: 0,
+        width: 640,
+        height: 128,
+    };
+    screen.scroll(above, 128, noise);
+    both.now += QUIET / 2;
+    both.show_soft(&screen, &[above]);
+    both.now += QUIET;
+    let mut order = Vec::new();
+    while let Some(changed) = both.sharpen() {
+        order.push(changed.iter().any(|rect| rect.y < 128));
+    }
+    assert!(order.len() > 4 && order.is_sorted(), "{order:?}");
+    both.same(&screen);
+}
+
+#[test]
+fn half_a_tile_and_back_looks_alike() {
+    for (width, height) in [(64, 64), (63, 17), (1, 2)] {
+        let tile = Rect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        };
+        let colour = |n: usize| (n % usize::from(width) * 2 + n / usize::from(width)) as u8;
+        let raw: Vec<u8> = (0..tile.pixels())
+            .flat_map(|n| [colour(n), 9, 255])
+            .collect();
+        let (mut small, mut again) = (Vec::new(), vec![0; raw.len()]);
+        halve(&raw, tile, &mut small);
+        enlarge(&small, tile, &mut again);
+        assert!(
+            raw.iter().zip(&again).all(|(a, b)| a.abs_diff(*b) <= 2),
+            "{width}"
+        );
+    }
+}
+
 #[test]
 fn a_scrolled_page_without_edges_costs_nearly_nothing() {
     let mut both = Both::new();
@@ -520,6 +647,12 @@ fn lz4(index: u16, raw: &[u8]) -> Vec<u8> {
 }
 
 /// The first picture, 100 x 64, is there.
+fn half(index: u16, raw: &[u8]) -> Vec<u8> {
+    let mut tile = lz4(index, raw);
+    tile[0] |= 0xc0;
+    tile
+}
+
 fn begun() -> (Decoder, Instant) {
     let (mut decoder, now) = (Decoder::new(), Instant::now());
     let first = part((1, 1, 1), SMALL, &[&same(0), &same(1)]);
@@ -566,7 +699,6 @@ fn every_limit_holds() {
     let packed = lz4(0, &[7; RAW]);
     bad("cut off", &one(SMALL, &[&packed[..packed.len() - 1]]));
     bad("cut off", &one(SMALL, &[&packed, &[0]]));
-    bad("unknown kind of tile", &one(SMALL, &[&[0xc0, 0, 0, 0, 0]]));
 
     // The size.
     for size in [
@@ -608,6 +740,12 @@ fn every_limit_holds() {
         bad("LZ4", &one(SMALL, &[&lz4(0, &vec![7; length])]));
     }
     bad("LZ4", &one(SMALL, &[&lz4(1, &[7; RAW])]));
+    good(&one(SMALL, &[&half(0, &[7; RAW / 4])]));
+    good(&one(SMALL, &[&half(1, &[7; 18 * 32 * 3])]));
+    bad("LZ4", &one(SMALL, &[&half(1, &[7; RAW / 4])]));
+    bad("LZ4", &one(SMALL, &[&half(0, &[7; RAW])]));
+    bad("LZ4", &one(SMALL, &[&half(0, &[7; 9])]));
+    bad("tile outside", &one(SMALL, &[&half(99, &[7; RAW / 4])]));
     bad("LZ4", &one(SMALL, &[&[0x80, 0, 0, 3, 0xff, 0xff, 0xff]]));
 
     // The numbers.
@@ -765,6 +903,7 @@ fn nonsense_does_no_harm() {
     let whole = screen.whole();
     let mut honest: Vec<Vec<Vec<u8>>> = Vec::new();
     for turn in 0..4 {
+        both.coder.soften(turn % 2 == 1);
         assert_eq!(
             both.coder.offer(both.now, screen.frame(), &whole),
             Offer::Begun

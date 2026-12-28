@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Pictures as changed tiles, without loss. [`Coder`] makes parts of a picture, and [`Decoder`] puts them together
+//! Pictures as changed tiles, in the end without loss. [`Coder`] makes parts of a picture, and [`Decoder`] puts them together
 //! again. Neither calls the system: the time is passed in.
 //!
 //! A part, all numbers in network order:
@@ -21,6 +21,7 @@
 //! | 0, copy | 2 bytes: how many rows further down (or up, below 0) its content was in the picture before |
 //! | 1, same colour | blue, green, red |
 //! | 2, LZ4 | 2 bytes length, then a block of LZ4 with blue, green, red for each pixel |
+//! | 3, half size | as LZ4, but one pixel for each 2 x 2. The view enlarges it. Only on a slow way, and it comes again as LZ4 |
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -49,6 +50,13 @@ const LARGEST_SCALE: u16 = 1200;
 const COPY: u16 = 0;
 const SAME: u16 = 1;
 const LZ4: u16 = 2;
+const HALF: u16 = 3;
+
+/// On a slow way a tile that needs more bytes than this goes at half size. Text needs less, so it stays sharp. A third of a
+/// whole one, so at half size it is always smaller.
+const DEAR: usize = 4096;
+/// What was at half size and has not changed for so long comes again as it is. A film changes sooner.
+const QUIET: Duration = Duration::from_millis(200);
 
 /// The coder changes the size of the picture only so often.
 const RESIZE_PAUSE: Duration = Duration::from_millis(500);
@@ -227,8 +235,17 @@ pub struct Coder {
     resized: Option<Instant>,
     /// A picture was not taken, so what changed in it is not known.
     missed: bool,
+    /// Dear tiles go at half size.
+    softens: bool,
+    /// For each tile that the view has at half size, since when.
+    soft: Vec<Option<Instant>>,
+    /// How many bytes each tile needed the last time.
+    costs: Vec<u16>,
+    /// When this picture was taken.
+    taken: Option<Instant>,
     table: CompressTable,
     raw: Vec<u8>,
+    half: Vec<u8>,
 }
 
 impl Default for Coder {
@@ -249,9 +266,65 @@ impl Coder {
             picture: 0,
             resized: None,
             missed: false,
+            softens: false,
+            soft: Vec::new(),
+            costs: Vec::new(),
+            taken: None,
             table: CompressTable::small(),
             raw: Vec::with_capacity(RAW),
+            half: Vec::new(),
         }
+    }
+
+    /// Whether the way is slow, for all parts from now on.
+    pub fn soften(&mut self, is: bool) {
+        self.softens = is;
+    }
+
+    /// So many bytes the picture that begins now would need without loss, as far as that is known.
+    pub fn expects(&self) -> usize {
+        let pixels = self
+            .tiles
+            .iter()
+            .filter(|(_, what)| matches!(what, What::Pixels));
+        pixels
+            .map(|(index, _)| usize::from(self.costs[*index]))
+            .sum()
+    }
+
+    /// When the next tile that is at half size may come again as it is. `None` if the view has everything without loss.
+    pub fn sharpens_at(&self) -> Option<Instant> {
+        self.soft.iter().flatten().min().map(|since| *since + QUIET)
+    }
+
+    /// One part that makes sharp what waited longest, and is a picture of its own. The rest waits, so that anything new has
+    /// its turn in between.
+    pub fn sharpen(&mut self, now: Instant, room: usize) -> Option<Part> {
+        if !self.tiles.is_empty() {
+            return None;
+        }
+        let soft = self.soft.iter().enumerate();
+        let mut soft: Vec<_> = soft
+            .filter_map(|(index, since)| Some(((*since)?, index)))
+            .filter(|(since, _)| *since + QUIET <= now)
+            .collect();
+        if soft.is_empty() {
+            return None;
+        }
+        soft.sort_unstable();
+        self.tiles
+            .extend(soft.iter().map(|(_, index)| (*index, What::Pixels)));
+        self.picture = self.picture.wrapping_add(1);
+        let softens = std::mem::take(&mut self.softens);
+        let part = self.part(room);
+        self.softens = softens;
+        part.map(|mut part| {
+            part.last = true;
+            part.bytes[8..10].copy_from_slice(&1u16.to_be_bytes());
+            (self.out, self.parts) = (0, 0);
+            self.tiles.clear();
+            part
+        })
     }
 
     /// No picture is half way out, so a new one can be offered.
@@ -283,6 +356,8 @@ impl Coder {
             // The old one goes first, so that there are never two.
             self.there = Vec::new();
             self.there = vec![0; frame.size.pixels() * 4];
+            self.soft = vec![None; frame.size.tiles()];
+            self.costs = vec![0; frame.size.tiles()];
         }
         let size = frame.size;
         let waits = !self.tiles.is_empty();
@@ -323,9 +398,22 @@ impl Coder {
         } else {
             self.moves(&frame, &different)
         };
+        self.taken = Some(now);
+        let soft = if moves.is_empty() {
+            Vec::new()
+        } else {
+            self.soft.clone()
+        };
         for index in different {
             let tile = size.tile(index);
             let by = moves.iter().find(|by| self.has(&frame, tile, **by));
+            if let Some(by) = by {
+                // What is copied is as sharp as what it is copied from: one tile, or parts of two.
+                let top = (i32::from(tile.y) + i32::from(*by)) as usize;
+                let rows = [top, top + usize::from(tile.height) - 1];
+                let from = rows.map(|y| soft[y / TILE * size.across() + index % size.across()]);
+                self.soft[index] = from.into_iter().flatten().min();
+            }
             let what = by.map_or(What::Pixels, |by| What::Copy(*by));
             self.tiles.push((index, what));
         }
@@ -443,10 +531,11 @@ impl Coder {
             bytes.extend(number.to_be_bytes());
         }
         while let Some((index, what)) = self.tiles.get(self.out).copied() {
-            let before = bytes.len();
+            let before = (bytes.len(), self.soft[index]);
             self.write(&mut bytes, size, index, what);
             if bytes.len() > room {
-                bytes.truncate(before);
+                bytes.truncate(before.0);
+                self.soft[index] = before.1;
                 break;
             }
             self.out += 1;
@@ -491,6 +580,7 @@ impl Coder {
         }) {
             start(SAME);
             bytes.extend(first);
+            (self.costs[index], self.soft[index]) = (0, None);
             return;
         }
         start(LZ4);
@@ -500,14 +590,81 @@ impl Coder {
                 self.raw.extend_from_slice(&pixel[..3]);
             }
         }
-        let length_at = bytes.len();
-        bytes.resize(length_at + 2 + get_maximum_output_size(self.raw.len()), 0);
-        let written =
-            compress_into_with_table(&self.raw, &mut bytes[length_at + 2..], &mut self.table)
-                .expect("there is room for the worst case");
-        bytes.truncate(length_at + 2 + written);
+        let head = bytes.len();
+        let written = compress(&self.raw, bytes, &mut self.table);
         // At most 13 KB.
-        bytes[length_at..length_at + 2].copy_from_slice(&(written as u16).to_be_bytes());
+        self.costs[index] = written as u16;
+        self.soft[index] = self.taken.filter(|_| self.softens && written > DEAR);
+        if self.soft[index].is_some() {
+            bytes.truncate(head - 2);
+            bytes.extend((HALF << 14 | index as u16).to_be_bytes());
+            halve(&self.raw, tile, &mut self.half);
+            compress(&self.half, bytes, &mut self.table);
+        }
+    }
+}
+
+/// Its length, and then the block. Gives the length.
+fn compress(raw: &[u8], bytes: &mut Vec<u8>, table: &mut CompressTable) -> usize {
+    let start = bytes.len() + 2;
+    bytes.resize(start + get_maximum_output_size(raw.len()), 0);
+    let written = compress_into_with_table(raw, &mut bytes[start..], table)
+        .expect("there is room for the worst case");
+    bytes.truncate(start + written);
+    bytes[start - 2..start].copy_from_slice(&(written as u16).to_be_bytes());
+    written
+}
+
+/// The sides of a tile at half size.
+fn half(tile: Rect) -> (usize, usize) {
+    let (width, height) = (usize::from(tile.width), usize::from(tile.height));
+    (width.div_ceil(2), height.div_ceil(2))
+}
+
+/// The middle of each 2 x 2 pixels. At an odd edge the last ones count twice.
+fn halve(raw: &[u8], tile: Rect, to: &mut Vec<u8>) {
+    let (width, height) = (usize::from(tile.width), usize::from(tile.height));
+    let (across, down) = half(tile);
+    to.clear();
+    for y in 0..down {
+        let rows = [y * 2, (y * 2 + 1).min(height - 1)];
+        for x in 0..across {
+            let columns = [x * 2, (x * 2 + 1).min(width - 1)];
+            for colour in 0..3 {
+                let of = |y: usize, x: usize| u32::from(raw[(y * width + x) * 3 + colour]);
+                let sum = rows.map(|y| columns.map(|x| of(y, x)).iter().sum::<u32>());
+                to.push(((sum[0] + sum[1] + 2) / 4) as u8);
+            }
+        }
+    }
+}
+
+/// Back to its size, without steps: each pixel is a mix of the four that are nearest.
+fn enlarge(small: &[u8], tile: Rect, raw: &mut [u8]) {
+    let (across, down) = half(tile);
+    let two = |at: usize, end: usize| {
+        let near = at / 2;
+        let far = if at % 2 == 0 {
+            near.saturating_sub(1)
+        } else {
+            (near + 1).min(end - 1)
+        };
+        (near, far)
+    };
+    for (y, row) in raw
+        .chunks_exact_mut(usize::from(tile.width) * 3)
+        .enumerate()
+    {
+        let (near, far) = two(y, down);
+        for (x, pixel) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            let (left, right) = two(x, across);
+            for (colour, to) in pixel.iter_mut().enumerate() {
+                let of = |y: usize, x: usize| u32::from(small[(y * across + x) * 3 + colour]);
+                let sum =
+                    9 * of(near, left) + 3 * (of(near, right) + of(far, left)) + of(far, right);
+                *to = ((sum + 8) / 16) as u8;
+            }
+        }
     }
 }
 
@@ -585,6 +742,7 @@ enum Tile<'a> {
     Copy(i16),
     Same([u8; 3]),
     Lz4(&'a [u8]),
+    Half(&'a [u8]),
 }
 
 /// The next `N` bytes.
@@ -599,13 +757,16 @@ fn read_tile<'a>(from: &mut &'a [u8]) -> Result<(usize, Tile<'a>), Bad> {
     let tile = match head >> 14 {
         COPY => Tile::Copy(i16::from_be_bytes(read(from)?)),
         SAME => Tile::Same(read(from)?),
-        LZ4 => {
+        kind => {
             let length = u16::from_be_bytes(read(from)?);
             let (block, rest) = from.split_at_checked(length.into()).ok_or(Bad("cut off"))?;
             *from = rest;
-            Tile::Lz4(block)
+            if kind == HALF {
+                Tile::Half(block)
+            } else {
+                Tile::Lz4(block)
+            }
         }
-        _ => return Err(Bad("unknown kind of tile")),
     };
     Ok((usize::from(head & 0x3fff), tile))
 }
@@ -790,7 +951,7 @@ impl Decoder {
         });
 
         let mut copied = &copied[..];
-        let mut raw = [0; RAW];
+        let (mut raw, mut small) = ([0; RAW], [0; RAW / 4]);
         for part in complete.parts.values() {
             let mut rest = &part[HEADER..];
             while !rest.is_empty() {
@@ -805,6 +966,17 @@ impl Decoder {
                         }
                         raw.chunks_exact(usize::from(tile.width) * 3)
                     }
+                    Tile::Half(block) => {
+                        let (across, down) = half(tile);
+                        let small = &mut small[..across * down * 3];
+                        match decompress_into(block, small) {
+                            Ok(length) if length == small.len() => {}
+                            _ => return Err(Bad("LZ4")),
+                        }
+                        let raw = &mut raw[..tile.pixels() * 3];
+                        enlarge(small, tile, raw);
+                        raw.chunks_exact(usize::from(tile.width) * 3)
+                    }
                     _ => [].chunks_exact(1),
                 };
                 for y in tile.rows() {
@@ -817,7 +989,7 @@ impl Decoder {
                             copied = rest;
                         }
                         Tile::Same([b, g, r]) => row.fill(u32::from_be_bytes([0, r, g, b])),
-                        Tile::Lz4(_) => {
+                        Tile::Lz4(_) | Tile::Half(_) => {
                             let from = raw_rows.next().unwrap_or_default();
                             for (pixel, from) in row.iter_mut().zip(from.as_chunks::<3>().0) {
                                 *pixel = u32::from_be_bytes([0, from[2], from[1], from[0]]);

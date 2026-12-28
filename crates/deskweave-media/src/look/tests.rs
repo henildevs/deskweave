@@ -336,8 +336,8 @@ async fn an_end_does_not_wait_until_the_answers_have_room() {
 struct Restless(Vec<u8>, u32, Instant);
 
 impl Source for Restless {
-    fn wait(&mut self) -> Result<New, End> {
-        Ok(New::Picture)
+    fn wait(&mut self, _: Option<Duration>) -> Result<Option<New>, End> {
+        Ok(Some(New::Picture))
     }
 
     fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {

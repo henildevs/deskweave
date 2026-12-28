@@ -21,9 +21,9 @@ static TAKEN: AtomicU32 = AtomicU32::new(0);
 struct Busy([u8; 64 * 64 * 4], &'static AtomicU32);
 
 impl Source for Busy {
-    fn wait(&mut self) -> Result<New, End> {
+    fn wait(&mut self, _: Option<Duration>) -> Result<Option<New>, End> {
         thread::sleep(Duration::from_millis(5));
-        Ok(New::Picture)
+        Ok(Some(New::Picture))
     }
 
     fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
@@ -92,11 +92,11 @@ fn one_picture(_: Ends) -> Result<Box<dyn Source>, End> {
     static OTHER: AtomicU32 = AtomicU32::new(0);
     struct One(Busy, bool);
     impl Source for One {
-        fn wait(&mut self) -> Result<New, End> {
+        fn wait(&mut self, _: Option<Duration>) -> Result<Option<New>, End> {
             if std::mem::replace(&mut self.1, true) {
                 thread::sleep(Duration::from_secs(3600));
             }
-            Ok(New::Picture)
+            Ok(Some(New::Picture))
         }
 
         fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
@@ -195,12 +195,12 @@ async fn the_last_size_comes_in_the_end() {
     const WIDTHS: [u16; 8] = [64, 128, 64, 128, 64, 128, 64, 192];
     struct Sizes(usize);
     impl Source for Sizes {
-        fn wait(&mut self) -> Result<New, End> {
+        fn wait(&mut self, _: Option<Duration>) -> Result<Option<New>, End> {
             if self.0 == WIDTHS.len() {
                 thread::sleep(Duration::from_secs(3600));
             }
             self.0 += 1;
-            Ok(New::Picture)
+            Ok(Some(New::Picture))
         }
 
         fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
@@ -255,9 +255,9 @@ async fn what_changes_after_it_was_hidden_is_not_taken() {
     static SLOW: AtomicU32 = AtomicU32::new(0);
     struct Slow(Busy);
     impl Source for Slow {
-        fn wait(&mut self) -> Result<New, End> {
+        fn wait(&mut self, _: Option<Duration>) -> Result<Option<New>, End> {
             thread::sleep(Duration::from_millis(600));
-            Ok(New::Picture)
+            Ok(Some(New::Picture))
         }
 
         fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
@@ -281,8 +281,8 @@ async fn the_pointer_is_told_between_the_pictures() {
     static OTHER: AtomicU32 = AtomicU32::new(0);
     struct Pointing(Busy, u16);
     impl Source for Pointing {
-        fn wait(&mut self) -> Result<New, End> {
-            self.0.wait()
+        fn wait(&mut self, limit: Option<Duration>) -> Result<Option<New>, End> {
+            self.0.wait(limit)
         }
 
         fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
@@ -313,4 +313,32 @@ async fn the_pointer_is_told_between_the_pictures() {
     };
     let end = timeout(Duration::from_secs(5), against(open, view)).await;
     assert_eq!(end.expect("a pointer comes"), End::Closed);
+}
+
+#[test]
+fn the_sentence_does_not_flicker() {
+    let begin = Instant::now();
+    let at = |ms| begin + Duration::from_millis(ms);
+    let mut sentence = Sentence::default();
+    // Only for a moment, twice.
+    for (ms, is_soft) in [
+        (0, true),
+        (900, true),
+        (950, false),
+        (1000, true),
+        (1900, true),
+    ] {
+        assert_eq!(sentence.next(at(ms), is_soft), None, "{ms}");
+    }
+    assert_eq!(sentence.next(at(2000), true), Some(Note::Slow));
+    assert_eq!(sentence.next(at(2100), false), None);
+    assert_eq!(sentence.ends_at(), Some(at(4000)));
+    // Once more, and it still stands there.
+    assert_eq!(sentence.next(at(3900), true), None);
+    assert_eq!(sentence.next(at(6000), true), None);
+    assert_eq!(sentence.next(at(6001), false), Some(Note::Sharp));
+    assert_eq!(
+        (sentence.next(at(6002), false), sentence.ends_at()),
+        (None, None)
+    );
 }

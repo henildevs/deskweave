@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! A made-up screen for tests: `MADE_UP=typing`, `scrolling`, `film` or `still` chooses what moves on it. With `hanging` the view
-//! stops at the first picture. With `MADE_UP_VIEW=<file>` nothing is shown: each picture is compared with the one that was
-//! sent, and the file has a line for each: its number, and how old it was in ms. Whoever is seen writes a line for each picture
+//! A made-up screen for tests: `MADE_UP=typing`, `scrolling`, `film`, `stops` or `still` chooses what moves on it. With `hanging` the
+//! view stops at the first picture. With `MADE_UP_VIEW=<file>` nothing is shown: each picture is compared with the one that was
+//! sent, and the file has a line for each: its number, how old it was in ms, and with a film how many places were not exact. Whoever is seen writes a line for each picture
 //! that is taken.
 
 use std::fs::File;
@@ -26,6 +26,7 @@ const STEP: usize = 24;
 const TURN: usize = 30;
 /// For so long the display of `dark` is off.
 const DARK: Duration = Duration::from_secs(2);
+const FILM: Duration = Duration::from_secs(4);
 
 pub fn main() {
     run(|_| Ok(Box::new(MadeUp::new())), view);
@@ -39,12 +40,15 @@ enum Moves {
     Scrolling,
     /// Thirty times a second a quarter of it, and nothing makes that smaller.
     Film,
+    /// A film that stands still after [`FILM`].
+    Stops,
     Still,
 }
 
 struct MadeUp {
     moves: Moves,
     number: u32,
+    begun: Instant,
     next: Instant,
     has_pointed: bool,
     /// Whether the display is off, the next one last.
@@ -61,6 +65,7 @@ impl MadeUp {
         let moves = match std::env::var("MADE_UP").as_deref() {
             Ok("scrolling") => Moves::Scrolling,
             Ok("film") => Moves::Film,
+            Ok("stops") => Moves::Stops,
             Ok("still") => Moves::Still,
             _ => Moves::Typing,
         };
@@ -75,6 +80,7 @@ impl MadeUp {
         Self {
             moves,
             number: 0,
+            begun: Instant::now(),
             next: Instant::now(),
             has_pointed: false,
             dark: match std::env::var("MADE_UP").as_deref() {
@@ -146,20 +152,30 @@ fn clock() -> u32 {
 }
 
 impl Source for MadeUp {
-    fn wait(&mut self) -> Result<New, End> {
+    fn wait(&mut self, limit: Option<Duration>) -> Result<Option<New>, End> {
         if let Some(is_off) = self.dark.pop() {
             sleep(if is_off { Duration::ZERO } else { DARK });
-            return Ok(New::ScreenOff(is_off));
+            return Ok(Some(New::ScreenOff(is_off)));
         }
         let every = match self.moves {
             _ if self.number == 0 => Duration::ZERO,
             Moves::Typing => Duration::from_millis(100),
-            Moves::Scrolling | Moves::Film => Duration::from_nanos(1_000_000_000 / 30),
+            Moves::Stops if self.begun.elapsed() > FILM => Duration::from_secs(1_000_000),
+            Moves::Scrolling | Moves::Film | Moves::Stops => {
+                Duration::from_nanos(1_000_000_000 / 30)
+            }
             Moves::Still => Duration::from_secs(1_000_000),
         };
-        sleep((self.next + every).saturating_duration_since(Instant::now()));
+        let left = (self.next + every).saturating_duration_since(Instant::now());
+        if let Some(limit) = limit
+            && limit < left
+        {
+            sleep(limit);
+            return Ok(None);
+        }
+        sleep(left);
         self.next = Instant::now();
-        Ok(New::Picture)
+        Ok(Some(New::Picture))
     }
 
     fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
@@ -174,7 +190,7 @@ impl Source for MadeUp {
                 self.pixels.copy_from_slice(page);
                 self.changed = vec![rect(0, 0, WIDTH, HEIGHT)];
             }
-            Moves::Film => {
+            Moves::Film | Moves::Stops => {
                 for y in HEIGHT / 2..HEIGHT {
                     for x in WIDTH / 2..WIDTH {
                         let colour = grain(self.number, x, y).to_le_bytes();
@@ -237,8 +253,8 @@ fn see_nothing(mut view: View, mut file: File) {
                 let picture = decoder.picture().expect("it is there");
                 let number = picture.pixels[0];
                 let age = clock().wrapping_sub(picture.pixels[64]) & 0xff_ffff;
-                check(picture, number);
-                writeln!(file, "{number} {age}").expect("room on the disk");
+                let soft = check(picture, number);
+                writeln!(file, "{number} {age} {soft}").expect("room on the disk");
                 if std::mem::take(&mut is_first) {
                     view.mouth.say(&FromMedia::Drawing);
                 }
@@ -258,20 +274,21 @@ fn see_nothing(mut view: View, mut file: File) {
     sleep(Duration::MAX);
 }
 
-/// Some places of each picture, all over it.
-fn check(picture: &Picture, number: u32) {
+/// Some places of each picture, all over it. Gives how many are not exact with a film, as on a slow way.
+fn check(picture: &Picture, number: u32) -> usize {
     assert_eq!(
         (picture.width, picture.height),
         (WIDTH as u16, HEIGHT as u16)
     );
     let moves = std::env::var("MADE_UP");
     let is = |name| moves.as_deref() == Ok(name);
-    let (is_scrolling, is_film) = (is("scrolling"), is("film"));
+    let (is_scrolling, is_film) = (is("scrolling"), is("film") || is("stops"));
     let rows = if is_scrolling { scrolled(number) } else { 0 };
     if !is_scrolling && !is_film {
         let (x, y) = letter(number);
         assert_eq!(picture.pixels[y * WIDTH + x], 0xff_0000, "letter {number}");
     }
+    let mut soft = 0;
     for place in (WIDTH * 64..WIDTH * HEIGHT).step_by(997) {
         let (x, y) = (place % WIDTH, place / WIDTH);
         let is = picture.pixels[place];
@@ -280,9 +297,14 @@ fn check(picture: &Picture, number: u32) {
         } else {
             text(x, y + rows)
         };
+        if is_film {
+            soft += usize::from(is != should);
+            continue;
+        }
         assert!(
             is == should || (!is_scrolling && is == 0xff_0000),
             "{number}: {x}, {y}"
         );
     }
+    soft
 }

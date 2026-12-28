@@ -89,7 +89,8 @@ impl Real {
 
 #[cfg(any(target_os = "linux", windows))]
 impl Source for Real {
-    fn wait(&mut self) -> Result<New, End> {
+    fn wait(&mut self, limit: Option<Duration>) -> Result<Option<New>, End> {
+        let until = limit.map(|limit| Instant::now() + limit);
         self.screen.want_picture();
         loop {
             sleep(self.next.saturating_duration_since(Instant::now()));
@@ -97,20 +98,25 @@ impl Source for Real {
             let news = self.screen.news().map_err(over)?;
             if news.is_dark != self.is_dark {
                 self.is_dark = news.is_dark;
-                return Ok(New::ScreenOff(news.is_dark));
+                return Ok(Some(New::ScreenOff(news.is_dark)));
             }
             if news.picture {
-                return Ok(New::Picture);
+                return Ok(Some(New::Picture));
             }
             if news.pointer {
-                return Ok(New::Pointer);
+                return Ok(Some(New::Pointer));
+            }
+            let left = until.map(|until| until.saturating_duration_since(Instant::now()));
+            if left.is_some_and(|left| left.is_zero()) {
+                return Ok(None);
             }
             // Some desktops have to be asked whether the display is on again.
+            let limit = news.again.into_iter().chain(left).min();
             #[cfg(windows)]
-            self.screen.wait(news.again);
+            self.screen.wait(limit);
             #[cfg(target_os = "linux")]
             {
-                let limit = news.again.map_or(-1, |time| time.as_millis() as i32 + 1);
+                let limit = limit.map_or(-1, |time| time.as_millis() as i32 + 1);
                 let mut socket = libc::pollfd {
                     fd: self.screen.as_fd().as_raw_fd(),
                     events: libc::POLLIN,

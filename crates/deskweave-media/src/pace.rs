@@ -114,6 +114,11 @@ impl Pace {
         free.then(|| one.clamp(SMALLEST_ROOM, LARGEST_PART))
     }
 
+    /// How long so many bytes would keep the way busy.
+    pub fn takes(&self, bytes: usize) -> Duration {
+        Duration::from_secs_f64(bytes as f64 / self.rate)
+    }
+
     /// Whether the view keeps up, so that a new picture is worth taking.
     pub fn may_begin(&self) -> bool {
         self.pictures.len() < WAITING_PICTURES
