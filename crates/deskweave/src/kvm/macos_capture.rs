@@ -233,9 +233,7 @@ impl EventTap {
                 }
                 // Here, where no callback can run any more: what the system does with the tap after
                 // a callback is not documented.
-                let _alone = listener.port.lock();
-                // SAFETY: the port is alive.
-                unsafe { CFMachPortInvalidate(port.as_concrete_TypeRef()) };
+                listener.end(&port);
             })
             .map_err(|e| {
                 give_up(&tap.port);
@@ -269,6 +267,13 @@ impl EventTap {
 }
 
 impl Listener {
+    /// The thread of the tap, when no callback can run any more.
+    fn end(&self, port: &CFMachPort) {
+        let _alone = self.port.lock();
+        // SAFETY: the port is alive.
+        unsafe { CFMachPortInvalidate(port.as_concrete_TypeRef()) };
+    }
+
     /// From another thread than that of the tap, which may have ended it: then the number of the port may belong to
     /// another one.
     fn turn_off(&self, port: &CFMachPort) {
@@ -909,27 +914,39 @@ mod tests {
         assert!(lost.is_empty(), "{} of {ROUNDS}: {lost:?}", lost.len());
     }
 
-    /// Then both threads that end a tap are due at the same moment, and macOS would crash the program.
+    /// Without the lock macOS ends the program.
     #[test]
-    fn a_program_that_stood_still_ends_its_taps() {
-        let Some((mut capture, rt)) = open() else {
+    fn a_tap_is_not_turned_off_while_it_ends() {
+        let Some((capture, _rt)) = open() else {
             return;
         };
-        let me = std::process::id();
-        for _ in 0..6 {
-            for _ in 0..10 {
-                capture.start().map_err(|e| e.text).expect("start");
-                capture.stop(Edge::Right, 0.5);
-                // It ends the tap.
-                let wait = Duration::from_millis(5);
-                let _ = rt.block_on(async { tokio::time::timeout(wait, capture.next()).await });
-            }
-            let pause = format!("kill -STOP {me}; sleep 1.2; kill -CONT {me}");
-            let done = std::process::Command::new("sh")
-                .args(["-c", &pause])
-                .status();
-            assert!(done.expect("sh").success());
-            std::thread::sleep(Duration::from_millis(100));
+        let listener = Listener {
+            shared: Arc::clone(&capture.shared),
+            is_over: AtomicBool::new(true),
+            port: Mutex::new(()),
+        };
+        let user = (&raw const listener).cast_mut().cast();
+        for round in 0..1000 {
+            let events = Tap::Moves.events();
+            // SAFETY: `listener` lives longer, and no loop has the port, so nobody calls `on_event`.
+            let port = unsafe {
+                let port = CGEventTapCreate(AT_HID, FIRST, ONLY_LOOK, events, on_event, user);
+                assert!(!port.is_null());
+                CFMachPort::wrap_under_create_rule(port)
+            };
+            let (other, listener, go) = (Port(port.clone()), &listener, &AtomicBool::new(false));
+            std::thread::scope(|scope| {
+                scope.spawn(move || {
+                    let other = { other }.0;
+                    while !go.load(Ordering::Acquire) {}
+                    listener.turn_off(&other);
+                });
+                std::thread::sleep(Duration::from_micros(100));
+                go.store(true, Ordering::Release);
+                let begin = Instant::now();
+                while begin.elapsed() < Duration::from_nanos(100) * (round % 40) {}
+                listener.end(&port);
+            });
         }
     }
 
