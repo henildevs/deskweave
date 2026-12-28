@@ -1,6 +1,6 @@
 # What is new in Weave
 
-## Next
+## 0.3.1
 
 **When a computer comes back**
 
