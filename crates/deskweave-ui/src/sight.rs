@@ -382,6 +382,9 @@ mod tests {
         let line = |why| w::why(why).expect("a sentence").1;
         assert!(line("not_allowed").contains("“Its screen”"));
         assert!(line("not_there").contains("“This screen” there"));
+        let title = |why| w::ended(why, "laptop", false, false, None).expect("told").0;
+        assert_eq!(title("forbidden"), "It was turned off here");
+        assert!(title("not_there").ends_with(" does not allow it any more"));
     }
 
     /// Without an icon the app is the sign: closing it asks once, and then ends the picture.
