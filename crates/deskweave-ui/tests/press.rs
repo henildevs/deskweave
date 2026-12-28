@@ -12,9 +12,10 @@ use deskweave_ui::{
 };
 use i_slint_backend_testing::mock_elapsed_time;
 use measure::{Case, Rect, SIZES, contrast, near, open, open_this, words_in};
-use slint::platform::Key;
+use slint::platform::{Key, WindowEvent};
 use slint::{
-    Color, ComponentHandle, LogicalPosition, PhysicalSize, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer,
+    Color, ComponentHandle, LogicalPosition, PhysicalSize, Rgb8Pixel, Rgba8Pixel,
+    SharedPixelBuffer, SharedString,
 };
 use std::{cell::RefCell, collections::HashSet, rc::Rc, time::Duration};
 
@@ -37,7 +38,7 @@ impl Case {
             .iter()
             .map(|e| e.absolute_position())
             .collect();
-        self.any("Pressable")
+        self.on_top("Pressable")
             .iter()
             .filter(|e| !lists.contains(&e.absolute_position()))
             .filter_map(|e| Some((words_in(e)?, Rect::of(e))))
@@ -52,6 +53,10 @@ impl Case {
     }
     fn draw(&self) -> Picture {
         Picture(self.app.window().take_snapshot().unwrap())
+    }
+    /// A question stands over the page, and nothing else can be reached.
+    fn asks(&self) -> bool {
+        !self.view.question.title.is_empty()
     }
     /// What lies below such a window is not found.
     fn scrolls(&self) -> bool {
@@ -194,6 +199,110 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ("map-arrived", &[]),
     ("moved", &[("Undo", "Undo ")]),
     ("forgotten", &[("Undo", "Undo ")]),
+    (
+        "screen",
+        &[
+            ALL,
+            SEND,
+            FOLDER,
+            ("See its screen", "Sight ask"),
+            OPEN,
+            FORGET,
+        ],
+    ),
+    (
+        "screen-asks",
+        &[
+            ALL,
+            ("Cancel", "Sight close 7 mac"),
+            SEND,
+            FOLDER,
+            OPEN,
+            FORGET,
+        ],
+    ),
+    (
+        "screen-question",
+        &[
+            ("Once", "Sight once 7 mac"),
+            ("Always", "Sight always 7 mac"),
+            ("No", "Sight no 7 mac"),
+        ],
+    ),
+    ("screen-seen", &[STOP, ALL, SEND, FOLDER, OPEN, FORGET]),
+    ("screen-seen-map", &[STOP]),
+    (
+        "screen-seen-settings",
+        &[
+            STOP,
+            ALL,
+            ("Change", "Folder "),
+            ("Turn off", "Pause "),
+            ("Quit", "Quit "),
+            ("Done", "Map "),
+            ("Keys and help", "Keys "),
+        ],
+    ),
+    (
+        "screen-seen-pair",
+        &[
+            STOP,
+            BACK,
+            ("Computer", "Look "),
+            ("Phone", "Phone "),
+            ("Back", "Cancel "),
+        ],
+    ),
+    ("screen-sign", &[STOP, ALL, SEND, FOLDER, OPEN, FORGET]),
+    (
+        "screen-leaves",
+        &[("Close it", "Close "), ("Leave it open", "Sight stay")],
+    ),
+    (
+        "screen-looks",
+        &[
+            ALL,
+            ("Close", "Sight close 7 mac"),
+            SEND,
+            FOLDER,
+            OPEN,
+            FORGET,
+        ],
+    ),
+    (
+        "screen-no",
+        &[
+            ALL,
+            SEND,
+            FOLDER,
+            ("See its screen", "Sight ask"),
+            OPEN,
+            FORGET,
+        ],
+    ),
+    (
+        "screen-permission",
+        &[
+            ALL,
+            SEND,
+            FOLDER,
+            ("See its screen", "Sight ask"),
+            OPEN,
+            FORGET,
+        ],
+    ),
+    (
+        "screen-always",
+        &[
+            ALL,
+            SEND,
+            FOLDER,
+            ("See its screen", "Sight ask"),
+            OPEN,
+            ("Ask first", "Sight forget"),
+            FORGET,
+        ],
+    ),
     ("pointer-there", &[]),
     ("driven", &[]),
     ("driven-settings", DRIVEN),
@@ -387,6 +496,7 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
         &[ALL, ("Forget", "ForgetNow mac"), ("Keep it", "Open mac")],
     ),
 ];
+const STOP: (&str, &str) = ("Stop", "Sight stop 7 mac");
 const SETTINGS: &[(&str, &str)] = &[
     ALL,
     ("Change", "Folder "),
@@ -432,7 +542,7 @@ fn every_button_says_what_it_does() {
             found.sort_by(|a, b| a.0.cmp(&b.0));
             let mut expected: Vec<_> = expected.iter().collect();
             expected.sort_by_key(|b| b.0);
-            if c.scrolls() {
+            if c.scrolls() && !c.asks() {
                 let mut left: Vec<_> = found.iter().map(|f| &*f.0).collect();
                 let mut is_there = |word| {
                     left.iter()
@@ -488,12 +598,29 @@ fn every_switch_and_icon_says_what_it_does() {
                 "be-controlled",
                 "swap-control",
             ],
+            _ if c.name.starts_with("screen") => &[
+                "control",
+                "clipboard",
+                "files",
+                "drag",
+                "be-controlled",
+                "screen-show",
+                "screen-look",
+            ],
             _ => &["control", "clipboard", "files", "drag", "be-controlled"],
         };
         let to = |state: &Switch| if *state == Switch::Off { "on" } else { "off" };
         let switches = match c.name {
-            "settings" | "ready-about" | "ready-nobody" | "waits-at-edge" | "ready-asks"
-            | "driven-settings" | "no-panel" | "asked" => ["AtLogin ", "Icon ", "Arrivals "]
+            _ if c.asks() => vec![],
+            "settings"
+            | "screen-seen-settings"
+            | "ready-about"
+            | "ready-nobody"
+            | "waits-at-edge"
+            | "ready-asks"
+            | "driven-settings"
+            | "no-panel"
+            | "asked" => ["AtLogin ", "Icon ", "Arrivals "]
                 .into_iter()
                 .map(String::from)
                 .collect(),
@@ -512,6 +639,7 @@ fn every_switch_and_icon_says_what_it_does() {
         assert_eq!(press_all("Toggle"), switches, "{}", c.what);
         let edit = c.view.can_edit.then_some("Edit ");
         let icons: Vec<&str> = match c.view.page {
+            _ if c.asks() => vec![],
             Page::Pair => vec!["Close "],
             Page::Map => vec!["Add ", "Settings ", "Close "],
             Page::Side if c.w > 740.0 => ["Add ", "Settings "]
@@ -525,11 +653,119 @@ fn every_switch_and_icon_says_what_it_does() {
     });
 }
 
+/// Also when the app is the only sign.
+#[test]
+fn who_sees_this_screen_stays_in_view() {
+    let wheel = |c: &Case, delta_y| {
+        let position = LogicalPosition::new(c.w - 100.0, c.h - 60.0);
+        for _ in 0..30 {
+            let delta_x = 0.0;
+            c.send(WindowEvent::PointerScrolled {
+                position,
+                delta_x,
+                delta_y,
+            });
+            mock_elapsed_time(Duration::from_millis(50));
+        }
+    };
+    for name in [
+        "screen-seen",
+        "screen-sign",
+        "screen-seen-settings",
+        "screen-seen-pair",
+    ] {
+        for size in SIZES {
+            let c = open(name, Theme::Light, size);
+            let stops: Vec<_> = c.buttons().into_iter().filter(|b| b.0 == "Stop").collect();
+            let [(_, stop)] = &stops[..] else {
+                panic!("{}: {} times", c.what, stops.len());
+            };
+            let before = c.draw();
+            wheel(&c, -60.0);
+            let after = c.draw();
+            let dots = |p: &Picture| {
+                let down = stop.y as i32..stop.bottom as i32;
+                let dots =
+                    down.flat_map(|y| (stop.x as i32..stop.right as i32).map(move |x| (x, y)));
+                dots.map(|(x, y)| p.at(x as f32, y as f32))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                dots(&before),
+                dots(&after),
+                "{}: “Stop” is covered or gone",
+                c.what
+            );
+            let hidden = open("screen", Theme::Light, size);
+            assert_ne!(
+                dots(&before),
+                dots(&hidden.draw()),
+                "{}: it is not drawn",
+                c.what
+            );
+        }
+    }
+}
+
+/// Somebody types in a terminal when the question comes up, and the app gets the rest: "ls", Tab, Enter.
+#[test]
+fn typing_answers_no_question() {
+    let after = |millis| mock_elapsed_time(Duration::from_millis(millis));
+    for pause in [150, 400, 700, 900] {
+        let c = open("screen", Theme::Light, HIGH);
+        let (mut known, at) = made_up::situation("screen").unwrap();
+        let (asks, _) = made_up::situation("screen-question").unwrap();
+        c.key("l");
+        known.sight.clone_from(&asks.sight);
+        show(&c.app, view(&known, &at));
+        let tab = || Key::Tab.into();
+        let enter = || Key::Return.into();
+        let keys: [SharedString; 8] = [
+            "s".into(),
+            tab(),
+            enter(),
+            tab(),
+            enter(),
+            " ".into(),
+            tab(),
+            " ".into(),
+        ];
+        for key in keys {
+            after(pause);
+            c.key(key);
+        }
+        assert!(c.heard.take().is_empty(), "{pause} ms between the keys");
+        // A held key repeats, and that is no pause.
+        c.key(Key::Tab);
+        for _ in 0..20 {
+            after(100);
+            c.send(WindowEvent::KeyPressRepeated { text: "x".into() });
+        }
+        c.key(Key::Return);
+        assert!(c.heard.take().is_empty(), "it was held just now");
+    }
+    // Who has read it goes there with Tab, and presses.
+    for (tabs, answer) in ["once", "always", "no"].iter().enumerate() {
+        let c = open("screen-question", Theme::Light, HIGH);
+        for _ in 0..=tabs {
+            c.key(Key::Tab);
+        }
+        after(900);
+        c.key(Key::Return);
+        assert!(c.heard.take().is_empty(), "too soon after Tab");
+        after(1100);
+        c.key(Key::Return);
+        assert_eq!(c.heard.take(), [format!("Sight {answer} 7 mac")]);
+    }
+}
+
 #[test]
 fn escape_goes_back() {
     each(&[(1060, 640), (380, 480)], |c| {
         c.key(Key::Escape);
         let back = match c.view.page {
+            _ if c.name == "screen-question" => vec!["Sight no 7 mac"],
+            _ if c.name == "screen-leaves" => vec!["Sight stay"],
             Page::Map => vec![],
             Page::Side => vec!["Map "],
             Page::Pair => vec!["Cancel "], // counts as "the codes differ", never as a yes
@@ -1550,6 +1786,21 @@ fn buttons_stand_on_the_margin_too() {
             Page::Pair => vec![(&v.left, 0.0, half), (&v.right, half, c.w)],
         };
         let buttons = c.buttons();
+        if c.asks() {
+            // Under its text, in one row, and each as wide as the others.
+            let text = Rect::of(&c.on_top("Words")[0]);
+            let (first, last) = (buttons[0].1, buttons[buttons.len() - 1].1);
+            assert!(
+                near(first.x, text.x) && near(last.right, text.right),
+                "{}",
+                c.what
+            );
+            for (_, r) in &buttons {
+                let wide = near(r.right - r.x, first.right - first.x);
+                assert!(wide && near(r.y, first.y), "{}: {r:?}", c.what);
+            }
+            return;
+        }
         for (part, from, to) in areas {
             let of = |text: &str| {
                 buttons
@@ -1605,7 +1856,7 @@ fn headings_and_buttons_of_both_halves_stand_in_line() {
             if c.view.page != Page::Pair {
                 continue;
             }
-            let above = [BACK.0, &c.view.bar.press.text];
+            let above = [BACK.0, &c.view.bar.press.text, &c.view.sight.press.text];
             let spots = &c.view.right.spots;
             let not_at_the_top = |b: &(String, Rect)| {
                 !above.contains(&&*b.0) && spots.iter().all(|s| s.press.text != b.0)

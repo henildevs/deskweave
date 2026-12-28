@@ -1248,6 +1248,7 @@ fn a_display_that_stands_still_does_not_hold_up_the_rest() {
         answer["result"].clone()
     };
 
+    has_asked_for_the_device(driven);
     desk.b.signal("-STOP");
     // The display gets this one only when it goes on, if at all.
     desk.a.key(KEY_SHIFT, true);
@@ -1303,7 +1304,7 @@ fn what_waits_for_a_display_keeps_its_order() {
         typed.len() >= want.len()
     });
     assert_eq!(typed, want);
-    assert!(desk.b.keys_held().is_empty());
+    wait_until("no key is down", || desk.b.keys_held().is_empty());
     assert_eq!(desk.state(), "driving");
 }
 

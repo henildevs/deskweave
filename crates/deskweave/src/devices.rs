@@ -1000,7 +1000,7 @@ impl Registry {
                             own_keys: true,
                             last_seen: None,
                             follows,
-                            always_sees: false,
+                            always_sees: None,
                         };
                         let number = self.next_link_id; // each is used once
                         self.next_link_id += 1;
@@ -1420,7 +1420,7 @@ impl Registry {
                 entry["ownColour"] = json!(true);
             }
             entry["mac"] = json!(device.is_mac);
-            if device.always_sees {
+            if device.always_sees.is_some() {
                 entry["screenAlways"] = json!(true);
             }
             entry["pairedAt"] = json!(device.paired_at);
@@ -1984,7 +1984,7 @@ mod tests {
             own_keys: true,
             last_seen: None,
             follows: false,
-            always_sees: false,
+            always_sees: None,
         };
         trust.keep(device).wait().expect("save");
         let mut registry = Registry::new(trust, &ours.expect("identity"), Rc::default());

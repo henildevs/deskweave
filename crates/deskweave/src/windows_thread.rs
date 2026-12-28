@@ -600,4 +600,58 @@ mod tests {
             }
         }
     }
+
+    /// "Stop showing it" has a number above 16 bits. Here the real menu opens, and the keys choose in it.
+    #[cfg(feature = "screen")]
+    #[tokio::test]
+    async fn the_menu_gives_back_a_large_number() {
+        use crate::icon_view::{Looker, View, stop_showing};
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_RETURN};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, WM_KEYDOWN};
+
+        const LIMIT: Duration = Duration::from_secs(20);
+        let view = View {
+            seen_by: Some(Looker {
+                device: "b".repeat(32),
+                name: "MacBook".to_owned(),
+                since: None,
+            }),
+            ..View::default()
+        };
+        let items = view.menu();
+        let id = stop_showing(&"b".repeat(32));
+        assert!(id > 0xffff);
+        let can = items.iter().filter(|item| !item.label.is_empty());
+        let steps = can.take_while(|item| item.id != id).count() + 1;
+        let (window, mut news) = Window::open(LIMIT).await.expect("a window");
+        window.show(Look {
+            items,
+            ..Look::default()
+        });
+        let post = |message, wparam: usize, lparam: u32| {
+            // SAFETY: Only numbers go over.
+            unsafe { PostMessageW(window.window as HWND, message, wparam, lparam as LPARAM) };
+        };
+        let chosen = async {
+            post(ICON, 300 | 300 << 16, WM_CONTEXTMENU);
+            let class = wide("#32768");
+            // SAFETY: The name of the class ends with a zero.
+            while unsafe { FindWindowW(class.as_ptr(), null()) }.is_null() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            for _ in 0..steps {
+                post(WM_KEYDOWN, VK_DOWN.into(), 0);
+            }
+            post(WM_KEYDOWN, VK_RETURN.into(), 0);
+            loop {
+                match news.recv().await {
+                    Some(News::Chosen(id)) => return Some(id),
+                    None => return None,
+                    _ => {}
+                }
+            }
+        };
+        let chosen = tokio::time::timeout(LIMIT, chosen).await;
+        assert_eq!(chosen, Ok(Some(id)));
+    }
 }

@@ -143,8 +143,9 @@ jobs:
       # Not in `full` yet, so no other job on Linux has it.
       - run: cargo test -p deskweave --locked --features screen --lib --test screen --test allow --test features --test watch
       - run: DESKWEAVE_TEST_KVM=x11 xvfb-run -a cargo test -p deskweave --locked --features screen --test icon --test kvm -- sees_this_screen cannot_answer_it
+      # Those that look at the view need the libraries of a desktop, so they are in `linux-tests`.
       - run: cargo test -p deskweave-media --locked
-      - run: cargo test -p deskweave-media --locked --test session -- --ignored
+      - run: cargo test -p deskweave-media --locked --test session -- --ignored nothing_stands_still
       - run: cargo build -p deskweave --release --locked --no-default-features
       - run: cargo build -p deskweave-media --release --locked
       - run: scripts/budget.sh target/release minimal
@@ -215,6 +216,9 @@ jobs:
           diff -r -x README.md vendor/icu_segmenter_data "$(dirname "$built")"
       - run: cargo build --release --locked
         if: runner.os == 'Linux'
+      # The service with the screens, in a debug build: only that one takes a made-up program for the picture.
+      - run: cargo build -p deskweave --features screen --profile drawn --locked
+        if: runner.os == 'Linux'
       # The pictures are the same on both systems, to the last byte. So only one writes them.
       - run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
@@ -224,7 +228,7 @@ jobs:
           cargo test -p deskweave-ui --profile drawn --locked
         env:
           # On Linux two windows with a daemon each connect, and use everything.
-          DESKWEAVED: ${{ github.workspace }}/target/release/deskweaved
+          DESKWEAVED: ${{ github.workspace }}/target/drawn/deskweaved
       - name: Upload the pictures of every situation
         if: runner.os == 'Linux' && (success() || failure())
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -384,12 +388,12 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: /tmp/apt-cache-linux
-          key: ubuntu-24.04-apt-v2-xvfb-xclip-sway-labwc-wl-clipboard-xdotool-x11utils-xserverutils-xterm-dbus-wlrrandr-swaylock
+          key: ubuntu-24.04-apt-v3-xvfb-xclip-sway-labwc-wl-clipboard-xdotool-x11utils-xserverutils-xterm-dbus-wlrrandr-swaylock-xkbcommon-xcursor-xi
       - name: Install clipboard and KVM test packages
         run: |
           sudo rm -f /var/lib/man-db/auto-update
           mkdir -p /tmp/apt-cache-linux/partial
-          PKGS="xvfb xclip sway labwc wl-clipboard xdotool x11-utils x11-xserver-utils xterm dbus-daemon wlr-randr swaylock"
+          PKGS="xvfb xclip sway labwc wl-clipboard xdotool x11-utils x11-xserver-utils xterm dbus-daemon wlr-randr swaylock libxkbcommon-x11-0 libxcursor1 libxi6"
           if [[ "${{ steps.apt-cache.outputs.cache-hit }}" != "true" ]]; then
             sudo apt-get update -o Acquire::Retries=3
             sudo apt-get install -y --download-only --no-install-recommends \
@@ -411,8 +415,9 @@ jobs:
         run: |
           cargo test -p deskweave --test clipboard --test kvm --test kvm_capture --test icon --locked --no-run 2>&1 |
             sed -n 's|.*Executable tests/\([a-z_]*\)\.rs (\(.*\))|\2 target/debug/\1|p' | xargs -L 1 cp
-          cargo test -p deskweave-media --lib --locked --no-run 2>&1 |
-            sed -n 's|.*Executable unittests src/lib.rs (\(.*\))|\1 target/debug/deskweave_media|p' | xargs -L 1 cp
+          cargo test -p deskweave-media --lib --test session --locked --no-run 2>&1 |
+            sed -n 's|.*Executable unittests src/lib.rs (\(.*\))|\1 target/debug/deskweave_media|p
+              s|.*Executable tests/session.rs (\(.*\))|\1 target/debug/session|p' | xargs -L 1 cp
       - if: fromJSON(needs.plan.outputs.todo)['sway-newest'] || fromJSON(needs.plan.outputs.todo)['x11-lockers']
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -420,7 +425,9 @@ jobs:
           path: |
             target/debug/deskweaved
             target/debug/deskweave
+            target/debug/deskweave-media
             target/debug/deskweave_media
+            target/debug/session
             target/debug/clipboard
             target/debug/kvm
             target/debug/kvm_capture
@@ -561,7 +568,7 @@ jobs:
           DESKWEAVE_TEST_ICON=macos cargo test --test mac_icon --locked menu_bar -- --nocapture --test-threads=1 || failed=1
           exit "$failed"
       - run: cargo test --lib --locked --features screen screen
-      - run: cargo test -p deskweave-media --locked
+      - run: DESKWEAVE_TEST_SCREEN=macos cargo test -p deskweave-media --locked
       # The last test, as nothing unlocks the Mac again.
       - run: DESKWEAVE_TEST_LOCK=macos cargo test --test kvm --locked when_a_mac_locks -- --nocapture
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -667,6 +674,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ./scripts/windows-tests.ps1 "$env:WINDOWS_FEATURES,screen"
       - run: cargo test -p deskweave-media --locked
+        env:
+          DESKWEAVE_TEST_SCREEN: windows
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: rust-toolchain.toml

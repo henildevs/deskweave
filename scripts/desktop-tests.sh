@@ -24,7 +24,7 @@ unset DISPLAY WAYLAND_DISPLAY SWAYSOCK DBUS_SESSION_BUS_ADDRESS XDG_SESSION_TYPE
 desktop_test=(cargo test -p deskweave --locked)
 one_at_a_time=(-- --nocapture --test-threads=1)
 cargo test -p deskweave --test clipboard --test kvm --test kvm_capture --test icon --locked --no-run
-cargo test -p deskweave-media --lib --locked --no-run
+cargo test -p deskweave-media --lib --test session --locked --no-run
 
 printf 'xwayland disable\noutput * resolution 640x480\n' > "${OUT}/sway.conf"
 XDG_RUNTIME_DIR="$OUT" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 \
@@ -70,6 +70,7 @@ group drag-pop-up-x11 env DESKWEAVE_TEST_KVM=x11 \
 # Each of these tests starts its own two displays, so they do not have to wait for each other.
 group kvm-capture-x11 env DESKWEAVE_TEST_KVM=x11 \
   "${desktop_test[@]}" --test kvm_capture -- --nocapture --test-threads=4
+capture=$!
 group screen-x11 env DESKWEAVE_TEST_SCREEN=x11 cargo test -p deskweave-media --lib --locked -- --nocapture
 group screen-sway env DESKWEAVE_TEST_SCREEN=wayland \
   cargo test -p deskweave-media --lib --locked capture::wayland -- --nocapture --test-threads=3
@@ -82,6 +83,12 @@ group wayland env XDG_RUNTIME_DIR="$OUT" WAYLAND_DISPLAY="$WL_SOCK" SWAYSOCK="$S
 group kvm-sway env DESKWEAVE_TEST_KVM=wayland "${desktop_test[@]}" --test kvm sway_ "${one_at_a_time[@]}"
 group kvm-labwc env PATH="${OUT}/labwc:$PATH" DESKWEAVE_TEST_KVM=wayland \
   "${desktop_test[@]}" --test kvm sway_ "${one_at_a_time[@]}" --skip two_screens --skip the_right_screen
+
+# What the view really shows. The other tests of `session` need no display and are in the job `minimal`.
+# Beside all groups one look at the display took up to 0.7 s. So these begin when only the longest ones are left.
+wait "$capture" || true  # its result is read again below
+group view-x11 env DESKWEAVE_TEST_SCREEN=x11 cargo test -p deskweave-media --test session --locked -- --nocapture on_x11:: real::
+group view-sway env DESKWEAVE_TEST_SCREEN=wayland cargo test -p deskweave-media --test session --locked real:: -- --nocapture
 
 failed=0
 for i in "${!pids[@]}"; do

@@ -21,9 +21,9 @@ static TAKEN: AtomicU32 = AtomicU32::new(0);
 struct Busy([u8; 64 * 64 * 4], &'static AtomicU32);
 
 impl Source for Busy {
-    fn wait(&mut self) -> Result<(), End> {
+    fn wait(&mut self) -> Result<New, End> {
         thread::sleep(Duration::from_millis(5));
-        Ok(())
+        Ok(New::Picture)
     }
 
     fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
@@ -45,6 +45,15 @@ async fn against<F: Future<Output = ()>>(
     open: Open,
     view: impl FnOnce(SendStream, Connection) -> F,
 ) -> End {
+    seen_by(true, open, view).await
+}
+
+/// `seen`: whether anybody can see the view when it begins.
+async fn seen_by<F: Future<Output = ()>>(
+    seen: bool,
+    open: Open,
+    view: impl FnOnce(SendStream, Connection) -> F,
+) -> End {
     let free = || UdpSocket::bind("127.0.0.1:0").expect("a socket");
     let (socket, theirs) = (free(), free());
     let (mine, other) = (Mine::new().expect("a key"), Mine::new().expect("a key"));
@@ -58,7 +67,7 @@ async fn against<F: Future<Output = ()>>(
     let mouth = Box::leak(Box::new(Mouth::to(tempfile::tempfile().expect("a file"))));
     let session = session(socket, mine, orders, mouth, open);
     let mut attack = pin!(async {
-        let (way, stream) = answer(theirs, &other, to_show, true)
+        let (way, stream) = answer(theirs, &other, to_show, seen)
             .await
             .expect("the right key");
         view(stream, way.connection.clone()).await;
@@ -74,20 +83,20 @@ async fn against<F: Future<Output = ()>>(
     end.expect("it ends")
 }
 
-fn busy() -> Result<Box<dyn Source>, End> {
+fn busy(_: Ends) -> Result<Box<dyn Source>, End> {
     Ok(Box::new(Busy([0; 64 * 64 * 4], &TAKEN)))
 }
 
 /// So the numbers that a view can confirm do not depend on the moment.
-fn one_picture() -> Result<Box<dyn Source>, End> {
+fn one_picture(_: Ends) -> Result<Box<dyn Source>, End> {
     static OTHER: AtomicU32 = AtomicU32::new(0);
     struct One(Busy, bool);
     impl Source for One {
-        fn wait(&mut self) -> Result<(), End> {
+        fn wait(&mut self) -> Result<New, End> {
             if std::mem::replace(&mut self.1, true) {
                 thread::sleep(Duration::from_secs(3600));
             }
-            Ok(())
+            Ok(New::Picture)
         }
 
         fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
@@ -174,7 +183,7 @@ async fn the_reason_of_the_screen_goes_to_both() {
             heard.set(Some(End::from_show(said.error_code.into())));
         }
     };
-    let end = against(|| Err(End::NothingToShow), view).await;
+    let end = against(|_| Err(End::NothingToShow), view).await;
     assert_eq!(end, End::NothingToShow);
     assert_eq!(heard.get(), Some(End::NothingToShow));
 }
@@ -186,12 +195,12 @@ async fn the_last_size_comes_in_the_end() {
     const WIDTHS: [u16; 8] = [64, 128, 64, 128, 64, 128, 64, 192];
     struct Sizes(usize);
     impl Source for Sizes {
-        fn wait(&mut self) -> Result<(), End> {
+        fn wait(&mut self) -> Result<New, End> {
             if self.0 == WIDTHS.len() {
                 thread::sleep(Duration::from_secs(3600));
             }
             self.0 += 1;
-            Ok(())
+            Ok(New::Picture)
         }
 
         fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
@@ -216,7 +225,92 @@ async fn the_last_size_comes_in_the_end() {
         }
         connection.close(End::Closed.number().into(), b"");
     };
-    let open = || Ok(Box::new(Sizes(0)) as Box<dyn Source>);
+    let open = |_| Ok(Box::new(Sizes(0)) as Box<dyn Source>);
     let end = timeout(Duration::from_secs(10), against(open, view));
     assert_eq!(end.await.expect("the last size"), End::Closed);
+}
+
+/// The computer is locked, say, while the thread that takes the pictures waits for the view, as nobody can see that.
+#[tokio::test]
+async fn the_screen_can_end_it_at_any_time() {
+    let open = |ends: Ends| {
+        thread::spawn(move || {
+            thread::sleep(Duration::from_secs(1));
+            ends(End::Permission);
+            ends(End::Broken);
+        });
+        static OTHER: AtomicU32 = AtomicU32::new(0);
+        Ok(Box::new(Busy([0; 64 * 64 * 4], &OTHER)) as Box<dyn Source>)
+    };
+    let view = async |_stream: SendStream, connection: Connection| {
+        let _ = connection.closed().await;
+    };
+    let end = timeout(Duration::from_secs(3), seen_by(false, open, view)).await;
+    assert_eq!(end.expect("at once"), End::Permission);
+}
+
+/// Something changes only after the view was hidden.
+#[tokio::test]
+async fn what_changes_after_it_was_hidden_is_not_taken() {
+    static SLOW: AtomicU32 = AtomicU32::new(0);
+    struct Slow(Busy);
+    impl Source for Slow {
+        fn wait(&mut self) -> Result<New, End> {
+            thread::sleep(Duration::from_millis(600));
+            Ok(New::Picture)
+        }
+
+        fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
+            self.0.grab()
+        }
+    }
+    let open = |_| Ok(Box::new(Slow(Busy([0; 64 * 64 * 4], &SLOW))) as Box<dyn Source>);
+    let view = async |mut stream: SendStream, connection: Connection| {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let _ = stream.write_all(&FromView::Seen(false).write()).await;
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        connection.close(End::Closed.number().into(), b"");
+    };
+    assert_eq!(against(open, view).await, End::Closed);
+    assert_eq!(SLOW.load(Ordering::Relaxed), 0);
+}
+
+/// There is always another picture, so the pointer is never the only thing that is new.
+#[tokio::test]
+async fn the_pointer_is_told_between_the_pictures() {
+    static OTHER: AtomicU32 = AtomicU32::new(0);
+    struct Pointing(Busy, u16);
+    impl Source for Pointing {
+        fn wait(&mut self) -> Result<New, End> {
+            self.0.wait()
+        }
+
+        fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
+            self.0.grab()
+        }
+
+        fn pointer(&mut self) -> Result<Vec<Pointer>, End> {
+            self.1 += 1;
+            Ok(vec![Pointer::Place(Some((self.1, 0)))])
+        }
+    }
+    let open = |_| {
+        let busy = Busy([0; 64 * 64 * 4], &OTHER);
+        Ok(Box::new(Pointing(busy, 0)) as Box<dyn Source>)
+    };
+    let place = Pointer::Place(Some((1, 0))).write();
+    let view = async |_stream: SendStream, connection: Connection| {
+        // One stream is that of the picture, the other one lasts and has the pointer.
+        let mut firsts = Vec::new();
+        for _ in 0..2 {
+            let mut stream = connection.accept_uni().await.expect("a stream");
+            let mut first = vec![0; place.len()];
+            stream.read_exact(&mut first).await.expect("its beginning");
+            firsts.push((first, stream));
+        }
+        assert!(firsts.iter().any(|(first, _)| *first == place));
+        connection.close(End::Closed.number().into(), b"");
+    };
+    let end = timeout(Duration::from_secs(5), against(open, view)).await;
+    assert_eq!(end.expect("a pointer comes"), End::Closed);
 }

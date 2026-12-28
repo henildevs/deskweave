@@ -2,7 +2,8 @@
 
 //! A made-up screen for tests: `MADE_UP=typing`, `scrolling`, `film` or `still` chooses what moves on it. With `hanging` the view
 //! stops at the first picture. With `MADE_UP_VIEW=<file>` nothing is shown: each picture is compared with the one that was
-//! sent, and the file has a line for each: its number, and how old it was in ms.
+//! sent, and the file has a line for each: its number, and how old it was in ms. Whoever is seen writes a line for each picture
+//! that is taken.
 
 use std::fs::File;
 use std::io::Write;
@@ -11,9 +12,10 @@ use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use deskweave_core::screen_line::FromMedia;
+use deskweave_media::capture::Shape;
 use deskweave_media::look::{News, Say};
-use deskweave_media::message::FromView;
-use deskweave_media::show::Source;
+use deskweave_media::message::{FromView, Pointer};
+use deskweave_media::show::{New, Source};
 use deskweave_media::tiles::{Decoder, Frame, Picture, Rect};
 use deskweave_media::{End, View, run};
 
@@ -22,9 +24,11 @@ const HEIGHT: usize = 1080;
 /// So many rows it scrolls each time, and after so many times it begins anew.
 const STEP: usize = 24;
 const TURN: usize = 30;
+/// For so long the display of `dark` is off.
+const DARK: Duration = Duration::from_secs(2);
 
 pub fn main() {
-    run(|| Ok(Box::new(MadeUp::new())), view);
+    run(|_| Ok(Box::new(MadeUp::new())), view);
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -42,10 +46,14 @@ struct MadeUp {
     moves: Moves,
     number: u32,
     next: Instant,
+    has_pointed: bool,
+    /// Whether the display is off, the next one last.
+    dark: Vec<bool>,
     /// All that comes along while it scrolls.
     page: Vec<u8>,
     pixels: Vec<u8>,
     changed: Vec<Rect>,
+    taken: Option<File>,
 }
 
 impl MadeUp {
@@ -68,9 +76,15 @@ impl MadeUp {
             moves,
             number: 0,
             next: Instant::now(),
+            has_pointed: false,
+            dark: match std::env::var("MADE_UP").as_deref() {
+                Ok("dark") => vec![false, true],
+                _ => Vec::new(),
+            },
             pixels: page[..WIDTH * HEIGHT * 4].to_vec(),
             page,
             changed: vec![rect(0, 0, WIDTH, HEIGHT)],
+            taken: std::env::var_os("MADE_UP_VIEW").map(|file| File::create(file).expect("a file")),
         }
     }
 
@@ -132,7 +146,11 @@ fn clock() -> u32 {
 }
 
 impl Source for MadeUp {
-    fn wait(&mut self) -> Result<(), End> {
+    fn wait(&mut self) -> Result<New, End> {
+        if let Some(is_off) = self.dark.pop() {
+            sleep(if is_off { Duration::ZERO } else { DARK });
+            return Ok(New::ScreenOff(is_off));
+        }
         let every = match self.moves {
             _ if self.number == 0 => Duration::ZERO,
             Moves::Typing => Duration::from_millis(100),
@@ -141,11 +159,14 @@ impl Source for MadeUp {
         };
         sleep((self.next + every).saturating_duration_since(Instant::now()));
         self.next = Instant::now();
-        Ok(())
+        Ok(New::Picture)
     }
 
     fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
         self.number += 1;
+        if let Some(file) = &mut self.taken {
+            writeln!(file, "{}", self.number).expect("room on the disk");
+        }
         match self.moves {
             Moves::Scrolling => {
                 let start = scrolled(self.number) * WIDTH * 4;
@@ -173,11 +194,27 @@ impl Source for MadeUp {
         let frame = Frame::new(WIDTH as u16, HEIGHT as u16, 120, WIDTH * 4, &self.pixels);
         Ok((frame.expect("it fits"), &self.changed))
     }
+
+    fn pointer(&mut self) -> Result<Vec<Pointer>, End> {
+        if std::mem::replace(&mut self.has_pointed, true) {
+            return Ok(Vec::new());
+        }
+        let shape = Shape {
+            width: 2,
+            height: 1,
+            hot_x: 1,
+            hot_y: 0,
+            pixels: vec![0xff00_0000, 0x8080_8080],
+        };
+        Ok(vec![Pointer::Shape(shape), Pointer::Place(Some((3, 4)))])
+    }
 }
 
 fn view(view: View) {
-    let file = std::env::var_os("MADE_UP_VIEW").expect("a file");
-    see_nothing(view, File::create(file).expect("a file"));
+    match std::env::var_os("MADE_UP_VIEW") {
+        Some(file) => see_nothing(view, File::create(file).expect("a file")),
+        None => deskweave_media::view(view),
+    }
 }
 
 fn see_nothing(mut view: View, mut file: File) {
@@ -211,6 +248,9 @@ fn see_nothing(mut view: View, mut file: File) {
             }
             News::Quiet(is) => writeln!(file, "quiet {is}").expect("room on the disk"),
             News::Note(note) => writeln!(file, "{note:?}").expect("room on the disk"),
+            News::Pointer(new, _room) => {
+                writeln!(file, "{new:?}").expect("room on the disk");
+            }
             News::Connected => {}
         }
     }
