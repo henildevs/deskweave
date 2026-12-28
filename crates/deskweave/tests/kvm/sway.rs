@@ -673,6 +673,12 @@ impl Desk {
         std::thread::sleep(Duration::from_millis(2));
     }
 
+    /// Until a push there is over, and the strips are closed.
+    fn leave_the_edge(&self) {
+        self.move_to(900, 300);
+        std::thread::sleep(Duration::from_millis(1200));
+    }
+
     fn move_to(&self, x: u32, y: u32) {
         self.mouse
             .motion_absolute(0, x, y, self.size.0, self.size.1);
@@ -1770,9 +1776,7 @@ fn sway_two_edges_can_be_clicked_and_lead_somewhere_afterwards() {
             ("corner", &[(1279, 0)][..]),
             ("one after the other", &[(1279, 300), (600, 0)]),
         ] {
-            desk.move_to(900, 300);
-            // A push here is over by then, and the strips are closed.
-            std::thread::sleep(Duration::from_millis(1200));
+            desk.leave_the_edge();
             for (x, y) in places {
                 desk.move_to(*x, *y);
                 desk.log.lock().expect("log").clear();
@@ -1805,9 +1809,7 @@ fn sway_two_buttons_at_an_edge_are_both_let_go() {
             (1, 150, 50),
             (1, 300, 50),
         ] {
-            desk.move_to(900, 300);
-            // A push here is over by then, and the strip is closed.
-            std::thread::sleep(Duration::from_millis(1200));
+            desk.leave_the_edge();
             desk.move_to(1279, 300);
             desk.log.lock().expect("log").clear();
             time += 10_000;
@@ -1882,9 +1884,7 @@ fn sway_a_button_that_is_up_again_does_not_stay_pressed() {
             ),
         ] {
             let what = format!("{what}, round {round}");
-            desk.move_to(900, 300);
-            // A push here is over by then, and the strip is closed.
-            std::thread::sleep(Duration::from_millis(1200));
+            desk.leave_the_edge();
             desk.move_to(1279, 300);
             desk.status();
             desk.log.lock().expect("log").clear();

@@ -83,7 +83,16 @@ function Invoke-Program($file, $options, $seconds = 60) {
     if (!$process.WaitForExit($seconds * 1000)) { $process.Kill(); throw "$file $options does not end" }
     $process.ExitCode
 }
-function Get-Ours { Get-Process deskweaved, deskweave-ui, deskweave -ErrorAction Ignore | Where-Object Path -like "$place\*" }
+function Get-Ours { Get-Process deskweaved, deskweave-ui, deskweave, deskweave-media -ErrorAction Ignore | Where-Object Path -like "$place\*" }
+# A program of a build for trying, which the installers here do not have. This one only shows a window, and lives two
+# seconds longer than that: so the installer has to wait for its end.
+function Start-Media {
+    $source = "$folder\media.cs"
+    'class Media { static void Main() { System.Windows.Forms.Application.Run(new System.Windows.Forms.Form()); System.Threading.Thread.Sleep(2000); } }' | Set-Content $source
+    & "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe "/out:$place\deskweave-media.exe" $source | Out-Host
+    $null = Start-Process "$place\deskweave-media.exe"
+    $null = Wait-Until 'the program for trying' { [long](Get-Ours | Where-Object Name -eq deskweave-media).MainWindowHandle }
+}
 # The content of all files, and what Windows knows.
 function Get-State($folder) {
     (Get-ChildItem -Recurse -File $folder -ErrorAction Ignore | Get-FileHash | ForEach-Object { "$($_.Path) $($_.Hash)" }) -join "`n"
@@ -235,7 +244,10 @@ try {
             Assert-Installed $oldVersion
         }
         Press $page ([Win]::GetDlgItem($page, 2)) # Cancel
-        if (!$installer.WaitForExit(5000)) { throw 'it does not close' }
+        # Ours is done when the page is empty. Then Windows itself moves the focus away, and starts its text input for that if nothing
+        # has used it on this computer yet: on a fresh one this can take seconds. The next times it is there already.
+        $null = Wait-Until 'its page goes' { [Win]::Text($page) -notmatch 'takes the place' } 5
+        $null = Wait-Until 'it closes' { $installer.HasExited } $(if ($look -eq 'light') { 60 } else { 5 })
 
         $null = Start-Process "$place\uninstall.exe"
         $page = Get-Page
@@ -274,6 +286,7 @@ try {
     if (($before -split "`n").Count -lt 4) { throw 'too few settings' }
     if ((Get-Ours).Count -ne 2) { throw "these run: $(Get-Ours)" }
     $was = (Get-FileHash "$place\*.exe").Hash
+    Start-Media
     Install $New
     Assert-Installed $newVersion
     if ((Get-FileHash "$place\*.exe").Hash | Where-Object { $_ -in $was }) { throw 'an old program is still there' }
@@ -385,6 +398,7 @@ try {
     if ((Get-State $place) -ne $state) { throw 'it was removed by half' }
     Assert-Listed $newVersion
     $null = Start-Weave
+    Start-Media
     Remove-Weave
     if ((Get-ChildItem $place).Name -ne 'mine.txt') { throw "left: $((Get-ChildItem $place).Name)" }
     foreach ($gone in $key, $link) { if (Test-Path $gone) { throw "$gone is still there" } }

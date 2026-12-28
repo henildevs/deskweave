@@ -147,6 +147,18 @@ fn refresh_returns_number_of_targets() {
     );
 }
 
+/// A daemon that also listens to mDNS, at this port.
+#[cfg(feature = "mdns")]
+fn in_mdns() -> (DaemonOptions, u16) {
+    let port = free_udp_port();
+    let options = DaemonOptions {
+        mdns: true,
+        mdns_port: Some(port),
+        ..DaemonOptions::default()
+    };
+    (options, port)
+}
+
 /// A daemon, and a device that it hears about.
 struct Pair {
     daemon: DaemonGuard,
@@ -163,12 +175,7 @@ impl Pair {
     /// Also with the port for mDNS answers.
     #[cfg(feature = "mdns")]
     fn with_mdns(id: char) -> (Self, u16) {
-        let port = free_udp_port();
-        let options = DaemonOptions {
-            mdns: true,
-            mdns_port: Some(port),
-            ..DaemonOptions::default()
-        };
+        let (options, port) = in_mdns();
         (Self::start(id, options), port)
     }
 
@@ -525,12 +532,8 @@ fn an_old_call_that_fails_does_not_open_the_way_for_a_crossed_one() {
 #[cfg(feature = "mdns")]
 #[test]
 fn announcements_cannot_make_us_flood_an_address_with_calls() {
-    let mdns_port = free_udp_port();
-    let _daemon = DaemonGuard::start(DaemonOptions {
-        mdns: true,
-        mdns_port: Some(mdns_port),
-        ..DaemonOptions::default()
-    });
+    let (options, mdns_port) = in_mdns();
+    let _daemon = DaemonGuard::start(options);
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     listener.set_nonblocking(true).expect("nonblocking");
     let port = listener.local_addr().expect("address").port();
@@ -777,8 +780,7 @@ fn known_device(id: char) -> (Pair, TcpListener, Own) {
 /// It announces a port that does not answer. Two calls in a second go to the right one: if those that wait took all places,
 /// it would be four in nine seconds.
 fn is_called_all_the_time(there: &TcpListener, announce: impl Fn(u16)) {
-    let silent = TcpListener::bind("127.0.0.1:0").expect("bind");
-    let port = silent.local_addr().expect("address").port();
+    let (_silent, port) = silent_port();
     let mut calls = 0;
     common::wait_for("twelve calls", Duration::from_secs(12), || {
         announce(port);
@@ -801,12 +803,7 @@ fn a_paired_device_is_also_called_where_it_took_the_last_call() {
 #[cfg(feature = "mdns")]
 #[test]
 fn a_paired_device_in_mdns_is_also_called_where_it_took_the_last_call() {
-    let mdns_port = free_udp_port();
-    let options = DaemonOptions {
-        mdns: true,
-        mdns_port: Some(mdns_port),
-        ..DaemonOptions::default()
-    };
+    let (options, mdns_port) = in_mdns();
     let (pair, devices) = known_devices(&['z'], options);
     let udp = UdpSocket::bind("127.0.0.1:0").expect("bind");
     is_called_all_the_time(&devices[0].0, |port| {
@@ -928,12 +925,7 @@ fn announce_made_up(mdns_port: u16, port: u16) {
 #[cfg(feature = "mdns")]
 #[test]
 fn a_second_call_needs_a_place_too() {
-    let mdns_port = free_udp_port();
-    let options = DaemonOptions {
-        mdns: true,
-        mdns_port: Some(mdns_port),
-        ..DaemonOptions::default()
-    };
+    let (options, mdns_port) = in_mdns();
     let (pair, _devices) = known_devices(&['0'], options);
     let its = pair.announce();
     let _first = Pair::answer(&its);
@@ -950,12 +942,7 @@ fn a_second_call_needs_a_place_too() {
 #[cfg(feature = "mdns")]
 #[test]
 fn a_second_call_keeps_its_place() {
-    let mdns_port = free_udp_port();
-    let options = DaemonOptions {
-        mdns: true,
-        mdns_port: Some(mdns_port),
-        ..DaemonOptions::default()
-    };
+    let (options, mdns_port) = in_mdns();
     let (pair, _devices) = known_devices(&['0'], options);
     let its = pair.announce();
     let _calls = [Pair::answer(&its), Pair::answer(&its)];
