@@ -297,7 +297,7 @@ async fn hear(
         } else {
             match tokio::time::timeout_at(until, read_from_view(connection, view)).await {
                 Ok(said) => said,
-                Err(_) => return End::Closed,
+                Err(_) => return End::Hidden,
             }
         };
         let said = match said {

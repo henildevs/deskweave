@@ -15,7 +15,7 @@ pub const MAX_LINE: usize = 1024 * 1024;
 /// The highest version of the messages between the two ends that this Weave knows.
 pub const VERSION: u32 = 1;
 /// Why it is over, as the program says it, and as one computer tells the other.
-pub const ENDS: [&str; 10] = [
+pub const ENDS: [&str; 12] = [
     "closed",
     "stopped",
     "silent",
@@ -26,22 +26,17 @@ pub const ENDS: [&str; 10] = [
     "broken",
     "version",
     "locked",
-];
-/// Why there is no picture: what who is seen says before a yes, next to [`ENDS`].
-pub const NOES: [&str; 7] = [
-    "no",
-    "no_answer",
-    "busy",
-    "locked",
-    "off",
-    "no_sign",
+    "hidden",
     "no_view",
 ];
+/// Why there is no picture: what who is seen says before a yes, next to [`ENDS`].
+pub const NOES: [&str; 6] = ["no", "no_answer", "busy", "locked", "off", "no_sign"];
 /// Why it is over without a word of the other computer: `Screen::why_lost`.
 pub const LOST: [&str; 5] = ["unpaired", "paused", "forbidden", "not_there", "lost"];
 /// What the view says. The app has the letters, so it draws each of them.
-pub const WORDS: [&str; 10] = [
+pub const WORDS: [&str; 11] = [
     "name",
+    "more",
     "looking",
     "close",
     "silent",
@@ -306,9 +301,9 @@ mod tests {
             .map(|name| ((*name).to_owned(), word(5, 2, 6)))
             .collect();
         assert!(are_whole(&words));
-        words.insert("more".to_owned(), word(5, 2, 6));
+        words.insert("other".to_owned(), word(5, 2, 6));
         assert!(!are_whole(&words));
-        words.remove("more");
+        words.remove("other");
         words.remove("name");
         assert!(!are_whole(&words));
     }

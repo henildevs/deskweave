@@ -15,6 +15,10 @@ const MOST: f32 = 352.0;
 /// How large it is. A name of 15 capital letters, as Windows gives them, only has room if it is a little smaller.
 const LARGE: [f32; 3] = [1.0, 0.93, 0.86];
 
+/// For a screen above 200 % the view makes the words larger itself. Drawn here, a card would have no room in its picture,
+/// and all words together none on the line.
+pub const LARGEST: f32 = 2.0;
+
 /// All of them. `it`: the name of the other computer. `scale`: that of the screen where the view opens.
 pub fn drawn(it: &str, scale: f32) -> Result<Words, PlatformError> {
     drawn_of(words::of_the_view, it, scale)
@@ -89,7 +93,15 @@ fn widest(sheet: &Letters, title: &str) -> f32 {
         sheet.get_title_wide()
     };
     // One dot more, as letters at another scale are not exactly as wide.
-    title.split(' ').map(wide).fold(0.0, f32::max) + 1.0
+    unbroken(title).map(wide).fold(0.0, f32::max) + 1.0
+}
+
+/// The parts of a title that stay on one line: its words, and each Chinese, Japanese or Korean sign.
+fn unbroken(title: &str) -> impl Iterator<Item = &str> {
+    let is_sign = |c: char| matches!(u32::from(c), 0x2E80..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0x20000..=0x3FFFF);
+    title
+        .split_inclusive(move |c| c == ' ' || is_sign(c))
+        .map(str::trim_end)
 }
 
 /// In pixels. Nobody shows the sheet, so its own scale is 1, or that of the system: either way it counts in pixels here.
@@ -154,4 +166,22 @@ fn draw(sheet: &Letters, scale: f32) -> Result<Word, PlatformError> {
         height: picture.height(),
         dots: base64(&dots),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_may_end_between_chinese_signs() {
+        let parts = |title| unbroken(title).collect::<Vec<_>>();
+        assert_eq!(
+            parts("PC of Anna-B is off"),
+            ["PC", "of", "Anna-B", "is", "off"]
+        );
+        assert_eq!(
+            parts("客厅 한국 is off"),
+            ["客", "厅", "", "한", "국", "", "is", "off"]
+        );
+    }
 }

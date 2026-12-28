@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! The real screen of one display, seen by the real view on another one. With `DESKWEAVE_TEST_SCREEN=x11` that is an Xvfb,
-//! with `wayland` a sway without a screen. The view is on an Xvfb both times.
+//! with `wayland` a sway without a screen. The view is on an Xvfb both times. In one test sway has a view, too.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
@@ -13,11 +13,13 @@ use x11rb::protocol::randr::{ConnectionExt as _, Rotation};
 use x11rb::protocol::xproto::*;
 use x11rb::wrapper::ConnectionExt as _;
 
-use super::on_x11::{BAR, Desk, Look, has};
+use super::on_x11::{BAR, CORAL, Desk, ENTER, Look, TAB, has};
 use super::*;
 
 const GROUND: u32 = 0x33_6699;
 const BLUE: u32 = 0xff;
+/// What is beside the picture in a light view.
+const NOTHING: u32 = 0xe4_e3df;
 const RIGHT: u32 = 0xff53;
 /// So far the picture moves with an arrow key.
 const STEP: i16 = 60;
@@ -102,7 +104,12 @@ async fn the_pointer_is_where_it_is_and_the_end_of_a_display_is_one() {
             look.at(x + dx, BAR + y + inside) == BLUE && look.at(x + dx, BAR + y + dy) == GROUND
         })
     };
-    desk.shows("the pointer", limit, |look| is_at(look, 100, 100))
+    // The display is larger than nine tenths of its like: at first all of it is there, smaller. The pointer is not smaller.
+    let is_whole = |look: &Look| look.width == 1363 && is_at(look, 85, 85);
+    desk.shows("the pointer", limit, is_whole).await;
+    desk.key(TAB);
+    desk.key(ENTER);
+    desk.shows("each dot", limit, |look| is_at(look, 100, 100))
         .await;
     shown.point(300, 200);
     let there = desk
@@ -149,7 +156,11 @@ impl Sway {
         let only_ours = fs::Permissions::from_mode(0o700);
         fs::set_permissions(folder.path(), only_ours).expect("only ours");
         let config = folder.path().join("sway.conf");
-        fs::write(&config, "xwayland disable\noutput * resolution 640x480\n").expect("write");
+        fs::write(
+            &config,
+            "xwayland disable\ndefault_border none\noutput * resolution 640x480\n",
+        )
+        .expect("write");
         let process = Command::new("setpriv")
             .args(["--pdeathsig", "KILL", "sway", "--unsupported-gpu", "-c"])
             .arg(&config)
@@ -228,4 +239,53 @@ async fn a_display_of_sway_that_is_off_has_a_card_until_it_is_on() {
     }
     view.tell(&ToMedia::Stop).await;
     view.is_gone_within(SECOND).await;
+}
+
+/// The view itself on Wayland: on sway stands one of a made-up screen, and the other one shows what is on sway.
+#[tokio::test]
+async fn a_view_on_sway_draws_only_what_changed_and_nothing_is_wrong() {
+    if !has(
+        "wayland",
+        "a_view_on_sway_draws_only_what_changed_and_nothing_is_wrong",
+    ) {
+        return;
+    }
+    let (sway, desk) = (Sway::new().await, Desk::new());
+    let shown = sway.socket("wayland-").expect("it is there");
+    let shown = shown.to_str().expect("a plain name");
+    let mut far = End::begin(Role::Show, "typing", None, None, 1.0, json!({})).await;
+    let words = json!(blocks());
+    let mut view = End::begin(Role::View, "typing", None, Some(shown), 1.0, words).await;
+    let net = Net::between(far.port, view.port, None);
+    introduce(&mut far, &mut view, net.port).await;
+    are_connected(&mut far, &mut view).await;
+    let _seen = seen_from(shown, &desk).await;
+
+    // 1920 x 1080 in the 640 x 432 below its bar: a third of it, and in the middle.
+    let top = 2 * BAR + (432 - 360) / 2;
+    let number = |look: &Look| look.at(10, top + 10);
+    let is_right = |look: &Look| {
+        (look.width, look.height) == (640, 528)
+            && look.at(2, BAR + 2) == CORAL
+            && look.at(2, 2 * BAR - 1) == CORAL
+            && look.at(2, top - 1) == NOTHING
+            && (1..5000).contains(&number(look))
+            && look.at(300, top + 359) != NOTHING
+            && look.at(300, top + 360) == NOTHING
+    };
+    let first = desk.shows("its picture", 10 * SECOND, is_right).await;
+    let is_later = |look: &Look| is_right(look) && number(look) > number(&first) + 5;
+    desk.shows("newer ones", 5 * SECOND, is_later).await;
+
+    net.is_cut.store(true, Ordering::Relaxed);
+    tokio::time::sleep(SECOND).await;
+    let parts = desk.look().expect("a view");
+    assert!(is_right(&parts), "it is not old yet");
+    // Another size and back: then all of it is drawn anew.
+    assert!(sway.says(&["output", "*", "scale", "2"]));
+    let is_other = |look: &Look| look.at(2, 2 * BAR + 2) == CORAL;
+    desk.shows("another scale", 2 * SECOND, is_other).await;
+    assert!(sway.says(&["output", "*", "scale", "1"]));
+    let is_same = |look: &Look| look.dots == parts.dots;
+    desk.shows("the same", 2 * SECOND, is_same).await;
 }

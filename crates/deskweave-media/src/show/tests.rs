@@ -169,7 +169,7 @@ async fn a_hidden_view_gets_nothing() {
         assert_eq!(TAKEN.load(Ordering::Relaxed), before);
         let _ = connection.closed().await;
     };
-    assert_eq!(against(busy, view).await, End::Closed);
+    assert_eq!(against(busy, view).await, End::Hidden);
     let took = hidden.get().elapsed();
     assert!((29..33).contains(&took.as_secs()), "{took:?}");
 }
