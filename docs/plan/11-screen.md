@@ -183,7 +183,7 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
 
   That also hits everything else on the network. So 11e has to change the rule before `screen` comes into `full`. First to try: a reserve that follows the room there is, and gets smaller as soon as losses or the way grow.
 - **What may wait at the view**: at most two pictures without "Drawn". What changes meanwhile goes into the next one.
-- **Alive** goes both ways every 2 s if nothing else did: the PING of QUIC, so it needs no message of ours. It is the only thing that is sent at rest, and only while a view is open. Silence means that no bytes came at all, not
+- **Alive** goes both ways every second if nothing else did: the PING of QUIC, so it needs no message of ours. It is the only thing that is sent at rest, and only while a view is open. Silence means that no bytes came at all, not
   that no picture was completed. At both ends the network has a thread of its own, because on Windows moving a window can hold up everything else in it.
 
 ## What must hold
@@ -240,7 +240,7 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
 | `deskweave-media` on disk | 3.13 MB on Linux with X11, sway and labwc | at most 3.5 MB, about 1.5 MB more in each download. The limit of the Windows installer goes from 4 to 5.5 MiB in 11g, for this |
 | Its memory, 1920 x 1080 | | 40 MB of its own at each end. Capture and coder on X11 need 19 of them |
 | Its processor time at B, 30 pictures a second at 1920 x 1080 | | X11, capture and tiles together, of one core: typing 2 %, scrolling 20 %, moving a window 25 %, a video of 800 x 600 25 %. Measured with our profile: 0.7, about 19, 21 and 20 %, on a fast core. Sending and encrypting comes on top. On sway and labwc the same: typing at most 0.8, scrolling at most 21 %, 19 MB of memory. `lz4_flex` is built for speed, not for size |
-| At rest while somebody looks | | one small packet every 2 s |
+| At rest while somebody looks | | one small packet every second |
 
 A build without the feature stays as small as today.
 
