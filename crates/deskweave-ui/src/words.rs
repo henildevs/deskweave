@@ -1184,7 +1184,7 @@ pub fn ended(
         ),
         "forbidden" => ("It was turned off here".into(), ITS_SCREEN_FIRST),
         "paused" => (concat!(name!(), " was off here").into(), CAN_LOOK_AGAIN),
-        "hidden" => ("It ended, as the picture was hidden".into(), CAN_LOOK_AGAIN),
+        "hidden" => ("Ended while it was hidden".into(), CAN_LOOK_AGAIN),
         "no_sign" => (
             format!(concat!(name!(), " is closed on {}"), it),
             "Open it there, then try again.",

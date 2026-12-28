@@ -555,7 +555,7 @@ What breaks this ends the session, as does a number that was not sent or comes t
 **The end.** Who ends it resets a stream of its own, and the other end answers by closing the connection. Both do it with the
 number of the reason: `0` `closed`, `1` `stopped`, `2` `silent`, `3` `refused`, `4` `display_gone`, `5` `nothing_to_show`, `6` `permission`,
 `7` `broken`, `8` `version`, `9` `locked`, `10` `hidden`. `11` is only a word for the own service, `no_view`. From who looks, `0`, `1` and `4` all mean `closed`, and any other one `broken`. From who is seen, `2`, `3`, `8` and `11`
-mean `broken`. Without an answer it is over after `300 ms`.
+mean `broken`, and so does a number that the other end does not know: an older Weave takes `10` for `broken`, and its sentence is "The picture ended". Without an answer it is over after `300 ms`.
 
 | Limit | Value |
 |---|---|
