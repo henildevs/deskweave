@@ -30,8 +30,8 @@ const ONE_CALL: Duration = Duration::from_secs(3);
 const BEFORE_THE_NEXT_CALL: Duration = Duration::from_millis(200);
 /// Without a byte for so long the session is over.
 const SILENCE: Duration = Duration::from_secs(10);
-/// QUIC itself asks the other end after so long, if nothing else went out.
-const ALIVE: Duration = Duration::from_secs(2);
+/// QUIC itself asks the other end after so long, if nothing else went out. So a way that is back after 7 s is noticed in time.
+const ALIVE: Duration = Duration::from_secs(1);
 /// For the goodbye to arrive.
 const GOODBYE: Duration = Duration::from_millis(300);
 /// For the last packet to go out.
@@ -75,7 +75,7 @@ pub async fn call(
         }
     };
     let called = timeout(TIME_TO_CONNECT, calls).await;
-    let (connection, stream, seen) = called.map_err(|_| why)?;
+    let (connection, stream, seen) = called.map_err(|_| why)??;
     let way = Way {
         endpoint,
         connection,
@@ -87,7 +87,7 @@ pub async fn call(
 async fn one_call(
     endpoint: &Endpoint,
     to: SocketAddr,
-) -> Result<(Connection, RecvStream, bool), ConnectionError> {
+) -> Result<Result<(Connection, RecvStream, bool), End>, ConnectionError> {
     // The name is not used: a key says who it is.
     let Ok(connecting) = endpoint.connect(to, "weave") else {
         return Err(ConnectionError::LocallyClosed);
@@ -95,10 +95,12 @@ async fn one_call(
     let connection = connecting.await?;
     let mut stream = connection.accept_uni().await?;
     match read_from_view(&connection, &mut stream).await {
-        Ok(FromView::Seen(is)) => Ok((connection, stream, is)),
-        _ => Err(connection
-            .close_reason()
-            .unwrap_or(ConnectionError::LocallyClosed)),
+        Ok(FromView::Seen(is)) => Ok(Ok((connection, stream, is))),
+        said => match (connection.close_reason(), said) {
+            // It was the right one, and has said goodbye already. We have answered that.
+            (Some(ConnectionError::LocallyClosed), Err(end)) => Ok(Err(end)),
+            (why, _) => Err(why.unwrap_or(ConnectionError::LocallyClosed)),
+        },
     }
 }
 

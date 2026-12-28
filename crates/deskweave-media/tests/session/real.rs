@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The real screen of one display, seen by the real view on another one. With `DESKWEAVE_TEST_SCREEN=x11` that is an Xvfb,
+//! with `wayland` a sway without a screen. The view is on an Xvfb both times.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+
+use x11rb::connection::Connection as _;
+use x11rb::protocol::randr::{ConnectionExt as _, Rotation};
+use x11rb::protocol::xproto::*;
+use x11rb::wrapper::ConnectionExt as _;
+
+use super::on_x11::{BAR, Desk, Look, has};
+use super::*;
+
+const GROUND: u32 = 0x33_6699;
+const BLUE: u32 = 0xff;
+const RIGHT: u32 = 0xff53;
+/// So far the picture moves with an arrow key.
+const STEP: i16 = 60;
+
+async fn seen_from(shown: &str, desk: &Desk) -> (End, End) {
+    desk.manage();
+    let mut show = End::begin(Role::Show, "", None, Some(shown), 1.0, json!({})).await;
+    let view = End::begin(Role::View, "", None, Some(&desk.name), 1.0, json!(blocks()));
+    let mut view = view.await;
+    let port = view.port;
+    introduce(&mut show, &mut view, port).await;
+    are_connected(&mut show, &mut view).await;
+    (show, view)
+}
+
+/// One colour, and a blue square as the pointer that hangs at its middle.
+fn furnish(shown: &Desk) {
+    let conn = &shown.conn;
+    let id = || conn.generate_id().expect("id");
+    let (shape, pen, cursor) = (id(), id(), id());
+    conn.create_pixmap(1, shape, shown.root, 16, 16)
+        .expect("shape");
+    let aux = CreateGCAux::new().foreground(1);
+    conn.create_gc(pen, shape, &aux).expect("pen");
+    let all = Rectangle {
+        x: 0,
+        y: 0,
+        width: 16,
+        height: 16,
+    };
+    conn.poly_fill_rectangle(shape, pen, &[all]).expect("draw");
+    conn.create_cursor(cursor, shape, shape, 0, 0, u16::MAX, 0, 0, 0, 8, 8)
+        .expect("cursor");
+    let aux = ChangeWindowAttributesAux::new()
+        .background_pixel(GROUND)
+        .cursor(cursor);
+    conn.change_window_attributes(shown.root, &aux)
+        .expect("set");
+    conn.clear_area(false, shown.root, 0, 0, 0, 0)
+        .expect("clear");
+    conn.sync().expect("sync");
+}
+
+/// As when somebody pulls the cable of it.
+fn unplug(shown: &Desk) {
+    let conn = &shown.conn;
+    let all = conn.randr_get_screen_resources(shown.root).expect("ask");
+    let crtc = all.reply().expect("displays").crtcs[0];
+    let none = Rotation::ROTATE0;
+    conn.randr_set_crtc_config(
+        crtc,
+        x11rb::CURRENT_TIME,
+        x11rb::CURRENT_TIME,
+        0,
+        0,
+        0,
+        none,
+        &[],
+    )
+    .expect("ask")
+    .reply()
+    .expect("no mode");
+}
+
+#[tokio::test]
+async fn the_pointer_is_where_it_is_and_the_end_of_a_display_is_one() {
+    if !has(
+        "x11",
+        "the_pointer_is_where_it_is_and_the_end_of_a_display_is_one",
+    ) {
+        return;
+    }
+    let (shown, desk) = (Desk::new(), Desk::new());
+    furnish(&shown);
+    shown.point(100, 100);
+    let (mut show, mut view) = seen_from(&shown.name, &desk).await;
+    let limit = 10 * SECOND;
+    // Its four corners, and what is beside them.
+    let is_at = |look: &Look, x: i16, y: i16| {
+        [(-8, -9), (-8, 8), (7, -9), (7, 8)].iter().all(|(dx, dy)| {
+            let inside = dy.clamp(&-8, &7);
+            look.at(x + dx, BAR + y + inside) == BLUE && look.at(x + dx, BAR + y + dy) == GROUND
+        })
+    };
+    desk.shows("the pointer", limit, |look| is_at(look, 100, 100))
+        .await;
+    shown.point(300, 200);
+    let there = desk
+        .shows("the pointer there", limit, |look| is_at(look, 300, 200))
+        .await;
+    assert_eq!(there.at(100, BAR + 100), GROUND);
+
+    // The picture is larger than the view.
+    desk.key(RIGHT);
+    desk.shows("a moved picture", limit, |look| {
+        is_at(look, 300 - STEP, 200)
+    })
+    .await;
+    // Beside the part that is seen.
+    shown.point(20, 200);
+    let is_away = |look: &Look| look.at(300 - STEP, BAR + 200) == GROUND;
+    desk.shows("no pointer", limit, is_away).await;
+    shown.point(400, 300);
+    desk.shows("the pointer again", limit, |look| {
+        is_at(look, 400 - STEP, 300)
+    })
+    .await;
+
+    unplug(&shown);
+    assert_eq!(show.ends().await, "display_gone");
+    assert_eq!(view.ends().await, "display_gone");
+}
+
+struct Sway {
+    process: Child,
+    folder: tempfile::TempDir,
+}
+
+impl Drop for Sway {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+impl Sway {
+    async fn new() -> Self {
+        let folder = tempfile::tempdir().expect("a folder");
+        let only_ours = fs::Permissions::from_mode(0o700);
+        fs::set_permissions(folder.path(), only_ours).expect("only ours");
+        let config = folder.path().join("sway.conf");
+        fs::write(&config, "xwayland disable\noutput * resolution 640x480\n").expect("write");
+        let process = Command::new("setpriv")
+            .args(["--pdeathsig", "KILL", "sway", "--unsupported-gpu", "-c"])
+            .arg(&config)
+            .env("XDG_RUNTIME_DIR", folder.path())
+            .env("HOME", folder.path())
+            .env("WLR_BACKENDS", "headless")
+            .env("WLR_RENDERER", "pixman")
+            .env("WLR_LIBINPUT_NO_DEVICES", "1")
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("DISPLAY")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start sway");
+        let sway = Self { process, folder };
+        let end = Instant::now() + 20 * SECOND;
+        while sway.socket("wayland-").is_none() || !sway.says(&["-t", "get_version"]) {
+            assert!(Instant::now() < end, "no desktop");
+            tokio::time::sleep(SECOND / 20).await;
+        }
+        sway
+    }
+
+    fn socket(&self, name: &str) -> Option<PathBuf> {
+        let files = fs::read_dir(self.folder.path()).expect("read").flatten();
+        let mut paths = files.map(|file| file.path());
+        paths.find(|path| {
+            let file = path.file_name().expect("a name").to_string_lossy();
+            file.starts_with(name) && !file.ends_with(".lock")
+        })
+    }
+
+    fn says(&self, words: &[&str]) -> bool {
+        let Some(socket) = self.socket("sway-ipc.") else {
+            return false;
+        };
+        let mut swaymsg = Command::new("swaymsg");
+        let said = swaymsg.arg("-s").arg(socket).args(words).output();
+        said.expect("swaymsg runs").status.success()
+    }
+}
+
+/// That it goes off while somebody looks is not always told by a sway 1.9.
+#[tokio::test]
+async fn a_display_of_sway_that_is_off_has_a_card_until_it_is_on() {
+    if !has(
+        "wayland",
+        "a_display_of_sway_that_is_off_has_a_card_until_it_is_on",
+    ) {
+        return;
+    }
+    let (sway, desk) = (Sway::new().await, Desk::new());
+    assert!(sway.says(&["output", "*", "power", "off"]));
+    let shown = sway.socket("wayland-").expect("it is there");
+    let (_show, mut view) = seen_from(shown.to_str().expect("a plain name"), &desk).await;
+    let is_off = |look: &Look| look.has_card("screen_off");
+    desk.shows("that it is off", 10 * SECOND, is_off).await;
+    assert!(sway.says(&["output", "*", "power", "on"]));
+    // A sway without a screen gives a picture only when something is drawn after somebody asked for one.
+    let draws = async || {
+        loop {
+            assert!(sway.says(&["exec", "swaynag -m on"]));
+            tokio::time::sleep(SECOND).await;
+        }
+    };
+    let is_on = |look: &Look| look.has_no_card() && (look.width, look.height) == (640, 528);
+    let first = tokio::select! {
+        first = desk.shows("its picture", 10 * SECOND, is_on) => first,
+        () = draws() => unreachable!(),
+    };
+    // And it is not the only one.
+    let is_new = |look: &Look| is_on(look) && look.dots != first.dots;
+    tokio::select! {
+        _ = desk.shows("the next one", 10 * SECOND, is_new) => {}
+        () = draws() => {}
+    }
+    view.tell(&ToMedia::Stop).await;
+    view.is_gone_within(SECOND).await;
+}

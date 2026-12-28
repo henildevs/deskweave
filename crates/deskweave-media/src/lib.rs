@@ -11,8 +11,10 @@ pub mod look;
 pub mod message;
 mod pace;
 mod process;
+mod screen;
 pub mod show;
 pub mod tiles;
+mod view;
 mod way;
 
 use std::thread;
@@ -23,12 +25,16 @@ pub use end::End;
 use keys::Mine;
 pub use line::Mouth;
 use look::{News, Say};
+pub use screen::open;
+pub use view::view;
 
 /// What the view needs, and the way to the network.
 pub struct View {
     pub name: String,
     pub colour: String,
     pub scale: f64,
+    /// The desktop here is dark.
+    pub dark: bool,
     pub words: Words,
     pub mouth: &'static Mouth,
     pub says: tokio::sync::mpsc::Sender<Say>,
@@ -73,6 +79,7 @@ pub fn run(open: show::Open, view: fn(View)) {
         name,
         colour,
         scale,
+        dark,
         words,
         ..
     } = first
@@ -94,6 +101,7 @@ pub fn run(open: show::Open, view: fn(View)) {
         name,
         colour,
         scale,
+        dark,
         words,
         mouth,
         says,

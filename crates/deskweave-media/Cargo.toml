@@ -8,7 +8,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-deskweave-core = { path = "../deskweave-core", version = "0.3.0" }
+deskweave-core = { path = "../deskweave-core", version = "0.3.1" }
 # 1.0.0 was two days old when this was chosen. This one has the repair of RUSTSEC-2026-0041.
 lz4_flex = { version = "=0.14.2", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
 quinn = { version = "=0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
@@ -16,13 +16,16 @@ ring = "=0.17.14"
 rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std"] }
 rustls-webpki = { version = "=0.103.17", default-features = false, features = ["ring", "std"] }
 serde_json = "=1.0.157"
+# The same two as in the app. No drawn title bar: where the desktop gives none, our own bar does its work.
+softbuffer = { version = "=0.4.8", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
 tokio = { version = "=1.55.0", default-features = false, features = ["rt", "time", "macros", "sync"] }
+winit = { version = "=0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.192"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-deskweave-core = { path = "../deskweave-core", version = "0.3.0", features = ["dbus"] }
+deskweave-core = { path = "../deskweave-core", version = "0.3.1", features = ["dbus"] }
 tokio = { version = "=1.55.0", default-features = false, features = ["net"] }
 wayland-client = "=0.31.15"
 wayland-protocols = { version = "=0.32.13", features = ["client", "staging", "unstable"] }
@@ -36,7 +39,7 @@ windows-sys = { version = "=0.61.2", features = ["Win32_Networking_WinSock", "Wi
 
 [dev-dependencies]
 # The tests start the program as the service does, with the same code.
-deskweave = { path = "../deskweave", version = "0.3.0", default-features = false, features = ["screen"] }
+deskweave = { path = "../deskweave", version = "0.3.1", default-features = false, features = ["screen"] }
 tempfile = "=3.27.0"
 tokio = { version = "=1.55.0", default-features = false, features = ["io-util", "net"] }
 

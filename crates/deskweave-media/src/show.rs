@@ -14,7 +14,7 @@ use tokio::sync::mpsc::{Receiver, Sender, channel};
 use crate::end::End;
 use crate::keys::Mine;
 use crate::line::{Mouth, Orders};
-use crate::message::{FromView, part_head};
+use crate::message::{FromView, Note, Pointer, part_head};
 use crate::pace::Pace;
 use crate::tiles::{Coder, Frame, Offer, Part, Rect};
 use crate::way::{Way, call, read_from_view};
@@ -25,13 +25,42 @@ const HIDDEN: Duration = Duration::from_secs(30);
 /// What takes the pictures. Its calls block, in a thread of their own.
 pub trait Source {
     /// Waits until something may have changed since the last picture, and at the first call not at all.
-    fn wait(&mut self) -> Result<(), End>;
+    fn wait(&mut self) -> Result<New, End>;
     /// The screen as it is now, and where it may be different from the picture before.
     fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End>;
+    /// What is new about the pointer, if it is not in the picture. Does not wait.
+    fn pointer(&mut self) -> Result<Vec<Pointer>, End> {
+        Ok(Vec::new())
+    }
 }
 
+pub enum New {
+    Picture,
+    /// Only the pointer.
+    Pointer,
+    /// The display went off to save power, or it is on again.
+    ScreenOff(bool),
+}
+
+/// What goes to the view, in this order.
+enum Out {
+    Part(Part),
+    Pointer(Pointer),
+    Note(Note),
+}
+
+#[derive(Default)]
+struct Streams {
+    part: Option<SendStream>,
+    lasting: Option<SendStream>,
+}
+
+/// Ends the session at once, from any thread and without waiting, also while nobody asks the source for anything. The first
+/// reason counts.
+pub type Ends = Box<dyn Fn(End) + Send + Sync>;
+
 /// Opened only when both ends know each other.
-pub type Open = fn() -> Result<Box<dyn Source>, End>;
+pub type Open = fn(Ends) -> Result<Box<dyn Source>, End>;
 
 /// What both threads need to know.
 struct Shared {
@@ -96,9 +125,9 @@ pub async fn session(
         Err(end) => return end,
     };
     mouth.say(&FromMedia::Connected);
-    // Both streams have to stay until the goodbye has arrived. What ends too early is a mistake, and might be read first.
-    let mut half = None;
-    let end = pictures(&way, &mut view, seen, orders, mouth, open, &mut half).await;
+    // All streams have to stay until the goodbye has arrived. What ends too early is a mistake, and might be read first.
+    let mut streams = Streams::default();
+    let end = pictures(&way, &mut view, seen, orders, mouth, open, &mut streams).await;
     way.close(end, None).await
 }
 
@@ -118,7 +147,7 @@ async fn pictures(
     mut orders: Orders,
     mouth: &'static Mouth,
     open: Open,
-    half: &mut Option<SendStream>,
+    streams: &mut Streams,
 ) -> End {
     let connection = &way.connection;
     let pace = Pace::new(Instant::now(), connection.rtt());
@@ -131,13 +160,17 @@ async fn pictures(
     let (parts, out) = channel(1);
     let (failed, mut failure) = channel(1);
     thread::spawn(move || {
-        let end = open().and_then(|source| take_pictures(source, shared, &parts));
+        let ends = failed.clone();
+        let ends = Box::new(move |end| {
+            let _ = ends.try_send(end);
+        });
+        let end = open(ends).and_then(|source| take_pictures(source, shared, &parts));
         let _ = failed.blocking_send(end.map_or_else(|end| end, |never| match never {}));
     });
     tokio::select! {
         end = last_order(&mut orders) => end,
         end = hear(connection, view, seen, shared) => end,
-        end = write(connection, out, mouth, half) => end,
+        end = write(connection, out, mouth, streams) => end,
         Some(end) = failure.recv() => end,
         _ = connection.closed() => End::Silent,
     }
@@ -148,19 +181,32 @@ pub(crate) enum Never {}
 fn take_pictures(
     mut source: Box<dyn Source>,
     shared: &Shared,
-    out: &Sender<Part>,
+    out: &Sender<Out>,
 ) -> Result<Never, End> {
+    let send = |new| out.blocking_send(new).map_err(|_| End::Stopped);
     let mut coder = Coder::new();
     // Something changed that could not be taken yet.
     let mut owed = false;
     loop {
         if coder.is_free() {
             shared.room(true);
-            if !owed {
-                source.wait()?;
-            }
+            let new = if owed { New::Picture } else { source.wait()? };
             // Meanwhile somebody may have hidden the view.
             shared.room(true);
+            match new {
+                New::Picture => {}
+                New::Pointer => {
+                    for new in source.pointer()? {
+                        send(Out::Pointer(new))?;
+                    }
+                    continue;
+                }
+                New::ScreenOff(is) => {
+                    let note = if is { Note::ScreenOff } else { Note::ScreenOn };
+                    send(Out::Note(note))?;
+                    continue;
+                }
+            }
             let (frame, changed) = source.grab()?;
             match coder.offer(Instant::now(), frame, changed) {
                 Offer::Nothing => {
@@ -182,34 +228,57 @@ fn take_pictures(
         };
         let size = part.bytes.len();
         (shared.lock().0).sent(Instant::now(), part.number, part.picture, size, part.last);
-        out.blocking_send(part).map_err(|_| End::Stopped)?;
+        send(Out::Part(part))?;
+        // While much is under way, the pointer still moves.
+        for new in source.pointer()? {
+            send(Out::Pointer(new))?;
+        }
     }
 }
 
-/// One stream for each part. All goes out in the order of the numbers.
+/// One stream for each part, and a lasting one for all that is small. All parts go out in the order of the numbers.
 async fn write(
     connection: &Connection,
-    mut parts: Receiver<Part>,
+    mut news: Receiver<Out>,
     mouth: &Mouth,
-    half: &mut Option<SendStream>,
+    streams: &mut Streams,
 ) -> End {
     let mut is_first = true;
-    while let Some(part) = parts.recv().await {
-        let Ok(stream) = connection.open_uni().await else {
-            return End::Broken;
-        };
-        let stream = half.insert(stream);
-        let _ = stream.set_priority(i32::MAX.wrapping_sub_unsigned(part.number));
+    while let Some(new) = news.recv().await {
+        // Also when there is only to say why no picture comes: from now on somebody looks.
         if std::mem::take(&mut is_first) {
             mouth.say(&FromMedia::Drawing);
         }
-        let head = part_head(part.bytes.len());
-        if stream.write_all(&head).await.is_err()
-            || stream.write_chunk(part.bytes.into()).await.is_err()
-        {
+        let small = match new {
+            Out::Pointer(pointer) => pointer.write(),
+            Out::Note(note) => note.write(),
+            Out::Part(part) => {
+                let Ok(stream) = connection.open_uni().await else {
+                    return End::Broken;
+                };
+                let stream = streams.part.insert(stream);
+                let _ = stream.set_priority((i32::MAX - 1).wrapping_sub_unsigned(part.number));
+                let head = part_head(part.bytes.len());
+                if stream.write_all(&head).await.is_err()
+                    || stream.write_chunk(part.bytes.into()).await.is_err()
+                {
+                    return End::Broken;
+                }
+                let _ = stream.finish();
+                continue;
+            }
+        };
+        if streams.lasting.is_none() {
+            streams.lasting = connection.open_uni().await.ok();
+        }
+        let Some(stream) = &mut streams.lasting else {
+            return End::Broken;
+        };
+        // Before all parts.
+        let _ = stream.set_priority(i32::MAX);
+        if stream.write_all(&small).await.is_err() {
             return End::Broken;
         }
-        let _ = stream.finish();
     }
     // The thread that takes the pictures says why.
     std::future::pending().await
