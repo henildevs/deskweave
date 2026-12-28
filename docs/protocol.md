@@ -554,7 +554,7 @@ What breaks this ends the session, as does a number that was not sent or comes t
 
 **The end.** Who ends it resets a stream of its own, and the other end answers by closing the connection. Both do it with the
 number of the reason: `0` `closed`, `1` `stopped`, `2` `silent`, `3` `refused`, `4` `display_gone`, `5` `nothing_to_show`, `6` `permission`,
-`7` `broken`, `8` `version`. From who looks, `0`, `1` and `4` all mean `closed`, and any other one `broken`. From who is seen, `2`, `3` and `8`
+`7` `broken`, `8` `version`, `9` `locked`. From who looks, `0`, `1` and `4` all mean `closed`, and any other one `broken`. From who is seen, `2`, `3` and `8`
 mean `broken`. Without an answer it is over after `300 ms`.
 
 | Limit | Value |

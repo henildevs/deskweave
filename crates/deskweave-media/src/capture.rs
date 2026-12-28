@@ -14,6 +14,8 @@ pub mod portal;
 mod ring;
 #[cfg(target_os = "linux")]
 pub mod wayland;
+#[cfg(windows)]
+pub mod windows;
 #[cfg(target_os = "linux")]
 pub mod x11;
 
@@ -87,7 +89,7 @@ impl<T: Into<String>> From<T> for NotOpen {
 pub enum End {
     /// The person stopped it in the desktop.
     Stopped,
-    /// The screen was locked.
+    /// The screen was locked. On Windows also: the person there went away from this desktop in another way.
     Locked,
     /// The display that is shown was taken away or switched off. On GNOME this is also any other change of the displays.
     Gone,
@@ -201,6 +203,10 @@ impl AsFd for Screen {
         }
     }
 }
+
+/// The main display of Windows.
+#[cfg(windows)]
+pub use windows::Windows as Screen;
 
 /// The pointer's picture, with every second, third, ... pixel if it is too large.
 #[cfg(target_os = "linux")]

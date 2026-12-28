@@ -2255,6 +2255,8 @@ fn what_is_cancelled_during_a_break_does_not_go_on_after_it() {
     offer(&phone, 1, "a", 1, false);
     finish(phone.accept(), b"1");
     wait_until("the first file", || computer.names() == ["a"]);
+    // It has its name a moment before it counts as here.
+    wait_until("its end", || computer.transfers()[0]["filesDone"] == 1);
     phone.hang_up();
     let stopped = computer.transfers()[0]["id"].clone();
     computer.cancel(stopped);
@@ -2421,6 +2423,8 @@ fn a_slow_file_does_not_come_after_a_cancel() {
     phone.offer_as(1, -1, one_of(2, "a"));
     finish(phone.accept(), b"1");
     wait_until("the first file", || computer.names() == ["a"]);
+    // It has its name a moment before it counts as here.
+    wait_until("its end", || computer.transfers()[0]["filesDone"] == 1);
     computer.cancel(&computer.transfers()[0]["id"]);
     thread::sleep(Duration::from_millis(5600));
     phone.offer_as(2, 1, one_of(2, "cloud"));
@@ -4902,7 +4906,8 @@ fn what_was_stopped_before_a_break_does_not_go_on() {
     computer.cancel(&computer.wait_for("running")["id"]);
     assert_eq!(answer_to(&mut stream), Answer::Nothing);
     assert_eq!(answer_to(&mut other.asks((8, 1), 2, "b")), Answer::No);
-    assert_eq!(computer.names(), ["a"]);
+    // The partial file goes a moment later.
+    wait_until("only the first file", || computer.names() == ["a"]);
 }
 
 #[test]

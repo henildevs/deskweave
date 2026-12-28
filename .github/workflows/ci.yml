@@ -649,6 +649,23 @@ jobs:
       - run: cargo build -p deskweave --release --locked --no-default-features --features $env:WINDOWS_FEATURES
       - run: cargo build -p deskweave-media --release --locked
       - run: ./scripts/budget.ps1 target/release
+      # Here and not in `windows-tests`, which takes a quarter of an hour without them.
+      - run: cargo test -p deskweave-media --locked -- --skip capture::windows
+        env:
+          DESKWEAVE_TEST_SCREEN: windows
+      # They draw on the display of the machine, and set its size.
+      - run: |
+          cargo test -p deskweave-media --lib --locked capture::windows -- --nocapture --test-threads=1 --skip when_windows_locks | Tee-Object -Variable said
+          if ($LASTEXITCODE) { exit 1 }
+          if ($said -match 'skipped \(' -or !($said -match '## the program$')) { throw 'not everything was tested' }
+        env:
+          DESKWEAVE_TEST_SCREEN: windows
+      # The last test, as nothing unlocks the machine again.
+      - run: |
+          cargo test -p deskweave-media --lib --locked when_windows_locks -- --nocapture | Tee-Object -Variable said
+          if ($LASTEXITCODE -or !($said -match 'ended after ')) { throw 'the lock was not tested' }
+        env:
+          DESKWEAVE_TEST_LOCK: windows
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: rust-toolchain.toml
@@ -673,9 +690,6 @@ jobs:
           key: ${{ hashFiles('Cargo.toml') }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ./scripts/windows-tests.ps1 "$env:WINDOWS_FEATURES,screen"
-      - run: cargo test -p deskweave-media --locked
-        env:
-          DESKWEAVE_TEST_SCREEN: windows
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: rust-toolchain.toml

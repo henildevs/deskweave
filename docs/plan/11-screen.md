@@ -221,6 +221,13 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
 
 - **Windows goes on filming the desktop behind the lock** and behind the question for administrator rights. So we end it ourselves: at the notification of the
   session, and after a look at the desktop in front before each picture leaves. Nothing in the service does that today.
+  Locked, another person, Remote Desktop connected or disconnected, logged out, asleep, another desktop in front: each of them ends it for good. A dark display does not.
+- **Windows: what does not end it.** Another size or scale, a new start of what draws the desktop, HDR on or off, a second display that comes or goes: the capture begins anew by itself.
+  It stays with the monitor for which somebody has said yes, and never goes to another one by itself. If this monitor is gone for about 4 s, the capture ends.
+  So it can end, too, when the displays change between "duplicate" and "extend".
+- **Windows with HDR:** the picture is taken with the usual 8 bits for each colour, and Windows itself makes them. The slider for the brightness of ordinary colours
+  changes nothing in the picture. How very bright colours look on a real HDR display is still to be seen by a person.
+- **Windows: libraries.** Windows looks for those of `deskweave-media` only in its own folder. The tests start it in a folder full of wrong ones.
 - **GNOME and KDE** (11d, tried without a real screen on GNOME 46.2 and 51.2 and on KDE Plasma 6.8):
   - We ask the portal for one display, and for the pointer beside the picture. On older GNOME (before 51) the desktop draws the pointer into the picture. The pictures come from PipeWire, whose library is loaded at run time through
     14 functions of our own. The crate `pipewire` needs its headers and libclang to build, and every program linked with it needs the library to start.
@@ -238,7 +245,7 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
     counts from the next session on, and a display that gets another size meanwhile, or is turned by 90 degrees, looks squeezed until then, because KDE keeps the first size of the picture. That is for 11e. One that is turned from the beginning we refuse, and say why.
   - Both see a lock within 0.03 s. While GNOME moves its curtain, up to 0.3 s, pictures still come, but only of the curtain. While it is locked nobody can begin, also not with "Always".
 - **macOS already films while its second question is still open.** No picture leaves before it is answered; where no answer can be seen, the sign is there and says who looks.
-- The tests cannot reach: the way through System Settings, Retina, two real screens, a real graphics card, HDR, the lock on Windows 11, macOS 13 and 27. The owner tries what they have; the rest is
+- The tests cannot reach: the way through System Settings, Retina, two real screens, a real graphics card and what happens when Windows loses it, HDR, the lock on Windows 11, macOS 13 and 27. The owner tries what they have; the rest is
   named as not tried.
 
 ## Switches
@@ -253,9 +260,9 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
 |---|---|---|
 | Service, Linux / Windows / Mac | 4.27 / 2.60 / 2.57 MB | the goal is + 0.1 MB; the limit is set after 11a and again after 11b. Memory the same |
 | App, Linux / Windows / Mac | 9.65 / 6.01 / 6.03 MB | the goal was + 0.15 MB; measured after 11a: + 0.20 / 0.17 / 0.17 MB |
-| `deskweave-media` on disk | 3.13 MB on Linux with X11, sway and labwc | at most 3.75 MB on Linux: GNOME and KDE need about 0.5 MB more, for the messages of the session bus (`zbus`), the portal and PipeWire. Code of our own for the bus would save about 0.2 MB, and would be 400 lines that read what other programs send. About 1.7 MB more in each download. The limit of the Windows installer goes from 4 to 5.5 MiB in 11g, for this |
+| `deskweave-media` on disk | 3.13 MB on Linux with X11, sway and labwc | at most 3.75 MB on Linux: GNOME and KDE need about 0.5 MB more, for the messages of the session bus (`zbus`), the portal and PipeWire. Code of our own for the bus would save about 0.2 MB, and would be 400 lines that read what other programs send. About 1.7 MB more in each download. The limit of the Windows installer stays 4 MiB: with this program and `screen` it has 4,025,606 bytes |
 | Its memory, 1920 x 1080 | | 40 MB of its own at each end. Capture and coder on X11 need 19 of them |
-| Its processor time at B, 30 pictures a second at 1920 x 1080 | | X11, capture and tiles together, of one core: typing 2 %, scrolling 20 %, moving a window 25 %, a video of 800 x 600 25 %. Measured with our profile: 0.7, about 19, 21 and 20 %, on a fast core. Sending and encrypting comes on top. On sway and labwc the same: typing at most 0.8, scrolling at most 21 %, 19 MB of memory. On GNOME 46: typing 6 %, scrolling 25 %, at rest nothing, and GNOME itself needs 9 and 10 % more for it. `lz4_flex` is built for speed, not for size |
+| Its processor time at B, 30 pictures a second at 1920 x 1080 | | X11, capture and tiles together, of one core: typing 2 %, scrolling 20 %, moving a window 25 %, a video of 800 x 600 25 %. Measured with our profile: 0.7, about 19, 21 and 20 %, on a fast core. Sending and encrypting comes on top. On sway and labwc the same: typing at most 0.8, scrolling at most 21 %, 19 MB of memory. On GNOME 46: typing 6 %, scrolling 25 %, at rest nothing, and GNOME itself needs 9 and 10 % more for it. Windows Server 2025 without a graphics card, on five machines: typing 0.3 to 3.7 %, scrolling 19 to 32 %, moving a window 11 to 22 %, only the mouse 0.3 to 1.6 %, 20 MB of its own memory and 55 with the libraries of Windows. `lz4_flex` is built for speed, not for size |
 | At rest while somebody looks | | one small packet every second |
 
 A build without the feature stays as small as today.
