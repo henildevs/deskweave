@@ -471,7 +471,7 @@ fn starting_at_login_is_one_file_that_the_command_reads_back() {
         String::from_utf8(out.stdout).expect("utf8")
     };
     let file = if cfg!(target_os = "macos") {
-        "Library/LaunchAgents/io.github.henildevs.deskweave.plist"
+        "Library/LaunchAgents/io.github.withweave.weave.plist"
     } else {
         ".config/autostart/deskweave.desktop"
     };
