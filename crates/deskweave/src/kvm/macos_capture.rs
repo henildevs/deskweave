@@ -443,7 +443,7 @@ pub fn why_not() -> Option<Reason> {
     if session.is("kCGSSessionOnConsoleKey") == Some(false) {
         return not_possible("another user is at the screen");
     }
-    if session.is("CGSSessionScreenIsLocked") == Some(true) {
+    if session.is_locked() {
         return not_possible("the screen is locked");
     }
     // SAFETY: takes nothing and only answers.
