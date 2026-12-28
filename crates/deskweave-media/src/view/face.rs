@@ -18,9 +18,9 @@ use crate::view::fit::resized;
 /// The measures of the bar, for a screen at 100 %.
 const BAR: f64 = 48.0;
 const BUTTON: f64 = 32.0;
-/// From a button to the edge, and between two of them.
+/// From a button to the edge.
 const GAP: f64 = 8.0;
-/// Before the name, and between name and sentence.
+/// Before the name, and between name and sentence or two buttons.
 const BEFORE: f64 = 18.0;
 const BETWEEN: f64 = 12.0;
 /// Around the sign or the word of a button, and around the sentence on the card.
@@ -269,11 +269,12 @@ impl Face {
     pub fn button(&self, scene: &Scene, button: Button) -> Area {
         let around = 2 * self.dots(IN_BUTTON);
         let (gap, height) = (self.dots(GAP), self.dots(BUTTON));
+        let between = self.dots(BETWEEN);
         let (close, sign) = (self.words["close"].width + around, self.dots(SIGN) + around);
         let (width, right) = match button {
             Button::Close => (close, gap),
-            Button::FullScreen => (sign, close + 2 * gap),
-            Button::Size => (sign, sign + close + 3 * gap),
+            Button::FullScreen => (sign, close + gap + between),
+            Button::Size => (sign, sign + close + gap + 2 * between),
         };
         Area {
             x: scene.width - right - width,

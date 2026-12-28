@@ -230,6 +230,10 @@ export component Letters inherits Window {
     in property <length> most;
     // How many pixels one of our lengths has.
     in property <float> zoom: 1;
+    // The large line of a card: 1, or less for a long name.
+    in property <float> large: 1;
+    // On one line.
+    out property <length> title-wide: title.preferred-width;
     // Every card is as wide as the others.
     out property <length> wide: card ? 352px * zoom : title.width;
     out property <length> high: title.preferred-height + (line == "" ? 0px : 5px * zoom + small.preferred-height);
@@ -243,7 +247,7 @@ export component Letters inherits Window {
         text: root.name;
         ink: white;
         font-family: root.card ? "Deskweave Headings" : "Deskweave Text";
-        font-size: (root.card ? 28px : 14px) * root.zoom;
+        font-size: (root.card ? 28px * root.large : 14px) * root.zoom;
         font-weight: root.card ? 750 : root.weight;
         letter-spacing: root.card ? -0.03 * self.font-size : 0px;
         line-height-factor: root.card ? 0.755 : 1;
