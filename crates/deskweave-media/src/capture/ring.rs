@@ -5,8 +5,12 @@
 //!
 //! Not free is a buffer that is still here. With PipeWire 1.0 so is one that was given back until PipeWire has taken it: it takes
 //! one each time that a picture comes, so after two at once the last one waits for two pictures. Newer ones take all at once.
+//! Which of both it is shows only in what comes, and once in a while also that is wrong, so all of it counts.
 
 use std::collections::VecDeque;
+
+/// Both ways it takes no more than this to believe something else.
+const ENOUGH: i8 = 8;
 
 #[derive(Default)]
 pub struct Ring {
@@ -14,10 +18,13 @@ pub struct Ring {
     here: Vec<u64>,
     /// Given back, but not taken yet.
     back: VecDeque<u64>,
-    /// It has been seen that one that was given back is free at once.
-    takes_all: bool,
+    /// How often one came that should still have been in the way, less how often one was lost for that. Above 0 all are taken at
+    /// once.
+    takes_all: i8,
     /// The desktop draws into this one.
     next: Option<u64>,
+    /// It is not here, but was not taken yet when the last one came.
+    is_next_back: bool,
 }
 
 impl Ring {
@@ -36,22 +43,18 @@ impl Ring {
 
     /// Whether one before it was lost.
     pub fn came(&mut self, number: u64) -> bool {
-        let mut is_lost = false;
-        while let Some(next) = self.next.filter(|next| *next != number) {
-            is_lost = true;
-            // It was drawn, and thrown away on our side. That counts as one that came.
-            if self.back.contains(&next) {
-                self.back.pop_front();
-            }
-            self.next = self.after(next);
+        let is_lost = self.next.is_some_and(|next| next != number);
+        if is_lost && self.is_next_back {
+            self.takes_all = (self.takes_all - 1).max(-ENOUGH);
         }
-        if self.back.contains(&number) {
-            self.takes_all = true;
-            self.back.clear();
+        if let Some(at) = self.back.iter().position(|one| *one == number) {
+            self.takes_all = (self.takes_all + 1).min(ENOUGH);
+            self.back.drain(..at);
         }
         self.back.pop_front();
         self.here.push(number);
         self.next = self.after(number);
+        self.is_next_back = self.next.is_some_and(|next| self.back.contains(&next));
         is_lost
     }
 
@@ -59,18 +62,15 @@ impl Ring {
     pub fn give_back(&mut self, number: u64) -> bool {
         let at = self.here.iter().position(|one| *one == number);
         if let Some(at) = at {
-            let number = self.here.remove(at);
-            if !self.takes_all {
-                self.back.push_back(number);
-            }
+            self.back.push_back(self.here.remove(at));
         }
         at.is_some()
     }
 
-    /// If not, the next picture is lost, however long that takes.
+    /// If not, the next picture is lost. Ask when one has come, before anything is given back: another one may be on its way already.
     pub fn is_next_free(&self) -> bool {
-        let next = self.next.as_ref();
-        next.is_none_or(|next| !self.here.contains(next) && !self.back.contains(next))
+        let is_back = self.is_next_back && self.takes_all <= 0;
+        !is_back && self.next.is_none_or(|next| !self.here.contains(&next))
     }
 
     fn after(&self, number: u64) -> Option<u64> {
@@ -89,81 +89,89 @@ mod tests {
         ring
     }
 
+    /// What came, and what was given back after that. Gives whether one was lost before it, and whether the next one would be.
+    fn after(ring: &mut Ring, came: u64, back: &[u64]) -> (bool, bool) {
+        let is_lost = ring.came(came);
+        let is_next_lost = !ring.is_next_free();
+        for number in back {
+            assert!(ring.give_back(*number), "{number} is not here");
+        }
+        (is_lost, is_next_lost)
+    }
+
     #[test]
     fn with_one_always_here_nothing_is_lost() {
         for count in 3..9 {
             let mut ring = ring(count);
             for turn in 0..99 {
-                assert!(!ring.came(turn % count + 1), "{count} {turn}");
-                if turn > 0 {
-                    assert!(ring.give_back((turn - 1) % count + 1));
-                }
-                assert!(ring.is_next_free(), "{count} {turn}");
+                let back = [(turn + count - 1) % count + 1];
+                let back = if turn > 0 { &back[..] } else { &[] };
+                let came = turn % count + 1;
+                assert_eq!(after(&mut ring, came, back), (false, false), "{count}");
             }
         }
     }
 
-    /// This order was seen, and the picture for the third buffer did not come.
+    /// This was seen with PipeWire 1.0, and the picture for the third buffer did not come.
     #[test]
     fn who_gives_back_more_than_one_at_once_loses_one_later() {
         let mut ring = ring(5);
-        for (came, back) in [(1, 0), (2, 1), (3, 2), (4, 0), (5, 4)] {
-            assert!(!ring.came(came));
-            ring.give_back(back);
+        let seen: [(u64, &[u64]); 5] = [(1, &[]), (2, &[1]), (3, &[2]), (4, &[]), (5, &[4])];
+        for (came, back) in seen {
+            assert_eq!(after(&mut ring, came, back), (false, false));
         }
         // Nobody looks.
-        ring.give_back(5);
-        ring.give_back(3);
-        assert!(!ring.came(1));
-        assert!(ring.is_next_free());
-        assert!(!ring.came(2));
-        assert!(!ring.is_next_free());
-        ring.give_back(1);
-        assert!(!ring.is_next_free(), "however long it takes");
-        assert!(ring.came(4));
-        assert_eq!(
-            ring.back, [0; 0],
-            "the third was thrown away, but it was taken"
-        );
-        ring.give_back(2);
-        assert!(ring.is_next_free());
-        assert!(!ring.came(5));
+        assert!(ring.give_back(5) && ring.give_back(3));
+        assert_eq!(after(&mut ring, 1, &[]), (false, false));
+        assert_eq!(after(&mut ring, 2, &[1]), (false, true));
+        assert_eq!(after(&mut ring, 4, &[2]), (true, false));
+    }
+
+    /// Two that were given back were not taken yet, and the second one is the next. This was seen with PipeWire 1.0, too.
+    fn waiting(takes_all: i8) -> Ring {
+        Ring {
+            here: vec![5],
+            back: [4, 1].into(),
+            takes_all,
+            next: Some(1),
+            is_next_back: true,
+            ..ring(5)
+        }
     }
 
     #[test]
-    fn a_buffer_that_is_here_for_long_is_in_the_way() {
+    fn one_that_is_lost_takes_none_back() {
+        let mut ring = waiting(0);
+        assert_eq!(after(&mut ring, 2, &[2, 5]), (true, false));
+        assert_eq!(after(&mut ring, 3, &[]), (false, false));
+        assert_eq!(after(&mut ring, 4, &[3]), (false, true));
+    }
+
+    /// Seen with KDE: who looks was slow, and each time the next buffer was still here when a picture came.
+    #[test]
+    fn who_gives_back_too_late_is_told_when_the_picture_comes() {
         let mut ring = ring(3);
-        assert!(!ring.came(1));
-        assert!(!ring.came(2));
-        ring.give_back(2);
-        assert!(ring.is_next_free());
-        ring.came(3);
-        assert!(!ring.is_next_free());
-        ring.give_back(1);
-        assert!(!ring.is_next_free(), "it was not taken yet");
-        assert!(!ring.give_back(1), "it is not here any more");
+        assert_eq!(after(&mut ring, 1, &[]), (false, false));
+        assert_eq!(after(&mut ring, 2, &[]), (false, false));
+        assert_eq!(after(&mut ring, 3, &[2, 1]), (false, true));
+        assert_eq!(after(&mut ring, 2, &[3]), (true, true));
+        assert_eq!(after(&mut ring, 1, &[2]), (true, true));
+        assert!(!ring.give_back(2), "it is not here any more");
     }
 
     #[test]
-    fn it_learns_from_what_comes() {
-        let mut ring = ring(3);
-        for number in 1..=3 {
-            ring.came(number);
-        }
-        for number in 1..=3 {
-            ring.give_back(number);
-        }
+    fn it_learns_from_what_comes_how_they_are_taken() {
+        let mut ring = waiting(0);
         assert!(!ring.is_next_free());
-        assert!(!ring.came(1), "but it was");
-        assert!(ring.is_next_free());
-        assert!(!ring.came(2));
-        ring.give_back(2);
-        ring.give_back(1);
-        ring.came(3);
-        assert!(ring.is_next_free(), "all are taken at once here");
-        // Another size.
-        (1..=3).for_each(|number| ring.remove(number));
-        (4..7).for_each(|number| ring.add(number));
-        assert!(!ring.came(4));
+        assert_eq!(after(&mut ring, 1, &[]), (false, false), "it was free");
+        assert!(waiting(ring.takes_all).is_next_free());
+        // One that is lost for it says the opposite.
+        let mut ring = waiting(ring.takes_all);
+        assert_eq!(after(&mut ring, 2, &[]), (true, false));
+        assert!(!waiting(ring.takes_all).is_next_free());
+        // Whoever has seen it often does not believe a single one.
+        let mut ring = waiting(-3);
+        ring.came(1);
+        assert!(!waiting(ring.takes_all).is_next_free());
     }
 }

@@ -420,7 +420,6 @@ fn unfetched(at: Instant) -> Now {
     Now {
         at,
         is_paused: false,
-        is_next_free: true,
         has_news: true,
     }
 }
