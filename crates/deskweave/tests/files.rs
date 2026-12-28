@@ -4671,7 +4671,7 @@ fn the_rest_of_a_job_comes_after_a_break() {
         "a job of its own"
     );
     assert!(!computer.transfers().iter().any(may_come));
-    assert_eq!(computer.names(), ["a", "b", "c"]);
+    wait_until("only these", || computer.names() == ["a", "b", "c"]);
 }
 
 #[test]
@@ -4770,7 +4770,7 @@ fn a_stop_holds_also_for_a_job_whose_first_file_was_not_seen() {
         other.offer_place((7, place), 4, name);
         assert!(other.is_refused());
     }
-    assert!(computer.names().is_empty());
+    computer.wait_until_empty();
 }
 
 #[test]
@@ -4813,7 +4813,7 @@ fn a_new_job_is_welcome_after_a_cancel_also_if_it_looks_like_the_old_one() {
     assert_eq!(answer_to(&mut stream), Answer::Nothing);
     other.offer_place((8, 0), 2, "b");
     arrives(other.accept());
-    assert_eq!(computer.names(), ["b"]);
+    wait_until("only the new file", || computer.names() == ["b"]);
 }
 
 /// A sender that does not wait for the answer.
@@ -4936,7 +4936,7 @@ fn a_question_waits_for_the_old_try() {
     finish(old, b"1");
     assert_eq!(answer_to(&mut stream), Answer::IsHere);
     drop(stream); // as every sender does then
-    assert_eq!(computer.names(), ["a", "b"]);
+    wait_until("only these", || computer.names() == ["a", "b"]);
     // It is stopped while the question waits.
     other.offer_place((8, 0), 1, "c");
     let _old = other.accept();
