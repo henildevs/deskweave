@@ -128,7 +128,7 @@ try {
             @("Total memory (working set), $when", ($process.WorkingSet64 / 1KB), $total, 'KiB'),
             @("Own memory (private), $when", ($process.PrivateMemorySize64 / 1KB), $own, 'KiB')
         )
-        $process.Modules.FileName | Where-Object { $_ -like "*\dwb-$PID\*.dll" } | ForEach-Object { throw "loaded: $_" }
+        $process.Modules.FileName | Where-Object { $_ -like "*\dwb-$PID\*" -and $_ -notlike '*.exe' } | ForEach-Object { throw "loaded: $_" }
         if ($Window) {
             $null = $process.CloseMainWindow()
             if (!$process.WaitForExit(5000)) { throw 'the window does not close' }
