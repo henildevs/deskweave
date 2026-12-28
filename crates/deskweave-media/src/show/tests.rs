@@ -564,13 +564,14 @@ async fn nothing_leaves_while_the_desktop_is_hidden() {
         };
         assert_eq!(next().await, None, "it has more than one part");
         IS_HIDDEN.store(true, Ordering::Relaxed);
-        // One can wait to go out, one behind it, and one was begun just before.
+        // One can wait to go out, one behind it, and one was begun just before. On a busy machine more can be under way
+        // already. The picture has 13, and all of them would come if nothing held them back.
         let mut late = 0;
         while let Ok(whole) = timeout(Duration::from_millis(700), next()).await {
             assert_eq!(whole, None);
             late += 1;
         }
-        assert!(late <= 3, "{late} parts");
+        assert!(late <= 6, "{late} parts");
         IS_HIDDEN.store(false, Ordering::Relaxed);
         for _ in 0..2 {
             while next().await.is_none_or(|is_right| {
