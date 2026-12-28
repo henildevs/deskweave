@@ -203,7 +203,7 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
 | S11 | The shared display goes away: it ends. Never another one by itself | |
 | S12 | Full screen only by a press of the person who looks. Escape always leaves it, and the name of the computer stands there for a moment | |
 | S13 | No picture, title or token in a log. No core dump of `deskweave-media` | |
-| S14 | A fence around both ends, put up by the process itself once everything is open. Linux: Landlock without files, seccomp against new sockets and programs (11c for X11, sway and labwc, tried for `view`). With PipeWire: when 11d comes together with the service. macOS (11f): one that a running process puts on itself; if that fails, two bundles, and the App Sandbox for `view`. Windows (11g): a job without children and a restricted token. The last two were not tried | open a file from inside |
+| S14 | A fence around both ends, put up by the process itself once everything is open, and before it reads anything of the other computer but the first greeting. Linux, on every desktop: seccomp for all threads at once, against opening and changing files, other programs and new connections. Not Landlock: on most kernels it counts only for the thread that asks, and those of PipeWire are there before. macOS (11f): one that a running process puts on itself; if that fails, two bundles, and the App Sandbox for `view`. Windows (11g): a job without children and a restricted token. The last two were not tried | open a file from inside |
 
 **What a fence does not do:** on X11 every program can read all keys and type, also this one, and it can send what it reads through its open socket. Until 11f and 11g a broken view on a Mac or Windows can do what the person can.
 
