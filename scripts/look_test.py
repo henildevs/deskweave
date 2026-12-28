@@ -5,6 +5,7 @@ import glob
 import json
 import mmap
 import os
+import re
 import socket
 import time
 
@@ -67,7 +68,11 @@ class Computer(Daemon):
         return None
 
     def is_fenced(self):
-        return all("\nSeccomp:\t2" in open(thread).read() for thread in glob.glob(self.media() + "/task/*/status"))
+        """Each thread has one filter more than the service. A container has one around all."""
+        def filters(path):
+            return int(re.search(r"Seccomp_filters:\t(\d+)", open(path + "/status").read())[1])
+        threads = glob.glob(self.media() + "/task/*")
+        return bool(threads) and all(filters(path) == filters(f"/proc/{self.process.pid}") + 1 for path in threads)
 
 
 class Pair:
