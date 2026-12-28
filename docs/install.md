@@ -97,7 +97,8 @@ If the firewall of your Mac is on, it asks about `deskweaved`, the part of Weave
 **Update:** in Weave, open the settings and press "Quit Weave". Then drag the new one to Applications and choose "Replace". macOS stops
 it once more, as at the first start. *(not tried)*
 
-An update should keep the permission "Accessibility". *(not tried by hand)*
+An update should keep the permission "Accessibility". *(not tried by hand)* Coming from 0.3.1 or older it does not: macOS has to allow Weave once more,
+and there is a step before the update. Both are in the [CHANGELOG](../CHANGELOG.md).
 
 **From an external disk** Weave works too, but not "When you log in". It goes on when its window is closed, so press "Quit Weave" before
 you eject the disk. *(not tried)*
