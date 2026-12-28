@@ -417,11 +417,17 @@ async fn nothing_comes_while_nobody_can_see_it() {
     let desk = Desk::new();
     let _both = seen_on(&desk, "typing", straight).await;
     let before = desk.goes_on().await;
+    let start = Instant::now();
     let other = desk.cover();
-    // Thirty letters.
-    tokio::time::sleep(3 * SECOND).await;
+    let covered = 3 * SECOND;
+    tokio::time::sleep(covered).await;
     desk.conn.destroy_window(other).expect("destroy");
     desk.conn.sync().expect("sync");
     let after = desk.goes_on().await;
-    assert!(after < before + 20, "{before}, {after}");
+    // Ten letters in a second, but none while it was covered. Reading the display may take long.
+    let letters = (start.elapsed() - covered).as_millis() as u32 / 100;
+    assert!(
+        after < before + letters + 10,
+        "{before}, {after}, {letters}"
+    );
 }
