@@ -69,7 +69,7 @@ version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-only"
 rust-version = "1.100"
-repository = "https://github.com/henildevs/deskweave"
+repository = "https://github.com/withweave/weave"
 
 [profile.release]
 opt-level = 3

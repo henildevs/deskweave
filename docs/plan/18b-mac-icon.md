@@ -61,7 +61,7 @@ lies in `Weave.app/Contents/MacOS` and shows something for Weave itself. While t
 - if the icon hung, a double click did nothing at all;
 - Finder refused to replace Weave.app: "is in use".
 
-With a folder of its own, `Weave.app/Contents/Helpers/Weave Icon.app`, and an ID of its own, `io.github.henildevs.deskweave.icon`, all three are gone
+With a folder of its own, `Weave.app/Contents/Helpers/Weave Icon.app`, and an ID of its own, `io.github.withweave.weave.icon`, all three are gone
 (R6, R7, R8). Apple names `Contents/Helpers` as a place for such programs. Its `Info.plist` says `LSUIElement`: no Dock icon.
 
 **Its name must not be "Weave".** When it was, `open -a Weave` found the icon and not the app (R7). As "Weave Icon" it does not get in the way (R8). That name

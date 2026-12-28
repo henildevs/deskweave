@@ -61,10 +61,29 @@ pub struct Known {
     was_here: bool,
     /// What the user believes.
     seems_here: bool,
+    /// It came back while the user believed that it was gone.
+    is_return: bool,
+    /// Its last return was a short one.
+    was_brief: bool,
     /// When the last pop-up about it came.
     told: Time,
     /// When the last one said that the pointer came home from it.
     lost: Time,
+}
+
+impl Known {
+    /// It comes or goes. A visit that is shorter than `stay` is a short one.
+    fn changes(&mut self, is_here: bool, now: Time, stay: Time) {
+        if !is_here {
+            // Not if the pointer was there: then somebody used it. And who only lost the line for a moment did not come
+            // back, but a long stay after it counts.
+            self.was_brief = (self.is_return || self.was_brief)
+                && now < self.since + stay
+                && self.lost < self.since;
+        }
+        self.is_return = is_here && !self.seems_here;
+        (self.is_here, self.since, self.was_here) = (is_here, now, true);
+    }
 }
 
 /// A paired computer as it is now: its ID, its name, whether it is here, and what was known until now.
@@ -125,6 +144,9 @@ impl Arrivals {
         // Between two pop-ups about the same computer: one that comes and goes all the time does not fill the
         // screen. And so long each pop-up has the screen for itself.
         let (pause, reading) = (self.away * 4, self.away * 2 / 3);
+        // A laptop with a closed lid wakes up for a moment again and again. After the first time, only a return that
+        // lasts so long is told.
+        let stay = self.away * 12;
         let is_lost = std::mem::replace(&mut self.lost, lost.1) != lost.1;
         let mut next = Time::MAX;
         let (mut names, mut several) = (String::new(), false);
@@ -135,6 +157,8 @@ impl Arrivals {
                 since: now,
                 was_here: is_here,
                 seems_here: true,
+                is_return: false,
+                was_brief: false,
                 told: 0,
                 lost: 0,
             });
@@ -147,17 +171,24 @@ impl Arrivals {
                 if known.told == self.last {
                     self.news.title.clear();
                 }
-                (known.is_here, known.since, known.was_here) = (is_here, now, true);
+                known.changes(is_here, now, stay);
                 // A moment before, the pop-up about the pointer said it.
                 known.seems_here &= is_here || now >= known.lost + reading;
             }
             if is_home {
                 body = "The connection was interrupted.";
+                if is_here != known.seems_here {
+                    next = next.min(now + pause);
+                }
             } else if is_here == known.seems_here {
                 continue;
             } else {
-                let away = if is_here { 0 } else { self.away };
-                let mut due = (known.since + away).max(known.told + pause);
+                let wait = match (is_here, known.was_brief) {
+                    (false, _) => self.away,
+                    (true, false) => 0,
+                    (true, true) => stay,
+                };
+                let mut due = (known.since + wait).max(known.told + pause);
                 due = due.max(self.last + reading);
                 // The pointer goes first, and one pop-up tells of one kind.
                 if is_lost || what.is_some_and(|what| what != is_here) {
@@ -325,6 +356,81 @@ mod tests {
         assert_eq!(desk.after(60), None, "once");
         assert_eq!(desk.is(0, true), says(BACK));
         assert_eq!(desk.after(60), None, "once");
+    }
+
+    #[test]
+    fn a_laptop_that_wakes_up_for_a_moment_all_night_is_told_only_the_first_time() {
+        let mut desk = Desk::new(&[("Mac", true)]);
+        assert_eq!(desk.after(3600), None);
+        assert_eq!(desk.is(0, false), None);
+        assert_eq!(desk.after(15), says(GONE));
+        // Its lid is closed. The first time nobody can know that it does not stay.
+        assert_eq!(desk.after(900), None);
+        assert_eq!(desk.is(0, true), says(BACK));
+        assert_eq!(desk.after(45), None);
+        assert_eq!(desk.is(0, false), None);
+        assert_eq!(desk.after(15), says(GONE));
+        for _ in 0..30 {
+            assert_eq!(desk.after(900), None);
+            assert_eq!(desk.is(0, true), None);
+            assert_eq!(desk.next(), Some(180));
+            assert_eq!(desk.after(179), None);
+            assert_eq!(desk.is(0, false), None);
+            assert_eq!(desk.next(), None, "nobody heard that it was back");
+        }
+        // Somebody opens it.
+        assert_eq!(desk.is(0, true), None);
+        assert_eq!(desk.after(180), says(BACK));
+        assert_eq!(desk.after(3600), None);
+        // From then on it is told at once again.
+        assert_eq!(desk.is(0, false), None);
+        assert_eq!(desk.after(15), says(GONE));
+        assert_eq!(desk.after(60), None);
+        assert_eq!(desk.is(0, true), says(BACK));
+    }
+
+    #[test]
+    fn a_long_stay_counts_also_after_a_short_visit_and_a_gap() {
+        let mut desk = Desk::new(&[("Mac", true)]);
+        assert_eq!(desk.after(3600), None);
+        assert_eq!(desk.is(0, false), None);
+        assert_eq!(desk.after(15), says(GONE));
+        assert_eq!(desk.after(900), None);
+        assert_eq!(desk.is(0, true), says(BACK));
+        assert_eq!(desk.after(4), None);
+        // The Wi-Fi of a computer that has just woken up.
+        assert_eq!(desk.is(0, false), None);
+        assert_eq!(desk.after(5), None);
+        assert_eq!(desk.is(0, true), None);
+        assert_eq!(desk.after(3 * 3600), None);
+        assert_eq!(desk.is(0, false), None);
+        assert_eq!(desk.after(15), says(GONE));
+        assert_eq!(desk.after(3600), None);
+        assert_eq!(desk.is(0, true), says(BACK));
+    }
+
+    #[test]
+    fn a_gap_does_not_make_a_short_visit_a_long_one() {
+        let mut desk = Desk::new(&[("Mac", true)]);
+        assert_eq!(desk.is(0, false), None);
+        assert_eq!(desk.after(15), says(GONE));
+        assert_eq!(desk.after(900), None);
+        assert_eq!(desk.is(0, true), says(BACK));
+        assert_eq!(desk.after(4), None);
+        assert_eq!(desk.is(0, false), None);
+        assert_eq!(desk.after(5), None);
+        assert_eq!(desk.is(0, true), None);
+        assert_eq!(desk.after(80), None);
+        assert_eq!(desk.is(0, false), None);
+        assert_eq!(desk.after(15), says(GONE));
+        assert_eq!(desk.after(900), None);
+        assert_eq!(desk.is(0, true), None, "it can be gone again in a moment");
+        // The pointer comes home from there, and the connection holds: it still has to be told.
+        assert_eq!(desk.after(100), None);
+        desk.lost.1 += 1;
+        assert_eq!(desk.after(0), says(HOME));
+        assert_eq!(desk.next(), Some(60));
+        assert_eq!(desk.after(80), says(BACK));
     }
 
     #[test]

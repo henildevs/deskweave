@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>io.github.henildevs.deskweave</id>
+  <id>io.github.withweave.weave</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-only</project_license>
   <name>@NAME@</name>
@@ -19,16 +19,16 @@
   <screenshots>
     <screenshot type="default">
       <caption>All your devices on one desk</caption>
-      <image>https://raw.githubusercontent.com/henildevs/deskweave/v@VERSION@/docs/images/readme/window-light.png</image>
+      <image>https://raw.githubusercontent.com/withweave/weave/v@VERSION@/docs/images/readme/window-light.png</image>
     </screenshot>
     <screenshot>
       <caption>Dark, if your desktop is dark</caption>
-      <image>https://raw.githubusercontent.com/henildevs/deskweave/v@VERSION@/docs/images/readme/window-dark.png</image>
+      <image>https://raw.githubusercontent.com/withweave/weave/v@VERSION@/docs/images/readme/window-dark.png</image>
     </screenshot>
   </screenshots>
   <launchable type="desktop-id">deskweave.desktop</launchable>
-  <url type="homepage">https://github.com/henildevs/deskweave</url>
-  <url type="bugtracker">https://github.com/henildevs/deskweave/issues</url>
-  <developer id="io.github.henildevs"><name>henildevs</name></developer>
+  <url type="homepage">https://github.com/withweave/weave</url>
+  <url type="bugtracker">https://github.com/withweave/weave/issues</url>
+  <developer id="io.github.withweave"><name>@NAME@</name></developer>
   <content_rating type="oars-1.1"/>
 </component>

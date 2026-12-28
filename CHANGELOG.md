@@ -1,5 +1,32 @@
 # What is new in Weave
 
+## Next
+
+**When a computer comes back**
+
+- A computer that comes only for a moment again and again, for example a laptop with its lid closed, is announced only the first time. After such a short
+  visit, Weave says "connected" once it has stayed for three minutes.
+
+**On a Mac**
+
+- While you control another computer and an app comes to the front on the Mac, the Mac's pointer is hidden again when you move the mouse. Before, it
+  stood still in the middle of the screen until you came back.
+
+**Weave has moved**
+
+- The project is now at [github.com/withweave/weave](https://github.com/withweave/weave). Old links still lead there. Your settings, your devices and the
+  command `deskweave` stay as they are.
+- **On a Mac, before this update:** if Weave starts when you log in, turn that off in the old version, and on again in the new one. The app has a new ID,
+  and the new version does not know the old entry. Already updated? Then delete `~/Library/LaunchAgents/io.github.henildevs.deskweave.plist`. If you
+  build Weave yourself, move the old app to the Trash first.
+- **On a Mac, after this update:** if you share the mouse and keyboard, macOS has to allow the app anew. In System Settings, "Privacy & Security",
+  "Accessibility", take Weave out of the list with "-", then turn sharing on again in Weave. If macOS asks whether Weave may find devices in the local
+  network, allow it: without that Weave finds nobody.
+
+**On sway, labwc and the like**
+
+- What you drag quickly from an edge that leads to another computer is taken where you pressed the button, also when Weave hears of it late because this computer is busy.
+
 ## 0.3.1
 
 **When a computer comes back**

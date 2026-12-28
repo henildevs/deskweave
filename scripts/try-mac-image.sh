@@ -68,9 +68,9 @@ if [ "${RELEASED:-}" = true ]; then
     codesign --verify -R="identifier \"$1\" and certificate leaf = H\"5cd60947045a067aa69dc7bc87ad398a7801ba70\"" "$2" ||
       no "macOS would take $1 for another program than in the last version"
   }
-  fits io.github.henildevs.deskweave "${apps[0]}"
+  fits io.github.withweave.weave "${apps[0]}"
   fits deskweaved "${apps[0]}/Contents/MacOS/deskweaved" # started at login, macOS may ask for it alone
-  fits io.github.henildevs.deskweave.icon "${apps[0]}"/Contents/Helpers/*.app # macOS 26 asks people whether it may be there
+  fits io.github.withweave.weave.icon "${apps[0]}"/Contents/Helpers/*.app # macOS 26 asks people whether it may be there
 fi
 signed() { codesign --verify --deep --strict --all-architectures "$1" || no "the signature is broken"; }
 # Before the start: macOS answers a broken one with a question on the screen, and waits.
@@ -132,7 +132,7 @@ for program in deskweave deskweaved; do # the half for this Mac says it; the oth
   [ "$its" = "$program $version" ] || no "$program says \"$its\", and Cargo.toml says \"$version\""
 done
 has "$inner/Contents/Info.plist" LSMinimumSystemVersion 13.0
-has "$inner/Contents/Info.plist" CFBundleIdentifier io.github.henildevs.deskweave.icon
+has "$inner/Contents/Info.plist" CFBundleIdentifier io.github.withweave.weave.icon
 # With the name of the app, `open -a` found the icon.
 has "$inner/Contents/Info.plist" CFBundleName "$(basename "$app" .app) Icon"
 has "$inner/Contents/Info.plist" CFBundleShortVersionString "$version"

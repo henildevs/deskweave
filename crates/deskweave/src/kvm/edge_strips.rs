@@ -185,6 +185,8 @@ struct Desk {
     /// The buttons that were pressed on a strip and wait to be given on.
     pressed: Vec<u32>,
     pressed_at: u32,
+    /// Where the pointer was when the first of them was pressed.
+    pressed_from: (f64, f64),
     /// The buttons that were given on and that the mouse has not let go here.
     given: Vec<u32>,
     /// Whether it is unknown yet what came of that: the pointer leaves the strip, or they come back.
@@ -240,6 +242,13 @@ fn modifier(code: u32) -> u32 {
 fn look(hand: &ZwlrVirtualPointerV1, time: u32) {
     hand.motion(time, 0.0, 0.0);
     hand.frame();
+}
+
+fn go(hand: &ZwlrVirtualPointerV1, time: u32, dx: f64, dy: f64) {
+    if (dx, dy) != (0.0, 0.0) {
+        hand.motion(time, dx, dy);
+        hand.frame();
+    }
 }
 
 fn is_synced(desk: &mut Desk) -> &mut bool {
@@ -401,6 +410,7 @@ impl Desk {
             open: None,
             pressed: Vec::new(),
             pressed_at: 0,
+            pressed_from: (0.0, 0.0),
             given: Vec::new(),
             is_given: false,
             ours: Vec::new(),
@@ -841,11 +851,19 @@ impl Desk {
             && self.taken.as_ref().is_none_or(|t| !t.has_crossed)
     }
 
+    /// On the strip, also beyond it while a button is held.
+    fn pointer_at(&self) -> (f64, f64) {
+        self.inside.as_ref().map_or(self.pressed_from, |i| i.at)
+    }
+
     /// A button on the strip. The program gets the press from us and the release from the mouse itself, so what is dragged
     /// from the edge goes on.
     fn give_button(&mut self, time: u32, button: u32, is_pressed: bool) {
         if is_pressed {
             if self.is_resting() {
+                if self.pressed.is_empty() {
+                    self.pressed_from = self.pointer_at();
+                }
                 self.pressed.push(button);
                 self.pressed_at = time;
             }
@@ -867,6 +885,8 @@ impl Desk {
     fn give_pressed(&mut self) {
         let pressed = std::mem::take(&mut self.pressed);
         let ours = self.pressed_at.wrapping_sub(1);
+        let (from, to) = (self.pressed_from, self.pointer_at());
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
         // It may have crossed since.
         if !pressed.is_empty()
             && self.is_resting()
@@ -878,10 +898,13 @@ impl Desk {
                 hand.frame();
             }
             look(hand, ours);
+            // The mouse may have gone on since. But what is dragged lies where it was pressed.
+            go(hand, ours, -dx, -dy);
             for button in &pressed {
                 hand.button(ours, *button, ButtonState::Pressed);
                 hand.frame();
             }
+            go(hand, ours, dx, dy);
             self.remember(ours);
             self.given.extend(pressed);
             self.is_given = true;
@@ -1116,8 +1139,19 @@ on!(WlPointer, (), |desk, _pointer, event, ()| desk
 on!(WlKeyboard, (), |desk, _keyboard, event, ()| desk
     .on_keyboard(event));
 on!(ZwpRelativePointerV1, (), |desk, _pointer, event, ()| {
-    if let zwp_relative_pointer_v1::Event::RelativeMotion { dx, dy, .. } = event {
-        desk.moved(dx, dy);
+    if let zwp_relative_pointer_v1::Event::RelativeMotion {
+        utime_hi,
+        utime_lo,
+        dx,
+        dy,
+        ..
+    } = event
+    {
+        let time = ((u64::from(utime_hi) << 32) | u64::from(utime_lo)) / 1000;
+        // Our way back to where a button was pressed comes here while another one is held. It is no push.
+        if !u32::try_from(time).is_ok_and(|time| desk.ours.contains(&time)) {
+            desk.moved(dx, dy);
+        }
     }
 });
 on!(ZwpLockedPointerV1, (), |desk, lock, event, ()| {

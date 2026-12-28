@@ -19,6 +19,7 @@ calm: who only lost the network for a moment, or uses a phone, hears nothing.
 | Your pointer was on Mac when that happened | at once "Your pointer is back here from “Mac”. The connection was interrupted.", at most once a minute. Then only "“Mac” is connected" |
 | Files from or to it still go on, or nobody has said yet how they ended | it waits for them, at most a minute: the message about the files says why something is missing (21d) |
 | It comes and goes again and again | about each computer one message a minute, with what is true at that moment |
+| Mac's lid is closed, and it wakes up for a moment many times a day | the first time that it is "connected", and then "not here any more". After that nothing, until it stays for 3 minutes |
 | Mac restarts Weave after an update | nothing: that takes a few seconds |
 | Weave restarts here | nothing. Who comes more than 15 seconds later is "connected" |
 | Mac turns everything off for now | nothing, for it stays connected. The app shows what it does not allow |

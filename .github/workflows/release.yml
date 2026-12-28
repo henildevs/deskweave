@@ -31,7 +31,7 @@ env:
 jobs:
   # Stops if this commit cannot be released, before anything is built. See scripts/release.py.
   check:
-    if: github.repository == 'henildevs/deskweave' # and without it none of the others runs
+    if: github.repository == 'withweave/weave' # and without it none of the others runs
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -323,7 +323,7 @@ jobs:
   draft:
     # Each one by name: by itself GitHub would also leave this out when Windows is left out.
     if: >-
-      !cancelled() && inputs.draft && github.ref == 'refs/heads/main' && github.repository == 'henildevs/deskweave'
+      !cancelled() && inputs.draft && github.ref == 'refs/heads/main' && github.repository == 'withweave/weave'
       && needs.linux-try.result == 'success' && needs.mac-try.result == 'success'
       && needs.windows-try.result == (needs.check.outputs.windows == 'true' && 'success' || 'skipped')
     needs: [check, linux, linux-try, mac, mac-try, windows, windows-try]

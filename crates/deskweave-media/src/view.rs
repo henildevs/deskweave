@@ -926,6 +926,7 @@ impl App {
                     Note::DesktopAsks => self.before = "desktop_asks",
                     Note::Slow => self.state = "slow",
                     Note::Weak => self.state = "weak",
+                    Note::Sharp => self.state = "looking",
                     Note::ScreenOff => {
                         self.is_off = true;
                         self.is_there();
