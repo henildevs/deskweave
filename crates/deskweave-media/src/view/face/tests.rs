@@ -2,6 +2,8 @@
 
 use deskweave_core::screen_line::{Word, base64};
 
+use std::sync::LazyLock;
+
 use super::*;
 
 const WIDTH: i32 = 600;
@@ -54,7 +56,9 @@ fn all_of(scene: &Scene) -> Area {
 
 fn drawn(scene: &Scene, picture: Option<&Picture>) -> impl Fn(i32, i32) -> u32 + use<> {
     let mut dots = vec![0xffff_ffff; (scene.width * scene.height) as usize];
-    face().draw(scene, picture, &mut dots, all_of(scene));
+    // Making one takes longer than drawing with it.
+    static FACE: LazyLock<Face> = LazyLock::new(face);
+    FACE.draw(scene, picture, &mut dots, all_of(scene));
     let width = scene.width;
     move |x, y| dots[(y * width + x) as usize]
 }
