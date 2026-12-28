@@ -39,13 +39,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use super::capture::{Captured, Watch};
 use super::crossing::{Held, landing_point};
 use super::receiver::Edge;
-use super::service::wait_deadline;
 use super::windows::{MARK, is_down, metric, pointer, screens};
 use super::windows_core::{Core, Input, Key, MOVED, Mouse, is_finger, is_unheard};
 use super::windows_input::{CLASS, Ear, Listener, here};
 use super::windows_watch::hindrance;
 use crate::features::Reason;
 use crate::netwatch;
+use crate::task::wait_deadline;
 
 /// The daemon waits so long until the hooks are in.
 const BEGIN_WAIT: Duration = Duration::from_secs(1);
