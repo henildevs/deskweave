@@ -7,6 +7,10 @@
 - While you control another computer and an app comes to the front on the Mac, the Mac's pointer is hidden again when you move the mouse. Before, it
   stood still in the middle of the screen until you came back.
 
+**On sway, labwc and the like**
+
+- What you drag quickly from an edge that leads to another computer is taken where you pressed the button, also while this computer is busy.
+
 ## 0.3.1
 
 **When a computer comes back**

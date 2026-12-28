@@ -702,6 +702,15 @@ impl Desk {
         self.sent();
     }
 
+    /// To Weave.
+    fn signal(&self, signal: &str) {
+        let pid = self.daemon.pid().expect("pid").to_string();
+        let sent = std::process::Command::new("kill")
+            .args([signal, &pid])
+            .status();
+        assert!(sent.expect("kill").success());
+    }
+
     fn type_key(&self, code: u16, pressed: bool) {
         self.other.key(0, code.into(), pressed.into());
         if code == CONTROL {
@@ -1687,7 +1696,16 @@ fn sway_an_edge_that_leads_somewhere_can_be_used() {
     for (edge, (dx, dy)) in edges {
         desk.place(edge);
         for round in 0..rounds() {
-            for what in ["click", "at once", "twice", "late", "held", "drag", "wheel"] {
+            for what in [
+                "click",
+                "at once",
+                "twice",
+                "late",
+                "held",
+                "drag",
+                "drag, and Weave hears it late",
+                "wheel",
+            ] {
                 desk.move_to(1000, 200);
                 desk.sent();
                 for _ in 0..30 {
@@ -1707,17 +1725,45 @@ fn sway_an_edge_that_leads_somewhere_can_be_used() {
                             desk.sent();
                         }
                     }
-                    "held" | "drag" => {
+                    "held" => {
                         desk.click(true);
-                        if what == "drag" {
-                            for _ in 0..12 {
+                        // Longer than the strip is open.
+                        std::thread::sleep(Duration::from_millis(700));
+                        desk.click(false);
+                    }
+                    "drag" | "drag, and Weave hears it late" => {
+                        // The pointer goes from `place(0)` to `place(12)`. What it passes on a busy computer before Weave
+                        // hears of the button, the program never knows.
+                        let place = |moves: i32| match edge {
+                            "right" => format!("at {} 200", 1279 - 6 * moves),
+                            _ => format!("at 1000 {}", 6 * moves),
+                        };
+                        let drag = |moves| {
+                            for _ in 0..moves {
                                 desk.move_by(-6.0 * dx, -6.0 * dy);
                             }
-                            wait_until("the program is told of each move", || {
-                                let log = desk.log.lock().expect("log");
-                                log.iter().filter(|l| l.starts_with("at ")).count() > 12
+                        };
+                        let is_at = |moves| {
+                            let log = desk.log.lock().expect("log");
+                            log.iter().rfind(|l| l.starts_with("at ")) == Some(&place(moves))
+                        };
+                        if what == "drag" {
+                            desk.click(true);
+                            drag(12);
+                        } else {
+                            desk.signal("-STOP");
+                            desk.click(true);
+                            drag(3);
+                            desk.signal("-CONT");
+                            wait_until("the drag has begun", || {
+                                desk.log.lock().expect("log").iter().any(|l| l == down) && is_at(3)
                             });
+                            let log = desk.log.lock().expect("log").clone();
+                            let at = log.iter().position(|l| l == down).expect("pressed");
+                            assert_eq!(log[..at].last(), Some(&place(0)), "{log:?}");
+                            drag(9);
                         }
+                        wait_until("the program knows where the pointer is", || is_at(12));
                         // Longer than the strip is open.
                         std::thread::sleep(Duration::from_millis(700));
                         desk.click(false);
