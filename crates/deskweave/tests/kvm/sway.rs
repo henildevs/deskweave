@@ -170,7 +170,8 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Program {
             E::AxisValue120 { value120, .. } => return p.say(format!("clicks {value120}")),
             _ => return,
         };
-        p.say(format!("at {} {}", x.round(), y.round()));
+        // The pixel under the pointer. At the right edge that is 1279, and newer desktops say 1279.996.
+        p.say(format!("at {} {}", x.floor(), y.floor()));
     }
 }
 
@@ -1181,9 +1182,8 @@ fn sway_a_hand_drives_the_computer_beyond_the_edge() {
         let at = desk.until_some_place();
         // Where it left. Without a lock it has gone on, unseen.
         let (x, y) = if is_old { (1079, y + 50) } else { (1279, y) };
-        // The last place is 1279 or a little less than 1280.
-        let places = [x - 9, x - 8].map(|x| format!("at {x} {}", y.min(719)));
-        assert!(places.contains(&at), "round {round}: {at}, not {places:?}");
+        let place = format!("at {} {}", x - 9, y.min(719));
+        assert_eq!(at, place, "round {round}");
         std::thread::sleep(Duration::from_millis(600));
     }
     let grown = desk.daemon.stderr_text().matches("the strip grows").count();
