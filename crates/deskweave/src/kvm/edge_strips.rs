@@ -1139,8 +1139,19 @@ on!(WlPointer, (), |desk, _pointer, event, ()| desk
 on!(WlKeyboard, (), |desk, _keyboard, event, ()| desk
     .on_keyboard(event));
 on!(ZwpRelativePointerV1, (), |desk, _pointer, event, ()| {
-    if let zwp_relative_pointer_v1::Event::RelativeMotion { dx, dy, .. } = event {
-        desk.moved(dx, dy);
+    if let zwp_relative_pointer_v1::Event::RelativeMotion {
+        utime_hi,
+        utime_lo,
+        dx,
+        dy,
+        ..
+    } = event
+    {
+        let time = ((u64::from(utime_hi) << 32) | u64::from(utime_lo)) / 1000;
+        // Our way back to where a button was pressed comes here while another one is held. It is no push.
+        if !u32::try_from(time).is_ok_and(|time| desk.ours.contains(&time)) {
+            desk.moved(dx, dy);
+        }
     }
 });
 on!(ZwpLockedPointerV1, (), |desk, lock, event, ()| {

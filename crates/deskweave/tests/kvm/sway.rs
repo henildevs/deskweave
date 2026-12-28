@@ -702,15 +702,6 @@ impl Desk {
         self.sent();
     }
 
-    /// To Weave.
-    fn signal(&self, signal: &str) {
-        let pid = self.daemon.pid().expect("pid").to_string();
-        let sent = std::process::Command::new("kill")
-            .args([signal, &pid])
-            .status();
-        assert!(sent.expect("kill").success());
-    }
-
     fn type_key(&self, code: u16, pressed: bool) {
         self.other.key(0, code.into(), pressed.into());
         if code == CONTROL {
@@ -1751,10 +1742,10 @@ fn sway_an_edge_that_leads_somewhere_can_be_used() {
                             desk.click(true);
                             drag(12);
                         } else {
-                            desk.signal("-STOP");
+                            desk.daemon.signal("-STOP");
                             desk.click(true);
                             drag(3);
-                            desk.signal("-CONT");
+                            desk.daemon.signal("-CONT");
                             wait_until("the drag has begun", || {
                                 desk.log.lock().expect("log").iter().any(|l| l == down) && is_at(3)
                             });
@@ -2317,4 +2308,39 @@ fn sway_as_a_kde_or_a_gnome_whose_portal_has_no_such_part_gets_strips() {
         let _ = stop.send(());
         portal.join().expect("the portal");
     }
+}
+
+/// Weave goes back to where the first was pressed while sway still leaves the pointer in the strip, for the second. After a
+/// push that was too short, that must not be the rest of it.
+#[test]
+fn sway_the_way_back_to_a_press_is_no_push() {
+    let Some(_guard) = alone("sway_the_way_back") else {
+        return;
+    };
+    let mut desk = Desk::new(ONE);
+    desk.place("right");
+    let press = |time, button| {
+        let pressed = wl_pointer::ButtonState::Pressed;
+        desk.mouse.button(time, button, pressed);
+        desk.mouse.frame();
+        desk.sent();
+    };
+    desk.leave_the_edge();
+    desk.move_to(1279, 300);
+    for _ in 0..14 {
+        desk.move_by(3.0, 0.0);
+        std::thread::sleep(Duration::from_millis(13));
+    }
+    desk.status();
+    let go_on = GoOn(&desk);
+    desk.daemon.signal("-STOP");
+    press(1000, LEFT.into());
+    desk.move_by(-80.0, 0.0);
+    desk.sway.signal("STOP");
+    press(1010, RIGHT);
+    desk.daemon.signal("-CONT");
+    std::thread::sleep(Duration::from_millis(50));
+    drop(go_on);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(desk.status()["state"], "home");
 }
