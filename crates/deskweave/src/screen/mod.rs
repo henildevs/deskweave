@@ -166,7 +166,7 @@ struct State {
     /// The newest attempt of each device on its link.
     heard: FewMap<String, u64>,
     rests: FewMap<String, Rest>,
-    /// When a program last said that this screen is locked.
+    /// When a look last ended because this screen is locked.
     locked: Option<Instant>,
     /// Of the newest program.
     program: Option<JoinHandle<()>>,
@@ -793,9 +793,6 @@ impl Screen {
                 drop(self.not_now(&device, known(&why)));
             }
             (FromMedia::Ended { why }, _) => {
-                if session.shows && why == "locked" {
-                    state.locked = Some(Instant::now());
-                }
                 drop(state);
                 self.end(known(&why), true);
             }
@@ -925,6 +922,10 @@ impl Screen {
             why: why.to_owned(),
             again: None,
         });
+        // Either end may say it first. It counts only if somebody has said yes: else every computer that asks could say it.
+        if session.shows && session.media.is_some() && why == "locked" {
+            state.locked = Some(Instant::now());
+        }
         if session.shows {
             self.let_go();
         }
