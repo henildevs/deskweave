@@ -292,6 +292,17 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "screen-locked",
+        &[
+            ALL,
+            SEND,
+            FOLDER,
+            ("See its screen", "Sight ask"),
+            OPEN,
+            FORGET,
+        ],
+    ),
+    (
         "screen-always",
         &[
             ALL,

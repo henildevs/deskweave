@@ -142,6 +142,7 @@ fn looks(known: &mut Known, name: &str, it: &str) -> Open {
         "screen-question" => known.sight = sight(true, Stage::Asks),
         "screen-no" => known.ended = ended("no"),
         "screen-permission" => known.ended = ended("permission"),
+        "screen-locked" => known.ended = ended("locked"),
         _ => known.sight = sight(true, Stage::On),
     }
     match name {
@@ -278,6 +279,7 @@ pub const NAMES: &[&str] = &[
     "screen-looks",
     "screen-no",
     "screen-permission",
+    "screen-locked",
     "screen-always",
 ];
 

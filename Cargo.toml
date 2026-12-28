@@ -38,6 +38,10 @@ inherits = "release"
 [profile.window.package]
 "*".opt-level = "s"
 
+# It calculates pictures. Without this its tests take minutes on a slow computer, and some of them count seconds.
+[profile.dev.package]
+deskweave-media.opt-level = 1
+
 # For CI jobs that check behaviour, not size or speed: builds in a fraction of the time.
 [profile.interop]
 inherits = "release"

@@ -25,9 +25,11 @@ Nothing of this is built yet.
 | The way | QUIC (`quinn`), one stream for each part of a picture and one lasting one for small messages, a window by a rule of our own (see "What may be in the network"). Only in `deskweave-media`, never in the service | See the table below. It costs 0.42 MB. Its library had 12 security reports in all, 10 of them this year, so updates come quickly, and both ends are fenced on Linux (S14) |
 | WebRTC (`str0m`) | No | 3.4 MB, and the slowest in the trial |
 | The view | `winit` and `softbuffer`, not Slint | 8 % of a core instead of 43 at 60 pictures a second. On macOS and Windows not measured yet |
-| Words in the view | The app draws them. Only the app can ask to look, so it is open then, and it has the letters for every language. With the request it hands over each sentence and the name as a small picture (16 levels, no colour), for its scale. The view lays them on its bar | No font library, and the fence needs no file. On another scale they are a little soft |
+| Words in the view | The app draws them. Only the app can ask to look, so it is open then, and it has the letters for every language. With the request it hands over each sentence and the name as a small picture (16 levels, no colour), for its scale. The view lays them on its bar. On a screen with another scale it makes them larger or smaller itself | No font library, and the fence needs no file. On another scale they are a little soft |
 | Title bar | The one of the system. Where a desktop gives none (GNOME on Wayland), our bar moves the view and closes it, too. The buttons also work with Tab and Enter | |
 | The pointer | On Linux beside the picture, as shape and place, and the view draws it. On macOS and Windows in the picture until 11j | Beside it, moving it alone costs no picture. In it, it costs one or two tiles, and the system does the work |
+| The size | All of the picture is shown, made smaller if it has no room, and never larger than dot for dot. A sign in the bar changes to dot for dot and back, and is only there when there is a choice. The cubic weights of Catmull and Rom, in the colour values as they are | Looked at with text at 80, 67 and 50 %: the nearest dot loses strokes, the mean of the dots makes stems uneven, straight lines between the dots are soft. While large parts move, the mean of four dots is enough; 150 ms after the last of them all of it is sharp |
+| What is drawn | Only what looks different from the last time, on a Mac all of it, as its buffers are always new | A mouse that moves all the time took 13 % to 34 % of a core before |
 | Heavy parts of a system (PipeWire, ScreenCaptureKit, Direct3D) | Only in `deskweave-media`, PipeWire loaded at run time | Without PipeWire everything else still works |
 | Several at once | One session on a computer, in one direction. Everybody else hears "busy" | |
 | Which display | The main one, until 11h lets people choose. Where the desktop or macOS lets the person choose, that one | |
@@ -102,9 +104,9 @@ This is the border between 11a and 11b. One line of JSON for each message, at mo
 | The desktop or macOS asks the person, or has its answer. While it asks, S3 holds | `{"say":"desktop","asks":true}` |
 | `show`: the first picture leaves. `view`: it is drawn. Or both know that the display is off | `{"say":"drawing"}` |
 | What the desktop wants to see the next time; only from `show` with `always`, after its answer and before the first picture. Saved in place of the old one, beside "always" of this computer. Empty: there is none. At most 4096 bytes of printable ASCII | `{"say":"token","token":"..."}` |
-| It is over. `stopped` from `show`: somebody stopped it in the desktop, which is the same as "Stop" here. `permission` after a question of the desktop: a no to it, which is the same, too. `locked`: the desktop is locked, or gets locked | `{"say":"ended","why":"closed"}`, or `stopped`, `silent`, `refused`, `display_gone`, `nothing_to_show`, `permission`, `broken`, `version`, `locked` |
+| It is over. `stopped` from `show`: somebody stopped it in the desktop, which is the same as "Stop" here. `permission` after a question of the desktop: a no to it, which is the same, too. `locked`: the desktop is locked, or gets locked. `hidden`: S6. `no_view` from `view`: the app gave it words that it does not know, as after an update while the app was open | `{"say":"ended","why":"closed"}`, or `stopped`, `silent`, `refused`, `display_gone`, `nothing_to_show`, `permission`, `broken`, `version`, `locked`, `hidden`, `no_view` |
 
-- **The words**, each `{"width":212,"height":28,"dots":"<base64>"}` with 4 bits for a dot, row by row, each row filled up to a whole byte: `name`, `looking`, `close`, `silent`,
+- **The words**, each `{"width":212,"height":28,"dots":"<base64>"}` with 4 bits for a dot, row by row, each row filled up to a whole byte: `name`, `more` (the "…" behind what has no room), `looking`, `close`, `silent`,
   `slow`, `weak`, `desktop_asks`, `waiting`, `not_here`, `screen_off`. The sentence on a card (`silent`, `desktop_asks`, `waiting`, `screen_off`) has large letters, and a smaller and softer line below it if there is more to say. 0 is nothing, 15 is the full colour of the letters. `media` picks that colour. At most 2000 x 220 dots each. The service hands them on as they are, if they have room on the line; `media` checks them. Every card is as wide as the others, and its large line breaks into lines of about the same length. A name that is too long for its sentence ends with "…", so the sentence itself is always there up to 200 %; above that a card is drawn a little smaller.
 - **The function** between the two parts, in `crates/deskweave/src/screen/start.rs`: `start(role: Role, socket: std::net::UdpSocket) -> Result<Started, NotThere>`. `Started` has the `line`, which reads and
   writes as tokio does, and the `process`, which can be killed and waited for. The caller opens the socket, so it knows the port for its `yes`, and sends the first line. `start` gives back what stands
@@ -142,8 +144,8 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
 | From B | Content | Limit at A |
 |---|---|---|
 | Part | its own number, the number of the picture, and in the last one how many parts it has; the first one also has width, height and scale. Then tiles: *copy*, *same colour*, *LZ4*, *half size* (11e) | 1 to 8192 each side and at most 40 million pixels, as for a picture in the clipboard; another size at most 4 times a second. Each tile gives exactly its size, all tiles of a picture together at most the pixels of the screen; else the session ends |
-| Pointer | place, or shape at most 384 x 384 with its hot spot inside | 200 a second |
-| Note | `desktop_asks`, `slow`, `weak`, the display is off, it is on again | 4 a second |
+| Pointer | place, or shape at most 384 x 384 with its hot spot inside | only the newest counts, so nothing piles up |
+| Note | `desktop_asks`, `slow`, `weak`, the display is off, it is on again | 40 in 10 s |
 
 | From A | Content | Limit at B |
 |---|---|---|
@@ -219,7 +221,7 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
 | S3 | **Who asks cannot answer.** While the question is open, no other computer moves the mouse or types here, also while the desktop or macOS asks. The buttons count only 0.5 s after they are there. A key presses one of them only after a second without any key, so that whoever types when the question comes up does not answer it. A computer without a mouse and keyboard of its own cannot say yes, and the sentence at A says so | the asking computer clicks and presses Enter |
 | S4 | "Always" is set only as the answer to an open question. The page of the computer shows it and can only take it away. No command of `deskweave` sets it or answers | |
 | S5 | The sign is there before the first picture. It counts as there if the panel shows our icon, or the app is open. If the icon is not shown, the app is the sign: after the yes it says "Leave this open while MacBook looks", minimised is enough, and closing it asks once and then ends the picture. If neither works: `no_sign`, no picture | no icon; the app killed. If the service is killed, the capture ends within 1 s |
-| S6 | Nobody looks: no sign, no process, no permission in use. A view that is hidden, where the system says so, stops the capture at once. After 30 s the session ends, and A has to press again | GNOME's own sign stays 5 s |
+| S6 | Nobody looks: no sign, no process, no permission in use. A view that is hidden (the table below says when) stops the capture at once. After 30 s the session ends, both sides hear `hidden`, and A has to press again | GNOME's own sign stays 5 s |
 | S7 | Stop works within 1 s without network and without the view: else the process is killed. At the computer that is seen it means "not now": "Always" is over for the other one, and it waits as after a no, so the next time is a question again. It goes by the computer and not by the session, so it counts also when that has just ended. Closing the view, a lost link, sleep and the end of the service leave "Always" as it is | an end that never answers; one that asks again without a pause after Stop |
 | S8 | **A lock, another user, logout or sleep always ends the session** within 1 s. After the unlock A presses again, and "always" answers without a question. Where nothing tells us about a lock (sway, some lockers on X11), the lock screen itself may be seen, but never what is behind it | each desktop, and the list in `scripts/x11-lockers.sh` |
 | S9 | Unpaired, forbidden, turned off, or the link lost or replaced: it ends, and the sentence says which. With the first three "always" and the token of the desktop are forgotten ("turned off": everything off for now). A changed policy counts after a restart, as everywhere | while it runs, and after a restart |
@@ -228,6 +230,20 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
 | S12 | Full screen only by a press of the person who looks. Escape always leaves it, and the name of the computer stands there for a moment | |
 | S13 | No picture, title or token in a log. No core dump of `deskweave-media` | |
 | S14 | A fence around both ends, put up by the process itself once everything is open. Linux: Landlock without files, seccomp against new sockets and programs (11c for X11, sway and labwc, tried for `view`). With PipeWire: when 11d comes together with the service. macOS (11f): one that a running process puts on itself; if that fails, two bundles, and the App Sandbox for `view`. Windows (11g): a job without children and a restricted token. The last two were not tried | open a file from inside |
+
+**When a view counts as hidden** (S6):
+
+| The view is | Wayland | X11 | macOS | Windows |
+|---|---|---|---|---|
+| minimised | yes | yes | yes | yes |
+| covered completely | yes, but on KDE it goes on | without a compositor yes, with one it goes on | yes | it goes on |
+| on another workspace | yes | not tried | not tried | not tried |
+| covered, but a bit is seen | it goes on | it goes on | it goes on | it goes on |
+| behind the lock, or the display is off | it goes on (GNOME) | not tried | not tried | not tried |
+
+On Wayland `winit` says none of it. But a desktop answers a drawing only when it shows it: without an answer for 3 s the view is hidden, and at rest one
+dot is shown again every 10 s to ask. So it ends 33 to 43 s after somebody has hidden it. Seen on GNOME 46, KDE Plasma 6.8 and sway 1.9. KDE answers also for a view that is
+covered.
 
 **What a fence does not do:** on X11 every program can read all keys and type, also this one, and it can send what it reads through its open socket. Until 11f and 11g a broken view on a Mac or Windows can do what the person can.
 
