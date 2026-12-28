@@ -223,7 +223,7 @@ impl Source for MadeUp {
                 height: 24,
                 hot_x: 4,
                 hot_y: 4,
-                pixels: vec![0xff20_2224; 24 * 24],
+                pixels: vec![0xff31_4159; 24 * 24],
             }
         } else {
             Shape {

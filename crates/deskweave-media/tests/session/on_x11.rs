@@ -16,10 +16,10 @@ use x11rb::wrapper::ConnectionExt as _;
 
 use super::*;
 
-/// Larger than nine tenths of the display. So it can be moved.
+/// Smaller than the screen that is seen, which has 1920 x 1080.
 const DISPLAY: (u16, u16) = (1600, 1000);
-/// Then the view has nine tenths of it.
-const VIEW: (u16, u16) = (1440, 900);
+/// The view has at most nine tenths of it. The picture fits: 75 %, and the bar.
+const VIEW: (u16, u16) = (1440, 858);
 pub const BAR: i16 = 48;
 /// Of `coral`, light: the bar.
 const CORAL: u32 = 0xea_7f5f;
@@ -31,6 +31,7 @@ const DARK_CORAL: u32 = 0x8a_3a25;
 const TAB: u32 = 0xff09;
 const ENTER: u32 = 0xff0d;
 const ESCAPE: u32 = 0xff1b;
+const RIGHT: u32 = 0xff53;
 
 fn is_on(test: &str) -> bool {
     has("x11", test)
@@ -75,6 +76,13 @@ impl Look {
     /// The first tile of the picture has its number as its colour.
     fn number(&self) -> u32 {
         self.at(10, BAR + 10)
+    }
+
+    /// How wide that tile is here: 64 dots of the picture.
+    fn tile(&self) -> usize {
+        let (y, first) = (BAR + 10, self.number());
+        let is_same = |x: &i16| self.at(*x, y) == first;
+        (0..self.width as i16).take_while(is_same).count()
     }
 
     /// For whoever reads why a test failed.
@@ -210,6 +218,31 @@ impl Desk {
     fn atom(&self, name: &str) -> Atom {
         let atom = self.conn.intern_atom(false, name.as_bytes());
         atom.expect("ask").reply().expect("an atom").atom
+    }
+
+    /// As the settings of the desktop do it.
+    fn set_scale(&self, percent: u32) {
+        let text = format!("Xft.dpi:\t{}\n", 96 * percent / 100);
+        let (name, kind) = (AtomEnum::RESOURCE_MANAGER, AtomEnum::STRING);
+        self.conn
+            .change_property8(PropMode::REPLACE, self.root, name, kind, text.as_bytes())
+            .expect("change");
+        // `winit` asks again only when a monitor changes or when it is told, so it is told.
+        if let Some((view, _)) = self.view() {
+            let event = PropertyNotifyEvent {
+                response_type: PROPERTY_NOTIFY_EVENT,
+                sequence: 0,
+                window: self.root,
+                atom: name.into(),
+                time: CURRENT_TIME,
+                state: Property::NEW_VALUE,
+            };
+            let sent = self
+                .conn
+                .send_event(false, view, EventMask::NO_EVENT, event);
+            sent.expect("send");
+        }
+        self.conn.sync().expect("sync");
     }
 
     /// The desktop itself ends full screen, as with a key of its own.
@@ -370,8 +403,8 @@ async fn new_pictures_come_and_an_old_one_says_so() {
         })
         .await;
     assert_eq!(at.at(2, 2), CORAL);
-    let looking = desk.look().expect("a view").letters();
     desk.goes_on().await;
+    let looking = desk.look().expect("a view").letters();
 
     net.is_cut.store(true, Ordering::Relaxed);
     let cut = tokio::time::Instant::now();
@@ -408,6 +441,8 @@ async fn full_screen_begins_and_ends_with_the_keys_or_by_the_desktop() {
     desk.shows("its size", 5 * SECOND, |look| is(look, VIEW, true))
         .await;
     for by_the_desktop in [true, false, false] {
+        // The first button is for the size.
+        desk.key(TAB);
         desk.key(TAB);
         desk.key(ENTER);
         desk.shows("full screen", 5 * SECOND, |look| is(look, DISPLAY, true))
@@ -462,6 +497,99 @@ async fn a_display_that_is_off_has_a_card_until_it_is_on() {
     assert_eq!(off.at(2, 2), DARK_CORAL);
     desk.shows("no card", 10 * SECOND, Look::has_no_card).await;
     desk.goes_on().await;
+}
+
+#[tokio::test]
+async fn a_large_screen_is_all_there_or_dot_for_dot() {
+    if !is_on("a_large_screen_is_all_there_or_dot_for_dot") {
+        return;
+    }
+    let desk = Desk::new();
+    let _both = seen_on(&desk, "typing", straight).await;
+    // The dots at the edge of a tile are mixed with those beside it.
+    let has = |look: &Look, wide: usize| (wide - 3..=wide).contains(&look.tile());
+    let is_whole = |look: &Look| (look.width, look.height) == VIEW && has(look, 48);
+    desk.shows("all of it", 5 * SECOND, is_whole).await;
+    desk.goes_on().await;
+
+    desk.key(TAB);
+    desk.key(ENTER);
+    let is_one = |look: &Look| (look.width, look.height) == VIEW && look.tile() == 64;
+    desk.shows("each dot", 5 * SECOND, is_one).await;
+    desk.goes_on().await;
+    desk.key(RIGHT);
+    // 60 further there are only four dots of the first tile.
+    let is_moved = |look: &Look| {
+        let [last, next] = [3, 4].map(|x| look.at(x, BAR + 10));
+        (1..5000).contains(&last) && last != next
+    };
+    desk.shows("a part of it", 5 * SECOND, is_moved).await;
+    desk.key(ENTER);
+    desk.shows("all of it again", 5 * SECOND, is_whole).await;
+
+    // While somebody looks, the view gets another size.
+    let view = desk.view().expect("a view").0;
+    for (width, height, wide) in [(800, 498, 26), (1600, 400, 20), (1500, 1000, 50)] {
+        let aux = ConfigureWindowAux::new().width(width).height(height);
+        desk.conn.configure_window(view, &aux).expect("ask");
+        desk.conn.sync().expect("sync");
+        let share = f64::from(wide) / 64.0;
+        let left = (f64::from(width) - 1920.0 * share).max(0.0) / 2.0;
+        let fits = |look: &Look| {
+            if u32::from(look.width) != width {
+                return false;
+            }
+            // The first tile begins where the picture does, and has its size.
+            let (y, middle) = (BAR + 10, left as i16 + wide / 2);
+            let number = look.at(middle, y);
+            let is_same = |x: &i16| look.at(*x, y) == number;
+            let count = (0..look.width as i16).filter(is_same).count() as i16;
+            (1..5000).contains(&number) && (wide - 4..=wide + 2).contains(&count)
+        };
+        desk.shows("the new size", 5 * SECOND, fits).await;
+    }
+}
+
+/// The words were made for 100 %, and the view goes to a screen with another scale.
+#[tokio::test]
+async fn the_bar_has_the_scale_of_its_screen() {
+    if !is_on("the_bar_has_the_scale_of_its_screen") {
+        return;
+    }
+    let desk = Desk::new();
+    desk.set_scale(150);
+    let _both = seen_on(&desk, "typing", straight).await;
+    let has = |look: &Look, bar: i16| look.at(2, bar - 1) == CORAL && look.at(2, bar) != CORAL;
+    desk.shows("150 %", 5 * SECOND, |look| has(look, 72)).await;
+    for (percent, bar) in [(200, 96), (125, 60), (100, 48)] {
+        desk.set_scale(percent);
+        let what = format!("{percent} %");
+        desk.shows(&what, 5 * SECOND, |look| has(look, bar)).await;
+    }
+    desk.goes_on().await;
+}
+
+/// The mouse of the other computer goes over the picture, and leaves nothing behind.
+#[tokio::test]
+async fn a_mouse_leaves_no_trace() {
+    if !is_on("a_mouse_leaves_no_trace") {
+        return;
+    }
+    let desk = Desk::new();
+    let _both = seen_on(&desk, "mouse", straight).await;
+    // Its shape has 18 x 18 dots here, all in one colour that is nowhere else.
+    let marks = |look: &Look| {
+        let all = (0..look.height as i16).flat_map(|y| (0..look.width as i16).map(move |x| (x, y)));
+        all.filter(|(x, y)| look.at(*x, *y) == 0x31_4159).count()
+    };
+    let one = 200..=24 * 24;
+    desk.shows("the mouse", 5 * SECOND, |look| one.contains(&marks(look)))
+        .await;
+    for _ in 0..10 {
+        tokio::time::sleep(SECOND / 5).await;
+        let marks = marks(&desk.look().expect("a view"));
+        assert!(marks <= 24 * 24, "{marks}");
+    }
 }
 
 /// Not a test: it says how much processor time the view takes for one second. `MADE_UP=mouse,typing LASTS=10 DESK=1920x1080
