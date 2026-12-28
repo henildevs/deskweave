@@ -824,22 +824,22 @@ fn turning_off_and_on_leaks_nothing() {
     };
     let rounds = || (0..20).for_each(|i| round(&format!("round {i}")));
     // Each change leaves a task that calls the device once it has waited. That is no leak: when the first ones have
-    // ended, the next ones take their memory.
+    // ended, the next ones take their memory. But how many wait at once depends on how fast the rounds are, and the most
+    // so far stays with the daemon. A leak grows each time.
+    let grew = || {
+        thread::sleep(deskweave::link::CALL_AGAIN_AFTER);
+        let before = settled();
+        rounds();
+        // The daemon may still have the connection of the last command. A leak never goes away.
+        let after = common::until_some("no more threads and files than before", || {
+            let now = usage();
+            (now.0 <= before.0 && now.1 <= before.1).then_some(now)
+        });
+        println!("KiB: {} then {}", before.2, after.2);
+        after.2 > before.2 + 64
+    };
     rounds();
-    thread::sleep(deskweave::link::CALL_AGAIN_AFTER);
-    let before = settled();
-    rounds();
-    // The daemon may still have the connection of the last command. A leak never goes away.
-    let after = common::until_some("no more threads and files than before", || {
-        let now = usage();
-        (now.0 <= before.0 && now.1 <= before.1).then_some(now)
-    });
-    assert!(
-        after.2 <= before.2 + 64,
-        "KiB: {} then {}",
-        before.2,
-        after.2
-    );
+    assert!((0..4).any(|_| !grew()), "it grows each time");
     d.stop();
 }
 
