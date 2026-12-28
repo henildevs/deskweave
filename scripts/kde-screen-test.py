@@ -118,6 +118,8 @@ def main():
     wait("sign", sign)
     stop_at_the_sign()
     check("who stops it at the sign stops it", look.says("end Stopped"), look.lines[-3:])
+    rectangle(30, 30, 80, 50)
+    two_computers(answer, sign, stop_at_the_sign, kde.lock, 80 * 50)
     display("Virtual-1.enable")
     time.sleep(1)
     look = begins(token)
@@ -132,8 +134,6 @@ def main():
     check("a display that goes is not a stop", look.says("end Gone"), look.lines[-3:])
     display("Virtual-0.enable")
     time.sleep(1)
-    rectangle(30, 30, 80, 50)
-    two_computers(answer, sign, stop_at_the_sign, kde.lock, 80 * 50)
     without_pipewire(token, sign)
     shown.kill()
 
