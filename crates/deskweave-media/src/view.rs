@@ -917,6 +917,7 @@ mod tests {
     fn a_picture_follows_the_hand_past_the_edge() {
         let mut hand = Hand::default();
         assert_eq!(hand.at, AWAY, "it may never have been there");
+        assert_eq!(Hand::default().moves((-5, -5)), None);
         assert_eq!(hand.moves((10, 20)), None);
         hand.holds = true;
         hand.leaves();

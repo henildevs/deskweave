@@ -294,11 +294,15 @@ impl Desk {
     pub async fn shows(&self, what: &str, limit: Duration, is: impl Fn(&Look) -> bool) -> Look {
         let end = Instant::now() + limit;
         loop {
-            if let Some(look) = self.look().filter(&is) {
-                return look;
+            let look = self.look();
+            if look.as_ref().is_some_and(&is) {
+                return look.expect("it is there");
             }
-            let now = self.look().map(|look| look.what());
-            assert!(Instant::now() < end, "{what}: {now:?}");
+            assert!(
+                Instant::now() < end,
+                "{what}: {:?}",
+                look.map(|look| look.what())
+            );
             tokio::time::sleep(SECOND / 20).await;
         }
     }
@@ -400,8 +404,8 @@ fn straight(show: u16, view: u16) -> Net {
 }
 
 #[tokio::test]
-async fn new_pictures_come_and_an_old_one_says_so() {
-    if !is_on("new_pictures_come_and_an_old_one_says_so") {
+async fn new_pictures_come_also_after_a_break() {
+    if !is_on("new_pictures_come_also_after_a_break") {
         return;
     }
     let desk = Desk::new();
@@ -413,18 +417,11 @@ async fn new_pictures_come_and_an_old_one_says_so() {
         .await;
     assert_eq!(at.at(2, 2), CORAL);
     desk.goes_on().await;
-    let looking = desk.look().expect("a view").letters();
 
+    // It gets old after 7 s at the latest, and has to come back also from there. Nobody looks meanwhile: that takes long on
+    // a busy computer, and would make the break longer.
     net.is_cut.store(true, Ordering::Relaxed);
-    let cut = tokio::time::Instant::now();
-    let old = desk
-        .shows("that it is old", 9 * SECOND, |look| look.has_card("silent"))
-        .await;
-    assert_eq!(old.letters() + wide("looking"), looking + wide("not_here"));
-    // The ground of the letters was almost white.
-    assert!(old.at(700, 400) & 0xff < 0xc0, "{:x}", old.at(700, 400));
-    // It gets old after 7 s at the latest, and has to come back also from there.
-    tokio::time::sleep_until(cut + 7 * SECOND + SECOND * 3 / 4).await;
+    tokio::time::sleep(7 * SECOND + SECOND * 3 / 4).await;
     net.is_cut.store(false, Ordering::Relaxed);
     desk.shows("no card", 5 * SECOND, Look::has_no_card).await;
     desk.goes_on().await;
@@ -435,6 +432,27 @@ async fn new_pictures_come_and_an_old_one_says_so() {
     assert_eq!(view.ends().await, "closed");
     assert_eq!(show.ends().await, "closed");
     view.is_gone_within(SECOND).await;
+}
+
+#[tokio::test]
+async fn an_old_picture_says_so() {
+    if !is_on("an_old_picture_says_so") {
+        return;
+    }
+    let desk = Desk::new();
+    let (_show, mut view, net) = seen_on(&desk, "typing", straight).await;
+    desk.goes_on().await;
+    let looking = desk.look().expect("a view").letters();
+    net.is_cut.store(true, Ordering::Relaxed);
+    let old = desk
+        .shows("that it is old", 10 * SECOND, |look| {
+            look.has_card("silent")
+        })
+        .await;
+    assert_eq!(old.letters() + wide("looking"), looking + wide("not_here"));
+    // The ground of the letters was almost white.
+    assert!(old.at(700, 400) & 0xff < 0xc0, "{:x}", old.at(700, 400));
+    assert_eq!(view.ends().await, "silent");
 }
 
 #[tokio::test]
