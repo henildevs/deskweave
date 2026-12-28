@@ -28,13 +28,10 @@ pub fn open(ends: Ends) -> Result<Box<dyn Source>, End> {
             ends(over(end));
         }
     });
-    // With the permission. The chooser for "Once" comes with 11d, which hands over what was allowed.
+    // With the permission. The chooser for "Once" comes with 11f2, which hands over what was allowed.
     let screen = Screen::open(Ask { always: true, tell }).map_err(|why| match why {
         NotOpen::SaidNo => End::Permission,
-        NotOpen::Locked => {
-            log("it is locked");
-            End::NothingToShow
-        }
+        NotOpen::Locked => End::Locked,
         NotOpen::NotThere(why) => {
             log(&why);
             End::NothingToShow
@@ -155,12 +152,21 @@ fn over(end: Over) -> End {
         Over::Gone => End::DisplayGone,
         #[cfg(target_os = "macos")]
         Over::Forbidden => End::Permission,
-        // The service has no word of its own for a lock yet.
         #[cfg(target_os = "macos")]
-        Over::Locked | Over::Stopped => End::Stopped,
+        Over::Locked => End::Locked,
+        #[cfg(target_os = "macos")]
+        Over::Stopped => End::Stopped,
         Over::Broken(why) => {
             log(&why);
             End::Broken
         }
     }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn the_service_hears_why_macos_ended_it() {
+    let words = [Over::Gone, Over::Forbidden, Over::Locked, Over::Stopped].map(over);
+    let right = [End::DisplayGone, End::Permission, End::Locked, End::Stopped];
+    assert_eq!(words, right);
 }

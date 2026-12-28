@@ -25,7 +25,7 @@ use dispatch2::{DispatchQueue, DispatchRetained};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{AnyThread, DefinedClass, Message, define_class, msg_send};
-use objc2_core_foundation::{CFBoolean, CFDictionary, CFRetained, CFString, CGRect};
+use objc2_core_foundation::{CFBoolean, CFDictionary, CFRetained, CFString, CFType, CGRect};
 use objc2_core_graphics::{
     CGDisplayCopyDisplayMode, CGDisplayIsAsleep, CGDisplayMode, CGMainDisplayID,
     CGPreflightScreenCaptureAccess, CGRectMakeWithDictionaryRepresentation,
@@ -89,22 +89,26 @@ fn front() -> Front {
         return Front::Away;
     };
     // SAFETY: its keys are strings, and a value is only taken for what it says it is.
-    let session: &CFDictionary<CFString, objc2_core_foundation::CFType> =
-        unsafe { session.cast_unchecked() };
+    let session: &CFDictionary<CFString, CFType> = unsafe { session.cast_unchecked() };
     let says = |key: &'static str| {
         let value = session.get(&CFString::from_static_str(key))?;
         value.downcast_ref::<CFBoolean>().map(CFBoolean::as_bool)
     };
-    // "Locked" is only there while it is.
+    let locked = session.get(&CFString::from_static_str("CGSSessionScreenIsLocked"));
     if says("kCGSSessionOnConsoleKey") != Some(true) {
         Front::Away
     } else if is_dark {
         Front::Dark
-    } else if says("CGSSessionScreenIsLocked") == Some(true) {
+    } else if is_locked(locked.as_deref()) {
         Front::Locked
     } else {
         Front::Here
     }
+}
+
+/// macOS says something only while it is locked. In a form that is not known it counts, too.
+fn is_locked(said: Option<&CFType>) -> bool {
+    said.is_some_and(|said| said.downcast_ref().is_none_or(CFBoolean::as_bool))
 }
 
 /// The desktop is dark, or macOS says that it is locked. As long as this is there, no picture leaves.
@@ -386,6 +390,7 @@ impl Shared {
         if size != state.asked {
             // The display has another size now, and macOS squeezes it into the old one.
             state.asked = size;
+            state.came = (0, 0);
             return Some(size);
         }
         // One in the old size, which was on its way.
@@ -791,7 +796,7 @@ fn begin(
 }
 
 /// Ends it when the permission is taken away: macOS lets a capture that runs go on then.
-fn permission(shared: &Arc<Shared>, queue: &DispatchQueue) -> Option<Ear> {
+fn permission(shared: &Arc<Shared>, queue: &DispatchQueue) -> Result<Ear, NotOpen> {
     let shared = shared.clone();
     Ear::new(c"com.apple.tcc.access.changed", queue, move || {
         let shared = shared.clone();
@@ -802,6 +807,7 @@ fn permission(shared: &Arc<Shared>, queue: &DispatchQueue) -> Option<Ear> {
             }
         });
     })
+    .ok_or_else(|| NotOpen::NotThere("macOS does not tell of permissions".into()))
 }
 
 pub struct Mac {
@@ -865,13 +871,14 @@ impl Mac {
             End::Stopped | End::Forbidden => NotOpen::SaidNo,
             end => NotOpen::NotThere(format!("{end:?}")),
         };
+        // What the person chose needs no permission. With one nothing begins that could not hear of its end.
+        let ear = match chooser {
+            None => Some(permission(&shared, &queue)?),
+            Some(_) => None,
+        };
         let mac = Self {
             stream: begin(&filter, &hears, &queue).map_err(not_open)?,
-            // What the person chose needs no permission.
-            _ear: match chooser {
-                None => permission(&shared, &queue),
-                Some(_) => None,
-            },
+            _ear: ear,
             _chooser: chooser,
             filter,
             hears,
@@ -928,6 +935,8 @@ impl Mac {
             let mut state = self.shared.lock();
             // The next picture is compared as a whole.
             (state.again, state.came) = (false, (0, 0));
+            // What the old one still says does not count any more.
+            state.stream = None;
         }
         // SAFETY: a plain call. If it does not run any more, macOS only says so to nobody.
         unsafe { self.stream.stopCaptureWithCompletionHandler(None) };

@@ -843,26 +843,10 @@ fn a_stop_is_final() {
     }
 }
 
-/// Alone and as the last one, with `DESKWEAVE_TEST_LOCK=macos`: nothing unlocks the machine again.
 #[test]
-fn when_macos_locks_the_capture_ends() {
-    if std::env::var("DESKWEAVE_TEST_LOCK").as_deref() != Ok("macos") {
-        println!("the lock: skipped (requires DESKWEAVE_TEST_LOCK=macos)");
-        return;
-    }
-    let mut said = None;
-    let ended = ends(ms(12_000), || {
-        lock();
-        let asked = Instant::now();
-        while front() == Front::Here {
-            assert!(asked.elapsed() < ms(5000), "macOS does not lock");
-            sleep(ms(5));
-        }
-        println!("macOS says so {:?} after it was asked", asked.elapsed());
-        said = Some(Instant::now());
-    });
-    let took = said.expect("a time").elapsed();
-    println!("{ended:?}, {took:?} after macOS said so");
-    assert!(ended.0 == End::Locked && took < ms(1000));
-    assert!(matches!(open(), Err(NotOpen::Locked)));
+fn only_a_clear_no_is_not_locked() {
+    let (yes, no) = (CFBoolean::new(true), CFBoolean::new(false));
+    let word = CFString::from_static_str("no");
+    assert!(!is_locked(None) && !is_locked(Some(no)));
+    assert!(is_locked(Some(yes)) && is_locked(Some(&word)));
 }

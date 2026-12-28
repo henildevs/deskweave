@@ -203,9 +203,9 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
 | S11 | The shared display goes away: it ends. Never another one by itself | |
 | S12 | Full screen only by a press of the person who looks. Escape always leaves it, and the name of the computer stands there for a moment | |
 | S13 | No picture, title or token in a log. No core dump of `deskweave-media` | |
-| S14 | A fence around both ends, put up by the process itself once everything is open. Linux: Landlock without files, seccomp against new sockets and programs (11c for X11, sway and labwc, tried for `view`; 11d with PipeWire). macOS (11f): one that a running process puts on itself; if that fails, two bundles, and the App Sandbox for `view`. Windows (11g): a job without children and a restricted token. The last two were not tried | open a file from inside |
+| S14 | A fence around both ends, put up by the process itself once everything is open. Linux: Landlock without files, seccomp against new sockets and programs (11c for X11, sway and labwc, tried for `view`; 11d with PipeWire). macOS (11f2): one that a running process puts on itself, tried while it films; if that fails, two bundles, and the App Sandbox for `view`. Windows (11g): a job without children and a restricted token. The last two were not tried | open a file from inside |
 
-**What a fence does not do:** on X11 every program can read all keys and type, also this one, and it can send what it reads through its open socket. Until 11f and 11g a broken view on a Mac or Windows can do what the person can.
+**What a fence does not do:** on X11 every program can read all keys and type, also this one, and it can send what it reads through its open socket. On Windows the fence comes with 11g, on macOS with 11f2.
 
 What cannot be prevented stands in the wiki: a photo of the screen, and that on X11 no window can keep itself out of the picture.
 
@@ -267,7 +267,8 @@ A build without the feature stays as small as today.
 | **11c** | Linux: X11 (DAMAGE, MIT-SHM), sway and labwc (`ext-image-copy-capture`, else `wlr-screencopy`). Tiles, the rule for sending, pointer, fence | A pattern of one-pixel lines arrives exactly. S8, S14. With 5 % loss and with bursts no change comes later than 1 s while somebody types or scrolls, and 1.5 s if the whole screen is new. The mouse of Weave is not slower while a window moves in the view |
 | **11d** | GNOME and KDE: portal, its token, PipeWire loaded at run time | The desktop asks as often as the table says. Its sign goes when nobody looks |
 | **11e** | Fit to the view, scaled screens, full screen, change of size; busy tiles at half size, fewer pictures on a slow way or computer, and the sentence why | 125 %, 150 %, 200 %, a large screen on a small laptop; 5 Mbit/s stays usable. On the line of the hour run (`limit 200`, see the reserve) no more than 1 packet in 17 is lost, the wobbling Wi-Fi keeps about its 29 pictures in 10 s, and the mouse of Weave stays quick beside a picture that scrolls on such a line |
-| **11f** | macOS: chooser, permission, sandbox | S8; the permission survives an update |
+| **11f** | macOS: the picture, with the permission or the chooser; lock, dark display | S8 |
+| **11f2** | macOS, directly after 11f: the fence, the bundle, the chooser for "Once" in a session, and no capture while nobody looks (S6). **`screen` goes into no package for the Mac before this** | S14; the permission survives an update |
 | **11g** | Windows: capture, lock, fence. Then, and only when 11e has met its conditions for losses and for the mouse, `screen` comes into `full` and `deskweave-media` into the installers | A lock and another desktop in front end the picture within 1 s |
 | **11h** | Choosing one of several displays, also rotated ones and those left of zero | |
 | **11i** | The graphics card for large moving parts | A film on the whole screen, both have it |

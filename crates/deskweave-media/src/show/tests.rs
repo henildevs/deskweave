@@ -417,6 +417,14 @@ async fn nothing_leaves_while_the_desktop_is_hidden() {
                 false
             }) {}
         }
+        // The head of the first one is read already.
+        let mut notes = [0; HEAD + 2];
+        let [stream] = &mut lasting[..] else {
+            panic!("{} streams besides the parts", lasting.len());
+        };
+        stream.read_exact(&mut notes).await.expect("two notes");
+        let right = [Note::ScreenOff.write(), Note::ScreenOn.write()].concat();
+        assert_eq!(notes, right[HEAD..]);
         connection.close(End::Closed.number().into(), b"");
     };
     let end = timeout(Duration::from_secs(20), against(open, view)).await;

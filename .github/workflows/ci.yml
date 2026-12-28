@@ -610,7 +610,7 @@ jobs:
           sudo killall tccd
           sleep 2
       # It locks this Mac, and nothing unlocks it again.
-      - run: DESKWEAVE_TEST_LOCK=macos cargo test -p deskweave-media --lib --locked when_macos_locks -- --nocapture
+      - run: DESKWEAVE_TEST_LOCK=macos cargo test -p deskweave-media --test session --locked when_macos_locks -- --nocapture
       - name: Build what a release would have, for both kinds of Mac, and look at the size
         run: |
           rustup target add aarch64-apple-darwin
