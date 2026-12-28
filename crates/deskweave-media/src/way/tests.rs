@@ -104,3 +104,43 @@ async fn nobody_goes_on_from_another_address() {
     let comes = timeout(Duration::from_secs(1), answered.connection.accept_uni()).await;
     assert!(comes.is_err());
 }
+
+/// Each end takes only the reasons that the other one can have.
+#[tokio::test]
+async fn whoever_calls_knows_that_it_hears_a_view() {
+    for (is_view, heard) in [(true, End::Closed), (false, End::Stopped)] {
+        let (called, answered, ..) = two().await;
+        let (one, other) = if is_view {
+            (answered, called)
+        } else {
+            (called, answered)
+        };
+        one.connection.close(End::Stopped.number().into(), b"");
+        other.connection.closed().await;
+        assert_eq!(other.close(End::Broken, None).await, heard);
+    }
+}
+
+/// On a way that mixes the packets up the goodbye comes before the first word, if somebody closes the view at once.
+#[tokio::test]
+async fn a_goodbye_in_place_of_the_first_word_counts() {
+    let (seen, looks) = (Mine::new().expect("a key"), Mine::new().expect("a key"));
+    let (one, other) = (at("127.0.0.1"), at("127.0.0.1"));
+    let to_looks = peer(&other, &looks);
+    let crypto = looks.to_answer(seen.public().to_vec()).expect("a config");
+    let config = ServerConfig::with_crypto(Arc::new(crypto));
+    let endpoint = open(other, Some(config)).expect("a socket");
+    let view = async {
+        let incoming = endpoint.accept().await.expect("a call");
+        let connection = incoming.await.expect("the right key");
+        let mut stream = connection.open_uni().await.expect("a stream");
+        let _ = stream.reset(End::Closed.number().into());
+        std::future::pending().await
+    };
+    tokio::select! {
+        called = timeout(ONE_CALL, call(one, &seen, to_looks)) => {
+            assert_eq!(called.expect("at once").err(), Some(End::Closed));
+        }
+        () = view => {}
+    }
+}

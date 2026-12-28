@@ -5,16 +5,98 @@ use deskweave_core::screen_line::{MAX_HEIGHT, MAX_WIDTH, Word, Words, base64};
 use slint::{ComponentHandle, PhysicalSize, PlatformError};
 use std::{cell::RefCell, collections::HashMap};
 
+/// What stands on a card. All else stands in the bar.
+const CARDS: [&str; 4] = ["silent", "desktop_asks", "waiting", "screen_off"];
+/// The most that a sentence takes on a screen at 100 %: two large lines and two small ones, or one line of the bar.
+/// So it has room in a picture up to 200 %.
+const ROOM: [f32; 2] = [1000.0, 108.0];
+/// How wide the large line of a card gets: as the card.
+const MOST: f32 = 352.0;
+/// How large it is. A name of 15 capital letters, as Windows gives them, only has room if it is a little smaller.
+const LARGE: [f32; 3] = [1.0, 0.93, 0.86];
+
 /// All of them. `it`: the name of the other computer. `scale`: that of the screen where the view opens.
 pub fn drawn(it: &str, scale: f32) -> Result<Words, PlatformError> {
+    drawn_of(words::of_the_view, it, scale)
+}
+
+/// A name that is too long for a sentence makes its large line a little smaller. If that is not enough it ends with "…", so
+/// that the sentence itself is always there.
+pub fn drawn_of<const N: usize>(
+    sentences: impl Fn(&str) -> [(&'static str, String, String); N],
+    it: &str,
+    scale: f32,
+) -> Result<Words, PlatformError> {
     let sheet = Letters::new()?;
-    let sentences = words::of_the_view(it).into_iter();
-    let drawn = sentences.map(|(name, title, line)| {
-        sheet.set_name(title.into());
-        sheet.set_line(line.into());
-        Ok((name.to_owned(), draw(&sheet, scale)?))
-    });
-    drawn.collect()
+    let it = words::shown(readable(it));
+    let letters: Vec<char> = it.chars().collect();
+    let shorter = (1..letters.len()).rev();
+    let shorter = shorter.map(|n| (letters[..n].iter().collect::<String>() + "…", 1.0));
+    let whole = LARGE.map(|large| (it.clone(), large));
+    let tries: Vec<(String, f32)> = whole.into_iter().chain(shorter).collect();
+    let mut left: Vec<_> = sentences("").into_iter().map(|(name, ..)| name).collect();
+    let mut drawn = Words::new();
+    for (n, (it, large)) in tries.iter().enumerate() {
+        if left.is_empty() {
+            break;
+        }
+        sheet.set_large(*large);
+        for (name, title, line) in sentences(it) {
+            if !left.contains(&name) {
+                continue;
+            }
+            // No line ends after the "-" of a name.
+            let [title, line] = [title, line].map(|text| text.replace('-', "-\u{2060}"));
+            sheet.set_card(CARDS.contains(&name));
+            sheet.set_weight(match name {
+                "name" => 700,
+                "close" => 600,
+                _ => 400,
+            });
+            // A word that is wider than its line would be broken anywhere.
+            let widest = widest(&sheet, &title);
+            sheet.set_most(MOST);
+            sheet.set_name(title.into());
+            sheet.set_line(line.into());
+            let [width, height] = size(&sheet, scale);
+            let has_room = width <= ROOM[0] * scale
+                && height <= ROOM[1] * scale
+                && (widest <= MOST || !sheet.get_card());
+            if has_room || n + 1 == tries.len() {
+                // Lines of about the same length, as the page titles of the sketches have them, and no word alone.
+                let mut most = MOST;
+                while most - 10.0 >= widest.max(100.0) {
+                    sheet.set_most(most - 10.0);
+                    if size(&sheet, scale)[1] > height {
+                        break;
+                    }
+                    most -= 10.0;
+                }
+                sheet.set_most(most);
+                drawn.insert(name.to_owned(), draw(&sheet, scale)?);
+                left.retain(|other| *other != name);
+            }
+        }
+    }
+    Ok(drawn)
+}
+
+/// How wide the widest word of a large line is, at 100 %.
+fn widest(sheet: &Letters, title: &str) -> f32 {
+    sheet.set_zoom(1.0);
+    let wide = |word: &str| {
+        sheet.set_name(word.into());
+        sheet.get_title_wide()
+    };
+    // One dot more, as letters at another scale are not exactly as wide.
+    title.split(' ').map(wide).fold(0.0, f32::max) + 1.0
+}
+
+/// In pixels. Nobody shows the sheet, so its own scale is 1, or that of the system: either way it counts in pixels here.
+fn size(sheet: &Letters, scale: f32) -> [f32; 2] {
+    let own = sheet.window().scale_factor();
+    sheet.set_zoom(scale / own);
+    [sheet.get_wide(), sheet.get_high()].map(|side| (side * own).ceil().max(1.0))
 }
 
 /// This name, or "" if no font here has a letter of it: nobody would see anything of it, not even a box.
@@ -41,17 +123,11 @@ fn draws(it: &str) -> Result<bool, PlatformError> {
 }
 
 fn draw(sheet: &Letters, scale: f32) -> Result<Word, PlatformError> {
-    // Nobody shows it, so its own scale is 1, or that of the system: either way it counts in pixels here.
-    let own = sheet.window().scale_factor();
-    let size = |zoom: f32| {
-        sheet.set_zoom(zoom / own);
-        [sheet.get_wide(), sheet.get_high()].map(|side| (side * own).ceil().max(1.0))
-    };
-    // A long name on a sharp screen may be too large. Then it is a little less sharp.
-    let [width, height] = size(scale);
+    // Above 200 % a card may be too large. Then it is a little smaller.
+    let [width, height] = size(sheet, scale);
     let fits = (MAX_WIDTH as f32 / width).min(MAX_HEIGHT as f32 / height);
     let [width, height] = if fits < 1.0 {
-        size(scale * fits * 0.98)
+        size(sheet, scale * fits * 0.98)
     } else {
         [width, height]
     };

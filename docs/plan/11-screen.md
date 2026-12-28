@@ -100,12 +100,12 @@ This is the border between 11a and 11b. One line of JSON for each message, at mo
 | My public key. The first line, within 5 s | `{"say":"key","key":"<base64>"}` |
 | Both ends know each other | `{"say":"connected"}` |
 | The desktop or macOS asks the person, or has its answer. While it asks, S3 holds | `{"say":"desktop","asks":true}` |
-| `show`: the first picture leaves. `view`: it is drawn | `{"say":"drawing"}` |
+| `show`: the first picture leaves. `view`: it is drawn. Or both know that the display is off | `{"say":"drawing"}` |
 | What the desktop wants to see the next time; only from `show` with `always`, after its answer and before the first picture. Saved in place of the old one, beside "always" of this computer. Empty: there is none. At most 4096 bytes of printable ASCII | `{"say":"token","token":"..."}` |
 | It is over. `stopped` from `show`: somebody stopped it in the desktop, which is the same as "Stop" here. `permission` after a question of the desktop: a no to it, which is the same, too. `locked`: the desktop is locked, or gets locked | `{"say":"ended","why":"closed"}`, or `stopped`, `silent`, `refused`, `display_gone`, `nothing_to_show`, `permission`, `broken`, `version`, `locked` |
 
-- **The words**, each `{"width":212,"height":28,"dots":"<base64>"}` with 4 bits for a dot, row by row, each row filled up to a whole byte: `name`, `looking`, `full_screen`, `close`, `leave`, `silent`,
-  `slow`, `weak`, `desktop_asks`, `waiting`, `screen_off`. 0 is nothing, 15 is the full colour of the letters. `media` picks that colour. At most 2000 x 200 dots each. The service hands them on as they are, if they have room on the line; `media` checks them.
+- **The words**, each `{"width":212,"height":28,"dots":"<base64>"}` with 4 bits for a dot, row by row, each row filled up to a whole byte: `name`, `looking`, `close`, `silent`,
+  `slow`, `weak`, `desktop_asks`, `waiting`, `not_here`, `screen_off`. The sentence on a card (`silent`, `desktop_asks`, `waiting`, `screen_off`) has large letters, and a smaller and softer line below it if there is more to say. 0 is nothing, 15 is the full colour of the letters. `media` picks that colour. At most 2000 x 220 dots each. The service hands them on as they are, if they have room on the line; `media` checks them. Every card is as wide as the others, and its large line breaks into lines of about the same length. A name that is too long for its sentence ends with "…", so the sentence itself is always there up to 200 %; above that a card is drawn a little smaller.
 - **The function** between the two parts, in `crates/deskweave/src/screen/start.rs`: `start(role: Role, socket: std::net::UdpSocket) -> Result<Started, NotThere>`. `Started` has the `line`, which reads and
   writes as tokio does, and the `process`, which can be killed and waited for. The caller opens the socket, so it knows the port for its `yes`, and sends the first line. `start` gives back what stands
   there for `socket`; its shape belongs to 11b: on Linux and macOS the number of the descriptor, on Windows what `WSADuplicateSocketW` gives, in base64. 11a puts `Err(NotThere)` there, and 11b replaces only this file.
@@ -143,7 +143,7 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
 |---|---|---|
 | Part | its own number, the number of the picture, and in the last one how many parts it has; the first one also has width, height and scale. Then tiles: *copy*, *same colour*, *LZ4*, *half size* (11e) | 1 to 8192 each side and at most 40 million pixels, as for a picture in the clipboard; another size at most 4 times a second. Each tile gives exactly its size, all tiles of a picture together at most the pixels of the screen; else the session ends |
 | Pointer | place, or shape at most 384 x 384 with its hot spot inside | 200 a second |
-| Note | `desktop_asks`, `slow`, `weak` | 4 a second |
+| Note | `desktop_asks`, `slow`, `weak`, the display is off, it is on again | 4 a second |
 
 | From A | Content | Limit at B |
 |---|---|---|
@@ -174,8 +174,16 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
 
   On a clean network with 50 Mbit/s a page that scrolls comes 83 instead of 72 times in 20 s, in the middle after 0.31 s as before, but the slowest 1 % after 0.47 to 0.52 instead of 0.34 s. Typing stays at 6 ms.
   More than 75 ms would let a letter beside a film wait longer. 11e may measure a middle way instead of the shortest one, and need less.
+- **What this reserve costs**: a network that can hold little loses what does not fit. Measured for an hour with `delay 20ms loss 2% 25% rate 50mbit limit 200`, one session that types and one that scrolls:
+
+  | Reserve | Lost packets | Typing, 99 of 100 | Typing, slowest | Pictures while scrolling |
+  |---|---|---|---|---|
+  | 25 ms | 1 in 17 | 64 ms | 0.25 s | 9,579 |
+  | **75 ms** | 1 in 4 | 127 ms | 0.55 s | 10,878 |
+
+  That also hits everything else on the network. So 11e has to change the rule before `screen` comes into `full`. First to try: a reserve that follows the room there is, and gets smaller as soon as losses or the way grow.
 - **What may wait at the view**: at most two pictures without "Drawn". What changes meanwhile goes into the next one.
-- **Alive** goes both ways every 2 s if nothing else did: the PING of QUIC, so it needs no message of ours. It is the only thing that is sent at rest, and only while a view is open. Silence means that no bytes came at all, not
+- **Alive** goes both ways every second if nothing else did: the PING of QUIC, so it needs no message of ours. It is the only thing that is sent at rest, and only while a view is open. Silence means that no bytes came at all, not
   that no picture was completed. At both ends the network has a thread of its own, because on Windows moving a window can hold up everything else in it.
 
 ## What must hold
@@ -191,7 +199,7 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
 | S7 | Stop works within 1 s without network and without the view: else the process is killed. At the computer that is seen it means "not now": "Always" is over for the other one, and it waits as after a no, so the next time is a question again. It goes by the computer and not by the session, so it counts also when that has just ended. Closing the view, a lost link, sleep and the end of the service leave "Always" as it is | an end that never answers; one that asks again without a pause after Stop |
 | S8 | **A lock, another user, logout or sleep always ends the session** within 1 s. After the unlock A presses again, and "always" answers without a question. Where nothing tells us about a lock (sway, some lockers on X11), the lock screen itself may be seen, but never what is behind it | each desktop, and the list in `scripts/x11-lockers.sh` |
 | S9 | Unpaired, forbidden, turned off, or the link lost or replaced: it ends, and the sentence says which. With the first three "always" and the token of the desktop are forgotten ("turned off": everything off for now). A changed policy counts after a restart, as everywhere | while it runs, and after a restart |
-| S10 | Silence: after 5 to 7 s the picture gets darker and says so, after 10 s it ends | cable pulled; a large picture on a slow way must not end it |
+| S10 | Silence: after 5 to 7 s the picture gets darker and says so, after 10 s it ends. A way that is back after 7 s goes on | cable pulled; a large picture on a slow way must not end it |
 | S11 | The shared display goes away: it ends. Never another one by itself | |
 | S12 | Full screen only by a press of the person who looks. Escape always leaves it, and the name of the computer stands there for a moment | |
 | S13 | No picture, title or token in a log. No core dump of `deskweave-media` | |
@@ -221,8 +229,8 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
     a second of 1920 x 1080, and 2 % without us.
   - **Nobody fetches a picture for a second: the desktop is told to stop drawing for us**, until somebody looks again. Its sign goes when the session ends, in less than 0.1 s, also when the program was killed. GNOME
     shows its sign for at least 5 s from the beginning, so after a very short look it stays up to 4.8 s longer. No program can change that.
-  - **A picture can be lost on its way through PipeWire, and nobody says so.** The order of the buffers tells which one will be lost. Then the desktop is told to stop for a moment and to draw all of the screen again. So also the
-    last change before a long rest is seen.
+  - **A picture can be lost on its way through PipeWire, and nobody says so.** The order of the buffers tells which one will be lost. Then the desktop is told to stop for a moment and to draw all of the screen again, at most
+    twice until something new comes. So also the last change before a long rest is seen.
   - The person can stop it at the sign of the desktop. That is our own Stop. It is told apart from a display that goes and from a portal or PipeWire that ends, which take nothing away.
   - **On GNOME a display that goes dark by itself ends the session**, because GNOME locks at that moment. On KDE it does not.
   - On GNOME every change of the displays ends it, another scale too, because the picture could be of something else then. A can press again at once. KDE says nothing about a change: another scale
@@ -234,7 +242,7 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
 
 ## Switches
 
-- Cargo feature `screen`. **Not in `full` until 11g is done**, so no release has half of it, and until then the installers do not contain `deskweave-media`. CI builds and tests it from 11a on.
+- Cargo feature `screen`. **Not in `full` until 11g is done and 11e has met its conditions for losses and for the mouse**, so no release has half of it, and until then the installers do not contain `deskweave-media`. CI builds and tests it from 11a on.
 - Two rights for each device, **off as all others**: `screen-look` (it may ask to see this screen) and `screen-show` (this computer may ask to see its screen). The administrator can lock both.
 - "Always" is a mark beside the right, never set by default. It is saved without a new link, because a changed right closes the link, and with it the session just allowed.
 
@@ -247,7 +255,7 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
 | `deskweave-media` on disk | 3.13 MB on Linux with X11, sway and labwc | at most 3.5 MB, about 1.5 MB more in each download. The limit of the Windows installer goes from 4 to 5.5 MiB in 11g, for this |
 | Its memory, 1920 x 1080 | | 40 MB of its own at each end. Capture and coder on X11 need 19 of them |
 | Its processor time at B, 30 pictures a second at 1920 x 1080 | | X11, capture and tiles together, of one core: typing 2 %, scrolling 20 %, moving a window 25 %, a video of 800 x 600 25 %. Measured with our profile: 0.7, about 19, 21 and 20 %, on a fast core. Sending and encrypting comes on top. On sway and labwc the same: typing at most 0.8, scrolling at most 21 %, 19 MB of memory. On GNOME 46: typing 6 %, scrolling 25 %, at rest nothing, and GNOME itself needs 9 and 10 % more for it. `lz4_flex` is built for speed, not for size |
-| At rest while somebody looks | | one small packet every 2 s |
+| At rest while somebody looks | | one small packet every second |
 
 A build without the feature stays as small as today.
 
@@ -259,9 +267,9 @@ A build without the feature stays as small as today.
 | **11b** | All three: `crates/deskweave-media`, and one new file in the service that starts it and hands the socket over (tried first). Keys, QUIC, every end, the view with its bar, a made-up picture. No other file of the service until 11a is in | S7, S10, S13, and the rule for sending on a slow way. An hour of running without a standstill |
 | **11c** | Linux: X11 (DAMAGE, MIT-SHM), sway and labwc (`ext-image-copy-capture`, else `wlr-screencopy`). Tiles, the rule for sending, pointer, fence | A pattern of one-pixel lines arrives exactly. S8, S14. With 5 % loss and with bursts no change comes later than 1 s while somebody types or scrolls, and 1.5 s if the whole screen is new. The mouse of Weave is not slower while a window moves in the view |
 | **11d** | GNOME and KDE: portal, its token, PipeWire loaded at run time | The desktop asks as often as the table says. Its sign goes when nobody looks. Not in this step, but when it comes together with the service: S3 while the desktop asks, and S14 with PipeWire |
-| **11e** | Fit to the view, scaled screens, full screen, change of size; busy tiles at half size, fewer pictures on a slow way or computer, and the sentence why | 125 %, 150 %, 200 %, a large screen on a small laptop; 5 Mbit/s stays usable |
+| **11e** | Fit to the view, scaled screens, full screen, change of size; busy tiles at half size, fewer pictures on a slow way or computer, and the sentence why | 125 %, 150 %, 200 %, a large screen on a small laptop; 5 Mbit/s stays usable. On the line of the hour run (`limit 200`, see the reserve) no more than 1 packet in 17 is lost, the wobbling Wi-Fi keeps about its 29 pictures in 10 s, and the mouse of Weave stays quick beside a picture that scrolls on such a line |
 | **11f** | macOS: chooser, permission, sandbox | S8; the permission survives an update |
-| **11g** | Windows: capture, lock, fence. Then `screen` comes into `full` and `deskweave-media` into the installers | A lock and another desktop in front end the picture within 1 s |
+| **11g** | Windows: capture, lock, fence. Then, and only when 11e has met its conditions for losses and for the mouse, `screen` comes into `full` and `deskweave-media` into the installers | A lock and another desktop in front end the picture within 1 s |
 | **11h** | Choosing one of several displays, also rotated ones and those left of zero | |
 | **11i** | The graphics card for large moving parts | A film on the whole screen, both have it |
 | **11j** | Using the other computer from here: a plan of its own | |
