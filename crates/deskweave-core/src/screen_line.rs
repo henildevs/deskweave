@@ -176,6 +176,7 @@ impl FromMedia {
             "token" => Self::Token {
                 token: text("token").filter(|token| is_token(token))?,
             },
+            "compares" => Self::Compares,
             "drawing" => Self::Drawing,
             "ended" => Self::Ended { why: text("why")? },
             _ => return None,
@@ -258,6 +259,7 @@ mod tests {
             r#"{"say":"desktop","asks":true}"#,
             r#"{"say":"token","token":"a b~"}"#,
             r#"{"say":"token","token":""}"#,
+            r#"{"say":"compares"}"#,
             r#"{"say":"drawing"}"#,
             r#"{"say":"ended","why":"closed"}"#,
         ] {
