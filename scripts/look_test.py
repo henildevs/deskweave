@@ -113,10 +113,14 @@ class Pair:
     def shows(self, area, limit=8):
         return comes(lambda: self.pink() >= area * 0.9, limit)
 
-    def over(self, why, sign, limit=3):
-        """Both ends know it, and nothing is left."""
-        check(f"it ends: {why}", comes(lambda: self.a.stage() == why, limit), self.a.stage())
-        check("nothing of it is left", comes(lambda: not (sign() or self.shown.media() or self.view.media()), 2))
+    def over(self, why, sign):
+        check(f"it ends: {why}", comes(lambda: self.a.stage() == why, 3), self.a.stage())
+        self.is_gone(sign)
+
+    def is_gone(self, sign):
+        check("both programs are gone", comes(lambda: not (self.shown.media() or self.view.media()), 1.5))
+        # GNOME shows it for five seconds at least, also if somebody has looked for less.
+        check("the sign is gone", comes(lambda: not sign(), 6))
 
     def token(self):
         """What is saved for "Always". `None`: nothing is."""
@@ -152,7 +156,7 @@ def look(answer, sign, stop, lock, area):
     def again():
         """The service is killed, and comes back."""
         both.shown.process.kill()
-        check("without the service nothing is left", comes(lambda: not (sign() or both.shown.media() or both.view.media()), 2))
+        both.is_gone(sign)
         both.shown.process.wait()
         both.shown.start()
         both.a = App(both.shown)
@@ -180,10 +184,10 @@ def look(answer, sign, stop, lock, area):
     begins(None, False)
     stop()
     both.over("stopped", sign)
-    check("who stops it at the desktop's sign has stopped it here", both.token() is None)
+    check("who stops it at the desktop's sign has stopped it here", comes(lambda: both.token() is None, 2))
     again()
     both.look("always", lambda: answer(both, False))
     both.over("permission", sign)
-    check("a no to the desktop is a no here", both.token() is None)
+    check("a no to the desktop is a no here", comes(lambda: both.token() is None, 2))
     for name in "Shown", "View":
         check("no token is in the log", not any(token and lines(name, token) for token in tokens))
