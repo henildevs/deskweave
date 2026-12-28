@@ -26,7 +26,7 @@ STEP = re.compile(r"^(\d\d[a-z]?\d*):")
 # The CI jobs that measure each system. The job of the app was called "window" once.
 JOBS = {
     "Linux": {"linux": "", "linux-tests": "service", "(window|app) \\(ubuntu.*": "app"},
-    "Mac": {"macos-intel": "", "macos-tests": "service", "(window|app) \\(macos.*": "app", "mac-image": ""},
+    "Mac": {"macos-intel": "", "macos-tests": "service", "(window|app) \\(macos.*": "app", "mac-image": "", "mac-media": ""},
     "Windows": {"windows": "", "windows-tests": "service", "windows-(window|app)": "app"},
 }
 # A row that scripts/budget.sh or budget.ps1 writes: the name, the measured value and its limit.

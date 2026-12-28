@@ -568,13 +568,62 @@ jobs:
           DESKWEAVE_TEST_ICON=macos cargo test --test mac_icon --locked menu_bar -- --nocapture --test-threads=1 || failed=1
           exit "$failed"
       - run: cargo test --lib --locked --features screen screen
-      - run: DESKWEAVE_TEST_SCREEN=macos cargo test -p deskweave-media --locked
       # The last test, as nothing unlocks the Mac again.
       - run: DESKWEAVE_TEST_LOCK=macos cargo test --test kvm --locked when_a_mac_locks -- --nocapture
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: rust-toolchain.toml
           key: ${{ fromJSON(needs.plan.outputs.todo)['macos-tests'] }}
+
+  # What films the screen, and shows it. Beside `macos-tests`, as both together took 20 minutes, and only when a change
+  # can make a difference there, see scripts/ci_plan.py.
+  mac-media:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.todo)['mac-media']
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.rustup/toolchains/[0-9]*
+            ~/.rustup/update-hashes
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-toolchain-v2-${{ hashFiles('rust-toolchain.toml') }}
+      - run: rustup show active-toolchain || rustup show active-toolchain || rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ hashFiles('Cargo.toml') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: DESKWEAVE_TEST_SCREEN=macos cargo test -p deskweave-media --locked -- --skip capture::macos
+      - run: cargo test -p deskweave-media --lib --locked capture::macos -- --nocapture --test-threads=1
+        env:
+          DESKWEAVE_TEST_SCREEN: macos
+      # It takes away the permission to film, which is put back for the last test.
+      - run: |
+          list="Library/Application Support/com.apple.TCC/TCC.db"
+          sudo cp "/$list" "$RUNNER_TEMP/all.db"
+          sudo cp "$HOME/$list" "$RUNNER_TEMP/own.db"
+          DESKWEAVE_TEST_PERMISSION=macos cargo test -p deskweave-media --lib --locked when_the_permission -- --nocapture
+          sudo cp "$RUNNER_TEMP/all.db" "/$list"
+          sudo cp "$RUNNER_TEMP/own.db" "$HOME/$list"
+          sudo killall tccd
+          sleep 2
+      # It locks this Mac, and nothing unlocks it again.
+      - run: DESKWEAVE_TEST_LOCK=macos cargo test -p deskweave-media --lib --locked when_macos_locks -- --nocapture
+      - name: Build what a release would have, for both kinds of Mac, and look at the size
+        run: |
+          rustup target add aarch64-apple-darwin
+          cargo build -p deskweave-media --release --locked --target x86_64-apple-darwin --target aarch64-apple-darwin
+          for kind in x86_64 aarch64; do
+            size="$(wc -c < "target/$kind-apple-darwin/release/deskweave-media" | tr -d ' ')"
+            echo "deskweave-media for $kind: $size bytes, at most 1700000"
+            [ "$size" -le 1700000 ]
+          done
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: rust-toolchain.toml
+          key: ${{ fromJSON(needs.plan.outputs.todo)['mac-media'] }}
 
   # The machines with Apple silicon are often busy: this runs only when somebody starts all jobs by hand,
   # after each merge in a fork, and before a release. See docs/review.md and scripts/release.py.
@@ -605,6 +654,13 @@ jobs:
       - run: cargo test --lib --locked -- --nocapture --test-threads=1 kvm::macos_capture
         env:
           DESKWEAVE_TEST_KVM: "macos"
+      # On the Intel machines the chooser never appears, and the display never goes dark.
+      - run: cargo test -p deskweave-media --lib --locked capture::macos -- --nocapture --test-threads=1
+        env:
+          DESKWEAVE_TEST_SCREEN: macos
+          DESKWEAVE_TEST_CHOOSER: macos
+      # The last test, as it locks this Mac.
+      - run: DESKWEAVE_TEST_DARK=macos cargo test -p deskweave-media --lib --locked a_dark_display -- --nocapture
 
   # An older macOS, which says less about an icon in its menu bar. Like `macos-arm-tests`: only in a full run,
   # and it stores no builds.
@@ -1023,7 +1079,7 @@ jobs:
   # `main` must require this check: `plan`, `features`, `minimal`, `app` and the two for Windows count only
   # through it. A new job goes into this list, and into scripts/ci_plan.py.
   all-checks:
-    needs: [plan, deny, lint, features, minimal, app, linux, linux-tests, macos-intel, mac-image, macos-tests, gnome, gnome-newest, sway-newest, x11-lockers, interop, android, windows, windows-tests, windows-app]
+    needs: [plan, deny, lint, features, minimal, app, linux, linux-tests, macos-intel, mac-image, macos-tests, mac-media, gnome, gnome-newest, sway-newest, x11-lockers, interop, android, windows, windows-tests, windows-app]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

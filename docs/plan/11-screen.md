@@ -221,6 +221,20 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
 
 - **Windows goes on filming the desktop behind the lock** and behind the question for administrator rights. So we end it ourselves: at the notification of the
   session, and after a look at the desktop in front before each picture leaves. Nothing in the service does that today.
+- **macOS goes on filming behind its lock, too, and lets a capture begin there.** So we look at the session before a picture leaves, and twice a second when none comes: some 10 to 20 s after the last change
+  macOS says nothing at all. That is no sign that something is broken. When the permission is taken away macOS lets a capture that runs go on as well: we ask it again each time it says that a permission changed.
+- **On a Mac with a dark display nobody can say whether it is locked.** macOS says "locked" each time, up to 40 ms before the dark, also when it wants the password only minutes later. So from the first "locked" or
+  dark on nothing leaves, also not the rest of a picture that is half out. The view says that the screen is off, as on the other systems. When it is light again the lock is asked first: "not locked" comes within
+  0.15 s, and then the capture begins again without a new question. What is still locked after 2 s ends. Without a dark display a lock counts after 0.3 s. Nobody can begin in the dark.
+- Two things follow from that. A Mac that is locked in the dark keeps the session, without a picture, until it is light. And who unlocks it within these 2 s, with a finger or a watch, goes on being seen without a new
+  question: the person is there, and the sign of macOS stands in the menu bar.
+- macOS tells the end of its own program for this only to the main thread of ours, and only while that listens. So the session has a thread of its own there.
+- To try on the first real Mac: whether each change comes when nothing moved for 10 s before it, as with slides. On the display of a rented Mac, a virtual one, macOS sometimes reported only every second change; on
+  displays that a test makes it never missed one. The remedy would be a whole picture each second while nothing comes. It is not built, as it would cost every Mac power: it is needed only if a real Mac misses a
+  change, too.
+- What macOS stopped never begins anew by itself, but after the dark: else a "Stop" in its own sign could be undone.
+- Colours on macOS are asked for in sRGB: what a page or a program meant, and not what this display needs for it. On a display with the profile sRGB each pixel is exact, on another one each colour is right to
+  one or two steps of 256.
 - **macOS already films while its second question is still open.** No picture leaves before it is answered; where no answer can be seen, the sign is there and says who looks.
 - The tests cannot reach: the way through System Settings, Retina, two real screens, a real graphics card, HDR, the lock on Windows 11, macOS 13 and 27. The owner tries what they have; the rest is
   named as not tried.
@@ -237,9 +251,9 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
 |---|---|---|
 | Service, Linux / Windows / Mac | 4.27 / 2.60 / 2.57 MB | the goal is + 0.1 MB; the limit is set after 11a and again after 11b. Memory the same |
 | App, Linux / Windows / Mac | 9.65 / 6.01 / 6.03 MB | the goal was + 0.15 MB; measured after 11a: + 0.20 / 0.17 / 0.17 MB |
-| `deskweave-media` on disk | 3.13 MB on Linux with X11, sway and labwc | at most 3.5 MB, about 1.5 MB more in each download. The limit of the Windows installer goes from 4 to 5.5 MiB in 11g, for this |
-| Its memory, 1920 x 1080 | | 40 MB of its own at each end. Capture and coder on X11 need 19 of them |
-| Its processor time at B, 30 pictures a second at 1920 x 1080 | | X11, capture and tiles together, of one core: typing 2 %, scrolling 20 %, moving a window 25 %, a video of 800 x 600 25 %. Measured with our profile: 0.7, about 19, 21 and 20 %, on a fast core. Sending and encrypting comes on top. On sway and labwc the same: typing at most 0.8, scrolling at most 21 %, 19 MB of memory. `lz4_flex` is built for speed, not for size |
+| `deskweave-media` on disk | 3.13 MB on Linux with X11, sway and labwc | at most 3.5 MB, about 1.5 MB more in each download. On a Mac 1.61 MB (Intel) and 1.43 MB (Apple silicon) with the capture and without the view, which is 0.04 MB for the capture; at most 1.7 MB for each. The limit of the Windows installer goes from 4 to 5.5 MiB in 11g, for this |
+| Its memory, 1920 x 1080 | | 40 MB of its own at each end. Capture and coder on X11 need 19 of them, on macOS 12 |
+| Its processor time at B, 30 pictures a second at 1920 x 1080 | | X11, capture and tiles together, of one core: typing 2 %, scrolling 20 %, moving a window 25 %, a video of 800 x 600 25 %. Measured with our profile: 0.7, about 19, 21 and 20 %, on a fast core. Sending and encrypting comes on top. On sway and labwc the same: typing at most 0.8, scrolling at most 21 %, 19 MB of memory. macOS on a rented Intel Mac without a graphics card: typing 5, scrolling 29, moving a window 23 %. `lz4_flex` is built for speed, not for size |
 | At rest while somebody looks | | one small packet every second |
 
 A build without the feature stays as small as today.
