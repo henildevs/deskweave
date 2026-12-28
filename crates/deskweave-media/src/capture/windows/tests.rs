@@ -748,9 +748,9 @@ fn when_windows_locks_the_capture_ends() {
     unsafe { LockWorkStation() }.expect("lock");
     let (why, at) = told.recv_timeout(ms(1000)).expect("the session is told");
     println!("ended after {:?}", at - begin);
-    assert_eq!(why, crate::End::Stopped);
+    assert_eq!(why, crate::End::Locked);
     let last = std::iter::from_fn(|| said.recv_timeout(ms(1000)).ok()).find_map(|end| end);
-    assert_eq!(last, Some(crate::End::Stopped));
+    assert_eq!(last, Some(crate::End::Locked));
     assert!(matches!(open(), Err(NotOpen::Locked)));
 }
 

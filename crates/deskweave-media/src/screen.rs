@@ -24,12 +24,12 @@ pub fn open(_: Ends) -> Result<Box<dyn Source>, End> {
 #[cfg(windows)]
 pub fn open(ends: Ends) -> Result<Box<dyn Source>, End> {
     let ended = Box::new(move || ends(over(Over::Locked)));
-    let screen = Screen::open(ended).map_err(|why| {
-        log(&match why {
-            NotOpen::Locked => "it is locked".into(),
-            NotOpen::NotThere(why) => why,
-        });
-        End::NothingToShow
+    let screen = Screen::open(ended).map_err(|why| match why {
+        NotOpen::Locked => End::Locked,
+        NotOpen::NotThere(why) => {
+            log(&why);
+            End::NothingToShow
+        }
     })?;
     Ok(Real::of(screen))
 }
@@ -68,7 +68,6 @@ const TURN: Duration = Duration::from_micros(16_667);
 struct Real {
     screen: Screen,
     next: Instant,
-    next_pointer: Instant,
     /// As the view knows it.
     place: Option<Option<(u16, u16)>>,
     is_dark: bool,
@@ -80,7 +79,6 @@ impl Real {
         Box::new(Self {
             screen,
             next: Instant::now(),
-            next_pointer: Instant::now(),
             place: None,
             is_dark: false,
         })
@@ -127,11 +125,6 @@ impl Source for Real {
     }
 
     fn pointer(&mut self) -> Result<Vec<Pointer>, End> {
-        let begin = Instant::now();
-        if begin < self.next_pointer {
-            return Ok(Vec::new());
-        }
-        self.next_pointer = begin + TURN;
         let now = self.screen.pointer().map_err(over)?;
         let mut new: Vec<_> = now.shape.map(Pointer::Shape).into_iter().collect();
         if self.place != Some(now.place) {
@@ -146,9 +139,8 @@ impl Source for Real {
 fn over(end: Over) -> End {
     match end {
         Over::Gone => End::DisplayGone,
-        // The service has no word of its own for this yet.
         #[cfg(windows)]
-        Over::Locked => End::Stopped,
+        Over::Locked => End::Locked,
         Over::Broken(why) => {
             log(&why);
             End::Broken

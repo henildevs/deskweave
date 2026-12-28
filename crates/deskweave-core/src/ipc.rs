@@ -109,7 +109,10 @@ pub struct ScreenEnd {
     pub number: u64,
     pub device: String,
     pub shows: bool,
-    /// The words are in `docs/protocol.md`.
+    /// The other one had not said yes yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asked: bool,
+    /// One of `NOES`, `ENDS` or `LOST` of [`crate::screen_line`].
     pub why: String,
     /// So many seconds the other one asks nobody.
     #[serde(skip_serializing_if = "Option::is_none")]

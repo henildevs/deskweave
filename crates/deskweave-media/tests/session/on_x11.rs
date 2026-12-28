@@ -205,8 +205,8 @@ impl Desk {
         atom.expect("ask").reply().expect("an atom").atom
     }
 
-    /// The desktop itself ends full screen, as with a key of its own.
-    fn end_full(&self) {
+    /// The desktop itself begins or ends full screen, as with a key of its own.
+    fn full(&self, is: bool) {
         let (state, full) = (
             self.atom("_NET_WM_STATE"),
             self.atom("_NET_WM_STATE_FULLSCREEN"),
@@ -215,7 +215,7 @@ impl Desk {
             32,
             self.view().expect("a view").0,
             state,
-            [0, full, 0, 0, 0],
+            [u32::from(is), full, 0, 0, 0],
         );
         let events = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
         self.conn
@@ -367,12 +367,15 @@ async fn new_pictures_come_and_an_old_one_says_so() {
     desk.goes_on().await;
 
     net.is_cut.store(true, Ordering::Relaxed);
+    let cut = tokio::time::Instant::now();
     let old = desk
         .shows("that it is old", 9 * SECOND, |look| look.has_card("silent"))
         .await;
     assert_eq!(old.letters() + wide("looking"), looking + wide("not_here"));
     // The ground of the letters was almost white.
     assert!(old.at(700, 400) & 0xff < 0xc0, "{:x}", old.at(700, 400));
+    // It gets old after 7 s at the latest, and has to come back also from there.
+    tokio::time::sleep_until(cut + 7 * SECOND + SECOND * 3 / 4).await;
     net.is_cut.store(false, Ordering::Relaxed);
     desk.shows("no card", 5 * SECOND, Look::has_no_card).await;
     desk.goes_on().await;
@@ -397,6 +400,17 @@ async fn full_screen_begins_and_ends_with_the_keys_or_by_the_desktop() {
     };
     desk.shows("its size", 5 * SECOND, |look| is(look, VIEW, true))
         .await;
+    // Our button may be pressed meanwhile, and still has to work afterwards.
+    desk.full(true);
+    desk.shows("all of it", 5 * SECOND, |look| is(look, DISPLAY, true))
+        .await;
+    desk.key(TAB);
+    desk.key(ENTER);
+    tokio::time::sleep(SECOND / 2).await;
+    desk.full(false);
+    desk.shows("its size again", 5 * SECOND, |look| is(look, VIEW, true))
+        .await;
+    desk.key(ESCAPE);
     for by_the_desktop in [true, false, false] {
         desk.key(TAB);
         desk.key(ENTER);
@@ -405,7 +419,7 @@ async fn full_screen_begins_and_ends_with_the_keys_or_by_the_desktop() {
         desk.shows("no bar", 5 * SECOND, |look| is(look, DISPLAY, false))
             .await;
         if by_the_desktop {
-            desk.end_full();
+            desk.full(false);
         } else {
             desk.key(ESCAPE);
         }
@@ -425,13 +439,59 @@ async fn nothing_comes_while_nobody_can_see_it() {
     let desk = Desk::new();
     let _both = seen_on(&desk, "typing", straight).await;
     let before = desk.goes_on().await;
+    let start = Instant::now();
     let other = desk.cover();
-    // Thirty letters.
-    tokio::time::sleep(3 * SECOND).await;
+    let covered = 3 * SECOND;
+    tokio::time::sleep(covered).await;
     desk.conn.destroy_window(other).expect("destroy");
     desk.conn.sync().expect("sync");
     let after = desk.goes_on().await;
-    assert!(after < before + 20, "{before}, {after}");
+    // Ten letters in a second, but none while it was covered. Reading the display may take long.
+    let letters = (start.elapsed() - covered).as_millis() as u32 / 100;
+    assert!(
+        after < before + letters + 10,
+        "{before}, {after}, {letters}"
+    );
+}
+
+#[tokio::test]
+async fn a_large_picture_can_be_dragged_and_a_minimised_view_gets_none() {
+    if !is_on("a_large_picture_can_be_dragged_and_a_minimised_view_gets_none") {
+        return;
+    }
+    let desk = Desk::new();
+    let _both = seen_on(&desk, "typing", straight).await;
+    desk.goes_on().await;
+    let (view, place) = desk.view().expect("a view");
+    let (x, y) = (place.x + 600, place.y + 400);
+    let is_number = |look: &Look| (1..5000).contains(&look.number());
+    desk.point(x, y);
+    desk.input(BUTTON_PRESS_EVENT, 1, 0, 0);
+    desk.point(x - 300, y);
+    desk.shows("it moved", 5 * SECOND, |look| !is_number(look))
+        .await;
+    desk.point(x, y);
+    desk.input(BUTTON_RELEASE_EVENT, 1, 0, 0);
+    desk.shows("it is back", 5 * SECOND, is_number).await;
+
+    // What a desktop says of something that it has minimised.
+    let (state, hidden) = (
+        desk.atom("_NET_WM_STATE"),
+        desk.atom("_NET_WM_STATE_HIDDEN"),
+    );
+    desk.conn
+        .change_property32(PropMode::REPLACE, view, state, AtomEnum::ATOM, &[hidden])
+        .expect("minimise");
+    desk.conn.sync().expect("sync");
+    let end = Instant::now() + 10 * SECOND;
+    loop {
+        let before = desk.look().expect("a view").number();
+        tokio::time::sleep(SECOND).await;
+        if desk.look().expect("a view").number() == before {
+            break;
+        }
+        assert!(Instant::now() < end, "it goes on");
+    }
 }
 
 #[tokio::test]
@@ -440,10 +500,15 @@ async fn a_display_that_is_off_has_a_card_until_it_is_on() {
         return;
     }
     let desk = Desk::new();
-    let _both = seen_on(&desk, "dark", straight).await;
+    let (_show, _view, net) = seen_on(&desk, "dark", straight).await;
     let off = |look: &Look| look.has_card("screen_off");
     let off = desk.shows("that it is off", 5 * SECOND, off).await;
     assert_eq!(off.at(2, 2), DARK_CORAL);
+    // There was no picture yet, so none is old.
+    net.is_cut.store(true, Ordering::Relaxed);
+    let waits = |look: &Look| look.has_card("waiting");
+    desk.shows("that it still waits", 9 * SECOND, waits).await;
+    net.is_cut.store(false, Ordering::Relaxed);
     desk.shows("no card", 10 * SECOND, Look::has_no_card).await;
     desk.goes_on().await;
 }

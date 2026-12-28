@@ -15,9 +15,9 @@ use crate::tiles::Picture;
 /// The measures of the bar, for a screen at 100 %.
 const BAR: f64 = 48.0;
 const BUTTON: f64 = 32.0;
-/// From a button to the edge, and between two of them.
+/// From a button to the edge.
 const GAP: f64 = 8.0;
-/// Before the name, and between name and sentence.
+/// Before the name, and between name and sentence or two buttons.
 const BEFORE: f64 = 18.0;
 const BETWEEN: f64 = 12.0;
 /// Around the sign or the word of a button, and around the sentence on the card.
@@ -174,7 +174,7 @@ impl Face {
         let close = self.words["close"].width + around;
         let (width, right) = match button {
             Button::Close => (close, gap),
-            Button::FullScreen => (self.dots(SIGN) + around, close + 2 * gap),
+            Button::FullScreen => (self.dots(SIGN) + around, close + gap + self.dots(BETWEEN)),
         };
         Area {
             x: scene.width - right - width,

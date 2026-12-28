@@ -21,6 +21,7 @@ def main():
         if "-ui/" not in path and path != COMMAND:
             service += open(path).read().split("\nmod tests {")[0]
     fields = re.findall(r"pub (\w+): ", open("crates/deskweave-core/src/ipc.rs").read())
+    fields += [re.sub("_(.)", lambda m: m[1].upper(), field) for field in fields]  # serde's camelCase
     said = {*OWN, *fields, *re.findall(r'"([\w-]+)"', service)}
     seen, found = set(), 0
     for path in [COMMAND, *glob.glob("crates/deskweave-ui/src/**/*.rs", recursive=True)]:

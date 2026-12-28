@@ -16,6 +16,8 @@ pub fn window_that(script: impl FnOnce() + Send + 'static) {
         struct Close;
         impl Drop for Close {
             fn drop(&mut self) {
+                // It would ask first while somebody sees this screen, and wait for ever.
+                in_window(|desk| desk.leaves = true);
                 press(Act::Close, "");
             }
         }

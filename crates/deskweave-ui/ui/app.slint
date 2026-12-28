@@ -3,8 +3,8 @@ import "./font.ttf";
 // The same font as one cut, weight 750, width 112, digits of one width, because Slint
 // can set neither. Made with fontTools.
 import "./headings.ttf";
-import { Now, Page, Tone, Act, Look, Part, Device, Do, Say, Drag, Problem } from "tokens.slint";
-import { Words, IconButton, Icons, Button, Back, Pictures } from "parts.slint";
+import { Now, Page, Tone, Act, Press, Look, Part, Device, Do, Say, Drag, Problem } from "tokens.slint";
+import { Words, IconButton, Icons, Button, Back, Pictures, SightView, QuestionView } from "parts.slint";
 import { Side } from "side.slint";
 import { Map } from "map.slint";
 import { Pair } from "pair.slint";
@@ -46,6 +46,11 @@ export component App inherits Window {
     in property <int> leans-y;
     in property <string> said;
     in property <Problem> bar;
+    // Who looks at a screen, where no page of a device says it.
+    in property <Problem> sight;
+    in property <string> question;
+    in property <string> question-text;
+    in property <[Press]> answers;
     in property <Part> left;
     in property <Part> right;
     in property <bool> can-edit;
@@ -60,7 +65,9 @@ export component App inherits Window {
     callback resized();
     property <int> picture-pixels: picture-width / 1phx;
     changed picture-pixels => { root.resized(); }
-    property <length> bar-height: told.text == "" && told.title == "" ? 0px : says.min-height + (narrow && page == Page.side ? 14px : 8px);
+    property <length> below: narrow && page == Page.side ? 14px : 8px;
+    property <length> sight-height: sight.title == "" ? 0px : seen-by.min-height + below;
+    property <length> bar-height: sight-height + (told.text == "" && told.title == "" ? 0px : says.min-height + below);
 
     // What was moved stands on the map. Where the map is not to be seen, it stands here.
     property <Problem> told: bar.text != "" || bar.title != "" || said == "" || page == Page.map || (page == Page.side && !narrow) ? bar
@@ -88,10 +95,24 @@ export component App inherits Window {
     property <int> downs: Do.downs;
     changed downs => { keys.focus(); }
     rest := Timer { interval: 500ms; running: Do.wait; triggered => { Do.wait = false; } }
+    property <bool> types;
+    typing := Timer { interval: 1s; running: root.types; triggered => { root.types = false; } }
 
     keys := FocusScope {
         focus-on-tab-navigation: false;
+        // Before anything else hears it: letters, Tab, and a held key that repeats.
+        capture-key-pressed(event) => {
+            Do.calm = !root.types;
+            root.types = true;
+            typing.restart();
+            reject
+        }
         key-pressed(event) => {
+            // The last answer is the careful one.
+            if (event.text == Key.Escape && root.question != "") {
+                if (!Do.wait) { Do.act(root.answers[root.answers.length - 1].act, root.answers[root.answers.length - 1].of); }
+                return accept;
+            }
             if (event.text == Key.Escape && root.page != Page.map) { Do.act(root.page == Page.side ? Act.map : Act.cancel, ""); return accept; }
             // Cmd+Q on a Mac.
             if (event.modifiers.control && event.text == "q") { Do.act(Act.close, ""); return accept; }
@@ -101,15 +122,35 @@ export component App inherits Window {
 
         WindowMoveArea { height: 56px; y: 0; }
 
+        // First for the Tab key, and over everything.
+        if root.question != "": QuestionView {
+            z: 1;
+            title: root.question;
+            text: root.question-text;
+            presses: root.answers;
+        }
+
         // What is said stands before the page here, so that the Tab key comes to it first.
         if root.page == Page.side: Rectangle {
             x: root.width - root.side-width;
             width: root.side-width;
             background: Look.ink(root.right.tone).surface;
         }
-        says := Bar {
+        seen-by := SightView {
             x: root.m;
             y: 56px;
+            width: (root.narrow ? root.width : root.width - root.side-width) - 2 * root.m;
+            height: self.min-height;
+            visible: root.sight.title != "";
+            sight: root.sight;
+            brief: root.height < 560px;
+            // It stands out from what lies under it.
+            ink: root.page == Page.pair ? Look.ink(root.left.tone)
+                : root.page == Page.side && root.narrow ? Look.ink(root.right.tone) : Look.plain;
+        }
+        says := Bar {
+            x: root.m;
+            y: 56px + root.sight-height;
             width: (root.narrow ? root.width : root.width - root.side-width) - 2 * root.m;
             height: self.min-height;
             visible: root.told.text != "" || root.told.title != "";
@@ -175,5 +216,56 @@ export component App inherits Window {
 
         // The window has no frame of the system, so it draws its own edge.
         Rectangle { border-width: 1px; border-color: Look.dark ? #ffffff1f : #0000001f; }
+    }
+}
+
+// One sentence for the view of another screen, white on nothing. Nobody sees this window: only its picture is taken.
+export component Letters inherits Window {
+    in property <string> name;
+    in property <string> line;
+    // On a card: large, with a softer line below. Else in the bar, on one line.
+    in property <bool> card;
+    in property <int> weight: 400;
+    // Where the large line breaks at the latest.
+    in property <length> most;
+    // How many pixels one of our lengths has.
+    in property <float> zoom: 1;
+    // The large line of a card: 1, or less for a long name.
+    in property <float> large: 1;
+    // On one line.
+    out property <length> title-wide: title.preferred-width;
+    // Every card is as wide as the others.
+    out property <length> wide: card ? 352px * zoom : title.width;
+    out property <length> high: title.preferred-height + (line == "" ? 0px : 5px * zoom + small.preferred-height);
+    background: transparent;
+    default-font-family: "Deskweave Text";
+    title := Words {
+        x: 0;
+        y: 0;
+        width: root.card ? root.most * root.zoom : self.preferred-width;
+        // The lines stand so close that a "g" of the last one reaches below them.
+        height: self.preferred-height + 5px * root.zoom;
+        text: root.name;
+        ink: white;
+        font-family: root.card ? "Deskweave Headings" : "Deskweave Text";
+        font-size: (root.card ? 28px * root.large : 14px) * root.zoom;
+        font-weight: root.card ? 750 : root.weight;
+        letter-spacing: root.card ? -0.03 * self.font-size : 0px;
+        line-height-factor: root.card ? 0.755 : 1;
+        wrap: root.card ? word-wrap : no-wrap;
+        overflow: clip;
+    }
+    small := Words {
+        x: 0;
+        y: title.height;
+        width: 352px * root.zoom;
+        height: self.preferred-height;
+        visible: root.line != "";
+        text: root.line;
+        ink: #ffffffaa;
+        font-size: 15px * root.zoom;
+        line-height-factor: 0.952;
+        wrap: word-wrap;
+        overflow: clip;
     }
 }

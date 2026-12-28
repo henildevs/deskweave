@@ -90,8 +90,8 @@ This is the border between 11a and 11b. One line of JSON for each message, at mo
 
 | To media | Example |
 |---|---|
-| the first line, `show` | `{"do":"show","always":false,"socket":...}` |
-| the first line, `view` | `{"do":"view","name":"MacBook","colour":"coral","scale":1.5,"dark":false,"words":{...},"socket":...}` |
+| the first line, `show` | `{"do":"show","always":true,"token":"...","socket":...}`. `token`: what the desktop gave the last time; only with `always`, and left out if there is none |
+| the first line, `view` | `{"do":"view","name":"MacBook","colour":"coral","scale":1.5,"dark":true,"words":{...},"socket":...}`. `dark`: what the app shows itself at that moment; without it light |
 | The other end. Before it nothing is captured and nobody is let in | `{"do":"peer","address":"192.0.2.7","port":1720,"key":"<base64>","version":1}` |
 | Stop | `{"do":"stop"}` |
 
@@ -101,10 +101,11 @@ This is the border between 11a and 11b. One line of JSON for each message, at mo
 | Both ends know each other | `{"say":"connected"}` |
 | The desktop or macOS asks the person, or has its answer. While it asks, S3 holds | `{"say":"desktop","asks":true}` |
 | `show`: the first picture leaves. `view`: it is drawn. Or both know that the display is off | `{"say":"drawing"}` |
-| It is over | `{"say":"ended","why":"closed"}`, or `stopped`, `silent`, `refused`, `display_gone`, `nothing_to_show`, `permission`, `broken`, `version` |
+| What the desktop wants to see the next time; only from `show` with `always`, after its answer and before the first picture. Saved in place of the old one, beside "always" of this computer. Empty: there is none. At most 4096 bytes of printable ASCII | `{"say":"token","token":"..."}` |
+| It is over. `stopped` from `show`: somebody stopped it in the desktop, which is the same as "Stop" here. `permission` after a question of the desktop: a no to it, which is the same, too. `locked`: the desktop is locked, or gets locked | `{"say":"ended","why":"closed"}`, or `stopped`, `silent`, `refused`, `display_gone`, `nothing_to_show`, `permission`, `broken`, `version`, `locked` |
 
 - **The words**, each `{"width":212,"height":28,"dots":"<base64>"}` with 4 bits for a dot, row by row, each row filled up to a whole byte: `name`, `looking`, `close`, `silent`,
-  `slow`, `weak`, `desktop_asks`, `waiting`, `not_here`, `screen_off`. The sentence on a card (`silent`, `desktop_asks`, `waiting`, `screen_off`) has large letters, and a smaller and softer line below it if there is more to say. 0 is nothing, 15 is the full colour of the letters. `media` picks that colour. At most 2000 x 200 dots each. The service hands them on as they are, if they have room on the line; `media` checks them.
+  `slow`, `weak`, `desktop_asks`, `waiting`, `not_here`, `screen_off`. The sentence on a card (`silent`, `desktop_asks`, `waiting`, `screen_off`) has large letters, and a smaller and softer line below it if there is more to say. 0 is nothing, 15 is the full colour of the letters. `media` picks that colour. At most 2000 x 220 dots each. The service hands them on as they are, if they have room on the line; `media` checks them. Every card is as wide as the others, and its large line breaks into lines of about the same length. A name that is too long for its sentence ends with "…", so the sentence itself is always there up to 200 %; above that a card is drawn a little smaller.
 - **The function** between the two parts, in `crates/deskweave/src/screen/start.rs`: `start(role: Role, socket: std::net::UdpSocket) -> Result<Started, NotThere>`. `Started` has the `line`, which reads and
   writes as tokio does, and the `process`, which can be killed and waited for. The caller opens the socket, so it knows the port for its `yes`, and sends the first line. `start` gives back what stands
   there for `socket`; its shape belongs to 11b: on Linux and macOS the number of the descriptor, on Windows what `WSADuplicateSocketW` gives, in base64. 11a puts `Err(NotThere)` there, and 11b replaces only this file.
@@ -130,8 +131,8 @@ Two types, because the gate of the rights goes by the type:
 Each one carries the number of the attempt, given by who looks, and `ask` and `asking` the highest version of the messages between the two ends that they know; the lower one counts. A packet with an older number
 is ignored. An older Weave does not name the types, so the page says that the other computer needs this version. If both ask at the same moment, the request of the lower device ID stays.
 
-**Time limits.** No `asking` or `no` within 5 s: "does not answer". The app gets 10 s to appear, else `no_sign`. The question: 30 s, then `no_answer`. From `yes` to the connection: 10 s. From there to the first picture: 15 s, else `nothing_to_show`; a question of the desktop or of macOS has 60 s of its own, else `permission`.
-After a no or a stop 60 s until the next question, twice as long each time, up to an hour. After a question that nobody answered the same, up to 5 minutes.
+**Time limits.** No `asking` or `no` within 5 s: "does not answer". The app gets 10 s to appear, else `no_sign`. The question: 30 s, then `no_answer`. From `yes` to the connection: 10 s. From there to the first picture: 15 s, else `nothing_to_show`; a question of the desktop or of macOS has 60 s of its own, else `no_answer`.
+After a no or a stop 60 s until the next question, twice as long each time, up to an hour. After a question that nobody answered the same, up to 5 minutes, but never less than a wait that a no has made longer.
 "Close" at A during the question closes it at B, too. As who asks could open and close questions without end, the next one then waits 5 s, and twice as long each time, up to 5 minutes.
 
 ## The messages between the two ends
@@ -182,7 +183,7 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
 
   That also hits everything else on the network. So 11e has to change the rule before `screen` comes into `full`. First to try: a reserve that follows the room there is, and gets smaller as soon as losses or the way grow.
 - **What may wait at the view**: at most two pictures without "Drawn". What changes meanwhile goes into the next one.
-- **Alive** goes both ways every 2 s if nothing else did: the PING of QUIC, so it needs no message of ours. It is the only thing that is sent at rest, and only while a view is open. Silence means that no bytes came at all, not
+- **Alive** goes both ways every second if nothing else did: the PING of QUIC, so it needs no message of ours. It is the only thing that is sent at rest, and only while a view is open. Silence means that no bytes came at all, not
   that no picture was completed. At both ends the network has a thread of its own, because on Windows moving a window can hold up everything else in it.
 
 ## What must hold
@@ -191,14 +192,14 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
 |---|---|---|
 | S1 | `Features::allows` and the policy decide, in the service, both ways | forbidden at one side, at the other, by the policy |
 | S2 | The name in the question is that of the pairing. After a no: 60 s, then longer each time | flood of questions; strange letters in a name |
-| S3 | **Who asks cannot answer.** While the question is open, no other computer moves the mouse or types here, also while the desktop or macOS asks. The buttons count only 0.5 s after they are there. A computer without a mouse and keyboard of its own cannot say yes, and the sentence at A says so | the asking computer clicks and presses Enter |
+| S3 | **Who asks cannot answer.** While the question is open, no other computer moves the mouse or types here, also while the desktop or macOS asks. The buttons count only 0.5 s after they are there. A key presses one of them only after a second without any key, so that whoever types when the question comes up does not answer it. A computer without a mouse and keyboard of its own cannot say yes, and the sentence at A says so | the asking computer clicks and presses Enter |
 | S4 | "Always" is set only as the answer to an open question. The page of the computer shows it and can only take it away. No command of `deskweave` sets it or answers | |
 | S5 | The sign is there before the first picture. It counts as there if the panel shows our icon, or the app is open. If the icon is not shown, the app is the sign: after the yes it says "Leave this open while MacBook looks", minimised is enough, and closing it asks once and then ends the picture. If neither works: `no_sign`, no picture | no icon; the app killed. If the service is killed, the capture ends within 1 s |
 | S6 | Nobody looks: no sign, no process, no permission in use. A view that is hidden, where the system says so, stops the capture at once. After 30 s the session ends, and A has to press again | GNOME's own sign stays 5 s |
 | S7 | Stop works within 1 s without network and without the view: else the process is killed. At the computer that is seen it means "not now": "Always" is over for the other one, and it waits as after a no, so the next time is a question again. It goes by the computer and not by the session, so it counts also when that has just ended. Closing the view, a lost link, sleep and the end of the service leave "Always" as it is | an end that never answers; one that asks again without a pause after Stop |
 | S8 | **A lock, another user, logout or sleep always ends the session** within 1 s. After the unlock A presses again, and "always" answers without a question. Where nothing tells us about a lock (sway, some lockers on X11), the lock screen itself may be seen, but never what is behind it | each desktop, and the list in `scripts/x11-lockers.sh` |
 | S9 | Unpaired, forbidden, turned off, or the link lost or replaced: it ends, and the sentence says which. With the first three "always" and the token of the desktop are forgotten ("turned off": everything off for now). A changed policy counts after a restart, as everywhere | while it runs, and after a restart |
-| S10 | Silence: after 5 to 7 s the picture gets darker and says so, after 10 s it ends | cable pulled; a large picture on a slow way must not end it |
+| S10 | Silence: after 5 to 7 s the picture gets darker and says so, after 10 s it ends. A way that is back after 7 s goes on | cable pulled; a large picture on a slow way must not end it |
 | S11 | The shared display goes away: it ends. Never another one by itself | |
 | S12 | Full screen only by a press of the person who looks. Escape always leaves it, and the name of the computer stands there for a moment | |
 | S13 | No picture, title or token in a log. No core dump of `deskweave-media` | |
@@ -241,11 +242,11 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
 | | Now | With `screen` |
 |---|---|---|
 | Service, Linux / Windows / Mac | 4.27 / 2.60 / 2.57 MB | the goal is + 0.1 MB; the limit is set after 11a and again after 11b. Memory the same |
-| App, Linux | 9.7 MB | + 0.15 MB |
+| App, Linux / Windows / Mac | 9.65 / 6.01 / 6.03 MB | the goal was + 0.15 MB; measured after 11a: + 0.20 / 0.17 / 0.17 MB |
 | `deskweave-media` on disk | 3.13 MB on Linux with X11, sway and labwc | at most 3.5 MB, about 1.5 MB more in each download. The limit of the Windows installer goes from 4 to 5.5 MiB in 11g, for this |
 | Its memory, 1920 x 1080 | | 40 MB of its own at each end. Capture and coder on X11 need 19 of them |
 | Its processor time at B, 30 pictures a second at 1920 x 1080 | | X11, capture and tiles together, of one core: typing 2 %, scrolling 20 %, moving a window 25 %, a video of 800 x 600 25 %. Measured with our profile: 0.7, about 19, 21 and 20 %, on a fast core. Sending and encrypting comes on top. On sway and labwc the same: typing at most 0.8, scrolling at most 21 %, 19 MB of memory. Windows Server 2025 without a graphics card, on five machines: typing 0.3 to 3.7 %, scrolling 19 to 32 %, moving a window 11 to 22 %, only the mouse 0.3 to 1.6 %, 20 MB of its own memory and 55 with the libraries of Windows. `lz4_flex` is built for speed, not for size |
-| At rest while somebody looks | | one small packet every 2 s |
+| At rest while somebody looks | | one small packet every second |
 
 A build without the feature stays as small as today.
 

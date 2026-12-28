@@ -4,6 +4,7 @@
 //! (`docs/plan/11-screen.md`), and the words that the app draws for it. One line of JSON for each message.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
@@ -14,7 +15,7 @@ pub const MAX_LINE: usize = 1024 * 1024;
 /// The highest version of the messages between the two ends that this Weave knows.
 pub const VERSION: u32 = 1;
 /// Why it is over, as the program says it, and as one computer tells the other.
-pub const ENDS: [&str; 9] = [
+pub const ENDS: [&str; 10] = [
     "closed",
     "stopped",
     "silent",
@@ -24,7 +25,20 @@ pub const ENDS: [&str; 9] = [
     "permission",
     "broken",
     "version",
+    "locked",
 ];
+/// Why there is no picture: what who is seen says before a yes, next to [`ENDS`].
+pub const NOES: [&str; 7] = [
+    "no",
+    "no_answer",
+    "busy",
+    "locked",
+    "off",
+    "no_sign",
+    "no_view",
+];
+/// Why it is over without a word of the other computer: `Screen::why_lost`.
+pub const LOST: [&str; 5] = ["unpaired", "paused", "forbidden", "not_there", "lost"];
 /// What the view says. The app has the letters, so it draws each of them.
 pub const WORDS: [&str; 10] = [
     "name",
@@ -39,8 +53,8 @@ pub const WORDS: [&str; 10] = [
     "screen_off",
 ];
 /// More than the longest sentence needs on a screen of 4K.
-const MAX_WIDTH: u32 = 2000;
-const MAX_HEIGHT: u32 = 200;
+pub const MAX_WIDTH: u32 = 2000;
+pub const MAX_HEIGHT: u32 = 220;
 
 /// A sentence as a small picture. 4 bits for a dot, the left one first, row by row, each row filled up to a whole byte.
 /// 0 is nothing, 15 is the full colour of the letters, which the view picks.
@@ -74,12 +88,15 @@ pub fn are_whole(words: &Words) -> bool {
 }
 
 /// To the program. The first line is `Show` or `View`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum ToMedia {
     Show {
         /// Nobody was asked this time.
         always: bool,
+        /// What the desktop gave for this computer the last time, so that it does not ask again. Only with `always`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<String>,
         /// How the program gets the socket. Only `start.rs` and the program know what stands here.
         socket: Value,
     },
@@ -105,7 +122,7 @@ pub enum ToMedia {
 }
 
 /// From the program.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "say", rename_all = "snake_case")]
 pub enum FromMedia {
     /// Its public key for this one time. The first line.
@@ -114,10 +131,37 @@ pub enum FromMedia {
     Connected,
     /// The desktop or macOS asks the person, or has its answer.
     Desktop { asks: bool },
+    /// What the desktop wants to see the next time, in place of the last one. Empty: nothing. In no log.
+    Token { token: String },
     /// `show`: the first picture leaves. `view`: it is drawn.
     Drawing,
     /// One of [`ENDS`].
     Ended { why: String },
+}
+
+/// Only which line it is: whoever has the token could take pictures without a question, so it is in no log.
+impl fmt::Debug for ToMedia {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Show { .. } => "Show",
+            Self::View { .. } => "View",
+            Self::Peer { .. } => "Peer",
+            Self::Stop => "Stop",
+        })
+    }
+}
+
+impl fmt::Debug for FromMedia {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Key { .. } => "Key",
+            Self::Connected => "Connected",
+            Self::Desktop { .. } => "Desktop",
+            Self::Token { .. } => "Token",
+            Self::Drawing => "Drawing",
+            Self::Ended { .. } => "Ended",
+        })
+    }
 }
 
 impl FromMedia {
@@ -131,11 +175,19 @@ impl FromMedia {
             "desktop" => Self::Desktop {
                 asks: line["asks"].as_bool()?,
             },
+            "token" => Self::Token {
+                token: text("token").filter(|token| is_token(token))?,
+            },
             "drawing" => Self::Drawing,
             "ended" => Self::Ended { why: text("why")? },
             _ => return None,
         })
     }
+}
+
+/// It goes into a file and back to the desktop, and nobody else reads it.
+fn is_token(text: &str) -> bool {
+    text.len() <= 4096 && text.bytes().all(|b| (b' '..=b'~').contains(&b))
 }
 
 pub fn base64(bytes: &[u8]) -> String {
@@ -177,10 +229,37 @@ mod tests {
         let peer = r#"{"do":"peer","address":"192.0.2.7","port":1720,"key":"QUJD","version":1}"#;
         let read: ToMedia = serde_json::from_str(peer).expect("a line");
         assert_eq!(serde_json::to_string(&read).expect("JSON"), peer);
+        let view = |dark: &str| {
+            let line = format!(
+                r#"{{"do":"view","name":"a","colour":"sky","scale":1.5,{dark}"words":{{}},"socket":3}}"#
+            );
+            serde_json::from_str::<ToMedia>(&line)
+        };
+        for (word, is_dark) in [
+            ("", false),
+            (r#""dark":false,"#, false),
+            (r#""dark":true,"#, true),
+        ] {
+            assert!(
+                matches!(view(word), Ok(ToMedia::View { dark, .. }) if dark == is_dark),
+                "{word}"
+            );
+        }
+        assert!(view(r#""dark":1,"#).is_err());
+        let show = r#"{"do":"show","always":true,"token":"abc","socket":3}"#;
+        let show = serde_json::from_str::<ToMedia>(show).expect("a line");
+        let token = FromMedia::read(br#"{"say":"token","token":"abc"}"#).expect("a line");
+        assert_eq!(
+            format!("{show:?} {token:?}"),
+            "Show Token",
+            "it is in no log"
+        );
         for line in [
             r#"{"say":"key","key":"QUJD"}"#,
             r#"{"say":"connected"}"#,
             r#"{"say":"desktop","asks":true}"#,
+            r#"{"say":"token","token":"a b~"}"#,
+            r#"{"say":"token","token":""}"#,
             r#"{"say":"drawing"}"#,
             r#"{"say":"ended","why":"closed"}"#,
         ] {
@@ -195,6 +274,10 @@ mod tests {
             r#"{"say":"hello"}"#,
             r#"{"say":"key"}"#,
             r#"{"say":"desktop","asks":1}"#,
+            r#"{"say":"token"}"#,
+            r#"{"say":"token","token":"a\nb"}"#,
+            r#"{"say":"token","token":"ä"}"#,
+            &format!(r#"{{"say":"token","token":"{}"}}"#, "a".repeat(4097)),
         ] {
             assert_eq!(FromMedia::read(wrong.as_bytes()), None, "{wrong}");
         }
@@ -208,7 +291,7 @@ mod tests {
             word(5, 2, 9),
             word(0, 1, 0),
             word(2001, 1, 1001),
-            word(2, 201, 201),
+            word(2, 221, 221),
             word(u32::MAX, u32::MAX, 1),
         ] {
             assert!(!wrong.is_whole(), "{} x {}", wrong.width, wrong.height);

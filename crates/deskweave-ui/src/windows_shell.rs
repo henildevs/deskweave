@@ -17,9 +17,6 @@ use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     CoTaskMemFree, CoUninitialize,
 };
-use windows::Win32::System::LibraryLoader::{
-    LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
-};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetActiveWindow, GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
 };
@@ -140,13 +137,6 @@ pub fn hand(window: &Window) -> Option<Hand> {
     }
     let scale = window.scale_factor() as f32;
     Some(Hand::Holds(at.x as f32 / scale, at.y as f32 / scale))
-}
-
-/// What the linker is told counts only for the libraries that a program names. This is for those that it
-/// loads later, so that nobody can put one beside it.
-pub fn load_only_from_windows() {
-    // SAFETY: Only a number goes in. It cannot fail with this one since Windows 8.
-    let _ = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
 }
 
 /// Call it before the window is shown: Windows also opens it partly outside, or larger than the screen.
