@@ -12,16 +12,6 @@ use std::collections::VecDeque;
 /// Both ways it takes no more than this to believe something else.
 const ENOUGH: i8 = 8;
 
-/// What becomes of the next picture.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Next {
-    Comes,
-    /// If it follows before whoever looks has taken the last one. After that its buffer is given back.
-    LostNow,
-    /// Whenever it follows.
-    Lost,
-}
-
 #[derive(Default)]
 pub struct Ring {
     all: Vec<u64>,
@@ -78,13 +68,9 @@ impl Ring {
     }
 
     /// Ask when one has come, before anything is given back: another one may be on its way already.
-    pub fn next(&self) -> Next {
+    pub fn is_next_lost(&self) -> bool {
         let is_here = self.next.is_some_and(|next| self.here.contains(&next));
-        match (is_here || self.is_next_back, self.takes_all > 0) {
-            (true, false) => Next::Lost,
-            (true, true) if is_here => Next::LostNow,
-            _ => Next::Comes,
-        }
+        is_here || self.is_next_back && self.takes_all <= 0
     }
 
     fn after(&self, number: u64) -> Option<u64> {
@@ -104,13 +90,13 @@ mod tests {
     }
 
     /// What came, and what was given back after that. Gives whether one was lost before it, and what becomes of the next one.
-    fn seen(ring: &mut Ring, came: u64, back: &[u64]) -> (bool, Next) {
+    fn seen(ring: &mut Ring, came: u64, back: &[u64]) -> (bool, bool) {
         let is_lost = ring.came(came);
-        let next = ring.next();
+        let is_next_lost = ring.is_next_lost();
         for number in back {
             assert!(ring.give_back(*number), "{number} is not here");
         }
-        (is_lost, next)
+        (is_lost, is_next_lost)
     }
 
     #[test]
@@ -121,7 +107,7 @@ mod tests {
                 let back = [(turn + count - 1) % count + 1];
                 let back = if turn > 0 { &back[..] } else { &[] };
                 let came = turn % count + 1;
-                assert_eq!(seen(&mut ring, came, back), (false, Next::Comes), "{count}");
+                assert_eq!(seen(&mut ring, came, back), (false, false), "{count}");
             }
         }
     }
@@ -132,13 +118,13 @@ mod tests {
         let mut ring = ring(5);
         let all: [(u64, &[u64]); 5] = [(1, &[]), (2, &[1]), (3, &[2]), (4, &[]), (5, &[4])];
         for (came, back) in all {
-            assert_eq!(seen(&mut ring, came, back), (false, Next::Comes));
+            assert_eq!(seen(&mut ring, came, back), (false, false));
         }
         // Nobody looks.
         assert!(ring.give_back(5) && ring.give_back(3));
-        assert_eq!(seen(&mut ring, 1, &[]), (false, Next::Comes));
-        assert_eq!(seen(&mut ring, 2, &[1]), (false, Next::Lost));
-        assert_eq!(seen(&mut ring, 4, &[2]), (true, Next::Comes));
+        assert_eq!(seen(&mut ring, 1, &[]), (false, false));
+        assert_eq!(seen(&mut ring, 2, &[1]), (false, true));
+        assert_eq!(seen(&mut ring, 4, &[2]), (true, false));
     }
 
     /// Two that were given back were not taken yet, and the second one is the next. This was seen with PipeWire 1.0, too.
@@ -156,9 +142,9 @@ mod tests {
     #[test]
     fn one_that_is_lost_takes_none_back() {
         let mut ring = waiting(0);
-        assert_eq!(seen(&mut ring, 2, &[2, 5]), (true, Next::Comes));
-        assert_eq!(seen(&mut ring, 3, &[]), (false, Next::Comes));
-        assert_eq!(seen(&mut ring, 4, &[3]), (false, Next::Lost));
+        assert_eq!(seen(&mut ring, 2, &[2, 5]), (true, false));
+        assert_eq!(seen(&mut ring, 3, &[]), (false, false));
+        assert_eq!(seen(&mut ring, 4, &[3]), (false, true));
     }
 
     /// Seen with KDE: who looks was slow, and each time the next buffer was still here when a picture came.
@@ -168,11 +154,11 @@ mod tests {
             takes_all: 1,
             ..ring(3)
         };
-        assert_eq!(seen(&mut ring, 1, &[]), (false, Next::Comes));
-        assert_eq!(seen(&mut ring, 2, &[]), (false, Next::Comes));
-        assert_eq!(seen(&mut ring, 3, &[2, 1]), (false, Next::LostNow));
-        assert_eq!(seen(&mut ring, 2, &[3]), (true, Next::LostNow));
-        assert_eq!(seen(&mut ring, 1, &[2]), (true, Next::LostNow));
+        assert_eq!(seen(&mut ring, 1, &[]), (false, false));
+        assert_eq!(seen(&mut ring, 2, &[]), (false, false));
+        assert_eq!(seen(&mut ring, 3, &[2, 1]), (false, true));
+        assert_eq!(seen(&mut ring, 2, &[3]), (true, true));
+        assert_eq!(seen(&mut ring, 1, &[2]), (true, true));
         assert!(!ring.give_back(2), "it is not here any more");
     }
 
@@ -192,19 +178,19 @@ mod tests {
         (1..=5).for_each(|number| ring.remove(number));
         assert_eq!((&ring.here[..], ring.back.len()), (&[][..], 0));
         (6..9).for_each(|number| ring.add(number));
-        assert_eq!(seen(&mut ring, 7, &[]), (false, Next::Comes));
+        assert_eq!(seen(&mut ring, 7, &[]), (false, false));
     }
 
     #[test]
     fn it_learns_from_what_comes_how_they_are_taken() {
         let mut ring = waiting(0);
-        assert_eq!(ring.next(), Next::Lost);
-        assert_eq!(seen(&mut ring, 1, &[]), (false, Next::Comes), "it was free");
-        assert_eq!(waiting(ring.takes_all).next(), Next::Comes);
+        assert!(ring.is_next_lost());
+        assert_eq!(seen(&mut ring, 1, &[]), (false, false), "it was free");
+        assert!(!waiting(ring.takes_all).is_next_lost());
         // One that is lost for it says the opposite.
         let mut ring = waiting(ring.takes_all);
-        assert_eq!(seen(&mut ring, 2, &[]), (true, Next::Comes));
-        assert_eq!(waiting(ring.takes_all).next(), Next::Lost);
+        assert_eq!(seen(&mut ring, 2, &[]), (true, false));
+        assert!(waiting(ring.takes_all).is_next_lost());
         // More than enough counts no more.
         for (known, came) in [(-ENOUGH, 2), (ENOUGH, 1)] {
             let mut ring = waiting(known);
@@ -214,6 +200,6 @@ mod tests {
         // Whoever has seen it often does not believe a single one.
         let mut ring = waiting(-3);
         ring.came(1);
-        assert_eq!(waiting(ring.takes_all).next(), Next::Lost);
+        assert!(waiting(ring.takes_all).is_next_lost());
     }
 }
