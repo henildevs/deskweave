@@ -387,7 +387,7 @@ impl Face {
             x: 0,
             y: 0,
             width: scene.width,
-            height: self.bar(),
+            height: self.bar().min(scene.height),
         }
     }
 

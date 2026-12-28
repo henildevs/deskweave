@@ -215,17 +215,13 @@ async fn read_stream(
         return Err(End::Broken.into());
     }
     let pointer = Arc::new(Newest::default());
-    let (mut since, mut notes) = (Instant::now(), 0);
+    let mut notes = Notes::new(Instant::now());
     loop {
         let what = FromShow::read(head).map_err(|_| End::Broken)?;
         let length = match what {
             FromShow::Part(_) => break,
             FromShow::Note => {
-                if since.elapsed() >= NOTES_WITHIN {
-                    (since, notes) = (Instant::now(), 0);
-                }
-                notes += 1;
-                if notes > NOTES {
+                if notes.are_too_many(Instant::now()) {
                     break;
                 }
                 1
@@ -242,6 +238,26 @@ async fn read_stream(
         stream.read_exact(&mut head).await.map_err(over)?;
     }
     Err(End::Broken.into())
+}
+
+struct Notes {
+    since: Instant,
+    count: u32,
+}
+
+impl Notes {
+    fn new(since: Instant) -> Self {
+        Self { since, count: 0 }
+    }
+
+    /// With one more now.
+    fn are_too_many(&mut self, now: Instant) -> bool {
+        if now >= self.since + NOTES_WITHIN {
+            *self = Self::new(now);
+        }
+        self.count += 1;
+        self.count > NOTES
+    }
 }
 
 /// Hears an end also while the other computer makes no room for the answers.

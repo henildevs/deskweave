@@ -197,6 +197,15 @@ impl Seen {
     }
 }
 
+/// All of the picture and the bar above it, on a part of the screen.
+fn first_size(picture: &Picture, screen: PhysicalSize<u32>, bar: i32) -> PhysicalSize<u32> {
+    let most = |length: u32| (f64::from(length) * OF_SCREEN) as i32;
+    let all = (picture.width.into(), picture.height.into());
+    let room = (most(screen.width), most(screen.height) - bar);
+    let (width, height) = fit::size(all, room).unwrap_or(all);
+    PhysicalSize::new(width as u32, (height + bar) as u32)
+}
+
 fn smaller(shape: &Rc<Shape>, share: f64) -> Rc<Shape> {
     if share >= 1.0 || shape.width == 0 || shape.height == 0 {
         return shape.clone();
@@ -508,14 +517,7 @@ impl App {
         if self.scene.is_full || window.is_maximized() {
             return;
         }
-        let most = |length: u32| (f64::from(length) * OF_SCREEN) as i32;
-        let (bar, all) = (
-            self.face.bar(),
-            (picture.width.into(), picture.height.into()),
-        );
-        let room = (most(screen.width), most(screen.height) - bar);
-        let (width, height) = fit::size(all, room).unwrap_or(all);
-        let size = PhysicalSize::new(width as u32, (height + bar) as u32);
+        let size = first_size(picture, screen, self.face.bar());
         let at_once = window.request_inner_size(size);
         // It grew to the right and down. On Wayland only the desktop decides where it is.
         let middle =
@@ -969,6 +971,87 @@ mod rounds;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn at_first_the_whole_view_is_on_the_screen() {
+        let picture = |(width, height)| Picture {
+            width,
+            height,
+            scale: 120,
+            pixels: Vec::new(),
+        };
+        for (of, screen, bar, expected) in [
+            // Limited by the width of the screen, by its height, and not at all.
+            ((1920, 1080), (1600, 1000), 48, (1440, 858)),
+            ((1920, 1080), (2400, 1000), 48, (1515, 900)),
+            ((1920, 1080), (2400, 1000), 96, (1429, 900)),
+            ((640, 400), (1600, 1000), 60, (640, 460)),
+        ] {
+            let size = first_size(&picture(of), PhysicalSize::from(screen), bar);
+            assert_eq!((size.width, size.height), expected);
+        }
+    }
+
+    /// In full screen it is in the middle of the whole display, and the bar lies over it. Else it begins below the bar.
+    #[test]
+    fn the_picture_begins_where_it_should() {
+        for (scale, bar) in [(1.0, 48), (1.25, 60), (1.5, 72), (2.0, 96)] {
+            let mut face = face::tests::face();
+            face.set_scale(scale);
+            let mut scene = Scene {
+                width: 1920,
+                height: 1200,
+                has_bar: true,
+                ..Scene::default()
+            };
+            let picture = |height| Picture {
+                width: 1920,
+                height,
+                scale: 120,
+                pixels: vec![0x12_3456; 1920 * usize::from(height)],
+            };
+            let first = |scene: &Scene, picture: &Picture| {
+                let mut dots = vec![0; 1920 * 1200];
+                face.draw(scene, Some(picture), &mut dots, scene.all());
+                let rows = dots.chunks(1920);
+                let is = |row: &&[u32]| row[900] == 0x12_3456;
+                (
+                    rows.clone().position(|row| is(&row)),
+                    rows.filter(is).count(),
+                )
+            };
+            let all = (1200 - bar) as u16;
+            let begins = |is| (Some(is), usize::from(all));
+            assert_eq!(first(&scene, &picture(all)), begins(bar), "{scale}");
+            scene.is_full = true;
+            let covered = 1080 + 60 - bar.max(60);
+            assert_eq!(first(&scene, &picture(1080)), (Some(bar.max(60)), covered));
+            scene.has_bar = false;
+            assert_eq!(first(&scene, &picture(1080)), (Some(60), 1080), "{scale}");
+        }
+    }
+
+    #[test]
+    fn a_smaller_pointer_points_with_its_tip() {
+        let shape = |hot_x, hot_y| {
+            Rc::new(Shape {
+                width: 48,
+                height: 30,
+                hot_x,
+                hot_y,
+                pixels: vec![0; 48 * 30],
+            })
+        };
+        for (tip, share, expected) in [
+            ((24, 15), 0.5, (12, 7)),
+            ((40, 2), 0.25, (10, 0)),
+            ((47, 29), 0.02, (0, 0)),
+            ((24, 15), 1.0, (24, 15)),
+        ] {
+            let small = smaller(&shape(tip.0, tip.1), share);
+            assert_eq!((small.hot_x, small.hot_y), expected, "{tip:?} {share}");
+        }
+    }
 
     #[test]
     fn a_picture_follows_the_hand_past_the_edge() {

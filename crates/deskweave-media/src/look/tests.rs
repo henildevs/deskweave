@@ -136,6 +136,20 @@ async fn a_flood_of_notes_or_of_lasting_streams_ends_the_session() {
     assert_eq!(against(true, sender).await.0, End::Broken);
 }
 
+#[test]
+fn notes_may_come_for_hours() {
+    let start = Instant::now();
+    let mut notes = Notes::new(start);
+    // Four in a second are never too many, and neither are all of them at once after a pause.
+    for n in 0..40_000 {
+        let now = start + Duration::from_millis(250) * n;
+        assert!(!notes.are_too_many(now), "after {n}");
+    }
+    let later = start + Duration::from_secs(20_000);
+    assert!((0..NOTES).all(|_| !notes.are_too_many(later)));
+    assert!(notes.are_too_many(later + NOTES_WITHIN / 2));
+}
+
 /// As after a few seconds without a network, while the mouse moves on the other computer. What is said after it does not
 /// wait, and neither does the end.
 #[tokio::test]

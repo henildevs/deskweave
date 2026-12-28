@@ -221,10 +221,14 @@ fn points(app: &mut App, other: &mut Other, newest: &Arc<Newest>, now: Instant, 
     }
 }
 
-fn runs(seed: u32) {
-    let (says, mut said) = crate::look::mailbox();
+fn app() -> (App, tokio::sync::mpsc::Receiver<Say>) {
+    let (says, said) = crate::look::mailbox();
     let mouth = Mouth::to(tempfile::tempfile().expect("a file"));
-    let mut app = App::new(face(), says, Box::leak(Box::new(mouth)));
+    (App::new(face(), says, Box::leak(Box::new(mouth))), said)
+}
+
+fn runs(seed: u32) {
+    let (mut app, mut said) = app();
     (app.is_x11, app.pointer.every) = (true, Duration::from_millis(8));
     let mut dice = Dice(seed);
     let (newest, mut front) = (Arc::new(Newest::default()), Front::default());
@@ -296,4 +300,27 @@ fn every_dot_is_the_one_of_a_view_that_draws_all_of_it() {
         .collect();
     let bad = all.into_iter().filter_map(|one| one.join().err()).count();
     assert_eq!(bad, 0, "of 8 runs");
+}
+
+#[test]
+fn a_button_that_is_gone_has_no_keys() {
+    let (mut app, _said) = app();
+    let now = Instant::now();
+    let mut other = Other {
+        size: (333, 217),
+        bytes: vec![9; 333 * 217 * 4],
+        coder: Coder::new(),
+        place: None,
+    };
+    other.sends(now, &mut app);
+    app.resize(PhysicalSize::new(200, 160));
+    app.step(&|| now);
+    app.key(&Key::Named(NamedKey::Tab), false);
+    assert_eq!(app.scene.focus, Some(Button::Size));
+    // All of it is there now, so nothing can be larger.
+    app.resize(PhysicalSize::new(600, 400));
+    app.step(&|| now);
+    assert_eq!(app.scene.focus, None);
+    app.key(&Key::Named(NamedKey::Enter), false);
+    assert!(!app.fit.is_one);
 }
