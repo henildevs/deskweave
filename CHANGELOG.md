@@ -21,6 +21,10 @@
 
 - A key that you press or let go in the very moment when the pointer comes home is not lost any more. Before, that happened now and then.
 
+**On Windows**
+
+- Weave loads libraries only from Windows' own folder.
+
 ## 0.3.0
 
 **The same keys on a Mac and a PC**

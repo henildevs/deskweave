@@ -13,12 +13,10 @@ foreach ($file in $programs) {
 }
 
 # They have to start on a computer without the part of the C runtime that Windows does not have.
-$wrong = @('vcruntime140.dll', 'iphlpapi.dll')
 foreach ($file in $programs + $command) {
     $needs = [regex]::Matches([Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($file)), '(?i)[\w-]+\.dll').Value | Sort-Object -Unique
     "$(Split-Path -Leaf $file) names: $needs"
     if ($missing = $needs -match 'vcruntime|msvcp') { throw "$file needs $missing, which Windows does not have" }
-    $wrong += $needs
 }
 
 $folder = Join-Path ([IO.Path]::GetTempPath()) "dwb-$PID"
@@ -26,9 +24,10 @@ if (Test-Path $folder) { Remove-Item -Recurse -Force $folder } # of a run that f
 $folder = (New-Item -ItemType Directory $folder).FullName
 $env:DESKWEAVE_DISCOVERY_TARGETS = ''
 
-# In a folder where somebody has put wrong libraries: bound to one of them it does not start.
+# In a folder with a wrong library for each one that Windows has: bound to one of them it does not start.
 Copy-Item ($programs + $command) $folder
-$wrong | ForEach-Object { Copy-Item "$env:SystemRoot\System32\version.dll" "$folder\$_" }
+$names = (Get-ChildItem "$env:SystemRoot\System32\*" -Include *.dll, *.drv).Name
+@('vcruntime140.dll') + $names | ForEach-Object { Copy-Item "$env:SystemRoot\System32\version.dll" "$folder\$_" }
 $program = "$folder\$(Split-Path -Leaf $programs[0])"
 $command = "$folder\deskweave.exe"
 
