@@ -22,6 +22,8 @@ Environment:
   DESKWEAVE_PAIR_TIMEOUT_MS    Pairing timeout in ms (default: 30000; test mode only)");
 
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    deskweave_core::load_only_from_windows();
     let mut args = std::env::args().skip(1);
     if let Some(arg) = args.next() {
         match arg.as_str() {
