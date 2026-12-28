@@ -34,11 +34,21 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::w;
 
 use super::*;
-use crate::show::New;
+use crate::show::{Begin, Ends, New};
 use crate::tiles::{Coder, Decoder, Offer};
 
 fn ms(ms: u64) -> Duration {
     Duration::from_millis(ms)
+}
+
+/// Nothing here asks the person, so nothing is said of it.
+fn wish(ends: Ends) -> Begin {
+    Begin {
+        always: false,
+        token: None,
+        ends,
+        says: Box::new(|_| {}),
+    }
 }
 
 #[test]
@@ -742,7 +752,7 @@ fn when_windows_locks_the_capture_ends() {
         let ends = Box::new(move |why| {
             let _ = tell.send((why, Instant::now()));
         });
-        let mut source = crate::screen::open(ends).expect("a screen");
+        let mut source = crate::screen::open(wish(ends)).expect("a screen");
         let why = loop {
             let what = source.wait(None).and_then(|new| match new {
                 Some(New::Picture) => source.grab().map(|_| ()),
@@ -768,7 +778,7 @@ fn when_windows_locks_the_capture_ends() {
     let last = std::iter::from_fn(|| said.recv_timeout(ms(1000)).ok()).find_map(|end| end);
     assert_eq!(last, Some(crate::End::Locked));
     assert!(matches!(open(), Err(NotOpen::Locked)));
-    let begun = crate::screen::open(Box::new(|_| {}));
+    let begun = crate::screen::open(wish(Box::new(|_| {})));
     assert_eq!(begun.err(), Some(crate::End::Locked));
 }
 
@@ -805,7 +815,7 @@ fn the_last_change_wakes_the_program() {
     let waits = Arc::new(AtomicU32::new(0));
     let count = waits.clone();
     std::thread::spawn(move || {
-        let mut source = crate::screen::open(Box::new(|_| {})).expect("a screen");
+        let mut source = crate::screen::open(wish(Box::new(|_| {}))).expect("a screen");
         let mut both = Both::new();
         loop {
             let new = source.wait(None).expect("it goes on");

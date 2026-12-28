@@ -82,7 +82,9 @@ fill control > "$root/DEBIAN/control"
 chmod 755 "$root/DEBIAN/prerm"
 find "$root" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 # One thread, or the result would depend on the computer. xz, because dpkg of an older Debian has no zstd.
-dpkg-deb --root-owner-group -Zxz --threads-max=1 --build "$root" "$tmp/deskweave.deb" > /dev/null
+# With -z9 it sees all programs at once and not 8 MB of them: 1 % less, and 9 % with `deskweave-media`. In the same time, and it
+# needs 64 MB at most to unpack.
+dpkg-deb --root-owner-group -Zxz -z9 --threads-max=1 --build "$root" "$tmp/deskweave.deb" > /dev/null
 
 mv "$tmp/rpm/RPMS/x86_64/deskweave-$version-1.x86_64.rpm" "$tmp/deskweave.rpm"
 for kind in deb rpm; do

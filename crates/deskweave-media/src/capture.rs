@@ -2,6 +2,8 @@
 
 //! The picture of the main display, for each system in its own way. For who uses it they all look the same.
 
+#[cfg(target_os = "macos")]
+pub mod macos;
 #[cfg(target_os = "linux")]
 mod memory;
 #[cfg(target_os = "linux")]
@@ -89,8 +91,11 @@ impl<T: Into<String>> From<T> for NotOpen {
 pub enum End {
     /// The person stopped it in the desktop.
     Stopped,
-    /// The screen was locked. On Windows also: the person there went away from this desktop in another way.
+    /// The screen was locked. On Windows and macOS also: the person there went away from this desktop in another way.
     Locked,
+    /// The permission was taken away.
+    #[cfg(target_os = "macos")]
+    Forbidden,
     /// The display that is shown was taken away or switched off. On GNOME this is also any other change of the displays.
     Gone,
     /// The connection ended. The text is for the log.
@@ -207,6 +212,10 @@ impl AsFd for Screen {
 /// The main display of Windows.
 #[cfg(windows)]
 pub use windows::Windows as Screen;
+
+/// The main display of macOS.
+#[cfg(target_os = "macos")]
+pub use macos::Mac as Screen;
 
 /// The pointer's picture, with every second, third, ... pixel if it is too large.
 #[cfg(target_os = "linux")]

@@ -39,6 +39,15 @@ impl Session {
         value.downcast::<CFBoolean>().map(bool::from)
     }
 
+    /// macOS says something only while it is locked. In a form that is not known it counts, too.
+    #[cfg(feature = "kvm")]
+    pub fn is_locked(&self) -> bool {
+        let said = self
+            .0
+            .find(CFString::from_static_string("CGSSessionScreenIsLocked"));
+        said.is_some_and(|said| said.downcast::<CFBoolean>().is_none_or(bool::from))
+    }
+
     #[cfg(feature = "icon")]
     pub fn user(&self) -> Option<i64> {
         let key = CFString::from_static_string("kCGSSessionUserIDKey");

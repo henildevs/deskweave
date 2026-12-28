@@ -3,7 +3,9 @@
 //! The end whose screen is seen. The network has a thread of its own, this one, and the pictures another one.
 
 use std::net::UdpSocket;
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::pin::pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -33,6 +35,9 @@ const LATELY: Duration = Duration::from_secs(1);
 /// How often it is looked whether that part has arrived.
 const LOOK: Duration = Duration::from_millis(5);
 
+/// A desktop that knows the token has its answer before that, and the view does not flicker.
+const REALLY_ASKS: Duration = Duration::from_secs(1);
+
 /// What takes the pictures. Its calls block, in a thread of their own.
 pub trait Source {
     /// Waits until something may have changed since the last picture, and at the first call not at all. `None` if nothing
@@ -40,6 +45,10 @@ pub trait Source {
     fn wait(&mut self, limit: Option<Duration>) -> Result<Option<New>, End>;
     /// The screen as it is now, and where it may be different from the picture before.
     fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End>;
+    /// Whether nothing may leave now, also not the rest of a picture. `wait` ends when that changes.
+    fn is_hidden(&mut self) -> Result<bool, End> {
+        Ok(false)
+    }
     /// What is new about the pointer, if it is not in the picture. Does not wait.
     fn pointer(&mut self) -> Result<Vec<Pointer>, End> {
         Ok(Vec::new())
@@ -71,18 +80,40 @@ struct Streams {
 /// reason counts.
 pub type Ends = Box<dyn Fn(End) + Send + Sync>;
 
+/// Tells the service what the desktop does before the first picture: only `Desktop` and `Token`. It does not wait.
+pub type Says = Box<dyn Fn(FromMedia) + Send>;
+
+/// What a source needs to begin.
+pub struct Begin {
+    /// The person here has allowed it once and for all.
+    pub always: bool,
+    /// What the desktop gave for that the last time. A secret.
+    pub token: Option<String>,
+    pub ends: Ends,
+    pub says: Says,
+}
+
 /// Opened only when both ends know each other.
-pub type Open = fn(Ends) -> Result<Box<dyn Source>, End>;
+pub type Open = fn(Begin) -> Result<Box<dyn Source>, End>;
 
 /// What both threads need to know.
 struct Shared {
-    pace: Mutex<(Pace, bool)>,
+    now: Mutex<Now>,
     changed: Condvar,
 }
 
+struct Now {
+    pace: Pace,
+    /// Somebody can see the view.
+    seen: bool,
+    /// Since then the first picture is out whole. That one goes out also if nobody can see the view: whoever asked works on
+    /// elsewhere until the other person has answered.
+    first: Option<Instant>,
+}
+
 impl Shared {
-    fn lock(&self) -> MutexGuard<'_, (Pace, bool)> {
-        self.pace.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, Now> {
+        self.now.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Waits until a part may go out, and says how large it may be, and how long the way held it up. `new`: it would be the
@@ -91,17 +122,16 @@ impl Shared {
         let mut held = Duration::ZERO;
         let mut now = self.lock();
         loop {
-            let (pace, seen) = &*now;
-            if let Some(room) = pace.room(Instant::now())
-                && *seen
-                && (!new || pace.may_begin())
+            if let Some(room) = now.pace.room(Instant::now())
+                && (now.seen || now.first.is_none())
+                && (!new || now.pace.may_begin())
             {
                 return (room, held);
             }
-            let (seen, begun) = (*seen, Instant::now());
+            let (goes, begun) = (now.seen || now.first.is_none(), Instant::now());
             now = (self.changed.wait(now)).unwrap_or_else(PoisonError::into_inner);
             // While nobody can see the view, it is not the way.
-            if seen {
+            if goes {
                 held += begun.elapsed();
             }
         }
@@ -110,10 +140,10 @@ impl Shared {
     fn hear(&self, said: FromView) -> Result<(), End> {
         let mut now = self.lock();
         match said {
-            FromView::Got(number) => now.0.got(Instant::now(), number),
-            FromView::Drawn(picture) => now.0.drawn(picture),
+            FromView::Got(number) => now.pace.got(Instant::now(), number),
+            FromView::Drawn(picture) => now.pace.drawn(picture),
             FromView::Seen(is) => {
-                now.1 = is;
+                now.seen = is;
                 Ok(())
             }
         }
@@ -123,17 +153,18 @@ impl Shared {
     }
 }
 
+/// Says itself how it ended.
 pub async fn session(
     socket: UdpSocket,
     mine: Mine,
     mut orders: Orders,
     mouth: &'static Mouth,
-    open: Open,
+    open: impl FnOnce(Ends, Says) -> Result<Box<dyn Source>, End> + Send + 'static,
 ) -> End {
     let peer = match orders.recv().await {
         Some(Ok(peer)) => peer,
-        Some(Err(end)) => return end,
-        None => return End::Stopped,
+        Some(Err(end)) => return ended(mouth, end),
+        None => return ended(mouth, End::Stopped),
     };
     let called = tokio::select! {
         called = call(socket, &mine, peer) => called,
@@ -141,13 +172,23 @@ pub async fn session(
     };
     let (way, mut view, seen) = match called {
         Ok(all) => all,
-        Err(end) => return end,
+        Err(end) => return ended(mouth, end),
     };
     mouth.say(&FromMedia::Connected);
     // All streams have to stay until the goodbye has arrived. What ends too early is a mistake, and might be read first.
     let mut streams = Streams::default();
     let end = pictures(&way, &mut view, seen, orders, mouth, open, &mut streams).await;
+    if way.connection.close_reason().is_some() {
+        return ended(mouth, way.close(end, None).await);
+    }
+    // First the service here: a "Stop" in the desktop is more to it than the end that it hears from the other computer.
+    ended(mouth, end);
     way.close(end, None).await
+}
+
+fn ended(mouth: &Mouth, end: End) -> End {
+    mouth.say_end(end);
+    end
 }
 
 /// Nothing may come after the other end is known, but the last word.
@@ -165,14 +206,18 @@ async fn pictures(
     seen: bool,
     mut orders: Orders,
     mouth: &'static Mouth,
-    open: Open,
+    open: impl FnOnce(Ends, Says) -> Result<Box<dyn Source>, End> + Send + 'static,
     streams: &mut Streams,
 ) -> End {
     let connection = &way.connection;
     let pace = Pace::new(Instant::now(), connection.rtt());
     // It lives as long as the program.
     let shared: &'static Shared = Box::leak(Box::new(Shared {
-        pace: Mutex::new((pace, seen)),
+        now: Mutex::new(Now {
+            pace,
+            seen,
+            first: None,
+        }),
         changed: Condvar::new(),
     }));
     // One beside the one that is written.
@@ -183,7 +228,8 @@ async fn pictures(
         let ends = Box::new(move |end| {
             let _ = ends.try_send(end);
         });
-        let end = open(ends).and_then(|source| take_pictures(source, shared, &parts));
+        let says = says(mouth, parts.clone());
+        let end = open(ends, says).and_then(|source| take_pictures(source, shared, &parts));
         let _ = failed.blocking_send(end.map_or_else(|end| end, |never| match never {}));
     });
     tokio::select! {
@@ -193,6 +239,27 @@ async fn pictures(
         Some(end) = failure.recv() => end,
         _ = connection.closed() => End::Silent,
     }
+}
+
+/// To the service, and to the view that the desktop asks.
+fn says(mouth: &'static Mouth, view: Sender<Out>) -> Says {
+    let asks_now = Arc::new(AtomicBool::new(false));
+    Box::new(move |what| {
+        mouth.say(&what);
+        let FromMedia::Desktop { asks } = what else {
+            return;
+        };
+        asks_now.store(asks, Ordering::Relaxed);
+        if asks {
+            let (asks_now, view) = (Arc::clone(&asks_now), view.clone());
+            thread::spawn(move || {
+                thread::sleep(REALLY_ASKS);
+                if asks_now.load(Ordering::Relaxed) {
+                    let _ = view.blocking_send(Out::Note(Note::DesktopAsks));
+                }
+            });
+        }
+    })
 }
 
 pub(crate) enum Never {}
@@ -250,6 +317,10 @@ impl Slow {
     }
 }
 
+fn off(is: bool) -> Out {
+    Out::Note(if is { Note::ScreenOff } else { Note::ScreenOn })
+}
+
 fn take_pictures(
     mut source: Box<dyn Source>,
     shared: &Shared,
@@ -257,8 +328,15 @@ fn take_pictures(
 ) -> Result<Never, End> {
     let send = |new| out.blocking_send(new).map_err(|_| End::Stopped);
     let send_part = |part: Part| {
-        let size = part.bytes.len();
-        (shared.lock().0).sent(Instant::now(), part.number, part.picture, size, part.last);
+        let (size, at) = (part.bytes.len(), Instant::now());
+        {
+            let mut now = shared.lock();
+            now.pace
+                .sent(at, part.number, part.picture, size, part.last);
+            if part.last {
+                now.first.get_or_insert(at);
+            }
+        }
         send(Out::Part(part))
     };
     let mut coder = Coder::new();
@@ -275,7 +353,12 @@ fn take_pictures(
             if let Some(note) = sentence.next(now, sharpens_at.is_some()) {
                 send(Out::Note(note))?;
             }
-            let until = sharpens_at.or(sentence.ends_at());
+            // What is sharp again may not leave either while the desktop is hidden. `wait` ends when that is over.
+            let until = if source.is_hidden()? {
+                None
+            } else {
+                sharpens_at.or(sentence.ends_at())
+            };
             let limit = until.map(|at| at.saturating_duration_since(now));
             let new = if owed {
                 Some(New::Picture)
@@ -289,7 +372,10 @@ fn take_pictures(
             }
             match new {
                 None => {
-                    if newest.elapsed() < LATELY && !shared.lock().0.is_idle() {
+                    if source.is_hidden()? {
+                        continue;
+                    }
+                    if newest.elapsed() < LATELY && !shared.lock().pace.is_idle() {
                         thread::sleep(LOOK);
                     } else if let Some(part) = coder.sharpen(Instant::now(), room) {
                         send_part(part)?;
@@ -304,8 +390,7 @@ fn take_pictures(
                     continue;
                 }
                 Some(New::ScreenOff(is)) => {
-                    let note = if is { Note::ScreenOff } else { Note::ScreenOn };
-                    send(Out::Note(note))?;
+                    send(off(is))?;
                     continue;
                 }
             }
@@ -317,7 +402,7 @@ fn take_pictures(
                 }
                 Offer::Begun => {
                     owed = false;
-                    slow.begins(shared.lock().0.takes(coder.expects()));
+                    slow.begins(shared.lock().pace.takes(coder.expects()));
                 }
                 Offer::Later(at) => {
                     owed = true;
@@ -328,6 +413,13 @@ fn take_pictures(
         }
         let (room, longer) = shared.room(false);
         coder.soften(slow.held(longer));
+        if source.is_hidden()? {
+            // The view shows only whole pictures, so the rest can wait. What is new comes after it.
+            if let Some(New::ScreenOff(is)) = source.wait(None)? {
+                send(off(is))?;
+            }
+            continue;
+        }
         // There is one, as the picture is not out whole.
         let Some(part) = coder.part(room) else {
             continue;
@@ -349,8 +441,8 @@ async fn write(
 ) -> End {
     let mut is_first = true;
     while let Some(new) = news.recv().await {
-        // Also when there is only to say why no picture comes: from now on somebody looks.
-        if std::mem::take(&mut is_first) {
+        // Also when there is only to say why no picture comes: from now on somebody looks. But not while the desktop asks.
+        if !matches!(new, Out::Note(Note::DesktopAsks)) && std::mem::take(&mut is_first) {
             mouth.say(&FromMedia::Drawing);
         }
         let small = match new {
@@ -396,12 +488,21 @@ async fn hear(
 ) -> End {
     let mut until = tokio::time::Instant::now() + HIDDEN;
     loop {
-        let said = if seen {
-            read_from_view(connection, view).await
-        } else {
-            match tokio::time::timeout_at(until, read_from_view(connection, view)).await {
-                Ok(said) => said,
-                Err(_) => return End::Hidden,
+        // Goes on where it was after the time has run out: half of a word may be there.
+        let mut said = pin!(read_from_view(connection, view));
+        let said = loop {
+            if seen {
+                break said.await;
+            }
+            match tokio::time::timeout_at(until, said.as_mut()).await {
+                Ok(said) => break said,
+                // The time counts from the first picture, if that came later.
+                Err(_) => match shared.lock().first {
+                    Some(first) if first.elapsed() >= HIDDEN => return End::Hidden,
+                    first => {
+                        until = (first.unwrap_or_else(Instant::now) + HIDDEN).into();
+                    }
+                },
             }
         };
         let said = match said {

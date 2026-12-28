@@ -7,6 +7,8 @@
 mod answers;
 mod face;
 mod fit;
+#[cfg(target_os = "linux")]
+mod pointers;
 
 use std::collections::VecDeque;
 use std::num::NonZeroU32;
@@ -28,7 +30,7 @@ use crate::end::End;
 use crate::look::{Newest, News, Say};
 use crate::message::{FromView, Note};
 use crate::tiles::{Decoder, Picture};
-use crate::{Mouth, View};
+use crate::{Mouth, View, process};
 use answers::Answers;
 use face::{Area, Button, Face, Scene};
 use fit::{Fit, resized};
@@ -36,6 +38,9 @@ use fit::{Fit, resized};
 /// Before the first picture says how large it is.
 const FIRST_SIZE: LogicalSize<f64> = LogicalSize::new(960.0, 600.0);
 const SMALLEST: LogicalSize<f64> = LogicalSize::new(420.0, 240.0);
+/// A larger screen may still come, and then there is memory for it.
+#[cfg(target_os = "linux")]
+const ROOM: (u32, u32) = (3840, 2160);
 /// So much of the screen it may take by itself.
 const OF_SCREEN: f64 = 0.9;
 /// Longer than the network needs to end.
@@ -138,6 +143,10 @@ struct App {
     /// The desktop gives none, so our bar moves and closes the view, and its edges change the size.
     is_title_bar: bool,
     is_x11: bool,
+    /// Read before the fence, where the desktop does not draw them itself.
+    #[cfg(target_os = "linux")]
+    pointers: Vec<(CursorIcon, winit::window::CustomCursor)>,
+    icon: CursorIcon,
     /// In full screen.
     bar_until: Option<Instant>,
     /// When to find out whether anybody can see it.
@@ -257,6 +266,9 @@ impl App {
             is_seen: true,
             is_title_bar: false,
             is_x11: false,
+            #[cfg(target_os = "linux")]
+            pointers: Vec::new(),
+            icon: CursorIcon::Default,
             bar_until: None,
             look_at: None,
             hand: Hand::default(),
@@ -295,6 +307,25 @@ impl App {
             }
         }
         let surface = Surface::new(&Context::new(window.clone())?, window.clone())?;
+        #[cfg(target_os = "linux")]
+        let mut surface = surface;
+        // Behind the fence X11 gives no more memory for a larger picture, and no other pointer. What is not used costs none.
+        #[cfg(target_os = "linux")]
+        if self.is_x11 {
+            let screens = events.available_monitors().map(|screen| {
+                let (at, size) = (screen.position(), screen.size());
+                let end = |at: i32, size: u32| size.saturating_add_signed(at);
+                (end(at.x, size.width), end(at.y, size.height))
+            });
+            let largest = screens.fold(ROOM, |most, end| (most.0.max(end.0), most.1.max(end.1)));
+            if let (Some(width), Some(height)) =
+                (largest.0.try_into().ok(), largest.1.try_into().ok())
+            {
+                surface.resize(width, height)?;
+            }
+            window.set_cursor(CursorIcon::Pointer);
+            window.set_cursor(CursorIcon::Default);
+        }
         let size = window.inner_size();
         self.face.set_scale(window.scale_factor());
         self.screen = Some((window, surface));
@@ -672,9 +703,20 @@ impl App {
             None if hover.is_some() => CursorIcon::Pointer,
             None => CursorIcon::Default,
         };
-        if let Some(window) = self.window() {
-            window.set_cursor(icon);
+        if std::mem::replace(&mut self.icon, icon) != icon {
+            self.show_pointer();
         }
+    }
+
+    fn show_pointer(&self) {
+        let Some(window) = self.window() else {
+            return;
+        };
+        #[cfg(target_os = "linux")]
+        if let Some((_, own)) = self.pointers.iter().find(|(icon, _)| *icon == self.icon) {
+            return window.set_cursor(own.clone());
+        }
+        window.set_cursor(self.icon);
     }
 
     fn edge(&self) -> Option<ResizeDirection> {
@@ -906,7 +948,21 @@ impl ApplicationHandler<News> for App {
         events.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 
-    fn user_event(&mut self, _: &ActiveEventLoop, new: News) {
+    #[cfg_attr(not(target_os = "linux"), expect(unused_variables))]
+    fn user_event(&mut self, events: &ActiveEventLoop, new: News) {
+        // Everything is open, and now comes what somebody else has made.
+        if matches!(new, News::Connected) && !self.is_over {
+            #[cfg(target_os = "linux")]
+            if is_wayland(events) {
+                self.pointers = pointers::load(events, self.scale());
+                self.show_pointer();
+                // `winit` loads it only when there is a keyboard, and one may come later.
+                let _ = xkbcommon_dl::xkbcommon_option();
+            }
+            if let Err(end) = process::fence(false) {
+                self.end(end);
+            }
+        }
         self.hear(new, Instant::now());
     }
 

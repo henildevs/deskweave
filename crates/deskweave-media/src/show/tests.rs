@@ -2,8 +2,9 @@
 
 //! What a hostile view can do to whoever is seen.
 
+use std::fs::File;
 use std::pin::pin;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use quinn::SendStream;
 use tokio::sync::mpsc::unbounded_channel;
@@ -11,7 +12,8 @@ use tokio::time::timeout;
 
 use super::*;
 use crate::line::Peer;
-use crate::message::HEAD;
+use crate::message::{FromShow, HEAD};
+use crate::tiles::{Decoder, part_numbers};
 use crate::way::answer;
 
 /// How often the screen of `busy` was taken.
@@ -45,12 +47,14 @@ async fn against<F: Future<Output = ()>>(
     open: Open,
     view: impl FnOnce(SendStream, Connection) -> F,
 ) -> End {
-    seen_by(true, open, view).await
+    let line = tempfile::tempfile().expect("a file");
+    seen_by(true, line, open, view).await
 }
 
-/// `seen`: whether anybody can see the view when it begins.
+/// `seen`: whether anybody can see the view when it begins. `line`: in place of that to the service.
 async fn seen_by<F: Future<Output = ()>>(
     seen: bool,
+    line: File,
     open: Open,
     view: impl FnOnce(SendStream, Connection) -> F,
 ) -> End {
@@ -64,7 +68,15 @@ async fn seen_by<F: Future<Output = ()>>(
     let (order, orders) = unbounded_channel();
     order.send(Ok(peer(&theirs, &other))).expect("it listens");
     let to_show = peer(&socket, &mine);
-    let mouth = Box::leak(Box::new(Mouth::to(tempfile::tempfile().expect("a file"))));
+    let mouth = Box::leak(Box::new(Mouth::to(line)));
+    let open = move |ends, says| {
+        open(Begin {
+            always: false,
+            token: None,
+            ends,
+            says,
+        })
+    };
     let session = session(socket, mine, orders, mouth, open);
     let mut attack = pin!(async {
         let (way, stream) = answer(theirs, &other, to_show, seen)
@@ -83,12 +95,12 @@ async fn seen_by<F: Future<Output = ()>>(
     end.expect("it ends")
 }
 
-fn busy(_: Ends) -> Result<Box<dyn Source>, End> {
+fn busy(_: Begin) -> Result<Box<dyn Source>, End> {
     Ok(Box::new(Busy([0; 64 * 64 * 4], &TAKEN)))
 }
 
 /// So the numbers that a view can confirm do not depend on the moment.
-fn one_picture(_: Ends) -> Result<Box<dyn Source>, End> {
+fn one_picture(_: Begin) -> Result<Box<dyn Source>, End> {
     static OTHER: AtomicU32 = AtomicU32::new(0);
     struct One(Busy, bool);
     impl Source for One {
@@ -233,7 +245,8 @@ async fn the_last_size_comes_in_the_end() {
 /// The computer is locked, say, while the thread that takes the pictures waits for the view, as nobody can see that.
 #[tokio::test]
 async fn the_screen_can_end_it_at_any_time() {
-    let open = |ends: Ends| {
+    let open = |begin: Begin| {
+        let ends = begin.ends;
         thread::spawn(move || {
             thread::sleep(Duration::from_secs(1));
             ends(End::Permission);
@@ -242,11 +255,59 @@ async fn the_screen_can_end_it_at_any_time() {
         static OTHER: AtomicU32 = AtomicU32::new(0);
         Ok(Box::new(Busy([0; 64 * 64 * 4], &OTHER)) as Box<dyn Source>)
     };
+    let line = tempfile::NamedTempFile::new().expect("a file");
     let view = async |_stream: SendStream, connection: Connection| {
         let _ = connection.closed().await;
+        // The other service may tell ours now, and that must not be the first to say it.
+        let said = std::fs::read_to_string(line.path()).expect("a file");
+        assert_eq!(said.matches(r#""why":"permission""#).count(), 1, "{said}");
     };
-    let end = timeout(Duration::from_secs(3), seen_by(false, open, view)).await;
+    let theirs = line.reopen().expect("a file");
+    let session = seen_by(false, theirs, open, view);
+    let end = timeout(Duration::from_secs(3), session).await;
     assert_eq!(end.expect("at once"), End::Permission);
+}
+
+/// Whoever asked works on elsewhere, and the desktop here asks for a while. The first picture goes out all the same, but only
+/// that one, and the time for coming back counts from there.
+#[tokio::test]
+async fn a_view_that_is_hidden_from_the_beginning_gets_one_picture() {
+    static HERE: AtomicU32 = AtomicU32::new(0);
+    let open = |_| {
+        thread::sleep(Duration::from_secs(3));
+        Ok(Box::new(Busy([0; 64 * 64 * 4], &HERE)) as Box<dyn Source>)
+    };
+    let since = Instant::now();
+    let view = async |mut stream: SendStream, connection: Connection| {
+        let mut part = connection.accept_uni().await.expect("a picture");
+        part.read_to_end(1 << 20).await.expect("a picture");
+        for said in [FromView::Got(1), FromView::Drawn(1)] {
+            stream.write_all(&said.write()).await.expect("it listens");
+        }
+        let _ = connection.closed().await;
+    };
+    let line = tempfile::tempfile().expect("a file");
+    assert_eq!(seen_by(false, line, open, view).await, End::Hidden);
+    let took = since.elapsed();
+    assert!((32..36).contains(&took.as_secs()), "{took:?}");
+    assert_eq!(HERE.load(Ordering::Relaxed), 1);
+}
+
+/// A desktop that has its answer at once is not worth a word.
+#[tokio::test]
+async fn the_view_hears_that_the_desktop_asks_only_while_it_does() {
+    let line = tempfile::tempfile().expect("a file");
+    let (view, mut heard) = channel(4);
+    let says = says(Box::leak(Box::new(Mouth::to(line))), view);
+    says(FromMedia::Desktop { asks: true });
+    says(FromMedia::Desktop { asks: false });
+    let soon = timeout(REALLY_ASKS + Duration::from_millis(500), heard.recv()).await;
+    assert!(soon.is_err(), "it was answered at once");
+    let since = Instant::now();
+    says(FromMedia::Desktop { asks: true });
+    let new = timeout(Duration::from_secs(5), heard.recv()).await;
+    assert!(matches!(new, Ok(Some(Out::Note(Note::DesktopAsks)))));
+    assert!(since.elapsed() >= REALLY_ASKS);
 }
 
 /// Something changes only after the view was hidden.
@@ -266,13 +327,19 @@ async fn what_changes_after_it_was_hidden_is_not_taken() {
     }
     let open = |_| Ok(Box::new(Slow(Busy([0; 64 * 64 * 4], &SLOW))) as Box<dyn Source>);
     let view = async |mut stream: SendStream, connection: Connection| {
+        // The first one goes out in any case. The next one is waited for when it is hidden.
+        let mut part = connection.accept_uni().await.expect("a picture");
+        part.read_to_end(1 << 20).await.expect("a picture");
+        for said in [FromView::Got(1), FromView::Drawn(1)] {
+            stream.write_all(&said.write()).await.expect("it listens");
+        }
         tokio::time::sleep(Duration::from_millis(200)).await;
         let _ = stream.write_all(&FromView::Seen(false).write()).await;
         tokio::time::sleep(Duration::from_millis(1000)).await;
         connection.close(End::Closed.number().into(), b"");
     };
     assert_eq!(against(open, view).await, End::Closed);
-    assert_eq!(SLOW.load(Ordering::Relaxed), 0);
+    assert_eq!(SLOW.load(Ordering::Relaxed), 1);
 }
 
 /// There is always another picture, so the pointer is never the only thing that is new.
@@ -365,7 +432,11 @@ fn a_way_is_slow_until_a_picture_needs_far_less() {
 fn a_hidden_view_does_not_make_the_way_slow() {
     let now = Instant::now();
     let shared = Shared {
-        pace: Mutex::new((Pace::new(now, Duration::from_millis(1)), false)),
+        now: Mutex::new(Now {
+            pace: Pace::new(now, Duration::from_millis(1)),
+            seen: false,
+            first: Some(now),
+        }),
         changed: Condvar::new(),
     };
     let hear = |after, said| {
@@ -375,7 +446,7 @@ fn a_hidden_view_does_not_make_the_way_slow() {
     thread::scope(|scope| {
         scope.spawn(|| hear(300, FromView::Seen(true)));
         let (_, held) = shared.room(true);
-        assert!(shared.lock().1, "it waited for the view");
+        assert!(shared.lock().seen, "it waited for the view");
         assert!(
             held < Duration::from_millis(100),
             "{held:?} of a hidden view"
@@ -383,7 +454,7 @@ fn a_hidden_view_does_not_make_the_way_slow() {
     });
     // In sight, but with two pictures that it has not drawn.
     for number in [1, 2] {
-        (shared.lock().0).sent(Instant::now(), number, number, 100, true);
+        (shared.lock().pace).sent(Instant::now(), number, number, 100, true);
     }
     thread::scope(|scope| {
         scope.spawn(|| {
@@ -393,4 +464,191 @@ fn a_hidden_view_does_not_make_the_way_slow() {
         let (_, held) = shared.room(true);
         assert!(held > Duration::from_millis(200), "{held:?} of the way");
     });
+}
+
+const SIDE: u16 = 512;
+
+/// Large pictures that nothing makes smaller.
+struct Large {
+    hidden: &'static AtomicBool,
+    most: u8,
+    bytes: Vec<u8>,
+    pictures: u8,
+    said: bool,
+}
+fn noise(seed: u8) -> Vec<u8> {
+    let mut now = u32::from(seed) + 1;
+    let mut next = || {
+        now = now.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (now >> 24) as u8
+    };
+    (0..usize::from(SIDE).pow(2) * 4).map(|_| next()).collect()
+}
+impl Source for Large {
+    fn wait(&mut self, limit: Option<Duration>) -> Result<Option<New>, End> {
+        let begin = Instant::now();
+        loop {
+            let is = self.is_hidden()?;
+            if is != self.said {
+                self.said = is;
+                return Ok(Some(New::ScreenOff(is)));
+            }
+            if !is && self.pictures < self.most {
+                return Ok(Some(New::Picture));
+            }
+            if limit.is_some_and(|limit| begin.elapsed() >= limit) {
+                return Ok(None);
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
+        self.bytes = noise(self.pictures);
+        self.pictures += 1;
+        let all = &[Rect {
+            x: 0,
+            y: 0,
+            width: SIDE,
+            height: SIDE,
+        }];
+        let frame = Frame::new(SIDE, SIDE, 120, usize::from(SIDE) * 4, &self.bytes);
+        Ok((frame.expect("it fits"), all))
+    }
+
+    fn is_hidden(&mut self) -> Result<bool, End> {
+        Ok(self.hidden.load(Ordering::Relaxed))
+    }
+}
+
+/// The desktop gets dark or locked in the middle of a picture. The rest of it waits, and the next one comes whole.
+#[tokio::test]
+async fn nothing_leaves_while_the_desktop_is_hidden() {
+    static IS_HIDDEN: AtomicBool = AtomicBool::new(false);
+    let open = |_| {
+        Ok(Box::new(Large {
+            hidden: &IS_HIDDEN,
+            most: 2,
+            bytes: Vec::new(),
+            pictures: 0,
+            said: false,
+        }) as Box<dyn Source>)
+    };
+    let view = async |mut say: SendStream, connection: Connection| {
+        let mut decoder = Decoder::new();
+        let mut lasting = Vec::new();
+        // The number of the picture that is whole with it.
+        let mut next = async || loop {
+            let mut stream = connection.accept_uni().await.expect("a stream");
+            let mut head = [0; HEAD];
+            stream.read_exact(&mut head).await.expect("its beginning");
+            let Ok(FromShow::Part(_)) = FromShow::read(head) else {
+                lasting.push(stream);
+                continue;
+            };
+            let part = stream.read_to_end(1 << 20).await.expect("a part");
+            let (number, _) = part_numbers(&part).expect("its numbers");
+            let drawn = decoder.take(Instant::now(), part).expect("it is right");
+            let mut said = vec![FromView::Got(number)];
+            said.extend(drawn.as_ref().map(|drawn| FromView::Drawn(drawn.picture)));
+            for said in said {
+                say.write_all(&said.write()).await.expect("it listens");
+            }
+            let is = |seed| {
+                let picture = decoder.picture().expect("a picture");
+                let drawn = noise(seed);
+                let drawn = (drawn.as_chunks().0.iter()).map(|dot| u32::from_le_bytes(*dot) << 8);
+                drawn.eq(picture.pixels.iter().map(|dot| dot << 8))
+            };
+            break drawn.map(|drawn| is(drawn.picture as u8 - 1));
+        };
+        assert_eq!(next().await, None, "it has more than one part");
+        IS_HIDDEN.store(true, Ordering::Relaxed);
+        // One can wait to go out, one behind it, and one was begun just before.
+        let mut late = 0;
+        while let Ok(whole) = timeout(Duration::from_millis(700), next()).await {
+            assert_eq!(whole, None);
+            late += 1;
+        }
+        assert!(late <= 3, "{late} parts");
+        IS_HIDDEN.store(false, Ordering::Relaxed);
+        for _ in 0..2 {
+            while next().await.is_none_or(|is_right| {
+                assert!(is_right, "not as it was drawn");
+                false
+            }) {}
+        }
+        // The head of the first one is read already.
+        let mut notes = [0; HEAD + 2];
+        let [stream] = &mut lasting[..] else {
+            panic!("{} streams besides the parts", lasting.len());
+        };
+        stream.read_exact(&mut notes).await.expect("two notes");
+        let right = [Note::ScreenOff.write(), Note::ScreenOn.write()].concat();
+        assert_eq!(notes, right[HEAD..]);
+        connection.close(End::Closed.number().into(), b"");
+    };
+    let end = timeout(Duration::from_secs(20), against(open, view)).await;
+    assert_eq!(end.expect("both come"), End::Closed);
+}
+
+/// What went out at half size comes again without loss, but only for somebody who sees it, and not from a hidden desktop.
+#[test]
+fn nothing_gets_sharp_for_nobody() {
+    static IS_HIDDEN: AtomicBool = AtomicBool::new(false);
+    let shared: &'static Shared = Box::leak(Box::new(Shared {
+        now: Mutex::new(Now {
+            pace: Pace::new(Instant::now(), Duration::from_millis(1)),
+            seen: true,
+            first: None,
+        }),
+        changed: Condvar::new(),
+    }));
+    let (parts, mut out) = channel(1);
+    let source = Box::new(Large {
+        hidden: &IS_HIDDEN,
+        most: 1,
+        bytes: Vec::new(),
+        pictures: 0,
+        said: false,
+    });
+    thread::spawn(move || take_pictures(source, shared, &parts));
+    let hear = |said| assert!(shared.hear(said).is_ok());
+    let mut next = |limit| {
+        let until = Instant::now() + Duration::from_millis(limit);
+        while Instant::now() < until {
+            match out.try_recv() {
+                Ok(Out::Part(part)) => return Some(part),
+                Ok(_) => {}
+                Err(_) => thread::sleep(Duration::from_millis(1)),
+            }
+        }
+        None
+    };
+    let drawn = |part: &Part| {
+        hear(FromView::Got(part.number));
+        if part.last {
+            hear(FromView::Drawn(part.picture));
+        }
+    };
+    // The way takes nothing for a while, so the rest goes at half size.
+    let first: Vec<_> = std::iter::from_fn(|| next(400)).collect();
+    let mut last = first.last().expect("a beginning").last;
+    assert!(!last, "it has to wait");
+    first.iter().for_each(drawn);
+    while !last {
+        let part = next(5_000).expect("the rest of it");
+        last = part.last;
+        if last {
+            hear(FromView::Seen(false));
+        }
+        drawn(&part);
+    }
+    assert!(next(700).is_none(), "nobody sees it");
+    IS_HIDDEN.store(true, Ordering::Relaxed);
+    hear(FromView::Seen(true));
+    assert!(next(700).is_none(), "the desktop is hidden");
+    IS_HIDDEN.store(false, Ordering::Relaxed);
+    let part = next(5_000).expect("now it gets sharp");
+    assert!(part.last && part.picture == 2);
 }

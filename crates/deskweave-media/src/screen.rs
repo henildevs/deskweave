@@ -3,27 +3,66 @@
 //! The real screen as what takes the pictures.
 
 use crate::End;
-use crate::show::{Ends, Source};
-
-#[cfg(not(any(target_os = "linux", windows)))]
-pub fn open(_: Ends) -> Result<Box<dyn Source>, End> {
-    // macOS with 11f.
-    Err(End::NothingToShow)
-}
+use crate::show::{Begin, Source};
 
 #[cfg(target_os = "linux")]
-pub fn open(_: Ends) -> Result<Box<dyn Source>, End> {
-    // GNOME and KDE ask the person, and the service has to know of it. It does when the parts are joined.
-    let screen = Screen::open_unasked().map_err(|NotThere(why)| {
-        log(&why);
-        End::NothingToShow
+pub fn open(begin: Begin) -> Result<Box<dyn Source>, End> {
+    let Begin {
+        always,
+        token,
+        ends,
+        says,
+    } = begin;
+    let ask = Ask {
+        always,
+        token,
+        tell: Box::new(move |told| match told {
+            Told::Asks(asks) => says(FromMedia::Desktop { asks }),
+            Told::Token(token) => says(FromMedia::Token { token }),
+            // Whoever takes the pictures may wait for the view just now.
+            Told::Ended(end) => ends(over(end)),
+        }),
+    };
+    let screen = Screen::open(ask).map_err(|why| match why {
+        // A no to the desktop's question.
+        NotOpen::SaidNo => End::Permission,
+        NotOpen::Locked => End::Locked,
+        NotOpen::NotThere(why) => {
+            log(&why);
+            End::NothingToShow
+        }
+    })?;
+    Ok(Real::of(screen))
+}
+
+/// A lock or a Stop in the sign of macOS ends it at once, also while nothing changes on the screen.
+#[cfg(target_os = "macos")]
+pub fn open(Begin { ends, .. }: Begin) -> Result<Box<dyn Source>, End> {
+    let tell = Box::new(move |told| {
+        if let Told::Ended(end) = told {
+            ends(over(end));
+        }
+    });
+    // With the permission. The chooser for "Once" comes with 11f2, which hands over what was allowed.
+    let screen = Screen::open(Ask {
+        always: true,
+        token: None,
+        tell,
+    })
+    .map_err(|why| match why {
+        NotOpen::SaidNo => End::Permission,
+        NotOpen::Locked => End::Locked,
+        NotOpen::NotThere(why) => {
+            log(&why);
+            End::NothingToShow
+        }
     })?;
     Ok(Real::of(screen))
 }
 
 /// A lock ends it at once, also while nothing changes on the screen.
 #[cfg(windows)]
-pub fn open(ends: Ends) -> Result<Box<dyn Source>, End> {
+pub fn open(Begin { ends, .. }: Begin) -> Result<Box<dyn Source>, End> {
     let ended = Box::new(move || ends(over(Over::Locked)));
     let screen = Screen::open(ended).map_err(|why| match why {
         NotOpen::Locked => End::Locked,
@@ -36,37 +75,28 @@ pub fn open(ends: Ends) -> Result<Box<dyn Source>, End> {
     Ok(Real::of(screen))
 }
 
-#[cfg(windows)]
-use crate::capture::NotOpen;
+#[cfg(target_os = "macos")]
+use crate::capture::{Ask, Told};
 #[cfg(target_os = "linux")]
 use {
-    crate::capture::NotThere,
+    crate::capture::{Ask, Told},
+    deskweave_core::screen_line::FromMedia,
     std::os::fd::{AsFd, AsRawFd},
 };
-#[cfg(any(target_os = "linux", windows))]
 use {
-    crate::capture::{End as Over, Screen},
+    crate::capture::{End as Over, NotOpen, Screen},
     crate::message::Pointer,
+    crate::process::log,
     crate::show::New,
     crate::tiles::{Frame, Rect},
-    std::io::Write,
     std::thread::sleep,
     std::time::{Duration, Instant},
 };
 
-/// To the log of the service, which hears it if somebody asked for that.
-#[cfg(any(target_os = "linux", windows))]
-fn log(why: &str) {
-    // `eprintln` would end the program if nobody can hear it.
-    let _ = writeln!(std::io::stderr(), "screen: {why}");
-}
-
 /// A mouse can report 1000 times a second. More often than this nobody looks what is new, and the view takes no more
 /// than 200 news of the pointer in a second.
-#[cfg(any(target_os = "linux", windows))]
 const TURN: Duration = Duration::from_micros(16_667);
 
-#[cfg(any(target_os = "linux", windows))]
 struct Real {
     screen: Screen,
     next: Instant,
@@ -75,7 +105,6 @@ struct Real {
     is_dark: bool,
 }
 
-#[cfg(any(target_os = "linux", windows))]
 impl Real {
     fn of(screen: Screen) -> Box<dyn Source> {
         Box::new(Self {
@@ -87,7 +116,6 @@ impl Real {
     }
 }
 
-#[cfg(any(target_os = "linux", windows))]
 impl Source for Real {
     fn wait(&mut self, limit: Option<Duration>) -> Result<Option<New>, End> {
         let until = limit.map(|limit| Instant::now() + limit);
@@ -112,7 +140,7 @@ impl Source for Real {
             }
             // Some desktops have to be asked whether the display is on again.
             let limit = news.again.into_iter().chain(left).min();
-            #[cfg(windows)]
+            #[cfg(not(target_os = "linux"))]
             self.screen.wait(limit);
             #[cfg(target_os = "linux")]
             {
@@ -132,6 +160,11 @@ impl Source for Real {
         self.screen.grab().map_err(over)
     }
 
+    #[cfg(target_os = "macos")]
+    fn is_hidden(&mut self) -> Result<bool, End> {
+        self.screen.is_hidden().map_err(over)
+    }
+
     fn pointer(&mut self) -> Result<Vec<Pointer>, End> {
         let now = self.screen.pointer().map_err(over)?;
         let mut new: Vec<_> = now.shape.map(Pointer::Shape).into_iter().collect();
@@ -143,15 +176,24 @@ impl Source for Real {
     }
 }
 
-#[cfg(any(target_os = "linux", windows))]
 fn over(end: Over) -> End {
     match end {
         Over::Stopped => End::Stopped,
         Over::Locked => End::Locked,
         Over::Gone => End::DisplayGone,
+        #[cfg(target_os = "macos")]
+        Over::Forbidden => End::Permission,
         Over::Broken(why) => {
             log(&why);
             End::Broken
         }
     }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn the_service_hears_why_macos_ended_it() {
+    let words = [Over::Gone, Over::Forbidden, Over::Locked, Over::Stopped].map(over);
+    let right = [End::DisplayGone, End::Permission, End::Locked, End::Stopped];
+    assert_eq!(words, right);
 }
