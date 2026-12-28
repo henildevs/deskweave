@@ -37,11 +37,12 @@ fn is_locked() -> bool {
     })
 }
 
-/// Or another person is at the screen. A question of Windows for a password is no lock.
+/// Or another person is at the screen. A question of Windows for a password is no lock. Unknown is none either: a look that can
+/// never begin would be worse.
 #[cfg(windows)]
 fn is_locked() -> bool {
     use windows_sys::Win32::System::RemoteDesktop::{
-        WTS_CURRENT_SESSION, WTS_SESSIONSTATE_UNLOCK, WTSActive, WTSFreeMemory, WTSINFOEXW,
+        WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK, WTSActive, WTSFreeMemory, WTSINFOEXW,
         WTSQuerySessionInformationW, WTSSessionInfoEx,
     };
     let (mut answer, mut size) = (std::ptr::null_mut(), 0);
@@ -63,7 +64,7 @@ fn is_locked() -> bool {
         let is = size as usize >= size_of::<WTSINFOEXW>() && (*info).Level == 1 && {
             let session = (*info).Data.WTSInfoExLevel1;
             session.SessionState != WTSActive
-                || session.SessionFlags.cast_unsigned() != WTS_SESSIONSTATE_UNLOCK
+                || session.SessionFlags.cast_unsigned() == WTS_SESSIONSTATE_LOCK
         };
         WTSFreeMemory(info.cast());
         is

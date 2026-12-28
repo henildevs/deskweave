@@ -237,6 +237,21 @@ pub async fn create_session(
     }
 }
 
+/// Nobody is started only to answer it.
+fn question(
+    to: &str,
+    path: &str,
+    interface: &str,
+    method: &str,
+    body: &(impl Serialize + DynamicType),
+) -> Result<Message, String> {
+    let question = Message::method_call(path, method).and_then(|m| {
+        let question = m.destination(to)?.interface(interface)?;
+        question.with_flags(Flags::NoAutoStart)?.build(body)
+    });
+    question.map_err(text)
+}
+
 /// Whether it is locked, in the words of the desktop.
 pub async fn ask_lock(
     bus: &mut dbus::Connection,
@@ -249,11 +264,8 @@ pub async fn ask_lock(
     } else {
         (SAVER, SAVER_PATH, SAVER)
     };
-    let question = Message::method_call(path, "GetActive").and_then(|m| {
-        let question = m.destination(to)?.interface(interface)?;
-        question.with_flags(Flags::NoAutoStart)?.build(&())
-    });
-    ask(bus, &question.map_err(|e| e.to_string())?, limit).await
+    let question = question(to, path, interface, "GetActive", &())?;
+    ask(bus, &question, limit).await
 }
 
 /// `None` if nobody can tell.
@@ -275,7 +287,7 @@ pub async fn until_locked(bus: &mut dbus::Connection) -> Result<(), String> {
         // The service runs in no session. This is then the one that the person sees.
         let path = "/org/freedesktop/login1/session/auto";
         let hint = ("org.freedesktop.login1.Session", "LockedHint");
-        let answer = ask(bus, &call(login, path, properties, "Get", &hint), CALL).await;
+        let answer = ask(bus, &question(login, path, properties, "Get", &hint)?, CALL).await;
         // Without an answer nobody can tell, until the next change.
         if answer.is_ok_and(|a| matches!(a.body().deserialize(), Ok(Value::Bool(true)))) {
             return Ok(());
@@ -337,6 +349,9 @@ mod tests {
             let watch = dbus::tests::message(&mut bus).await;
             assert!(watch.header().member().is_some_and(|m| m == "AddMatch"));
             assert!(watch.header().interface().is_some_and(|i| i == BUS_NAME));
+            let rule = "type='signal',sender='org.freedesktop.login1',interface='org.freedesktop.DBus.Properties',\
+                        path_namespace='/org/freedesktop/login1/session'";
+            assert_eq!(watch.body().deserialize::<&str>(), Ok(rule));
             let done = Message::method_return(&watch.header()).expect("a reply");
             let done = done.sender(BUS_NAME).expect("a sender").build(&());
             // Locked between the two: it has to ask after it listens.
@@ -349,6 +364,14 @@ mod tests {
                 let (path, body) = (asked.header().path().map(ToString::to_string), asked.body());
                 let names = body.deserialize::<(&str, &str)>().expect("two names");
                 assert_eq!(names, ("org.freedesktop.login1.Session", "LockedHint"));
+                let header = asked.header();
+                let to = [
+                    header.destination().map(ToString::to_string),
+                    header.interface().map(ToString::to_string),
+                ];
+                let wanted = ["org.freedesktop.login1", "org.freedesktop.DBus.Properties"];
+                assert_eq!(to, wanted.map(|to| Some(to.to_owned())));
+                assert!(header.primary().flags().contains(Flags::NoAutoStart));
                 assert_eq!(
                     path.as_deref(),
                     Some("/org/freedesktop/login1/session/auto")
