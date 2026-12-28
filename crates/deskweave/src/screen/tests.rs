@@ -353,7 +353,7 @@ on_the_clock! {
         program.says(r#"{"say":"drawing"}"#).await;
         assert!(!t.room.held.get());
         // It goes on after that.
-        program.says(r#"{"say":"compares"}"#).await;
+        program.says(r#"{"say":"steady"}"#).await;
         // It may ask once more later.
         program.says(r#"{"say":"desktop","asks":true}"#).await;
         assert!(t.room.held.get());

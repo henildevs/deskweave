@@ -2,9 +2,10 @@
 
 //! They draw on the real display and lock it, so they run only with `DESKWEAVE_TEST_SCREEN=windows`, one after the other.
 
-use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 use std::sync::mpsc::channel;
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
 
 use windows::Win32::Foundation::{GENERIC_ALL, HWND, LRESULT, REGDB_E_CLASSNOTREG, WPARAM};
 use windows::Win32::Graphics::Dwm::DwmFlush;
@@ -388,6 +389,7 @@ fn every_change_arrives_exactly() {
     println!("open after {:?}", begin.elapsed());
     let mut both = Both::new();
     println!("lines: {:?}", both.until_exact(&mut screen, "lines"));
+    let _beat = trust(&mut screen, &canvas);
     println!(
         "{} x {}, scale {}, says what changed {:?}",
         screen.film.width,
@@ -400,7 +402,6 @@ fn every_change_arrives_exactly() {
         // Two far from each other, some with odd edges.
         canvas.fill(5 + turn, 7, 3, 9, |x, y| (x * y + turn) as u32 * 0x01_0903);
         canvas.fill(301, 400 + turn, 90, 51, |x, y| (x * 31 + y * turn) as u32);
-        after_a_stop(&mut screen);
         took.push(both.until_exact(&mut screen, "a change").1);
         let parts = screen.handed_out.iter();
         let part: u32 = parts
@@ -420,11 +421,67 @@ fn every_change_arrives_exactly() {
     assert!(!screen.all, "it began anew without a reason");
 }
 
-/// A machine that stops for a moment looks like a Windows that sends a picture only for a change. That is another test.
-fn after_a_stop(screen: &mut Windows) {
-    if std::mem::take(&mut screen.in_doubt) {
-        println!("the machine stopped for a moment");
+/// Older Windows sends a picture 50 times a second. Newer Windows does it here only because a spot is drawn again and again,
+/// always the same.
+struct Beat {
+    ends: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Beat {
+    fn new(canvas: &Canvas) -> Self {
+        let ends = Arc::new(AtomicBool::new(false));
+        let (window, over) = (canvas.window, ends.clone());
+        let beats = move || {
+            let spot = RECT {
+                left: 0,
+                top: 0,
+                right: 2,
+                bottom: 2,
+            };
+            while !over.load(SeqCst) {
+                let how = RDW_INVALIDATE | RDW_UPDATENOW;
+                // SAFETY: the window is there until this thread has ended.
+                let _ = unsafe {
+                    RedrawWindow(Some(HWND(window as _)), Some(&raw const spot), None, how)
+                };
+                sleep(ms(20));
+            }
+        };
+        Self {
+            ends,
+            thread: Some(std::thread::spawn(beats)),
+        }
     }
+}
+
+impl Drop for Beat {
+    fn drop(&mut self) {
+        self.ends.store(true, SeqCst);
+        drop(self.thread.take().map(JoinHandle::join));
+    }
+}
+
+/// Waits until the bell is trusted. With `DESKWEAVE_TEST_BELL` it is at once, and pictures come as if by themselves.
+fn trust(screen: &mut Windows, canvas: &Canvas) -> Option<Beat> {
+    screen.film.bell.as_ref()?;
+    if !is_older(screen) {
+        screen.is_steady = true;
+        return Some(Beat::new(canvas));
+    }
+    let begin = Instant::now();
+    while !screen.is_steady {
+        assert!(begin.elapsed() < ms(8000), "{}", way(screen));
+        if screen.news().expect("news").picture {
+            screen.grab().expect("a picture");
+        }
+        screen.wait(Some(ms(300)));
+    }
+    println!(
+        "pictures come by themselves, known after {:?}",
+        begin.elapsed()
+    );
+    None
 }
 
 /// For whoever reads why a test failed.
@@ -433,58 +490,9 @@ fn way(screen: &Windows) -> &'static str {
         None => "Windows itself says what changed",
         Some(bell) if !bell.is_there() && bell.large > 0 => "the bell stepped aside",
         Some(bell) if !bell.is_there() => "the bell is lost, or was never there",
-        Some(_) if screen.in_doubt => "the bell is in doubt",
-        Some(_) if screen.is_steady => "the bell is there, and pictures come by themselves",
-        Some(_) => "the bell is there",
+        Some(_) if screen.is_steady => "the bell is trusted",
+        Some(_) => "it is not known that pictures come by themselves",
     }
-}
-
-/// While we code a picture nobody looks for the next one. That says nothing about Windows.
-#[test]
-fn our_own_work_is_no_rest() {
-    let Some(_one) = is_on("our own work") else {
-        return;
-    };
-    let canvas = Canvas::new();
-    let mut screen = open().expect("a capture");
-    let mut both = Both::new();
-    canvas.lines();
-    both.until_exact(&mut screen, "lines");
-    let mut doubts = 0;
-    for turn in 0..6 {
-        canvas.fill(300, 300, 9, 9, |x, y| (x * y + turn) as u32 * 0x01_0903);
-        both.until_exact(&mut screen, "before the work");
-        sleep(bell::SILENCE + ms(50));
-        canvas.fill(300, 300, 9, 9, |x, y| {
-            (x * y + turn + 90) as u32 * 0x01_0903
-        });
-        both.until_exact(&mut screen, "after the work");
-        doubts += u32::from(std::mem::take(&mut screen.in_doubt));
-    }
-    // One of them can be a machine that stopped.
-    assert!(doubts < 3, "{doubts} of 6 times in doubt: {}", way(&screen));
-}
-
-/// Whatever it was: as soon as little happens, it is known that pictures come by themselves.
-#[test]
-fn a_doubt_ends_with_a_rest() {
-    let Some(_one) = is_on("a doubt") else {
-        return;
-    };
-    let mut screen = open().expect("a capture");
-    if screen.film.bell.is_none() || !is_older(&screen) {
-        return println!("here no picture comes by itself");
-    }
-    screen.in_doubt = true;
-    let begin = Instant::now();
-    while screen.in_doubt {
-        assert!(begin.elapsed() < ms(8000), "{}", way(&screen));
-        if screen.news().expect("news").picture {
-            screen.grab().expect("a picture");
-        }
-        screen.wait(Some(ms(300)));
-    }
-    println!("sure after {:?}: {}", begin.elapsed(), way(&screen));
 }
 
 /// Drawn at any time, and then a rest: no other picture comes that would bring what was left out.
@@ -498,6 +506,7 @@ fn the_last_change_before_a_rest_arrives() {
     let mut both = Both::new();
     canvas.lines();
     both.until_exact(&mut screen, "lines");
+    let _beat = trust(&mut screen, &canvas);
     let mut took = Vec::new();
     for turn in 0..120i32 {
         if turn == 60
@@ -518,7 +527,6 @@ fn the_last_change_before_a_rest_arrives() {
         }
         took.push(both.until_exact(&mut screen, "a change before a rest").1);
         sleep(ms((turn * 13 % 61) as u64));
-        after_a_stop(&mut screen);
     }
     println!("before a rest, median and worst: {:?}", median(took));
     if let Some(bell) = &screen.film.bell {
@@ -535,13 +543,18 @@ fn a_change_that_is_told_late_arrives_before_a_rest() {
     };
     let canvas = Canvas::new();
     for late in [5, 50, 300] {
-        let said = Arc::new(AtomicU32::new(0));
-        let says = said.clone();
-        let says = Box::new(move || _ = says.fetch_add(1, SeqCst));
-        let mut screen = Windows::open(Box::new(|| {}), says).expect("a capture");
+        let mut screen = open().expect("a capture");
         let (has_bell, is_older) = (screen.film.bell.is_some(), is_older(&screen));
         let mut both = Both::new();
         let mut took = Vec::new();
+        // Many pictures, but a report for each.
+        for n in 0..150 {
+            canvas.fill(20, 300, 9, 9, |x, y| (x * y + n) as u32 * 0x01_0903);
+            if screen.news().expect("news").picture {
+                both.send(&mut screen);
+            }
+            sleep(ms(15));
+        }
         for turn in 0..24i32 {
             canvas.fill(turn * 20, 90, 11, 23, |x, y| {
                 ((x * 7 + y * (turn + late)) as u32).wrapping_mul(0x01_0305)
@@ -562,15 +575,16 @@ fn a_change_that_is_told_late_arrives_before_a_rest() {
             }
             assert!(both.wrong().is_none(), "lost at rest");
         }
-        let (said, took) = (said.load(SeqCst), median(took));
-        let way = way(&screen);
+        let took = median(took);
         println!(
-            "told {late} ms late: {said} times in doubt, now {way}, median and worst {took:?}"
+            "told {late} ms late, median and worst {took:?}: {}",
+            way(&screen)
         );
         // Where pictures come by themselves it knows that soon. Where they do not, it never thinks so.
-        assert_eq!(screen.is_steady, has_bell && is_older, "{way}");
-        assert_eq!(screen.in_doubt, has_bell && !is_older, "{way}");
-        assert!(said <= 1, "it began anew {said} times");
+        assert_eq!(screen.is_steady, has_bell && is_older);
+        // Then the picture after the report has it. Else nobody waits for a report.
+        let late = if screen.is_steady { late as u64 } else { 0 };
+        assert!(took.0 < ms(100 + late), "slow: {}", way(&screen));
     }
 }
 
@@ -586,38 +600,42 @@ fn a_rest_after_large_changes_brings_the_bell_back() {
     let has_bell = |screen: &Windows| screen.film.bell.as_ref().is_some_and(Bell::is_there);
     canvas.lines();
     both.until_exact(&mut screen, "lines");
-    if !has_bell(&screen) {
+    if screen.film.bell.is_none() {
         return println!("no bell here");
     }
+    let beat = trust(&mut screen, &canvas);
     // It may go at the beginning, when much is drawn. But then it comes back, and small changes do not send it away.
     let mut turn = 0;
     let mut comes_and_stays = |screen: &mut Windows, both: &mut Both| {
         let (begin, mut n) = (Instant::now(), 0);
         while n < 20 {
+            let way = way(screen);
             assert!(
                 begin.elapsed() < ms(8000),
-                "{n} small changes with it: {}",
-                way(screen)
+                "{n} small changes with it: {way}"
             );
             turn += 1;
             canvas.fill(5, 5, 9, 9, |x, y| (x * y + turn) as u32);
             both.until_exact(screen, "small");
             sleep(ms(30));
-            after_a_stop(screen);
             n = if has_bell(screen) { n + 1 } else { 0 };
         }
         println!("it is there after {:?}", begin.elapsed());
     };
     comes_and_stays(&mut screen, &mut both);
+    // Its small reports would come in between.
+    drop(beat);
     let (begin, mut turn) = (Instant::now(), 0);
     while has_bell(&screen) {
         assert!(begin.elapsed() < ms(3000), "still there: {}", way(&screen));
         turn += 1;
-        canvas.fill(0, 0, 900, 700, |x, y| {
-            ((x * 7 + y * turn) as u32).wrapping_mul(0x01_0305)
-        });
-        both.until_exact(&mut screen, "large");
+        canvas.fill(0, 0, 900, 700, |x, y| (x * 7 + y * turn) as u32 * 0x305);
+        if screen.news().expect("news").picture {
+            both.send(&mut screen);
+        }
+        screen.wait(Some(ms(30)));
     }
+    let _beat = trust(&mut screen, &canvas);
     println!("the bell went after {turn} large changes");
     comes_and_stays(&mut screen, &mut both);
 }
@@ -633,6 +651,7 @@ fn a_change_behind_a_picture_that_nobody_fetches_is_not_lost() {
     let mut both = Both::new();
     canvas.lines();
     both.until_exact(&mut screen, "lines");
+    let _beat = trust(&mut screen, &canvas);
     for turn in 0..40i32 {
         let begin = Instant::now();
         while begin.elapsed() < ms(100) {
@@ -662,6 +681,7 @@ fn what_is_drawn_while_nobody_fetches_is_not_lost() {
     let mut screen = open().expect("a capture");
     let mut both = Both::new();
     both.until_exact(&mut screen, "the first one");
+    let _beat = trust(&mut screen, &canvas);
     for round in 0..15 {
         for turn in 0..12 {
             let at = round * 41 + turn * 17;
@@ -687,6 +707,7 @@ fn at_rest_nothing_comes() {
     let mut both = Both::new();
     canvas.lines();
     both.until_exact(&mut screen, "lines");
+    let _beat = is_older(&screen).then(|| trust(&mut screen, &canvas));
     sleep(ms(500));
     let (begin, mut wakes, mut fetched, mut pictures) = (Instant::now(), 0, 0, 0);
     while begin.elapsed() < ms(4000) {
@@ -1139,6 +1160,7 @@ fn a_long_list_of_changes_loses_nothing() {
     let mut screen = open().expect("a capture");
     let mut both = Both::new();
     both.until_exact(&mut screen, "the first one");
+    let _beat = trust(&mut screen, &canvas);
     let spot = Rect {
         x: 0,
         y: 0,

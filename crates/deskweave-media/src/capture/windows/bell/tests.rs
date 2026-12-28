@@ -97,3 +97,38 @@ fn it_counts_the_reports_that_name_much() {
     bell.changed(TOLD, &[], &[part(1)]);
     assert_eq!((bell.large, bell.pause), (0, TRY_AGAIN));
 }
+
+/// Pictures and reports at made-up times, in ms: how long until it knows that pictures come by themselves.
+fn known_after(pictures: impl Fn(u64) -> bool, reports: impl Fn(u64) -> bool) -> Option<u64> {
+    let (mut bell, begin) = (bell(), Instant::now());
+    bell.since = begin;
+    (0..60_000).find(|at| {
+        bell.more -= i64::from(reports(*at));
+        if pictures(*at) {
+            bell.picture_came(begin + Duration::from_millis(*at));
+        }
+        bell.is_steady
+    })
+}
+
+#[test]
+fn it_knows_who_sends_pictures_by_itself() {
+    // One each 21 ms, whatever happens.
+    let by_itself = |at: u64| at.is_multiple_of(21);
+    let rest = known_after(by_itself, |_| false).expect("at rest");
+    let cursor = known_after(by_itself, |at| at % 530 == 5).expect("a cursor blinks");
+    let types = known_after(by_itself, |at| at % 90 == 5).expect("somebody types");
+    assert!(
+        rest < 700 && cursor < 800 && types < 1000,
+        "{rest}, {cursor}, {types} ms"
+    );
+    // One for each change, at once, and the report of it comes late.
+    for each in [16, 21, 90, 530] {
+        for late in [0, 5, 50, 300, 450] {
+            // Each time after a rest, too: then the first reports are missing for long.
+            let is_change = |at: u64| at % 5000 > 1000 && at.is_multiple_of(each);
+            let known = known_after(is_change, |at| at >= late && is_change(at - late));
+            assert_eq!(known, None, "a change each {each} ms, told {late} ms late");
+        }
+    }
+}

@@ -64,8 +64,8 @@ pub fn open(Begin { ends, .. }: Begin) -> Result<Box<dyn Source>, End> {
 #[cfg(windows)]
 pub fn open(Begin { ends, says, .. }: Begin) -> Result<Box<dyn Source>, End> {
     let ended = Box::new(move || ends(over(Over::Locked)));
-    let compares = Box::new(move || says(deskweave_core::screen_line::FromMedia::Compares));
-    let screen = Screen::open(ended, compares).map_err(|why| match why {
+    let steady = Box::new(move || says(deskweave_core::screen_line::FromMedia::Steady));
+    let screen = Screen::open(ended, steady).map_err(|why| match why {
         NotOpen::Locked => End::Locked,
         NotOpen::SaidNo => End::Permission,
         NotOpen::NotThere(why) => {

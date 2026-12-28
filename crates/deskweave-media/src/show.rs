@@ -80,7 +80,7 @@ struct Streams {
 /// reason counts.
 pub type Ends = Box<dyn Fn(End) + Send + Sync>;
 
-/// Tells the service what the desktop does: only `Desktop`, `Token` and `Compares`. It does not wait.
+/// Tells the service what the desktop does: only `Desktop`, `Token` and `Steady`. It does not wait.
 pub type Says = Box<dyn Fn(FromMedia) + Send>;
 
 /// What a source needs to begin.

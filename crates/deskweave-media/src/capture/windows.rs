@@ -492,11 +492,8 @@ pub struct Windows {
     came: bool,
     changes: Vec<Rect>,
     handed_out: Vec<Rect>,
-    /// Windows sends pictures by itself. Then a bell can be trusted, however late it tells.
+    /// Windows sends pictures by itself. Only then a bell is trusted, as what it says can come later than the picture.
     is_steady: bool,
-    /// No picture came for something that the bell said. Until it is known that they come by themselves, all of each picture
-    /// is compared.
-    in_doubt: bool,
     says: Box<dyn Fn() + Send>,
 }
 
@@ -529,7 +526,6 @@ impl Windows {
             changes: Vec::new(),
             handed_out: Vec::new(),
             is_steady: false,
-            in_doubt: false,
             says,
         })
     }
@@ -551,9 +547,6 @@ impl Windows {
         }
         if self.watch.signal().was_dark() {
             self.since = Instant::now();
-            if let Some(bell) = &mut self.film.bell {
-                bell.ahead = None;
-            }
         }
         self.fetch()?;
         let is_dark = self.watch.signal().is_dark();
@@ -564,11 +557,7 @@ impl Windows {
         Ok(News {
             picture: self.came,
             is_dark,
-            again: if is_late {
-                Some(FIRST_PICTURE)
-            } else {
-                self.needs_next().then_some(bell::SILENCE)
-            },
+            again: is_late.then_some(FIRST_PICTURE),
             ..News::default()
         })
     }
@@ -641,29 +630,14 @@ impl Windows {
                 _ => self.start_again(None)?,
             }
         }
-        let mut is_new = false;
         // Without a picture this is an error as well.
         while let Ok(frame) = self.film.pool.TryGetNextFrame() {
-            is_new = true;
             let taken = self.take(&frame);
             // Windows makes no new one in its place before this.
             let _ = frame.Close();
             self.check(taken)?;
         }
-        // Its last picture may have a change that the bell did not tell in time. A new beginning has a picture of its own.
-        if !is_new && self.needs_next() && self.film.bell.as_mut().is_some_and(Bell::is_ahead) {
-            self.in_doubt = true;
-            (self.says)();
-            self.start_again(None)?;
-        }
         Ok(())
-    }
-
-    /// Whoever trusts a bell has to see that the next picture comes, until it is known that they come by themselves.
-    fn needs_next(&self) -> bool {
-        let has_bell = self.film.bell.as_ref().is_some_and(Bell::is_there);
-        let is_known = self.is_steady || self.in_doubt;
-        has_bell && !is_known && !self.all && !self.watch.signal().is_dark()
     }
 
     fn check(&mut self, taken: Answer<Option<SizeInt32>>) -> Result<(), End> {
@@ -694,10 +668,13 @@ impl Windows {
             height,
         };
         let changes = self.film.changes(frame, self.display.monitor);
-        self.is_steady |= self.film.bell.as_ref().is_some_and(|bell| bell.is_steady);
-        self.in_doubt &= !self.is_steady;
+        let has_bell = self.film.bell.is_some();
+        if !self.is_steady && self.film.bell.as_ref().is_some_and(|bell| bell.is_steady) {
+            self.is_steady = true;
+            (self.says)();
+        }
         let changes = match changes {
-            Some(changes) if !self.all && !self.in_doubt => changes,
+            Some(changes) if !self.all && (self.is_steady || !has_bell) => changes,
             _ => vec![whole],
         };
         // Older Windows sends the same picture again and again.

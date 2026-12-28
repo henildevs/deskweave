@@ -27,11 +27,10 @@ use super::{Answer, MANY, not_ours};
 /// time always had it, in 399 changes: the reserve is for other graphics cards. In units of 100 ns, as Windows gives the time
 /// of a picture.
 const NEAR: i64 = 500_000;
-/// What it says can come later than the picture. That does no harm where Windows sends the next one by itself, 20 ms later. If
-/// none comes for so long after it said something, this Windows perhaps makes one only when something changed.
-pub const SILENCE: Duration = Duration::from_millis(300);
-/// Windows sends pictures by itself if there are so many more of them than of reports within `COUNTS`. Reports that come late
-/// do not look like that: they would have to be half a second late, at 60 changes a second.
+/// What it says can come later than the picture. That does no harm where Windows sends the next one by itself, 20 ms later.
+/// Else the change would be missing until the next one. So it is trusted only when there were so many more pictures than
+/// reports within `COUNTS`. Reports that come late do not look like that: they would have to be half a second late, at 60
+/// changes a second.
 const STEADY: i64 = 30;
 const COUNTS: Duration = Duration::from_secs(2);
 /// After more reports in a row than this that name more than a quarter of the display it goes: then it saves nothing, and
@@ -54,8 +53,6 @@ pub struct Bell {
     deaf_until: Option<i64>,
     /// How many reports in a row named much.
     pub large: u32,
-    /// Since this look for a picture there was none for something that it said.
-    pub ahead: Option<Instant>,
     /// Windows sends pictures by itself, so nothing can stay missing.
     pub is_steady: bool,
     /// How many more pictures than reports came, and since when.
@@ -122,7 +119,6 @@ impl Bell {
             parts: Vec::new(),
             deaf_until: Some(now()),
             large: 0,
-            ahead: None,
             is_steady: false,
             more: 0,
             since: Instant::now(),
@@ -168,25 +164,19 @@ impl Bell {
             };
         }
         self.whole = whole;
-        self.ahead = None;
-        if self.since.elapsed() > COUNTS {
-            (self.more, self.since) = (0, Instant::now());
-        }
         if !self.listen() {
             return None;
         }
-        self.more += 1;
-        self.is_steady |= self.more > STEADY;
+        self.picture_came(Instant::now());
         self.pick(picture)
     }
 
-    /// Whether it said something, and no picture came for long after we heard it. Our own work does not count.
-    pub fn is_ahead(&mut self) -> bool {
-        if !self.listen() || self.deaf_until.is_none() && self.parts.is_empty() {
-            self.ahead = None;
-            return false;
+    fn picture_came(&mut self, at: Instant) {
+        if at.duration_since(self.since) > COUNTS {
+            (self.more, self.since) = (0, at);
         }
-        self.ahead.get_or_insert_with(Instant::now).elapsed() > SILENCE
+        self.more += 1;
+        self.is_steady |= self.more > STEADY;
     }
 
     fn listen(&mut self) -> bool {
