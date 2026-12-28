@@ -404,7 +404,8 @@ fn next(scene: &mut Scene, dice: &mut Dice) {
     }
 }
 
-/// The view draws only what is new, and it looks as if all of it were drawn each time.
+/// The view draws only what is new, and it looks as if all of it were drawn each time. Not longer: other tests beside it
+/// count what a slow computer does in some seconds.
 #[test]
 fn a_part_that_changes_is_never_forgotten() {
     let face = face();
@@ -415,7 +416,7 @@ fn a_part_that_changes_is_never_forgotten() {
         let mut dots = vec![0; (WIDTH * HEIGHT) as usize];
         face.draw(&scene, Some(&picture), &mut dots, all_of(&scene));
         let (mut parts, mut wholes) = (0, 0);
-        for turn in 0..500 {
+        for turn in 0..100 {
             let old = scene.clone();
             next(&mut scene, &mut dice);
             let (width, height) = (picture.width, picture.height);

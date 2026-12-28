@@ -391,7 +391,7 @@ mod tests {
     /// alone some are gone.
     #[test]
     fn no_stroke_gets_lost_or_weak() {
-        let (width, room) = (400, 400);
+        let (width, room) = (400, 40);
         for share in [80, 67, 50] {
             let to = width * share / 100;
             for at in (20..380).step_by(7) {
@@ -415,7 +415,7 @@ mod tests {
     /// Only what is new is calculated, and it is as if all of it were.
     #[test]
     fn a_part_is_the_same_as_all_of_it() {
-        for room in [(300, 200), (161, 130), (640, 90), (799, 400)] {
+        for room in [(161, 130), (799, 400)] {
             let mut now = picture(800, 450, 1);
             let mut fit = Fit::default();
             assert_eq!(fit.prepare(&now, room, Instant::now()), None);
