@@ -344,11 +344,14 @@ impl App {
         ) else {
             return Ok(());
         };
-        self.find_out();
+        let now = Instant::now();
+        // On X11 the display has to answer that, so not for each move of the mouse.
+        if !self.is_seen || self.show_all.is_none_or(|then| then <= now) {
+            self.find_out();
+        }
         if !self.is_seen {
             return Ok(());
         }
-        let now = Instant::now();
         let change = self.prepare(now);
         let Some((window, surface)) = &mut self.screen else {
             return Ok(());
