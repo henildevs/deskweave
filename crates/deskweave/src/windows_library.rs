@@ -8,19 +8,15 @@ use std::ptr::null_mut;
 
 use deskweave_core::pipe::wide;
 use windows_sys::Win32::System::LibraryLoader::{
-    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW, SetDefaultDllDirectories,
+    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
 
 /// Loads them, before any call into them: a call that finds nothing would end the whole daemon. The flag of
-/// the linker that keeps libraries to the folder of Windows does not count for these, so both calls say it.
+/// the linker that keeps libraries to the folder of Windows does not count for these, so the call says it.
 /// `newest`: functions of the first library that an old Windows lacks.
 pub fn has_all(libraries: &[&str], newest: &[&CStr]) -> bool {
     // SAFETY: All texts end with a zero. The libraries are of Windows itself, and stay loaded.
     unsafe {
-        // Also for what these load later.
-        if SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) == 0 {
-            return false;
-        }
         let load = |name: &&str| {
             LoadLibraryExW(
                 wide(name).as_ptr(),
