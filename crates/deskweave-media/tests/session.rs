@@ -679,7 +679,12 @@ impl Net {
                         // Some systems wake it up late. It catches up on that.
                         free = free.max(Instant::now() - SECOND / 10)
                             + Duration::from_secs_f64(length as f64 / rate as f64);
-                        thread::sleep(free.saturating_duration_since(Instant::now()));
+                        // On Windows a sleep of 0 gives the processor away, too. On a busy machine it comes back after 10 ms, and
+                        // with one for each packet 300 Mbit/s would be 1.
+                        let early = free.saturating_duration_since(Instant::now());
+                        if !early.is_zero() {
+                            thread::sleep(early);
+                        }
                     }
                     let _ = out.send_to(&packet[..length], target);
                     count.fetch_add(1, Ordering::Relaxed);
