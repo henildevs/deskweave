@@ -1,5 +1,12 @@
 # What is new in Weave
 
+## Next
+
+**When a computer comes back**
+
+- A laptop that wakes up for a moment again and again, for example with its lid closed, is announced only once. After that, Weave says "connected" when it
+  has stayed for three minutes.
+
 ## 0.3.1
 
 **When a computer comes back**
