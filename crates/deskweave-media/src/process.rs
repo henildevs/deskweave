@@ -72,7 +72,6 @@ pub fn fence() -> Result<(), End> {
 
 /// Here there is none yet.
 #[cfg(not(target_os = "linux"))]
-#[expect(clippy::unnecessary_wraps, reason = "elsewhere it can fail")]
 pub fn fence() -> Result<(), End> {
     Ok(())
 }
