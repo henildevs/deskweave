@@ -70,6 +70,7 @@ group drag-pop-up-x11 env DESKWEAVE_TEST_KVM=x11 \
 # Each of these tests starts its own two displays, so they do not have to wait for each other.
 group kvm-capture-x11 env DESKWEAVE_TEST_KVM=x11 \
   "${desktop_test[@]}" --test kvm_capture -- --nocapture --test-threads=4
+capture=$!
 group screen-x11 env DESKWEAVE_TEST_SCREEN=x11 cargo test -p deskweave-media --lib --locked -- --nocapture
 group screen-sway env DESKWEAVE_TEST_SCREEN=wayland \
   cargo test -p deskweave-media --lib --locked capture::wayland -- --nocapture --test-threads=3
@@ -83,24 +84,18 @@ group kvm-sway env DESKWEAVE_TEST_KVM=wayland "${desktop_test[@]}" --test kvm sw
 group kvm-labwc env PATH="${OUT}/labwc:$PATH" DESKWEAVE_TEST_KVM=wayland \
   "${desktop_test[@]}" --test kvm sway_ "${one_at_a_time[@]}" --skip two_screens --skip the_right_screen
 
-failed=0
-finish() {
-  local i rc
-  for i in "${!pids[@]}"; do
-    rc=0
-    wait "${pids[$i]}" || rc=$?
-    echo "=== ${names[$i]}: exit code ${rc} ==="
-    cat "${OUT}/${names[$i]}.out"
-    if (( rc != 0 )); then failed=1; fi
-  done
-  pids=()
-  names=()
-}
-finish
-
 # What the view really shows. The other tests of `session` need no display and are in the job `minimal`.
-# They read what is drawn, which took up to 0.7 s for one look beside the groups above.
+# Beside all groups one look at the display took up to 0.7 s. So these begin when only the longest ones are left.
+wait "$capture" || true  # its result is read again below
 group view-x11 env DESKWEAVE_TEST_SCREEN=x11 cargo test -p deskweave-media --test session --locked -- --nocapture on_x11:: real::
 group view-sway env DESKWEAVE_TEST_SCREEN=wayland cargo test -p deskweave-media --test session --locked real:: -- --nocapture
-finish
+
+failed=0
+for i in "${!pids[@]}"; do
+  rc=0
+  wait "${pids[$i]}" || rc=$?
+  echo "=== ${names[$i]}: exit code ${rc} ==="
+  cat "${OUT}/${names[$i]}.out"
+  if (( rc != 0 )); then failed=1; fi
+done
 exit "$failed"
