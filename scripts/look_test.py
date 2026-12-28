@@ -44,8 +44,9 @@ class App:
         return self.say(self.work, "screen", **args)
 
     def stage(self):
-        now = self.screen()["now"]
-        return now["stage"] if now else self.screen()["last"]["why"]
+        """Or why the last one ended."""
+        status = self.screen()
+        return status["now"]["stage"] if status["now"] else (status["last"] or {}).get("why")
 
 
 class Computer(Daemon):
