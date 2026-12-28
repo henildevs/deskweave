@@ -229,6 +229,33 @@ fn where_one_may_be_lost_unseen_it_is_switched_off_and_on() {
     assert_eq!(desk.turn(800), (None, None));
 }
 
+#[test]
+fn it_waits_until_the_last_one_was_fetched() {
+    let mut desk = Desk::at_rest();
+    desk.next = Next::LostNow;
+    desk.picture(100);
+    assert_eq!(desk.turn(400), (None, Some(1100)));
+    desk.asked(900);
+    assert_eq!(desk.turn(900), (OFF, None));
+}
+
+#[test]
+fn what_comes_with_the_pointer_counts_too() {
+    for (first, then) in [(Next::Comes, Next::LostNow), (Next::LostNow, Next::Comes)] {
+        let mut desk = Desk::at_rest();
+        desk.next = first;
+        desk.picture(100);
+        desk.asked(100);
+        desk.next = then;
+        desk.came(false, false, 200);
+        assert_eq!(desk.turn(200), (None, Some(450)));
+    }
+    // But for the first picture nobody waits longer.
+    let mut desk = Desk::new();
+    desk.came(false, false, 400);
+    assert_eq!(desk.turn(400), (None, Some(500)));
+}
+
 /// Where that is so with each picture, also with the one after a switch: it must not go on for ever.
 #[test]
 fn it_is_not_tried_again_until_something_new_comes() {

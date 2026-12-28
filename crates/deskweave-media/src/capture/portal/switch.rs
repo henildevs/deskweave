@@ -133,7 +133,7 @@ impl Switch {
         } else if !self.is_wanted {
             self.is_on = false;
             turn.tell = Some(false);
-        } else if self.missing().is_some_and(|at| at <= now.at) {
+        } else if self.missing(now).is_some_and(|at| at <= now.at) {
             self.is_on = false;
             if !self.is_first && !self.is_missing {
                 self.tries += 1;
@@ -147,7 +147,7 @@ impl Switch {
                 }
             }
         }
-        let missing = self.missing().filter(|_| self.is_on);
+        let missing = self.missing(now).filter(|_| self.is_on);
         turn.wake = self.nobody(now).into_iter().chain(missing).min();
         turn
     }
@@ -158,9 +158,13 @@ impl Switch {
     }
 
     /// When it is switched off and on for a picture that is missing, or may be.
-    fn missing(&self) -> Option<Instant> {
+    fn missing(&self, now: &Now) -> Option<Instant> {
         if self.is_first {
             return Some(self.came + self.patience);
+        }
+        // Whoever looks still has the one before it, and that may be just what is in the way.
+        if now.has_news {
+            return None;
         }
         let most = match self.next {
             Next::Comes => 0,

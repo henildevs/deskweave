@@ -16,7 +16,7 @@ const ENOUGH: i8 = 8;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Next {
     Comes,
-    /// If it follows at once. Later its buffer has been given back.
+    /// If it follows before whoever looks has taken the last one. After that its buffer is given back.
     LostNow,
     /// Whenever it follows.
     Lost,
@@ -177,6 +177,25 @@ mod tests {
     }
 
     #[test]
+    fn one_that_comes_too_early_says_that_those_before_it_were_taken() {
+        let mut ring = Ring {
+            back: [4, 1, 3].into(),
+            ..waiting(0)
+        };
+        ring.came(1);
+        assert_eq!(ring.back, [3]);
+    }
+
+    #[test]
+    fn after_another_size_nothing_is_left_of_the_old_ones() {
+        let mut ring = waiting(0);
+        (1..=5).for_each(|number| ring.remove(number));
+        assert_eq!((&ring.here[..], ring.back.len()), (&[][..], 0));
+        (6..9).for_each(|number| ring.add(number));
+        assert_eq!(seen(&mut ring, 7, &[]), (false, Next::Comes));
+    }
+
+    #[test]
     fn it_learns_from_what_comes_how_they_are_taken() {
         let mut ring = waiting(0);
         assert_eq!(ring.next(), Next::Lost);
@@ -186,6 +205,12 @@ mod tests {
         let mut ring = waiting(ring.takes_all);
         assert_eq!(seen(&mut ring, 2, &[]), (true, Next::Comes));
         assert_eq!(waiting(ring.takes_all).next(), Next::Lost);
+        // More than enough counts no more.
+        for (known, came) in [(-ENOUGH, 2), (ENOUGH, 1)] {
+            let mut ring = waiting(known);
+            ring.came(came);
+            assert_eq!(ring.takes_all, known);
+        }
         // Whoever has seen it often does not believe a single one.
         let mut ring = waiting(-3);
         ring.came(1);
