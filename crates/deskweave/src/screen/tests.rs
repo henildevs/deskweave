@@ -39,6 +39,9 @@ struct Room {
     has_no_program: Cell<bool>,
     /// So long it takes until no other computer uses this one.
     holds_after: Cell<Duration>,
+    is_locked: Cell<bool>,
+    /// How often somebody wanted to know of the lock.
+    minds: Cell<u32>,
 }
 
 impl Desk for Rc<Room> {
@@ -58,6 +61,15 @@ impl Desk for Rc<Room> {
                 sleep(room.holds_after.get()).await;
             }
             room.held.set(on);
+        })
+    }
+    fn locked(&self) -> Boxed<()> {
+        self.minds.set(self.minds.get() + 1);
+        let room = Rc::clone(self);
+        task::boxed(async move {
+            while !room.is_locked.get() {
+                sleep(ms(10)).await;
+            }
         })
     }
 }
@@ -760,6 +772,51 @@ on_the_clock! {
             assert_eq!(t.why(), "broken", "{port} {key}");
         }
         assert!(t.programs.borrow().is_empty());
+    }
+}
+
+on_the_clock! {
+    async fn a_look_ends_with_the_lock_of_this_computer(t) {
+        // Locked while it asks, while it connects, and while it looks. After it, somebody can look again at once.
+        for (number, says) in [(1, None), (2, Some(vec![])), (3, Some(vec!["connected", "drawing"]))] {
+            t.screen.ask(LAPTOP, view()).expect("asks");
+            t.shows(json!({ "do": "asking", "number": number, "version": 1 })).await;
+            let mut program = None;
+            if let Some(says) = says {
+                t.shows(json!({ "do": "yes", "number": number, "port": 1741, "key": KEY })).await;
+                let mut view = t.program();
+                view.names_its_key().await;
+                for say in says {
+                    view.says(&format!(r#"{{"say":"{say}"}}"#)).await;
+                }
+                program = Some(view);
+            }
+            sleep(s(9)).await;
+            assert_ne!(t.stage(), "none");
+            t.sent();
+            t.room.is_locked.set(true);
+            sleep(ms(20)).await;
+            assert_eq!((t.sent(), t.why().as_str()), (vec![r#"end "locked_home""#.to_owned()], "locked_home"));
+            if let Some(mut view) = program {
+                while view.hears().await != json!({ "do": "stop" }) {}
+            }
+            t.room.is_locked.set(false);
+            sleep(s(2)).await;
+            assert_eq!((t.stage().as_str(), t.sent()), ("none", vec![]));
+        }
+        assert_eq!(t.room.minds.get(), 3, "once for each look");
+    }
+}
+
+on_the_clock! {
+    async fn who_is_seen_does_not_ask_for_the_lock_here(t) {
+        let _program = t.is_seen(1).await;
+        t.room.is_locked.set(true);
+        sleep(s(9)).await;
+        assert_eq!((t.stage().as_str(), t.room.minds.get()), ("on", 0));
+        t.sent();
+        t.looks(json!({ "do": "end", "number": 1, "why": "locked_home" })).await;
+        assert_eq!((t.sent(), t.why().as_str()), (vec![], "locked_home"));
     }
 }
 

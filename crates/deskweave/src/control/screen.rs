@@ -109,4 +109,8 @@ impl Desk for Here {
             let _ = (app, on);
         })
     }
+
+    fn locked(&self) -> Boxed<()> {
+        crate::task::boxed(crate::screen::locked())
+    }
 }
