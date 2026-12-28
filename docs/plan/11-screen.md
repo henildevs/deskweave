@@ -235,7 +235,7 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
   - The person can stop it at the sign of the desktop. That is our own Stop. It is told apart from a display that goes and from a portal or PipeWire that ends, which take nothing away.
   - **On GNOME a display that goes dark by itself ends the session**, because GNOME locks at that moment. On KDE it does not.
   - On GNOME every change of the displays ends it, another scale too, because the picture could be of something else then. A can press again at once. KDE says nothing about a change: another scale
-    counts from the next session on, and a display that is turned by 90 degrees meanwhile looks squeezed until then. One that is turned from the beginning we refuse, and say why.
+    counts from the next session on, and a display that gets another size meanwhile, or is turned by 90 degrees, looks squeezed until then, because KDE keeps the first size of the picture. That is for 11e. One that is turned from the beginning we refuse, and say why.
   - Both see a lock within 0.03 s. While GNOME moves its curtain, up to 0.3 s, pictures still come, but only of the curtain. While it is locked nobody can begin, also not with "Always".
 - **macOS already films while its second question is still open.** No picture leaves before it is answered; where no answer can be seen, the sign is there and says who looks.
 - The tests cannot reach: the way through System Settings, Retina, two real screens, a real graphics card, HDR, the lock on Windows 11, macOS 13 and 27. The owner tries what they have; the rest is
