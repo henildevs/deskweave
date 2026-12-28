@@ -16,7 +16,7 @@ use tokio::task::JoinHandle;
 use super::{Allowed, KvmCtl, KvmManager, lane};
 use crate::devices::{KvmEvent, Registry};
 use crate::identity::KvmConfig;
-pub(crate) use crate::task::wait_deadline;
+use crate::task::wait_deadline;
 
 /// How long turning something on waits for the backends. After it the status says "starting". Not longer: the dialog of
 /// the desktop is there by then, and the app says only after this what it is about.

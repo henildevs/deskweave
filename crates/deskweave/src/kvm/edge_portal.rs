@@ -35,11 +35,10 @@ use super::crossing::{desktop, entry_point, in_top_corner, outer_edges, position
 use super::lane::{EventKind, ScrollAxis};
 use super::receiver::{Edge, ScreenRect};
 use super::remote_desktop::Token;
-use super::service::wait_deadline;
 use super::wayland_capture::{Input, Told};
 use crate::dbus::{self, BUS_NAME, Problem};
 use crate::features::Reason;
-use crate::task::spawn;
+use crate::task::{spawn, wait_deadline};
 
 /// For all that the pointer waits for: giving the input back, and what the portal says about a
 /// capture that has begun already. After that the socket is dropped, and home has the input again.

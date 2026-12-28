@@ -782,7 +782,7 @@ pub async fn follow_changes(app: Rc<AppState>) {
                 // Somebody chose a place there, everybody is home again, or it is time for the next one.
                 tokio::select! {
                     () = placed.notified() => {}
-                    () = crate::kvm::service::wait_deadline(look_again) => {}
+                    () = crate::task::wait_deadline(look_again) => {}
                 }
                 look_again = follow_places(&app).await;
             }

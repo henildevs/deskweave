@@ -2423,6 +2423,8 @@ fn a_slow_file_does_not_come_after_a_cancel() {
     phone.offer_as(1, -1, one_of(2, "a"));
     finish(phone.accept(), b"1");
     wait_until("the first file", || computer.names() == ["a"]);
+    // It has its name a moment before it counts as here.
+    wait_until("its end", || computer.transfers()[0]["filesDone"] == 1);
     computer.cancel(&computer.transfers()[0]["id"]);
     thread::sleep(Duration::from_millis(5600));
     phone.offer_as(2, 1, one_of(2, "cloud"));

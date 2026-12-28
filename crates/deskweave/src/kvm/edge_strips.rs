@@ -45,10 +45,10 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_v1:
 use super::crossing::{PUSH_GAP, desktop, in_top_corner, outer_edges, outward, position};
 use super::lane::{EventKind, ScrollAxis};
 use super::receiver::{Edge, ScreenRect};
-use super::service::wait_deadline;
 use super::virtual_input::{in_memory, plain, scroll};
 use super::wayland_capture::{Input, Told};
 use super::wire::{Screens, flush, socket_of, step, sync, text};
+use crate::task::wait_deadline;
 
 const ANSWER: Duration = Duration::from_secs(3);
 /// So long the desktop may take to give us the keyboard, and to take all of it back.
