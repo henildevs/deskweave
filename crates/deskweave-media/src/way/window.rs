@@ -209,7 +209,7 @@ impl Window {
         let lasts = now.saturating_duration_since(self.round.begun);
         // With nothing in it, a round has no rate and no share.
         let is_empty = self.round.time.is_zero() || self.round.got + self.round.lost == 0;
-        if lasts >= ROUND.max(Duration::from_secs_f64(usual)) && !is_empty {
+        if lasts >= ROUND.max(Duration::from_secs_f64(usual.min(LONGEST_WAY))) && !is_empty {
             self.decide(now);
             self.round = Round::new(now);
         }

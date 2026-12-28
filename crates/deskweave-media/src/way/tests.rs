@@ -168,3 +168,26 @@ fn a_marked_packet_counts_as_a_lost_one() {
     let (none, many) = (ends_with(0), ends_with(8));
     assert!(many < none / 2, "{many} and {none} bytes");
 }
+
+/// While only the pointer moves, one of 50 small packets is lost by chance. That is 2 of 100 bytes, not 28.
+#[test]
+fn a_small_lost_packet_counts_as_small() {
+    let begin = Instant::now();
+    let mut asks = Asks(Window::new(begin));
+    let before = asks.0.bytes(begin);
+    for number in 0..30_000 {
+        let now = begin + Duration::from_millis(8) * number;
+        asks.on_sent(now, 60, number.into());
+        if number % 50 == 0 {
+            asks.on_congestion_event(now, now, false, 60);
+        }
+        asks.on_end_acks(
+            now + Duration::from_millis(5),
+            0,
+            false,
+            Some(number.into()),
+        );
+    }
+    let after = asks.0.bytes(begin + Duration::from_secs(240));
+    assert!(after > before / 2, "{after} of {before} bytes");
+}

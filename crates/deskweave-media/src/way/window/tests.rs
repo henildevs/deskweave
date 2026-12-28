@@ -282,16 +282,29 @@ fn a_way_that_gets_100_ms_longer_and_short_again() {
 
 #[test]
 fn a_clock_that_stood_still() {
-    let mut run = Run::new(LINE);
-    run.lasts(5_000 * MS).is_sound();
-    // Everything under way arrives while the program stands.
-    for time in [2_000, 8_000] {
-        run.now += time * MS;
-        run.lasts(1_000 * MS).is_sound();
+    let short = Line {
+        rate: 20.0,
+        way: 20.0,
+        place: 49_000.0,
+        ..LINE
+    };
+    for line in [LINE, short] {
+        let mut run = Run::new(line);
+        run.lasts(5_000 * MS).is_sound();
+        // Everything under way arrives while the program stands.
+        for time in [60_000, 8_000, 2_000] {
+            run.now += time * MS;
+            run.lasts(2_000 * MS).is_sound();
+            // Or only one was, so this is all that we know of the way.
+            run.now += 500 * MS;
+            run.arrives();
+            run.send();
+            run.now += time * MS;
+            run.lasts(2_000 * MS).is_sound();
+        }
     }
 }
 
-/// Little can wait there, so losses alone tell that it is too much.
 #[test]
 fn a_short_queue_is_not_kept_full() {
     for (rate, place) in [(20.0, 49_000.0), (50.0, 119_000.0)] {
@@ -427,5 +440,27 @@ fn a_break_with_a_full_window_does_not_hold_back_signs_of_life() {
         assert_eq!(fill(now + 100 * MS), 0);
         now += 1_000 * MS;
         assert_eq!(fill(now), 1);
+    }
+}
+
+/// Little arrived, but as quickly as ever: that says nothing about the line. Only when it also takes longer is it full.
+#[test]
+fn the_rate_falls_only_while_something_waits() {
+    for (took, falls) in [(20, false), (200, true)] {
+        let mut now = Instant::now();
+        let mut window = Window::new(now);
+        for number in 0..20 {
+            window.sent(now, number, PACKET);
+            now += 20 * MS;
+            window.arrived(now, 0, Some(number));
+        }
+        let before = window.rate;
+        for number in 20..40 {
+            let room = window.bytes(now).saturating_sub(window.under_way);
+            window.sent(now, number, room.max(PACKET));
+            now += took * MS;
+            window.arrived(now, window.under_way - PACKET, Some(number));
+        }
+        assert_eq!(window.rate < before, falls, "after {took} ms");
     }
 }
