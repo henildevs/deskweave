@@ -260,12 +260,16 @@ fn see_nothing(mut view: View, mut file: File) {
 
 /// Some places of each picture, all over it.
 fn check(picture: &Picture, number: u32) {
+    let moves = std::env::var("MADE_UP");
+    let is = |name| moves.as_deref() == Ok(name);
+    // A real screen.
+    if is("any") {
+        return;
+    }
     assert_eq!(
         (picture.width, picture.height),
         (WIDTH as u16, HEIGHT as u16)
     );
-    let moves = std::env::var("MADE_UP");
-    let is = |name| moves.as_deref() == Ok(name);
     let (is_scrolling, is_film) = (is("scrolling"), is("film"));
     let rows = if is_scrolling { scrolled(number) } else { 0 };
     if !is_scrolling && !is_film {

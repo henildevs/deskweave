@@ -577,6 +577,37 @@ async fn the_view_draws_all_that_comes() {
     view.is_gone_within(SECOND).await;
 }
 
+/// This Mac itself. macOS says nothing any more some 10 to 20 s after the last change, and that is no end. That its own
+/// program for this died it says only to the main thread of ours.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_still_screen_stays_until_the_program_of_macos_dies() {
+    if std::env::var("DESKWEAVE_TEST_SCREEN").as_deref() != Ok("macos") {
+        println!("a still screen: skipped (requires DESKWEAVE_TEST_SCREEN=macos)");
+        return;
+    }
+    let folder = tempfile::tempdir().expect("a folder");
+    let mut show = End::new(Role::Show, "", &folder).await;
+    let mut view = End::new(Role::View, "any", &folder).await;
+    let port = view.port;
+    introduce(&mut show, &mut view, port).await;
+    are_connected(&mut show, &mut view).await;
+    view.sees("a picture", 20 * SECOND, |seen| {
+        seen.iter().any(|line| number(line).is_some())
+    })
+    .await;
+    tokio::time::sleep(40 * SECOND).await;
+    if !matches!(show.process.try_wait(), Ok(None)) {
+        panic!("it ended by itself: {}", show.ends().await);
+    }
+    let killed = std::process::Command::new("killall")
+        .args(["-9", "replayd"])
+        .status();
+    assert!(killed.expect("killall").success());
+    let ended = timeout(5 * SECOND, show.ends()).await;
+    assert_eq!(ended.as_deref(), Ok("broken"));
+}
+
 /// The real view, for a desktop in a container: `WORDS` is a file with the words, `LASTS` a time in seconds. Without them
 /// it shows itself only for a moment. With an empty `MADE_UP` it shows the display `SHOWN`.
 #[tokio::test]
