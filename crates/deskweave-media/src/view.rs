@@ -5,6 +5,8 @@
 //! takes no more pictures.
 
 mod face;
+#[cfg(target_os = "linux")]
+mod pointers;
 
 use std::num::NonZeroU32;
 use std::rc::Rc;
@@ -86,6 +88,9 @@ fn run(view: &mut View) -> Result<(), End> {
         is_seen: true,
         is_title_bar: false,
         is_x11: false,
+        #[cfg(target_os = "linux")]
+        pointers: Vec::new(),
+        icon: CursorIcon::Default,
         bar_until: None,
         look_at: None,
         hand: Hand::default(),
@@ -138,6 +143,10 @@ struct App {
     /// The desktop gives none, so our bar moves and closes the view, and its edges change the size.
     is_title_bar: bool,
     is_x11: bool,
+    /// Read before the fence, where the desktop does not draw them itself.
+    #[cfg(target_os = "linux")]
+    pointers: Vec<(CursorIcon, winit::window::CustomCursor)>,
+    icon: CursorIcon,
     /// In full screen.
     bar_until: Option<Instant>,
     /// When to find out whether anybody can see it.
@@ -433,9 +442,20 @@ impl App {
             None if hover.is_some() => CursorIcon::Pointer,
             None => CursorIcon::Default,
         };
-        if let Some(window) = self.window() {
-            window.set_cursor(icon);
+        if std::mem::replace(&mut self.icon, icon) != icon {
+            self.show_pointer();
         }
+    }
+
+    fn show_pointer(&self) {
+        let Some(window) = self.window() else {
+            return;
+        };
+        #[cfg(target_os = "linux")]
+        if let Some((_, own)) = self.pointers.iter().find(|(icon, _)| *icon == self.icon) {
+            return window.set_cursor(own.clone());
+        }
+        window.set_cursor(self.icon);
     }
 
     fn edge(&self) -> Option<ResizeDirection> {
@@ -565,13 +585,19 @@ impl ApplicationHandler<News> for App {
         events.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 
-    fn user_event(&mut self, _: &ActiveEventLoop, new: News) {
+    #[cfg_attr(not(target_os = "linux"), expect(unused_variables))]
+    fn user_event(&mut self, events: &ActiveEventLoop, new: News) {
         if self.is_over {
             return;
         }
         match new {
             // Everything is open, and now comes what somebody else has made.
             News::Connected => {
+                #[cfg(target_os = "linux")]
+                if is_wayland(events) {
+                    self.pointers = pointers::load(events, self.scale());
+                    self.show_pointer();
+                }
                 if let Err(end) = process::fence() {
                     self.end(end);
                 }
