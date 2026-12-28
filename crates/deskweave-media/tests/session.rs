@@ -423,7 +423,7 @@ async fn a_strange_word_ends_the_session() {
     for words in [json!("close"), json!({ "close": 5 })] {
         let seen = Some(folder.path().join("seen"));
         let mut view = End::begin(Role::View, "typing", seen, None, 1.0, words).await;
-        assert_eq!(view.ends().await, "broken");
+        assert_eq!(view.ends().await, "no_view");
         view.is_gone_within(SECOND).await;
     }
 }

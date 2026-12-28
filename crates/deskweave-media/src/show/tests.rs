@@ -180,7 +180,7 @@ async fn a_hidden_view_gets_nothing() {
         assert_eq!(TAKEN.load(Ordering::Relaxed), before);
         let _ = connection.closed().await;
     };
-    assert_eq!(against(busy, view).await, End::Closed);
+    assert_eq!(against(busy, view).await, End::Hidden);
     let took = hidden.get().elapsed();
     assert!((29..33).contains(&took.as_secs()), "{took:?}");
 }
@@ -286,7 +286,7 @@ async fn a_view_that_is_hidden_from_the_beginning_gets_one_picture() {
         let _ = connection.closed().await;
     };
     let line = tempfile::tempfile().expect("a file");
-    assert_eq!(seen_by(false, line, open, view).await, End::Closed);
+    assert_eq!(seen_by(false, line, open, view).await, End::Hidden);
     let took = since.elapsed();
     assert!((32..36).contains(&took.as_secs()), "{took:?}");
     assert_eq!(HERE.load(Ordering::Relaxed), 1);

@@ -2,6 +2,8 @@
 
 use deskweave_core::screen_line::{Word, base64};
 
+use std::sync::LazyLock;
+
 use super::*;
 
 const WIDTH: i32 = 600;
@@ -19,7 +21,7 @@ fn words() -> Words {
         .collect()
 }
 
-fn face() -> Face {
+pub fn face() -> Face {
     Face::new("coral", 1.0, &words()).expect("it is good")
 }
 
@@ -43,9 +45,20 @@ fn picture(width: u16, height: u16) -> Picture {
     }
 }
 
+fn all_of(scene: &Scene) -> Area {
+    Area {
+        x: 0,
+        y: 0,
+        width: scene.width,
+        height: scene.height,
+    }
+}
+
 fn drawn(scene: &Scene, picture: Option<&Picture>) -> impl Fn(i32, i32) -> u32 + use<> {
     let mut dots = vec![0xffff_ffff; (scene.width * scene.height) as usize];
-    face().draw(scene, picture, &mut dots);
+    // Making one takes longer than drawing with it.
+    static FACE: LazyLock<Face> = LazyLock::new(face);
+    FACE.draw(scene, picture, &mut dots, all_of(scene));
     let width = scene.width;
     move |x, y| dots[(y * width + x) as usize]
 }
@@ -195,20 +208,20 @@ fn no_size_is_too_small() {
 fn a_strange_first_line_is_refused() {
     let new = |scale, words: &Words| Face::new("coral", scale, words).err();
     for scale in [0.0, -1.0, 100.0, f64::NAN, f64::INFINITY] {
-        assert_eq!(new(scale, &words()), Some(End::Broken));
+        assert_eq!(new(scale, &words()), Some(End::NoView));
     }
     // The service hands the words on without a look at them.
     let whole = words();
     let wrong = |change: fn(&mut Words)| {
         let mut words = whole.clone();
         change(&mut words);
-        assert_eq!(new(1.0, &words), Some(End::Broken));
+        assert_eq!(new(1.0, &words), Some(End::NoView));
     };
     fn close(words: &mut Words) -> &mut Word {
         words.get_mut("close").expect("it is there")
     }
     wrong(|w| drop(w.remove("close")));
-    wrong(|w| drop(w.insert("more".to_owned(), w["close"].clone())));
+    wrong(|w| drop(w.insert("other".to_owned(), w["close"].clone())));
     wrong(|w| close(w).width = 0);
     wrong(|w| close(w).width += 2);
     wrong(|w| close(w).height = 0);
@@ -245,7 +258,7 @@ fn words_that_are_too_long_stay_inside() {
             focus: Some(Button::Close),
             ..scene()
         };
-        face.draw(&scene, Some(&picture(300, 300)), &mut dots);
+        face.draw(&scene, Some(&picture(300, 300)), &mut dots, all_of(&scene));
     }
 }
 
@@ -255,20 +268,21 @@ fn the_other_pointer_lies_on_the_picture_and_nowhere_else() {
     white.pixels.fill(0xff_ffff);
     let mut scene = scene();
     // Black, half black, nothing, and more colour than there can be.
-    scene.shape = Some(Shape {
+    scene.shape = Some(Rc::new(Shape {
         width: 2,
         height: 2,
         hot_x: 1,
         hot_y: 1,
         pixels: vec![0xff00_0000, 0x8000_0000, 0, 0x00ff_00ff],
-    });
+    }));
     let (left, top) = (250, 48 + 150);
     scene.pointer = Some((11, 21));
     let at = drawn(&scene, Some(&white));
     let seen = [(10, 20), (11, 20), (10, 21), (11, 21)].map(|(x, y)| at(left + x, top + y));
     assert_eq!(seen, [0, 0x7f_7f7f, 0xff_ffff, 0xff_ffff]);
     // At each edge it is cut off, and far away it is not there.
-    scene.shape.as_mut().expect("it is there").pixels = vec![0xff00_0000; 4];
+    let shape = scene.shape.as_mut().and_then(Rc::get_mut);
+    shape.expect("it is there").pixels = vec![0xff00_0000; 4];
     for (x, y) in [
         (0, 0),
         (99, 51),
@@ -326,7 +340,7 @@ fn the_other_pointer_never_leaves_the_picture() {
                         let scene = Scene {
                             from,
                             pointer: Some(at),
-                            shape: Some(shape),
+                            shape: Some(Rc::new(shape)),
                             width,
                             height,
                             ..scene()
@@ -345,4 +359,245 @@ fn the_other_pointer_never_leaves_the_picture() {
         }
     }
     assert!(seen > 10_000, "{seen}");
+}
+
+/// Always the same numbers, in no order.
+pub struct Dice(pub u32);
+
+impl Dice {
+    pub fn below(&mut self, most: i32) -> i32 {
+        self.0 = self.0.wrapping_mul(0x9e37_79b1).wrapping_add(0x7f4a_7c15);
+        ((self.0 >> 8) % most as u32) as i32
+    }
+
+    pub fn one<T: Copy>(&mut self, of: &[T]) -> T {
+        of[self.below(of.len() as i32) as usize]
+    }
+}
+
+/// Another scene, as the next moment could have it.
+fn next(scene: &mut Scene, dice: &mut Dice) {
+    match dice.below(12) {
+        0 => scene.hover = dice.one(&[None, Some(Button::Close), Some(Button::Size)]),
+        1 => scene.focus = dice.one(&[None, Some(Button::Close), Some(Button::Size)]),
+        2 => scene.has_bar = !scene.is_full || dice.below(2) == 0,
+        3 => scene.says = dice.one(&["", "looking", "slow", "not_here"]),
+        4 => scene.card = dice.one(&[None, None, None, Some("silent")]),
+        5 => scene.is_large = !scene.is_large,
+        6 => scene.is_one = !scene.is_one,
+        7 if dice.below(4) == 0 => {
+            scene.is_full = !scene.is_full;
+            scene.has_bar = true;
+        }
+        8 => {
+            let side = dice.one(&[1, 5, 24]);
+            scene.shape = Some(Rc::new(Shape {
+                width: side,
+                height: side,
+                hot_x: side / 2,
+                hot_y: 0,
+                pixels: vec![0x8040_2010; usize::from(side).pow(2)],
+            }));
+        }
+        9 => scene.from = (dice.below(300), dice.below(300)),
+        _ => {
+            let place = |most, dice: &mut Dice| dice.below(most) as u16;
+            let at = (place(720, dice), place(520, dice));
+            scene.pointer = dice.one(&[Some(at), Some(at), Some(at), None]);
+        }
+    }
+}
+
+/// The view draws only what is new, and it looks as if all of it were drawn each time. Not longer: other tests beside it
+/// count what a slow computer does in some seconds.
+#[test]
+fn a_part_that_changes_is_never_forgotten() {
+    let face = face();
+    for (seed, size) in [(1, (100, 60)), (2, (600, 352)), (3, (700, 500))] {
+        let mut dice = Dice(seed);
+        let mut picture = picture(size.0, size.1);
+        let mut scene = scene();
+        let mut dots = vec![0; (WIDTH * HEIGHT) as usize];
+        face.draw(&scene, Some(&picture), &mut dots, all_of(&scene));
+        let (mut parts, mut wholes) = (0, 0);
+        for turn in 0..100 {
+            let old = scene.clone();
+            next(&mut scene, &mut dice);
+            let (width, height) = (picture.width, picture.height);
+            let size = Some((width, height));
+            let mut areas = face.changed((&old, size), &scene, Some(&picture));
+            if dice.below(3) == 0 {
+                // A tile of the picture is new.
+                let (x, y) = (dice.below(width.into()), dice.below(50));
+                let width = i32::from(picture.width);
+                let part = Area {
+                    x,
+                    y,
+                    width: (width - x).min(64),
+                    height: 9,
+                };
+                for y in y..y + 9 {
+                    let start = (y * width + x) as usize;
+                    picture.pixels[start..start + part.width as usize].fill(turn);
+                }
+                if let Some(areas) = &mut areas {
+                    areas.push(face.on_view(&scene, &picture, part));
+                }
+            }
+            match areas {
+                Some(areas) => {
+                    parts += 1;
+                    for area in areas {
+                        face.draw(&scene, Some(&picture), &mut dots, area);
+                    }
+                }
+                None => {
+                    wholes += 1;
+                    face.draw(&scene, Some(&picture), &mut dots, all_of(&scene));
+                }
+            }
+            let should = drawn(&scene, Some(&picture));
+            let wrong = (0..WIDTH * HEIGHT).find(|at| {
+                let (x, y) = (at % WIDTH, at / WIDTH);
+                dots[*at as usize] != should(x, y)
+            });
+            assert_eq!(wrong, None, "turn {turn} with {seed}");
+        }
+        assert!(parts > 2 * wholes, "{parts} parts, {wholes} wholes");
+    }
+}
+
+#[test]
+fn nothing_outside_of_the_area_is_touched() {
+    const NOT_OURS: u32 = 0xdead_beef;
+    let (face, picture) = (face(), picture(700, 500));
+    let mut dice = Dice(7);
+    let mut scene = scene();
+    scene.card = Some("silent");
+    scene.is_large = true;
+    for _ in 0..200 {
+        next(&mut scene, &mut dice);
+        let (x, y) = (dice.below(WIDTH + 40) - 20, dice.below(HEIGHT + 40) - 20);
+        let area = Area {
+            x,
+            y,
+            width: dice.below(90),
+            height: dice.below(90),
+        };
+        let mut dots = vec![NOT_OURS; (WIDTH * HEIGHT) as usize];
+        face.draw(&scene, Some(&picture), &mut dots, area);
+        for (at, dot) in (0..).zip(&dots) {
+            let is_in = area.has((at % WIDTH, at / WIDTH));
+            assert_eq!(*dot != NOT_OURS, is_in, "{area:?} {at}");
+        }
+    }
+}
+
+/// Letters of 7 dots with 3 between them.
+fn lettered() -> Words {
+    let row = |width: u32| {
+        let ink = |x: u32| if x % 10 < 7 { 0xf } else { 0 };
+        let bytes = (0..width.div_ceil(2)).map(move |two| ink(two * 2) << 4 | ink(two * 2 + 1));
+        bytes.collect::<Vec<u8>>()
+    };
+    let word = |name: &&str| {
+        let width = match *name {
+            "name" => 200,
+            "slow" => 300,
+            "more" => 7,
+            _ => 40,
+        };
+        let word = Word {
+            width,
+            height: 12,
+            dots: base64(&row(width).repeat(12)),
+        };
+        ((*name).to_owned(), word)
+    };
+    WORDS.iter().map(word).collect()
+}
+
+#[test]
+fn a_sentence_without_room_ends_after_a_letter() {
+    let face = Face::new("coral", 1.0, &lettered()).expect("it is good");
+    let (mut seen, ground) = (Vec::new(), 0xea_7f5f);
+    for width in 240..900 {
+        let scene = Scene {
+            width,
+            height: 60,
+            has_bar: true,
+            says: "slow",
+            ..Scene::default()
+        };
+        let mut dots = vec![0; (width * 60) as usize];
+        face.draw(&scene, None, &mut dots, all_of(&scene));
+        let end = face.button(&scene, Button::FullScreen).x;
+        let row = &dots[(24 * width) as usize..][..end as usize];
+        let runs: Vec<usize> = row
+            .split(|dot| *dot == ground)
+            .map(<[u32]>::len)
+            .filter(|run| *run > 0)
+            .collect();
+        // One letter and three dots say nothing: either there are more of them, or none.
+        let (mut count, mut gap) = (0, 0);
+        for dot in row.iter().chain(&[ground; 20]) {
+            gap = if *dot == ground { gap + 1 } else { 0 };
+            count += i32::from(gap == 1);
+            if gap == 8 {
+                assert!(count <= 1 || count > 4, "{width}: {runs:?}");
+                count = 0;
+            }
+        }
+        // Each letter is whole, and there is air before the button.
+        assert!(runs.iter().all(|run| *run == 7), "{width}: {runs:?}");
+        assert!(row[end as usize - 8..].iter().all(|dot| *dot == ground));
+        seen.push(runs.len());
+    }
+    assert_eq!(seen.last(), Some(&(20 + 30)), "all of it, if it has room");
+    assert!(seen[0] >= 3, "the name is there in the smallest one");
+}
+
+#[test]
+fn there_is_a_third_button_only_if_there_is_a_choice() {
+    let (face, mut scene) = (face(), scene());
+    let place = {
+        let area = face.button(&scene, Button::Size);
+        (area.x + 23, area.y + 16)
+    };
+    assert_eq!(face.hit(&scene, place), None);
+    scene.is_large = true;
+    assert_eq!(face.hit(&scene, place), Some(Button::Size));
+    // The plus gets a minus.
+    let sign = |scene: &Scene| {
+        let at = drawn(scene, None);
+        let area = face.button(scene, Button::Size);
+        let dots = (0..32 * 46).map(|n| at(area.x + n % 46, area.y + n / 46));
+        dots.collect::<Vec<_>>()
+    };
+    let plus = sign(&scene);
+    scene.is_one = true;
+    let minus = sign(&scene);
+    // At the left edge, in the middle, there is nothing of a sign.
+    let ink = |dots: &[u32]| dots.iter().filter(|dot| **dot != dots[16 * 46 + 2]).count();
+    assert!(ink(&plus) > ink(&minus) + 3 && ink(&minus) > 40);
+}
+
+/// The view goes to a screen with another scale. The app has made the words only once.
+#[test]
+fn another_scale_changes_all_of_it() {
+    let mut face = Face::new("coral", 1.0, &lettered()).expect("it is good");
+    let before = face.button(&scene(), Button::Close);
+    for scale in [1.25, 1.5, 2.0, 1.0] {
+        face.set_scale(scale);
+        assert_eq!(face.bar(), (48.0 * scale).round() as i32);
+        let now = face.button(&scene(), Button::Close);
+        let should = f64::from(before.width) * scale;
+        assert!((f64::from(now.width) - should).abs() <= 2.0, "{scale}");
+    }
+    assert_eq!(face.button(&scene(), Button::Close), before);
+    // Back again, it is as sharp as it was.
+    let mut dots = vec![0; (WIDTH * HEIGHT) as usize];
+    face.draw(&scene(), None, &mut dots, all_of(&scene()));
+    let row = &dots[(24 * WIDTH) as usize..][..200];
+    assert!(row.iter().all(|dot| [0xea_7f5f, 0x2b_0c04].contains(dot)));
 }

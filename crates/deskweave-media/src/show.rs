@@ -372,7 +372,7 @@ async fn hear(
                 Ok(said) => break said,
                 // The time counts from the first picture, if that came later.
                 Err(_) => match shared.lock().first {
-                    Some(first) if first.elapsed() >= HIDDEN => return End::Closed,
+                    Some(first) if first.elapsed() >= HIDDEN => return End::Hidden,
                     first => {
                         until = (first.unwrap_or_else(Instant::now) + HIDDEN).into();
                     }

@@ -13,7 +13,7 @@ import time
 from desktop_test import DIR, Daemon, check, comes, lines, log, pair, start, wait
 from screen_test import draws
 
-WORDS = ["name", "looking", "close", "silent", "slow", "weak", "desktop_asks", "waiting", "not_here", "screen_off"]
+WORDS = ["name", "more", "looking", "close", "silent", "slow", "weak", "desktop_asks", "waiting", "not_here", "screen_off"]
 PINK = bytes([0x80, 0, 0xff])  # that of the rectangle
 
 
