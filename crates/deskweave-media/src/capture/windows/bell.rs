@@ -133,6 +133,7 @@ impl Bell {
         }
     }
 
+    #[cfg(test)]
     pub fn is_there(&self) -> bool {
         self.source.is_some()
     }
