@@ -27,6 +27,11 @@ const GOOD_TIME: Duration = Duration::from_millis(250);
 const SOFT_FOR: Duration = Duration::from_secs(1);
 /// and then for at least so long.
 const SAID_FOR: Duration = Duration::from_secs(2);
+/// For so long after anything new, as somebody may be typing, only one part that makes something sharp is under way. So the
+/// next letter waits for that one at most.
+const LATELY: Duration = Duration::from_secs(1);
+/// How often it is looked whether that part has arrived.
+const LOOK: Duration = Duration::from_millis(5);
 
 /// What takes the pictures. Its calls block, in a thread of their own.
 pub trait Source {
@@ -240,6 +245,7 @@ fn take_pictures(
     // How long the way held up this picture, and whether that was too long, for this one or for one before it.
     let mut held = Duration::ZERO;
     let mut is_slow = false;
+    let mut newest = Instant::now();
     loop {
         if coder.is_free() {
             shared.room(true);
@@ -257,10 +263,14 @@ fn take_pictures(
             };
             // Meanwhile somebody may have hidden the view.
             let (room, _) = shared.room(true);
+            if new.is_some() {
+                newest = Instant::now();
+            }
             match new {
                 None => {
-                    // Anything new comes before it.
-                    if let Some(part) = coder.sharpen(Instant::now(), room) {
+                    if newest.elapsed() < LATELY && !shared.lock().0.is_idle() {
+                        thread::sleep(LOOK);
+                    } else if let Some(part) = coder.sharpen(Instant::now(), room) {
                         send_part(part)?;
                     }
                     continue;
