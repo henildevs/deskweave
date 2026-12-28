@@ -231,8 +231,8 @@ fn a_strange_first_line_is_refused() {
 fn words_that_are_too_long_stay_inside() {
     let large = Word {
         width: 2000,
-        height: 200,
-        dots: base64(&vec![0xff; 1000 * 200]),
+        height: 220,
+        dots: base64(&vec![0xff; 1000 * 220]),
     };
     let words = WORDS.iter().map(|name| ((*name).to_owned(), large.clone()));
     let face = Face::new("coral", 8.0, &words.collect()).expect("it is allowed");

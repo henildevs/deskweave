@@ -9,7 +9,7 @@ use std::{cell::RefCell, collections::HashMap};
 const CARDS: [&str; 4] = ["silent", "desktop_asks", "waiting", "screen_off"];
 /// The most that a sentence takes on a screen at 100 %: two large lines and two small ones, or one line of the bar.
 /// So it has room in a picture up to 200 %.
-const ROOM: [f32; 2] = [1000.0, 100.0];
+const ROOM: [f32; 2] = [1000.0, 108.0];
 /// How wide the large line of a card gets.
 const MOST: f32 = 300.0;
 

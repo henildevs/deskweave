@@ -94,6 +94,7 @@ fn looks(home: &Path) {
     });
     let told = fs::read_to_string(home.join("media.log")).expect("it was started");
     assert!(told.contains(r#""dark":true"#), "{told}");
+    assert!(told.contains(r#""scale":1.5"#), "{told}");
     tell("looks", "");
     until("it is over, and it says so", |d| {
         d.all["screen"]["now"].is_null() && d.known().ended.is_some()
