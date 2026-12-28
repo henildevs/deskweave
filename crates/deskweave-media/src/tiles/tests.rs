@@ -191,7 +191,7 @@ impl Both {
         }
         let mut drawn = None;
         for part in parts {
-            assert_eq!(part_number(&part.bytes), Some(part.number));
+            assert_eq!(part_numbers(&part.bytes), Some((part.number, part.picture)));
             assert_eq!(drawn, None, "all parts are needed");
             drawn = self.decoder.take(self.now, part.bytes).expect("good parts");
         }
