@@ -418,6 +418,15 @@ fn every_change_arrives_exactly() {
     assert!(!screen.all, "it began anew without a reason");
 }
 
+/// A machine that stops for a moment looks like a Windows that sends no pictures. That is another test.
+fn after_a_stop(screen: &mut Windows) {
+    if std::mem::take(&mut screen.silences) > 0
+        && let Some(bell) = &mut screen.film.bell
+    {
+        bell.try_again = Instant::now();
+    }
+}
+
 /// Drawn at any time, and then a rest: no other picture comes that would bring what was left out.
 #[test]
 fn the_last_change_before_a_rest_arrives() {
@@ -449,6 +458,7 @@ fn the_last_change_before_a_rest_arrives() {
         }
         took.push(both.until_exact(&mut screen, "a change before a rest").1);
         sleep(ms((turn * 13 % 61) as u64));
+        after_a_stop(&mut screen);
     }
     println!("before a rest, median and worst: {:?}", median(took));
     if let Some(bell) = &screen.film.bell {
@@ -528,12 +538,7 @@ fn a_rest_after_large_changes_brings_the_bell_back() {
             canvas.fill(5, 5, 9, 9, |x, y| (x * y + turn) as u32);
             both.until_exact(screen, "small");
             sleep(ms(30));
-            // A machine that stops for a moment looks like a Windows that sends no pictures. That is another test.
-            if std::mem::take(&mut screen.silences) > 0
-                && let Some(bell) = &mut screen.film.bell
-            {
-                bell.try_again = Instant::now();
-            }
+            after_a_stop(screen);
             n = if has_bell(screen) { n + 1 } else { 0 };
         }
         println!("it is there after {:?}", begin.elapsed());

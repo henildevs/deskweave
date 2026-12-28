@@ -777,7 +777,7 @@ impl Screen {
                 drop((self.registry.borrow_mut().trust).set_token(&session.device, token));
             }
             (FromMedia::Compares, _) if session.shows => {
-                info!("screen: Windows sends a picture only for a change, so each one is compared");
+                info!("screen: no picture came from Windows for a while, so each one is compared");
             }
             (FromMedia::Drawing, Stage::On { .. }) => {
                 let (asks, drawn) = (false, true);

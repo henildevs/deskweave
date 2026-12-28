@@ -28,7 +28,7 @@ use super::{Answer, MANY, not_ours};
 /// of a picture.
 const NEAR: i64 = 500_000;
 /// What it says can come later than the picture. That does no harm where the next picture comes by itself, 20 ms later. If
-/// none comes for so long, this Windows makes one only when something changed.
+/// none comes for so long, this Windows makes one only when something changed, or the computer is very busy.
 pub const SILENCE: Duration = Duration::from_millis(300);
 /// So long the capture does without a bell then.
 const GIVEN_UP: Duration = Duration::from_secs(60);
