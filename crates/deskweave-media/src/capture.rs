@@ -6,6 +6,8 @@
 mod memory;
 #[cfg(target_os = "linux")]
 pub mod wayland;
+#[cfg(windows)]
+pub mod windows;
 #[cfg(target_os = "linux")]
 pub mod x11;
 
@@ -23,9 +25,22 @@ pub const LARGEST_POINTER: u16 = 384;
 #[derive(Debug)]
 pub struct NotThere(pub String);
 
+/// Why there is no capture.
+#[cfg(windows)]
+#[derive(Debug)]
+pub enum NotOpen {
+    /// The screen is locked.
+    Locked,
+    /// The text is for the log.
+    NotThere(String),
+}
+
 /// The capture is over.
 #[derive(Debug)]
 pub enum End {
+    /// The screen was locked, or the person there went away from this desktop in another way.
+    #[cfg(windows)]
+    Locked,
     /// The display that is shown was taken away.
     Gone,
     /// The connection ended. The text is for the log.
@@ -119,6 +134,10 @@ impl AsFd for Screen {
         }
     }
 }
+
+/// The main display of Windows.
+#[cfg(windows)]
+pub use windows::Windows as Screen;
 
 /// The pointer's picture, with every second, third, ... pixel if it is too large.
 #[cfg(target_os = "linux")]

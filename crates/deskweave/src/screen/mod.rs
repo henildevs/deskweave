@@ -62,6 +62,8 @@ const LONGEST_REST: Duration = Duration::from_secs(3600);
 const AFTER_END: Duration = Duration::from_secs(5);
 /// Nobody said no, so whoever was away is asked again soon.
 const LONGEST_AFTER_END: Duration = Duration::from_secs(300);
+/// Nothing is started so long after this screen was locked: with "Always" the other computer needs nobody to ask again.
+const AFTER_LOCK: Duration = Duration::from_secs(2);
 /// Both a key of P-256 with its frame and one for the curves of tomorrow fit.
 const MAX_KEY: usize = 200;
 /// The program for `Role::Show` or `Role::View` does not start.
@@ -164,6 +166,8 @@ struct State {
     /// The newest attempt of each device on its link.
     heard: FewMap<String, u64>,
     rests: FewMap<String, Rest>,
+    /// When a look last ended because this screen is locked.
+    locked: Option<Instant>,
     /// Of the newest program.
     program: Option<JoinHandle<()>>,
     /// The service stops, and begins nothing.
@@ -543,6 +547,9 @@ impl Screen {
         if state.stops {
             return no("busy", None);
         }
+        if (state.locked).is_some_and(|at| at.elapsed() < AFTER_LOCK) {
+            return no("locked", None);
+        }
         if let Some(now) = &state.now {
             // Both asked at the same moment. The other one decides in the same way.
             if now.stage != Stage::Asked || now.device != device {
@@ -915,6 +922,10 @@ impl Screen {
             why: why.to_owned(),
             again: None,
         });
+        // Either end may say it first. It counts only if somebody has said yes: else every computer that asks could say it.
+        if session.shows && session.media.is_some() && why == "locked" {
+            state.locked = Some(Instant::now());
+        }
         if session.shows {
             self.let_go();
         }
