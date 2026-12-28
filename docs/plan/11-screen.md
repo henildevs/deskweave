@@ -245,7 +245,7 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
 
 On Wayland `winit` says none of it, so there are two signs:
 1. A desktop names the displays that the view is on. Named one before, and none now: the view is hidden, also if a drawing is still answered. It ends 30 to 34 s after
-somebody has hidden it (GNOME 46 and 51, 48 times). While it is on none we look once a second whether it is back, and then the time starts anew.
+somebody has hidden it (GNOME 46 and 51, 48 times); one that stands still and is not in use can take up to 40 s. While it is on none we look once a second whether it is back, and then the time starts anew.
 2. In every other case the answers decide: a desktop answers a drawing when it shows it. Without an answer for 3 s the view is hidden, and at rest one dot is shown again every
 10 s to ask. It ends after 33 to 44 s (KDE Plasma 6.8, sway 1.9). A desktop that names no display at all is treated like this, too. KDE answers also for a view that is covered.
 
