@@ -59,7 +59,7 @@ type Place = Option<(u16, u16)>;
 
 impl Newest {
     /// Whether the view has to hear of it: it took all that was there before.
-    fn put(&self, new: Pointer) -> bool {
+    pub fn put(&self, new: Pointer) -> bool {
         let mut now = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let is_first = now.0.is_none() && now.1.is_none();
         match new {

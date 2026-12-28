@@ -1,0 +1,299 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The whole view but the desktop, with pictures through the real coder and a made-up clock. After each of many random
+//! steps every dot has to be the one that a view shows which draws all of it.
+
+use std::collections::VecDeque;
+
+use tokio::sync::Semaphore;
+
+use super::face::tests::{Dice, face};
+use super::*;
+use crate::message::Pointer;
+use crate::tiles::{Coder, Frame, Offer, Rect as Tile};
+
+const SIZES: [(u16, u16); 9] = [
+    (1, 1),
+    (1, 300),
+    (900, 2),
+    (65, 63),
+    (333, 217),
+    (640, 400),
+    (801, 100),
+    (1000, 700),
+    (3000, 7),
+];
+const VIEWS: [(u32, u32); 9] = [
+    (1, 1),
+    (40, 30),
+    (200, 160),
+    (333, 265),
+    (333, 251),
+    (640, 448),
+    (900, 100),
+    (100, 900),
+    (0, 5),
+];
+
+/// The other computer.
+struct Other {
+    size: (u16, u16),
+    bytes: Vec<u8>,
+    coder: Coder,
+    place: Option<(u16, u16)>,
+}
+
+impl Other {
+    fn fill(&mut self, (x, y): (i32, i32), (width, height): (i32, i32), dice: &mut Dice) {
+        let all = (i32::from(self.size.0), i32::from(self.size.1));
+        let plain = (dice.below(3) == 0).then(|| dice.below(1 << 24));
+        for y in y..(y + height).min(all.1) {
+            for x in x..(x + width).min(all.0) {
+                let dot = plain.unwrap_or_else(|| dice.below(1 << 24)).to_le_bytes();
+                self.bytes[((y * all.0 + x) * 4) as usize..][..4].copy_from_slice(&dot);
+            }
+        }
+    }
+
+    fn changes(&mut self, kind: i32, dice: &mut Dice) {
+        let all = (i32::from(self.size.0), i32::from(self.size.1));
+        match kind {
+            0 => {
+                self.size = dice.one(&SIZES);
+                let all = (self.size.0.into(), self.size.1.into());
+                self.bytes = vec![7; (all.0 * all.1 * 4) as usize];
+                self.fill((0, 0), all, dice);
+            }
+            1 => self.fill((0, 0), all, dice),
+            // It scrolls.
+            2..=4 => {
+                let rows = (1 + dice.below(40)).min(all.1);
+                self.bytes.rotate_left((rows * all.0 * 4) as usize);
+            }
+            _ => {
+                for _ in 0..1 + dice.below(4) {
+                    let at = (dice.below(all.0), dice.below(all.1));
+                    let side = 1 + dice.below(70);
+                    self.fill(at, (side, side), dice);
+                }
+            }
+        }
+    }
+
+    fn sends(&mut self, now: Instant, app: &mut App) {
+        let (width, height) = self.size;
+        let frame = Frame::new(width, height, 120, usize::from(width) * 4, &self.bytes);
+        let all = Tile {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        };
+        let is_new = self.coder.offer(now, frame.expect("a frame"), &[all]);
+        while let Some(part) = (is_new == Offer::Begun)
+            .then(|| self.coder.part(20_000))
+            .flatten()
+        {
+            let room = Arc::new(Semaphore::new(1)).try_acquire_owned();
+            app.hear(News::Part(part.bytes.to_vec(), room.expect("one")), now);
+        }
+    }
+}
+
+/// The screen of whoever looks: what stands there, and the last buffers, as Wayland gives them back.
+#[derive(Default)]
+struct Front {
+    dots: Vec<u32>,
+    /// The newest first, each with the drawing that made it.
+    buffers: VecDeque<(Vec<u32>, usize)>,
+    count: usize,
+    size: (i32, i32),
+}
+
+impl Front {
+    /// `App::draw` without a display.
+    fn draw(&mut self, app: &mut App, now: Instant, dice: &mut Dice) {
+        let all = app.scene.all();
+        if all.is_empty() {
+            return;
+        }
+        let Some((shown, show_all)) = app.step(&|| now) else {
+            return;
+        };
+        let fresh = || vec![0xdead_beef; (all.width * all.height) as usize];
+        if self.size != (all.width, all.height) {
+            *self = Self {
+                dots: fresh(),
+                size: (all.width, all.height),
+                ..Self::default()
+            };
+        }
+        self.count += 1;
+        let old = self.buffers.remove(dice.below(4) as usize);
+        let (mut buffer, age) = old.map_or_else(|| (fresh(), 0), |(b, at)| (b, self.count - at));
+        let picture = app.decoder.picture().map(|all| app.fit.shown(all));
+        for area in missing(&app.changes, age, all) {
+            app.face.draw(&app.scene, picture, &mut buffer, area);
+        }
+        for area in shown {
+            let area = area.and(all);
+            for y in area.y..area.y + area.height {
+                let row = (y * all.width + area.x) as usize..;
+                let row = row.start..row.start + area.width as usize;
+                self.dots[row.clone()].copy_from_slice(&buffer[row]);
+            }
+        }
+        assert!(buffer == drawn_anew(app), "an old dot in the buffer");
+        self.buffers.push_front((buffer, self.count));
+        self.buffers.truncate(4);
+        app.has_shown(show_all, now);
+    }
+
+    fn is_right(&self, app: &App) {
+        let all = app.scene.all();
+        if self.size == (all.width, all.height) {
+            assert!(self.dots == drawn_anew(app), "an old dot on the screen");
+        }
+    }
+}
+
+fn drawn_anew(app: &App) -> Vec<u32> {
+    let all = app.scene.all();
+    let mut dots = vec![0x1234_5678; (all.width * all.height) as usize];
+    let picture = app.decoder.picture().map(|all| app.fit.shown(all));
+    app.face.draw(&app.scene, picture, &mut dots, all);
+    dots
+}
+
+/// What whoever looks can do, and their system.
+fn acts(app: &mut App, kind: i32, dice: &mut Dice) {
+    match kind {
+        0 | 1 => {
+            let (width, height) = dice.one(&VIEWS);
+            app.resize(PhysicalSize::new(width, height));
+        }
+        2 => {
+            app.face
+                .set_scale(dice.one(&[0.5, 1.0, 1.25, 1.5, 2.0, 3.0]));
+            app.drawn = None;
+        }
+        3 => app.scene.is_full = !app.scene.is_full,
+        4 | 5 => app.look_closer(!app.fit.is_one),
+        6 => app.scene.is_dark = !app.scene.is_dark,
+        7 => app.is_quiet = !app.is_quiet,
+        8 => app.is_off = !app.is_off,
+        9 => app.state = dice.one(&["looking", "slow", "weak"]),
+        10 => {
+            let key = dice.one(&[NamedKey::Tab, NamedKey::ArrowDown, NamedKey::ArrowRight]);
+            app.key(&Key::Named(key), false);
+        }
+        11 | 12 => app.move_by(dice.below(200) - 100, dice.below(200) - 100),
+        _ => {
+            app.hand.holds = dice.below(2) == 0;
+            let at = (f64::from(dice.below(700)), f64::from(dice.below(500)));
+            app.pointer_at(at.into());
+        }
+    }
+    app.redraw();
+}
+
+fn points(app: &mut App, other: &mut Other, newest: &Arc<Newest>, now: Instant, dice: &mut Dice) {
+    let new = if dice.below(4) == 0 {
+        let side = dice.one(&[1, 2, 24, 48, 200]);
+        let dots = 0..u32::from(side) * u32::from(side / 2 + 1);
+        Pointer::Shape(Shape {
+            width: side,
+            height: side / 2 + 1,
+            hot_x: side / 3,
+            hot_y: 0,
+            pixels: dots
+                .map(|n| 0x8000_0000 | (n * 0x01_0305) & 0x7f_7f7f)
+                .collect(),
+        })
+    } else {
+        let place = |all: u16, dice: &mut Dice| dice.below(all.into()) as u16;
+        let place = (place(other.size.0, dice), place(other.size.1, dice));
+        other.place = (dice.below(12) > 0).then_some(place);
+        Pointer::Place(other.place)
+    };
+    if newest.put(new) {
+        app.hear(News::Pointer(newest.clone()), now);
+    }
+}
+
+fn runs(seed: u32) {
+    let (says, mut said) = crate::look::mailbox();
+    let mouth = Mouth::to(tempfile::tempfile().expect("a file"));
+    let mut app = App::new(face(), says, Box::leak(Box::new(mouth)));
+    (app.is_x11, app.pointer.every) = (true, Duration::from_millis(8));
+    let mut dice = Dice(seed);
+    let (newest, mut front) = (Arc::new(Newest::default()), Front::default());
+    let mut other = Other {
+        size: (333, 217),
+        bytes: vec![9; 333 * 217 * 4],
+        coder: Coder::new(),
+        place: None,
+    };
+    app.resize(PhysicalSize::new(200, 160));
+    let mut now = Instant::now();
+    other.sends(now, &mut app);
+    for _ in 0..250 {
+        now += Duration::from_millis(dice.one(&[0, 3, 8, 16, 40, 160, 1200]));
+        match dice.below(3) {
+            0 => {
+                let kind = dice.below(12);
+                now += Duration::from_millis(if kind == 0 { 600 } else { 0 });
+                other.changes(kind, &mut dice);
+                other.sends(now, &mut app);
+            }
+            1 => acts(&mut app, dice.below(16), &mut dice),
+            _ => points(&mut app, &mut other, &newest, now, &mut dice),
+        }
+        if app.next().is_some_and(|next| next <= now) {
+            app.wake(now);
+        }
+        match dice.below(12) {
+            // The system takes its time.
+            0 | 1 => continue,
+            // It has lost all of it, and asks for it.
+            2 if !app.answers.is_asked() && !app.scene.all().is_empty() => {
+                front.dots.fill(0);
+                front.draw(&mut app, now, &mut dice);
+            }
+            // At rest it has to come by itself to what the other computer shows.
+            3 => {
+                let mut wakes = 0;
+                while let Some(next) = app.next().filter(|_| wakes < 9) {
+                    front.draw(&mut app, now, &mut dice);
+                    now = now.max(next);
+                    app.wake(now);
+                    wakes += 1;
+                }
+                front.draw(&mut app, now, &mut dice);
+                if !app.scene.all().is_empty() {
+                    assert!(app.new.is_none(), "a picture without an answer");
+                    assert!(app.fit.sharp_at().is_none(), "it is not sharp at rest");
+                }
+                assert_eq!(app.pointer.place, other.place, "the last place");
+            }
+            _ if app.answers.is_asked() => front.draw(&mut app, now, &mut dice),
+            _ => {}
+        }
+        if !app.answers.is_asked() {
+            front.is_right(&app);
+        }
+        while said.try_recv().is_ok() {}
+    }
+    let picture = app.decoder.picture().expect("one");
+    let theirs = other.bytes.chunks(4).map(|b| [b[0], b[1], b[2], 0]);
+    assert!((picture.pixels.iter().copied()).eq(theirs.map(u32::from_le_bytes)));
+}
+
+#[test]
+fn every_dot_is_the_one_of_a_view_that_draws_all_of_it() {
+    let all: Vec<_> = (1..=8)
+        .map(|seed| std::thread::spawn(move || runs(seed)))
+        .collect();
+    let bad = all.into_iter().filter_map(|one| one.join().err()).count();
+    assert_eq!(bad, 0, "of 8 runs");
+}

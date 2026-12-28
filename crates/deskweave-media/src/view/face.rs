@@ -185,6 +185,17 @@ pub struct Scene {
     pub card: Option<&'static str>,
 }
 
+impl Scene {
+    pub fn all(&self) -> Area {
+        Area {
+            x: 0,
+            y: 0,
+            width: self.width,
+            height: self.height,
+        }
+    }
+}
+
 impl Face {
     pub fn new(colour: &str, scale: f64, words: &Words) -> Result<Self, End> {
         if !SCALES.contains(&scale) || !deskweave_core::screen_line::are_whole(words) {
@@ -700,4 +711,4 @@ impl Sheet<'_> {
 }
 
 #[cfg(test)]
-mod tests;
+pub mod tests;

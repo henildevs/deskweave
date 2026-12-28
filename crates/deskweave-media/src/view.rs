@@ -81,41 +81,9 @@ fn run(view: &mut View) -> Result<(), End> {
     view.begin(move |new| drop(proxy.send_event(new)));
     // A line end in a title does strange things on some desktops.
     let name: String = view.name.chars().filter(|c| !c.is_control()).collect();
-    let mut app = App {
-        title: format!("{name} - {}", deskweave_core::name!()),
-        says: view.says.clone(),
-        mouth: view.mouth,
-        face,
-        scene: Scene {
-            has_bar: true,
-            is_dark: view.dark,
-            ..Scene::default()
-        },
-        decoder: Decoder::new(),
-        fit: Fit::default(),
-        drawn: None,
-        changes: VecDeque::new(),
-        answers: Answers::new(Instant::now()),
-        show_all: None,
-        pointer: Seen::default(),
-        before: "waiting",
-        state: "looking",
-        screen: None,
-        new: None,
-        is_quiet: false,
-        is_off: false,
-        is_over: false,
-        is_drawing: false,
-        is_covered: false,
-        is_seen: true,
-        is_title_bar: false,
-        is_x11: false,
-        bar_until: None,
-        look_at: None,
-        hand: Hand::default(),
-        is_shift: false,
-        failed: None,
-    };
+    let mut app = App::new(face, view.says.clone(), view.mouth);
+    app.title = format!("{name} - {}", deskweave_core::name!());
+    app.scene.is_dark = view.dark;
     let _ = events.run_app(&mut app);
     // It never ends by itself.
     leave(
@@ -194,11 +162,11 @@ struct Seen {
 }
 
 impl Seen {
-    fn take(&mut self) {
+    fn take(&mut self, now: Instant) {
         let Some(newest) = self.newest.take() else {
             return;
         };
-        self.next = Some(Instant::now() + self.every);
+        self.next = Some(now + self.every);
         let (place, shape) = newest.take();
         self.place = place.unwrap_or(self.place);
         if let Some(shape) = shape {
@@ -251,6 +219,43 @@ fn smaller(shape: &Rc<Shape>, share: f64) -> Rc<Shape> {
 }
 
 impl App {
+    fn new(face: Face, says: tokio::sync::mpsc::Sender<Say>, mouth: &'static Mouth) -> Self {
+        Self {
+            title: String::new(),
+            says,
+            mouth,
+            face,
+            scene: Scene {
+                has_bar: true,
+                ..Scene::default()
+            },
+            decoder: Decoder::new(),
+            fit: Fit::default(),
+            drawn: None,
+            changes: VecDeque::new(),
+            answers: Answers::new(Instant::now()),
+            show_all: None,
+            pointer: Seen::default(),
+            before: "waiting",
+            state: "looking",
+            screen: None,
+            new: None,
+            is_quiet: false,
+            is_off: false,
+            is_over: false,
+            is_drawing: false,
+            is_covered: false,
+            is_seen: true,
+            is_title_bar: false,
+            is_x11: false,
+            bar_until: None,
+            look_at: None,
+            hand: Hand::default(),
+            is_shift: false,
+            failed: None,
+        }
+    }
+
     fn open(&mut self, events: &ActiveEventLoop) -> Result<(), Box<dyn std::error::Error>> {
         let wanted = Window::default_attributes()
             .with_title(&self.title)
@@ -361,37 +366,12 @@ impl App {
         if !self.is_seen {
             return Ok(());
         }
-        let mut change = self.prepare(now);
-        let is_asked = self.answers.may_draw(now);
-        if self.answers.is_due(now)
-            && let Some(nothing) = change.as_mut().filter(|change| change.is_empty())
-        {
-            nothing.push(DOT);
-        }
+        let Some((shown, show_all)) = self.step(&Instant::now) else {
+            return Ok(());
+        };
         let Some((window, surface)) = &mut self.screen else {
             return Ok(());
         };
-        let all = Area {
-            x: 0,
-            y: 0,
-            width: self.scene.width,
-            height: self.scene.height,
-        };
-        // Somebody else wants to see it, or it is time.
-        let show_all =
-            !is_asked || change.is_none() || self.show_all.is_some_and(|then| then <= now);
-        if !show_all && change.as_ref().is_some_and(Vec::is_empty) {
-            self.is_drawn();
-            return Ok(());
-        }
-        let shown = if show_all {
-            vec![all]
-        } else {
-            change.clone().unwrap_or_default()
-        };
-        self.changes.push_front(change);
-        self.changes.truncate(BEFORE);
-
         if show_all {
             // It may be another screen now.
             let rate = window
@@ -403,7 +383,7 @@ impl App {
         }
         surface.resize(width, height)?;
         let mut dots = surface.buffer_mut()?;
-        let missing = missing(&self.changes, dots.age().into(), all);
+        let missing = missing(&self.changes, dots.age().into(), self.scene.all());
         let picture = self.decoder.picture().map(|all| self.fit.shown(all));
         for area in missing {
             self.face.draw(&self.scene, picture, &mut dots, area);
@@ -411,11 +391,38 @@ impl App {
         window.pre_present_notify();
         let shown: Vec<Rect> = shown.iter().filter_map(|area| rect(*area)).collect();
         dots.present_with_damage(&shown)?;
+        self.has_shown(show_all, now);
+        Ok(())
+    }
+
+    /// What is new on the screen, and whether all of it is shown. `None`: nothing.
+    fn step(&mut self, clock: &dyn Fn() -> Instant) -> Option<(Vec<Area>, bool)> {
+        let now = clock();
+        let mut change = self.prepare(now, clock);
+        let is_asked = self.answers.may_draw(now);
+        if self.answers.is_due(now)
+            && let Some(nothing) = change.as_mut().filter(|change| change.is_empty())
+        {
+            nothing.push(DOT);
+        }
+        // Somebody else wants to see it, or it is time.
+        let show_all =
+            !is_asked || change.is_none() || self.show_all.is_some_and(|then| then <= now);
+        if !show_all && change.as_ref().is_some_and(Vec::is_empty) {
+            self.is_drawn();
+            return None;
+        }
+        let shown = change.clone().filter(|_| !show_all);
+        self.changes.push_front(change);
+        self.changes.truncate(BEFORE);
+        Some((shown.unwrap_or_else(|| vec![self.scene.all()]), show_all))
+    }
+
+    fn has_shown(&mut self, all: bool, now: Instant) {
         self.answers.has_drawn();
         let keeps = !cfg!(windows) && !self.is_x11;
-        self.show_all = (!show_all && !keeps).then(|| self.show_all.unwrap_or(now + ALL));
+        self.show_all = (!all && !keeps).then(|| self.show_all.unwrap_or(now + ALL));
         self.is_drawn();
-        Ok(())
     }
 
     fn is_drawn(&mut self) {
@@ -426,7 +433,7 @@ impl App {
     }
 
     /// Everything in the scene, before it is drawn. Says what looks different from the last time: `None` is all of it.
-    fn prepare(&mut self, now: Instant) -> Option<Vec<Area>> {
+    fn prepare(&mut self, now: Instant, clock: &dyn Fn() -> Instant) -> Option<Vec<Area>> {
         let is_wanted =
             self.scene.focus.is_some() || self.bar_until.is_some_and(|until| now < until);
         self.scene.has_bar = !self.scene.is_full || is_wanted;
@@ -449,7 +456,7 @@ impl App {
             if !self.scene.is_large && self.scene.focus == Some(Button::Size) {
                 self.scene.focus = None;
             }
-            news = self.fit.prepare(all, room, Instant::now);
+            news = self.fit.prepare(all, room, clock);
             let small = self.fit.shown(all);
             self.pointer
                 .prepare(&mut self.scene, all, small, self.face.scale());
@@ -467,9 +474,9 @@ impl App {
         Some(areas)
     }
 
-    fn part(&mut self, bytes: Vec<u8>) {
+    fn part(&mut self, bytes: Vec<u8>, now: Instant) {
         let is_first = self.decoder.picture().is_none();
-        match self.decoder.take(Instant::now(), bytes) {
+        match self.decoder.take(now, bytes) {
             Err(_) => self.end(End::Broken),
             Ok(None) => {}
             Ok(Some(drawn)) => {
@@ -600,7 +607,7 @@ impl App {
     /// Only the newest place counts. Whatever comes too early waits, and gives way to a newer one.
     fn pointer_moves(&mut self, now: Instant) {
         if self.pointer.newest.is_some() && self.pointer.next.is_none_or(|next| next <= now) {
-            self.pointer.take();
+            self.pointer.take(now);
             self.redraw();
         }
     }
@@ -765,19 +772,10 @@ fn is_wayland(events: &ActiveEventLoop) -> bool {
     events.is_wayland()
 }
 
-impl ApplicationHandler<News> for App {
-    fn resumed(&mut self, events: &ActiveEventLoop) {
-        if self.screen.is_none() && self.open(events).is_err() {
-            self.failed = Some(End::DisplayGone);
-            events.exit();
-        }
-    }
-
-    fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
-        if !matches!(cause, StartCause::ResumeTimeReached { .. }) {
-            return;
-        }
-        let now = Instant::now();
+/// What comes from outside, and the times.
+impl App {
+    /// It is time for something.
+    fn wake(&mut self, now: Instant) {
         if self.look_at.is_some_and(|at| at <= now) {
             self.look_at = None;
             self.find_out();
@@ -803,7 +801,8 @@ impl ApplicationHandler<News> for App {
         }
     }
 
-    fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+    /// When it wakes by itself. Without a time only something new wakes it.
+    fn next(&self) -> Option<Instant> {
         let pointer = self.pointer.next.filter(|_| self.pointer.newest.is_some());
         // If it was asked for, it comes, or nobody can see the view. Nothing may wake us again and again until then.
         let draws =
@@ -817,24 +816,23 @@ impl ApplicationHandler<News> for App {
             pointer,
             answer,
         ];
-        let next = next.into_iter().flatten().min();
-        events.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+        next.into_iter().flatten().min()
     }
 
-    fn user_event(&mut self, _: &ActiveEventLoop, new: News) {
+    fn hear(&mut self, new: News, now: Instant) {
         if self.is_over {
             return;
         }
         match new {
             News::Connected => {}
-            News::Part(bytes, _room) => self.part(bytes),
+            News::Part(bytes, _room) => self.part(bytes, now),
             News::Quiet(is) => {
                 self.is_quiet = is;
                 self.redraw();
             }
             News::Pointer(newest) => {
                 self.pointer.newest = Some(newest);
-                self.pointer_moves(Instant::now());
+                self.pointer_moves(now);
             }
             News::Note(note) => {
                 match note {
@@ -850,6 +848,31 @@ impl ApplicationHandler<News> for App {
                 self.redraw();
             }
         }
+    }
+}
+
+impl ApplicationHandler<News> for App {
+    fn resumed(&mut self, events: &ActiveEventLoop) {
+        if self.screen.is_none() && self.open(events).is_err() {
+            self.failed = Some(End::DisplayGone);
+            events.exit();
+        }
+    }
+
+    fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
+        if !matches!(cause, StartCause::ResumeTimeReached { .. }) {
+            return;
+        }
+        self.wake(Instant::now());
+    }
+
+    fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        let next = self.next();
+        events.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+    }
+
+    fn user_event(&mut self, _: &ActiveEventLoop, new: News) {
+        self.hear(new, Instant::now());
     }
 
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
@@ -939,6 +962,9 @@ impl ApplicationHandler<News> for App {
         }
     }
 }
+
+#[cfg(test)]
+mod rounds;
 
 #[cfg(test)]
 mod tests {

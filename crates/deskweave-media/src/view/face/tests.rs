@@ -21,7 +21,7 @@ fn words() -> Words {
         .collect()
 }
 
-fn face() -> Face {
+pub fn face() -> Face {
     Face::new("coral", 1.0, &words()).expect("it is good")
 }
 
@@ -362,15 +362,15 @@ fn the_other_pointer_never_leaves_the_picture() {
 }
 
 /// Always the same numbers, in no order.
-struct Dice(u32);
+pub struct Dice(pub u32);
 
 impl Dice {
-    fn below(&mut self, most: i32) -> i32 {
+    pub fn below(&mut self, most: i32) -> i32 {
         self.0 = self.0.wrapping_mul(0x9e37_79b1).wrapping_add(0x7f4a_7c15);
         ((self.0 >> 8) % most as u32) as i32
     }
 
-    fn one<T: Copy>(&mut self, of: &[T]) -> T {
+    pub fn one<T: Copy>(&mut self, of: &[T]) -> T {
         of[self.below(of.len() as i32) as usize]
     }
 }
