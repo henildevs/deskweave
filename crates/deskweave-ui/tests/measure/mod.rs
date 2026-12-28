@@ -143,6 +143,17 @@ impl Case {
     pub fn by_id(&self, id: &str) -> Vec<ElementHandle> {
         self.once(ElementHandle::find_by_element_id(&self.app, id))
     }
+    /// What can be reached. While a question stands over the page, only the question can.
+    pub fn on_top(&self, kind: &str) -> Vec<ElementHandle> {
+        let cards = self.by_id("QuestionView::card");
+        let asks = !self.view.question.title.is_empty();
+        assert_eq!(cards.len(), usize::from(asks), "{}", self.what);
+        let Some(card) = cards.first() else {
+            return self.any(kind);
+        };
+        let all = card.query_descendants().match_inherits(kind).find_all();
+        self.once(all.into_iter())
+    }
     /// The left edge of the side, if there is one.
     pub fn side(&self) -> f32 {
         match self.w {
