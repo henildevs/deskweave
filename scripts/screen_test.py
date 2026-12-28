@@ -71,6 +71,12 @@ def screen(answer, rectangle, sign, lock, rounds, beside=True):
         rectangle(20 + i * 37 % 400, 20 + i * 11 % 200, width, height)
         if not look.shows(width * height):
             check("each change arrives", False, look.lines[-3:])
+    for i in range(12):
+        look.order("wait 300")
+        for k in range(5):
+            time.sleep(0.03)
+            rectangle(30, 30, 40 + i * 5 + k, 50)
+        check("who looks slowly sees the last change, too", look.shows((44 + i * 5) * 50), look.lines[-3:])
     time.sleep(1)
     before = look.pictures()
     time.sleep(3)

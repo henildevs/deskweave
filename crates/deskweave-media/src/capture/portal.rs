@@ -29,7 +29,7 @@ use zbus::message::Flags;
 use zbus::zvariant::{self, OwnedObjectPath, Value};
 
 use self::displays::Displays;
-use self::switch::{NOBODY, Now, Switch};
+use self::switch::{Came, NOBODY, Now, Switch};
 use super::pipewire::{New, Number, Picture, PipeWire, Size, Stream};
 use super::{Ask, End, News, NotOpen, Pointer, Shape, Told};
 use crate::process;
@@ -685,7 +685,6 @@ async fn run(
             }
             let now = Now {
                 is_paused: stream.is_paused(),
-                is_next_free: stream.is_next_free(),
                 has_news: state.has_news(),
                 at: Instant::now(),
             };
@@ -700,7 +699,6 @@ async fn run(
                 // It will be old when somebody asks again.
                 let old = state.waits.take().map(|(number, _)| number);
                 state.done.extend(old);
-                state.moved = false;
             }
             turn.wake
         };
@@ -733,8 +731,12 @@ fn pass_on(stream: &mut Stream, shared: &Shared) -> Result<(), String> {
     let mut is_new = false;
     while let Some(mut new) = stream.next()? {
         let mut state = shared.lock();
-        let (is_picture, is_one_lost) = (new.picture.is_some(), new.is_one_lost);
-        if (state.switch).came(is_picture, is_one_lost, Instant::now()) {
+        let came = Came {
+            is_picture: new.picture.is_some(),
+            is_one_lost: new.is_one_lost,
+            next: new.next,
+        };
+        if state.switch.came(&came, Instant::now()) {
             new.changes = None;
         }
         let old = state.take(new);

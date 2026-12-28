@@ -2,10 +2,12 @@
 
 //! When the desktop draws for us. This knows only what it is told, and when: nothing of PipeWire, and it has no clock.
 //!
-//! While nobody looks it is off. And where a picture is lost, or will be, it is switched off and on: after that comes one of the
+//! While nobody looks it is off. And where a picture is lost, or may be, it is switched off and on: after that comes one of the
 //! whole screen. Otherwise the last change could stay unseen for a long time.
 
 use std::time::{Duration, Instant};
+
+use crate::capture::ring::Next;
 
 /// Something new lies here, and for so long nobody has asked for it: nobody looks.
 pub const NOBODY: Duration = Duration::from_secs(1);
@@ -32,14 +34,23 @@ pub struct Switch {
     patience: Duration,
     /// One was lost, and since then only the pointer has come.
     is_missing: bool,
+    /// One that followed the last one may be lost, and nobody says so.
+    next: Next,
+    /// So often it was switched off and on for that, since the last picture that was new.
+    tries: u8,
+}
+
+pub struct Came {
+    /// Otherwise only the pointer.
+    pub is_picture: bool,
+    pub is_one_lost: bool,
+    pub next: Next,
 }
 
 pub struct Now {
     pub at: Instant,
     /// The desktop has heard that it shall not draw. That can take a while.
     pub is_paused: bool,
-    /// Otherwise the next picture is lost.
-    pub is_next_free: bool,
     /// Something can be fetched.
     pub has_news: bool,
 }
@@ -67,6 +78,8 @@ impl Switch {
             is_first: true,
             patience: FIRST,
             is_missing: false,
+            next: Next::Comes,
+            tries: 0,
         }
     }
 
@@ -85,15 +98,22 @@ impl Switch {
         self.is_wanted
     }
 
-    /// The desktop gave a picture, or only the pointer. Whether all of the picture counts as new.
-    pub fn came(&mut self, is_picture: bool, is_one_lost: bool, now: Instant) -> bool {
-        let is_whole = self.is_first || self.is_missing || is_one_lost;
+    /// The desktop gave something. Whether all of the picture counts as new.
+    pub fn came(&mut self, new: &Came, now: Instant) -> bool {
+        let is_whole = self.is_first || self.is_missing || new.is_one_lost;
         // Otherwise it was on its way, and after the next switch there is another first one.
-        if self.is_on && is_picture {
+        if self.is_on && new.is_picture {
+            if !self.is_first {
+                self.tries = 0;
+            }
             (self.came, self.is_first, self.is_missing) = (now, false, false);
+            self.next = new.next;
             self.patience = FIRST;
         } else if !self.is_first && !self.is_missing {
-            (self.came, self.is_missing) = (now, is_one_lost);
+            (self.came, self.is_missing) = (now, new.is_one_lost);
+            if new.next != Next::Comes {
+                self.next = new.next;
+            }
         }
         is_whole
     }
@@ -101,7 +121,7 @@ impl Switch {
     pub fn turn(&mut self, now: &Now) -> Turn {
         if self.nobody(now).is_some_and(|at| at <= now.at) {
             (self.is_wanted, self.has_called) = (false, false);
-            self.patience = FIRST;
+            (self.patience, self.tries) = (FIRST, 0);
         }
         let mut turn = Turn::default();
         if !self.is_on {
@@ -115,6 +135,9 @@ impl Switch {
             turn.tell = Some(false);
         } else if self.missing(now).is_some_and(|at| at <= now.at) {
             self.is_on = false;
+            if !self.is_first && !self.is_missing {
+                self.tries += 1;
+            }
             turn.tell = Some(false);
             if self.is_first {
                 self.patience = LONGEST.min(self.patience * 2);
@@ -134,12 +157,22 @@ impl Switch {
         (self.is_wanted && (now.has_news || self.has_called)).then(|| self.asked + NOBODY)
     }
 
-    /// When it is switched off and on for a picture that is missing, or will be.
+    /// When it is switched off and on for a picture that is missing, or may be.
     fn missing(&self, now: &Now) -> Option<Instant> {
         if self.is_first {
             return Some(self.came + self.patience);
         }
-        (self.is_missing || !now.is_next_free).then(|| self.came + QUIET)
+        // Whoever looks still has the one before it, and that may be just what is in the way.
+        if now.has_news {
+            return None;
+        }
+        let most = match self.next {
+            Next::Comes => 0,
+            Next::LostNow => 1,
+            // After the second one it is not lost. More of them would never end where the guess is wrong.
+            Next::Lost => 2,
+        };
+        (self.is_missing || self.tries < most).then(|| self.came + QUIET)
     }
 }
 
