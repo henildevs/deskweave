@@ -8,7 +8,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-deskweave-core = { path = "../deskweave-core", version = "0.3.0" }
+deskweave-core = { path = "../deskweave-core", version = "0.3.1" }
 # 1.0.0 was two days old when this was chosen. This one has the repair of RUSTSEC-2026-0041.
 lz4_flex = { version = "=0.14.2", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
 quinn = { version = "=0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
@@ -32,7 +32,7 @@ windows-sys = { version = "=0.61.2", features = ["Win32_Networking_WinSock", "Wi
 
 [dev-dependencies]
 # The tests start the program as the service does, with the same code.
-deskweave = { path = "../deskweave", version = "0.3.0", default-features = false, features = ["screen"] }
+deskweave = { path = "../deskweave", version = "0.3.1", default-features = false, features = ["screen"] }
 tempfile = "=3.27.0"
 tokio = { version = "=1.55.0", default-features = false, features = ["io-util", "net"] }
 
