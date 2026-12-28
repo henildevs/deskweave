@@ -144,8 +144,8 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
 | From B | Content | Limit at A |
 |---|---|---|
 | Part | its own number, the number of the picture, and in the last one how many parts it has; the first one also has width, height and scale. Then tiles: *copy*, *same colour*, *LZ4*, *half size* (11e) | 1 to 8192 each side and at most 40 million pixels, as for a picture in the clipboard; another size at most 4 times a second. Each tile gives exactly its size, all tiles of a picture together at most the pixels of the screen; else the session ends |
-| Pointer | place, or shape at most 384 x 384 with its hot spot inside | 200 a second |
-| Note | `desktop_asks`, `slow`, `weak`, the display is off, it is on again | 4 a second |
+| Pointer | place, or shape at most 384 x 384 with its hot spot inside | only the newest counts, so nothing piles up |
+| Note | `desktop_asks`, `slow`, `weak`, the display is off, it is on again | 40 in 10 s |
 
 | From A | Content | Limit at B |
 |---|---|---|
