@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """For the tests of the desktops: two computers with Weave, and one looks at the real screen of the other one. This here says
 what their apps would say. The view is on an Xvfb of its own."""
+import ctypes
 import glob
 import json
 import mmap
@@ -92,6 +93,18 @@ class Pair:
         with open(f"{DIR}/Xvfb_screen0", "rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as dots:
             return dots[:].count(PINK)
 
+    def cover(self):
+        """Nobody can see the view any more. Gives what takes that away."""
+        x11 = ctypes.CDLL("libX11.so.6")
+        x11.XOpenDisplay.restype = ctypes.c_void_p
+        x11.XDefaultRootWindow.restype = x11.XCreateSimpleWindow.restype = ctypes.c_ulong
+        display = ctypes.c_void_p(x11.XOpenDisplay(b":78"))
+        root = ctypes.c_ulong(x11.XDefaultRootWindow(display))
+        window = x11.XCreateSimpleWindow(display, root, 0, 0, 1600, 1000, 0, ctypes.c_ulong(0), ctypes.c_ulong(0))
+        x11.XMapWindow(display, ctypes.c_ulong(window))
+        x11.XSync(display, 0)
+        return lambda: x11.XCloseDisplay(display)
+
     def look(self, ours, desktop=None):
         """Looks. `ours`: the answer in Weave, `None` if nothing asks. `desktop`: how to answer that. Gives the seconds from the
         last answer to the picture."""
@@ -142,10 +155,12 @@ def find(value, name):
         yield from find(inside, name)
 
 
-def look(answer, sign, stop, lock, area):
-    """`answer(both, True)` says yes to the desktop. `sign()`: whether its sign is there, and `stop()` uses it. `area`: so many dots
-    are in the rectangle. Without `lock` the desktop cannot be locked here."""
+def look(answer, rectangle, sign, stop, lock):
+    """`answer(both, True)` says yes to the desktop. `sign()`: whether its sign is there, and `stop()` uses it.
+    Without `lock` the desktop cannot be locked here."""
     both = Pair()
+    area = 80 * 50
+    rectangle(30, 30, 80, 50)
 
     def begins(ours, asks):
         since = both.look(ours, (lambda: answer(both, True)) if asks else None)
@@ -175,6 +190,14 @@ def look(answer, sign, stop, lock, area):
     check('"Always" has a token', bool(first))
     closes()
     begins(None, False)
+    programs = both.shown.media(), both.view.media()
+    uncover = both.cover()
+    check("the sign goes while nobody can see the view", comes(lambda: not sign(), 6))
+    rectangle(30, 30, 120, 50)
+    uncover()
+    check("a new picture comes after that", both.shows(120 * 50))
+    check("from the same programs", programs == (both.shown.media(), both.view.media()))
+    rectangle(30, 30, 80, 50)
     closes()
     tokens = {first, both.token()}
     if lock:

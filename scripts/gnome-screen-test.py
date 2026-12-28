@@ -102,8 +102,7 @@ def main():
         look = begins(token)
         check(f"the next one has the scale {scale}", look.says(f"size Some((1280, 720, {wanted}))"), look.lines)
         look.gone()
-    rectangle(30, 30, 80, 50)
-    two_computers(answer, sign, stop, gnome.lock if gnome.VERSION >= 51 else None, 80 * 50)
+    two_computers(answer, rectangle, sign, stop, gnome.lock if gnome.VERSION >= 51 else None)
     without_pipewire(token, sign)
 
 
