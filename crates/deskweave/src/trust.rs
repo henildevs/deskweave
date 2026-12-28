@@ -147,7 +147,7 @@ impl TrustStore {
                     continue;
                 }
             };
-            let rec: Value = match serde_json::from_str(&contents) {
+            let rec: Value = match serde_json::from_slice(contents.as_bytes()) {
                 Ok(r) => r,
                 Err(e) => {
                     warn!("failed to parse {}: {e}; skipping", path.display());
@@ -811,5 +811,33 @@ pub(crate) mod tests {
             "mismatched CN must be skipped"
         );
         assert!(path.exists(), "bad trust file must not be deleted");
+    }
+
+    #[test]
+    fn a_device_whose_file_is_not_utf_8_is_skipped_and_kept_on_disk() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (id, _, certificate, _) = identity::generate_self_signed().expect("gen");
+        let dir = tmp.path().join("trusted");
+        fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join(format!("{id}.json"));
+        let record = serde_json::json!({
+            "deviceId": id,
+            "deviceName": "Desk",
+            "deviceType": "desktop",
+            "protocolVersion": 8,
+            "certificate": certificate,
+            "pairedAt": 1_797_865_371
+        });
+        let mut record = serde_json::to_vec(&record).expect("encode");
+        fs::write(&path, &record).expect("write");
+        let store = TrustStore::load(tmp.path()).expect("load");
+        assert!(store.get(&id).is_some(), "the same file as text");
+
+        let name = record.windows(4).position(|part| part == b"Desk");
+        record[name.expect("the name")] = 0xff;
+        fs::write(&path, &record).expect("write");
+        let store = TrustStore::load(tmp.path()).expect("load");
+        assert!(store.get(&id).is_none());
+        assert_eq!(fs::read(&path).expect("read"), record);
     }
 }

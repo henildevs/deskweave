@@ -256,10 +256,11 @@ impl Packet {
     #[cfg(feature = "screen")]
     pub fn screen(packet_type: &str, number: u64, mut body: Value) -> Self {
         body["number"] = json!(number);
-        let body = match body {
-            Value::Object(map) => map.into_iter().filter(|(_, v)| !v.is_null()).collect(),
+        let mut body = match body {
+            Value::Object(map) => map,
             _ => Map::new(),
         };
+        body.retain(|_, value| !value.is_null());
         Self::new(packet_type, body)
     }
 
@@ -664,5 +665,14 @@ mod tests {
         assert!(p.is_valid_udp_announcement());
         assert!(!p.is_valid_identity());
         assert_eq!(p.protocol_version(), 0);
+    }
+
+    #[cfg(feature = "screen")]
+    #[test]
+    fn what_is_null_about_a_screen_is_left_out() {
+        let body = json!({ "stage": "on", "port": null, "seen": false });
+        let packet = Packet::screen("deskweave.screen", 7, body);
+        let expected = json!({ "number": 7, "stage": "on", "seen": false });
+        assert_eq!(Value::Object(packet.body), expected);
     }
 }

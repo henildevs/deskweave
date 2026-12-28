@@ -433,7 +433,8 @@ fn load_or_create_config(config_dir: &Path, device_id: &str) -> Result<Config, I
             return Ok(unread(true));
         }
     };
-    let parsed: ConfigFile = match serde_json::from_str(&content) {
+    // From bytes, as everywhere in the service: with `from_str` the reader is in the program twice, 10 KB.
+    let parsed: ConfigFile = match serde_json::from_slice(content.as_bytes()) {
         Ok(p) => p,
         Err(e) => {
             warn!(
@@ -530,7 +531,7 @@ pub fn save_section(
     let mut map = if cfg_path.exists() {
         let content = fs::read_to_string(&cfg_path)
             .map_err(|e| IdentityError(format!("failed to read {}: {e}", cfg_path.display())))?;
-        let val: serde_json::Value = serde_json::from_str(&content)
+        let val: serde_json::Value = serde_json::from_slice(content.as_bytes())
             .map_err(|e| IdentityError(format!("invalid JSON in {}: {e}", cfg_path.display())))?;
         match val {
             serde_json::Value::Object(m) => m,
@@ -911,6 +912,22 @@ mod tests {
             fs::read_to_string(cfg.join("config.json")).expect("read"),
             "{not json"
         );
+    }
+
+    #[test]
+    fn settings_that_are_not_utf_8_stay_as_they_are() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (file, body) = (tmp.path().join("config.json"), b"{\"look\": \"dark\xff\"}");
+        fs::write(&file, body).expect("write config");
+        let unread = load_or_create_config(tmp.path(), "").expect("load").unread;
+        assert_eq!(unread.as_ref(), Some(&file));
+
+        // The file was good at the start.
+        let error = save_section(tmp.path(), &Config::default(), "look").expect_err("no text");
+        let expected = "stream did not contain valid UTF-8";
+        let expected = format!("failed to read {}: {expected}", file.display());
+        assert_eq!(error.0, expected);
+        assert_eq!(fs::read(&file).expect("read"), body);
     }
 
     /// A pause lasts until somebody ends it, also if the file has a mistake.
