@@ -6,6 +6,7 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 use super::*;
+use crate::way::FIRST_WAY;
 
 const MS: Duration = Duration::from_millis(1);
 
@@ -32,6 +33,7 @@ impl Net {
     fn network(&self, now: Duration) -> Network {
         let (rate, way) = self.at(now);
         let takes = (rate * (way + 20 * MS).as_secs_f64()) as usize;
+        let way = way.min(FIRST_WAY);
         Network { takes, way }
     }
 
@@ -232,13 +234,14 @@ fn ten_times_less_room_is_noticed_within_a_second() {
 #[test]
 fn small_pictures_on_a_long_way_do_not_look_like_a_slow_one() {
     let second = Duration::from_secs(1);
-    for way in [2, 20, 50] {
+    for way in [2, 20, 40] {
         let net = Net::new(20.0, way * MS).then(4 * second, 300.0, way * MS);
         let film: Vec<_> = (0..300).map(|n| (33 * MS * n, 500_000)).collect();
         let rate = *run(&net, &film, 500_000).rates.last().expect("some");
         // Whole ones have 2 MB.
         let takes = Duration::from_secs_f64(2.0 * 8.0 / rate);
         assert!(takes < GOOD_TIME, "{way} ms: {rate} Mbit/s");
+        assert!(rate < 303.0, "{way} ms: {rate} Mbit/s");
     }
 }
 

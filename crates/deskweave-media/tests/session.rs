@@ -595,8 +595,8 @@ async fn a_film_on_a_slow_way_is_soft_until_it_stops() {
     show.is_gone_within(SECOND).await;
 }
 
-/// 300 Mbit/s. A busy test machine is too slow for whole pictures itself. So only the seconds count in which it keeps up:
-/// if this line were taken for a slow one, many pictures would come in each of them, all at half size.
+/// 300 Mbit/s. A busy test machine can be too slow for whole pictures itself. So a second counts only if many pictures come in
+/// it: they do if this line is taken for a slow one, as they are at half size then. After 120 s it is red in any case.
 #[tokio::test]
 async fn a_film_on_a_good_way_is_exact() {
     let folder = tempfile::tempdir().expect("a folder");
@@ -615,10 +615,15 @@ async fn a_film_on_a_good_way_is_exact() {
         }
         kept_up += u32::from(pictures.len() >= before + 8);
         before = pictures.len();
+        let last = seen.last();
         assert!(
-            kept_up < 10 && begin.elapsed() < 120 * SECOND,
-            "no ten exact pictures in a row, {kept_up} s without a reason: {:?}",
-            seen.last()
+            kept_up < 10,
+            "no ten exact pictures in a row, but at least 8 in each of 10 seconds: {last:?}"
+        );
+        assert!(
+            begin.elapsed() < 120 * SECOND,
+            "no ten exact pictures in a row in 120 s, and at least 8 in only {kept_up} of them. Does this computer never keep up? \
+             {last:?}"
         );
     }
     show.tell(&ToMedia::Stop).await;

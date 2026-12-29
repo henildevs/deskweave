@@ -68,7 +68,8 @@ struct Stretch {
 pub struct Network {
     /// So many bytes it takes at once.
     pub takes: usize,
-    /// There and back, when nothing waits.
+    /// The shortest there and back so far. QUIC begins with [`crate::way::FIRST_WAY`] and only makes it shorter. So on a longer
+    /// way it is too short and the rate too low, but never too high, and a view that answers late cannot make it longer.
     pub way: Duration,
 }
 

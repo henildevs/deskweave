@@ -156,8 +156,9 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
 **The rule for sending.**
 
 - **Order.** Pictures are applied strictly by number, and only when all their parts are there. *Copy* always means the picture before.
-- **Rate**: the bytes with a "Got", divided by the time in which something was under way, in stretches of at least 50 ms or one whole picture; a quarter of each new value. The clock
-  stands still while nothing is under way, so rest does not pull it down. A stretch in which the rule held nothing back says only what was wanted, not what fits: it can raise the rate, but not lower it, unless it took 250 ms.
+- **Rate**: the bytes with a "Got", divided by the time that the network was busy with them, in stretches of at least 50 ms or one whole picture; a quarter of each new value. For each
+  part the clock runs from the "Got" before it, but not before the part could be there and back at all: when it was sent, plus the shortest way so far. So neither rest nor the way itself
+  pulls the rate down. A stretch counts as 5 ms at least. QUIC begins with 30 ms for the shortest way and only makes it shorter, so on a longer way the rate is too low, never too high. A stretch in which the rule held nothing back says only what was wanted, not what fits: it can raise the rate, but not lower it, unless it took 250 ms.
   So typing does not pull it down. It begins at 20 Mbit/s and never falls below 1. B measures it alone.
 - **What waits before the network**: a new part goes out only while the bytes without "Got" are less than twice what the next rule lets into the network. So as much waits here as is on its way, and there is something to send while a lost packet comes again. More would only make
   the next picture later. After 2 s without a pause nothing goes out until all is there, as only then the usual way can be measured. One part has at most *rate x 25 ms*, but may always have 16 KB, and one
