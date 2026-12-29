@@ -179,6 +179,8 @@ jobs:
         with:
           key: ${{ hashFiles('Cargo.toml') }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: scripts/fetch.sh
+        if: runner.os == 'macOS'
       - name: Cache apt packages
         id: apt-cache
         if: runner.os == 'Linux'
@@ -457,6 +459,7 @@ jobs:
         with:
           key: ${{ hashFiles('Cargo.toml') }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: scripts/fetch.sh
       - run: cargo build --release --locked
       - run: file target/release/deskweaved | grep "x86_64"
       - run: scripts/budget.sh target/release
@@ -494,6 +497,7 @@ jobs:
         with:
           key: ${{ hashFiles('Cargo.toml') }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: scripts/fetch.sh
       - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cargo-about@0.9.3
@@ -501,7 +505,6 @@ jobs:
       - name: Build the daemon and the window, collect the licences of the libraries
         run: |
           mkdir -p target/window
-          cargo fetch --locked
           cargo build --release --locked > "$RUNNER_TEMP/daemon.out" 2>&1 & daemon=$!
           cargo about generate -c packaging/about.toml --workspace --locked --offline --fail \
             --target x86_64-apple-darwin --target aarch64-apple-darwin -o target/window/licences.txt packaging/licences.hbs \
@@ -549,6 +552,7 @@ jobs:
         with:
           key: ${{ hashFiles('Cargo.toml') }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: scripts/fetch.sh
       - run: exec scripts/run-tests.sh
         env:
           DESKWEAVE_TEST_MULTICAST: "1"
@@ -581,7 +585,8 @@ jobs:
     needs: plan
     if: fromJSON(needs.plan.outputs.todo)['mac-media']
     runs-on: macos-26-intel
-    timeout-minutes: 20
+    # More than the limits of its steps: a step that runs out of time keeps its log, a job does not.
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -595,8 +600,13 @@ jobs:
         with:
           key: ${{ hashFiles('Cargo.toml') }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: scripts/fetch.sh
+      - run: cargo test -p deskweave-media --locked --no-run
+        timeout-minutes: 12
       - run: DESKWEAVE_TEST_SCREEN=macos cargo test -p deskweave-media --locked -- --skip capture::macos
+        timeout-minutes: 8
       - run: cargo test -p deskweave-media --lib --locked capture::macos -- --nocapture --test-threads=1
+        timeout-minutes: 8
         env:
           DESKWEAVE_TEST_SCREEN: macos
       # It takes away the permission to film, which is put back for the last test.
@@ -644,6 +654,7 @@ jobs:
         with:
           key: ${{ hashFiles('Cargo.toml') }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: scripts/fetch.sh
       - run: exec scripts/run-tests.sh
         env:
           DESKWEAVE_TEST_MULTICAST: "1"
@@ -671,6 +682,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup show active-toolchain || rustup show active-toolchain || rustup show active-toolchain
+      - run: scripts/fetch.sh
       - run: cargo test --test mac_icon --locked -- --nocapture --test-threads=1
         env:
           DESKWEAVE_TEST_ICON: "macos"

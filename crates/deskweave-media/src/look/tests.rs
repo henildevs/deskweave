@@ -22,6 +22,15 @@ async fn against<F: Future<Output = ()>>(
     takes: bool,
     sender: impl FnOnce(Connection) -> F,
 ) -> (End, usize, usize) {
+    against_and_count(takes, &Arc::default(), sender).await
+}
+
+/// The same, and `held` can be read while it runs.
+async fn against_and_count<F: Future<Output = ()>>(
+    takes: bool,
+    held: &Arc<AtomicUsize>,
+    sender: impl FnOnce(Connection) -> F,
+) -> (End, usize, usize) {
     let (socket, theirs) = (free(), free());
     let port = |socket: &UdpSocket| socket.local_addr().expect("an address");
     let (mine, other) = (Mine::new().expect("a key"), Mine::new().expect("a key"));
@@ -34,7 +43,7 @@ async fn against<F: Future<Output = ()>>(
     let to_view = peer(&socket, &mine);
 
     let (says, said) = mailbox();
-    let (held, parts) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let parts = Arc::new(AtomicUsize::new(0));
     let tell: Tell = {
         let (held, parts) = (held.clone(), parts.clone());
         let hoard = std::sync::Mutex::new(Vec::new());
@@ -61,11 +70,11 @@ async fn against<F: Future<Output = ()>>(
         std::future::pending().await
     };
     let end = tokio::select! {
-        end = timeout(Duration::from_secs(30), session) => end.expect("it ends"),
+        end = timeout(Duration::from_secs(60), session) => end.expect("it ends"),
         () = attack => unreachable!("it goes on for ever"),
     };
     let count = |n: &AtomicUsize| n.load(Ordering::Relaxed);
-    (end, count(&held), count(&parts))
+    (end, count(held), count(&parts))
 }
 
 fn free() -> UdpSocket {
@@ -196,6 +205,8 @@ fn only_the_newest_place_and_shape_are_there() {
 async fn parts_that_nobody_takes_have_a_limit() {
     let part = [&of_picture(1, 1)[..], &vec![7; LARGEST_PART - 8]].concat();
     let part = [&part_head(LARGEST_PART)[..], &part].concat();
+    let limit = PARTS * LARGEST_PART;
+    let held = Arc::new(AtomicUsize::new(0));
     let sender = async |connection: Connection| {
         // It goes on until the end: a part that was given up would be a half one, and a reason of its own.
         let flood = connection.clone();
@@ -204,17 +215,23 @@ async fn parts_that_nobody_takes_have_a_limit() {
                 send(&flood, &part).await;
             }
         });
-        // A slow computer needs 10 s for it.
-        sleep(Duration::from_secs(15)).await;
+        // Until all is full and nothing leaves any more, however slow the computer is. Before that the end, which is sent
+        // only once here, may get lost among the parts.
+        let mut before = 0;
+        loop {
+            sleep(Duration::from_secs(1)).await;
+            let sent = connection.stats().frame_tx.stream;
+            let now = held.load(Ordering::Relaxed);
+            if now > limit || now == limit && sent == before {
+                break;
+            }
+            before = sent;
+        }
         connection.close(End::Closed.number().into(), b"");
     };
-    let (end, held, _) = against(false, sender).await;
+    let (end, most, _) = against_and_count(false, &held, sender).await;
     assert_eq!(end, End::Closed);
-    assert_eq!(
-        held,
-        PARTS * LARGEST_PART,
-        "as much as there is room, and no more"
-    );
+    assert_eq!(most, limit, "as much as there is room, and no more");
 }
 
 /// None of them is ever complete, and they take the room of the good ones. Nothing grows, and the other side only harms itself.
