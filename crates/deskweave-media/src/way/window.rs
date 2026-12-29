@@ -108,8 +108,9 @@ struct Times {
     /// How much two differ that arrive `SHORTLY` after each other, and the last one.
     jumps: f64,
     last: (Instant, f64),
-    /// When `usual` was measured.
+    /// When `usual` was measured, and whether it was only guessed to be longer since then.
     known: Instant,
+    guessed: bool,
 }
 
 #[derive(Clone)]
@@ -230,6 +231,7 @@ impl Window {
                 jumps: took / 2.0,
                 last: (now, took),
                 known: now,
+                guessed: false,
             });
             return;
         };
@@ -239,14 +241,20 @@ impl Window {
             way.last = (now, took);
         }
         if alone {
+            if way.guessed && took < way.usual {
+                // It was ours what waited there. That was a mistake, and does not mean that the line wobbles.
+                way.usual += (took - way.usual) * NEW_WAY_AFTER;
+                return;
+            }
+            way.guessed = false;
             let is_old = now > way.known + LONG_AGO;
             let new = if is_old { NEW_WAY_AFTER } else { NEW_WAY };
+            way.known = now;
             let differs = (took - way.usual).abs();
             // Two alike in a row are chance.
             let calmer = differs < way.differs;
             way.differs += (differs - way.differs) * if calmer { NEW_WAY } else { new };
             way.usual += (took - way.usual) * new;
-            way.known = now;
         }
     }
 
@@ -297,6 +305,7 @@ impl Window {
             // What still waits while we do not press does not wait because of us: the way itself is longer now.
             if self.extra <= least.max(LITTLE) {
                 way.usual += (way.now - way.usual) * NEW_USUAL;
+                way.guessed = true;
             }
         } else {
             self.extra = (self.extra + MORE).min(MOST_EXTRA + 2.0 * differs);

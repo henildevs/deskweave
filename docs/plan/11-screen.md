@@ -179,7 +179,7 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
     lost, and that is the network's own. More than twice of that and 0.5 of 100 is our fault, and more than 11 of 100 always is, whatever was measured. At the start 5 of 100 are believed to be its own.
   - **Fast down, slowly up.** After losses of our own, *extra* falls to 0.4 of itself and the rate to one half, as others who share the network give way as well. While nothing waits and nothing is lost, *extra* grows by only 3 ms a round, up to
     50 ms and twice the difference: each round shows only what was sent one way ago, so a larger step would go far beyond the limit before it is noticed. The rate comes back in small steps that become larger.
-  - **What still waits while *extra* is as small as it gets** is not our doing, and becomes the new usual. So the rule finds its way after a Wi-Fi changes its access point.
+  - **What still waits while *extra* is as small as it gets** is not our doing, and becomes the new usual. So the rule finds its way after a Wi-Fi changes its access point. It can still be our own doing, on a slow line while a lot is sent. Then the next packets that find the line empty are quicker: each corrects half of the mistake, and that is no difference of the line.
   - **Signs of life.** If nothing went out for 0.9 s, there is room for one packet. If the network breaks while the window is full, QUIC may not send its signs of life either, only questions at doubling distance, so a network
     that is back after 7 to 8 s is noticed after the limit of 9 s. The goodbye and the closing get room for one packet each, too.
   - **Limits.** It remembers at most 1000 packets, as QUIC also tells of some that nobody confirms.
