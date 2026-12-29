@@ -405,6 +405,7 @@ fn looks(shared: &Arc<Shared>) -> Portal {
     Portal {
         shared: Arc::clone(shared),
         here: None,
+        copy: Vec::new(),
         changes: Vec::new(),
         logical: None,
         scale: None,
@@ -552,6 +553,56 @@ fn after_a_pause_the_picture_is_old_and_the_place_of_the_pointer_is_not() {
     let news = portal.news().expect("news");
     assert_eq!((news.picture, news.pointer), (false, true));
     assert_eq!(portal.pointer().expect("it").place, Some((3, 2)));
+}
+
+#[test]
+fn who_is_slow_gets_a_copy_and_keeps_no_buffer() {
+    let shared = Arc::new(Shared::new().expect("a bell"));
+    let mut portal = looks(&shared);
+    let is_back = || std::mem::take(&mut shared.lock().done).len();
+    let begun = Instant::now();
+    let comes = |is_next_lost| {
+        let new = New::black(0, SMALL, None);
+        let came = Came {
+            is_picture: true,
+            is_one_lost: false,
+            is_next_lost,
+        };
+        let mut state = shared.lock();
+        state.switch.came(&came, begun);
+        state.take(new);
+    };
+    comes(false);
+    assert!(portal.grab().is_ok());
+    assert_eq!(is_back(), 0);
+    comes(true);
+    assert!(portal.grab().is_ok());
+    assert_eq!(is_back(), 1, "only the one before it");
+    // The desktop is told to stop for a moment, as the next one may be lost.
+    let now = Now {
+        at: begun + NOBODY,
+        is_paused: false,
+        has_news: false,
+    };
+    assert_eq!(shared.lock().switch.turn(&now).tell, Some(false));
+    for back in [2, 1] {
+        comes(false);
+        portal.copy.clear();
+        assert!(portal.grab().is_ok());
+        assert_eq!(portal.copy, [0; 180]);
+        assert_eq!(
+            is_back(),
+            back,
+            "that one, too, and at first the one before it"
+        );
+        assert!(portal.grab().is_ok(), "the same one again");
+        portal.want_picture();
+        assert_eq!(is_back(), 0);
+    }
+    shared.lock().switch = Switch::new(begun);
+    comes(false);
+    assert!(portal.grab().is_ok());
+    assert_eq!((is_back(), portal.copy.capacity()), (0, 0), "slow no more");
 }
 
 #[test]
