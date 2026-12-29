@@ -76,6 +76,9 @@ pub struct Status {
     /// The file with the settings, if it cannot be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings_unread: Option<String>,
+    /// Somebody was asked, or has decided, whether it starts at login.
+    #[serde(default)]
+    pub login_asked: bool,
 }
 
 /// The answer of `screen`: whether somebody sees this screen, or this computer another one.

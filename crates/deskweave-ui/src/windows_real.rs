@@ -4,7 +4,8 @@
 use super::*;
 use crate::by_hand::*;
 use std::fs;
-use std::process::{Child, Command};
+use std::io::{BufRead as _, BufReader};
+use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -72,27 +73,24 @@ fn bar_text(d: &Desk) -> String {
     d.known().bar.unwrap_or_default().text.into()
 }
 
-/// What stands on the page of a device, or of this computer.
-fn page_text(d: &Desk) -> String {
-    view(&d.known(), &d.shown()).right.said.text.into()
-}
-
 /// The other computer. Its folder is not that of this one.
-fn there(args: &[&str]) -> String {
+fn there_too(args: &[&str]) -> Command {
     let home = PathBuf::from(std::env::var_os("OTHER").expect("set"));
     let program = std::env::var_os("DESKWEAVED").expect("set");
     let mut cli = Command::new(Path::new(&program).with_file_name("deskweave.exe"));
-    let run = cli
-        .args(args)
+    cli.args(args)
         .env("DESKWEAVE_RUNTIME_DIR", home.join("run"));
-    let said = run.output().expect("the command runs");
-    String::from_utf8_lossy(&said.stdout).into_owned()
+    cli
 }
 
 #[test]
 #[ignore = "started by a_window_on_windows"]
 fn first() {
     window_that(|| {
+        // The firewall asks when the service starts, so nothing starts before.
+        until("the first page", |d| step(d) == Some(Step::First));
+        assert!(look(|d| d.away.is_some()));
+        go("start");
         until("the daemon runs, and the window started it", runs);
         // It is there, but only those of Windows count.
         let name = windows::core::w!("beside.dll");
@@ -104,32 +102,27 @@ fn first() {
         explorer();
 
         // Another computer.
-        until("found", |d| matches!(step(&d.open), Step::Found(_)));
-        press(Act::Connect, "");
-        let code = code().replace(' ', "");
-        assert!(there(&["devices"]).contains(&code), "the same code there");
-        press(Act::Same, "");
-        until("our yes is there", |d| {
-            matches!(step(&d.open), Step::Waiting(..))
+        let mut number = there_too(&["number", "show"]);
+        number.stdout(Stdio::piped());
+        let mut number = Program(number.spawn().expect("the command runs"));
+        let said = BufReader::new(number.0.stdout.take().expect("piped"));
+        let shown = said.lines().map_while(Result::ok);
+        let shown = shown.filter_map(|line| line.strip_prefix("number ").map(str::to_owned));
+        let shown = shown.into_iter().next().expect("a number");
+        until("a number there", |d| {
+            step(d) == Some(Step::Code) && shows(d).is_none()
         });
-        there(&["accept", &code]);
-        until("what should work", |d| {
-            matches!(step(&d.open), Step::What(_))
-        });
-        press(Act::All, "");
-        until("where it stands", |d| {
-            matches!(step(&d.open), Step::Where(_)) && d.pending == 0
-        });
-        press(Act::Place, "1");
-        until("the other one has to allow it too", |d| {
-            matches!(step(&d.open), Step::There(_)) && d.pending == 0
-        });
-        let me = look(|d| d.all["status"]["device_id"].as_str().map(str::to_owned));
-        there(&["allow", &me.expect("an ID"), "files"]);
-        until("connected, and it says what is missing", |d| {
-            matches!(d.open, Open::Device(_)) && page_text(d) == w::JUST_CONNECTED
-        });
-        let id = look(|d| opened(&d.open));
+        types(&shown);
+        go("all");
+        go("share");
+        go("side 1");
+        go("side");
+        until("the mouse can be tried", |d| step(d) == Some(Step::Go));
+        go("later");
+        go("done");
+        until("the map", |d| d.open == Open::Map && d.pending == 0);
+        let id = look(|d| d.known().devices.remove(0).id);
+        press(Act::Open, &id);
 
         // A file that is dropped there.
         until("files can be sent", |d| {
@@ -147,7 +140,7 @@ fn first() {
         press(Act::Settings, "");
         press(Act::Name, "Another name");
         until("the settings are changed", |d| {
-            let lines = view(&d.known(), &d.shown()).right.lines;
+            let lines = view(&d.known(), &d.open).right.lines;
             let offers = |name| lines.iter().any(|line| line.name == name);
             d.all["settings"]["newName"] == "Another name"
                 && [w::BY_ITSELF, w::ICON, w::ARRIVALS].into_iter().all(offers)

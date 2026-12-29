@@ -210,6 +210,28 @@ fn say_front() {
     });
 }
 
+/// Holds the page for the number open, or lets it go. It is open for as long as its connection lives. `shows`: this
+/// computer shows the number at once.
+pub fn hold(on: bool, shows: bool) {
+    static WANTED: Mutex<(bool, bool)> = Mutex::new((false, false));
+    static HELD: Mutex<Option<Line>> = Mutex::new(None);
+    *WANTED.lock().expect("nobody panics here") = (on, shows);
+    // One after the other, and each does what is wanted by then.
+    thread::spawn(|| {
+        let mut held = HELD.lock().expect("nobody panics here");
+        let (on, shows) = *WANTED.lock().expect("nobody panics here");
+        if !on {
+            *held = None;
+        } else if held.is_none() || shows {
+            let line = held.take().map_or_else(|| new_enough(short()?), Ok);
+            *held = line.ok().and_then(|mut line| {
+                let open = json!({ "do": "open", "show": shows });
+                line.ask("number", &open).is_ok().then_some(line)
+            });
+        }
+    });
+}
+
 /// Asks one thing again of which nobody tells that it has changed.
 pub fn look(command: &'static str, then: impl FnOnce(Answers) + Send + 'static) {
     thread::spawn(move || {
@@ -233,16 +255,28 @@ pub fn see(
     });
 }
 
-/// Tells how things are, for as long as the window is open. Opening the window starts the daemon if
-/// none runs; later only `start` does.
-pub fn listen(start: Receiver<()>, tell: impl Fn(News) + Send + 'static) {
+/// Whether Weave has never run here, and the system will ask something when it does. Linux asks nothing.
+pub fn is_first() -> bool {
+    let folders = (paths::config_dir(), paths::data_dir());
+    !cfg!(target_os = "linux") && has_never_run(folders.0.ok(), folders.1.ok())
+}
+
+/// Every version has made the certificate at its first start.
+fn has_never_run(config: Option<PathBuf>, data: Option<PathBuf>) -> bool {
+    let is_there = |folder: Option<PathBuf>, file| folder.is_some_and(|it| it.join(file).exists());
+    !is_there(config, "config.json") && !is_there(data, "identity/cert.pem")
+}
+
+/// Tells how things are, for as long as the window is open. `wanted`: it starts the daemon if none runs. Later only
+/// `start` does.
+pub fn listen(start: Receiver<()>, wanted: bool, tell: impl Fn(News) + Send + 'static) {
     thread::spawn(move || {
         // Also if one runs already: what an administrator opens gets more rights than it needs.
         #[cfg(windows)]
         if is_raised() {
             return tell(News::Away(Away::NotStarted(w::NOT_RAISED.into())));
         }
-        let (mut wanted, mut child, mut why) = (true, None, Away::Stopped);
+        let (mut wanted, mut child, mut why) = (wanted, None, Away::Stopped);
         let mut told = None;
         loop {
             match watch(&tell) {
@@ -498,9 +532,9 @@ mod tests {
     #[test]
     fn an_older_daemon_gets_no_command() {
         for (ipc, cmd, heard) in [
-            (json!(3), "pair", &["status"][..]),
-            (Value::Null, "pair", &["status"]),
-            (json!(4), "pair", &["status", "pair"]),
+            (json!(3), "connect", &["status"][..]),
+            (Value::Null, "connect", &["status"]),
+            (json!(4), "connect", &["status", "connect"]),
             (json!(3), "shutdown", &["shutdown"]),
         ] {
             let (ours, theirs) = UnixStream::pair().expect("a pair");
@@ -631,7 +665,7 @@ mod tests {
         if std::env::var_os(AGAIN).is_some() {
             let (press, start) = std::sync::mpsc::channel();
             let (tell, hear) = std::sync::mpsc::channel();
-            listen(start, move |news| {
+            listen(start, true, move |news| {
                 let _ = tell.send(match news {
                     News::Slow => None,
                     News::Away(away) => Some(away),
@@ -671,6 +705,22 @@ mod tests {
         let said = said.expect("started");
         let text = String::from_utf8_lossy(&said.stdout);
         assert!(said.status.success() && text.contains("1 passed"), "{text}");
+    }
+
+    /// Who updates sees no first page, and the service comes by itself as before.
+    #[test]
+    fn an_older_version_has_run_here() {
+        let folder =
+            std::env::temp_dir().join(format!("deskweave-ui-first-{}", std::process::id()));
+        let is_first = || has_never_run(Some(folder.join("config")), Some(folder.join("data")));
+        assert!(is_first() && has_never_run(None, None));
+        for file in ["data/identity/cert.pem", "config/config.json"] {
+            let file = folder.join(file);
+            std::fs::create_dir_all(file.parent().expect("a folder")).expect("made");
+            std::fs::write(file, "").expect("written");
+            assert!(!is_first());
+            std::fs::remove_dir_all(&folder).expect("removed");
+        }
     }
 
     #[test]

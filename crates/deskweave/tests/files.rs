@@ -2710,10 +2710,7 @@ fn two_different_computers(
     };
     sees(&a, &b, "connected", json!(true));
     sees(&b, &a, "connected", json!(true));
-    assert!(a.run_cli(&["pair", &b.device_id]).status.success());
-    sees(&b, &a, "pair_state", json!("requested_by_peer"));
-    assert!(b.run_cli(&["accept", &a.device_id]).status.success());
-    sees(&a, &b, "paired", json!(true));
+    common::pair_by_number(&a, &b);
     // Each change ends the link, and they connect again by themselves.
     a.choose("allow", &b.device_id, &["files"]);
     b.choose("allow", &a.device_id, &["files"]);

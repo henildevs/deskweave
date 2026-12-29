@@ -49,7 +49,7 @@ fn missing_features_say_so_and_keep_their_settings() {
     assert_eq!(status["clipboard"]["backend"], "none");
 
     for (cmd, setting, id) in [
-        ("clipboard", "sync", "clipboard"),
+        ("clipboard", "sync", "clipboard-receive"),
         ("files", "receive", "files-receive"),
         ("send", "paths", "files-send"),
         ("kvm", "receive", "kvm-receive"),
@@ -67,7 +67,7 @@ fn missing_features_say_so_and_keep_their_settings() {
     let args = json!({ "id": id, "features": ["clipboard"] });
     let args = args.as_object().expect("object").clone();
     let err = d.ipc_call("allow", args).error.expect("error");
-    let expected = "feature 'clipboard' is not built into this program";
+    let expected = "feature 'clipboard-receive' is not built into this program";
     assert_eq!(
         (err.code, err.message.as_str()),
         (ErrorCode::BadState, expected)
@@ -76,17 +76,20 @@ fn missing_features_say_so_and_keep_their_settings() {
 
     // The switches of an older version became the choice of the device that was paired then.
     let expected = [
-        "clipboard",
-        "clipboard-images",
+        "clipboard-receive",
+        "clipboard-send",
+        "clipboard-images-receive",
+        "clipboard-images-send",
         "kvm-receive",
         "notifications-receive",
     ];
     assert_eq!(d.saved_choice(id), json!(expected));
     d.choose("deny", id, &["be-controlled"]);
-    assert_eq!(
-        d.saved_choice(id),
-        json!(["clipboard", "clipboard-images", "notifications-receive"])
-    );
+    let left: Vec<_> = expected
+        .into_iter()
+        .filter(|id| *id != "kvm-receive")
+        .collect();
+    assert_eq!(d.saved_choice(id), json!(left));
     assert_eq!(d.stop().code(), Some(0));
     let saved = fs::read_to_string(&config_file).expect("read config");
     let saved: Value = serde_json::from_str(&saved).expect("parse config");
@@ -112,8 +115,8 @@ fn each_command_that_is_left_out_names_its_feature() {
         ("send", "files-send"),
         ("files", "files-receive"),
         ("files-text", "files-receive"),
-        ("clipboard", "clipboard"),
-        ("clipboard-picture", "clipboard-images"),
+        ("clipboard", "clipboard-receive"),
+        ("clipboard-picture", "clipboard-images-receive"),
         ("kvm", "kvm-receive"),
         ("notifications", "notifications-receive"),
     ] {

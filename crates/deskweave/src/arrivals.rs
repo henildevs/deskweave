@@ -35,6 +35,9 @@ pub struct News {
     /// several, it is never the one that does.
     #[cfg(target_os = "linux")]
     pub job: u64,
+    /// It has a button that opens the app.
+    #[cfg(target_os = "linux")]
+    pub opens: bool,
     /// Whose files.
     #[cfg(target_os = "linux")]
     pub device: String,
@@ -242,6 +245,8 @@ impl Arrivals {
                 #[cfg(target_os = "linux")]
                 job: 0,
                 #[cfg(target_os = "linux")]
+                opens: false,
+                #[cfg(target_os = "linux")]
                 device: String::new(),
             };
         }
@@ -249,8 +254,6 @@ impl Arrivals {
     }
 }
 
-/// The files have their pop-ups in the same row: one for both, and time to read each.
-#[cfg(feature = "files")]
 impl Arrivals {
     /// When the next one may come.
     pub fn free_at(&self) -> Time {
@@ -263,7 +266,11 @@ impl Arrivals {
         (self.last, self.news) = (now, News { number, ..news });
         self.was_files = true;
     }
+}
 
+/// The files have their pop-ups in the same row: one for both, and time to read each.
+#[cfg(feature = "files")]
+impl Arrivals {
     /// The last one was about files, and now a computer has its turn: else who sends all the time keeps that away.
     pub fn is_next(&self, now: Time) -> bool {
         self.was_files && (START..=now).contains(&self.next)

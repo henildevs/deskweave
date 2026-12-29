@@ -215,6 +215,27 @@ pub fn desktop_asks() -> bool {
     false
 }
 
+/// The desktop that asks, and what it has allowed for good: that this computer is controlled, and that it controls.
+/// `None`: nobody is asked here.
+#[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+pub fn allowed_for_good() -> Option<(&'static str, [bool; 2])> {
+    use remote_desktop::Token;
+    if !desktop_asks() {
+        return None;
+    }
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    let is_saved = |token: Result<Token, String>| token.is_ok_and(|token| token.is_saved());
+    let saved = [Token::here(), Token::of_capture()].map(is_saved);
+    Some((
+        if desktop.contains("KDE") {
+            "kde"
+        } else {
+            "gnome"
+        },
+        saved,
+    ))
+}
+
 #[cfg(target_os = "linux")]
 fn systems_here() -> (bool, bool) {
     let is_set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());

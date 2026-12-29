@@ -14,6 +14,8 @@ $env:DESKWEAVE_TEST_USER = "other:$password"
 $env:DESKWEAVE_TEST_ADMIN = '1'
 $env:DESKWEAVE_TEST_MULTICAST = '1'
 $env:DESKWEAVE_TEST_NETCHANGE = '1'
+# The random walks of setup.rs take the same steps on each system, and Linux takes all of them. Here they need minutes.
+$env:DESKWEAVE_TEST_WALKS = '20'
 
 # Windows 11 asks about each program that listens, in front of the windows of the tests.
 Set-NetFirewallProfile -All -NotifyOnListen False

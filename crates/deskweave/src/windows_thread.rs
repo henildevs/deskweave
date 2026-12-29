@@ -79,8 +79,6 @@ pub struct Look {
 pub struct PopUp {
     /// Each one has its own, from 1 on.
     pub number: u64,
-    /// Without one there is no sound.
-    pub title: &'static str,
     pub body: String,
 }
 
@@ -332,12 +330,8 @@ impl Here {
         // Without a text it takes the last one away.
         data.uFlags = NIF_INFO;
         if let Some(pop_up) = &look.pop_up {
-            fill(&mut data.szInfoTitle, pop_up.title);
             fill(&mut data.szInfo, &pop_up.body);
-            data.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON;
-            if pop_up.title.is_empty() {
-                data.dwInfoFlags |= NIIF_NOSOUND;
-            }
+            data.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON | NIIF_NOSOUND;
             data.hBalloonIcon = picture(window, look.state, SM_CXICON, self.colours.get());
         }
         let is_taken = say(NIM_MODIFY, &data);

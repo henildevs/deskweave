@@ -5,8 +5,8 @@ mod made_up;
 mod measure;
 
 use deskweave_core::screen_line;
-use deskweave_ui::state::{COLOURS, Known, Open, Other, Step, Theme, Undo, view};
-use deskweave_ui::{Act, App, Do, Drag, Look, Page, Place, Switch, show, words};
+use deskweave_ui::state::{COLOURS, Known, Open, Theme, Undo, view};
+use deskweave_ui::{Act, App, Do, Drag, Look, Loom, Page, Place, Press, Switch, show, words};
 use i_slint_backend_testing::{ElementHandle, mock_elapsed_time};
 use measure::{Case, Rect, SIZES, contrast, near, open, open_this, words_in};
 use slint::platform::{Key, WindowEvent};
@@ -51,7 +51,13 @@ impl Case {
         texts.retain(|(text, e)| {
             seen.insert(format!("{text} {:?} {:?}", e.id(), e.absolute_position()))
         });
-        assert!(texts.len() >= 2, "{}: hardly any text", self.what);
+        // A page of connecting may be one sentence.
+        let least = if self.app.get_page() == Page::Pair {
+            1
+        } else {
+            2
+        };
+        assert!(texts.len() >= least, "{}: hardly any text", self.what);
         texts
     }
     /// Each of them, what is to be seen of it, and where that ends: in the settings what scrolls ends
@@ -263,7 +269,10 @@ fn a_copied_picture_is_whole() {
                 assert_eq!(name, "picture-unseen");
                 continue;
             };
-            let small = c.app.get_right().picture.size();
+            let groups = c.app.get_right().groups;
+            let mut groups = slint::Model::iter(&groups);
+            let small = groups.find_map(|it| Some(it.picture.size()).filter(|s| s.width > 0));
+            let small = small.expect("a picture");
             assert_eq!(seen.size().width, small.width as f32, "{}", c.what);
             assert_eq!(seen.size().height, small.height as f32, "{}", c.what);
             let field = Rect::of(&c.by_id("PictureView::field")[0]);
@@ -326,6 +335,31 @@ fn a_copied_picture_stays_in_its_row_when_the_side_changes() {
 #[test]
 fn everything_stands_on_the_margin() {
     each(&[Theme::Light], |c| {
+        if c.app.get_page() == Page::Pair {
+            let side = if c.w <= 740.0 { 24.0 } else { 32.0 };
+            let first = c
+                .by_id("Walk::row")
+                .iter()
+                .chain(&c.by_id("Walk::title"))
+                .map(|e| Rect::of(e).x)
+                .collect::<Vec<_>>();
+            // There the buttons come a moment later.
+            let waits = [
+                "back-waits",
+                "allow-waits",
+                "linux-waits-light",
+                "linux-waits-here",
+                "stands-more-waits",
+            ];
+            let waits = waits.iter().any(|it| c.what.starts_with(it));
+            let least = if waits { 1 } else { 2 };
+            assert!(
+                first.len() >= least && first.iter().all(|x| near(*x, side)),
+                "{}: {first:?}",
+                c.what
+            );
+            return;
+        }
         let last = c
             .some("IconButton")
             .iter()
@@ -336,13 +370,10 @@ fn everything_stands_on_the_margin() {
             "{}: the last button ends at {last}",
             c.what
         );
-        let half = if c.w <= 740.0 { 0.0 } else { c.w / 2.0 };
         // Where an area begins and ends.
         let areas = match c.app.get_page() {
-            Page::Map => vec![],
+            Page::Map | Page::Pair => vec![],
             Page::Side => vec![(c.side(), c.w)],
-            Page::Pair if half == 0.0 => vec![(0.0, c.w)],
-            Page::Pair => vec![(0.0, half), (half, c.w)],
         };
         let titles = c.by_id("PartView::title");
         assert_eq!(titles.is_empty(), areas.is_empty(), "{}", c.what);
@@ -392,42 +423,6 @@ fn everything_stands_on_the_margin() {
 }
 
 #[test]
-fn both_halves_are_equal() {
-    for name in [
-        "looking", "found", "code", "waiting", "what", "worked", "add",
-    ] {
-        for size in SIZES {
-            let c = open(name, Theme::Light, size);
-            let one = |id: &str| Rect::of(&c.by_id(id)[0]);
-            let (a, b) = (one("Pair::left-art"), one("Pair::right-art"));
-            // Its two switches need some of that place in the lowest one, and on a Mac the way back has two lines.
-            let lowest = if name == "worked" && c.h < 500.0 {
-                55.0
-            } else {
-                95.0
-            };
-            assert!(
-                a.x == 0.0 && near(a.right, c.w / 2.0) && a.right == b.x && near(b.right, c.w),
-                "{}",
-                c.what
-            );
-            assert!(
-                a.y == b.y && a.bottom == b.bottom && a.bottom - a.y >= lowest,
-                "{}: pictures",
-                c.what
-            );
-            let buttons = c.some("Button");
-            let low = buttons.iter().map(|e| Rect::of(e).bottom);
-            assert!(
-                near(low.fold(0.0, f32::max), c.h - c.m),
-                "{}: the last button",
-                c.what
-            );
-        }
-    }
-}
-
-#[test]
 fn all_screens_have_one_size_and_stand_in_lines() {
     each(&[Theme::Light], |c| {
         let shown = c.app.get_page() == Page::Map || c.app.get_page() == Page::Side && c.w > 740.0;
@@ -461,7 +456,7 @@ fn who_is_alone_finds_the_way_to_another_device() {
     for size in SIZES {
         let c = open("map-1", Theme::Light, size);
         let button = &c.buttons()[0];
-        assert_eq!(button.0, words::ADD);
+        assert_eq!(button.0, words::ADD_FIRST);
         let (at, name) = (button.1.middle(), Rect::of(&c.by_id("Standing::name")[0]));
         assert!(near(at.x, name.middle().x) && button.1.y > name.bottom);
         assert_eq!(c.press(at), ["Add "]);
@@ -575,7 +570,7 @@ fn the_map_keeps_its_distances() {
             );
         }
         let Some(line) = c.by_id("Map::line").first().map(|e| Rect::of(e).y) else {
-            assert_eq!(c.name, "map-1", "without a phone there is no line");
+            assert!(c.view.shelf.is_empty(), "{}: there is no line", c.what);
             return;
         };
         for name in c
@@ -830,7 +825,7 @@ fn who_was_under_a_drag_is_forgotten() {
     assert_eq!(then(&|known, _| known.drag = None), nobody);
     hold();
     assert_eq!(
-        then(&|_, on| *on = made_up::situation("looking").unwrap().1),
+        then(&|_, on| *on = made_up::situation("open-1").unwrap().1),
         nobody
     );
     hold();
@@ -1086,32 +1081,86 @@ fn the_keyboard_reaches_everything() {
     assert_eq!(heard.take(), ["Map "]);
 }
 
+/// "Done" and "Change" come a moment later. They take the room that was kept for them.
+#[test]
+fn nothing_moves_when_done_appears() {
+    for size in SIZES {
+        let c = open("back-waits", Theme::Light, size);
+        let places = |c: &Case| {
+            let all = ["Walk::picture", "Walk::title", "Walk::text"].map(|id| c.by_id(id));
+            all.map(|e| Rect::of(&e[0]))
+        };
+        let (before, heard) = (places(&c), c.heard());
+        for _ in 0..4 {
+            c.key(Key::Tab);
+            c.key(Key::Return);
+        }
+        assert!(heard.take().iter().all(|it| it == "Close "), "{size:?}");
+        c.turn("back-1");
+        assert_eq!(places(&c), before, "{size:?}");
+        let done = c.button("Done").middle();
+        c.turn("back-waits");
+        c.click(done);
+        assert!(heard.take().is_empty(), "{size:?}");
+        c.turn("back-1");
+        mock_elapsed_time(Duration::from_secs(1));
+        c.click(done);
+        assert_eq!(heard.take(), ["Walk done"], "{size:?}");
+    }
+}
+
 /// One press answers one question, also if the next one stands there before the hand is away.
 #[test]
 fn a_press_answers_only_what_was_asked() {
     let ms = |ms| mock_elapsed_time(Duration::from_millis(ms));
     for size in SIZES {
-        for (from, to, button, first) in [
-            ("found", "code", "Connect", "Connect mac"),
-            ("code", "waiting", "Yes, the same", "Same mac 9B4F 21C7"),
-            ("code", "differs", "No", "Differ "),
-            ("waiting", "what", "Cancel", "Cancel "),
-            ("looking", "found", "Connect a phone instead", "Phone "),
+        for (from, to, button, first, next) in [
+            ("first-windows", "open-1", "Go on", "Walk start", "Close "),
             (
-                "not-found",
-                "phone-steps",
-                "Connect a phone instead",
-                "Phone ",
+                "open-2",
+                "none-linux",
+                "It is open there",
+                "Walk nothing",
+                "Walk address",
             ),
-            ("what", "there", "Turn on all three", "All mac"),
-            ("what", "device", "Let me choose", "Choose mac"),
-            ("there", "map-5", "Later", "Done "),
-            ("add", "looking", "Computer", "Look "),
-            ("phone-steps", "add", "Back", "Add "),
-            ("add", "phone-steps", "Phone", "Phone "),
-            ("not-here", "forget", "Forget this device", "Forget kitchen"),
-            ("forget", "map-5", "Forget", "ForgetNow mac"),
-            ("settings", "keys", "Keys and help", "Keys "),
+            (
+                "code-types",
+                "code-shows",
+                "Show it here",
+                "Walk show",
+                "Walk aside",
+            ),
+            (
+                "allow",
+                "stands-1",
+                "Open System Settings",
+                "Walk system",
+                "Walk side 0",
+            ),
+            ("back-1", "map-5", "Done", "Walk done", "Add "),
+            (
+                "stands-2",
+                "linux-gnome",
+                "Go on",
+                "Walk side",
+                "Walk system",
+            ),
+            (
+                "many",
+                "code-types",
+                "Studio PC",
+                "Walk one studio",
+                "Walk show",
+            ),
+            (
+                "not-here",
+                "forget",
+                "Forget this device",
+                "Forget kitchen",
+                "",
+            ),
+            ("forget", "map-5", "Forget", "ForgetNow mac", "Add "),
+            ("settings", "keys", "Keys and help", "Keys ", ""),
         ] {
             let c = open(from, Theme::Light, size);
             let what = format!("{} to {to}", c.what);
@@ -1196,17 +1245,16 @@ fn a_press_answers_only_what_was_asked() {
                 assert_eq!(heard.take(), [""; 0], "{what}: no button has the keyboard");
                 key(Key::Tab);
                 key(held);
-                let next = heard.take();
-                let first_one = if to == "map-5" { "Add " } else { "Cancel " };
-                if !["device", "forget"].contains(&to) {
-                    assert_eq!(next, [first_one], "{what}: Tab begins again");
+                let reached = heard.take();
+                if !next.is_empty() {
+                    assert_eq!(reached, [next], "{what}: Tab begins again");
                 }
                 turn(&c.app, from);
                 turn(&c.app, to);
                 key(Key::Escape);
                 let away = match to {
                     "map-5" => vec![],
-                    "device" | "forget" => vec!["Map "],
+                    "forget" => vec!["Map "],
                     _ => vec!["Cancel "],
                 };
                 assert_eq!(heard.take(), away, "{what}: Escape leads away");
@@ -1257,18 +1305,8 @@ fn with_names_that_hurt(sizes: &[(u32, u32)]) {
                 Some(Undo::Forgot(device)) => device.name.clone_from(name),
                 None => {}
             }
-            if let Open::Pair(
-                Step::Found(it)
-                | Step::Code(it, ..)
-                | Step::Differs(it, _)
-                | Step::Waiting(it, _)
-                | Step::What(it)
-                | Step::Where(it)
-                | Step::There(it)
-                | Step::Try(it)
-                | Step::Worked(it),
-            ) = &mut open
-            {
+            let walk = &mut known.walk;
+            for it in walk.many.iter_mut().chain([&mut walk.other]) {
                 it.name.clone_from(name);
             }
             let files = known.devices.iter_mut();
@@ -1289,7 +1327,15 @@ fn with_names_that_hurt(sizes: &[(u32, u32)]) {
                 let mut c = open_this(situation, &known, &open, Theme::Light, size);
                 c.what += &format!(" with {name:?}");
                 if let Some(folder) = std::env::var_os("PICTURES")
-                    && ["code", "forget", "phone-steps", "screen-sign"].contains(situation)
+                    && [
+                        "share-2",
+                        "stands-2",
+                        "go-1",
+                        "back-1",
+                        "forget",
+                        "screen-sign",
+                    ]
+                    .contains(situation)
                 {
                     let n = names.iter().position(|n| n == name).unwrap();
                     let file = format!("name-{n}-{situation}-{}x{}.png", size.0, size.1);
@@ -1297,35 +1343,11 @@ fn with_names_that_hurt(sizes: &[(u32, u32)]) {
                     made_up::picture(&c.app, file.to_str().unwrap()).unwrap();
                 }
                 c.nothing_leaves();
-                // Only where a name stands at the end of one line, on the map or a button, it may end in dots.
-                let page = c.app.get_page();
+                // Only where a name stands on its own in one line, on the map or a button, it may end in dots.
                 c.texts_are_whole(|text| {
                     let used_by = words::used_by(name);
-                    page != Page::Pair
-                        && [words::shown(name), words::stranger(name), used_by]
-                            .contains(&text.to_owned())
+                    [words::shown(name), words::stranger(name), used_by].contains(&text.to_owned())
                 });
-                if *situation == "code" {
-                    for (half, id) in [("9B4F", "Pair::left-art"), ("21C7", "Pair::right-art")] {
-                        let art = Rect::of(&c.by_id(id)[0]);
-                        let code = ElementHandle::find_by_accessible_label(&c.app, half);
-                        let code: Vec<Rect> = code.map(|e| Rect::of(&e)).collect();
-                        assert!(!code.is_empty(), "{}: {half} is not there", c.what);
-                        for r in code {
-                            // Below its signs a line keeps a quarter free.
-                            let signs = r.bottom - (r.bottom - r.y) / 4.0;
-                            assert!(
-                                r.x >= art.x
-                                    && r.right <= art.right
-                                    && r.y >= art.y
-                                    && signs <= art.bottom,
-                                "{}: {half} is not in its picture",
-                                c.what
-                            );
-                        }
-                    }
-                    assert_eq!(c.buttons().len(), 2, "{}", c.what);
-                }
             }
         }
     }
@@ -1359,21 +1381,16 @@ fn a_field_hands_over_its_text_before_the_press() {
         };
         let close = |c: &Case| Rect::of(c.some("IconButton").last().unwrap());
         assert_eq!(typed("edit", close), ["Close ", "Map "]);
-        let c = open("not-found", Theme::Light, size);
+        let c = open("address-1", Theme::Light, size);
         let heard = c.heard();
-        let mut row = Rect::of(&c.some("LineView")[0]);
-        assert!(Rect::of(&c.some("Field")[0]).right > row.right - 20.0);
-        // Where its name stands.
-        row.bottom = row.y + 30.0;
-        press_on(&c, &row);
-        c.key(Key::Return);
+        press_on(&c, &Rect::of(&c.some("TextInput")[0]));
         c.key("x");
         c.key(Key::Return);
-        assert_eq!(heard.take(), ["Look ", "Name x"]);
+        assert_eq!(heard.take(), ["Walk call x"]);
         // Another window gets the keyboard: half a name is not taken, and half an address not called.
         let half = |page| {
             let c = open(page, Theme::Light, size);
-            press_on(&c, &Rect::of(&c.some("Field")[0]));
+            press_on(&c, &Rect::of(&c.some("TextInput")[0]));
             c.key("x");
             c.key("y");
             c
@@ -1407,11 +1424,11 @@ fn a_field_hands_over_its_text_before_the_press() {
         let heard = c.heard();
         deskweave_ui::end_typing(&c.app);
         assert!(heard.take()[0].contains("xy"), "{}", c.what);
-        let c = half("not-found");
+        let c = half("address-1");
         let heard = elsewhere(&c);
-        press_on(&c, &c.button("Try again"));
-        assert_eq!(heard.take(), ["Name xy"]);
-        let c = half("not-found");
+        press_on(&c, &c.button("Connect"));
+        assert_eq!(heard.take(), ["Walk call xy"]);
+        let c = half("address-1");
         let heard = c.heard();
         c.key(Key::Escape);
         assert_eq!(heard.take(), ["Cancel "]);
@@ -1572,14 +1589,12 @@ fn undo_is_the_first_for_the_keyboard() {
             assert!(heard.take().contains(&"Undo ".into()), "{}", c.what);
         }
         // Without the map in sight it is told on top.
-        let it = || Open::Pair(Step::Try(made_up::other()));
         for (name, open, what) in [
-            ("moved", it(), "changed places"),
             ("moved", Open::Edit("mac".into()), "changed places"),
-            ("forgotten", it(), "is forgotten"),
+            ("forgotten", Open::Edit("imac".into()), "is forgotten"),
         ] {
             let (known, _) = made_up::situation(name).unwrap();
-            let c = open_this("try", &known, &open, Theme::Light, size);
+            let c = open_this("edit", &known, &open, Theme::Light, size);
             let said = c.texts().into_iter().filter(|t| t.0.contains(what));
             assert_eq!(said.count(), 1, "{}", c.what);
             c.nothing_leaves();
@@ -1636,12 +1651,12 @@ fn a_switch_belongs_to_the_device_it_was_pressed_for() {
     assert_eq!(heard.take(), ["Choice control off"]);
 
     // A window that has just been opened turns its first page.
-    let (known, open) = made_up::situation("code").unwrap();
+    let (known, open) = made_up::situation("code-shows").unwrap();
     show(&c.app, view(&known, &open));
     mock_elapsed_time(Duration::from_millis(600));
     c.app.set_turn("".into());
     show(&c.app, view(&known, &open));
-    let yes = c.button("Yes, the same").middle();
+    let yes = c.button("Not this one").middle();
     let click = || c.click(yes);
     click();
     assert_eq!(heard.take(), [""; 0]);
@@ -1664,16 +1679,6 @@ fn a_double_click_does_not_reach_what_moves_up() {
         c.click(at);
         assert_eq!(heard.take().len(), 1, "{}", c.what);
     }
-}
-
-#[test]
-fn a_long_refusal_leaves_room_for_the_buttons() {
-    let (known, _) = made_up::situation("refused").unwrap();
-    let why = "It says no, and why. ".repeat(25);
-    let open = Open::Pair(Step::Stopped(Other::default(), "No".into(), why, None));
-    let c = open_this("refused", &known, &open, Theme::Light, (380, 480));
-    c.nothing_leaves();
-    assert!(c.buttons().iter().any(|b| b.0 == "Try again"));
 }
 
 #[test]
@@ -2036,5 +2041,90 @@ fn the_sentences_of_the_view_are_whole_pictures() {
                 std::fs::write(file, serde_json::to_string(&words).unwrap()).unwrap();
             }
         }
+    }
+}
+
+/// `words.txt` has the pages as they were approved, and what was agreed since: the heading, the text, the buttons with a star at the main one, and
+/// the names in the picture.
+#[test]
+fn every_page_of_connecting_has_the_words_of_the_design() {
+    let mut others = Vec::new();
+    for line in include_str!("made_up/words.txt").lines() {
+        let name = line.split(" | ").next().expect("a name");
+        let page = name.strip_suffix("-long").unwrap_or(name);
+        let it = match page == name {
+            true => "MacBook",
+            false => "The computer below the stairs",
+        };
+        let Some((known, Open::Pair(step))) = made_up::walk::page(page, it) else {
+            panic!("no page {name}");
+        };
+        let scene = deskweave_ui::walk::scene(&known, step);
+        let star = |press: &Press| if press.main { "*" } else { "" };
+        // Those that only have their room are not seen yet.
+        let buttons = scene.presses.iter().filter(|_| !scene.waits);
+        let buttons = buttons.map(|it| format!("[{}{}]", it.text, star(it)));
+        let mut names: Vec<_> = scene.ties.iter().map(|it| it.text.to_string()).collect();
+        let tiles = scene.tiles.iter().filter(|it| it.place != Place::Middle);
+        names.extend(tiles.map(|it| it.name.to_string()));
+        if scene.places {
+            names.extend(scene.number.chars().map(String::from));
+        }
+        let buttons = buttons.collect::<Vec<_>>().join(" ");
+        let says = [name, &scene.title, &scene.text, &buttons, &names.join(", ")].join(" | ");
+        let says = says.replace(['\u{2068}', '\u{2069}'], "");
+        if says.trim_end() != line {
+            others.push(format!("{}\n{line}", says.trim_end()));
+        }
+    }
+    assert!(others.is_empty(), "\n{}", others.join("\n\n"));
+}
+
+#[test]
+fn what_is_typed_is_drawn() {
+    for size in SIZES {
+        let c = open("code-types", Theme::Light, size);
+        let digits = |c: &Case| {
+            let texts = c.texts().into_iter().map(|t| t.0);
+            texts.filter(|t| t.len() == 1).collect::<String>()
+        };
+        assert_eq!(digits(&c), "", "{}", c.what);
+        c.turn("code-types-2");
+        assert_eq!(digits(&c), "48", "{}", c.what);
+    }
+}
+
+/// While they stand nothing is drawn, so they take no time of the processor.
+#[test]
+fn the_ribbons_come_to_rest() {
+    let c = open("share-1", Theme::Light, SIZES[0]);
+    let moves = || c.app.global::<Loom>().get_moves();
+    for page in ["share-2", "code-types", "stands-1", "stands-2", "back-1"] {
+        c.turn(page);
+        assert!(moves(), "{page}");
+        (0..250).for_each(|_| mock_elapsed_time(Duration::from_millis(16)));
+        assert!(!moves(), "{page}");
+    }
+}
+
+/// A name and a side answer at once, also twice, but only on the page where the finger came down.
+#[test]
+fn a_press_on_a_name_belongs_to_its_page() {
+    for (page, next, name) in [
+        ("share-1", "share-waits", "Clipboard"),
+        ("stands-1", "back-1", "Right"),
+    ] {
+        let c = open(page, Theme::Light, SIZES[0]);
+        let heard = c.heard();
+        let at = c.texts().into_iter().find(|t| t.0 == name).expect(name).1;
+        let at = Rect::of(&at).middle();
+        c.click(at);
+        c.click(at);
+        assert_eq!(heard.take().len(), 2, "{name}");
+        c.down(at);
+        c.turn(next);
+        c.turn(page);
+        c.up(at);
+        assert_eq!(heard.take(), [""; 0], "{name}: the page has changed");
     }
 }

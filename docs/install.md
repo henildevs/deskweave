@@ -31,8 +31,8 @@ What nobody has tried by hand yet says so: *(not tried)*. If something is differ
   openSUSE asks "Abort, retry, ignore?": "i" goes on. [How to check a file yourself](#is-the-file-the-right-one)
 - On Ubuntu some programs open a `.deb` as an archive, or do not replace or remove it. Then use the command.
 
-**Start:** "Weave" is in your list of programs. For a start with the computer, turn on "Start by itself, when you log in": on the last
-page of connecting, or later in its settings.
+**Start:** "Weave" is in your list of programs. For a start with the computer, say yes when Weave asks for it, or turn on "Start by
+itself, when you log in" in its settings.
 
 **Update:** close the window, and install the new file over the old one. The part without a window goes on meanwhile, so that
 nothing on its way breaks off. When you open Weave again, it says "Another version of Weave still runs." Press "Start again".
@@ -87,7 +87,7 @@ them. We know no other way, and advise against any that turns a protection of yo
 
 | It asks for | When | Why |
 |---|---|---|
-| **Local Network** *(not tried)* | on macOS 15 and newer, at the first start | to find your other devices. Without "Allow" it finds nobody. Later: System Settings, "Privacy & Security", "Local Network" |
+| **Local Network** *(not tried)* | on macOS 15 and newer, when you press "Go on" on the first page | to find your other devices. Without "Allow" it finds nobody. Later: System Settings, "Privacy & Security", "Local Network" |
 | **Accessibility** | when you turn on sharing the mouse and keyboard | to move the pointer and to type. Nothing else needs it. System Settings, "Privacy & Security", "Accessibility", turn on Weave |
 
 If the firewall of your Mac is on, it asks about `deskweaved`, the part of Weave without a window: "Allow".
@@ -109,9 +109,9 @@ you eject the disk. *(not tried)*
 
 1. Open the file. Windows warns the first time: see below.
 2. Press "Install". It is only for you and needs no administrator. Weave opens when it is ready. After that it is in the start menu.
-3. Windows asks whether Weave may be reached over the network. Allow it for **private** networks.
+3. Press "Go on" on the first page. Windows asks whether Weave may be reached over the network. Allow it for **private** networks.
 
-For a start with the computer, turn on "Start by itself, when you log in": on the last page of connecting, or later in the settings of Weave.
+For a start with the computer, say yes when Weave asks for it, or turn on "Start by itself, when you log in" in its settings.
 
 GitHub's machines have tried installing, updating and removing, on Intel, and once on ARM. What Windows itself warns of and asks has not been
 seen there. Windows 10 has no tests of its own, as GitHub has no such machine: Weave is used on one computer with 22H2, and parts were tried on

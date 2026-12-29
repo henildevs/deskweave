@@ -90,16 +90,7 @@ fn setup_paired() -> (DaemonGuard, String, CertificateDer<'static>) {
             && b.find_device(&a.device_id)
                 .is_some_and(|d| d["connected"] == true)
     });
-    assert!(a.run_cli(&["pair", &b_id]).status.success());
-    wait_until("B sees pair request", || {
-        b.find_device(&a.device_id)
-            .is_some_and(|d| d["pair_state"] == "requested_by_peer")
-    });
-    assert!(b.run_cli(&["accept", &a.device_id]).status.success());
-    wait_until("paired", || {
-        a.find_device(&b_id)
-            .is_some_and(|d| d["pair_state"] == "paired")
-    });
+    common::pair_by_number(&a, &b);
 
     let _ = b.stop();
     drop(b);
@@ -600,7 +591,7 @@ fn a_locked_feature_is_not_advertised() {
     for list in ["incomingCapabilities", "outgoingCapabilities"] {
         assert_eq!(
             theirs["body"][list],
-            serde_json::json!(["kdeconnect.ping", "deskweave.colour"])
+            serde_json::json!(["kdeconnect.ping", "deskweave.colour", "deskweave.number"])
         );
     }
 }

@@ -26,6 +26,7 @@ use crate::limits::{AnnouncedCalls, Claim, PairFailures, RateLimiter};
 use crate::netif::{self, is_local};
 #[cfg(feature = "notifications")]
 use crate::notify::Notifications;
+use crate::number::{self, Number};
 use crate::packet::{self, Capabilities, Packet};
 use crate::pairing::{PairEffect, PairState, PairingMachine};
 use crate::place::Told;
@@ -212,6 +213,20 @@ pub struct DeviceEntry {
     /// What the pop-ups about who goes and is back have told.
     #[cfg(all(feature = "icon", not(target_os = "macos")))]
     pub arrival: Option<crate::arrivals::Known>,
+    /// It was paired by the number, in memory only. Gone with the pairing.
+    pub numbered: Option<Numbered>,
+    /// For ten minutes after that.
+    pub(crate) setup: Option<Box<crate::setup::Setup>>,
+    /// Since when its setup packets are counted, and how many came.
+    pub(crate) setups: Option<(Instant, u8)>,
+}
+
+/// A pairing that came by the number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Numbered {
+    pub at: Instant,
+    /// The number was typed on this computer, and shown on the other one.
+    pub typed_here: bool,
 }
 
 impl DeviceEntry {
@@ -240,7 +255,16 @@ impl DeviceEntry {
             followed: None,
             #[cfg(all(feature = "icon", not(target_os = "macos")))]
             arrival: None,
+            numbered: None,
+            setup: None,
+            setups: None,
         }
+    }
+
+    /// It pairs only by the number.
+    pub fn names_number(&self) -> bool {
+        let cap = number::CAPABILITY;
+        self.incoming_capabilities.contains(cap) || self.outgoing_capabilities.contains(cap)
     }
 
     /// What a person is told, in the app and by the icon.
@@ -321,12 +345,15 @@ pub struct Registry {
     pub coloured: Rc<Notify>,
     /// Told when the place of a device may have to follow what it told.
     pub placed: Rc<Notify>,
+    /// Told when there is something to do for an open setup.
+    pub(crate) setup_news: Rc<Notify>,
     /// Told when the time for a yes begins or ends: `end_requests` must run.
     pub pair_timer: Rc<Notify>,
     /// New pairings on their way to the disk, for [`end_pairings`].
     paired_tx: Option<UnboundedSender<NewPairing>>,
     /// The number of each of them that still counts: a device can be unpaired and paired again meanwhile.
-    new_pairings: FewMap<String, u64>,
+    pub(crate) new_pairings: FewMap<String, u64>,
+    /// Gets each pairing by the number once it is saved.
     /// Gets each paired device that has ended its link, and where it was.
     ended_tx: Option<UnboundedSender<(String, SocketAddr, bool)>>,
     pub udp_ip_limiter: RateLimiter<IpAddr>,
@@ -349,6 +376,10 @@ pub struct Registry {
     may_believe: Vec<(String, Vec<u8>)>,
     our_spki: Vec<u8>,
     pub(crate) our_id: String,
+    /// Who shows the number, who types it, and the try.
+    pub number: Number,
+    /// The `type` that waits for its try, and gets what is on its way to the disk.
+    pub number_answer: Option<oneshot::Sender<Result<Option<Saving>, &'static str>>>,
     clipboard_tx: Option<UnboundedSender<ClipboardEvent>>,
     /// Only while receiving or sending files is on.
     files_tx: Option<UnboundedSender<FilesEvent>>,
@@ -396,6 +427,7 @@ impl Registry {
             unpaired: Rc::default(),
             coloured: Rc::default(),
             placed: Rc::default(),
+            setup_news: Rc::default(),
             pair_timer: Rc::default(),
             paired_tx: None,
             new_pairings: FewMap::default(),
@@ -413,6 +445,8 @@ impl Registry {
             may_believe: Vec::new(),
             our_spki: identity.spki_der.clone(),
             our_id: identity.device_id.clone(),
+            number: Number::new(&identity.device_id, &identity.spki_der),
+            number_answer: None,
             clipboard_tx: None,
             files_tx: None,
             kvm_tx: None,
@@ -451,8 +485,11 @@ impl Registry {
         let always = [packet::TYPE_IDENTITY, packet::TYPE_PAIR, packet::TYPE_PING];
         let device = self.trust.get(device_id);
         always.contains(&packet_type)
+            || packet_type.starts_with(number::PREFIX)
             || device.is_some_and(|device| {
-                packet_type == packet::TYPE_COLOUR || self.features.may_send(device, packet_type)
+                packet_type == packet::TYPE_COLOUR
+                    || packet_type.starts_with(packet::SETUP_PREFIX)
+                    || self.features.may_send(device, packet_type)
             })
     }
 
@@ -493,10 +530,12 @@ impl Registry {
             let mut types = features::find(id).into_iter().flat_map(|f| f.outgoing);
             types.any(|t| device.incoming_capabilities.contains(*t))
         };
+        // What only comes from there needs nothing of it.
+        let sends = |id: &&str| features::find(id).is_ok_and(|f| !f.outgoing.is_empty());
         let words = features::WORDS.iter().filter(|w| {
             // Nothing is sent for that one.
             w.word != features::SWAP_CONTROL
-                && w.features.iter().any(|id| ids.contains(id))
+                && w.features.iter().any(|id| ids.contains(id) && sends(id))
                 && !w.features.iter().any(takes)
         });
         words.map(|w| w.word).collect()
@@ -543,9 +582,9 @@ impl Registry {
         self.files_tx = tx;
     }
 
-    /// Only if this device may use the clipboard. A text that it shares comes as a file does.
+    /// Only if this device may put something on the clipboard. A text that it shares comes as a file does.
     pub fn put_on_clipboard(&self, device_id: &str, text: &str) {
-        if self.allows(device_id, features::CLIPBOARD)
+        if self.allows(device_id, features::CLIPBOARD_RECEIVE)
             && let Some(ref tx) = self.clipboard_tx
         {
             let _ = tx.send(ClipboardEvent::Incoming {
@@ -593,10 +632,18 @@ impl Registry {
         self.link_for(device_id, pkt_type).is_some()
     }
 
+    /// Also one that only gives: what is copied here in between makes its next text new again.
     pub fn has_connected_clipboard_peer(&self) -> bool {
         let types = [packet::TYPE_CLIPBOARD, packet::TYPE_CLIPBOARD_FILE];
-        let takes_one = |id: &String| types.iter().any(|t| self.peer_accepts_packet(id, t));
-        self.devices.keys().any(takes_one)
+        let gives = |entry: &DeviceEntry, t| {
+            entry.link.is_some()
+                && entry.outgoing_capabilities.contains(t)
+                && self.may_receive(&entry.id, t)
+        };
+        let shares = |entry: &DeviceEntry| {
+            (types.iter()).any(|t| self.peer_accepts_packet(&entry.id, t) || gives(entry, t))
+        };
+        self.devices.values().any(shares)
     }
 
     pub fn capable_peers(
@@ -710,6 +757,9 @@ impl Registry {
             self.set_own_colour(&meta.id, None, None);
         }
 
+        let names_number = [&meta.incoming_capabilities, &meta.outgoing_capabilities]
+            .iter()
+            .any(|list| list.contains(number::CAPABILITY));
         let entry = self.devices.get_or_insert_with(meta.id.clone(), || {
             DeviceEntry::new(&meta.id, &meta.cert_der, is_paired)
         });
@@ -768,9 +818,19 @@ impl Registry {
             is_paired
         );
 
+        if names_number {
+            // A new link is a new connection: a try on the old one is over.
+            let now = Instant::now();
+            self.number_do(|n| {
+                let mut fx = n.unlinked(&meta.id, now);
+                fx.extend(n.linked(&meta.id, is_paired));
+                fx
+            });
+        }
         if is_paired {
             self.tell_colour(&meta.id);
             self.tell_place(&meta.id);
+            self.tell_setup_again(&meta.id);
             if let Some(ref tx) = self.clipboard_tx {
                 let _ = tx.send(ClipboardEvent::PeerReady(meta.id.clone()));
             }
@@ -890,6 +950,7 @@ impl Registry {
         if !entry.paired && !waits {
             self.devices.remove(device_id);
         }
+        self.number_do(|n| n.unlinked(device_id, Instant::now()));
         self.trust.seen(device_id);
         self.changes.mark(changes::DEVICES);
         #[cfg(feature = "notifications")]
@@ -1022,6 +1083,7 @@ impl Registry {
                 PairEffect::RemoveTrust => {
                     if let Some(entry) = self.devices.get_mut(device_id) {
                         entry.paired = false;
+                        (entry.numbered, entry.setup) = (None, None);
                         if let Some(ref mut link) = entry.link {
                             link.listed = None;
                             link.may_drive = None;
@@ -1029,6 +1091,11 @@ impl Registry {
                     }
                     self.new_pairings.remove(device_id);
                     saving = Some(self.trust.remove(device_id));
+                    // On the same link it may pair by the number again.
+                    let linked = self.devices.get(device_id);
+                    if linked.is_some_and(|d| d.link.is_some() && d.names_number()) {
+                        self.number_do(|n| n.linked(device_id, false));
+                    }
                     self.unpaired.notify_one();
                     self.take_away(
                         device_id,
@@ -1114,6 +1181,17 @@ impl Registry {
                     debug!("ignoring kdeconnect.pair without boolean 'pair' from {device_id}");
                     return;
                 };
+                // Between two that know the number, only the number pairs. A no still ends a pairing.
+                if wants_pair
+                    && let Some(entry) = self.devices.get(device_id)
+                    && entry.names_number()
+                {
+                    debug!("{device_id} pairs only by the number");
+                    if let Some(link) = &entry.link {
+                        let _ = link.tx.send(LinkMsg::Send(Packet::pair_reject()));
+                    }
+                    return;
+                }
                 let ts = pkt.body_i64("timestamp");
                 let locked =
                     peer_ip.is_some_and(|ip| self.pair_failures.locked(ip, Instant::now()));
@@ -1133,6 +1211,10 @@ impl Registry {
                     None => return,
                 };
                 self.apply_effects(device_id, effects);
+            }
+            kind if kind.starts_with(number::PREFIX) => {
+                let key = tls::cert_spki_der(&peer_cert_der);
+                self.number_do(|n| n.packet(device_id, &pkt, &key, Instant::now()));
             }
             _ if !is_paired => {
                 debug!(
@@ -1156,6 +1238,7 @@ impl Registry {
                 }
             }
             packet::TYPE_COLOUR => self.on_colour(device_id, &pkt),
+            other if other.starts_with(packet::SETUP_PREFIX) => self.on_setup(device_id, &pkt),
             // The gate for all that comes in. Also the packets of a feature that we do not have.
             other if !self.may_receive(device_id, other) => {
                 debug!("dropping packet {other} from {device_id}: not allowed");
@@ -1303,14 +1386,25 @@ impl Registry {
         self.new_pairings.remove(device_id);
         if !is_saved && let Some(entry) = self.devices.get_mut(device_id) {
             warn!("the pairing with {device_id} could not be saved, so it ends");
+            // The one that typed waits for our `end`.
+            if entry.numbered.is_some_and(|n| !n.typed_here)
+                && let Some(link) = &entry.link
+            {
+                let _ = link.tx.send(LinkMsg::Send(number::end("not_saved", None)));
+            }
             entry.no_pairing = Some("not_saved");
             let no = entry.pairing.cmd_unpair(&entry.name, device_id);
             drop(self.apply_effects(device_id, no.unwrap_or_default()));
             return;
         }
-        let link = self.devices.get(device_id).and_then(|d| d.link.as_ref());
+        let device = self.devices.get(device_id);
+        let numbered = device.and_then(|d| d.numbered);
+        let link = device.and_then(|d| d.link.as_ref());
         if let (Some(yes), Some(link)) = (our_yes, link) {
             let _ = link.tx.send(LinkMsg::Send(yes));
+        }
+        if let Some(numbered) = numbered {
+            self.begin_setup(device_id, numbered);
         }
         self.tell_colour(device_id);
     }
@@ -1370,7 +1464,66 @@ impl Registry {
         for (id, effects) in over {
             self.apply_effects(&id, effects);
         }
+        if let Some(ends) = self.number.ends() {
+            let fx = self.number.timeout(now);
+            if fx.is_empty() {
+                first = Some(first.map_or(ends, |first: Instant| first.min(ends)));
+            } else {
+                self.number_apply(fx);
+                self.changes.mark(changes::DEVICES);
+            }
+        }
         first
+    }
+
+    /// Does what the machine of the number asks for.
+    fn number_apply(&mut self, effects: Vec<number::Do>) {
+        let mut saving = None;
+        for effect in effects {
+            match effect {
+                number::Do::Send(id, packet) => {
+                    if let Some(link) = self.devices.get(&id).and_then(|d| d.link.as_ref()) {
+                        let _ = link.tx.send(LinkMsg::Send(packet));
+                    }
+                }
+                number::Do::Paired {
+                    id,
+                    typed_here,
+                    end,
+                } => {
+                    let Some(entry) = self.devices.get_mut(&id) else {
+                        continue;
+                    };
+                    entry.numbered = Some(Numbered {
+                        at: Instant::now(),
+                        typed_here,
+                    });
+                    // Our `end` goes out once it is saved.
+                    let mut effects: Vec<_> = end.map(PairEffect::Send).into_iter().collect();
+                    effects.extend(entry.pairing.by_number(&entry.name, &id));
+                    saving = self.apply_effects(&id, effects);
+                }
+                number::Do::Answer(answer) => {
+                    if let Some(tx) = self.number_answer.take() {
+                        let _ = tx.send(answer.map(|()| saving.take()));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Gives the machine of the number something to do. The timer hears of a try that begins.
+    pub fn number_do(&mut self, what: impl FnOnce(&mut Number) -> Vec<number::Do>) {
+        let (had, seen) = (self.number.ends(), self.number.seen());
+        let fx = what(&mut self.number);
+        // A device that repeats itself wakes nobody.
+        if !fx.is_empty() || self.number.seen() != seen {
+            self.changes.mark(changes::DEVICES);
+        }
+        self.number_apply(fx);
+        if had.is_none() && self.number.ends().is_some() {
+            self.pair_timer.notify_one();
+        }
     }
 
     pub fn list_devices_json(&self) -> Vec<Value> {
@@ -1411,6 +1564,9 @@ impl Registry {
         if let Some(why) = d.no_pairing {
             entry["why"] = json!(why);
         }
+        if let Some(ready) = self.number.is_ready(&d.id) {
+            entry["ready"] = json!(ready);
+        }
         if let Some(device) = self.trust.get(&d.id) {
             entry["features"] = self.features.of_device(device);
             entry["offers"] = json!(self.features.offers(device));
@@ -1423,6 +1579,7 @@ impl Registry {
             if device.always_sees.is_some() {
                 entry["screenAlways"] = json!(true);
             }
+            entry["setup"] = self.setup_json(d.setup.as_deref());
             entry["pairedAt"] = json!(device.paired_at);
             entry["lastSeen"] = json!(device.last_seen);
         }
@@ -1609,6 +1766,94 @@ mod tests {
         registry.is_saved(ID, second, second_yes, true);
         let sent = probe.link.try_recv().expect("our yes");
         assert!(matches!(sent, LinkMsg::Send(p) if p.packet_type == packet::TYPE_PAIR));
+    }
+
+    /// A pairing by the number: our `end` goes out only once it is saved, or `not_saved` if it cannot be; and only then
+    /// choosing for both begins, with the side where it was typed.
+    #[test]
+    fn a_pairing_by_the_number_tells_nothing_before_it_is_saved() {
+        for (typed_here, is_saved) in [(false, true), (true, true), (false, false)] {
+            let mut probe = Probe::new(&[]);
+            let registry = &mut probe.registry;
+            drop(registry.apply_effects(ID, vec![PairEffect::RemoveTrust]));
+            let (tx, mut new) = unbounded_channel();
+            registry.paired_tx = Some(tx);
+            while probe.link.try_recv().is_ok() {}
+            let end = (!typed_here).then(|| number::end("paired", Some(&[1; 32])));
+            let id = ID.to_owned();
+            registry.number_do(|_| {
+                vec![number::Do::Paired {
+                    id,
+                    typed_here,
+                    end,
+                }]
+            });
+            let entry = &registry.devices[ID];
+            assert!(entry.paired);
+            assert_eq!(entry.numbered.map(|n| n.typed_here), Some(typed_here));
+            assert!(probe.link.try_recv().is_err(), "nothing before it is saved");
+            assert!(entry.setup.is_none());
+            let pairing = new.try_recv().expect("a pairing");
+            registry.is_saved(ID, pairing.number, pairing.our_yes, is_saved);
+            let sent = std::iter::from_fn(|| probe.link.try_recv().ok());
+            let sent: Vec<_> = sent
+                .filter_map(|msg| match msg {
+                    LinkMsg::Send(p) if p.packet_type == number::END => {
+                        p.body_str("why").map(str::to_owned)
+                    }
+                    _ => None,
+                })
+                .collect();
+            let why = match (typed_here, is_saved) {
+                (true, _) => vec![],
+                (false, true) => vec!["paired".to_owned()],
+                (false, false) => vec!["not_saved".to_owned()],
+            };
+            assert_eq!(sent, why, "{typed_here} {is_saved}");
+            let setup = registry.setup_json(registry.devices[ID].setup.as_deref());
+            let begins = is_saved && crate::setup::HAS;
+            assert_eq!(setup["asks_here"].as_bool(), begins.then_some(typed_here));
+        }
+    }
+
+    /// It knows the number if it names it in one of its two lists.
+    #[test]
+    fn who_names_the_number_in_one_list_knows_it() {
+        assert!(!DeviceEntry::new(ID, &[], false).names_number());
+        for incoming in [true, false] {
+            let mut entry = DeviceEntry::new(ID, &[], false);
+            let list = match incoming {
+                true => &mut entry.incoming_capabilities,
+                false => &mut entry.outgoing_capabilities,
+            };
+            list.insert(number::CAPABILITY.to_owned());
+            assert!(entry.names_number(), "{incoming}");
+        }
+    }
+
+    #[test]
+    fn a_pairing_by_the_number_begins_the_setup_once_it_is_saved() {
+        let mut probe = Probe::new(&[]);
+        let registry = &mut probe.registry;
+        let (tx, mut new) = unbounded_channel();
+        registry.paired_tx = Some(tx);
+        let numbered = Numbered {
+            at: Instant::now(),
+            typed_here: true,
+        };
+        for is_saved in [false, true] {
+            drop(registry.apply_effects(ID, vec![PairEffect::RemoveTrust]));
+            drop(registry.apply_effects(ID, vec![PairEffect::SaveTrust]));
+            registry.devices.get_mut(ID).expect("listed").numbered = Some(numbered);
+            let pairing: NewPairing = new.try_recv().expect("a pairing");
+            registry.is_saved(ID, pairing.number, None, is_saved);
+            let begins = is_saved && crate::setup::HAS;
+            assert_eq!(registry.devices[ID].setup.is_some(), begins);
+        }
+        // Unpaired, it is forgotten.
+        drop(registry.apply_effects(ID, vec![PairEffect::RemoveTrust]));
+        assert_eq!(registry.devices[ID].numbered, None);
+        assert!(registry.devices[ID].setup.is_none());
     }
 
     #[test]
@@ -1913,7 +2158,7 @@ mod tests {
     fn the_lists_are_for_one_certificate() {
         let probe = Probe::new(&["clipboard", "files-receive"]);
         let stranger = probe.registry.features.capabilities(None);
-        let always = [packet::TYPE_PING, packet::TYPE_COLOUR];
+        let always = [packet::TYPE_PING, packet::TYPE_COLOUR, number::CAPABILITY];
         assert_eq!(stranger.incoming, always);
         assert_eq!(stranger.outgoing, always);
         let mut trust = TrustStore::load(probe.tmp.path()).expect("load");
@@ -2069,9 +2314,9 @@ mod tests {
     #[cfg(all(feature = "kvm", feature = "clipboard", target_os = "linux"))]
     #[test]
     fn a_link_that_ends_for_a_choice_is_not_lost() {
-        let mut probe = Probe::new(&[features::KVM_SEND, features::CLIPBOARD]);
+        let mut probe = Probe::new(&[features::KVM_SEND, features::CLIPBOARD_SEND]);
         let trust = &mut probe.registry.trust;
-        let denied = trust.set_allowed(ID, &[features::CLIPBOARD], false);
+        let denied = trust.set_allowed(ID, &[features::CLIPBOARD_SEND], false);
         denied.expect("saved");
         assert!(probe.registry.close_outdated_link(ID).is_some());
         assert_eq!(probe.lost(), Some(false));

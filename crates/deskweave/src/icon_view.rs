@@ -9,7 +9,9 @@ use deskweave_core::name;
 use std::cell::Cell;
 #[cfg(target_os = "linux")]
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(target_os = "macos"))]
+use std::time::Instant;
 
 use log::info;
 #[cfg(any(target_os = "macos", test))]
@@ -27,8 +29,6 @@ const MAX_STOPS: usize = 8;
 pub const AGAIN: Duration = Duration::from_secs(30);
 /// For a panel that is slow to answer when we leave. Else it takes no time.
 pub const TIME_TO_LEAVE: Duration = Duration::from_millis(1500);
-/// So that nobody in the network can fill the screen. For each kind of pop-up.
-const BETWEEN_POP_UPS: Duration = Duration::from_secs(10);
 
 /// What there is to see.
 #[derive(Default)]
@@ -44,8 +44,6 @@ pub struct View {
     pub moving: Vec<(u64, String, bool)>,
     /// Whether there is a window to open.
     pub window: bool,
-    /// Those who want to connect now.
-    pub requests: Vec<Request>,
     /// About dragged files, the oldest first.
     #[cfg(target_os = "linux")]
     pub notes: Vec<Note>,
@@ -66,72 +64,6 @@ pub struct View {
     /// Which computer went or is back.
     #[cfg(not(target_os = "macos"))]
     pub arrivals: crate::arrivals::News,
-}
-
-pub struct Request {
-    /// The ID of the device and the code: another request has another code.
-    pub key: (String, String),
-    pub name: String,
-    pub is_phone: bool,
-}
-
-/// What to do with a request. There is no "Yes" in a pop-up: that is worth nothing before the user has seen
-/// the code.
-pub fn advice(has_window: bool) -> &'static str {
-    match has_window {
-        true => concat!("Compare the code in ", name!(), " before you accept."),
-        false => "To see the code, type:  deskweave devices",
-    }
-}
-
-/// Which requests had their pop-up: each has one, and they come one after the other.
-#[derive(Default)]
-pub struct Told {
-    keys: Vec<(String, String)>,
-    /// Of the last pop-up, and when it came.
-    asks: (String, String),
-    last: Option<Instant>,
-    /// Between two of them.
-    pub pause: Duration,
-}
-
-impl Told {
-    /// `wait`: for tests, in place of the pause.
-    pub fn new(wait: Option<Duration>) -> Self {
-        Self {
-            pause: wait.unwrap_or(BETWEEN_POP_UPS),
-            ..Self::default()
-        }
-    }
-
-    /// Forgets those that wait no longer. Whether the last pop-up is over with that.
-    pub fn is_over(&mut self, requests: &[Request]) -> bool {
-        let waits = |key: &(String, String)| requests.iter().any(|r| r.key == *key);
-        self.keys.retain(waits);
-        !waits(&self.asks)
-    }
-
-    fn first_new<'a>(&self, requests: &'a [Request]) -> Option<&'a Request> {
-        requests.iter().find(|r| !self.keys.contains(&r.key))
-    }
-
-    /// When the next one may show itself.
-    pub fn next_at(&self, requests: &[Request]) -> Option<Instant> {
-        self.first_new(requests)?;
-        Some(
-            self.last
-                .map_or_else(Instant::now, |last| last + self.pause),
-        )
-    }
-
-    /// The next one. It has its pop-up now.
-    pub fn next<'a>(&mut self, requests: &'a [Request]) -> Option<&'a Request> {
-        let request = self.first_new(requests)?;
-        self.asks = request.key.clone();
-        self.keys.push(request.key.clone());
-        self.last = Some(Instant::now());
-        Some(request)
-    }
 }
 
 /// Who sees this screen, and since when.

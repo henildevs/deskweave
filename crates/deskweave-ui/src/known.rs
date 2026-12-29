@@ -12,39 +12,36 @@ pub(super) fn bar(text: String, button: &str, of: &str) -> Problem {
 }
 
 impl Desk {
-    /// Something else stands where `bar` would.
-    pub(super) fn is_covered(&self) -> bool {
-        self.away.is_some() || self.on_top().is_some()
-    }
-
-    /// Who comes along does not take a page away where somebody may be typing.
-    fn on_top(&self) -> Option<Problem> {
-        // These have a line of their own.
-        let is_forgotten = matches!(self.undo, Some(Undo::Forgot(_)));
-        if self.all["devices"]["paused"] == true || is_forgotten {
-            return None;
+    /// What is not finished comes first. The question about the start comes once.
+    fn note(&self, known: &Known) -> Note {
+        if self.away.is_some() || known.paused {
+            return Note::Nobody;
         }
-        let of = match &self.open {
-            Open::Pair(Step::Stopped(it, .., Some(_))) => Some(&it.id),
-            Open::Pair(_) => return None,
-            _ => None,
+        let computers = || {
+            known
+                .devices
+                .iter()
+                .filter(|d| d.here && d.kind != Kind::Phone)
         };
-        let (text, what) = if let Some(device) = self.asking() {
-            (w::wants(&answers::text(&device["name"])), "asks")
-        } else if let Some(it) = of.and_then(|_| self.can_be_connected()) {
-            (w::is_there(&it.name), "there")
-        } else {
-            let it = of.and_then(|_| self.has_another_time())?;
-            // The page itself says it.
-            if of == Some(&it.id) {
-                return None;
-            }
-            (w::other_clock(&it.name), "there")
+        let has_nothing = |d: &&Device| d.choices.iter().all(|c| c.1 == Switch::Off);
+        if let Some(device) = computers().find(has_nothing) {
+            return Note::Nothing(device.id.clone());
+        }
+        let is_on = |d: &&Device| {
+            d.choices
+                .iter()
+                .any(|c| c.0 == "control" && c.1 != Switch::Off)
         };
-        Some(Problem {
-            press: answers::press(w::SEE_IT, Act::Look, what),
-            ..bar(text, "", "")
-        })
+        if self.all["kvm"]["why"] == "no_permission"
+            && let Some(device) = computers().find(is_on)
+        {
+            return Note::Waits(device.id.clone());
+        }
+        let is_new = self.all["status"]["login_asked"] == false && known.at_login == Some(false);
+        match is_new && !known.devices.is_empty() {
+            true => Note::Login,
+            false => Note::Nobody,
+        }
     }
 
     /// What the daemon said, and over it what only this window knows.
@@ -149,7 +146,6 @@ impl Desk {
         let is_pairing = matches!(self.open, Open::Pair(_));
         let is_alone =
             known.paused || known.no_network || matches!(known.undo, Some(Undo::Forgot(_)));
-        let on_top = self.on_top();
         known.bar = match &self.away {
             Some(Away::Starting) => (!self.opens).then(|| bar(w::STARTING.into(), "", "")),
             Some(Away::Ending) => Some(bar(w::ENDING.into(), "", "")),
@@ -166,8 +162,6 @@ impl Desk {
             }
             Some(Away::Silent) => Some(bar(format!("{}.", w::SILENT), w::TRY_AGAIN, "start")),
             Some(Away::Old) => Some(bar(w::OTHER_VERSION.into(), w::START_AGAIN, "restart")),
-            // Somebody waits there. What was said waits under it.
-            None if on_top.is_some() => on_top,
             None if self.bar.is_some() => self.bar.clone(),
             // First of all these: the daemon may be the new one.
             None if self.updated => Some(bar(w::UPDATED.into(), "", "")),
@@ -189,6 +183,12 @@ impl Desk {
             bar.text = format!("{} {}", bar.text, w::FILES_FIRST).into();
             bar.press = answers::press("", Act::None, "");
         }
+        known.walk = self.walk(&known);
+        known.looking = self
+            .ready()
+            .map(|id| answers::other(&self.all, &id).name)
+            .collect();
+        known.note = self.note(&known);
         known
     }
 }
@@ -253,13 +253,13 @@ mod tests {
 
     #[test]
     fn damaged_settings_name_their_file() {
-        let mut desk = desk(Step::Looking, json!({}));
+        let mut desk = desk(Step::Open, json!({}));
         desk.open = Open::Settings;
         assert!(desk.known().bar.is_none());
         desk.all["status"]["settings_unread"] = json!("/home/ann/config.json");
         let bar = desk.known().bar.expect("a line");
         assert!(bar.text.ends_with(": /home/ann/config.json") && bar.press.of == "restart");
-        desk.open = Open::Pair(Step::Looking);
+        desk.open = Open::Pair(Step::Open);
         assert!(
             desk.known().bar.is_none(),
             "not in the middle of connecting"
@@ -268,7 +268,7 @@ mod tests {
 
     #[test]
     fn a_new_name_waits_for_the_files() {
-        let mut desk = desk(Step::Looking, json!({}));
+        let mut desk = desk(Step::Open, json!({}));
         desk.open = Open::Settings;
         desk.all["settings"] = json!({ "name": "desk", "newName": "Studio" });
         let bar = desk.known().bar.expect("a line");
@@ -280,15 +280,13 @@ mod tests {
         );
         assert_eq!(desk.known().name, "desk", "others still see this one");
         // Everything else is more important.
-        desk.all["devices"]["devices"] = json!([asks("9B4F21C7")]);
-        let press = |desk: &Desk| view(&desk.known(), &desk.shown()).bar.press.act;
-        assert_eq!(press(&desk), Act::Look, "somebody asks");
+        let press = |desk: &Desk| view(&desk.known(), &desk.open).bar.press.act;
         let mut device = asks("");
         device["paired"] = json!(true);
         let gone = answers::known(&json!({ "devices": { "devices": [device] } }), 0);
         desk.all["status"]["addresses"] = json!([]);
         desk.all["devices"]["devices"] = json!([{ "id": "b", "name": "b", "paired": true }]);
-        let text = view(&desk.known(), &desk.shown()).bar.text;
+        let text = view(&desk.known(), &desk.open).bar.text;
         assert_eq!(text, w::NO_NETWORK, "nobody is there");
         desk.undo = Some(Undo::Forgot(gone.devices[0].clone().into()));
         assert_eq!(press(&desk), Act::Undo);
@@ -312,7 +310,7 @@ mod tests {
         assert!(problem(&desk).is_some());
         desk.away = Some(Away::Stopped);
         assert!(problem(&desk).is_none(), "the reason is not over there");
-        let view = view(&desk.known(), &desk.shown());
+        let view = view(&desk.known(), &desk.open);
         assert!(view.devices.iter().chain(&view.shelf).all(|d| !d.gone));
     }
 
@@ -324,7 +322,7 @@ mod tests {
             desk.first()["offers"] = json!(["control"]);
             desk.all["kvm"] = json!({ "captureWhy": "portal_refused" });
             desk.open = page;
-            let press = view(&desk.known(), &desk.shown()).right.said.problem.press;
+            let press = view(&desk.known(), &desk.open).right.said.problem.press;
             desk.act(press.act, &press.of);
             let args = json!({ "id": "b", "features": ["control"] });
             assert_eq!(desk.tried[0], ("deny", args));
@@ -336,7 +334,7 @@ mod tests {
     fn a_switch_keeps_the_device_here() {
         let device = json!({ "id": "b", "name": "laptop", "type": "laptop", "paired": true,
             "connected": false, "offers": ["files"], "features": { "files-send": "on" } });
-        let mut desk = desk(Step::Add, device);
+        let mut desk = desk(Step::Open, device);
         let busy = |until| Busy {
             off: false,
             id: "b".into(),
