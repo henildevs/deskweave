@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! For the tests with a real window: presses what a hand would press, and waits for what an eye would see.
 use super::*;
+use deskweave_ui::walk::{Scene, scene};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc;
@@ -40,16 +41,11 @@ pub fn look<T: Send + 'static>(at: impl FnOnce(&Desk) -> T + Send + 'static) -> 
 
 pub fn press(act: Act, of: &str) {
     let mut of = of.to_owned();
-    match act {
-        Act::Same => sleep(READ),
-        Act::Connect | Act::All => sleep(SEEN),
-        _ => {}
-    }
     let _ = slint::invoke_from_event_loop(move || {
         // As a click does it: with what the button is for.
         DESK.with_borrow(|desk| {
             let desk = desk.as_ref().expect("a window");
-            let shown = view(&desk.known(), &desk.shown()).right.presses;
+            let shown = view(&desk.known(), &desk.open).right.presses;
             if let Some(press) = shown.iter().find(|press| press.act == act && of.is_empty()) {
                 of = press.of.to_string();
             }
@@ -78,29 +74,53 @@ pub fn until(what: &str, is_so: impl Fn(&Desk) -> bool + Send + Sync + Copy + 's
 }
 
 impl Desk {
-    fn view_text(&self) -> String {
-        let view = view(&self.known(), &self.shown());
-        let bar = view.bar.text.to_string() + &view.bar.title;
-        format!(
-            "{} | {} | {bar}",
-            view.left.said.title, view.right.said.title
-        )
+    pub fn view_text(&self) -> String {
+        let view = view(&self.known(), &self.open);
+        let (bar, side, walk) = (view.bar, view.right.said.title, view.scene.title);
+        format!("{walk} | {side} | {}{}", bar.text, bar.title)
     }
 }
 
-pub fn step(open: &Open) -> &Step {
-    match open {
-        Open::Pair(step) => step,
-        _ => &Step::Add,
+/// The page of connecting that is open.
+pub fn step(d: &Desk) -> Option<Step> {
+    match d.open {
+        Open::Pair(step) => Some(step),
+        _ => None,
     }
 }
 
-pub fn code() -> String {
-    until("the code", |d| matches!(step(&d.open), Step::Code(..)));
-    look(|d| match step(&d.open) {
-        Step::Code(_, one, two, _) => format!("{one} {two}"),
-        _ => String::new(),
-    })
+pub fn page(d: &Desk) -> Scene {
+    step(d).map_or_else(Scene::default, |step| scene(&d.known(), step))
+}
+
+/// Presses this on a page of connecting, as soon as it stands there and could be read.
+pub fn go(of: &'static str) {
+    until(of, move |d| {
+        let page = page(d);
+        let mut words =
+            (page.presses.iter().map(|it| &*it.of)).chain(page.tiles.iter().map(|it| &*it.word));
+        // What is typed comes after it.
+        let mut is_there =
+            words.any(|word| word == of || of.starts_with("call ") && word == "call");
+        is_there |= of
+            .strip_prefix("thing ")
+            .is_some_and(|it| page.ties.iter().any(|tie| tie.word == it));
+        is_there && !page.waits && d.turned.elapsed() >= SEEN
+    });
+    press(Act::Walk, of);
+}
+
+/// The number that this window shows.
+pub fn shows(d: &Desk) -> Option<String> {
+    d.all["devices"]["number"]["shows"]
+        .as_str()
+        .map(str::to_owned)
+}
+
+pub fn types(number: &str) {
+    for digit in number.chars() {
+        press(Act::Walk, &format!("key {digit}"));
+    }
 }
 
 /// It ends with the test.

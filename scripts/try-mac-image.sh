@@ -124,7 +124,7 @@ for file in icon.icns copyright.txt licences.txt font-license.txt; do
   [ -s "$app/Contents/Resources/$file" ] || no "$file is not in the app"
 done
 
-echo "Started: a window, and a daemon that answers."
+echo "Started for the first time: a window, and no daemon before somebody presses \"Go on\"."
 cli() { limit 20 "$app/Contents/MacOS/deskweave" "$@"; }
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$(dirname "$0")/../Cargo.toml" "$(dirname "$0")/../crates/deskweave/Cargo.toml" | head -1)
 for program in deskweave deskweaved; do # the half for this Mac says it; the other one is from the same build
@@ -139,8 +139,20 @@ has "$inner/Contents/Info.plist" CFBundleShortVersionString "$version"
 has "$inner/Contents/Info.plist" LSUIElement true
 [ -s "$inner/Contents/Resources/icon.icns" ] || no "the icon in the menu bar has no picture for the list of macOS"
 answers() { cli status > "$tmp/status" 2>&1; }
+events() { limit 30 osascript -e "tell application \"System Events\" to tell (first process whose unix id is $1) to $2"; }
 opens "$app" -n
 within 30 "the window" runs -ui
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  sleep 0.5
+  gone d || no "a daemon runs before somebody wanted it"
+done
+if [ -e "$tmp/config" ] || [ -e "$tmp/data" ]; then no "there are settings before somebody wanted any"; fi
+runs -ui || no "the window did not stay"
+window=$(pgrep -f "$(ours -ui)")
+events "$window" "set frontmost to true"
+events "$window" "key code 48" # Tab: to the only button of the page
+press() { events "$window" "key code 36"; sleep 1; runs d; } # Return
+within 30 "the daemon after \"Go on\"" press
 within 30 "an answer of the daemon" answers
 cat "$tmp/status"
 runs d || no "another daemon answered"
@@ -152,7 +164,6 @@ opens "$app"
 within 30 "the window, beside the icon" runs -ui
 # Hidden with Command-H, only macOS itself can bring it back. The entry must do what a double click does.
 window=$(pgrep -f "$(ours -ui)") icon=$(pgrep -f "$(ours -icon)")
-events() { limit 30 osascript -e "tell application \"System Events\" to tell (first process whose unix id is $1) to $2"; }
 is() { [ "$(events "$window" "get {$1}")" = "$2" ]; }
 within 20 "the window can be seen" is "visible, (count windows) > 0" "true, true"
 events "$window" "set visible to false"
@@ -163,4 +174,12 @@ ends -ui
 cli stop || no "the daemon does not end"
 within 10 "the end of the daemon" gone d
 within 10 "the end of the icon" gone -icon
+
+echo "Started again, as after an update: the daemon comes by itself."
+opens "$app" -n
+within 30 "the window once more" runs -ui
+within 30 "an answer of the daemon without a press" answers
+ends -ui
+cli stop || no "the daemon does not end once more"
+within 10 "the end of the daemon once more" gone d
 echo "ok: $image"

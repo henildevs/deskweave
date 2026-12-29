@@ -62,6 +62,8 @@ pub fn news(
         #[cfg(target_os = "linux")]
         job: files.id,
         #[cfg(target_os = "linux")]
+        opens: false,
+        #[cfg(target_os = "linux")]
         device,
     }))
 }

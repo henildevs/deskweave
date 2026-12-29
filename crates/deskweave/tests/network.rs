@@ -19,7 +19,7 @@ use serde_json::Value;
 use serde_json::json;
 use socket2::{Domain, Protocol, Socket, Type};
 
-/// Held by a test that changes this computer's addresses, and by one that compares them.
+/// Held by a test that changes this computer's addresses, and by those that depend on them.
 static ADDRESSES: Mutex<()> = Mutex::new(());
 
 #[cfg(target_os = "macos")]
@@ -75,6 +75,9 @@ fn mdns_discovery_connects_two_daemons() {
         println!("skipped: set DESKWEAVE_TEST_MULTICAST=1");
         return;
     }
+
+    // They may connect over an address that another test adds. When it is taken away, they count as not connected.
+    let _addresses = ADDRESSES.lock().unwrap_or_else(PoisonError::into_inner);
 
     let mdns_port = free_udp_port();
     let a = DaemonGuard::start(DaemonOptions {

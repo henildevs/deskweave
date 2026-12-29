@@ -1,0 +1,64 @@
+open-1 | Open Weave on your other computer | Looking for it… |  |
+open-2 | Open Weave on your other computer | Still looking. Is Weave installed there? | [It is open there] |
+open-3 | Open Weave on your other computer | Looking for it… | [Back] |
+code-shows | Type this on your other computer | Only on one you trust. | [Not this one] |
+code-types | What does Home PC show? |  | [Show it here] [Not this one] |
+code-types-2 | What does Home PC show? |  | [Show it here] [Not this one] | 4, 8
+code-wrong | That was another number | Home PC shows a new one now. | [Show it here] [Not this one] |
+code-wrong-3-shows | Three wrong numbers | Make a new one only if that was you. | [New number*] [Not this one] |
+code-wrong-3-types | Too many tries | Press “New number” on Home PC. | [Not this one] |
+share-1 | Choose what to share |  | [Share all*] [Not now] | Mouse and keyboard, Screen, Clipboard, Files
+share-2 | Choose what to share |  | [Go on*] | Mouse and keyboard, Screen, Clipboard, Files
+share-3 | Choose what to share | Only Home PC controls MacBook and may ask to see it. | [Go on*] | Mouse and keyboard, Screen, Clipboard, Files
+share-4 | Choose what to share | Only MacBook controls Home PC and may ask to see it. | [Go on*] | Mouse and keyboard, Screen, Clipboard, Files
+share-locked | Choose what to share | An administrator has locked files. | [Go on*] | Mouse and keyboard, Screen, Clipboard, Files
+share-waits | Connected | Choose on MacBook what to share. | [Choose here] |
+allow | Turn on Weave under “Accessibility” | The mouse and keyboard need it. | [Open System Settings*] [Back] |
+allow-waits | Connected | The mouse and keyboard still wait for MacBook. |  |
+stands-1 | Where does Home PC stand? |  |  | Left, Right, Above, Below
+stands-2 | Where does Home PC stand? |  | [Go on*] | Home PC, Right, Above, Below
+stands-waits | Connected | Choose on MacBook where this one stands. | [Choose here] |
+stands-more-1 | Where does Laptop stand? |  |  | Left, MacBook, Above, Below
+stands-more-2 | Where does Laptop stand? |  | [Go on*] | Laptop, MacBook, Above, Below
+stands-full | All four sides are taken | Make room on “Your desk”, then the mouse can go there. | [Go on*] | Studio PC, MacBook, Media PC, Old laptop
+linux-gnome | Turn on the switch, then press “Share” | GNOME asks now. It may not name Weave. | [Go on*] [Back] |
+linux-kde | Press “Allow” next | KDE asks now. It may not name Weave. | [Go on*] [Back] |
+linux-more-gnome | Turn on the switch, then press “Share” | GNOME asks once more. It may not name Weave. | [Go on*] [Back] |
+linux-more-kde | Tick the box, then press “Allow” | KDE asks once more. It may not name Weave. | [Go on*] [Back] |
+linux-no | Not allowed yet | The mouse and keyboard need it. | [Ask again*] [Back] |
+linux-waits | Go on at Home PC | It asks you there. |  |
+first-mac | Press “Allow” next | Then Weave can find your other computer. | [Go on*] |
+first-windows | If Windows asks, press “Allow” | Then your other computer can find this one. | [Go on*] |
+none-windows | They cannot see each other | Use the same Wi-Fi or router, and let Weave through the firewall. | [Open the firewall settings*] [Connect by address] [Back] |
+none-linux | They cannot see each other | Use the same Wi-Fi or router, and let Weave through the firewall. | [Connect by address*] [Back] |
+none-mac | They cannot see each other | Use the same Wi-Fi or router, and turn on Weave under “Local Network”. | [Open System Settings*] [Connect by address] [Back] |
+address-1 | Type this on your other computer |  | [Connect*] [Back] |
+address-2 | Nobody answers there | Check the address. A firewall there can stop Weave, too. | [Connect*] [Back] |
+offline | This computer is offline | Connect it to the same Wi-Fi or router as the other one. |  |
+many | Where do you see the number? |  | [Home PC] [Studio PC] [Show it here] |
+gone | MacBook is not there any more | Open Weave there again. | [Back] |
+unheard | Home PC does not answer | It goes on by itself as soon as it is back. | [Done*] |
+unfinished | Not finished | Nothing is shared yet. | [Choose again*] |
+without-1 | Connected | Both share clipboard and files. | [Done*] [Change] |
+without-2 | Connected | Nothing is shared yet. | [Done*] [Change] |
+go-1 | Now go over to Home PC | Push the mouse past the left edge. | [Back] |
+go-one-way | Now go over to MacBook | Push the mouse of Home PC past the right edge. | [Back] |
+go-late | Does it not go over? | Maybe Home PC stands on another side. | [Choose the side again*] [Later] |
+go-late-why | Does it not go over? | An administrator’s program is in front. Bring another one to the front. | [Back] [Later] |
+go-clash | They do not agree | MacBook says it is on the right. Here it is on the left. | [Choose the side again*] [Later] |
+done-1 | It works | Push the mouse back past the right edge, or press Right Option twice. |  |
+done-2 | Your mouse is on Home PC |  |  |
+back-1 | Connected | Both share mouse, keyboard, clipboard and files, the screen after asking. | [Done*] [Change] |
+back-one-way | Connected | Only Home PC controls MacBook and may ask to see it. Clipboard and files only go to MacBook. | [Done*] [Change] |
+seen | MacBook sees this screen | It would see the number, too. | [Stop it*] [Back] |
+code-types-long | What does the other one show? |  | [Show it here] [Not this one] |
+code-wrong-3-types-long | Too many tries | Press “New number” on the other one. | [Not this one] |
+share-waits-long | Connected | Choose on the other one what to share. | [Choose here] |
+allow-waits-long | Connected | The mouse and keyboard still wait for the other one. |  |
+stands-1-long | Where does the other one stand? |  |  | Left, Right, Above, Below
+stands-waits-long | Connected | Choose on the other one where this one stands. | [Choose here] |
+gone-long | The other one is not there any more | Open Weave there again. | [Back] |
+go-1-long | Now go over to the other one | Push the mouse past the left edge. | [Back] |
+go-late-long | Does it not go over? | Maybe the other one stands on another side. | [Choose the side again*] [Later] |
+done-2-long | Your mouse is over there |  |  |
+back-one-way-long | Connected | Only Home PC controls the other one and may ask to see it. Clipboard and files only go to the other one. | [Done*] [Change] |

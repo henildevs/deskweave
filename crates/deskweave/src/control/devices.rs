@@ -61,6 +61,12 @@ pub fn pair_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal
     let mut registry = app.link_ctx.registry.borrow_mut();
     let our_spki = registry.our_spki().to_vec();
     let entry = device_of(req, &mut registry, true)?;
+    if entry.names_number() {
+        return Err(refuse(
+            ErrorCode::BadState,
+            "it pairs only by the number: deskweave number",
+        ));
+    }
     let confirm = req.args.get("confirm").unwrap_or(&Value::Bool(false));
     let confirm = confirm.as_bool();
     let confirm = confirm.ok_or_else(|| refuse(ErrorCode::BadArgs, &missing("confirm")))?;

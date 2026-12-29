@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use common::peer::RawLinkPeer;
 use common::watcher::Watcher;
 use common::{DAEMON_BIN, DaemonGuard, DaemonOptions, until_some, wait_until};
+#[cfg(feature = "files")]
 use deskweave::packet::{self, Packet};
 use deskweave::windows_start::Program;
 use deskweave_core::pipe::wide;
@@ -57,7 +58,10 @@ fn desk() -> MutexGuard<'static, ()> {
 fn options() -> DaemonOptions {
     DaemonOptions {
         icon: true,
-        env: vec![("DESKWEAVE_ICON_WAIT_MS", WAIT_MS.to_string())],
+        env: vec![
+            ("DESKWEAVE_ICON_WAIT_MS", WAIT_MS.to_string()),
+            ("DESKWEAVE_AWAY_MS", "500".to_owned()),
+        ],
         ..DaemonOptions::default()
     }
 }
@@ -247,21 +251,11 @@ fn the_menu_says_how_things_are_and_turns_all_off_and_on() {
 fn files_have_a_pop_up_unless_the_app_is_in_front() {
     let _desk = desk();
     let mut options = options();
-    options.env.push(("DESKWEAVE_AWAY_MS", "500".to_owned()));
     let gap = ("DESKWEAVE_FILES_BATCH_GAP_MS", "300".to_owned());
     options.env.push(gap);
     options.allow = &["files-receive"];
     let daemon = DaemonGuard::start(options);
-    // Nothing is told while it pairs, and its link begins anew.
-    let icon = |on: bool| {
-        let args = json!({ "icon": on }).as_object().cloned();
-        let set = daemon.ipc_call("settings", args.expect("a map"));
-        assert!(set.ok, "{:?}", set.error);
-    };
-    icon(false);
-    let peer = RawLinkPeer::connect_and_pair(&daemon, &"a".repeat(32), "Desk");
-    icon(true);
-    wait_until("the icon", || is_shown(&daemon) == Some(true));
+    let peer = pair_calmly(&daemon);
     let pop_ups = || daemon.stderr_text().matches("a pop-up: who came").count();
     let ended = || {
         let files = daemon.ipc_call("files", Map::new()).result;
@@ -297,14 +291,28 @@ fn files_have_a_pop_up_unless_the_app_is_in_front() {
     wait_until("the pop-up", || pop_ups() == 1);
 }
 
-/// Comes back when the request has its pop-up.
-fn asks_to_connect(daemon: &DaemonGuard) -> RawLinkPeer {
-    let id = "a".repeat(32);
-    let cert = common::peer::make_cert_with_cn(&id);
-    let peer = RawLinkPeer::connect(daemon, &id, "Desk", common::capabilities(), cert);
-    peer.send(&Packet::pair_request(packet::now_secs()));
-    daemon.wait_for_log("a pop-up: somebody wants to connect");
+/// Nothing is told while it pairs, and its link begins anew.
+fn pair_calmly(daemon: &DaemonGuard) -> RawLinkPeer {
+    let icon = |on: bool| {
+        let args = json!({ "icon": on }).as_object().cloned();
+        let set = daemon.ipc_call("settings", args.expect("a map"));
+        assert!(set.ok, "{:?}", set.error);
+    };
+    // Off and on again in one moment is not noticed, and then the pairing is news. What the settings say changes at
+    // once, so only its window tells that it went.
+    wait_until("the icon", || is_shown(daemon) == Some(true));
+    icon(false);
+    wait_until("no window", || window_of(daemon, "deskweaved").is_none());
+    let peer = RawLinkPeer::connect_and_pair(daemon, &"a".repeat(32), "Desk");
+    icon(true);
+    wait_until("the icon", || is_shown(daemon) == Some(true));
     peer
+}
+
+/// A computer goes. Comes back when that has its pop-up.
+fn one_goes(daemon: &DaemonGuard) {
+    pair_calmly(daemon).hang_up();
+    daemon.wait_for_log("a pop-up: who came or went");
 }
 
 /// Stops it, and starts it with the same folders.
@@ -347,8 +355,8 @@ fn the_end_of_the_session_ends_it_in_time() {
     let _desk = desk();
     for has_menu in [false, true] {
         let daemon = start();
+        one_goes(&daemon);
         let window = hidden(&daemon);
-        let _peer = asks_to_connect(&daemon);
         if has_menu {
             Menu::open(&daemon);
         }
@@ -810,7 +818,7 @@ fn a_click_opens_the_window_once() {
 fn a_click_on_the_pop_up_opens_the_window() {
     let _desk = desk();
     let (daemon, log) = with_window();
-    let _peer = asks_to_connect(&daemon);
+    one_goes(&daemon);
     post(hidden(&daemon), ICON, 0, NIN_BALLOONUSERCLICK as LPARAM);
     wait_until("the window", || log.exists());
 }

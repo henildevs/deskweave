@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/deskweave-core", "crates/deskweave", "crates/deskweave-media", "crates/deskweave-ui"]
+members = ["crates/deskweave-core", "crates/deskweave", "crates/deskweave-media", "crates/deskweave-cloth", "crates/deskweave-ui"]
 # Without the window: built together, Cargo would give the daemon the features that Slint wants from
 # `zbus`, and it would grow by 142 KiB. So the window is always a command of its own: `-p deskweave-ui`.
 default-members = ["crates/deskweave-core", "crates/deskweave"]
@@ -27,6 +27,7 @@ trim-paths = "object"
 # The libraries: small, too, which saves 650 KB. Only the one that encrypts is fast. Measured: files, pictures and
 # the mouse need no more processor time than with all of them fast.
 [profile.release.package]
+deskweave-cloth.opt-level = 3
 ring.opt-level = 3
 # Packs and unpacks the pictures of the screen. Only `deskweave-media` has it.
 lz4_flex.opt-level = 3
@@ -37,10 +38,13 @@ inherits = "release"
 
 [profile.window.package]
 "*".opt-level = "s"
+# Works out the ribbons, up to 60 times a second while they move. Only the app has it.
+deskweave-cloth.opt-level = 3
 
 # It calculates pictures. Without this its tests take minutes on a slow computer, and some of them count seconds.
 [profile.dev.package]
 deskweave-media.opt-level = 1
+deskweave-cloth.opt-level = 3
 
 # For CI jobs that check behaviour, not size or speed: builds in a fraction of the time.
 [profile.interop]
@@ -51,6 +55,7 @@ opt-level = 1
 
 [profile.interop.package]
 "*".opt-level = 1
+deskweave-cloth.opt-level = 3
 
 # For the tests of the window: they draw hundreds of pictures. Optimised like this they need 40 % of the time.
 # The libraries take three minutes to build, once: then they are in the cache. Nobody steps through them.
@@ -61,6 +66,7 @@ debug = "line-tables-only"
 
 [profile.drawn.package]
 "*".debug = false
+deskweave-cloth.opt-level = 3
 i-slint-core.opt-level = 2
 i-slint-renderer-software.opt-level = 2
 

@@ -256,14 +256,26 @@ async fn apply_settings(app: &AppState, also: &[&str], turns_on: bool) -> Option
     warning
 }
 
-/// Lets paired devices use features, or takes them away: saves it, tells the modules, and gives
-/// each device a new link if it has to learn other lists. Returns what the user should know.
-/// During a pause it is only saved.
+/// What a person here, or the emergency keys, changes: that also ends choosing for both computers. See [`allow`].
 pub async fn set_allowed(
     app: &Rc<AppState>,
     devices: &[String],
     ids: &[&'static str],
     on: bool,
+) -> Result<Option<Reason>, Refusal> {
+    (app.link_ctx.registry.borrow_mut()).changed_by_hand(devices, ids);
+    allow(app, devices, ids, on, &|_| true).await
+}
+
+/// Lets paired devices use features, or takes them away: saves it, tells the modules, and gives
+/// each device a new link if it has to learn other lists. Returns what the user should know.
+/// During a pause it is only saved. `still`: asked in the step in which it begins to count.
+pub async fn allow(
+    app: &Rc<AppState>,
+    devices: &[String],
+    ids: &[&'static str],
+    on: bool,
+    still: &dyn Fn(&mut Registry) -> bool,
 ) -> Result<Option<Reason>, Refusal> {
     let gone = || Refusal(ErrorCode::NotFound, "device is not paired".to_owned(), None);
     if on {
@@ -288,10 +300,11 @@ pub async fn set_allowed(
     }
     let change = |registry: &mut Registry| {
         let mut savings = Vec::new();
+        let still = still(registry);
         for device in devices {
             if on {
-                registry.trust.answer(device, ids, true);
-            } else {
+                registry.trust.answer(device, ids, still);
+            } else if still {
                 savings.extend(registry.trust.deny(device, ids));
             }
         }
@@ -318,6 +331,8 @@ pub async fn set_paused(app: &Rc<AppState>, paused: bool) -> Result<Option<Reaso
         config
     };
     if paused {
+        // Who turns everything off does not want more of it by the choice of another computer.
+        (app.link_ctx.registry.borrow_mut()).changed_by_hand(&devices, &[]);
         app.unpausing.set(false);
     } else {
         app.unpausing.set(true);
@@ -379,12 +394,18 @@ async fn change_rights(
     let savings = {
         let mut reg = app.link_ctx.registry.borrow_mut();
         let had = |reg: &Registry, device: &String| {
-            let had = ids.iter().filter(|id| reg.allows(device, id));
-            had.copied().collect::<Vec<_>>()
+            // Also what needs one of them and is not named: the images go with the text.
+            let all = features::FEATURES.iter().map(|f| f.id);
+            all.filter(|id| reg.allows(device, id)).collect::<Vec<_>>()
         };
         let before: Vec<_> = devices.iter().map(|device| had(&reg, device)).collect();
+        #[cfg(feature = "clipboard")]
+        let copies = app.features.config(&reg.trust).clipboard;
         // From here on the gate is closed, or open.
         let savings = change(&mut reg);
+        // Not only when the modules hear of it: until then a new link would still bring what was copied before.
+        #[cfg(feature = "clipboard")]
+        (app.clipboard).begins(copies, app.features.config(&reg.trust).clipboard);
         for (device, before) in devices.iter().zip(before) {
             #[cfg(feature = "files")]
             let is_busy = app.files.as_ref().is_ok_and(|files| files.is_busy(device));
@@ -394,7 +415,9 @@ async fn change_rights(
             let lost = before.into_iter().filter(|id| !after.contains(id));
             let lost: Vec<_> = lost.collect();
             #[cfg(feature = "clipboard")]
-            (lost_images |= lost.contains(&features::CLIPBOARD_IMAGES));
+            (lost_images |= [features::IMAGES_RECEIVE, features::IMAGES_SEND]
+                .iter()
+                .any(|id| lost.contains(id)));
             reg.take_away(device, &lost);
             // Before anything waits: until its link ends, a mouse on the lane still works.
             let address = reg.close_outdated_link(device);
@@ -686,6 +709,12 @@ pub async fn switch_global(
 /// The emergency keys turned controlling off, and it stays off: no device may be controlled.
 #[cfg(feature = "kvm")]
 async fn after_emergency(app: &Rc<AppState>) {
+    {
+        // Also the one of a computer that may not be controlled yet: it could turn that on later.
+        let mut registry = app.link_ctx.registry.borrow_mut();
+        let all: Vec<String> = registry.trust.iter().map(|d| d.device_id.clone()).collect();
+        registry.changed_by_hand(&all, &[features::KVM_SEND]);
+    }
     let devices: Vec<(String, String)> = {
         let registry = app.link_ctx.registry.borrow();
         let devices = registry.trust.iter();

@@ -26,6 +26,8 @@ pub const TYPE_IDENTITY: &str = "kdeconnect.identity";
 pub const TYPE_PAIR: &str = "kdeconnect.pair";
 pub const TYPE_PING: &str = "kdeconnect.ping";
 pub const TYPE_COLOUR: &str = "deskweave.colour";
+/// What one computer chooses for both, `setup.rs`. In no list: only who is paired by the number hears of it.
+pub const SETUP_PREFIX: &str = "deskweave.setup.";
 pub const TYPE_CLIPBOARD: &str = "kdeconnect.clipboard";
 pub const TYPE_CLIPBOARD_CONNECT: &str = "kdeconnect.clipboard.connect";
 pub const TYPE_CLIPBOARD_FILE: &str = "kdeconnect.clipboard.file";

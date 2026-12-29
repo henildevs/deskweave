@@ -127,7 +127,7 @@ mod tests {
         desk
     }
     fn shown(desk: &Desk) -> View {
-        view(&desk.known(), &desk.shown())
+        view(&desk.known(), &desk.open)
     }
     fn last(desk: &mut Desk, why: &str, shows: bool, again: Option<u64>) {
         let mut last = json!({ "number": 7, "device": "b", "shows": shows, "why": why });
@@ -185,7 +185,7 @@ mod tests {
                 Open::Settings,
                 Open::Device(id.clone()),
                 Open::Edit(id),
-                Open::Pair(Step::Add),
+                Open::Pair(Step::Open),
             ] {
                 desk.open = open.clone();
                 let view = shown(&desk);

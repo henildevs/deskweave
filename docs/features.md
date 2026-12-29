@@ -38,13 +38,15 @@ deskweave feature off files                     # no device may use it any more
 - `deskweave allow <device> be-controlled` is a big step: that device can then type here. Allow it
   only for a computer of your own.
 
-`clipboard` and `files` have two halves. Name one of these ids to change only that half, for
-example `deskweave deny "My phone" clipboard-images`:
+`clipboard` and `files` have parts. Name one of these ids to change only that part. For example, after
+`deskweave deny MacBook clipboard-receive` what you copy still goes to the MacBook, and what is copied there stays there:
 
 | Id | What it does | Word |
 |---|---|---|
-| `clipboard` | shares copied text | `clipboard` |
-| `clipboard-images` | shares copied images; needs `clipboard` | `clipboard` |
+| `clipboard-receive` | text that is copied on the device can be pasted here | `clipboard` |
+| `clipboard-send` | text that is copied here goes to the device | `clipboard` |
+| `clipboard-images-receive` | the same for images from the device; needs `clipboard-receive` | `clipboard` |
+| `clipboard-images-send` | the same for images from here; needs `clipboard-send` | `clipboard` |
 | `files-receive` | receives files, folders, links and texts that the device shares with this computer | `files` |
 | `files-send` | sends files, folders and links that you choose to the device | `files` |
 | `files-drag` | takes files that you drag over the edge to the device; needs `files-send`, and `control` for the way there | `drag` |
@@ -53,8 +55,11 @@ example `deskweave deny "My phone" clipboard-images`:
 | `swap-control` | Control and Command (Super) change places in what the device types here; does nothing without `kvm-receive` | `swap-control` |
 | `notifications-receive` | receives the notifications of the device | `notifications` |
 | `mdns` | finds other devices on networks that filter broadcasts | none, see below |
-| `icon` | shows an icon in the panel of Linux or beside the clock of Windows, and who wants to connect | none, see below |
+| `icon` | shows an icon in the panel of Linux or beside the clock of Windows | none, see below |
 | `arrivals` | says in a pop-up when one of your computers goes or is back; comes with the icon, not on a Mac | none, see below |
+
+`clipboard-images` still works, too, and means the images both ways. What older versions saved stays as it was: both ways. If you go back to an
+older version, it does not know the four new ids, and the clipboard is off until you allow it there again.
 
 `mdns`, `icon` and `arrivals` belong to no device and are on from the start. `deskweave feature off icon` turns
 the icon off for the whole computer, `deskweave feature on icon` on again.
@@ -90,6 +95,18 @@ Fits none of your devices: notifications
 | `(not built in)` | this program was built without it |
 | `(off for now)` | you turned everything off with `pause on` |
 
+## When one computer sets up both
+
+Right after two computers were connected with the number, one of them can choose for both what they share: mouse and keyboard, screen,
+clipboard and files, both ways or only one. So you do not have to do it twice. This works for 10 minutes, and only for these two:
+
+- It ends as soon as you press "Done", change something for that device by hand, turn everything off for now, use the emergency keys, or start
+  Weave again. After that each computer has its own choice again.
+- What your administrator has locked stays off, and then it stays off on both.
+- Your system asks its own questions only after you went on from the page that explains them.
+- If the app is not in front while the other computer adds something or is done, a pop-up says what is shared now. There are no pop-ups on a Mac
+  yet: there it stands in the app when you open it.
+
 ## The colour of a computer
 
 Each computer has one colour, and every app shows it in that colour. So orange on this screen is the same computer as
@@ -124,12 +141,28 @@ ring that nothing is. If something is not as you expect, a few words stand below
 
 To move a computer to another side, drag it on the map, or choose under "Stands" on its page. "Forget this device" is at the end of the page.
 
-The first time, connecting asks for the side. You answer on one computer; the other one takes the opposite side by itself. It also follows
-when you move a computer later, on whichever of the two you do it. While the mouse is at another computer it waits until the mouse is home.
-A computer with Weave 0.2.2 or older does not hear of it: say there, too, where this one stands. The app reminds you.
+The first time, connecting asks for the side: "Where does the MacBook stand?" You answer on one computer; the other one takes the opposite
+side by itself. It also follows when you move a computer later, on whichever of the two you do it. While the mouse is at another computer
+it waits until the mouse is home. A computer with Weave 0.2.2 or older does not hear of it: say there, too, where this one stands. The app
+reminds you.
 
-If you leave connecting before the last answer, a press on the computer goes on there. After "Later" a press opens its page, and "Set it up"
-on that page leads back.
+One line at the bottom says what is still missing, one thing at a time: a computer with which nothing is shared yet, a Mac that still has to
+allow the mouse and keyboard, and once the question whether Weave shall start by itself when you log in. While another computer looks for this
+one, "+" becomes a button with its name.
+
+## Connecting two computers
+
+1. Open Weave on both. They find each other. One shows a number of four digits, and you type it on the other one.
+2. On one of the two you choose what to share. It counts for both, and nothing is on before. "Choose here" on the other one takes that over.
+3. You say where the other computer stands, if you share the mouse. Then push the mouse over that edge, and back.
+
+- **On a Mac and on Windows** the first page says what the system will ask, and Weave starts only when you go on from there.
+- **They do not find each other:** after ten seconds the page offers "It is open there". It says what can be in the way, and lets you type
+  the address that the other computer shows.
+- **To leave it** press Escape, or "Back" where it stands. What is still to be chosen goes on when you press that computer on your desk. After ten
+  minutes each computer has its own page for what it shares.
+- **A phone** has no page here. It is connected with the command, see [The icon in the panel](#the-icon-in-the-panel).
+- Where your system is set to show no animations, nothing moves: everything is there at once.
 
 ## Everything off for now
 
@@ -157,12 +190,14 @@ says the same in words. There you can bring the pointer back, stop what is being
 everything off for now and on again, open the window, and quit. After you quit, no device can reach
 this computer until Weave starts again.
 
-When a device wants to connect, a pop-up says how it calls itself. Anybody can choose any name, so
-the pop-up has no "yes": compare the code first. At most one comes in 10 seconds.
+Nobody can bring a question onto your screen from outside. In the app, "+" can become "Connect <name>" while a computer
+near you is looking for another one, and nothing happens until you press it. Two computers connect with the number that
+one of them shows. A phone is connected with the command only: `deskweave devices` shows the code of its question, and
+`deskweave accept` says yes to it.
 
 KDE Plasma and most other desktops show such icons. GNOME needs the extension "AppIndicator and
-KStatusNotifierItem Support", which Ubuntu has already. Without it there is no icon, but the pop-up
-still comes. The settings in the window say so: "This desktop shows no such icons". You can leave the
+KStatusNotifierItem Support", which Ubuntu has already. Without it there is no icon, but the pop-ups
+still come. The settings in the window say so: "This desktop shows no such icons". You can leave the
 switch on: the icon comes as soon as there is a panel for it.
 
 Windows puts new icons behind the small arrow beside the clock. To see it always, drag it from there to the
@@ -324,7 +359,7 @@ the owner or administrator of the computer can allow `deskweaved`. After that, t
 
 From a Mac, or from Linux with GNOME 46, 48, 49 or 50, to any computer with Weave. On the computer with the files:
 `deskweave allow <device> control drag`, and give the other computer its place. On the other one, the first needs
-`be-controlled` and `files`. The window offers it once, right after connecting, and later as a switch on the page of the device.
+`be-controlled` and `files`. The app has it as a switch on the page of the device.
 
 Take files or folders in Finder or Files, push them against the edge, and let go on the other computer: they are
 sent to its folder for received files. It is always a copy, and the originals stay where they are. On a Mac it takes
@@ -498,9 +533,8 @@ then goes nowhere: the desktop says only to who has the keyboard whether that ke
 
 Command and Ctrl do the same, but they lie in different places on the keyboards of a Mac and a PC. So Command+C from a Mac arrives here as the Super or
 Windows key, and copies nothing. Turn on "Command works as Ctrl" on the page of the Mac ("Ctrl works as Command" on the page of a PC), or type
-`deskweave allow <device> swap-control`. Then the two keys change places in what that computer types here, left and right each. The app offers it once, at the
-end of connecting a Mac with a PC. It is off at first: in a terminal, Command+C then stops a program, as Ctrl+C does. The keyboard of this
-computer stays as it is.
+`deskweave allow <device> swap-control`. Then the two keys change places in what that computer types here, left and right each. It is off
+at first: in a terminal, Command+C then stops a program, as Ctrl+C does. The keyboard of this computer stays as it is.
 
 ## For administrators: locking features off
 
@@ -521,6 +555,8 @@ Create this file as root. Weave reads it when it starts, so restart it after a c
   lists (ACLs) on macOS are not checked.
 - The folder that contains `Deskweave` or `deskweave` must be writable by root only, as it is by
   default on Linux. Otherwise somebody could move the whole folder away.
+- `clipboard` locks the clipboard both ways, `clipboard-images` the images both ways. To lock one way, name its id, for example
+  `clipboard-send`: then nothing that is copied here leaves this computer through Weave's clipboard.
 - An id that this version does not know is ignored, with a warning in the log. So check the result
   with `deskweave features`: it must say `locked off` for this id or its word.
 - **If the file is there but something is wrong with it, every feature is turned off.** The log
@@ -567,7 +603,7 @@ cargo build --release -p deskweave --no-default-features --features mdns,clipboa
 | Cargo feature | Contains |
 |---|---|
 | `mdns` | `mdns` |
-| `clipboard` | `clipboard`, `clipboard-images` |
+| `clipboard` | `clipboard-receive`, `clipboard-send`, `clipboard-images-receive`, `clipboard-images-send` |
 | `files` | `files-receive`, `files-send` |
 | `kvm` | `kvm-receive`, `kvm-send` |
 | `drag` | `files-drag`; needs `files` and `kvm`, and on Linux `kvm-portal` |

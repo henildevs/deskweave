@@ -641,6 +641,178 @@ fn a_shared_text_needs_the_right_to_the_clipboard() {
     d.stop();
 }
 
+/// It is a text that comes from there: it needs only that way, also to be shown.
+#[cfg(feature = "files")]
+#[test]
+fn a_shared_text_needs_only_the_way_here() {
+    let Some((mode, _guard)) = alone("a_shared_text_needs_only_the_way_here") else {
+        return;
+    };
+    let mut d = DaemonGuard::start(DaemonOptions {
+        allow: &["clipboard-receive", "files"],
+        ..Default::default()
+    });
+    let peer = paired(&d, &"3c".repeat(16), "OneWay");
+    let mut share = Packet::ping(None);
+    share.packet_type = "kdeconnect.share.request".to_owned();
+    share.body.insert("text".to_owned(), json!("shared"));
+    peer.send(&share);
+    wait_for_clipboard(&mode, "shared", Duration::from_secs(2));
+    let shown = d.ipc_call("clipboard", json!({ "show": true }));
+    assert_eq!(shown.result.expect("status")["text"], "shared");
+    d.stop();
+}
+
+/// Each way has its own right, for the texts and for the pictures.
+#[test]
+fn a_clipboard_that_goes_one_way_never_goes_the_other() {
+    let Some((mode, _guard)) = alone("a_clipboard_that_goes_one_way") else {
+        return;
+    };
+    let mut d = DaemonGuard::start(DaemonOptions {
+        allow: &["clipboard-images-send"],
+        ..Default::default()
+    });
+    let mut peer = paired(&d, &"3c".repeat(16), "OneWay");
+    let texts = |peer: &RawLinkPeer, wait| peer.recv_type(wait, packet::TYPE_CLIPBOARD);
+    let (soon, quiet) = (Duration::from_secs(2), Duration::from_millis(500));
+
+    // From here to there. It sends all the same, and nothing of that arrives.
+    write_system_clipboard(&mode, "mine");
+    assert!(texts(&peer, soon).is_some());
+    peer.send(&Packet::clipboard("theirs"));
+    peer.send(&Packet::clipboard_connect("theirs", i64::MAX));
+    peer.send(&Packet::clipboard_file("1.png"));
+    thread::sleep(quiet);
+    assert_eq!(read_system_clipboard(&mode), "mine");
+
+    // From there to here.
+    d.choose("deny", &peer.id, &["clipboard"]);
+    peer.choose(&d, "allow", &["clipboard-images-receive"]);
+    write_system_clipboard(&mode, "only here");
+    assert!(texts(&peer, quiet).is_none(), "nobody gets it");
+    for _ in 0..2 {
+        // The second time it is new again, as something was copied here in between.
+        peer.send(&Packet::clipboard("theirs"));
+        wait_for_clipboard(&mode, "theirs", soon);
+        write_system_clipboard(&mode, "secret");
+        assert!(texts(&peer, quiet).is_none(), "nobody gets it");
+    }
+
+    // Both ways again. What was copied before that stays here.
+    peer.choose(&d, "allow", &["clipboard"]);
+    let late = peer.recv_type(quiet, packet::TYPE_CLIPBOARD_CONNECT);
+    assert!(late.is_none(), "{late:?}");
+    write_system_clipboard(&mode, "for both");
+    let sent = texts(&peer, soon).expect("a copy");
+    assert_eq!(sent.body_str("content"), Some("for both"));
+    d.stop();
+}
+
+/// The right counts before the clipboard hears of it: that waits for its turn behind other changes. A link in between must not
+/// bring what was copied while nobody got it.
+#[test]
+fn what_was_copied_before_the_right_stays_here_while_another_change_waits() {
+    let Some((mode, _guard)) = alone("what_was_copied_before_the_right_stays_here") else {
+        return;
+    };
+    let mut d = DaemonGuard::start(DaemonOptions {
+        allow: &["clipboard-receive"],
+        env: vec![("DESKWEAVE_TEST_SYNC_MS", "900".to_owned())],
+        ..Default::default()
+    });
+    let mut peer = paired(&d, &"3c".repeat(16), "OneWay");
+    let id = peer.id.clone();
+    write_system_clipboard(&mode, "only here");
+    wait_until("it is known here", || {
+        clipboard_status(&d)["last"]["kind"] == "text"
+    });
+    thread::scope(|scope| {
+        let others = ["arrivals", "mdns"].repeat(2);
+        for other in others {
+            scope.spawn(|| d.run_cli(&["feature", "on", other]));
+        }
+        thread::sleep(Duration::from_millis(100));
+        let allows = scope.spawn(|| d.choose("allow", &id, &["clipboard-send"]));
+        while !allows.is_finished() {
+            peer.connect_again(&d);
+            let sent = peer.recv_type(Duration::from_millis(300), packet::TYPE_CLIPBOARD_CONNECT);
+            assert!(sent.is_none(), "{sent:?}");
+        }
+    });
+    peer.connect_again(&d);
+    write_system_clipboard(&mode, "for both");
+    let sent = peer.recv_type(Duration::from_secs(2), packet::TYPE_CLIPBOARD);
+    assert_eq!(sent.expect("a copy").body_str("content"), Some("for both"));
+    d.stop();
+}
+
+/// A Mac looks only while a device is connected, and only twice a second.
+#[test]
+fn what_was_copied_before_the_right_stays_here_if_nobody_has_looked() {
+    let Some((mode, _guard)) = alone("what_was_copied_before_nobody_looked") else {
+        return;
+    };
+    for is_away in [true, false] {
+        let mut d = DaemonGuard::start(DaemonOptions {
+            allow: &["clipboard-receive"],
+            ..Default::default()
+        });
+        let mut peer = paired(&d, &"3c".repeat(16), "OneWay");
+        if is_away {
+            peer.hang_up();
+            wait_until("it is away", || {
+                d.find_device(&peer.id).expect("it")["connected"] == false
+            });
+        }
+        write_system_clipboard(&mode, "only here");
+        if mode != "macos" {
+            wait_until("it is known here", || {
+                clipboard_status(&d)["last"]["kind"] == "text"
+            });
+        }
+        d.choose("allow", &peer.id, &["clipboard"]);
+        let before = packet::now_millis() - 60_000;
+        peer.connect_again(&d);
+        peer.send(&Packet::clipboard_connect("older, there", before));
+        let sent = peer.recv_clipboard(Duration::from_millis(1500));
+        assert!(sent.is_none(), "away: {is_away}, {sent:?}");
+        assert_eq!(read_system_clipboard(&mode), "only here");
+        write_system_clipboard(&mode, "for both");
+        let sent = peer.recv_type(Duration::from_secs(2), packet::TYPE_CLIPBOARD);
+        assert_eq!(sent.expect("a copy").body_str("content"), Some("for both"));
+        d.stop();
+    }
+}
+
+/// Also when it goes both ways from now on.
+#[test]
+fn an_older_text_of_a_device_does_not_replace_a_newer_one() {
+    let Some((mode, _guard)) = alone("an_older_text_of_a_device") else {
+        return;
+    };
+    let mut d = DaemonGuard::start(DaemonOptions {
+        allow: &["clipboard-receive"],
+        ..Default::default()
+    });
+    let mut peer = paired(&d, &"3c".repeat(16), "OneWay");
+    let then = packet::now_millis();
+    peer.send(&Packet::clipboard("older, there"));
+    wait_for_clipboard(&mode, "older, there", Duration::from_secs(2));
+    write_system_clipboard(&mode, "newer, here");
+    wait_until("it is known here", || {
+        clipboard_status(&d)["last"]["device"].is_null()
+    });
+    peer.choose(&d, "allow", &["clipboard-send"]);
+    peer.send(&Packet::clipboard_connect("older, there", then));
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(read_system_clipboard(&mode), "newer, here");
+    let now = packet::now_millis() + 1000;
+    peer.send(&Packet::clipboard_connect("newest, there", now));
+    wait_for_clipboard(&mode, "newest, there", Duration::from_secs(2));
+    d.stop();
+}
+
 #[test]
 fn outgoing_sends_clipboard_once() {
     let Some((mode, _guard)) = alone("outgoing_sends_clipboard_once") else {
@@ -1203,6 +1375,67 @@ fn an_unpaired_device_cannot_fetch_its_image_any_more() {
     wait_until("the image is not offered any more", || !is_open());
     let status = clipboard_status(&d);
     assert_eq!(status["images"], true, "for the other device");
+}
+
+/// The images go with the text, also when only the text is named. What still comes from there keeps the images on.
+#[test]
+fn an_announced_image_ends_with_its_way() {
+    let Some((mode, _guard)) = alone("an_announced_image_ends_with_its_way") else {
+        return;
+    };
+    for gone in ["clipboard-images-send", "clipboard-send"] {
+        let (mut d, _) = start();
+        let peer = paired(&d, &"3c".repeat(16), "OneWay");
+        write_system_clipboard(&mode, "before it");
+        write_system_clipboard_png(&mode, TINY_PNG);
+        let image = peer.recv_image(Duration::from_secs(3)).expect("an image");
+        let port = image.payload_port().expect("a port");
+        let is_open = || TcpListener::bind(("0.0.0.0", port)).is_err();
+        assert!(is_open());
+        d.choose("deny", &peer.id, &[gone]);
+        assert!(!is_open(), "{gone}: it can still be fetched");
+        assert_eq!(clipboard_status(&d)["images"], true, "from there to here");
+        d.stop();
+    }
+}
+
+/// With only its own way, there and then here.
+#[test]
+fn a_picture_goes_only_its_way() {
+    let Some((mode, _guard)) = alone("a_picture_goes_only_its_way") else {
+        return;
+    };
+    let ports = free_payload_port_range();
+    let mut d = DaemonGuard::start(DaemonOptions {
+        payload_port_min: Some(ports.0),
+        payload_port_max: Some(ports.1),
+        allow: &["clipboard-images-send"],
+        ..Default::default()
+    });
+    let mut peer = paired(&d, &"3c".repeat(16), "OneWay");
+    let soon = Duration::from_secs(3);
+    write_system_clipboard_png(&mode, TINY_PNG);
+    let image = peer.recv_image(soon).expect("it goes there");
+    assert_eq!(peer.fetch_payload(&image, ports), TINY_PNG);
+
+    d.choose("deny", &peer.id, &["clipboard"]);
+    let rights = ["clipboard-images-receive", "clipboard-send"];
+    peer.choose(&d, "allow", &rights);
+    let theirs = [TINY_PNG, b"theirs"].concat();
+    let server = peer.offer_payload("1.png", theirs.clone(), ports.0);
+    wait_for_clipboard_png(&mode, &theirs, soon);
+    server.join().expect("payload server finished");
+    let mut mine = TINY_PNG.to_vec();
+    mine[19] ^= 7; // with the size of theirs it would be theirs, saved again
+    write_system_clipboard_png(&mode, &mine);
+    let quiet = Duration::from_secs(1);
+    assert!(peer.recv_image(quiet).is_none(), "nobody gets it");
+
+    // Known here while nobody got it, and copied again.
+    peer.choose(&d, "allow", &["clipboard-images-send"]);
+    write_system_clipboard_png(&mode, &mine);
+    assert!(peer.recv_image(soon).is_some(), "now it goes");
+    d.stop();
 }
 
 /// They wait for a connection as an image does, but do not count as open images.

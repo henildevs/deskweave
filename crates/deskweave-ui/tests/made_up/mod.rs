@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Made-up devices, and each situation of the window with them: for the example and the tests.
+pub mod walk;
+
 use deskweave_ui::state::*;
 
 pub fn known() -> Known {
@@ -68,14 +70,6 @@ fn types_here(device: &mut Device) {
     let its = device.choices.iter_mut().find(|c| c.0 == "be-controlled");
     its.expect("a computer").1 = Switch::On;
     device.choices.push(("swap-control", Switch::Off));
-}
-
-pub fn other() -> Other {
-    Other {
-        id: "mac".into(),
-        name: "MacBook".into(),
-        tone: Tone::Coral,
-    }
 }
 
 fn message(from: &str) -> Message {
@@ -148,7 +142,7 @@ fn looks(known: &mut Known, name: &str, it: &str) -> Open {
     match name {
         "screen-seen-map" | "screen-question" => Open::Map,
         "screen-seen-settings" => Open::Settings,
-        "screen-seen-pair" => Open::Pair(Step::Add),
+        "screen-seen-pair" => Open::Pair(Step::Open),
         _ => Open::Device("mac".into()),
     }
 }
@@ -167,39 +161,85 @@ fn sending_a_folder(size: Option<u64>, how: &str) -> Sending {
 }
 
 pub const NAMES: &[&str] = &[
-    "looking",
-    "found",
-    "not-found",
-    "port-taken",
-    "typed",
-    "no-answer",
-    "clocks",
-    "refused",
-    "asked",
-    "asked-typing",
-    "another-there",
-    "another-clock",
+    "first-mac",
+    "first-windows",
+    "open-1",
+    "open-2",
+    "open-3",
+    "code-shows",
+    "code-types",
+    "code-types-2",
+    "code-wrong",
+    "code-busy",
+    "code-wrong-3-shows",
+    "code-wrong-3-types",
+    "share-1",
+    "share-2",
+    "share-3",
+    "share-4",
+    "share-locked",
+    "share-waits",
+    "allow",
+    "allow-waits",
+    "stands-1",
+    "stands-2",
+    "stands-waits",
+    "stands-more-1",
+    "stands-more-2",
+    "stands-full",
+    "linux-gnome",
+    "linux-kde",
+    "linux-more-gnome",
+    "linux-more-kde",
+    "linux-no",
+    "linux-waits",
+    "linux-waits-late",
+    "go-1",
+    "go-one-way",
+    "go-late",
+    "go-late-why",
+    "go-clash",
+    "done-1",
+    "done-2",
+    "back-1",
+    "back-waits",
+    "back-one-way",
+    "without-1",
+    "without-2",
+    "none-windows",
+    "none-mac",
+    "none-linux",
+    "address-1",
+    "address-2",
+    "offline",
+    "many",
+    "many-5",
+    "share-1-here",
+    "share-waits-here",
+    "allow-here",
+    "allow-waits-here",
+    "linux-gnome-here",
+    "linux-waits-here",
+    "stands-1-here",
+    "stands-waits-here",
+    "go-1-here",
+    "go-late-here",
+    "done-1-here",
+    "back-1-here",
+    "unheard-here",
+    "gone",
+    "unheard",
+    "unfinished",
+    "seen",
+    "stands-more-waits",
+    "desk-1",
+    "desk-nothing",
+    "desk-waits",
+    "desk-offer",
+    "desk-offer-long",
+    "desk-offer-line",
+    "desk-offer-nothing",
     "old-version",
-    "code",
-    "waiting",
-    "what",
-    "what-asks",
-    "what-asks-gnome",
-    "where",
-    "where-taken",
-    "where-asks",
-    "there",
-    "try",
-    "try-refused",
-    "worked-driven",
-    "worked-driven-wayland",
-    "try-older",
-    "try-differ",
-    "worked",
-    "back",
-    "differs",
-    "add",
-    "phone-steps",
     "map-1",
     "map-2",
     "map-3",
@@ -224,7 +264,7 @@ pub const NAMES: &[&str] = &[
     "message",
     "message-away",
     "not-here",
-    "gone",
+    "device-gone",
     "phone-gone",
     "no-network",
     "no-network-device",
@@ -290,6 +330,9 @@ pub fn situation(name: &str) -> Option<(Known, Open)> {
 /// `it`: the name in the sentences that the program makes itself.
 pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
     use deskweave_ui::words as w;
+    if let Some(page) = walk::page(name, it).or_else(|| walk::desk(name, it)) {
+        return Some(page);
+    }
     let mut known = known();
     let line_on_top = |text: String, button: &str, act| {
         let press = Press {
@@ -302,15 +345,6 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             press,
             ..Problem::default()
         })
-    };
-    let not_found = |(what, why): (&str, &str), typed: &str| {
-        let typed = Some(typed.into());
-        Open::Pair(Step::Stopped(
-            Other::default(),
-            what.into(),
-            why.into(),
-            typed,
-        ))
     };
     let wrong = |title: &str, button: &str| {
         let act = if button.is_empty() {
@@ -336,111 +370,22 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             ..problem
         })
     };
-    let why = w::nothing_why(name == "port-taken");
-    let nothing = (w::NOTHING, why.as_str());
     let mac = || Open::Device("mac".into());
-    let known_word = |word: &str, button: &str| {
-        let (title, text) = w::why(word).expect("a word of the service");
-        Problem {
-            text: text.into(),
-            ours: true,
-            ..wrong(title, button).expect("a problem")
-        }
-    };
     let keep =
         |known: &mut Known, ids: &[&str]| known.devices.retain(|d| ids.contains(&d.id.as_str()));
     let open = match name {
-        "looking" => Open::Pair(Step::Looking),
-        "found" => Open::Pair(Step::Found(other())),
-        "not-found" | "port-taken" => not_found(nothing, ""),
-        "typed" => not_found(nothing, "studio-computer.example.org:17160"),
-        "no-answer" => not_found(w::why("no_answer")?, "192.168.178.140:1716"),
-        "clocks" => not_found(w::why("clock")?, ""),
-        "refused" => {
-            let why = w::NO_YES_WHY.into();
-            Open::Pair(Step::Stopped(other(), w::no_yes(it), why, None))
-        }
-        "asked" => {
-            known.bar = line_on_top(w::wants(it), w::SEE_IT, Act::Look);
-            Open::Settings
-        }
-        "asked-typing" => {
-            known.bar = line_on_top(w::wants(it), w::SEE_IT, Act::Look);
-            not_found(nothing, "")
-        }
-        "another-there" => {
-            known.bar = line_on_top(w::is_there(it), w::SEE_IT, Act::Look);
-            not_found(nothing, "")
-        }
-        "another-clock" => {
-            known.bar = line_on_top(w::other_clock(it), w::SEE_IT, Act::Look);
-            not_found(nothing, "")
-        }
         "old-version" => {
             known.bar = line_on_top(w::OTHER_VERSION.into(), w::START_AGAIN, Act::Resume);
             Open::Map
         }
-        "code" => Open::Pair(Step::Code(other(), "9B4F".into(), "21C7".into(), 1.0)),
-        "waiting" => Open::Pair(Step::Waiting(other(), 0.7)),
-        "what" => Open::Pair(Step::What(other())),
-        // The desktop of this computer wants a yes for it.
-        "what-asks" | "what-asks-gnome" => {
-            let desktop = if name == "what-asks" { "KDE" } else { "GNOME" };
-            known.asks = Asks::Desktop(w::yes_on(desktop, "en_US.UTF-8"));
-            Open::Pair(Step::What(other()))
-        }
-        "where" | "where-taken" | "where-asks" => {
-            // The first computer, or one more.
-            if name != "where-taken" {
-                known.devices.retain(|d| d.id == "mac");
-            }
-            known.devices[0].place = Place::Nowhere;
-            if name == "where-asks" {
-                known.devices[0].stops = Some(known_word("portal_asks", ""));
-            }
-            Open::Pair(Step::Where(other()))
-        }
-        "there" => {
-            // All is on here, and still off there.
-            for choice in &mut known.devices[0].choices {
-                choice.1 = Switch::Half;
-            }
-            Open::Pair(Step::There(other()))
-        }
-        "try" => Open::Pair(Step::Try(other())),
-        "try-refused" => {
-            known.devices[0].stops = Some(known_word("portal_refused", w::ASK_AGAIN));
-            Open::Pair(Step::Try(other()))
-        }
-        "worked-driven" | "worked-driven-wayland" => {
-            known.driven = "mac".into();
-            let mut problem = wrong(w::DRIVEN, "")?;
-            problem.text = w::DRIVEN_WHY.into();
-            if name == "worked-driven-wayland" {
-                problem.text = w::DRIVEN_WAYLAND.into();
-                problem.press.text = w::TURN_OFF.into();
-                problem.press.act = Act::Pause;
-            }
-            known.devices[0].stops = Some(problem);
-            known.at_login = Some(false);
-            types_here(&mut known.devices[0]);
-            Open::Pair(Step::Worked(other()))
-        }
-        "try-older" => {
-            known.devices[0].older = true;
-            Open::Pair(Step::Try(other()))
-        }
-        "try-differ" | "both-differ" => {
+        "both-differ" => {
             let place = w::PLACES[0];
             let mut problem = wrong(w::BOTH_DIFFER, &w::put_it(place))?;
             problem.text = w::differ_why(it, place, w::PLACES[1]).into();
             (problem.press.act, problem.press.of) = (Act::Place, "0".into());
             known.devices[0].problem = Some(problem.clone());
             known.devices[0].stops = Some(problem);
-            match name {
-                "both-differ" => mac(),
-                _ => Open::Pair(Step::Try(other())),
-            }
+            mac()
         }
         "place-there" => {
             let place = w::PLACES[0];
@@ -452,17 +397,6 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             (known.devices[0].place, known.devices[0].offer) = (Place::Nowhere, Some(offer));
             mac()
         }
-        "worked" | "back" => {
-            known.at_login = Some(false);
-            types_here(&mut known.devices[0]);
-            if name == "worked" {
-                known.pointer = other().id;
-            }
-            Open::Pair(Step::Worked(other()))
-        }
-        "differs" => Open::Pair(Step::Differs(other(), true)),
-        "add" => Open::Pair(Step::Add),
-        "phone-steps" => Open::Pair(Step::PhoneSteps),
         "map-1" => {
             known.devices.clear();
             Open::Map
@@ -582,7 +516,7 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             })
         }
         "not-here" => Open::Device("kitchen".into()),
-        "gone" => {
+        "device-gone" => {
             (known.devices[0].here, known.devices[0].last) = (false, w::ago(0));
             known.devices[0].problem = Some(Problem {
                 title: w::NO_ANSWER.into(),

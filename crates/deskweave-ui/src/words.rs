@@ -1,13 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Every sentence of the window. A space that must not end a line is `\u{a0}`.
 
+pub mod walk;
+
 use crate::letters::readable;
 use deskweave_core::name;
 
 pub const PROGRAM: &str = name!();
 pub const DESK: &str = "Your desk";
 pub const BACK: &str = "All devices";
-pub const ADD: &str = "Add a device";
+pub const ADD: &str = "Connect one more";
+pub const ADD_FIRST: &str = "Connect a computer";
+pub fn connect(name: &str) -> String {
+    format!("Connect {name}")
+}
+
+// The line at the bottom of Your desk
+pub const NOTHING_SHARED: &str = "Nothing is shared yet";
+pub const CHOOSE: &str = "Choose";
+pub const NEEDS_ACCESS: &str = "The mouse and keyboard need Accessibility";
+pub const START_AT_LOGIN: &str = concat!("Start ", name!(), " when you log in?");
+pub const YES: &str = "Yes";
 pub const SETTINGS: &str = "Settings";
 pub const EDIT: &str = "Name and colour";
 pub const CLOSE: &str = "Close";
@@ -33,82 +46,12 @@ pub const BACK_ONE: &str = "Back";
 pub const NO_NAME: &str = "A device without a name";
 
 // Connecting
-pub const TWO: &str = "Two computers, one\u{a0}mouse";
-pub const OPEN_THERE: &str = concat!("Open ", name!(), " on your other computer now.");
-pub const LOOKING: &str = "Looking for it";
-pub const SAME_NETWORK: &str = "Both have to be in the same network.";
-pub const PHONE_INSTEAD: &str = "Connect a phone instead";
-pub const THERE_IT_IS: &str = "There it is.";
-pub const FOUND: &str = "Found in your network.";
-pub const CONNECT: &str = "Connect";
-pub const SEE_IT: &str = "Look";
-pub const LOOK_AGAIN: &str = "Look again";
-pub const NO_OTHER: &str = concat!("No other computer found. Is ", name!(), " open there?");
-pub const SAME_CODE: &str = "Do both show this code?";
-pub const YES_SAME: &str = "Yes, the same";
 pub const NO: &str = "No";
-pub const DIFFER: &str = "Good that you looked";
-pub const DIFFER_SMALL: &str = "It is not connected, and nothing was shared.";
-pub const DIFFER_ASKED: &str = "One moment, it is being refused.";
-pub const DIFFER_UNKNOWN: &str = concat!(
-    name!(),
-    " does not say whether it was refused. Look at your devices: \
-     if it is there, forget it."
-);
-pub const DIFFER_WHY: &str =
-    "Another device in this network may use its name. Try again, or do it at home.";
 pub const TRY_AGAIN: &str = "Try again";
-pub const ASKS_THERE: &str = "It asks the same question there.";
-pub const WAITING: &str = "Waiting for you";
 pub const A_MOMENT: &str = "One moment";
 pub const CANCEL: &str = "Cancel";
-pub const WHAT_WORKS: &str = "What should work between\u{a0}them?";
-pub const ALL_OFF: &str = "Everything is off until you say so.";
-/// What one press turns on: its names, what that means, and the button.
-pub fn these(words: &[&str]) -> (String, &'static str, &'static str) {
-    let has = |word| words.contains(&word);
-    let (there, here) = (has("control"), has("be-controlled"));
-    let names = [
-        ("Mouse", there || here),
-        ("Clipboard", has("clipboard")),
-        ("Files", has("files")),
-    ];
-    let names: Vec<_> = names.iter().filter(|n| n.1).map(|n| n.0).collect();
-    let mouse = match (there, here) {
-        (true, true) => "Each can use the other's mouse and keyboard.",
-        (true, false) => "Your mouse and keyboard work there too.",
-        (false, true) => "Its mouse and keyboard work here too.",
-        _ => "",
-    };
-    let lower = |i: usize| names[i].to_lowercase();
-    match names.len() {
-        0 => Default::default(),
-        1 => (names[0].into(), mouse, "Turn it on"),
-        2 => (
-            format!("{} and\u{a0}{}", names[0], lower(1)),
-            mouse,
-            "Turn on both",
-        ),
-        _ => {
-            let names = format!("{}, {} and\u{a0}{}", names[0], lower(1), lower(2));
-            (names, mouse, "Turn on all three")
-        }
-    }
-}
-pub const CHOOSE: &str = "Let me choose";
-/// How to say yes where the desktop asks.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Yes {
-    /// While it asks. The dialog lies over the app, so the lines are short.
-    pub how: &'static str,
-    /// Before it asks. `None`: we have not seen its dialogs.
-    pub before: Option<&'static str>,
-    /// For a drawing of a switch and a button: the word on that. Empty: not known in this language.
-    pub button: Option<&'static str>,
-}
-
-/// The desktop is the one that this program runs in, too.
-pub fn yes_here() -> Yes {
+/// How to say yes where this desktop asks. The dialog lies over the app, so the lines are short.
+fn yes_here() -> &'static str {
     let read = |name: &str| std::env::var(name).unwrap_or_default();
     let languages = ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"].map(read);
     let language = languages.iter().find(|language| !language.is_empty());
@@ -117,7 +60,7 @@ pub fn yes_here() -> Yes {
 }
 
 /// Only a desktop whose dialogs we have seen gets more than the general words.
-pub fn yes_on(desktop: &str, language: &str) -> Yes {
+fn yes_on(desktop: &str, language: &str) -> &'static str {
     let is_english = ["", "C", "POSIX"].contains(&language)
         || ["en", "C."].iter().any(|start| language.starts_with(start));
     // Others call themselves "Budgie:GNOME", and nobody has looked at their dialogs.
@@ -126,59 +69,17 @@ pub fn yes_on(desktop: &str, language: &str) -> Yes {
         let mut parts = desktop.split(':').filter(|part| !is_same(part));
         parts.next() == Some(name) && parts.next().is_none()
     };
-    let (how, before, button) = if is_on("GNOME") && is_english {
-        (
-            "Turn on the switch,\nthen press Share.",
-            Some("Turn on the switch there, then press Share."),
-            Some("Share"),
-        )
+    if is_on("GNOME") && is_english {
+        "Turn on the switch,\nthen press Share."
     } else if is_on("GNOME") {
-        (
-            "Turn on the switch,\nthen confirm.",
-            Some("Turn on the switch there, then confirm."),
-            Some(""),
-        )
+        "Turn on the switch,\nthen confirm."
     } else if is_on("KDE") {
-        (
-            "Allow it in its dialog.",
-            Some("Allow it there. With a tick in the box it does not ask again."),
-            None,
-        )
+        "Allow it in its dialog."
     } else {
-        ("Say yes in its dialog.", None, None)
-    };
-    Yes {
-        how,
-        before,
-        button,
+        "Say yes in its dialog."
     }
 }
 
-/// Before it is turned on. `both`: it is controlled and controls, and the desktop asks for each.
-pub fn desktop_will_ask(both: bool, yes: Yes) -> String {
-    let times = if both { " up to twice" } else { "" };
-    match yes.before {
-        // The desktop knows our name only if it started us.
-        Some(before) => {
-            format!("Your desktop asks{times}, and may not name {PROGRAM}. {before}")
-        }
-        None => format!("Your desktop asks{times} whether {PROGRAM} may do this. Say yes."),
-    }
-}
-pub const MACOS_WILL_ASK: &str = concat!(
-    "macOS may then want you to allow ",
-    name!(),
-    " in the System Settings."
-);
-pub const WHERE: &str = "Where does it stand?";
-pub const WHERE_WHY: &str = "Press the side where you see it.";
-pub const THIS_ONE: &str = "This one";
-/// It cannot be told where it stands.
-pub const OLDER: &str = concat!(
-    "Say there, too, where this computer stands. ",
-    name!(),
-    " is older there and does not hear it from here."
-);
 pub const BOTH_DIFFER: &str = "They do not agree";
 pub fn differ_why(it: &str, there: &str, here: &str) -> String {
     format!("{} Here it is {here}.", says_it_is(it, there))
@@ -189,110 +90,11 @@ pub fn says_it_is(it: &str, there: &str) -> String {
 pub fn put_it(place: &str) -> String {
     format!("Put it {place}")
 }
-pub const ASKS_YOU_THERE: &str = "It asks you there.";
 pub const LATER: &str = "Later";
-pub const TRY: &str = "Try it";
-pub const SKIP: &str = "Skip";
-pub const THAT_WORKS: &str = "That works";
-/// After the first crossing. True also where no icon shows it.
-pub const GOES_ON: &str = concat!("You can close this. ", name!(), " goes on.");
-pub const IS_BACK: &str = "You are back on this computer.";
-pub const COME_BACK: &str = if cfg!(target_os = "macos") {
-    "Come back the same way, or press Right Option twice."
-} else {
-    "Come back the same way, or press Right Alt twice."
-};
-pub const ANOTHER_COMPUTER: &str = "Another computer";
-pub const WITH_COMPUTER: &str = "With Linux, macOS or Windows.";
 pub const COMPUTER: &str = "Computer";
-pub const A_PHONE: &str = "A phone";
-pub const WITH_PHONE: &str = "With Android and the free app KDE\u{a0}Connect.";
 pub const PHONE: &str = "Phone";
-pub const ON_PHONE: &str = "On your phone";
-pub const THREE_STEPS: &str = "Three steps, one minute.";
 
-pub const NOTHING: &str = "Nothing found yet";
-const NOTHING_WHY: &str = if cfg!(target_os = "macos") {
-    "Both have to be in the same network, and allowed to use it: System Settings, Privacy, Local Network."
-} else if cfg!(windows) {
-    "Both have to be in the same network, and allowed to use it: Windows Security, Firewall."
-} else {
-    "Both have to be in the same network, and a firewall may block it."
-};
-/// Why a search has found nothing. `port_taken`: this computer cannot hear when others search.
-pub fn nothing_why(port_taken: bool) -> String {
-    let port = "Something else uses port 1716 here, so always search from this computer.";
-    match port_taken {
-        true => format!("{NOTHING_WHY} {port}"),
-        false => NOTHING_WHY.into(),
-    }
-}
 pub const ITS_ADDRESS: &str = "Address of the other computer";
-pub const TYPE_IT: &str = "Its settings show it under Help, or Keys and help.";
-pub const OUR_ADDRESS: &str = "Address of this computer";
-pub const EXAMPLE: &str = "192.168.1.20";
-pub const TOO_LONG: &str = "That took too long";
-pub const TOO_LONG_WHY: &str = "Nothing is connected. Say yes on both within the time.";
-pub const NOTHING_CONNECTED: &str = "Nothing is connected.";
-pub const NO_YES_WHY: &str = "Nobody said yes there in time, or somebody said no.";
-
-pub fn no_yes(it: &str) -> String {
-    format!("No yes from {}", the(it))
-}
-pub fn look_at(it: &str) -> String {
-    // Over there the code goes away with its yes.
-    format!("Compare with {} first. Then say yes on both.", stranger(it))
-}
-pub fn not_yours(it: &str) -> String {
-    format!("That was not your {}", stranger(it))
-}
-pub fn say_yes_on(it: &str) -> String {
-    format!("Now say yes on {}", stranger(it))
-}
-pub fn same_on(it: &str) -> String {
-    format!("Now the same on {}", the(it))
-}
-pub const SAME_WAY: &str = "Come back the same way.";
-pub const PLACE_FIRST: &str = "Say where it stands first.";
-/// This computer cannot control others, so only the other one can.
-pub fn place_there(it: &str) -> String {
-    format!(
-        "On {}, say where this computer stands. Then use its mouse here.",
-        the(it)
-    )
-}
-pub fn push_from_there(it: &str, edge: &str) -> String {
-    format!(
-        "On {}, push the pointer past the {edge} edge of its screen.",
-        the(it)
-    )
-}
-pub fn push_past(edge: &str) -> String {
-    format!("Push the pointer past the {edge} edge of your screen.")
-}
-/// The mouse of the other computer has come over.
-pub fn is_here(it: &str) -> String {
-    format!("{} is here now", shown(it))
-}
-pub fn you_are_on(it: &str) -> String {
-    format!("You are on {}", the(it))
-}
-pub fn phone_steps(me: &str) -> [(&'static str, String); 3] {
-    [
-        (
-            "Install",
-            "The free app KDE Connect, from F-Droid or Google\u{a0}Play.".into(),
-        ),
-        ("Open", "In the same Wi-Fi as this computer.".into()),
-        (
-            "Pair",
-            format!(
-                "Tap “{}”, then Pair. The code to compare comes up here.",
-                apart(me)
-            ),
-        ),
-    ]
-}
 
 /// A name as it is shown. The daemon has cleaned it already; what turns the direction of a text and
 /// what breaks a line does no harm here either.
@@ -380,8 +182,6 @@ pub const GONE: &str = "It is not there any more.";
 pub const TURNING_ON: &str = "Turning on";
 pub const TURNING_OFF: &str = "Turning off";
 pub const TURN_ON: &str = "Turn on";
-/// Leads from the page of a computer back into the steps of connecting.
-pub const SET_UP: &str = "Set it up";
 pub const FORGET_DEVICE: &str = "Forget this device";
 
 pub fn go_past(edge: &str) -> String {
@@ -664,7 +464,6 @@ pub const ASK_AGAIN: &str = "Ask again";
 pub const DID_NOT_WORK: &str = "That did not work";
 pub const LOCKED: &str = "The pointer stays here";
 pub const LOCKED_WHY: &str = "Scroll Lock is on. Press it again to go on.";
-pub const LOST: &str = "The connection was lost";
 /// The pointer was on another computer, which is not connected any more. From there nothing says why.
 pub const NO_ANSWER: &str = "It does not answer";
 pub const NO_ANSWER_WHY: &str =
@@ -709,7 +508,7 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             "This computer is in no network",
             "Both have to be in the same one.",
         ),
-        "portal_asks" => ("Your desktop asks you", yes_here().how),
+        "portal_asks" => ("Your desktop asks you", yes_here()),
         "portal_refused" => (
             "Your desktop did not allow it",
             "It asks you once more if you want.",
@@ -1387,7 +1186,7 @@ pub const COLOUR: &str = "Colour";
 pub const CHANGED_THERE: &str = "You change it on that computer, in the settings";
 pub const STANDS: &str = "Stands";
 pub const FORGET_WHAT: &str =
-    "They share nothing any more. To connect again, you compare the code once more.";
+    "They share nothing any more. To connect again, you type a number once more.";
 pub const FORGET: &str = "Forget";
 pub const KEEP: &str = "Keep it";
 
@@ -1400,22 +1199,6 @@ pub fn added(when: &str) -> String {
 }
 pub fn forget(it: &str) -> String {
     format!("Forget {}?", the(it))
-}
-pub fn comes_back(it: &str) -> String {
-    format!("Connected. Waiting for {} to come back.", the(it))
-}
-pub fn wants(it: &str) -> String {
-    format!(
-        "A device that calls itself {} wants to connect.",
-        stranger(it)
-    )
-}
-pub fn is_there(it: &str) -> String {
-    format!("A device that calls itself {} is there.", stranger(it))
-}
-pub fn other_clock(it: &str) -> String {
-    let it = stranger(it);
-    format!("A device that calls itself {it} is there, but its clock differs from this one.")
 }
 pub fn forgotten(it: &str) -> String {
     format!("{} is forgotten", start(&the(it)))
@@ -1455,35 +1238,20 @@ mod tests {
         let confirm = "Turn on the switch,\nthen confirm.";
         let allow = "Allow it in its dialog.";
         let general = "Say yes in its dialog.";
-        let twice = "Your desktop asks up to twice";
-        let says = |what: &str| format!("{twice}, and may not name {PROGRAM}. {what}");
-        let share_there = says("Turn on the switch there, then press Share.");
-        let confirm_there = says("Turn on the switch there, then confirm.");
-        let allow_there = says("Allow it there. With a tick in the box it does not ask again.");
-        let say_yes = format!("{twice} whether {PROGRAM} may do this. Say yes.");
-        for (desktop, language, how, button) in [
-            ("GNOME", "en_US.UTF-8", share, Some("Share")),
-            ("ubuntu:GNOME", "en_GB:en", share, Some("Share")),
-            ("GNOME", "C.UTF-8", share, Some("Share")),
-            ("GNOME", "", share, Some("Share")),
-            ("GNOME", "de_DE.UTF-8", confirm, Some("")),
-            ("GNOME", "ca_ES.UTF-8", confirm, Some("")),
-            ("GNOME-Classic:GNOME", "", share, Some("Share")),
-            ("Budgie:GNOME", "", general, None),
-            ("KDE", "de_DE.UTF-8", allow, None),
-            ("sway", "", general, None),
-            ("", "", general, None),
+        for (desktop, language, how) in [
+            ("GNOME", "en_US.UTF-8", share),
+            ("ubuntu:GNOME", "en_GB:en", share),
+            ("GNOME", "C.UTF-8", share),
+            ("GNOME", "", share),
+            ("GNOME", "de_DE.UTF-8", confirm),
+            ("GNOME", "ca_ES.UTF-8", confirm),
+            ("GNOME-Classic:GNOME", "", share),
+            ("Budgie:GNOME", "", general),
+            ("KDE", "de_DE.UTF-8", allow),
+            ("sway", "", general),
+            ("", "", general),
         ] {
-            let yes = yes_on(desktop, language);
-            let said = (yes.how, yes.button);
-            assert_eq!(said, (how, button), "{desktop} {language}");
-            let before = match how {
-                _ if how == share => &share_there,
-                _ if how == confirm => &confirm_there,
-                _ if how == allow => &allow_there,
-                _ => &say_yes,
-            };
-            assert_eq!(desktop_will_ask(true, yes), *before, "{desktop} {language}");
+            assert_eq!(yes_on(desktop, language), how, "{desktop} {language}");
         }
     }
 

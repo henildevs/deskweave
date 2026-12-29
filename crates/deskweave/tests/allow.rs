@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use common::peer::{RawLinkPeer, make_cert_with_cn, raw_server_cfg, write_trusted};
 use common::{DaemonGuard, DaemonOptions, capabilities, wait_until};
+use deskweave::number;
 use deskweave::packet::{self, Packet};
 use deskweave_core::ipc::ErrorCode;
 use serde_json::{Value, json};
@@ -46,7 +47,7 @@ fn fails(d: &DaemonGuard, verb: &str, args: Value) -> (ErrorCode, String) {
 fn lists(identity: &Packet) -> (Vec<String>, Vec<String>) {
     let list = |name| {
         let mut all = identity.body_string_list(name);
-        for always in [packet::TYPE_PING, packet::TYPE_COLOUR] {
+        for always in [packet::TYPE_PING, packet::TYPE_COLOUR, number::CAPABILITY] {
             assert!(all.contains(&always.to_owned()));
             all.retain(|t| t != always);
         }
@@ -73,7 +74,7 @@ fn each_device_sees_only_what_it_may_use() {
     one.pair(&d);
     assert!(!one.is_closed(), "pairing changes nothing");
     assert_eq!(
-        d.find_device(ID).expect("it")["features"]["clipboard"],
+        d.find_device(ID).expect("it")["features"]["clipboard-send"],
         "off"
     );
     let mut other = RawLinkPeer::connect_and_pair(&d, OTHER, "Other");
@@ -95,7 +96,7 @@ fn each_device_sees_only_what_it_may_use() {
     assert_eq!(
         (
             &entry["features"]["files-send"],
-            &entry["features"]["clipboard"]
+            &entry["features"]["clipboard-send"]
         ),
         (&json!("on"), &json!("off"))
     );
@@ -127,7 +128,7 @@ fn each_device_sees_only_what_it_may_use() {
     one.connect_again(&d);
     assert_eq!(lists(&one.listed), NOTHING);
     assert!(!other.is_closed());
-    assert_eq!(state(&d, "clipboard"), "off");
+    assert_eq!(state(&d, "clipboard-send"), "off");
     assert_eq!(state(&d, "files-receive"), "on", "for the other device");
 }
 
@@ -581,15 +582,8 @@ fn a_computer_that_hears_no_announcement_gets_its_link_back() {
         ..DaemonOptions::default()
     });
     open.wait_for_link(&closed.device_id);
-    assert!(open.run_cli(&["pair", &closed.device_id]).status.success());
-    let paired = |d: &DaemonGuard, id: &str| d.find_device(id).expect("it")["paired"] == true;
-    wait_until("the request", || {
-        let request = closed.find_device(&open.device_id).expect("it");
-        request["pair_state"] == "requested_by_peer"
-    });
-    let accept = closed.run_cli(&["accept", &open.device_id]);
-    assert!(accept.status.success(), "{accept:?}");
-    wait_until("both are paired", || paired(&open, &closed.device_id));
+    closed.wait_for_link(&open.device_id);
+    common::pair_by_number(&open, &closed);
 
     let is_linked = || open.find_device(&closed.device_id).expect("it")["connected"] == true;
     choose(&open, "allow", &closed.device_id, &["files"]);
@@ -653,7 +647,11 @@ fn a_phone_and_a_computer_are_offered_what_fits() {
         assert!(list.contains(nobody), "{list}");
     }
     let list = says(&d, &["allow", ID, "clipboard"]);
-    assert!(list.contains("tap \"Send clipboard\" in the app"), "{list}");
+    let tap = "tap \"Send clipboard\" in the app";
+    assert!(list.contains(tap), "{list}");
+    says(&d, &["deny", ID, "clipboard-receive"]);
+    let list = says(&d, &["allow", ID, "clipboard-send"]);
+    assert!(!list.contains(tap), "nothing comes from it: {list}");
 }
 
 /// The other computer has its own choice. We know it from its lists, while it is connected.
@@ -680,6 +678,10 @@ fn allow_says_if_the_other_side_does_not_allow_it_yet() {
     peer.connect_again(&d);
     let entry = choose(&d, "allow", ID, &["files-send"]);
     assert_eq!(entry["notThere"], json!(["files"]));
+    // That only comes from there, and needs nothing of it.
+    peer.connect_again(&d);
+    let entry = choose(&d, "allow", ID, &["files-receive"]);
+    assert_eq!(entry["notThere"], json!([]));
 
     drop(peer);
     wait_until("it is away", || {
@@ -848,7 +850,13 @@ fn what_worked_before_the_choice_still_works() {
     old.device(&unknown, "desktop", Some(odd));
     let mut d = old.start(None);
 
-    let common = ["clipboard", "clipboard-images", "files-receive"];
+    let common = [
+        "clipboard-receive",
+        "clipboard-send",
+        "clipboard-images-receive",
+        "clipboard-images-send",
+        "files-receive",
+    ];
     let computer = [
         &common[..],
         &["kvm-receive", "kvm-send", "notifications-receive"],
@@ -898,7 +906,7 @@ fn what_worked_before_the_choice_still_works() {
     choose(&d, "deny", &phone, &phone_words);
     assert_eq!(d.saved_choice(ID), json!([]));
     for id in [
-        "clipboard",
+        "clipboard-send",
         "kvm-receive",
         "kvm-send",
         "notifications-receive",
