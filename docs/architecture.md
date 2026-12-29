@@ -20,9 +20,9 @@ One app that does what TwinDesk does for computers and Android phones (see
 | 1 | Linux x86-64: X11, and Wayland on GNOME 46 and 48+, KDE Plasma 6.1+, wlroots (sway, Hyprland) | Main development platform |
 | 1 | macOS 13+ on Intel (`x86_64-apple-darwin`) | macOS 26 is the last Intel release. Rust has this target at Tier 2 since 1.90, so our CI is the safety net. |
 | 1 | Android 10+ and LineageOS 18.1+ phones | Through the stock **KDE Connect** app (F-Droid build, no Google services) and ADB. We write no phone app. |
-| 1 | Windows 11 (`x86_64-pc-windows-msvc`) | Windows on ARM runs the same programs; the tests run there after a merge. Windows 10 should work, but nothing tests it (plan 19). |
+| 1 | Windows 11 (`x86_64-pc-windows-msvc`) | Windows on ARM runs the same programs; the tests run there after a merge. Windows 10 has no tests of its own: used on one computer with 22H2, parts tried on Windows Server 2022 (plan 19). |
 | 1 | macOS 13+ on Apple silicon (`aarch64-apple-darwin`) | In the same disk image as Intel. Only a release builds that half, and starts it on such a Mac; the tests run there after a merge. |
-| 1 | Windows 11 (`x86_64-pc-windows-msvc`). Windows 10 should work, but nothing tests it | Built and tested in every pull request that touches programs. What is still missing stands in plan 19. |
+| 1 | Windows 11 (`x86_64-pc-windows-msvc`). Windows 10 should work, too: used on one computer | Built and tested in every pull request that touches programs. What is still missing stands in plan 19. |
 | 2 (later) | Linux arm64 | Should mostly just build |
 | 2 (later) | Browser page for iPhone and others | Late milestone |
 | Not planned | Native iOS app | |

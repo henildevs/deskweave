@@ -114,7 +114,8 @@ you eject the disk. *(not tried)*
 For a start with the computer, turn on "Start by itself, when you log in": on the last page of connecting, or later in the settings of Weave.
 
 GitHub's machines have tried installing, updating and removing, on Intel, and once on ARM. What Windows itself warns of and asks has not been
-seen there. *(not tried)* Windows 10 should work, but nobody tests it.
+seen there. Windows 10 has no tests of its own, as GitHub has no such machine: Weave is used on one computer with 22H2, and parts were tried on
+Windows Server 2022.
 
 ### Windows warns at the first start
 

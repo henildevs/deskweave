@@ -136,6 +136,8 @@ pub enum FromMedia {
     Desktop { asks: bool },
     /// What the desktop wants to see the next time, in place of the last one. Empty: nothing. In no log.
     Token { token: String },
+    /// This older Windows sends pictures by itself, so only what changed is compared from now on. Only for the log.
+    Steady,
     /// `show`: the first picture leaves. `view`: it is drawn.
     Drawing,
     /// One of [`ENDS`].
@@ -161,6 +163,7 @@ impl fmt::Debug for FromMedia {
             Self::Connected => "Connected",
             Self::Desktop { .. } => "Desktop",
             Self::Token { .. } => "Token",
+            Self::Steady => "Steady",
             Self::Drawing => "Drawing",
             Self::Ended { .. } => "Ended",
         })
@@ -181,6 +184,7 @@ impl FromMedia {
             "token" => Self::Token {
                 token: text("token").filter(|token| is_token(token))?,
             },
+            "steady" => Self::Steady,
             "drawing" => Self::Drawing,
             "ended" => Self::Ended { why: text("why")? },
             _ => return None,
@@ -263,6 +267,7 @@ mod tests {
             r#"{"say":"desktop","asks":true}"#,
             r#"{"say":"token","token":"a b~"}"#,
             r#"{"say":"token","token":""}"#,
+            r#"{"say":"steady"}"#,
             r#"{"say":"drawing"}"#,
             r#"{"say":"ended","why":"closed"}"#,
         ] {

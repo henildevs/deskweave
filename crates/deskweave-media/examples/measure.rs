@@ -125,7 +125,7 @@ mod system {
     use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 
     pub fn open() -> Screen {
-        Screen::open(Box::new(|| {})).expect("a display")
+        Screen::open(Box::new(|| {}), Box::new(|| {})).expect("a display")
     }
 
     pub fn used() -> Duration {
