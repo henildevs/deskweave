@@ -66,6 +66,7 @@ RULES = [
     (r"scripts/clipboard-desktop-test\.sh$", {"linux"}),
     (r"scripts/desktop-tests\.sh$", {"linux-tests", "sway-newest"}),
     (r"scripts/run-tests\.sh$", {"linux-tests", "macos-tests"}),
+    (r"scripts/fetch\.sh$", {"macos-intel", "mac-image", "macos-tests", "mac-media", "app"}),
     (r"scripts/interop-kdeconnect\.sh$", {"interop"}),
     (r"scripts/interop-android\.sh$", {"android"}),
     (r"scripts/interop-common\.sh$", {"interop", "android"}),
