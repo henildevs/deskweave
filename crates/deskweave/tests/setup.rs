@@ -5,8 +5,6 @@
 
 mod common;
 
-use std::path::PathBuf;
-
 use common::peer::RawLinkPeer;
 use common::{DaemonGuard, DaemonOptions, Gate, pair_by_number, wait_until};
 use deskweave::packet::Packet;
@@ -310,10 +308,8 @@ fn what_is_still_being_saved_at_the_end_does_not_come_on() {
 
 fn locks(what: &str) -> (tempfile::TempDir, DaemonOptions) {
     let tmp = DaemonGuard::new_temp();
-    let policy: PathBuf = tmp.path().join("policy.json");
-    std::fs::write(&policy, format!(r#"{{"off": ["{what}"]}}"#)).expect("write");
     let options = DaemonOptions {
-        policy: Some(policy),
+        policy: Some(common::policy(&tmp, &[what])),
         ..DaemonOptions::default()
     };
     (tmp, options)
