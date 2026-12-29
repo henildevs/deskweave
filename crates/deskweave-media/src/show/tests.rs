@@ -555,6 +555,104 @@ fn with_each_word_of_the_view_it_asks_what_the_network_takes_now() {
 
 const SIDE: u16 = 512;
 
+/// What the desktop needs to tell its news is not the way.
+#[test]
+fn the_time_of_the_desktop_does_not_hold_up() {
+    const LONG: Duration = Duration::from_millis(100);
+    struct Slow(&'static Shared);
+    impl Source for Slow {
+        fn wait(&mut self, _: Option<Duration>) -> Result<Option<New>, End> {
+            Ok(None)
+        }
+
+        fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
+            Err(End::DisplayGone)
+        }
+
+        fn heed(&mut self) -> Result<(), End> {
+            thread::sleep(LONG);
+            self.0.lock().pace.network = takes(11_000);
+            Ok(())
+        }
+    }
+    let begin = Instant::now();
+    let shared: &'static Shared = Box::leak(Box::new(Shared {
+        now: Mutex::new(Now {
+            pace: Pace::new(begin, takes(10_000)),
+            seen: true,
+            first: None,
+        }),
+        changed: Condvar::new(),
+    }));
+    shared.lock().pace.sent(begin, 1, 1, 20_000, false);
+    let (_, held) = shared.room(false, &mut Slow(shared)).expect("room");
+    assert!(held >= HEED, "{held:?}");
+    assert!(begin.elapsed() - held >= LONG, "{held:?}");
+}
+
+/// Not only what it takes in the beginning.
+#[tokio::test]
+async fn what_the_network_takes_comes_from_the_connection() {
+    let free = || UdpSocket::bind("127.0.0.1:0").expect("a socket");
+    let (socket, theirs) = (free(), free());
+    let (mine, other) = (Mine::new().expect("a key"), Mine::new().expect("a key"));
+    let peer = |socket: &UdpSocket, key: &Mine| Peer {
+        address: socket.local_addr().expect("an address"),
+        key: key.public().to_vec(),
+    };
+    let (to_view, to_show) = (peer(&theirs, &other), peer(&socket, &mine));
+    let (called, answered) = tokio::join!(
+        call(socket, &mine, to_view, std::future::pending()),
+        answer(theirs, &other, to_show, true)
+    );
+    let (way, mut said, _) = called.expect("the right key");
+    let (view, mut says) = answered.expect("the right key");
+    let first = network(&way.connection);
+    let shared = Shared {
+        now: Mutex::new(Now {
+            pace: Pace::new(Instant::now(), first),
+            seen: true,
+            first: None,
+        }),
+        changed: Condvar::new(),
+    };
+    let sends = async {
+        let mut stream = way.connection.open_uni().await.expect("it is open");
+        stream
+            .write_all(&vec![0; 1024 * 1024])
+            .await
+            .expect("it is open");
+        stream.finish().expect("it is open");
+        std::future::pending::<()>().await;
+    };
+    let takes = async {
+        let mut stream = view.connection.accept_uni().await.expect("it is open");
+        while (stream.read_chunk(1024 * 1024, true).await).is_ok_and(|all| all.is_some()) {}
+    };
+    let speaks = async {
+        loop {
+            says.write_all(&FromView::Seen(true).write())
+                .await
+                .expect("it is open");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            let (heard, is) = (
+                shared.lock().pace.network.takes,
+                network(&way.connection).takes,
+            );
+            if heard == is && heard != first.takes {
+                break;
+            }
+        }
+    };
+    tokio::select! {
+        end = hear(&way.connection, &mut said, true, &shared) => panic!("{end:?}"),
+        () = sends => {}
+        ((), done) = async { tokio::join!(takes, timeout(Duration::from_secs(10), speaks)) } => {
+            done.expect("it says what it takes now");
+        }
+    }
+}
+
 /// Large pictures that nothing makes smaller.
 struct Large {
     hidden: &'static AtomicBool,
