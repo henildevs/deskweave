@@ -1101,9 +1101,14 @@ fn the_last_change_wakes_the_program() {
     let (tell, told) = channel();
     let waits = Arc::new(AtomicU32::new(0));
     let count = waits.clone();
+    let is_known = Arc::new(AtomicBool::new(false));
+    let says = is_known.clone();
     let is_older = is_older(&open().expect("a capture"));
     std::thread::spawn(move || {
-        let mut source = crate::screen::open(wish(Box::new(|_| {}))).expect("a screen");
+        let mut wish = wish(Box::new(|_| {}));
+        // On Windows it says nothing else.
+        wish.says = Box::new(move |_| says.store(true, SeqCst));
+        let mut source = crate::screen::open(wish).expect("a screen");
         let mut both = Both::new();
         loop {
             let new = source.wait(None).expect("it goes on");
@@ -1131,6 +1136,12 @@ fn the_last_change_wakes_the_program() {
             }
         }
     }
+    // After a busy moment it becomes quiet, but older Windows first has to show that it sends pictures by itself.
+    let begin = Instant::now();
+    while is_older && !is_known.load(SeqCst) && begin.elapsed() < ms(3000) {
+        sleep(ms(10));
+    }
+    println!("known after {:?} of rest", begin.elapsed());
     let before = (waits.load(SeqCst), TURNS.load(SeqCst));
     sleep(ms(2000));
     let pictures = waits.load(SeqCst) - before.0;

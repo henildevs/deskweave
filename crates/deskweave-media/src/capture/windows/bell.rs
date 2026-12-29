@@ -174,9 +174,9 @@ impl Bell {
     }
 
     /// Several moves of a pointer are one report without a frame, and a slow turn of ours finds as many pictures for it as can
-    /// wait.
+    /// wait. Never below zero, so that a busy moment is forgotten soon.
     fn report_came(&mut self, frames: u32) {
-        self.more -= i64::from(frames.max(BUFFERS as u32));
+        self.more = (self.more - i64::from(frames.max(BUFFERS as u32))).max(0);
     }
 
     fn picture_came(&mut self, at: Instant) {

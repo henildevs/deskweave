@@ -124,6 +124,10 @@ fn it_knows_who_sends_pictures_by_itself() {
         rest < 700 && cursor < 800 && types < 1500,
         "{rest}, {cursor}, {types} ms"
     );
+    // For 5 seconds something changes all the time.
+    let busy =
+        known_after(by_itself, |at| at < 5000 && at.is_multiple_of(16)).expect("then a rest");
+    assert!((5000..6400).contains(&busy), "{busy} ms");
     // A few without a report are no proof, however long it goes on.
     assert_eq!(known_after(|at| at.is_multiple_of(100), |_| false), None);
     // A pointer that the graphics card draws: two pictures for each report.
