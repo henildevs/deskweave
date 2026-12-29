@@ -42,6 +42,8 @@ const _: () = assert!(8 + ALIVE.as_secs() <= SILENCE.as_secs() - ALIVE.as_secs()
 const GOODBYE: Duration = Duration::from_millis(300);
 /// For the last packet to go out.
 const LAST: Duration = Duration::from_millis(100);
+/// There and back, before the first packet has come back.
+pub const FIRST_WAY: Duration = Duration::from_millis(30);
 /// Calls that have a place at the same time: from the address that the service named, and from all others together.
 const CALLS: usize = 8;
 /// Parts that are on the way at the same time.
@@ -215,7 +217,7 @@ fn transport(streams: u32, bytes: u32) -> Arc<TransportConfig> {
         .stream_receive_window(bytes.min((LARGEST_PART + HEAD) as u32).into())
         .receive_window(bytes.into())
         .send_window(4 * window::MOST)
-        .initial_rtt(Duration::from_millis(30))
+        .initial_rtt(FIRST_WAY)
         .ack_frequency_config(Some(acks))
         .keep_alive_interval(Some(ALIVE))
         // The first PING after the last word of the other end starts this time once more.

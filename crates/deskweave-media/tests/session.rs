@@ -208,6 +208,15 @@ impl End {
         timeout(limit, gone).await.expect("it ends by itself");
     }
 
+    /// The made-up screen looks how long this file is.
+    fn ends_the_film(&self) {
+        let file = std::fs::File::options()
+            .write(true)
+            .open(self.seen.as_ref().expect("a file"));
+        file.and_then(|file| file.set_len(1024 * 1024))
+            .expect("it is longer");
+    }
+
     /// What the view has written, one word or two for each line.
     fn seen(&self) -> Vec<String> {
         let file = std::fs::read_to_string(self.seen.as_ref().expect("a view"));
@@ -567,21 +576,27 @@ async fn a_film_on_a_slow_way_is_soft_until_it_stops() {
     let net = Net::between(show.port, view.port, Some(5_000_000 / 8));
     introduce(&mut show, &mut view, net.port).await;
     are_connected(&mut show, &mut view).await;
+    // It ends only now, so a slow test machine has the time that it needs.
+    view.sees("a soft film", 60 * SECOND, |seen| {
+        let is_soft = |line: &String| soft(line).is_some_and(|soft| soft > 100);
+        seen.iter().any(is_soft) && seen.iter().any(|line| line == "Slow")
+    })
+    .await;
+    show.ends_the_film();
     // The word can come a moment before the last tile.
-    view.sees("a sharp end", 30 * SECOND, |seen| {
+    view.sees("a sharp end", 60 * SECOND, |seen| {
         let last = seen.iter().rev().find_map(|line| soft(line));
         last == Some(0) && seen.iter().any(|line| line == "Sharp")
     })
     .await;
     let seen = view.seen();
-    let pictures: Vec<_> = seen.iter().filter_map(|line| soft(line)).collect();
-    assert!(pictures.iter().any(|soft| *soft > 100), "{seen:?}");
     assert_eq!(seen.iter().filter(|line| *line == "Slow").count(), 1);
     show.tell(&ToMedia::Stop).await;
     show.is_gone_within(SECOND).await;
 }
 
-/// 300 Mbit/s. On a busy test machine the first pictures can be late, and then soft for a while.
+/// 300 Mbit/s. A busy test machine can be too slow for whole pictures itself. So a second counts only if many pictures come in
+/// it: they do if this line is taken for a slow one, as they are at half size then. After 120 s it is red in any case.
 #[tokio::test]
 async fn a_film_on_a_good_way_is_exact() {
     let folder = tempfile::tempdir().expect("a folder");
@@ -589,14 +604,28 @@ async fn a_film_on_a_good_way_is_exact() {
     let net = Net::between(show.port, view.port, Some(300_000_000 / 8));
     introduce(&mut show, &mut view, net.port).await;
     are_connected(&mut show, &mut view).await;
-    view.sees("ten exact pictures in a row", 30 * SECOND, |seen| {
+    let (begin, mut before, mut kept_up) = (Instant::now(), 0, 0);
+    loop {
+        tokio::time::sleep(SECOND).await;
+        let seen = view.seen();
         let pictures: Vec<_> = seen.iter().filter_map(|line| soft(line)).collect();
-        pictures
-            .rchunks_exact(10)
-            .next()
-            .is_some_and(|last| last.iter().all(|soft| *soft == 0))
-    })
-    .await;
+        let last = pictures.rchunks_exact(10).next();
+        if last.is_some_and(|last| last.iter().all(|soft| *soft == 0)) {
+            break;
+        }
+        kept_up += u32::from(pictures.len() >= before + 8);
+        before = pictures.len();
+        let last = seen.last();
+        assert!(
+            kept_up < 10,
+            "no ten exact pictures in a row, but at least 8 in each of 10 seconds: {last:?}"
+        );
+        assert!(
+            begin.elapsed() < 120 * SECOND,
+            "no ten exact pictures in a row in 120 s, and at least 8 in only {kept_up} of them. Does this computer never keep up? \
+             {last:?}"
+        );
+    }
     show.tell(&ToMedia::Stop).await;
     show.is_gone_within(SECOND).await;
 }
