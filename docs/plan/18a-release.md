@@ -242,8 +242,8 @@ that belongs to the owner of the computer. The window already names the firewall
 
 | | Now | Limit, checked in the workflow |
 |---|---|---|
-| `.deb`, `.rpm` | 4.8 MB each | 5.5 MB each, checked in `package-linux.sh` |
-| `.dmg` for both kinds of Mac | 7.9 MB (for Intel only: 3.8 MB) | 4.56 MB for each kind of processor, so 9.12 MB; checked in `mac-app.sh` |
+| `.deb`, `.rpm` | 4.4 MB each | 4.5 MB each, checked in `package-linux.sh` |
+| `.dmg` for both kinds of Mac | 7.9 MB before the app got smaller; for Intel only: 3.86 MB now | 3.98 MB for each kind of processor, so 7.96 MB; checked in `mac-app.sh` |
 | On the disk | Linux 16.1 MB, Mac about 18 MB | by the limits of `budget.sh` for each program |
 
 ## Tests

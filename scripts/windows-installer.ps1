@@ -4,7 +4,7 @@
 param([Parameter(Mandatory)][string] $From, [Parameter(Mandatory)][string] $To, [string] $Version)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-$limit = 4MB # raised only in a plan, like the limits of budget.ps1
+$limit = 3500000 # raised only in a plan, like the limits of budget.ps1
 $nsis = '3.13'
 $sum = 'ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8'
 
