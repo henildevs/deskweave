@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Where the computers stand, all in one size, and below them what has no place.
-import { Look, Device, Tone, Kind, Place, Course, Act, Do, Say, Now, Drag } from "tokens.slint";
+import { Look, Press, Loom, Device, Tone, Kind, Place, Course, Act, Do, Say, Now, Drag } from "tokens.slint";
 import { Words, Icon, Icons, Ribbon, Pointer, Pressable, Button, Free } from "parts.slint";
 
 // A drawn screen: a frame, and in it the piece of the picture that belongs to its place.
@@ -236,6 +236,44 @@ component Toast inherits Rectangle {
     }
 }
 
+// One line at the bottom. It fades, and goes 8 px down.
+component Asks inherits Rectangle {
+    in property <string> note;
+    in property <[Press]> notes;
+    in property <bool> narrow;
+    in property <bool> hidden;
+    property <bool> is-there: note != "" && !hidden;
+    // What it says while it goes.
+    property <string> said: note;
+    property <[Press]> buttons: notes;
+    changed note => { if self.note != "" { self.said = self.note; self.buttons = self.notes; } }
+    property <float> part: is-there ? 1 : 0;
+    animate part { duration: Loom.calm ? 0ms : 220ms; easing: ease-out; }
+    height: narrow ? 71px : 36px;
+    visible: part > 0;
+    opacity: part;
+    // On a narrow page the sentence has a line of its own.
+    words := Words {
+        x: root.narrow ? (root.width - self.width) / 2 : (root.width - self.width - row.width - 18px) / 2;
+        y: (root.narrow ? 0px : (root.height - self.height) / 2) + 8px * (1 - root.part);
+        text: root.said;
+        font-size: 15px;
+        font-weight: 600;
+    }
+    row := HorizontalLayout {
+        x: root.narrow ? (root.width - self.width) / 2 : words.x + words.width + 18px;
+        y: root.height - 36px + 8px * (1 - root.part);
+        width: self.preferred-width;
+        height: 36px;
+        spacing: 8px;
+        for press in root.buttons: Button {
+            press: press;
+            enabled: root.is-there;
+            width: Math.max(62px, self.preferred-width);
+        }
+    }
+}
+
 export component Map inherits Rectangle {
     in property <[Device]> devices;
     in property <[Device]> shelf;
@@ -243,11 +281,17 @@ export component Map inherits Rectangle {
     in property <int> leans-x;
     in property <int> leans-y;
     in property <string> said;
+    in property <string> note;
+    in property <[Press]> notes;
+    // Somebody stands below this computer.
+    in property <bool> is-under;
     in property <length> m;
     in property <bool> narrow;
 
     // Every size hangs on this one, so the map fits any window: three screens, each with its name and a line below it.
-    property <length> room: root.height - below.height;
+    // The line at the bottom needs room of its own only where something can stand behind it.
+    property <bool> is-full: narrow && root.height < 520px;
+    property <length> room: root.height - below.height - (note != "" && (is-full || is-under) ? asks.height + 24px : 0px);
     property <length> wide: root.width - 2 * m;
     property <length> loose: narrow ? 14px : m < 28px ? 22px : 30px;
     property <float> u: Math.max(0.3, Math.min(wide / (504px + 2 * loose), (room - 3 * words - 9px) / 315px, narrow ? 9 : 1.4));
@@ -336,7 +380,7 @@ export component Map inherits Rectangle {
         x: (root.width - self.width) / 2;
         y: root.y-of(Place.middle) + root.screen * 0.625 + 62px;
         width: self.preferred-width;
-        press: { text: Say.add, act: Act.add, main: true };
+        press: { text: Say.add-first, act: Act.add, main: true };
     }
 
     below := Rectangle {
@@ -417,6 +461,15 @@ export component Map inherits Rectangle {
                 }
             }
         }
+    }
+
+    asks := Asks {
+        y: below.y - self.height - (below.height > 0px || root.is-full ? 12px : 30px);
+        width: parent.width;
+        note: root.note;
+        notes: root.notes;
+        narrow: root.narrow;
+        hidden: root.holds;
     }
 
     if holds: Standing {

@@ -62,6 +62,11 @@ function Start-Program($name, $port) {
     Wait-Answer '' 'status'
 }
 try {
+    if ($Window) {
+        # Not its very first start: then it waits for "Go on" before the service comes (try-windows.ps1 looks at that).
+        $config = (New-Item -ItemType Directory "$folder\idle\CONFIG").FullName
+        '{}' | Set-Content "$config\config.json"
+    }
     $start = Start-Program idle 17160
     if (!$Window) {
         # Windows' own libraries for the icon cost memory, but only with the icon on: that is the first one.

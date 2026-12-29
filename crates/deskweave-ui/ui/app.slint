@@ -3,12 +3,12 @@ import "./font.ttf";
 // The same font as one cut, weight 750, width 112, digits of one width, because Slint
 // can set neither. Made with fontTools.
 import "./headings.ttf";
-import { Now, Page, Tone, Act, Press, Look, Part, Device, Do, Say, Drag, Problem } from "tokens.slint";
-import { Words, IconButton, Icons, Button, Back, Pictures, SightView, QuestionView } from "parts.slint";
+import { Now, Page, Tone, Act, Press, Look, Part, Device, Do, Say, Drag, Problem, Scene, Loom } from "tokens.slint";
+import { Words, IconButton, Icons, Button, Pictures, SightView, QuestionView } from "parts.slint";
 import { Side } from "side.slint";
 import { Map } from "map.slint";
-import { Pair } from "pair.slint";
-export { Look, Do, Say, Now, Drag, Pictures }
+import { Walk } from "walk.slint";
+export { Look, Do, Say, Now, Drag, Loom, Pictures }
 
 // What this computer has to say: it is turned off, or something can be taken back.
 component Bar inherits Rectangle {
@@ -48,13 +48,19 @@ export component App inherits Window {
     in property <Problem> bar;
     // Who looks at a screen, where no page of a device says it.
     in property <Problem> sight;
+    in property <string> note;
+    in property <[Press]> notes;
+    in property <bool> is-under;
+    in property <string> offer;
+    in property <bool> offers-first;
     in property <string> question;
     in property <string> question-text;
     in property <[Press]> answers;
-    in property <Part> left;
     in property <Part> right;
+    in property <Scene> scene;
     in property <bool> can-edit;
     in property <string> turn;
+    in property <string> buttons;
 
     property <bool> narrow: root.width <= 740px;
     property <length> m: narrow ? 18px : root.width <= 860px ? 22px : 28px;
@@ -88,13 +94,17 @@ export component App inherits Window {
     public function turned() {
         Do.wait = true;
         Do.turns += 1;
-        Do.typed = false;
         rest.restart();
         keys.focus();
     }
+    // The same for the buttons alone. The keyboard stays where it is.
+    public function waits() {
+        Do.rest = true;
+        rest.restart();
+    }
     property <int> downs: Do.downs;
     changed downs => { keys.focus(); }
-    rest := Timer { interval: 500ms; running: Do.wait; triggered => { Do.wait = false; } }
+    rest := Timer { interval: 500ms; running: Do.wait || Do.rest; triggered => { Do.wait = false; Do.rest = false; } }
     property <bool> types;
     typing := Timer { interval: 1s; running: root.types; triggered => { root.types = false; } }
 
@@ -122,6 +132,9 @@ export component App inherits Window {
 
         WindowMoveArea { height: 56px; y: 0; }
 
+        // What is said stands over its picture.
+        if root.page == Page.pair: Walk { scene: root.scene; narrow: root.narrow; }
+
         // First for the Tab key, and over everything.
         if root.question != "": QuestionView {
             z: 1;
@@ -145,8 +158,7 @@ export component App inherits Window {
             sight: root.sight;
             brief: root.height < 560px;
             // It stands out from what lies under it.
-            ink: root.page == Page.pair ? Look.ink(root.left.tone)
-                : root.page == Page.side && root.narrow ? Look.ink(root.right.tone) : Look.plain;
+            ink: root.page == Page.side && root.narrow ? Look.ink(root.right.tone) : Look.plain;
         }
         says := Bar {
             x: root.m;
@@ -157,23 +169,30 @@ export component App inherits Window {
             problem: root.told;
         }
 
-        // The map, or connecting.
-        if root.side-width < root.width: Rectangle {
+        if root.side-width < root.width && root.page != Page.pair: Rectangle {
             x: 0;
             width: root.width - root.side-width;
-            if root.page == Page.pair: Back { x: root.m - 10px; y: 12px; width: self.preferred-width; act: Act.cancel; }
-            if root.page != Page.pair: Words { x: root.m; y: 18px; text: Say.desk; font-weight: 600; }
+            Words { x: root.m; y: 18px; text: Say.desk; font-weight: 600; }
             HorizontalLayout {
                 x: parent.width - self.width - root.m + 9px;
                 y: 12px;
                 width: self.preferred-width;
                 height: 32px;
                 spacing: 4px;
-                if root.page != Page.pair && Do.can-add: IconButton { icon: Icons.plus; hint: Say.add; act: Act.add; }
-                if root.page != Page.pair: IconButton { icon: Icons.settings; hint: Say.settings; act: Act.settings; }
+                if Do.can-add && root.offer == "": IconButton { icon: Icons.plus; hint: Say.add; act: Act.add; }
+                if Do.can-add && root.offer != "": Button {
+                    tall: 32px;
+                    before: 10px;
+                    pad: 14px;
+                    gap: 7px;
+                    border-radius: 9px;
+                    icon: Icons.plus;
+                    press: { text: root.offer, act: Act.add, main: root.offers-first };
+                }
+                IconButton { icon: Icons.settings; hint: Say.settings; act: Act.settings; }
                 if root.page != Page.side: IconButton { icon: Icons.close; hint: Say.close; act: Act.close; }
             }
-            if root.page != Page.pair: seen := Flickable {
+            seen := Flickable {
                 y: 56px + root.bar-height;
                 height: parent.height - self.y;
                 interactive: root.height < 480px;
@@ -190,17 +209,12 @@ export component App inherits Window {
                     leans-x: root.leans-x;
                     leans-y: root.leans-y;
                     said: root.said;
+                    note: root.note;
+                    notes: root.notes;
+                    is-under: root.is-under;
                     m: root.m;
                     narrow: root.narrow;
                 }
-            }
-            if root.page == Page.pair: Pair {
-                y: 56px + root.bar-height;
-                height: parent.height - self.y;
-                left: root.left;
-                right: root.right;
-                m: root.m;
-                narrow: root.narrow;
             }
         }
 

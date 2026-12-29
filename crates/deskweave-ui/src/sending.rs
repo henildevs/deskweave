@@ -683,7 +683,7 @@ mod tests {
             ),
             ("policy_locked", "", "Your administrator turned this off."),
         ] {
-            let mut desk = desk(Step::Looking, asks(""));
+            let mut desk = desk(Step::Open, asks(""));
             desk.explain_files(why, said);
             let bar = desk.bar.expect("it says so").text;
             assert!(bar.starts_with(text), "{bar}");

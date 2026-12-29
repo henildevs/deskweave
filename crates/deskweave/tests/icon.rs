@@ -575,90 +575,54 @@ fn ask(daemon: &DaemonGuard, id: &str, name: &str) -> RawLinkPeer {
 /// A little longer than the time between two pop-ups, see `options`.
 const TURN: Duration = Duration::from_millis(3500);
 
+/// Connecting begins in the app of both computers, or with the command. Whoever asks from outside gets no word and no
+/// button on this screen, whatever it calls itself.
 #[test]
-fn who_wants_to_connect_is_shown_once_and_look_opens_the_window() {
+fn who_wants_to_pair_is_not_shown() {
     let desktop = Desktop::start(PLASMA);
     let (daemon, log) = with_window(&desktop);
-    let peer = ask(&daemon, "a", "De<b>sk\u{202e}");
-    let shown = desktop.wait_for(1);
-    let title = "A computer that calls itself \u{201c}Debsk\u{201d} wants to connect";
-    assert_eq!((&*shown.app, &*shown.title), ("Weave", title));
-    let body = "Compare the code in Weave before you accept.";
-    assert_eq!(shown.body, body);
-    assert_eq!(shown.actions, ["look", "Look"], "and no yes");
-    assert!(shown.resident);
-
-    // Only a press of this button on this pop-up, told by the service itself, counts.
-    let starts = || fs::read_to_string(&log).unwrap_or_default().lines().count();
-    thread::sleep(Duration::from_millis(300));
-    desktop.press(shown.id + 1, "look");
-    desktop.press(shown.id, "default");
-    desktop.press_from_another_program(shown.id, "look");
-    thread::sleep(Duration::from_millis(300));
-    assert_eq!(starts(), 0);
-    wait_until("the window", || {
-        desktop.press(shown.id, "look");
-        starts() == 1
-    });
-    wait_until("it is closed", || desktop.closed() == [shown.id]);
-    thread::sleep(TURN);
-    assert_eq!(desktop.shown().len(), 1, "the same request again");
-    drop(peer);
-}
-
-#[test]
-fn requests_cannot_fill_the_screen() {
-    let desktop = Desktop::start(PLASMA);
-    let daemon = DaemonGuard::start(options(&desktop));
-    let first = ask(&daemon, "a", "One");
-    let shown = desktop.wait_for(1);
-    assert!(shown.actions.is_empty(), "there is no window to open");
-    assert_eq!(shown.body, "To see the code, type:  deskweave devices");
-    let _others = ["b", "c"].map(|id| ask(&daemon, id, "Pixel"));
-    thread::sleep(TURN);
-    assert_eq!(desktop.shown().len(), 1, "one at a time");
     let panel = Panel::start(&desktop);
-    assert_eq!(panel.labels()[0], "Nobody is here", "they only ask");
-    // The request is over, and so is its pop-up.
-    drop(first);
-    let second = desktop.wait_for(2);
-    assert_eq!(desktop.closed(), [shown.id]);
-    let title = "A phone that calls itself \u{201c}Pixel\u{201d} wants to connect";
-    assert_eq!(second.title, title);
-    // The user closes it.
-    desktop.close(second.id, 2);
-    thread::sleep(A_MOMENT);
-    assert_eq!(desktop.shown().len(), 2, "too soon");
-    wait_until("the third", || {
-        desktop.close(second.id, 2);
-        desktop.shown().len() == 3
+    let quiet = ["Nobody is here", OFF, "Open Weave", QUIT];
+    let _peers = [("a", "De<b>sk\u{202e}"), ("b", "Pixel")].map(|(id, name)| {
+        let peer = ask(&daemon, id, name);
+        let asks = || {
+            let device = daemon.find_device(&id.repeat(32));
+            device.is_some_and(|d| d["pair_state"] == "requested_by_peer")
+        };
+        wait_until("the service has heard it", asks);
+        peer
     });
+    thread::sleep(TURN);
+    assert_eq!(titles(&desktop), [""; 0]);
+    assert_eq!(panel.labels(), quiet);
+    assert!(!log.exists(), "nor does the app come");
 }
 
-/// The request is over before the service has said the number of its pop-up.
-#[test]
-fn a_pop_up_that_comes_too_late_is_closed() {
-    let desktop = Desktop::start(PLASMA);
-    let daemon = DaemonGuard::start(options(&desktop));
-    desktop.during(During::Wait(Duration::from_millis(1500)));
-    let peer = ask(&daemon, "a", "Desk");
-    let shown = desktop.wait_for(1);
-    drop(peer);
-    wait_until("it is closed", || desktop.closed() == [shown.id]);
+/// A computer that is here, and is missed after half a second.
+fn with_one_beside(desktop: &Desktop) -> (DaemonGuard, RawLinkPeer) {
+    let mut options = options(desktop);
+    options.env.push(("DESKWEAVE_AWAY_MS", "500".to_owned()));
+    let daemon = DaemonGuard::start(options);
+    let peer = pair_calmly(desktop, &daemon, "a", "Studio");
+    (daemon, peer)
 }
 
-/// Its "Look" would do nothing.
 #[test]
 fn the_pop_up_goes_with_the_icon_and_with_the_daemon() {
     let desktop = Desktop::start(PLASMA);
-    let mut daemon = DaemonGuard::start(options(&desktop));
-    let _peer = ask(&daemon, "a", "Desk");
+    let (mut daemon, mut peer) = with_one_beside(&desktop);
+    peer.hang_up();
     let first = desktop.wait_for(1);
     call(&daemon, "settings", json!({ "icon": false }));
     wait_until("it is closed", || desktop.closed() == [first.id]);
+    // Without the icon nobody tells of who is back.
+    peer.connect_again(&daemon);
+    call(&daemon, "settings", json!({ "icon": true }));
+    let has_looked = || call(&daemon, "settings", json!({}))["iconShown"].is_boolean();
+    wait_until("the icon again", has_looked);
     // This time the daemon stops before it knows the number.
     desktop.during(During::Wait(Duration::from_millis(200)));
-    call(&daemon, "settings", json!({ "icon": true }));
+    peer.hang_up();
     let second = desktop.wait_for(2);
     assert!(daemon.stop().success());
     wait_until("it is closed", || desktop.closed() == [first.id, second.id]);
@@ -667,29 +631,14 @@ fn the_pop_up_goes_with_the_icon_and_with_the_daemon() {
 #[test]
 fn a_service_that_starts_again_shows_the_next_one() {
     let mut desktop = Desktop::start(PLASMA);
-    let daemon = DaemonGuard::start(options(&desktop));
-    let _first = ask(&daemon, "a", "One");
+    let (daemon, mut peer) = with_one_beside(&desktop);
+    peer.hang_up();
     desktop.wait_for(1);
     thread::sleep(A_MOMENT);
     desktop.stop_service();
     desktop.start_service(PLASMA, true);
-    let _second = ask(&daemon, "b", "Two");
-    thread::sleep(TURN);
-    assert!(desktop.wait_for(2).title.contains("Two"));
-}
-
-/// Another program answers in place of the notification service, and says that "Look" was pressed.
-#[test]
-fn an_answer_that_is_not_from_the_service_opens_nothing() {
-    let desktop = Desktop::start(PLASMA);
-    let (daemon, log) = with_window(&desktop);
-    desktop.during(During::Forge);
-    let _peer = ask(&daemon, "a", "Desk");
-    let shown = desktop.wait_for(1);
-    thread::sleep(Duration::from_millis(500));
-    desktop.press(shown.id, "look");
-    thread::sleep(Duration::from_millis(300));
-    assert!(!log.exists());
+    peer.connect_again(&daemon);
+    assert_eq!(desktop.wait_for(2).title, "“Studio” is connected");
 }
 
 /// The file manager of the test: the files that it is to show, and what lets it come to the front.
@@ -738,8 +687,8 @@ fn files_come(peer: &RawLinkPeer, names: &[&str]) {
     }
 }
 
-/// A device that is here from the start, without a pop-up. On a busy computer the question whether it may connect has one
-/// before the test says yes. And it gets its rights only after that, which begins its link anew: the daemon takes one call in
+/// A device that is here from the start, without a pop-up. It gets its rights only after it is paired, which begins its link
+/// anew: the daemon takes one call in
 /// half a second, and here a computer that is away for so long has gone. Without the icon nobody tells of any of it.
 fn pair_calmly(desktop: &Desktop, daemon: &DaemonGuard, id: &str, name: &str) -> RawLinkPeer {
     let icon = |on: bool| call(daemon, "settings", json!({ "icon": on }));
@@ -1089,6 +1038,13 @@ fn what_the_other_computer_shares_is_told_and_change_opens_the_app() {
     assert_eq!(say, ("“Studio” is connected", "Both share: files."));
     assert_eq!(shown.actions, ["look", "Change"]);
     let starts = || fs::read_to_string(&log).unwrap_or_default().lines().count();
+    // Only a press of this button on this pop-up, told by the service itself, counts.
+    thread::sleep(Duration::from_millis(300));
+    desktop.press(shown.id + 1, "look");
+    desktop.press(shown.id, "default");
+    desktop.press_from_another_program(shown.id, "look");
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(starts(), 0);
     wait_until("the app", || {
         desktop.press(shown.id, "look");
         starts() == 1
@@ -1233,15 +1189,8 @@ mod dragged {
         say(peer, packet::TYPE_SHARE, body);
     }
 
-    /// Without those that ask about pairing: on a slow computer the icon sees that, too.
-    fn about_files(desktop: &Desktop) -> Vec<Shown> {
-        let mut shown = desktop.shown();
-        shown.retain(|s| !s.title.ends_with("wants to connect"));
-        shown
-    }
-
     fn closed(desktop: &Desktop) -> Vec<u32> {
-        let shown = about_files(desktop);
+        let shown = desktop.shown();
         let mut closed = desktop.closed();
         closed.retain(|id| shown.iter().any(|s| s.id == *id));
         closed
@@ -1250,18 +1199,18 @@ mod dragged {
     /// Waits until this is the newest that is shown.
     fn wait_for(desktop: &Desktop, title: &str, body: &str) -> Shown {
         wait_until(&format!("{title}: {body}"), || {
-            let shown = about_files(desktop);
+            let shown = desktop.shown();
             shown
                 .last()
                 .is_some_and(|s| s.title == title && s.body == body)
         });
-        about_files(desktop).pop().expect("one")
+        desktop.shown().pop().expect("one")
     }
 
     /// Nothing more is said of it: the last word came twice.
     fn wait_until_calm(desktop: &Desktop) {
         wait_until("nothing more is said", || {
-            let shown = about_files(desktop);
+            let shown = desktop.shown();
             let [.., a, b] = &shown[..] else { return false };
             (a.urgency, b.urgency, &a.body) == (1, 1, &b.body)
         });
@@ -1269,7 +1218,7 @@ mod dragged {
 
     /// It did not take the place of one that said something else.
     fn is_own(desktop: &Desktop, it: &Shown) -> bool {
-        let shown = about_files(desktop);
+        let shown = desktop.shown();
         let first = shown.iter().find(|s| s.id == it.id).expect("it is there");
         (first.replaces, &first.title) == (0, &it.title)
     }
@@ -1294,7 +1243,7 @@ mod dragged {
         }
         let end = wait_for(&desktop, "3 files are in Downloads", "From Stbudio.");
         assert_eq!(end.actions, ["show", "Show in folder"]);
-        let shown = about_files(&desktop);
+        let shown = desktop.shown();
         assert!(shown.iter().all(|s| s.id == hover.id), "{shown:?}");
         // What is urgent stays until somebody closes it. For GNOME that ends with the second calm one.
         let urgency: Vec<_> = shown.iter().map(|s| (s.urgency, &*s.body)).collect();
@@ -1332,12 +1281,12 @@ mod dragged {
         icon(false);
         wait_until("it goes with the icon", || closed(&desktop) == [end.id]);
         wait_until("the icon has left", || desktop.connections() == 1);
-        let before = about_files(&desktop).len();
+        let before = desktop.shown().len();
         icon(true);
         wait_until("the icon is back", || desktop.connections() == 2);
         enter(&peer, 2, 2);
         wait_for(&desktop, "2 files from Stbudio", HOVER);
-        assert_eq!(about_files(&desktop).len(), before + 1);
+        assert_eq!(desktop.shown().len(), before + 1);
     }
 
     #[test]
@@ -1434,7 +1383,7 @@ mod dragged {
         file(&peer, "c", 1);
         let there = "1 file is in Downloads";
         wait_until("it is told again", || {
-            let shown = about_files(&desktop);
+            let shown = desktop.shown();
             let mut ends = shown.iter().rev().filter(|s| s.title == there);
             // Before that one, the one that was refused.
             ends.any(|s| s.replaces == 0) && ends.next().is_some_and(|s| s.replaces == hover.id)
@@ -1455,11 +1404,11 @@ mod dragged {
         file(&peer, "a", 1);
         let there = "1 file is in Downloads";
         wait_until("it is told in a new one", || {
-            let shown = about_files(&desktop);
+            let shown = desktop.shown();
             shown.iter().any(|s| (&*s.title, s.replaces) == (there, 0))
         });
         thread::sleep(Duration::from_secs(1));
-        let shown = about_files(&desktop);
+        let shown = desktop.shown();
         assert!(shown.len() <= 6, "{} for one file", shown.len());
         let loud = shown.iter().filter(|s| s.urgency == 2).count();
         assert_eq!(loud, 1, "{shown:?}");
@@ -1519,7 +1468,7 @@ mod dragged {
             daemon.ipc_call("files", args).ok
         });
         wait_until("it goes", || closed(&desktop).contains(&shown.id));
-        let told = about_files(&desktop).len();
+        let told = desktop.shown().len();
         for _ in 0..21 {
             file(&peer, "b", 1);
         }
@@ -1532,7 +1481,7 @@ mod dragged {
         // Longer than a drop may need to begin.
         thread::sleep(Duration::from_secs(11));
         // Only the others are told, which nobody dragged.
-        for shown in &about_files(&desktop)[told..] {
+        for shown in &desktop.shown()[told..] {
             assert!(shown.title.ends_with("in Downloads"), "{shown:?}");
         }
         enter(&peer, 2, 1);
@@ -1581,7 +1530,7 @@ mod dragged {
         thread::sleep(A_MOMENT);
         enter(&peer, 2, 3);
         wait_for(&desktop, "3 files from Stbudio", HOVER);
-        assert_eq!(about_files(&desktop).len(), 1, "the first one was over");
+        assert_eq!(desktop.shown().len(), 1, "the first one was over");
     }
 
     #[test]
@@ -1640,7 +1589,7 @@ mod dragged {
             // What was read is not true any more. So it comes once more, and only once.
             assert_eq!(end.replaces, 0);
             thread::sleep(Duration::from_secs(4));
-            let shown = about_files(&desktop);
+            let shown = desktop.shown();
             assert!(shown.iter().all(|s| [hover.id, end.id].contains(&s.id)));
             return;
         }
@@ -1652,7 +1601,7 @@ mod dragged {
         );
         // The third one goes on as a transfer of its own, but it is told already: no second pop-up is about it.
         thread::sleep(Duration::from_secs(4));
-        let shown = about_files(&desktop);
+        let shown = desktop.shown();
         assert!(shown.iter().all(|s| s.id == hover.id), "{shown:?}");
         // The next drag has its own: GNOME may have kept the first one back, and then shows no change of it.
         enter(&peer, 2, 1);
@@ -1684,7 +1633,7 @@ mod dragged {
             file(&peer, name, count);
         }
         let is_told = |title: &str| {
-            let shown = about_files(&desktop);
+            let shown = desktop.shown();
             let calm = shown.iter().filter(|s| s.title == title && s.urgency == 1);
             calm.count() == 2
         };
@@ -1696,7 +1645,7 @@ mod dragged {
             begin.elapsed() < Duration::from_secs(9),
             "not one each 10 seconds"
         );
-        let shown = about_files(&desktop);
+        let shown = desktop.shown();
         let new: Vec<_> = shown.iter().filter(|s| s.replaces == 0).collect();
         assert_eq!(new.len(), 3, "{shown:?}");
         assert!(new.iter().all(|s| s.urgency == 2), "{shown:?}");
@@ -1768,16 +1717,16 @@ mod dragged {
         assert_eq!(part.urgency, 1);
         // GNOME would show each change anew for as long as it takes. So after a while there is none.
         common::wait_for("the last word", Duration::from_secs(30), || {
-            let shown = about_files(&desktop);
+            let shown = desktop.shown();
             shown
                 .last()
                 .is_some_and(|s| s.body == "On the way to Downloads.")
                 && shown.len() > 5
         });
-        let told = about_files(&desktop).len();
+        let told = desktop.shown().len();
         assert!(told <= 14, "{told} for one file");
         thread::sleep(Duration::from_millis(1500));
-        assert_eq!(about_files(&desktop).len(), told, "it goes on for ever");
+        assert_eq!(desktop.shown().len(), told, "it goes on for ever");
         file.write_all(&[7; 60]).expect("write");
         is_saved(file);
         let end = wait_for(&desktop, "1 file is in Downloads", "From Stbudio.");
@@ -1793,11 +1742,11 @@ mod dragged {
         // A change can cross the press, so it may need another one.
         let stays_closed = (0..3).any(|_| {
             // It has another number if the press came between the first two calm words.
-            desktop.close(about_files(&desktop).pop().expect("one").id, 2);
+            desktop.close(desktop.shown().pop().expect("one").id, 2);
             thread::sleep(A_MOMENT);
-            let told = about_files(&desktop).len();
+            let told = desktop.shown().len();
             thread::sleep(Duration::from_millis(2200));
-            about_files(&desktop).len() == told
+            desktop.shown().len() == told
         });
         assert!(stays_closed, "it comes back");
         file.write_all(&[7; 60]).expect("write");
@@ -1859,7 +1808,7 @@ mod dragged {
         wait_for(&desktop, "2 files from Stbudio", HOVER);
         // The user ends the program in the middle: nothing stays that nobody would ever change.
         thread::sleep(A_MOMENT);
-        let id = about_files(&desktop).pop().expect("one").id;
+        let id = desktop.shown().pop().expect("one").id;
         daemon.stop();
         wait_until("it goes, too", || closed(&desktop).contains(&id));
     }
@@ -1880,7 +1829,7 @@ mod dragged {
         peer.hang_up();
         let begin = Instant::now();
         loop {
-            let shown = about_files(&desktop);
+            let shown = desktop.shown();
             let end = shown.iter().position(|s| s.title == "1 of 3 files arrived");
             if let Some(end) = end {
                 assert_eq!(shown[end].actions, ["show", "Show in folder"]);
@@ -1929,7 +1878,7 @@ mod dragged {
                     let_go(&peer, n, 5);
                     let title = "The 6 files did not arrive";
                     common::wait_for(title, Duration::from_secs(30), || {
-                        let last = about_files(&desktop).pop();
+                        let last = desktop.shown().pop();
                         last.is_some_and(|s| (s.id, &*s.title) == (shown.id, title))
                     });
                     continue;
@@ -1977,7 +1926,7 @@ mod dragged {
         no_mouse.choose(&daemon, "allow", &["be-controlled"]);
         enter(&no_mouse, 1, 7);
         wait_for(&desktop, "7 files from Stbudio", HOVER);
-        let shown = about_files(&desktop);
+        let shown = desktop.shown();
         assert_eq!(shown.len(), 2, "{shown:?}");
     }
 
@@ -2005,7 +1954,7 @@ mod dragged {
         enter(&peer, 107, 7);
         wait_for(&desktop, "7 files from Stbudio", HOVER);
         let drags = 1 + begin.elapsed().as_millis() / 3000;
-        let shown = about_files(&desktop);
+        let shown = desktop.shown();
         let titles = shown.iter().filter(|s| s.body == HOVER).map(|s| &s.title);
         let titles: std::collections::HashSet<_> = titles.collect();
         assert!(shown.len() as u128 <= 4 * drags, "{shown:?}");
@@ -2032,7 +1981,7 @@ mod dragged {
             route += 1;
             enter(&peer, route, 2);
             thread::sleep(Duration::from_millis(1050));
-            let mut shown = about_files(&desktop);
+            let mut shown = desktop.shown();
             shown.retain(|s| s.replaces == 0);
             if shown.len() >= 14 {
                 break shown;

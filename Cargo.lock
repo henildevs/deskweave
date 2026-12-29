@@ -987,6 +987,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "deskweave-cloth"
+version = "0.3.1"
+
+[[package]]
 name = "deskweave-core"
 version = "0.3.1"
 dependencies = [
@@ -1043,6 +1047,7 @@ name = "deskweave-ui"
 version = "0.3.1"
 dependencies = [
  "block2 0.6.2",
+ "deskweave-cloth",
  "deskweave-core",
  "embed-resource",
  "i-slint-backend-testing",

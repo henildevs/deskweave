@@ -560,8 +560,6 @@ fn show_it_here_and_not_this_one() {
     assert_eq!(net.a.told, State::Looks);
     let fx = net.a.close(net.now);
     net.by_a(fx);
-    let fx = net.a.open(false);
-    net.by_a(fx);
     assert_eq!(net.a.is_ready(B), Some(false), "still not offered");
     let fx = net.b.close(net.now);
     net.by_b(fx);
@@ -671,6 +669,55 @@ fn not_this_one_holds_over_a_new_link_until_the_page_closes() {
     }
     assert_eq!(net.a.aside.len(), MAX_ASIDE);
     assert_eq!(net.a.aside.last().map(String::as_str), Some("0049"));
+}
+
+/// Who was put aside is not offered when the page here closes. When it opens anew, all begins again.
+#[test]
+fn who_was_put_aside_is_ready_again_when_the_page_opens_anew() {
+    let mut net = Net::new();
+    let fx = net.a.aside(B, net.now);
+    net.by_a(fx);
+    assert_eq!(net.a.is_ready(B), Some(false));
+    let fx = net.a.close(net.now);
+    net.by_a(fx);
+    assert_eq!(net.a.is_ready(B), Some(false), "not by itself");
+    let fx = net.a.open(false);
+    net.by_a(fx);
+    assert_eq!(net.a.is_ready(B), Some(true));
+    assert!(net.a.view()["shows"].is_string());
+    assert_eq!(net.b.view()["from"], json!([A]));
+}
+
+/// The one that was put aside hears nothing until then: also when the link breaks and comes back, and while a number is
+/// shown to somebody else.
+#[test]
+fn who_was_put_aside_hears_nothing_until_the_page_opens_anew() {
+    let mut net = Net::new();
+    let fx = net.a.aside(B, net.now);
+    net.by_a(fx);
+    let is_aside = |net: &Net| {
+        assert_eq!(net.b.is_ready(A), Some(false));
+        assert_eq!(net.b.view()["from"].as_array().map(Vec::len), Some(0));
+    };
+    is_aside(&net);
+
+    let fx = net.a.unlinked(B, net.now);
+    net.by_a(fx);
+    let fx = net.b.unlinked(A, net.now);
+    net.by_b(fx);
+    let fx = net.a.linked(B, false);
+    net.by_a(fx);
+    let fx = net.b.linked(A, false);
+    net.by_b(fx);
+    is_aside(&net);
+
+    let mut out = net.a.linked(C, false);
+    let key = b"the key of c";
+    out.extend(net.a.packet(C, &ready(State::Looks), key, net.now));
+    assert!(net.a.view()["shows"].is_string());
+    let is_for_c = |fx: &Do| matches!(fx, Do::Send(to, _) if to == C);
+    assert!(!out.is_empty() && out.iter().all(is_for_c), "{out:?}");
+    is_aside(&net);
 }
 
 /// A computer that sees its own key in the one that types, or that has put it aside, takes no try.
@@ -1121,18 +1168,39 @@ impl Room {
     fn told(&self) -> [State; 3] {
         self.all.each_ref().map(|it| it.told)
     }
+
+    /// Two that have their pages open, and that have not put each other aside there, know it of each other. How many.
+    fn pairs_that_are_ready(&self) -> usize {
+        let has_aside = |i: usize, j: usize| self.all[i].aside.iter().any(|id| *id == Self::IDS[j]);
+        let mut count = 0;
+        for (i, j) in [(0, 1), (1, 2), (2, 0)] {
+            let are_open = self.all[i].is_open() && self.all[j].is_open();
+            let is_paired = self.paired.contains(&(i, j)) || self.paired.contains(&(j, i));
+            if are_open && !is_paired && !has_aside(i, j) && !has_aside(j, i) {
+                let knows = |i: usize, j: usize| self.all[i].is_ready(Self::IDS[j]);
+                assert_eq!(
+                    (knows(i, j), knows(j, i)),
+                    (Some(true), Some(true)),
+                    "{i} {j}"
+                );
+                count += 1;
+            }
+        }
+        count
+    }
 }
 
 /// Whatever they press, and in whatever order it arrives: when all is quiet, one shows a number and the others can type it.
 #[test]
 fn whatever_is_pressed_one_shows_and_the_others_type() {
-    let (mut asked, mut ended) = (0, 0);
+    let (mut asked, mut ended, mut ready) = (0, 0, 0);
     for seed in 1..=200 {
         let mut room = Room::new(seed);
         room.may_fail = true;
         for _ in 0..20 {
             for _ in 0..=room.dice(4) {
-                let (i, what) = (room.dice(3), room.dice(11));
+                // Half of the walks have "Not this one", too.
+                let (i, what) = (room.dice(3), room.dice(11 + usize::from(seed % 2 == 0)));
                 let other = (i + 1 + room.dice(2)) % 3;
                 let now = room.now;
                 match (what, room.all[i].is_open()) {
@@ -1142,6 +1210,7 @@ fn whatever_is_pressed_one_shows_and_the_others_type() {
                     (4, _) => room.by(i, |it| it.new_number(now)),
                     (5, _) => room.link(i, other),
                     (6, _) => room.unpair(i, other),
+                    (11, _) => room.by(i, |it| it.aside(Room::IDS[other], now)),
                     _ => {
                         let right = room.all[other].shown.unwrap_or(0);
                         let is_right = room.dice(2) == 0;
@@ -1170,9 +1239,11 @@ fn whatever_is_pressed_one_shows_and_the_others_type() {
                 room.unpair(i, j);
                 room.quiet();
             }
+            ready += room.pairs_that_are_ready();
             let mut told = room.told().to_vec();
             told.retain(|state| *state != State::Away);
-            if told.len() < 2 || told.contains(&State::Stopped) {
+            let is_aside = room.all.iter().any(|it| !it.aside.is_empty());
+            if is_aside || told.len() < 2 || told.contains(&State::Stopped) {
                 continue;
             }
             asked += 1;
@@ -1181,7 +1252,8 @@ fn whatever_is_pressed_one_shows_and_the_others_type() {
             assert!(is_good, "seed {seed}: {told:?}");
         }
     }
-    assert!(asked > 1000 && ended > 100, "{asked} {ended}");
+    let counts = [asked, ended, ready];
+    assert!(asked > 1000 && ended > 100 && ready > 1000, "{counts:?}");
 }
 
 /// The last press takes the number from the one that shows it, and not the try that runs with it.

@@ -148,7 +148,7 @@ that connection lives). A computer tells each device that it is linked with, is 
 its `state` when the link starts, whenever it changes, and when a pairing with it ends while the link lives: so it
 also hears `away` then, as nothing was told to it while it was paired. All but `away` count as ready. A device that is ready is shown as
 such in `devices` also while the page here is closed. After "Not this one" it hears `away`, counts as not there until the
-page here closes, and is not offered again until it said `away` itself or its link ended.
+page here closes, and is not offered again until it said `away` itself, its link ended, or the page here opened anew.
 
 **Who shows.** One that pressed "Show it here" (`show`, or `open` with `show: true`) shows the number until another one that
 is ready begins to show (its `ready` changes to `shows`), or its page closes: the last press counts. If both press at the same moment, both hear

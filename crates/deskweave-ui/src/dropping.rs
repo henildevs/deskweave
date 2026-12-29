@@ -188,7 +188,10 @@ impl Desk {
         } else if !device.gets() {
             // There is the switch, and why it waits.
             self.open = Open::Device(to);
-            self.say(w::gets_none(&device.name));
+            self.say(match device.way("files") {
+                deskweave_ui::walk::Way::From => w::walk::files_only_come(&known.name),
+                _ => w::gets_none(&device.name),
+            });
         } else if !device.folders && files.iter().any(|file| file.1.is_none()) {
             self.explain("is_folder", "");
         } else {

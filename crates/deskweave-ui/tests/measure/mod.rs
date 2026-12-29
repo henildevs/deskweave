@@ -120,6 +120,12 @@ pub fn open_this(
     }
 }
 
+/// The drawing without a display never gives an app back. With the pages of all of them the memory would run out.
+impl Drop for Case {
+    fn drop(&mut self) {
+        show(&self.app, View::default());
+    }
+}
 impl Case {
     /// The search gives some elements twice. Two texts in the same place stay two.
     fn once(&self, found: impl Iterator<Item = ElementHandle>) -> Vec<ElementHandle> {

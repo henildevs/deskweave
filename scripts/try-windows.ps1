@@ -194,6 +194,10 @@ function Invoke-There($program, $arguments) {
     $env:DESKWEAVE_DISCOVERY_TARGETS, $env:DESKWEAVE_UDP_PORT, $env:DESKWEAVE_MDNS_PORT = "${address}:17161", '17162', '17164'
     try {
         if ($program -eq 'deskweaved') { return Start-Process "$other\deskweaved.exe" -PassThru }
+        # It shows the number while it runs, and ends by itself when it was typed.
+        if ($arguments -contains 'show') {
+            return Start-Process "$other\deskweave.exe" $arguments -PassThru -WindowStyle Hidden -RedirectStandardOutput "$folder\number"
+        }
         & "$other\deskweave.exe" @arguments 2>&1 | Out-String
     } finally {
         Remove-Item Env:DESKWEAVE_RUNTIME_DIR, Env:DESKWEAVE_CONFIG_DIR, Env:DESKWEAVE_DATA_DIR
@@ -204,6 +208,22 @@ function Start-Weave {
     Start-Process $link
     Wait-Until 'the app' { (Get-Ours | Where-Object Name -eq deskweave-ui).MainWindowTitle }
     Wait-Until 'its service' { $null = Invoke-Here status; !$LASTEXITCODE }
+}
+# Before the first press on "Go on" nothing starts: Windows would ask about the firewall.
+function Start-First {
+    Start-Process $link
+    # The title first: the library of the app has an invisible window of its own, without one.
+    $null = Wait-Until 'the app for the first time' { (Get-Ours | Where-Object Name -eq deskweave-ui).MainWindowTitle }
+    Start-Sleep 5
+    $window = (Get-Ours | Where-Object Name -eq deskweave-ui).MainWindowHandle
+    if (Get-Ours | Where-Object Name -eq deskweaved) { throw 'its service runs before somebody wanted it' }
+    if ((Test-Path "$settings\config.json") -or (Test-Path "$settings\identity")) { throw 'there are settings before somebody wanted any' }
+    $null = [Win]::PostMessage($window, 0x100, 9, 0xF0001) # WM_KEYDOWN, Tab: to the only button of the page
+    $null = Wait-Until 'its service after "Go on"' {
+        $null = [Win]::PostMessage($window, 0x100, 13, 0x1C0001) # Return
+        Start-Sleep 1
+        $null = Invoke-Here status; !$LASTEXITCODE
+    }
 }
 function Assert-Connected {
     $null = Invoke-There deskweave @('refresh')
@@ -262,8 +282,8 @@ try {
     Set-ItemProperty $themes AppsUseLightTheme 1
     if ((Get-State $place) -ne $state) { throw 'something has changed' }
 
-    Step 'starting it, and connecting it with another computer'
-    $null = Start-Weave
+    Step 'starting it for the first time, and connecting it with another computer'
+    Start-First
     $null = New-Item -ItemType Directory $other
     Copy-Item "$place\deskweave*.exe" $other
     $service = Invoke-There deskweaved
@@ -274,9 +294,10 @@ try {
         $null = Invoke-There deskweave @('refresh')
         (Invoke-Here devices --json | ConvertFrom-Json | Where-Object id -eq $theirs).connected
     }
-    Invoke-Here pair $theirs | Out-Null
-    $code = Wait-Until 'the code' { (Invoke-Here devices --json | ConvertFrom-Json | Where-Object id -eq $theirs).verification }
-    Invoke-There deskweave @('accept', $code) | Out-Null
+    $shows = Invoke-There deskweave @('number', 'show')
+    $number = Wait-Until 'the number' { [regex]::Match("$(Get-Content -Raw "$folder\number")", '(?m)^number (\d{4})').Groups[1].Value }
+    Invoke-Here number $theirs $number | Out-Host
+    if (!$shows.WaitForExit(10000)) { throw 'it still shows the number' }
     Assert-Connected
     Invoke-Here login on | Out-Host
     if ((Get-ItemProperty $run -ErrorAction Ignore).$name -ne "`"$place\deskweaved.exe`"") { throw 'the start at login is not there' }

@@ -20,7 +20,6 @@ use crate::app::{AppState, set_paused};
 #[cfg(not(target_os = "macos"))]
 use crate::arrivals::{self, Arrivals};
 use crate::devices::DeviceEntry;
-use crate::pairing::PairState;
 use crate::{changes, features, icon_view as icon};
 
 #[derive(Default)]
@@ -105,23 +104,12 @@ fn view(app: &AppState) -> Option<icon::View> {
         let device = registry.devices.get(*id);
         device.is_some_and(DeviceEntry::is_connected)
     });
-    let requests = registry.devices.values();
-    let requests = requests.filter(|d| d.pairing.state() == PairState::RequestedByPeer);
-    let requests = requests.map(|device| icon::Request {
-        key: (
-            device.id.clone(),
-            device.pairing.pending_code().unwrap_or_default().to_owned(),
-        ),
-        name: device.name.clone(),
-        is_phone: features::PHONES.contains(&&*device.device_type),
-    });
     // Without both features nothing is added below.
     #[cfg_attr(
         not(any(feature = "kvm", feature = "files", feature = "screen")),
         allow(unused_mut)
     )]
     let mut view = icon::View {
-        requests: requests.collect(),
         paused: app.features.is_paused(),
         connected: here.map(name).collect(),
         window: window_program().is_some(),

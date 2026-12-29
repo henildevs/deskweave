@@ -92,7 +92,8 @@ struct Peer {
     id: String,
     /// What it told last.
     state: State,
-    /// Not offered either, until it says `away` or its link ends.
+    /// Not offered either, until it says `away`, its link ends, or our page opens anew. Closing our page alone does not
+    /// bring it back.
     hidden: bool,
     /// It takes part only while not paired. What it tells is kept: a pairing can end while the link lives.
     paired: bool,
@@ -329,7 +330,9 @@ impl Number {
     pub fn open(&mut self, show: bool) -> Vec<Do> {
         let mut out = Vec::new();
         if !self.is_open() {
-            self.peers.iter_mut().for_each(|p| p.typed_wrong = 0);
+            for peer in &mut self.peers {
+                (peer.typed_wrong, peer.hidden) = (0, false);
+            }
         }
         self.holders += 1;
         self.pressed |= show;

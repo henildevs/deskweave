@@ -86,113 +86,298 @@ fn rgb(c: Color) -> [u8; 3] {
 /// Every button with words, and what it says when it is pressed. Written out, because whoever mixes up
 /// two of them in `state.rs` would else change the test with it: "No" must never accept a stranger.
 const BUTTONS: &[(&str, &[(&str, &str)])] = &[
+    ("first-mac", &[("Go on", "Walk start")]),
+    ("first-windows", &[("Go on", "Walk start")]),
+    ("open-1", &[]),
+    ("open-2", &[("It is open there", "Walk nothing")]),
+    ("open-3", &[("Back", "Walk back")]),
+    ("code-shows", &[("Not this one", "Walk aside")]),
     (
-        "code",
+        "code-types",
         &[
-            BACK,
-            ("Yes, the same", "Same mac 9B4F 21C7"),
-            ("No", "Differ "),
+            ("Show it here", "Walk show"),
+            ("Not this one", "Walk aside"),
         ],
     ),
     (
-        "found",
-        &[BACK, ("Connect", "Connect mac"), ("Look again", "Look ")],
-    ),
-    ("looking", &[BACK, ("Connect a phone instead", "Phone ")]),
-    ("waiting", &[BACK, ("Cancel", "Cancel ")]),
-    (
-        "what",
+        "code-types-2",
         &[
-            BACK,
-            ("Turn on all three", "All mac"),
-            ("Let me choose", "Choose mac"),
+            ("Show it here", "Walk show"),
+            ("Not this one", "Walk aside"),
         ],
     ),
     (
-        "what-asks",
+        "code-wrong",
         &[
-            BACK,
-            ("Turn on all three", "All mac"),
-            ("Let me choose", "Choose mac"),
+            ("Show it here", "Walk show"),
+            ("Not this one", "Walk aside"),
         ],
     ),
     (
-        "what-asks-gnome",
+        "code-busy",
         &[
-            BACK,
-            ("Turn on all three", "All mac"),
-            ("Let me choose", "Choose mac"),
+            ("Show it here", "Walk show"),
+            ("Not this one", "Walk aside"),
         ],
     ),
     (
-        "where",
+        "code-wrong-3-shows",
+        &[("New number", "Walk new"), ("Not this one", "Walk aside")],
+    ),
+    ("code-wrong-3-types", &[("Not this one", "Walk aside")]),
+    (
+        "share-1",
         &[
-            BACK,
-            ("Left", "Place 0"),
-            ("Right", "Place 1"),
-            ("Above", "Place 2"),
-            ("Below", "Place 3"),
-            ("Later", "Choose mac"),
+            ("Mouse and keyboard", "Walk thing control"),
+            ("Screen", "Walk thing screen"),
+            ("Clipboard", "Walk thing clipboard"),
+            ("Files", "Walk thing files"),
+            ("Share all", "Walk all"),
+            ("Not now", "Walk later"),
         ],
     ),
-    // Only the sides where nobody stands.
     (
-        "where-taken",
-        &[BACK, ("Right", "Place 1"), ("Later", "Choose mac")],
-    ),
-    ("where-asks", &[BACK, ("Later", "Done ")]),
-    ("there", &[BACK, ("Later", "Done ")]),
-    ("try", &[BACK, ("Skip", "Done ")]),
-    (
-        "try-refused",
-        &[BACK, ("Ask again", "Choice "), ("Later", "Done ")],
-    ),
-    ("worked-driven", &[BACK, ("Done", "Done ")]),
-    (
-        "worked-driven-wayland",
-        &[BACK, ("Done", "Done "), ("Turn off", "Pause ")],
-    ),
-    ("try-older", &[BACK, ("Skip", "Done ")]),
-    (
-        "try-differ",
-        &[BACK, ("Put it on the left", "Place 0"), ("Later", "Done ")],
-    ),
-    ("worked", &[BACK, ("Done", "Done ")]),
-    ("back", &[BACK, ("Done", "Done ")]),
-    ("not-found", &[BACK, ("Try again", "Look "), A_PHONE]),
-    ("port-taken", &[BACK, ("Try again", "Look "), A_PHONE]),
-    ("typed", &[BACK, ("Try again", "Look "), A_PHONE]),
-    ("no-answer", &[BACK, ("Try again", "Look ")]),
-    ("clocks", &[BACK, ("Try again", "Look ")]),
-    (
-        "refused",
-        &[BACK, ("Try again", "Look "), ("Back", "Cancel ")],
+        "share-2",
+        &[
+            ("Mouse and keyboard", "Walk thing control"),
+            ("Screen", "Walk thing screen"),
+            ("Clipboard", "Walk thing clipboard"),
+            ("Files", "Walk thing files"),
+            ("Go on", "Walk share"),
+        ],
     ),
     (
-        "asked-typing",
-        &[BACK, ("Look", "Look "), ("Try again", "Look "), A_PHONE],
+        "share-3",
+        &[
+            ("Mouse and keyboard", "Walk thing control"),
+            ("Screen", "Walk thing screen"),
+            ("Clipboard", "Walk thing clipboard"),
+            ("Files", "Walk thing files"),
+            ("Go on", "Walk share"),
+        ],
     ),
     (
-        "another-there",
-        &[BACK, ("Look", "Look "), ("Try again", "Look "), A_PHONE],
+        "share-4",
+        &[
+            ("Mouse and keyboard", "Walk thing control"),
+            ("Screen", "Walk thing screen"),
+            ("Clipboard", "Walk thing clipboard"),
+            ("Files", "Walk thing files"),
+            ("Go on", "Walk share"),
+        ],
     ),
     (
-        "another-clock",
-        &[BACK, ("Look", "Look "), ("Try again", "Look "), A_PHONE],
+        "share-locked",
+        &[
+            ("Mouse and keyboard", "Walk thing control"),
+            ("Screen", "Walk thing screen"),
+            ("Clipboard", "Walk thing clipboard"),
+            ("Files", ""),
+            ("Go on", "Walk share"),
+        ],
+    ),
+    ("share-waits", &[("Choose here", "Walk take")]),
+    (
+        "allow",
+        &[
+            ("Open System Settings", "Walk system"),
+            ("Back", "Walk back"),
+        ],
+    ),
+    ("allow-waits", &[]),
+    (
+        "stands-1",
+        &[
+            ("Above", "Walk side 2"),
+            ("Left", "Walk side 0"),
+            ("MacBook", ""),
+            ("Right", "Walk side 1"),
+            ("Below", "Walk side 3"),
+        ],
+    ),
+    (
+        "stands-2",
+        &[
+            ("Above", "Walk side 2"),
+            ("Home PC", "Walk side 0"),
+            ("MacBook", ""),
+            ("Right", "Walk side 1"),
+            ("Below", "Walk side 3"),
+            ("Go on", "Walk side"),
+        ],
+    ),
+    ("stands-waits", &[("Choose here", "Walk take")]),
+    (
+        "stands-more-1",
+        &[
+            ("Above", "Walk side 2"),
+            ("Left", "Walk side 0"),
+            ("Home PC", ""),
+            ("MacBook", ""),
+            ("Below", "Walk side 3"),
+        ],
+    ),
+    (
+        "stands-more-2",
+        &[
+            ("Above", "Walk side 2"),
+            ("Laptop", "Walk side 0"),
+            ("Home PC", ""),
+            ("MacBook", ""),
+            ("Below", "Walk side 3"),
+            ("Go on", "Walk side"),
+        ],
+    ),
+    (
+        "stands-full",
+        &[
+            ("Media PC", ""),
+            ("Studio PC", ""),
+            ("Home PC", ""),
+            ("MacBook", ""),
+            ("Old laptop", ""),
+            ("Go on", "Walk without"),
+        ],
+    ),
+    (
+        "linux-gnome",
+        &[("Go on", "Walk system"), ("Back", "Walk back")],
+    ),
+    (
+        "linux-kde",
+        &[("Go on", "Walk system"), ("Back", "Walk back")],
+    ),
+    (
+        "linux-more-gnome",
+        &[("Go on", "Walk system"), ("Back", "Walk back")],
+    ),
+    (
+        "linux-more-kde",
+        &[("Go on", "Walk system"), ("Back", "Walk back")],
+    ),
+    (
+        "linux-no",
+        &[("Ask again", "Walk system"), ("Back", "Walk back")],
+    ),
+    ("linux-waits", &[]),
+    ("linux-waits-late", &[("Later", "Walk done")]),
+    ("go-1", &[("Back", "Walk stands")]),
+    ("go-one-way", &[("Back", "Walk stands")]),
+    (
+        "go-late",
+        &[
+            ("Choose the side again", "Walk stands"),
+            ("Later", "Walk later"),
+        ],
+    ),
+    (
+        "go-late-why",
+        &[("Back", "Walk stands"), ("Later", "Walk later")],
+    ),
+    (
+        "go-clash",
+        &[
+            ("Choose the side again", "Walk stands"),
+            ("Later", "Walk later"),
+        ],
+    ),
+    ("back-waits", &[]),
+    ("done-1", &[]),
+    ("done-2", &[]),
+    (
+        "back-1",
+        &[("Done", "Walk done"), ("Change", "Walk change")],
+    ),
+    (
+        "back-one-way",
+        &[("Done", "Walk done"), ("Change", "Walk change")],
+    ),
+    (
+        "without-1",
+        &[("Done", "Walk done"), ("Change", "Walk change")],
+    ),
+    (
+        "without-2",
+        &[("Done", "Walk done"), ("Change", "Walk change")],
+    ),
+    (
+        "none-windows",
+        &[
+            ("Open the firewall settings", "Walk system"),
+            ("Connect by address", "Walk address"),
+            ("Back", "Walk back"),
+        ],
+    ),
+    (
+        "none-mac",
+        &[
+            ("Open System Settings", "Walk system"),
+            ("Connect by address", "Walk address"),
+            ("Back", "Walk back"),
+        ],
+    ),
+    (
+        "none-linux",
+        &[
+            ("Connect by address", "Walk address"),
+            ("Back", "Walk back"),
+        ],
+    ),
+    (
+        "address-1",
+        &[("Connect", "Walk call "), ("Back", "Walk nothing")],
+    ),
+    (
+        "address-2",
+        &[
+            ("Connect", "Walk call 192.168.1.42"),
+            ("Back", "Walk nothing"),
+        ],
+    ),
+    ("offline", &[]),
+    (
+        "many",
+        &[
+            ("Home PC", "Walk one mac"),
+            ("Studio PC", "Walk one studio"),
+            ("Show it here", "Walk show"),
+        ],
+    ),
+    ("gone", &[("Back", "Walk back")]),
+    (
+        "many-5",
+        &[
+            ("Reading room PC", "Walk one 1"),
+            ("Workshop laptop", "Walk one 2"),
+            ("Kitchen Desktop", "Walk one 3"),
+            ("Media room Mini", "Walk one 4"),
+            ("Sewing room Mac", "Walk one 5"),
+            ("Show it here", "Walk show"),
+        ],
+    ),
+    ("unheard", &[("Done", "Walk done")]),
+    ("unfinished", &[("Choose again", "Walk change")]),
+    ("seen", &[("Stop it", "Walk unseen"), ("Back", "Walk back")]),
+    ("stands-more-waits", &[]),
+    ("desk-1", &[("Yes", "Login yes"), ("No", "Login no")]),
+    ("desk-nothing", &[("Choose", "Open mac")]),
+    ("desk-waits", &[("Go on", "Allow mac")]),
+    ("desk-offer", &[("Connect Laptop", "Add ")]),
+    ("desk-offer-long", &[("Connect one more", "Add ")]),
+    (
+        "desk-offer-line",
+        &[
+            ("Connect Laptop", "Add "),
+            ("Yes", "Login yes"),
+            ("No", "Login no"),
+        ],
+    ),
+    (
+        "desk-offer-nothing",
+        &[("Connect Laptop", "Add "), ("Choose", "Open mac")],
     ),
     ("old-version", &[("Start again", "Resume ")]),
-    ("differs", &[BACK, ("Try again", "Look ")]),
-    (
-        "add",
-        &[
-            BACK,
-            ("Computer", "Look "),
-            ("Phone", "Phone "),
-            ("Back", "Cancel "),
-        ],
-    ),
-    ("phone-steps", &[BACK, ("Back", "Add ")]),
-    ("map-1", &[("Add a device", "Add ")]),
+    ("map-1", &[("Connect a computer", "Add ")]),
     ("map-2", &[]),
     ("map-3", &[]),
     ("map-5", &[]),
@@ -243,16 +428,7 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
             ("Keys and help", "Keys "),
         ],
     ),
-    (
-        "screen-seen-pair",
-        &[
-            STOP,
-            BACK,
-            ("Computer", "Look "),
-            ("Phone", "Phone "),
-            ("Back", "Cancel "),
-        ],
-    ),
+    ("screen-seen-pair", &[STOP]),
     ("screen-sign", &[STOP, ALL, SEND, FOLDER, OPEN, FORGET]),
     (
         "screen-leaves",
@@ -463,7 +639,7 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
-        "gone",
+        "device-gone",
         &[
             ALL,
             ("OK", "None "),
@@ -487,18 +663,6 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ("waits-at-edge", SETTINGS),
     ("ready-asks", SETTINGS),
     ("no-panel", SETTINGS),
-    (
-        "asked",
-        &[
-            ALL,
-            ("Look", "Look "),
-            ("Change", "Folder "),
-            ("Turn off", "Pause "),
-            ("Quit", "Quit "),
-            ("Done", "Map "),
-            ("Keys and help", "Keys "),
-        ],
-    ),
     ("keys", &[ALL, ("Back", "Settings ")]),
     ("edit", EDIT),
     ("edit-computer", EDIT),
@@ -532,21 +696,18 @@ const OPEN: (&str, &str) = ("Open", "Inside /home/me/Downloads");
 const FORGET: (&str, &str) = ("Forget this device", "Forget mac");
 const FORGET_IMAC: (&str, &str) = ("Forget this device", "Forget imac");
 const FORGET_PHONE: (&str, &str) = ("Forget this device", "Forget phone");
-const A_PHONE: (&str, &str) = ("Connect a phone instead", "Phone ");
 const SEND: (&str, &str) = ("Send files", "Send ");
 const FOLDER: (&str, &str) = ("Send a folder", "SendFolder ");
 const ALL: (&str, &str) = ("All devices", "Map ");
-const BACK: (&str, &str) = ("All devices", "Cancel ");
 
 #[test]
 fn every_button_says_what_it_does() {
-    let listed: HashSet<_> = BUTTONS.iter().map(|b| b.0).collect();
-    assert_eq!(
-        listed,
-        made_up::NAMES.iter().copied().collect(),
-        "each situation"
-    );
-    for (name, expected) in BUTTONS {
+    let of = |name: &str| BUTTONS.iter().find(|b| b.0 == name);
+    assert!(BUTTONS.iter().all(|b| made_up::NAMES.contains(&b.0)));
+    for name in made_up::NAMES {
+        // The sentence about what is on here changes no button.
+        let expected = of(name).or_else(|| of(name.strip_suffix("-here")?));
+        let (_, expected) = expected.expect(name);
         for size in SIZES {
             let c = open(name, Theme::Light, size);
             let mut found = c.buttons();
@@ -572,7 +733,12 @@ fn every_button_says_what_it_does() {
             let bar = c.by_id("Side::bar").first().map_or(c.h, |b| Rect::of(b).y);
             for ((text, r), (_, says)) in found.into_iter().zip(expected) {
                 if r.bottom <= bar || (r.y >= bar && r.bottom <= c.h) {
-                    assert_eq!(c.press(r.middle()), [*says], "{}: {text}", c.what);
+                    let says = [*says].into_iter().filter(|says| !says.is_empty());
+                    assert!(
+                        c.press(r.middle()).into_iter().eq(says),
+                        "{}: {text}",
+                        c.what
+                    );
                 } else {
                     assert!(
                         size.1 < HIGH.1 && c.app.get_page() == Page::Side,
@@ -593,14 +759,12 @@ fn every_switch_and_icon_says_what_it_does() {
             all.sort_by(|a, b| (a.y, a.x).partial_cmp(&(b.y, b.x)).unwrap());
             all.iter().flat_map(|r| c.press(r.middle())).collect()
         };
-        let lines = c.view.left.lines.iter().chain(&c.view.right.lines);
-        let states: Vec<_> = lines
+        let states: Vec<_> = (c.view.right.lines.iter())
             .filter(|l| l.kind == LineKind::Switch)
             .map(|l| l.state)
             .collect();
         let words = match c.name {
             "phone" | "messages" | "no-folders" => &["notifications", "clipboard", "files"][..],
-            "what" | "what-asks" | "what-asks-gnome" => &["drag"],
             "device-keys" => &[
                 "control",
                 "clipboard",
@@ -630,15 +794,10 @@ fn every_switch_and_icon_says_what_it_does() {
             | "waits-at-edge"
             | "ready-asks"
             | "driven-settings"
-            | "no-panel"
-            | "asked" => ["AtLogin ", "Icon ", "Arrivals "]
+            | "no-panel" => ["AtLogin ", "Icon ", "Arrivals "]
                 .into_iter()
                 .map(String::from)
                 .collect(),
-            // Asked on the last page of connecting.
-            "worked" | "worked-driven" | "worked-driven-wayland" | "back" => {
-                vec!["AtLogin ".into(), "Choice swap-control on".into()]
-            }
             _ if states.is_empty() => vec![],
             _ => {
                 assert_eq!(states.len(), words.len(), "{}", c.what);
@@ -652,6 +811,8 @@ fn every_switch_and_icon_says_what_it_does() {
         let icons: Vec<&str> = match c.view.page {
             _ if c.asks() => vec![],
             Page::Pair => vec!["Close "],
+            // There the offer stands in place of it, as a button with words.
+            Page::Map if !c.view.offer.is_empty() => vec!["Settings ", "Close "],
             Page::Map => vec!["Add ", "Settings ", "Close "],
             Page::Side if c.w > 740.0 => ["Add ", "Settings "]
                 .into_iter()
@@ -779,7 +940,7 @@ fn escape_goes_back() {
             _ if c.name == "screen-leaves" => vec!["Sight stay"],
             Page::Map => vec![],
             Page::Side => vec!["Map "],
-            Page::Pair => vec!["Cancel "], // counts as "the codes differ", never as a yes
+            Page::Pair => vec!["Cancel "],
         };
         assert_eq!(c.heard.take(), back, "{}", c.what);
     });
@@ -803,8 +964,15 @@ fn round(c: &Case) -> Vec<Picture> {
 /// One situation for each kind of thing that can be reached.
 fn the_keyboard_reaches_and_shows(theme: Theme) {
     let names = [
-        "add",
-        "code",
+        "open-1",
+        "code-types",
+        "share-3",
+        "stands-1",
+        "address-2",
+        "many",
+        "back-1",
+        "desk-nothing",
+        "desk-offer",
         "map-5",
         "moved",
         "forgotten",
@@ -817,7 +985,18 @@ fn the_keyboard_reaches_and_shows(theme: Theme) {
     let mut hidden = vec![];
     for name in names {
         let c = open(name, theme, HIGH);
-        let count = c.any("Pressable").len() + c.any("Grab").len() + c.any("Field").len();
+        let taken = c
+            .view
+            .scene
+            .tiles
+            .iter()
+            .filter(|tile| tile.word.is_empty())
+            .count();
+        let count = c.any("Pressable").len()
+            + c.any("Grab").len()
+            + c.any("Field").len()
+            + c.any("AddressField").len()
+            - taken;
         let without = c.draw();
         let round = round(&c);
         assert_eq!(round.len(), count, "{}", c.what);
@@ -1163,7 +1342,7 @@ fn what_is_open_has_a_ground_and_no_ring() {
 fn a_sign_says_who_is_gone() {
     for theme in [Theme::Light, Theme::Dark] {
         for (name, size, gone) in [
-            ("gone", (1060, 640), 3),
+            ("device-gone", (1060, 640), 3),
             ("no-network", (1060, 640), 6),
             ("no-network", (380, 480), 6),
             ("paused", (1060, 640), 0),
@@ -1202,7 +1381,7 @@ fn a_sign_says_who_is_gone() {
 /// No icon without a hint.
 #[test]
 fn an_icon_has_a_hint() {
-    for name in ["device", "map-1", "code"] {
+    for name in ["device", "map-1", "code-types"] {
         let c = open(name, Theme::Light, (1060, 640));
         let icons = c.any("IconButton");
         assert!(!icons.is_empty());
@@ -1213,8 +1392,10 @@ fn an_icon_has_a_hint() {
             let before = c.draw();
             mock_elapsed_time(Duration::from_secs(3));
             let marked = c.draw().differs(&before);
+            // Over the dark picture only its words stand out.
+            let least = if c.view.page == Page::Pair { 300 } else { 400 };
             assert!(
-                marked > 400,
+                marked > least,
                 "{}: no hint at {:?} ({marked})",
                 c.what,
                 Rect::of(icon)
@@ -1427,47 +1608,6 @@ fn the_ribbon_goes_on_in_the_next_screen() {
     }
 }
 
-/// From one half into the other. That one of them is a phone, nobody knows here, so it is the same.
-#[test]
-fn the_ribbon_goes_through_both_halves() {
-    for size in SIZES {
-        let c = open("found", Theme::Light, size);
-        let picture = c.draw();
-        let pointers: Vec<_> = c.any("Pointer").iter().map(Rect::of).collect();
-        for (id, tone) in [
-            ("Pair::left-art", c.view.left.said.tone),
-            ("Pair::right-art", c.view.right.said.tone),
-        ] {
-            let art = Rect::of(&c.by_id(id)[0]);
-            let scale = (art.bottom - art.y) / 166.0;
-            let zero = (c.w / 2.0, art.middle().y);
-            let clear = |_, (x, y): (f32, f32)| {
-                pointers.iter().all(|p| {
-                    x < p.x - 1.0 || x > p.right + 1.0 || y < p.y - 1.0 || y > p.bottom + 1.0
-                })
-            };
-            let inside = Rect {
-                x: art.x + 1.0,
-                right: art.right - 1.0,
-                ..art
-            };
-            let tones = tones(&c.app, tone);
-            let at = |x, y| picture.at(x, y);
-            let n = follow(
-                at,
-                beside,
-                17.5,
-                1.0,
-                tones,
-                (inside, zero, scale),
-                clear,
-                &c.what,
-            );
-            assert!(n > 200, "{}: {id}: {n} places", c.what);
-        }
-    }
-}
-
 /// A phone has a picture of its own, and that is what lies in the list.
 #[test]
 fn a_phone_has_its_own_ribbon() {
@@ -1526,7 +1666,7 @@ fn a_phone_has_its_own_ribbon() {
 /// harder than on the colours.
 #[test]
 fn the_shadow_is_as_soft_on_every_ground() {
-    let c = open("found", Theme::Light, (1060, 640));
+    let c = open("map-2", Theme::Light, (1060, 640));
     let pictures = c.app.global::<deskweave_ui::Pictures>();
     let depth = |tone| {
         let shades = c.app.global::<Look>().invoke_shades(tone);
@@ -1696,11 +1836,10 @@ fn every_part_is_found() {
     each(&[&SIZES[..], &high].concat(), |c| {
         let v = &c.view;
         let count = |kind: &str| c.any(kind).len();
-        let both = |has: fn(&deskweave_ui::state::Part) -> usize| has(&v.left) + has(&v.right);
         let groups = |p: &deskweave_ui::state::Part| {
             [&p.lines, &p.received, &p.arrived, &p.copied, &p.messages].map(Vec::len)
         };
-        let lines = groups(&v.left).into_iter().chain(groups(&v.right));
+        let lines = groups(&v.right).into_iter();
         if c.scrolls() {
             assert!(count("LineView") <= lines.sum(), "{}", c.what);
         } else {
@@ -1713,8 +1852,8 @@ fn every_part_is_found() {
             let all = lines.filter(|n| *n > 0).count();
             assert_eq!(count("Lines"), all, "{}", c.what);
         }
-        assert_eq!(count("FileView"), both(|p| p.files.len()), "{}", c.what);
-        let problem = both(|p| usize::from(!p.said.problem.title.is_empty()));
+        assert_eq!(count("FileView"), v.right.files.len(), "{}", c.what);
+        let problem = usize::from(!v.right.said.problem.title.is_empty());
         assert_eq!(count("ProblemView"), problem, "{}", c.what);
         let map = v.page == Page::Map || v.page == Page::Side && c.w > 740.0;
         let screens = if map { v.devices.len() } else { 0 };
@@ -1750,14 +1889,18 @@ fn every_part_is_found() {
         if v.page == Page::Side && c.h < HIGH.1 as f32 {
             return;
         }
-        for part in [&v.left, &v.right] {
+        let walk = &v.scene;
+        let names = walk.tiles.iter().map(|tile| tile.name.as_str());
+        for text in [&*walk.title, &*walk.text]
+            .into_iter()
+            .chain(names)
+            .filter(|t| !t.is_empty())
+        {
+            assert!(texts.contains(text), "{}: “{text}” is not there", c.what);
+        }
+        for part in [&v.right] {
             let s = &part.said;
-            // In a narrow window a half without words of its own is only a picture. Its name stands in the other one.
-            let title = if s.only_name && c.w <= 740.0 && v.page == Page::Pair {
-                ""
-            } else {
-                s.title.as_str()
-            };
+            let title = s.title.as_str();
             let lines = part
                 .lines
                 .iter()
@@ -1773,7 +1916,6 @@ fn every_part_is_found() {
                 title,
                 &s.from,
                 &s.text,
-                &s.code,
                 left,
                 &s.problem.title,
                 &s.problem.text,
@@ -1789,12 +1931,9 @@ fn every_part_is_found() {
 fn buttons_stand_on_the_margin_too() {
     each(&SIZES, |c| {
         let (m, v) = (c.m, &c.view);
-        let half = if c.w <= 740.0 { 0.0 } else { c.w / 2.0 };
         let areas = match v.page {
-            Page::Map => vec![],
+            Page::Map | Page::Pair => vec![],
             Page::Side => vec![(&v.right, c.side(), c.w)],
-            Page::Pair if half == 0.0 => vec![(&v.left, 0.0, c.w), (&v.right, 0.0, c.w)],
-            Page::Pair => vec![(&v.left, 0.0, half), (&v.right, half, c.w)],
         };
         let buttons = c.buttons();
         if c.asks() {
@@ -1856,40 +1995,6 @@ fn buttons_stand_on_the_margin_too() {
             }
         }
     });
-}
-
-/// In every step, not only where both halves have buttons.
-#[test]
-fn headings_and_buttons_of_both_halves_stand_in_line() {
-    for size in SIZES.into_iter().filter(|s| s.0 > 740) {
-        for name in made_up::NAMES {
-            let c = open(name, Theme::Light, size);
-            if c.view.page != Page::Pair {
-                continue;
-            }
-            let above = [BACK.0, &c.view.bar.press.text, &c.view.sight.press.text];
-            let spots = &c.view.right.spots;
-            let not_at_the_top = |b: &(String, Rect)| {
-                !above.contains(&&*b.0) && spots.iter().all(|s| s.press.text != b.0)
-            };
-            let titles = c.by_id("PartView::title");
-            assert_eq!(titles.len(), 2, "{}", c.what);
-            assert_eq!(
-                Rect::of(&titles[0]).y,
-                Rect::of(&titles[1]).y,
-                "{}: headings",
-                c.what
-            );
-            for (text, r) in c.buttons().into_iter().filter(not_at_the_top) {
-                assert!(
-                    near(r.bottom, c.h - c.m),
-                    "{}: {text} ends at {}",
-                    c.what,
-                    r.bottom
-                );
-            }
-        }
-    }
 }
 
 #[test]

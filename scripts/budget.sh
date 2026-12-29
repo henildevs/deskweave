@@ -247,9 +247,11 @@ if [[ "$KIND" == "window" ]]; then
   }
   opens window "$WINDOW_BIN"
   sleep 3
+  check "Window: CPU time to start" "$(read_cpu_ms "$pid")" "<=" 200 ms
+  # 10 s after it was opened it says once that it has found nothing. Only then it rests, with that line in its memory.
+  sleep 10
   check "Window: memory (PSS)" "$(awk '$1 == "Pss:" {print $2}' "/proc/${pid}/smaps_rollup")" "<=" 16384 KiB
   before="$(read_cpu_ms "$pid")"
-  check "Window: CPU time to start" "$before" "<=" 200 ms
   woken="$(wakeups "$pid")"
   sleep 10
   check "Window: CPU time over 10 s, at rest" "$(($(read_cpu_ms "$pid") - before))" "<=" 20 ms

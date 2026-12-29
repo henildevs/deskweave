@@ -6,14 +6,22 @@
 
 - Two computers with Weave now pair with a number of four digits: one shows it, and you type it on the other. That is both the
   question and the yes. The number never goes over the network: a check (CPace) tells both sides only whether it was the
-  same, so somebody in between learns nothing from it. For now this is in the command: `deskweave number` on both computers;
-  the pages in the app come next.
+  same, so somebody in between learns nothing from it. It is in the app, and in the command: `deskweave number` on both computers.
 - After three wrong numbers no number is shown until you ask for a new one, and then for 10 minutes each new one is good for
   one try only.
 - Between two computers with Weave the old way with an 8-character code is closed. Phones and older programs still pair that
   way, with `deskweave accept <code>`.
 - Right after two computers were connected with the number, one of them can choose for both what they share. It works for 10
-  minutes. Your desktop or your Mac asks its own questions only when you go on from the page about them. The pages in the app come next.
+  minutes. Your desktop or your Mac asks its own questions only when you go on from the page about them.
+
+- The app has new pages for all of this, from the number to the first time that the mouse goes over and back. Each computer
+  is a ribbon in its colour, and what you share weaves the two together. The computer in front of you is always on the left.
+- On a Mac and on Windows the app starts the service only after a page that says what the system is about to ask.
+- "Your desk" says at the bottom what is still missing, one thing at a time, and offers a computer that looks for this one.
+- Where your system is set to show no animations, the new pages show everything at once.
+- No pop-up asks any more whether a device may connect. The app only offers a computer that looks for another one at "+".
+  **A phone is connected with the command only for now:** `deskweave devices` shows its code, and `deskweave accept <code>`
+  says yes.
 
 **Clipboard**
 

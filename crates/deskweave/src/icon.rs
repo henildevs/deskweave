@@ -2,8 +2,9 @@
 // Derived from TwinDesk (GPL-3.0-only) @ 1004343: shared/traymenu.js
 
 //! The icon in the Linux panel (`org.kde.StatusNotifierItem`) and its menu
-//! (`com.canonical.dbusmenu`), on a D-Bus connection of their own. Over the same one go three pop-ups:
-//! when somebody wants to connect, about files that are dragged over the edge, and when a computer goes or is back.
+//! (`com.canonical.dbusmenu`), on a D-Bus connection of their own. Over the same one go pop-ups:
+//! about files that are dragged over the edge, and when a computer goes or is back. None says that somebody wants to
+//! connect: that begins in the app of both, or with the command.
 
 use deskweave_core::name;
 use std::collections::HashMap;
@@ -21,7 +22,7 @@ use zbus::zvariant::{
 
 use crate::changes::Changes;
 use crate::dbus::{self, BUS_NAME, ENTRY, NO_BUS, Problem, TIMEOUT, to_bus};
-use crate::icon_view::{Item, PAUSE, Press, State, TIME_TO_LEAVE, Told, View, advice, draw, press};
+use crate::icon_view::{Item, PAUSE, Press, State, TIME_TO_LEAVE, View, draw, press};
 
 const ITEM: &str = "org.kde.StatusNotifierItem";
 /// Where every panel looks for it.
@@ -107,7 +108,6 @@ pub async fn show(
             .iter()
             .filter_map(|r| to_bus("AddMatch", r).ok())
             .collect(),
-        told: Told::new(wait),
         ..Icon::default()
     };
     let mut changed = changes.subscribe();
@@ -148,7 +148,7 @@ pub async fn show(
             }
         };
         let note = icon.next_note().map(|next| next.0);
-        let turn = [icon.next_request(), note, icon.next_arrivals()];
+        let turn = [note, icon.next_arrivals()];
         let turn = turn.into_iter().flatten().min();
         tokio::select! {
             message = dbus::next(&mut stream) => icon.read(&message?),
@@ -207,12 +207,11 @@ struct Icon {
     items: Vec<Item>,
     /// Of the menu.
     revision: u32,
-    /// One [`REQUEST`], one about dragged [`FILES`], one about [`ARRIVALS`], one about files that [`CAME`], one when
+    /// One about dragged [`FILES`], one about [`ARRIVALS`], one about files that [`CAME`], one when
     /// the mouse [`STAYS`], and the last ones that say what is missing.
     pop_ups: [Option<PopUp>; MISSING + 4],
     /// The number of the last news about those.
     told_arrivals: u64,
-    told: Told,
     /// Our question whether a pop-up can be pressed here. That one waits for the answer.
     can_press: Option<NonZeroU32>,
     /// Our calls for pop-ups that are over, but have no answer yet. When it comes, they are closed.
@@ -231,13 +230,12 @@ struct Icon {
     note_pause: Duration,
 }
 
-const REQUEST: usize = 0;
-const FILES: usize = 1;
-const ARRIVALS: usize = 2;
-const CAME: usize = 3;
-const STAYS: usize = 4;
+const FILES: usize = 0;
+const ARRIVALS: usize = 1;
+const CAME: usize = 2;
+const STAYS: usize = 3;
 /// From here on.
-const MISSING: usize = 5;
+const MISSING: usize = 4;
 
 /// The button of a pop-up about these files.
 fn button(files: &[PathBuf]) -> Vec<&'static str> {
@@ -297,9 +295,6 @@ impl Icon {
             let signal = Message::signal(MENU_PATH, MENU, "LayoutUpdated");
             self.send(build(signal, vec![self.revision.into(), 0i32.into()]));
         }
-        if self.told.is_over(&self.view.requests) {
-            self.close_pop_up(REQUEST);
-        }
         if !self.view.stays {
             self.close_pop_up(STAYS);
         } else if !self.view.told_stays.get() && self.can_press.is_none() {
@@ -325,12 +320,6 @@ impl Icon {
         if self.about.1 != Stage::End && !is_there(self.about.0) {
             self.close_pop_up(FILES);
         }
-    }
-
-    /// When the next request may show itself. One pop-up at a time.
-    fn next_request(&self) -> Option<Instant> {
-        let next = self.told.next_at(&self.view.requests);
-        next.filter(|_| self.pop_ups[REQUEST].is_none())
     }
 
     /// When which news about dragged files may show itself. A change of the same drag does not wait, except
@@ -368,9 +357,6 @@ impl Icon {
 
     fn show_pop_ups(&mut self) {
         let is_due = |at: Instant| at <= Instant::now();
-        if self.next_request().is_some_and(is_due) {
-            self.show_request();
-        }
         if let Some((_, at)) = self.next_note().filter(|next| is_due(next.0)) {
             self.show_note(at);
         }
@@ -444,25 +430,6 @@ impl Icon {
         if let Some(pop_up) = &mut self.pop_ups[FILES] {
             pop_up.files = note.files;
         }
-    }
-
-    fn show_request(&mut self) {
-        let Some(request) = self.told.next(&self.view.requests) else {
-            return;
-        };
-        let kind = if request.is_phone {
-            "phone"
-        } else {
-            "computer"
-        };
-        let name = &request.name;
-        let title = format!("A {kind} that calls itself \u{201c}{name}\u{201d} wants to connect");
-        let actions = match self.view.window {
-            true => vec!["look", "Look"],
-            false => Vec::new(),
-        };
-        let body = advice(self.view.window).to_owned();
-        self.notify(REQUEST, title, body, actions, 1);
     }
 
     /// Shows a pop-up, or changes the one of this kind that is there.
