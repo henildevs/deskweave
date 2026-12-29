@@ -571,6 +571,12 @@ impl Registry {
         }
     }
 
+    /// The person at the other one chooses for both now.
+    pub(crate) fn they_ask(&self, device: &str) -> bool {
+        let setup = self.devices.get(device).and_then(|d| d.setup.as_deref());
+        setup.is_some_and(|s| HAS && s.is_running() && !s.is_seen && !s.asks_here)
+    }
+
     fn setup_changed(&self) {
         self.changes.mark(changes::DEVICES);
         self.setup_news.notify_one();
@@ -929,6 +935,7 @@ impl Registry {
                     // With what is chosen now: the other one has forgotten its own.
                     self.tell_setup_again(id);
                 }
+                self.insist(id);
             }
             "choose" => {
                 let set = read_things(args.get("things")).ok_or_else(|| bad("things"))?;

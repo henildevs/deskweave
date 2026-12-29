@@ -18,6 +18,7 @@
   is a ribbon in its colour, and what you share weaves the two together. The computer in front of you is always on the left.
 - On a Mac and on Windows the app starts the service only after a page that says what the system is about to ask.
 - "Your desk" says at the bottom what is still missing, one thing at a time, and offers a computer that looks for this one.
+- If the two say something else about the side where the other one stands, "Choose the side" ends that, on whichever of the two you press it.
 - Where your system is set to show no animations, the new pages show everything at once.
 - No pop-up asks any more whether a device may connect. The app only offers a computer that looks for another one at "+".
   **A phone is connected with the command only for now:** `deskweave devices` shows its code, and `deskweave accept <code>`

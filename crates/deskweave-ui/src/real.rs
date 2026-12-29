@@ -1195,7 +1195,7 @@ fn is_over() {
 }
 
 fn differs(desk: &Desk) -> bool {
-    step(desk) == Some(Step::Go) && page(desk).title == w::BOTH_DIFFER
+    step(desk) == Some(Step::Go) && !desk.known().walk.clash.is_empty()
 }
 fn has_others() {
     connects("a and b", true);
@@ -1221,7 +1221,7 @@ fn has_others() {
         });
         wait_for(&format!("c waits {round}"));
         if round == "3" {
-            // "c" has taken it over, and chosen the side where "b" stands.
+            // "c" has taken it over, and chosen the side where "b" stands. What is chosen here now counts there, too.
             until("they do not agree", differs);
             go("stands");
             until("the side is asked here again", asks_here);
@@ -1241,17 +1241,11 @@ fn has_others() {
         );
         go(side);
         go("side");
-        // "c" keeps what was chosen there last, until somebody chooses there what fits.
         until("the mouse can be tried", |d| {
             step(d) == Some(Step::Go) && !differs(d)
         });
         wait_for(&format!("c stands {round}"));
-        // Only where the side was chosen last there is something to press.
-        if round == "3" {
-            is_over()
-        } else {
-            ends()
-        }
+        ends();
         assert_eq!(stands(Place::Right).expect("it stays").id, b);
         // A place is kept for whoever comes back, and then nobody is asked for it.
         let c = stands(place).expect("it is there").id;
@@ -1302,22 +1296,11 @@ fn comes() {
             go("side");
         }
         tell(&format!("c waits {round}"), "");
-        if round == "3" {
-            until("they do not agree", differs);
-            go("stands");
-            until("the side is asked here again", asks_here);
-            go("side 2");
-            go("side");
-        }
         until("it stands", move |d| {
             step(d) == Some(Step::Go) && d.it().is_some_and(|it| it.place == place)
         });
         tell(&format!("c stands {round}"), "");
-        if round == "3" {
-            ends()
-        } else {
-            is_over()
-        }
+        is_over();
         until("it stands nowhere", |d| {
             d.it().is_some_and(|it| it.place == Place::Nowhere)
         });

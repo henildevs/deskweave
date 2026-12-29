@@ -372,6 +372,74 @@ fn who_takes_it_while_the_other_one_chooses_counts() {
     assert_eq!(rights[0].is_empty(), !is_on, "{setups:?}");
 }
 
+/// The side that somebody chose is taken by a third computer on the other side. Whoever chooses then, it is so on both.
+#[test]
+fn a_side_that_is_taken_there_is_chosen_anew_from_either_side() {
+    let two = Two::new(DaemonOptions::default(), DaemonOptions::default());
+    let ids = [&two.0, &two.1].map(|d| d.device_id.clone());
+    let kvm = |i: usize, args| {
+        let answer = [&two.0, &two.1][i].ipc_call("kvm", args);
+        answer.result.expect("the places")
+    };
+    let place = |i, id: &str, edge| {
+        kvm(i, json!({ "place": { "device": id, "edge": edge } }));
+    };
+    // Where the other one stands, and where it says that it stands.
+    let places = |i: usize| {
+        let (all, it) = (kvm(i, json!({})), &ids[1 - i]);
+        let edge = ["left", "right", "top", "bottom"].map(Value::from);
+        let mut edge = edge
+            .into_iter()
+            .filter(|edge| all["neighbours"][edge.as_str().expect("a word")] == json!(it));
+        (edge.next().unwrap_or_default(), all["told"][it].clone())
+    };
+    let takes = |i: usize| {
+        does([&two.0, &two.1][i], &ids[1 - i], "take", json!({})).expect("taken");
+        two.until("it has moved", || {
+            let asks = two.setups().map(|setup| setup["asks_here"] == true);
+            asks[i] && !asks[1 - i]
+        });
+    };
+    let agree = |here: &str, there: &str| {
+        two.until("both agree", || {
+            let is = |edge: &str| (json!(edge), json!(edge));
+            places(0) == is(here) && places(1) == is(there)
+        });
+    };
+    two.choose(&["control"], "both");
+    two.until_on(&["control"]);
+    let _third = [0, 1].map(|i| {
+        let peer = RawLinkPeer::connect_and_pair([&two.0, &two.1][i], ID, "Laptop");
+        place(i, ID, "right");
+        peer
+    });
+
+    // The second one chooses, and there the right side is taken.
+    takes(1);
+    place(1, &ids[0], "left");
+    two.until("the first one says that they differ", || {
+        places(0) == (json!(null), json!("right"))
+    });
+    takes(0);
+    assert_eq!(places(1).0, "left", "the button alone moves nothing");
+    place(0, &ids[1], "top");
+    agree("top", "bottom");
+
+    // Now the other way round: the first one chooses the left side, and on the second one the right side is taken. However
+    // often it is pressed, that uses up no move.
+    place(0, &ids[1], "left");
+    let differ = || places(0).0 == "left" && places(1) == (json!("bottom"), json!("right"));
+    two.until("the second one says that they differ", differ);
+    for _ in 0..10 {
+        takes(0);
+    }
+    assert!(differ());
+    takes(1);
+    agree("top", "bottom");
+    place(1, &ids[0], "top");
+    agree("bottom", "top");
+}
+
 #[test]
 fn done_right_after_the_choice_is_no_loss() {
     let two = Two::new(DaemonOptions::default(), DaemonOptions::default());
