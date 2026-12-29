@@ -69,6 +69,14 @@ static ENVIRONMENT: Mutex<()> = Mutex::new(());
 impl End {
     async fn new(role: Role, moves: &str, folder: &tempfile::TempDir) -> Self {
         let seen = folder.path().join(format!("seen-{role:?}"));
+        #[cfg(windows)]
+        {
+            // The view runs in a container, which writes into no file but this one.
+            std::fs::write(&seen, "").expect("a file");
+            let mut open = std::process::Command::new("icacls");
+            let open = open.arg(&seen).args(["/grant", "*S-1-15-2-1:F"]).output();
+            assert!(open.expect("it runs").status.success());
+        }
         Self::begin(role, moves, Some(seen), None, 1.0, json!({})).await
     }
 
