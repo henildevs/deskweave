@@ -229,6 +229,27 @@ fn where_one_may_be_lost_unseen_it_is_switched_off_and_on() {
     assert_eq!(desk.turn(800), (None, None));
 }
 
+/// Who keeps a picture so long that another one is lost, or may be. Not a desktop that gives no first picture.
+#[test]
+fn who_was_slow_counts_as_slow_for_a_minute() {
+    for (is_one_lost, is_next_lost, is_slow) in [
+        (false, false, false),
+        (true, false, true),
+        (false, true, true),
+    ] {
+        let mut desk = Desk::at_rest();
+        desk.is_next_lost = is_next_lost;
+        desk.came(false, is_one_lost, 100);
+        assert!(!desk.switch.is_slow(desk.at(100)));
+        assert_eq!(desk.turn(350).0, is_slow.then_some(false));
+        assert_eq!(desk.switch.is_slow(desk.at(60_349)), is_slow);
+        assert!(!desk.switch.is_slow(desk.at(60_350)));
+    }
+    let mut desk = Desk::new();
+    assert_eq!(desk.whole_turn(500).0.tell, OFF);
+    assert!(!desk.switch.is_slow(desk.at(501)));
+}
+
 #[test]
 fn it_waits_until_the_last_one_was_fetched() {
     let mut desk = Desk::at_rest();

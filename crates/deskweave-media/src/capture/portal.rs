@@ -221,13 +221,23 @@ impl State {
 pub struct Portal {
     shared: Arc<Shared>,
     /// The picture that was fetched last, until the next one is wanted.
-    here: Option<(Number, Picture)>,
+    here: Option<Here>,
+    /// Our own copy of it.
+    copy: Vec<u8>,
     changes: Vec<Rect>,
     /// The size of the display as programs see it.
     logical: Logical,
     /// Of the first picture. The desktop does not say when it changes.
     scale: Option<u16>,
     thread: Option<JoinHandle<()>>,
+}
+
+/// Whoever looks and is slow gets a copy, and the buffer goes back at once. Otherwise the desktop would find it in its way again
+/// and again, and each time a picture would be lost.
+enum Here {
+    Theirs(Number, Picture),
+    /// `Portal::copy`, with the size and the stride of the picture.
+    Copy(Size, usize),
 }
 
 /// The size of a display as programs see it, if the desktop says it.
@@ -278,6 +288,7 @@ impl Portal {
         Ok(Self {
             shared,
             here: None,
+            copy: Vec::new(),
             changes: Vec::new(),
             logical,
             scale: None,
@@ -289,7 +300,7 @@ impl Portal {
     pub fn want_picture(&mut self) {
         let mut state = self.shared.lock();
         self.shared.somebody_asks(&mut state);
-        if let Some((old, _)) = self.here.take() {
+        if let Some(Here::Theirs(old, _)) = self.here.take() {
             state.done.push(old);
             self.shared.wake.notify_one();
         }
@@ -325,23 +336,40 @@ impl Portal {
             self.shared.ring();
         }
         self.changes.clear();
-        if let Some(new) = state.waits.take() {
+        if let Some((number, picture)) = state.waits.take() {
             let everywhere = Rect {
                 x: 0,
                 y: 0,
-                width: new.1.size.width,
-                height: new.1.size.height,
+                width: picture.size.width,
+                height: picture.size.height,
             };
             let changes = state.changes.replace(Vec::new());
             self.changes = changes.unwrap_or_else(|| vec![everywhere]);
-            if let Some((old, _)) = self.here.replace(new) {
+            if let Some(Here::Theirs(old, _)) = self.here.take() {
                 state.done.push(old);
+            }
+            if state.switch.is_slow(Instant::now()) {
+                drop(state);
+                self.copy.clear();
+                self.copy.extend_from_slice(picture.bytes());
+                self.here = Some(Here::Copy(picture.size, picture.stride));
+                state = self.shared.lock();
+                state.done.push(number);
+            } else {
+                self.copy = Vec::new();
+                self.here = Some(Here::Theirs(number, picture));
+            }
+            if !state.done.is_empty() {
                 self.shared.wake.notify_one();
             }
         }
         drop(state);
-        let (_, picture) = self.here.as_ref().ok_or_else(|| broken("no picture yet"))?;
-        let Size { width, height } = picture.size;
+        let (size, stride, bytes) = match &self.here {
+            Some(Here::Theirs(_, picture)) => (picture.size, picture.stride, picture.bytes()),
+            Some(Here::Copy(size, stride)) => (*size, *stride, &self.copy[..]),
+            None => return Err(broken("no picture yet")),
+        };
+        let Size { width, height } = size;
         let scale = match self.scale {
             Some(scale) => scale,
             None if is_squeezed(width, height, self.logical) => {
@@ -349,7 +377,7 @@ impl Portal {
             }
             None => *self.scale.insert(scale(width, self.logical)),
         };
-        let frame = Frame::new(width, height, scale, picture.stride, picture.bytes());
+        let frame = Frame::new(width, height, scale, stride, bytes);
         Ok((
             frame.ok_or_else(|| broken("a picture that does not fit"))?,
             &self.changes,
