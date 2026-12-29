@@ -65,8 +65,11 @@ All devices, computers and phones alike, speak KDE Connect protocol version 8
   same machine), use the first free port in 1716–1764 and announce it in `tcpPort`.
 - **Connection:** TCP, identity with `targetDeviceId`, then TLS with the roles swapped as the
   spec says, then identity again inside TLS. Newline-terminated JSON packets.
-- **Pairing:** `kdeconnect.pair` with `timestamp`, rejected if more than 30 minutes off. Show
-  the spec's 8-character verification code on both sides.
+- **Pairing:** between two computers with Weave only by the number (`deskweave.number.*`, plan 23a): four digits that one
+  shows are typed on the other one, and CPace (draft-irtf-cfrg-cpace-21, ristretto255) over the TLS connection checks them
+  without sending them. The pure machine is `number.rs`, the check `cpace.rs`. Phones and older programs still pair with
+  `kdeconnect.pair` and `timestamp`, rejected if more than 30 minutes off, with the spec's 8-character code, and only the
+  command `deskweave` gives that yes. Between two that name `deskweave.number`, `pair: true` is answered with `pair: false`.
 - **Payloads** (files and large data): the spec's payload transfer on a separate TLS connection,
   ports 1739–1764.
 
@@ -126,7 +129,8 @@ From TwinDesk `SECURITY.md` and KDE Connect `core/backends/lan/lanlinkprovider.c
   a phone can ask to pair later; this is why TwinDesk's 70 s rule is not used.
 - The plain-text identity must arrive within 1 s of the TCP connection, and the encrypted
   identity within 1 s of the TLS handshake. Each is at most 8192 bytes.
-- From an unpaired device, only `kdeconnect.identity` and `kdeconnect.pair` are processed.
+- From an unpaired device, only `kdeconnect.identity`, `kdeconnect.pair` and the packets of the number are processed;
+  a line of the number has at most 512 bytes, and a longer one reaches the check with an empty body.
   Everything else is dropped and logged at `debug`; the first such packet of a link is answered with
   `pair: false`. No more than 8192 bytes of a line are kept before pairing. A longer one is dropped as it comes, up to its end, with
   the same answer, and after each piece the other links get a turn.
@@ -337,10 +341,11 @@ in says so. Where something is changed but could not be saved, the answer has a 
 | `status` | | this computer, its addresses, and what runs |
 | `shutdown` | | ends the daemon: `stopping` |
 | `watch` | [`window`] | tells of changes, see above |
-| `devices` | | `devices`, all that are paired or connected (`device_json` in `devices.rs`), and `paused` |
+| `devices` | | `devices`, all that are paired or connected (`device_json` in `devices.rs`; `ready` for those that know the number), `paused`, and `number`: `null` while the page is closed, else `shows`, `wrong`, `stopped`, `from` |
+| `number` | `do`: `open` [`show`], `close`, `show`, `new`, `aside` `id`, `type` `id` `number` | the page for the number, open for as long as the connection that opened it lives, which then has no time limit. `type` goes on a connection of its own, not on the one that holds the page, so that the end of the page ends the try; it answers when its one try is over: `paired`, or refused with `why` `wrong`, `busy`, `gone`, `closed`, `stopped` or `not_saved` |
 | `connect` | `address`, with the port | calls it: `connected`, `id` |
 | `refresh` | | looks for devices: `announced`, to how many addresses |
-| `pair` | `id`, [`confirm`], [`code`] | asks the device to pair: `pair_state`, `verification` |
+| `pair` | `id`, [`confirm`], [`code`] | asks the device to pair: `pair_state`, `verification`. Refused for one that knows the number |
 | `accept`, `reject`, `unpair` | `id`, [`code`] | `pair_state`. With the `code` that the user saw, a yes cannot count for another request that came meanwhile |
 | `ping` | `id`, [`code`] | `sent` |
 | `device` | `id`, [`label`], [`colour`] | how the user calls it, and its colour here: the device |
@@ -378,6 +383,7 @@ The milestone that first needs a library pins its exact version. These are the d
 | Area | Choice | Notes |
 |---|---|---|
 | TLS | `rustls` 0.23 + `ring`, `tokio-rustls`, `x509-cert` | Section 4.2 |
+| The number | `curve25519-dalek` 5.1.1 without its default features, with `zeroize`, and `zeroize` | Only ristretto255 for CPace; SHA-512, HMAC and the random bytes come from `ring`. Not older: RUSTSEC-2026-0620 is repaired in 5.1.0 (plan 23a) |
 | mDNS | decided in plan 02b | `mdns-sd` runs its own thread, which breaks the one-thread daemon. UDP broadcast covers discovery until then. |
 | X.509 parsing | `rustls`, `x509-cert` | Public key from what rustls checks the signature with, subject CN with `x509-cert`; for pinning and the verification code |
 | Input capture and emulation | our own everywhere: on Wayland `zbus` and `reis` for GNOME and KDE, `wayland-client` with a virtual pointer and keyboard for sway and the like (plans 04e, 04f, 04g); `x11rb` on X11; `core-graphics` on macOS; `SendInput`, raw input and hooks on Windows, through `windows-sys` (plan 19) | X11 capture is missing upstream, so it is our own, with XFixes barriers and XInput 2 (plan 04b). |

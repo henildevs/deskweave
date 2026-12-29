@@ -339,15 +339,7 @@ fn pair(a: DaemonOptions, b: DaemonOptions) -> (DaemonGuard, DaemonGuard) {
     wait_until("connected", || {
         sees(&a, &b, "connected") && sees(&b, &a, "connected")
     });
-    run(&a, &["pair", &b.device_id]);
-    wait_until("asked", || {
-        let device = b.find_device(&a.device_id).expect("device");
-        device["pair_state"] == "requested_by_peer"
-    });
-    run(&b, &["accept", &a.device_id]);
-    wait_until("paired", || {
-        sees(&a, &b, "paired") && sees(&b, &a, "paired")
-    });
+    common::pair_by_number(&a, &b);
     b.choose("allow", &a.device_id, &["be-controlled"]);
     a.choose("allow", &b.device_id, &["control"]);
     connect_again(&a, &b);

@@ -9,6 +9,7 @@ mod files;
 pub mod kvm;
 #[cfg(feature = "notifications")]
 mod notifications;
+mod number;
 #[cfg(feature = "screen")]
 pub mod screen;
 mod settings;
@@ -136,9 +137,11 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> Response {
         "status" => Ok(status(&app)),
         "shutdown" => Ok(json!({ "stopping": true })),
         "devices" => {
-            let devices = app.link_ctx.registry.borrow().list_devices_json();
+            let registry = app.link_ctx.registry.borrow();
+            let devices = registry.list_devices_json();
             let paused = app.features.is_paused();
-            Ok(json!({ "devices": devices, "paused": paused }))
+            let number = registry.number.view();
+            Ok(json!({ "devices": devices, "paused": paused, "number": number }))
         }
         "connect" => connect_command(req, &app).await,
         "device" => device_command(req, &app).await,
@@ -154,6 +157,7 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> Response {
         #[cfg(feature = "icon")]
         "front" => front_command(req, &app),
         "ping" => ping_command(req, &app),
+        "number" => number::number_command(req, &app).await,
         "allow" | "deny" => choice_command(req, &app, req.cmd == "allow").await,
         "features" => Ok(app.features.list(&app.link_ctx.registry.borrow().trust)),
         "settings" => settings_command(req, &app).await,
@@ -195,14 +199,17 @@ pub async fn handle_connection(stream: UnixStream, app: Rc<AppState>, shutdown: 
     #[cfg(windows)]
     let (read_half, mut write_half) = tokio::io::split(stream);
     let mut reader = BufReader::new(read_half);
+    // The page for the number, while this connection holds it open. Then it may be silent.
+    let mut held = None;
 
     loop {
-        let line = match tokio::time::timeout(
-            IDLE_TIMEOUT,
-            read_line_limited(&mut reader, &mut Vec::new(), ipc::MAX_LINE),
-        )
-        .await
-        {
+        let mut line = Vec::new();
+        let read = read_line_limited(&mut reader, &mut line, ipc::MAX_LINE);
+        let read = match held {
+            Some(_) => Ok(read.await),
+            None => tokio::time::timeout(IDLE_TIMEOUT, read).await,
+        };
+        let line = match read {
             Ok(Ok(ReadLine::Line(line))) => line,
             Ok(Ok(ReadLine::TooLarge)) => {
                 let resp = ipc::err(0, ErrorCode::TooLarge, "request line too large");
@@ -262,7 +269,16 @@ pub async fn handle_connection(stream: UnixStream, app: Rc<AppState>, shutdown: 
             continue;
         }
 
-        let resp = handle_command(&req, Rc::clone(&app)).await;
+        let is_held = req.cmd == "number"
+            && matches!(
+                req.args.get("do").and_then(Value::as_str),
+                Some("open" | "close")
+            );
+        let resp = if is_held {
+            ipc::ok(req.id, number::hold(&req, &app, &mut held))
+        } else {
+            handle_command(&req, Rc::clone(&app)).await
+        };
 
         if write_half.write_all(&ipc::encode(&resp)).await.is_err()
             || write_half.flush().await.is_err()

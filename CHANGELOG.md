@@ -2,6 +2,17 @@
 
 ## Next
 
+**Connecting two computers with a number**
+
+- Two computers with Weave now pair with a number of four digits: one shows it, and you type it on the other. That is both the
+  question and the yes. The number never goes over the network: a check (CPace) tells both sides only whether it was the
+  same, so somebody in between learns nothing from it. For now this is in the command: `deskweave number` on both computers;
+  the pages in the app come next.
+- After three wrong numbers no number is shown until you ask for a new one, and then for 10 minutes each new one is good for
+  one try only.
+- Between two computers with Weave the old way with an 8-character code is closed. Phones and older programs still pair that
+  way, with `deskweave accept <code>`.
+
 **When a computer comes back**
 
 - A computer that comes only for a moment again and again, for example a laptop with its lid closed, is announced only the first time. After such a short

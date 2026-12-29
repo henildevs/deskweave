@@ -16,6 +16,8 @@ const ALLOWED: &[&str] = &[
     "x509-cert",
     "socket2",
     "ring",
+    "curve25519-dalek",
+    "zeroize",
     "if-addrs",
     "simple-dns",
     "libc",

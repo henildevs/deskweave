@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use common::peer::{RawLinkPeer, make_cert_with_cn, raw_server_cfg, write_trusted};
 use common::{DaemonGuard, DaemonOptions, capabilities, wait_until};
+use deskweave::number;
 use deskweave::packet::{self, Packet};
 use deskweave_core::ipc::ErrorCode;
 use serde_json::{Value, json};
@@ -46,7 +47,7 @@ fn fails(d: &DaemonGuard, verb: &str, args: Value) -> (ErrorCode, String) {
 fn lists(identity: &Packet) -> (Vec<String>, Vec<String>) {
     let list = |name| {
         let mut all = identity.body_string_list(name);
-        for always in [packet::TYPE_PING, packet::TYPE_COLOUR] {
+        for always in [packet::TYPE_PING, packet::TYPE_COLOUR, number::CAPABILITY] {
             assert!(all.contains(&always.to_owned()));
             all.retain(|t| t != always);
         }
@@ -581,15 +582,8 @@ fn a_computer_that_hears_no_announcement_gets_its_link_back() {
         ..DaemonOptions::default()
     });
     open.wait_for_link(&closed.device_id);
-    assert!(open.run_cli(&["pair", &closed.device_id]).status.success());
-    let paired = |d: &DaemonGuard, id: &str| d.find_device(id).expect("it")["paired"] == true;
-    wait_until("the request", || {
-        let request = closed.find_device(&open.device_id).expect("it");
-        request["pair_state"] == "requested_by_peer"
-    });
-    let accept = closed.run_cli(&["accept", &open.device_id]);
-    assert!(accept.status.success(), "{accept:?}");
-    wait_until("both are paired", || paired(&open, &closed.device_id));
+    closed.wait_for_link(&open.device_id);
+    common::pair_by_number(&open, &closed);
 
     let is_linked = || open.find_device(&closed.device_id).expect("it")["connected"] == true;
     choose(&open, "allow", &closed.device_id, &["files"]);

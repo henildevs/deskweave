@@ -562,10 +562,10 @@ fn lists(peer: &RawLinkPeer) -> [Vec<String>; 2] {
 #[test]
 fn a_pause_wins_over_everything_and_forgets_nothing() {
     let only_ping = [
-        ["kdeconnect.ping", "deskweave.colour"]
+        ["kdeconnect.ping", "deskweave.colour", "deskweave.number"]
             .map(str::to_owned)
             .to_vec(),
-        ["kdeconnect.ping", "deskweave.colour"]
+        ["kdeconnect.ping", "deskweave.colour", "deskweave.number"]
             .map(str::to_owned)
             .to_vec(),
     ];

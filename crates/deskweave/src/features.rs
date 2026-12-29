@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use crate::identity::Config;
 use crate::json::json;
+use crate::number;
 use crate::packet;
 use crate::trust::{TrustStore, TrustedDevice};
 
@@ -573,14 +574,14 @@ impl Features {
         (on.collect(), config)
     }
 
-    /// The packet types that we list for a device: only ping and the colour, and what a paired one may use. KDE
+    /// The packet types that we list for a device: ping, the colour and the number, and what a paired one may use. KDE
     /// Connect ignores empty lists, so ping is always there. The lists are read only when a link starts, so
     /// a device needs the colour in them before it is paired. It is told only to a paired one.
     pub fn capabilities(&self, device: Option<&TrustedDevice>) -> packet::Capabilities {
         let is_allowed = |f: &&Feature| device.is_some_and(|device| self.allows(device, f.id));
         let types = |list: fn(&Feature) -> &'static [&'static str]| {
             let allowed = FEATURES.iter().filter(is_allowed);
-            let mut types = vec![packet::TYPE_PING, packet::TYPE_COLOUR];
+            let mut types = vec![packet::TYPE_PING, packet::TYPE_COLOUR, number::CAPABILITY];
             for new in allowed.flat_map(list) {
                 // Two features may send the same.
                 if !types.contains(new) {
@@ -839,7 +840,7 @@ mod tests {
         assert!(!config.clipboard.images && !config.kvm.send && !config.notifications.receive);
         // What is in no feature never passes, and the list for each has only its own types.
         assert!(!f.may_receive(b, "kdeconnect.runcommand") && !f.may_send(b, "kdeconnect.sms"));
-        let always = [packet::TYPE_PING, packet::TYPE_COLOUR];
+        let always = [packet::TYPE_PING, packet::TYPE_COLOUR, number::CAPABILITY];
         let (folder, saved) = (packet::TYPE_FOLDER, packet::TYPE_SAVED);
         let own = [
             share,
@@ -1072,7 +1073,7 @@ mod tests {
         let all: Vec<&str> = FEATURES.iter().map(|f| f.id).collect();
         let device = device("a", &all);
         let none = Features::new(Config::default(), Policy::AllOff).capabilities(Some(&device));
-        let always = ["kdeconnect.ping", "deskweave.colour"];
+        let always = ["kdeconnect.ping", "deskweave.colour", "deskweave.number"];
         assert_eq!(none.incoming, always);
         assert_eq!(none.outgoing, always);
 

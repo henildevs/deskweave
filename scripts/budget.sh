@@ -48,12 +48,14 @@ if [[ "$OS" == "Linux" ]]; then
   MAX_RSS_KIB=7168
   MAX_ANON_KIB=768
   if [[ -n "$KIND" ]]; then
-    MAX_DAEMON_BYTES=2117632
+    # 2117632 until plan 23a: the number is checked with a PAKE, which needs the arithmetic of a curve.
+    MAX_DAEMON_BYTES=2150400
     MAX_RSS_KIB=4608
     MAX_ANON_KIB=384
   fi
 elif [[ "$OS" == "Darwin" ]]; then
-  MAX_DAEMON_BYTES=2617344
+  # 2617344 until plan 23a, for the same reason.
+  MAX_DAEMON_BYTES=2650112
   MAX_RSS_KIB=6144
   # The icon in the menu bar needs the part of macOS for menus: 4.5 to 5 MB of its own (footprint), the rest is shared.
   MAX_ICON_BYTES=360448
@@ -300,9 +302,14 @@ if [[ -z "$KIND" ]]; then
     kvm_id="$(its kvm device)"
     driving_id="$(its driving device)"
     cli driving connect "127.0.0.1:${port}" >/dev/null
-    wait_for "the link" cli driving pair "$kvm_id"
-    wait_for "the pairing request" cli kvm accept "$driving_id"
-    wait_for "the pairing" cli driving allow "$kvm_id" control
+    # `driving` shows the number while this runs, and `kvm` types it.
+    cli driving number show > "${TMP}/number" 2>&1 &
+    shows=$!
+    number_of() { sed -n 's/^number \([0-9]\{4\}\)$/\1/p' "${TMP}/number" | head -1 | grep .; }
+    wait_for "the number" number_of
+    wait_for "the pairing" cli kvm number "$driving_id" "$(number_of)"
+    kill "$shows" 2>/dev/null || true
+    wait_for "the pairing there" cli driving allow "$kvm_id" control
     cli kvm allow "$driving_id" be-controlled >/dev/null
     sleep 1  # each change ends the link, and a second one within 0.5 s is refused
     cli driving connect "127.0.0.1:${port}" >/dev/null

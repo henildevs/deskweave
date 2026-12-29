@@ -13,6 +13,7 @@ pub mod changes;
 pub mod clipboard;
 pub mod colour;
 mod control;
+pub mod cpace;
 pub mod daemon;
 #[cfg(all(
     target_os = "linux",
@@ -85,6 +86,7 @@ pub mod netif;
 pub mod netwatch;
 #[cfg(feature = "notifications")]
 pub mod notify;
+pub mod number;
 pub mod packet;
 pub mod pairing;
 #[cfg(any(feature = "clipboard", feature = "files", feature = "notifications"))]

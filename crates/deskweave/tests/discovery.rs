@@ -78,16 +78,7 @@ fn a_taken_port_only_makes_the_search_deaf() {
     assert!(a.run_cli(&["refresh"]).status.success());
     a.wait_for_link(&b.device_id);
     b.wait_for_link(&a.device_id);
-    assert!(a.run_cli(&["pair", &b.device_id]).status.success());
-    let state =
-        |d: &DaemonGuard, id: &str| d.find_device(id).expect("listed")["pair_state"].clone();
-    wait_until("B is asked", || {
-        state(&b, &a.device_id) == "requested_by_peer"
-    });
-    assert!(b.run_cli(&["accept", &a.device_id]).status.success());
-    wait_until("they are paired", || {
-        state(&a, &b.device_id) == "paired" && state(&b, &a.device_id) == "paired"
-    });
+    common::pair_by_number(&a, &b);
 
     // The next start hears again. Who wants the port for itself after that does not get it.
     drop(other_program);
