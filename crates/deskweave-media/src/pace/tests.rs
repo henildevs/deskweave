@@ -28,6 +28,12 @@ impl Net {
         self
     }
 
+    /// The rule for the way lets a bit more out than fits.
+    fn takes(&self, now: Duration) -> usize {
+        let (rate, way) = self.at(now);
+        (rate * (way + 20 * MS).as_secs_f64()) as usize
+    }
+
     fn at(&self, now: Duration) -> (f64, Duration) {
         let last = self.is.iter().rfind(|(from, _, _)| *from <= now);
         last.map(|(_, rate, way)| (*rate, *way))
@@ -48,13 +54,15 @@ struct Seen {
     lags: Vec<Duration>,
     /// The rate after each change, in Mbit/s.
     rates: Vec<f64>,
+    /// How long each picture had to wait for room after its beginning.
+    held: Vec<Duration>,
 }
 
 /// `changes`: when, and how many bytes it takes to show it. What changes while nothing may go out is joined, as a
 /// screen does, up to `whole`, a new picture of everything.
 fn run(net: &Net, changes: &[(Duration, usize)], whole: usize) -> Seen {
     let start = Instant::now();
-    let mut pace = Pace::new(start, net.at(Duration::ZERO).1);
+    let mut pace = Pace::new(start, net.takes(Duration::ZERO));
     let mut events = BinaryHeap::new();
     for (n, (at, _)) in changes.iter().enumerate() {
         events.push(Reverse((*at, Event::Changed(n))));
@@ -62,14 +70,19 @@ fn run(net: &Net, changes: &[(Duration, usize)], whole: usize) -> Seen {
     let mut seen = Seen {
         lags: vec![Duration::ZERO; changes.len()],
         rates: vec![0.0; changes.len()],
+        held: Vec::new(),
     };
     let (mut waiting, mut unsent) = (Vec::new(), 0);
     let (mut part, mut picture, mut free) = (0, 0, Duration::ZERO);
+    let mut stands = Duration::ZERO;
     let mut inside: Vec<Vec<usize>> = vec![Vec::new()];
     while let Some(Reverse((now, event))) = events.pop() {
         match event {
             Event::Changed(n) => waiting.push(n),
-            Event::Got(number) => pace.got(start + now, number).expect("it was sent"),
+            Event::Got(number) => {
+                pace.network_takes(net.takes(now));
+                pace.got(start + now, number).expect("it was sent");
+            }
             Event::Drawn(number) => pace.drawn(number).expect("it was sent"),
             Event::Arrived(number) => {
                 for n in &inside[number as usize] {
@@ -89,7 +102,11 @@ fn run(net: &Net, changes: &[(Duration, usize)], whole: usize) -> Seen {
                 unsent = waiting.iter().map(|n| changes[*n].1).sum();
                 unsent = unsent.min(whole);
                 inside.push(std::mem::take(&mut waiting));
+                seen.held.push(Duration::ZERO);
+                stands = now;
             }
+            *seen.held.last_mut().expect("a picture") += now - stands;
+            stands = now;
             part += 1;
             let bytes = unsent.min(room);
             unsent -= bytes;
@@ -131,6 +148,26 @@ const WHOLE: usize = 350_000;
 
 fn worst(lags: &[Duration]) -> Duration {
     lags.iter().copied().max().expect("some")
+}
+
+/// A film of 1.2 MB a picture. At 50 Mbit/s it goes at half size, at 100 all of it stays exact. If this fails, `most` and
+/// `GOOD_TIME` do not fit together any more.
+#[test]
+fn a_film_is_held_up_at_50_mbit_and_not_at_100() {
+    const FILM: usize = 1_200_000;
+    let second = Duration::from_secs(1);
+    let held = |mbit, gap: Duration| {
+        let before = (0..60).map(|n| (50 * MS * n, 100_000));
+        let changes: Vec<_> = before
+            .chain((0..40).map(|n| (4 * second + gap * n, FILM)))
+            .collect();
+        let seen = run(&Net::new(mbit, 10 * MS), &changes, FILM);
+        seen.held[seen.held.len() - 6..].to_vec()
+    };
+    let slow = held(50.0, second);
+    assert!(slow.iter().all(|held| *held > GOOD_TIME), "{slow:?}");
+    let good = held(100.0, 30 * MS);
+    assert!(good.iter().all(|held| *held < GOOD_TIME), "{good:?}");
 }
 
 #[test]
@@ -189,7 +226,6 @@ fn ten_times_less_room_is_noticed_within_a_second() {
     assert!(worst(&between(14, 20)) < 150 * MS, "{:?}", between(14, 20));
 }
 
-/// For up to 3 s the way counts as shorter than it is, so less goes out than could, and the rate falls with it.
 #[test]
 fn a_way_ten_times_longer_holds_nothing_up_for_a_second() {
     let second = Duration::from_secs(1);
@@ -207,7 +243,7 @@ fn a_way_ten_times_longer_holds_nothing_up_for_a_second() {
 fn a_way_that_is_always_full_does_not_seem_longer() {
     let changes: Vec<_> = scrolling(0, 60_000).collect();
     let seen = run(&Net::new(10.0, 5 * MS), &changes, WHOLE);
-    // Two pictures of 380 KB need 610 ms, and what waits in the way before them up to 175 and one part.
+    // Two pictures of 380 KB need 610 ms, and what waits in the way before them up to 160 and one part.
     let slowest = worst(&seen.lags);
     assert!(slowest < 840 * MS, "{slowest:?}");
 }
@@ -225,21 +261,36 @@ fn losses_in_bursts_do_not_stop_it() {
 
 fn new() -> (Instant, Pace) {
     let now = Instant::now();
-    (now, Pace::new(now, 5 * MS))
+    (now, Pace::new(now, 12_500))
 }
 
 #[test]
 fn it_begins_with_twenty_mbit() {
     let (now, mut pace) = new();
-    // 25 ms at 20 Mbit/s, and 5 + 150 ms under way.
+    // 25 ms at 20 Mbit/s, and twice as much under way as the network takes.
     assert_eq!(pace.room(now), Some(62_500));
-    assert_eq!(pace.most(), 387_500);
-    pace.sent(now, 1, 1, 387_499, false);
+    assert_eq!(pace.most(), 25_000);
+    pace.sent(now, 1, 1, 24_999, false);
     assert_eq!(pace.room(now), Some(62_500));
     pace.sent(now, 2, 1, 1, false);
     assert_eq!(pace.room(now), None);
     assert_eq!(pace.got(now + 5 * MS, 1), Ok(()));
     assert!(pace.room(now).is_some());
+}
+
+/// Only a way that was empty shows how long it is, also while there is always more to send.
+#[test]
+fn after_two_seconds_the_way_runs_empty_once() {
+    let (start, mut pace) = new();
+    pace.sent(start, 1, 1, 10_000, false);
+    let before = start + EMPTY_AFTER - MS;
+    pace.sent(before, 2, 1, 10_000, false);
+    assert_eq!(pace.got(before, 1), Ok(()));
+    assert!(pace.room(before).is_some());
+    let after = start + EMPTY_AFTER;
+    assert_eq!(pace.room(after), None);
+    assert_eq!(pace.got(after, 2), Ok(()));
+    assert!(pace.room(after).is_some());
 }
 
 #[test]
@@ -254,7 +305,6 @@ fn one_part_may_always_be_under_way() {
         assert_eq!(pace.drawn(number), Ok(()));
     }
     assert_eq!(pace.rate, LOWEST_RATE);
-    assert_eq!(pace.way(), LONGEST_WAY);
 }
 
 #[test]
