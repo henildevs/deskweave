@@ -697,8 +697,8 @@ impl Windows {
         self.changes.clear();
         self.handed_out.clear();
         let _ = self.film.session.Close();
-        // Windows gives no program two of them.
-        self.film.bell = None;
+        // Windows gives no program two of them. Another display has to earn the trust anew.
+        (self.film.bell, self.is_steady) = (None, false);
         let mut end = End::Gone;
         for pause in LOOK_AGAIN {
             sleep(pause);

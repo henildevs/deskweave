@@ -419,6 +419,8 @@ fn every_change_arrives_exactly() {
     let way = way(&screen);
     assert!(large < 30, "{large} of 60 times nearly everything: {way}");
     assert!(!screen.all, "it began anew without a reason");
+    screen.start_again(None).expect("it begins anew");
+    assert!(!screen.is_steady, "that is for this display only");
 }
 
 /// Older Windows sends a picture 50 times a second. Newer Windows does it here only because a spot is drawn again and again,
@@ -462,26 +464,26 @@ impl Drop for Beat {
     }
 }
 
-/// Waits until the bell is trusted. With `DESKWEAVE_TEST_BELL` it is at once, and pictures come as if by themselves.
+/// Waits until the bell is trusted. With `DESKWEAVE_TEST_BELL` it says at once that it can be, and pictures come as if by
+/// themselves.
 fn trust(screen: &mut Windows, canvas: &Canvas) -> Option<Beat> {
     screen.film.bell.as_ref()?;
-    if !is_older(screen) {
-        screen.is_steady = true;
-        return Some(Beat::new(canvas));
-    }
+    let beat = (!is_older(screen)).then(|| Beat::new(canvas));
     let begin = Instant::now();
     while !screen.is_steady {
         assert!(begin.elapsed() < ms(8000), "{}", way(screen));
+        if beat.is_some()
+            && let Some(bell) = &mut screen.film.bell
+        {
+            bell.is_steady = true;
+        }
         if screen.news().expect("news").picture {
             screen.grab().expect("a picture");
         }
         screen.wait(Some(ms(300)));
     }
-    println!(
-        "pictures come by themselves, known after {:?}",
-        begin.elapsed()
-    );
-    None
+    println!("the bell is trusted after {:?}", begin.elapsed());
+    beat
 }
 
 /// For whoever reads why a test failed.

@@ -103,7 +103,9 @@ fn known_after(pictures: impl Fn(u64) -> bool, reports: impl Fn(u64) -> bool) ->
     let (mut bell, begin) = (bell(), Instant::now());
     bell.since = begin;
     (0..60_000).find(|at| {
-        bell.more -= i64::from(reports(*at));
+        if reports(*at) {
+            bell.report_came(1);
+        }
         if pictures(*at) {
             bell.picture_came(begin + Duration::from_millis(*at));
         }
@@ -119,9 +121,14 @@ fn it_knows_who_sends_pictures_by_itself() {
     let cursor = known_after(by_itself, |at| at % 530 == 5).expect("a cursor blinks");
     let types = known_after(by_itself, |at| at % 90 == 5).expect("somebody types");
     assert!(
-        rest < 700 && cursor < 800 && types < 1000,
+        rest < 700 && cursor < 800 && types < 1500,
         "{rest}, {cursor}, {types} ms"
     );
+    // A few without a report are no proof, however long it goes on.
+    assert_eq!(known_after(|at| at.is_multiple_of(100), |_| false), None);
+    // A pointer that the graphics card draws: two pictures for each report.
+    let pointer = |at: u64| at.is_multiple_of(25);
+    assert_eq!(known_after(pointer, |at| at.is_multiple_of(50)), None);
     // One for each change, at once, and the report of it comes late.
     for each in [16, 21, 90, 530] {
         for late in [0, 5, 50, 300, 450] {

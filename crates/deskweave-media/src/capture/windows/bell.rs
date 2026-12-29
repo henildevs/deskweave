@@ -21,7 +21,7 @@ use windows::Win32::Graphics::Gdi::HMONITOR;
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::core::Interface;
 
-use super::{Answer, MANY, not_ours};
+use super::{Answer, BUFFERS, MANY, not_ours};
 
 /// The time of a picture that has a change can be up to 20 ms before the one of the change (measured). A picture with a later
 /// time always had it, in 399 changes: the reserve is for other graphics cards. In units of 100 ns, as Windows gives the time
@@ -30,7 +30,8 @@ const NEAR: i64 = 500_000;
 /// What it says can come later than the picture. That does no harm where Windows sends the next one by itself, 20 ms later.
 /// Else the change would be missing until the next one. So it is trusted only when there were so many more pictures than
 /// reports within `COUNTS`. Reports that come late do not look like that: they would have to be half a second late, at 60
-/// changes a second.
+/// changes a second. On a faster display it is less. No machine of CI sends pictures by itself: whoever changes this rule tries
+/// it on Windows Server 2022 by hand.
 const STEADY: i64 = 30;
 const COUNTS: Duration = Duration::from_secs(2);
 /// After more reports in a row than this that name more than a quarter of the display it goes: then it saves nothing, and
@@ -53,7 +54,7 @@ pub struct Bell {
     deaf_until: Option<i64>,
     /// How many reports in a row named much.
     pub large: u32,
-    /// Windows sends pictures by itself, so nothing can stay missing.
+    /// Windows sends pictures by itself. While it goes on nothing can stay missing.
     pub is_steady: bool,
     /// How many more pictures than reports came, and since when.
     more: i64,
@@ -172,6 +173,12 @@ impl Bell {
         self.pick(picture)
     }
 
+    /// Several moves of a pointer are one report without a frame, and a slow turn of ours finds as many pictures for it as can
+    /// wait.
+    fn report_came(&mut self, frames: u32) {
+        self.more -= i64::from(frames.max(BUFFERS as u32));
+    }
+
     fn picture_came(&mut self, at: Instant) {
         if at.duration_since(self.since) > COUNTS {
             (self.more, self.since) = (0, at);
@@ -242,7 +249,7 @@ impl Bell {
         if (news.TotalMetadataBufferSize).max(news.PointerShapeBufferSize) > MOST {
             return Err(not_ours());
         }
-        self.more -= i64::from(news.AccumulatedFrames.max(1));
+        self.report_came(news.AccumulatedFrames);
         if news.LastPresentTime != 0 {
             let bytes = news.TotalMetadataBufferSize;
             let mut moved = vec![
