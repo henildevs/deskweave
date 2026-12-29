@@ -200,6 +200,15 @@ impl End {
         timeout(limit, gone).await.expect("it ends by itself");
     }
 
+    /// The made-up screen looks how long this file is.
+    fn ends_the_film(&self) {
+        let file = std::fs::File::options()
+            .write(true)
+            .open(self.seen.as_ref().expect("a file"));
+        file.and_then(|file| file.set_len(1024 * 1024))
+            .expect("it is longer");
+    }
+
     /// What the view has written, one word or two for each line.
     fn seen(&self) -> Vec<String> {
         let file = std::fs::read_to_string(self.seen.as_ref().expect("a view"));
@@ -554,15 +563,20 @@ async fn a_film_on_a_slow_way_is_soft_until_it_stops() {
     let net = Net::between(show.port, view.port, Some(5_000_000 / 8));
     introduce(&mut show, &mut view, net.port).await;
     are_connected(&mut show, &mut view).await;
+    // It ends only now, so a slow test machine has the time that it needs.
+    view.sees("a soft film", 60 * SECOND, |seen| {
+        let is_soft = |line: &String| soft(line).is_some_and(|soft| soft > 100);
+        seen.iter().any(is_soft) && seen.iter().any(|line| line == "Slow")
+    })
+    .await;
+    show.ends_the_film();
     // The word can come a moment before the last tile.
-    view.sees("a sharp end", 30 * SECOND, |seen| {
+    view.sees("a sharp end", 60 * SECOND, |seen| {
         let last = seen.iter().rev().find_map(|line| soft(line));
         last == Some(0) && seen.iter().any(|line| line == "Sharp")
     })
     .await;
     let seen = view.seen();
-    let pictures: Vec<_> = seen.iter().filter_map(|line| soft(line)).collect();
-    assert!(pictures.iter().any(|soft| *soft > 100), "{seen:?}");
     assert_eq!(seen.iter().filter(|line| *line == "Slow").count(), 1);
     show.tell(&ToMedia::Stop).await;
     show.is_gone_within(SECOND).await;
