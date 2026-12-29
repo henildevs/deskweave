@@ -159,6 +159,7 @@ From TwinDesk `SECURITY.md` and KDE Connect `core/backends/lan/lanlinkprovider.c
   Steps of the mouse over UDP (4.5) have neither this limit nor an age: what the system kept of them is done, however late.
 - At most four copied pictures are offered at a time. A fifth device waits for a place, unless something newer is copied.
 - From a paired device, at most 30 new colours in 60 s count (`deskweave.colour`), also over several links. Each may be a write to the disk.
+  The same number counts for the setup packets (`deskweave.setup.*`).
 
 ### 4.5 Fast input lane (computer to computer)
 
@@ -351,9 +352,10 @@ in says so. Where something is changed but could not be saved, the answer has a 
 | `device` | `id`, [`label`], [`colour`] | how the user calls it, and its colour here: the device |
 | `allow`, `deny` | `id`, `features`: a list of words | what this device may use: the device, and `notThere`, what it does not allow itself yet |
 | `features` | | all features, and which device may use them (`list` in `features.rs`) |
+| `setup` | `id`, `do`: `take`, `choose` (`things`, `way`), `page` (`page`), `ask`, `done` | for 10 minutes after a pairing by the number: chooses for both computers. `ask`: the page before the question of the system was read. Refused with `over` or `not_here`. The answer is the `setup` that each device has in `devices` |
 | `feature` | `id`, `on` | turns a global feature on or off, or takes another one from every device: as `features` |
 | `pause` | `on` | `paused` |
-| `settings` | nothing or one of `name`, `colour`, `look`, `folder`, `icon`, `startAtLogin` | all settings (`control/settings.rs`) |
+| `settings` | nothing or one of `name`, `colour`, `look`, `folder`, `icon`, `startAtLogin`, `loginAsked` (only `true`) | all settings (`control/settings.rs`) |
 | `clipboard` | [`sendConcealed`], [`show`] | the state of the clipboard, and with `show` its `text` |
 | `clipboard-picture` | | `last`, `bytes`, and then the picture, see above |
 | `kvm` | nothing or one of `place` (`device`, `edge`), `unplace`, `places` | who drives whom, and where the computers stand (`control/kvm.rs`) |
@@ -363,6 +365,19 @@ in says so. Where something is changed but could not be saved, the answer has a 
 | `front` | `on` | whether the app is in front. Then no pop-up says what became of files |
 | `notifications` | nothing or one of `peek`, `dismiss`, `action`, `reply` | the list (`status` in `notify/mod.rs`) |
 | `screen` | nothing or `do`: `ask` (`id`, `scale`, `dark`, `words`), `shown`, `once`, `always`, `no`, `close` (each with `id` and `number`; `close` ends what this computer sees), `stop` (`id`: that one sees this screen no longer), or `forget` (`id`) | who sees this screen, or whose screen this computer sees (`ScreenStatus` in `deskweave-core/src/ipc.rs`). Only with the feature `screen`, and only the app uses it |
+
+**`setup` in `devices`** is null, or how it stands with choosing for both, all seen from the computer that answers:
+
+| Field | What |
+|---|---|
+| `asks_here` | this computer chooses |
+| `page` | the page that the one that chooses shows |
+| `on`, `way` | what is on at both, and which way: `to` is from here to there |
+| `locked`, `cannot` | what one of the two may not, or is not able to do. `place` in `locked`: where the other one stands cannot be chosen here |
+| `here`, `there` | `asks`: null, or the question of the system that is next; `desktop`; `refused` |
+| `seconds` | what is left of the 10 minutes |
+| `waits` | the last choice is not done at both yet. A question of the system is no reason for that. Offer "Done" only when it is false; `setup` with `done` before that ends it as soon as the choice is done. If the other computer chooses anew before that, `setup` comes back with `ended` `done` |
+| `ended` | null, `done`, `over` or `changed`. It stays until `setup` with `done` here, so that the app can show it also later |
 
 ## 7. Files and folders
 

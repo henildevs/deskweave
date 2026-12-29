@@ -1045,6 +1045,63 @@ fn what_is_missing_of_two_jobs_stays_when_one_goes_on() {
     assert_eq!(desktop.closed(), [0; 0]);
 }
 
+/// The other computer chooses for both, right after the number.
+#[test]
+#[cfg(feature = "files")]
+fn what_the_other_computer_shares_is_told_and_change_opens_the_app() {
+    let desktop = Desktop::start(PLASMA);
+    let (daemon, log) = with_window(&desktop);
+    let other = DaemonGuard::start(DaemonOptions {
+        device_name: Some("Studio".to_owned()),
+        ..DaemonOptions::default()
+    });
+    let address = format!("127.0.0.1:{}", daemon.tcp_port);
+    let link = || {
+        let device = other.find_device(&daemon.device_id);
+        let is_linked = device.is_some_and(|d| d["connected"] == true);
+        if !is_linked {
+            other.run_cli(&["connect", &address]);
+        }
+        is_linked
+    };
+    wait_until("a link", link);
+    common::pair_by_number(&other, &daemon);
+    let setup = |what: &str, more: serde_json::Value| {
+        let mut args = more;
+        (args["id"], args["do"]) = (json!(daemon.device_id), json!(what));
+        call(&other, "setup", args)
+    };
+    let shares = |things: serde_json::Value| {
+        link();
+        setup("choose", json!({ "things": things, "way": "both" }));
+        wait_until("both have it", || {
+            link();
+            other.find_device(&daemon.device_id).expect("paired")["setup"]["on"] == things
+        });
+    };
+    wait_until("it chooses", || {
+        link();
+        setup("take", json!({}))["setup"]["asks_here"] == true
+    });
+    shares(json!(["files"]));
+    let shown = desktop.wait_for(1);
+    let say = (&*shown.title, &*shown.body);
+    assert_eq!(say, ("“Studio” is connected", "Both share: files."));
+    assert_eq!(shown.actions, ["look", "Change"]);
+    let starts = || fs::read_to_string(&log).unwrap_or_default().lines().count();
+    wait_until("the app", || {
+        desktop.press(shown.id, "look");
+        starts() == 1
+    });
+    // It is in front and shows that itself.
+    let _window = Watcher::start(&daemon, json!({ "window": true }));
+    call(&daemon, "front", json!({ "on": true }));
+    shares(json!([]));
+    shares(json!(["files"]));
+    thread::sleep(TURN);
+    assert_eq!(titles(&desktop).len(), 1);
+}
+
 /// The app says it itself then.
 #[test]
 #[cfg(feature = "files")]

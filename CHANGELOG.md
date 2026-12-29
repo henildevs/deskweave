@@ -12,6 +12,8 @@
   one try only.
 - Between two computers with Weave the old way with an 8-character code is closed. Phones and older programs still pair that
   way, with `deskweave accept <code>`.
+- Right after two computers were connected with the number, one of them can choose for both what they share. It works for 10
+  minutes. Your desktop or your Mac asks its own questions only when you go on from the page about them. The pages in the app come next.
 
 **When a computer comes back**
 

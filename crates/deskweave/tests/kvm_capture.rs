@@ -694,6 +694,20 @@ fn capture_4_the_emergency_chord() {
         return;
     }
     let desk = Desk::new();
+    // Another one was just paired by the number, and does not control or share anything yet.
+    let other = DaemonGuard::start(DaemonOptions::default());
+    let address = format!("127.0.0.1:{}", desk.driver.tcp_port);
+    assert!(other.run_cli(&["connect", &address]).status.success());
+    common::pair_by_number(&desk.driver, &other);
+    let ended = || {
+        let device = desk.driver.find_device(&other.device_id).expect("paired");
+        device["setup"]["ended"].clone()
+    };
+    wait_until("it may choose", || {
+        let device = desk.driver.find_device(&other.device_id).expect("paired");
+        device["setup"].is_object()
+    });
+    assert_eq!(ended(), Value::Null);
     desk.drive();
     let chord = [KEY_CTRL, KEY_ALT, KEY_SUPER, KEY_ESC];
     for code in &chord[..3] {
@@ -711,6 +725,7 @@ fn capture_4_the_emergency_chord() {
     wait_until("it is saved", || {
         desk.driver.saved_choice(&desk.driven.device_id) == json!([])
     });
+    assert_eq!(ended(), "changed", "no computer turns it on again");
     let place = &status(&desk.driver)["neighbours"]["right"];
     assert_eq!(*place, desk.driven.device_id, "it is kept");
     let help = format!("deskweave allow {} control", desk.driven.device_id);

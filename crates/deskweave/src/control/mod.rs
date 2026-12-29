@@ -34,6 +34,7 @@ use crate::features::{self, Reason, Refusal};
 use crate::json::json;
 use crate::link::{ReadLine, read_line_limited};
 use crate::memory::release_memory;
+use crate::setup::setup_command;
 #[cfg(feature = "clipboard")]
 use clipboard::{clipboard_command, send_picture};
 use devices::{
@@ -159,6 +160,7 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> Response {
         "ping" => ping_command(req, &app),
         "number" => number::number_command(req, &app).await,
         "allow" | "deny" => choice_command(req, &app, req.cmd == "allow").await,
+        "setup" => setup_command(req, &app).await,
         "features" => Ok(app.features.list(&app.link_ctx.registry.borrow().trust)),
         "settings" => settings_command(req, &app).await,
         "pause" => pause_command(req, &app).await,

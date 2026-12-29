@@ -139,6 +139,8 @@ pub struct Config {
     pub mdns: bool,
     pub icon: bool,
     pub arrivals: bool,
+    /// Somebody was asked, or has decided, whether Weave starts at login.
+    pub login_asked: bool,
     pub clipboard: ClipboardConfig,
     pub files: FilesConfig,
     pub kvm: KvmConfig,
@@ -161,6 +163,7 @@ impl Default for Config {
             mdns: true,
             icon: true,
             arrivals: true,
+            login_asked: false,
             clipboard: ClipboardConfig::default(),
             files: FilesConfig::default(),
             kvm: KvmConfig::default(),
@@ -220,6 +223,8 @@ struct ConfigFile {
     icon: bool,
     #[serde(default = "default_on")]
     arrivals: bool,
+    #[serde(rename = "loginAsked", default)]
+    login_asked: bool,
     #[serde(default)]
     clipboard: ClipboardConfigFile,
     #[serde(default)]
@@ -463,6 +468,7 @@ fn load_or_create_config(config_dir: &Path, device_id: &str) -> Result<Config, I
         mdns: parsed.mdns,
         icon: parsed.icon,
         arrivals: parsed.arrivals,
+        login_asked: parsed.login_asked,
         clipboard: ClipboardConfig {
             sync: parsed.clipboard.sync,
             send_concealed: parsed.clipboard.send_concealed,
@@ -515,6 +521,7 @@ pub fn save_section(
         "mdns" => serde_json::json!(config.mdns),
         "icon" => serde_json::json!(config.icon),
         "arrivals" => serde_json::json!(config.arrivals),
+        "loginAsked" => serde_json::json!(config.login_asked),
         "clipboard" => serde_json::json!({
             "sync": config.clipboard.sync,
             "sendConcealed": config.clipboard.send_concealed,

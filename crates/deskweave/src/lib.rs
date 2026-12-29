@@ -103,6 +103,7 @@ mod put_program;
 pub mod saving;
 #[cfg(feature = "screen")]
 pub mod screen;
+mod setup;
 mod task;
 pub mod tls;
 mod tray;

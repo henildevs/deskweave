@@ -103,8 +103,9 @@ try {
         @('`deskweave-ui` file size', (Get-Item $program).Length, 6291456, 'bytes'),
         @('Window: time until it shows', $start, 250, 'ms')
     ) : @(
-        # 2650112 until plan 23a: the number is checked with a PAKE, which needs the arithmetic of a curve.
-        @('`deskweaved` file size', (Get-Item $daemon).Length, 2662400, 'bytes'),
+        # 2650112 until plan 23a: the number is checked with a PAKE, which needs the arithmetic of a curve. 2662400 until plan
+        # 23b: one computer chooses for both. With room for 23e.
+        @('`deskweaved` file size', (Get-Item $daemon).Length, 2695168, 'bytes'),
         @('`deskweave` file size', (Get-Item $command).Length, 327680, 'bytes'),
         @('`deskweave-media` file size', (Get-Item "$Target/deskweave-media.exe").Length, 3500000, 'bytes')
     )

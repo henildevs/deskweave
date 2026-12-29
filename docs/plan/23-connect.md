@@ -104,13 +104,23 @@ After the number both know that a person sits at both. For the next **10 minutes
 
 `asks` is sent again whenever it changes, so the waiting page goes on by itself. The place uses the packet that is there (`deskweave.kvm.place`). The system is only asked after its page was read: `setup ask` starts it.
 
-The setup packets are listed as the colour is, and taken only from a paired computer.
+The setup packets are in no list: `deskweave.number` is the sign that a computer knows them. They are taken only from a paired computer.
 
-**Control socket:** `setup` with `do`: `take`, `choose` (`things`, `way`), `page`, `ask`, `done`, and always `id`. Each device in `devices` gets `setup`: `null`, or `{ "asks_here": bool, "page", "on", "way", "locked", "cannot", "here", "there", "seconds": left }`, all seen from the computer that reads it. `here` and `there` are `{ "asks", "desktop": "gnome", "kde" or "other", "refused": bool }`.
+**Control socket:** `setup` with `do`: `take`, `choose` (`things`, `way`), `page`, `ask`, `done`, and always `id`. Each device in `devices` gets `setup`: `null`, or `{ "asks_here": bool, "page", "on", "way", "locked", "cannot", "here", "there", "seconds": left, "waits": bool, "ended" }`, all seen from the computer that reads it. `here` and `there` are `{ "asks", "desktop": "gnome", "kde" or "other", "refused": bool }`.
 
 **Also:** one saved yes or no, whether the start at login was asked or switched before (`settings`). And one pop-up when the other computer pressed "Done" while the app is not in front here.
 
 **Order:** first everything on the computer that asks, then the other one: the page before the first start (only where the system will ask), looking, the number, what to share, Accessibility on a Mac, the side; then on the other one what its desktop asks, `controlled` before `controls`; then trying it, over and back. Without mouse and keyboard it is finished after what to share. For one computer more, the side is asked on the computer that has the others already.
+
+**Budgets.** Choosing for both is about 34 KB more in the service on Linux, measured. Three limits are raised for it, once for 23b and 23e together. Nothing runs at rest, and the memory of the service stays as it is (464 KiB of its own at rest, 460 before).
+
+| The service | 23a | with 23b | Limit before | Limit now |
+|---|---|---|---|---|
+| Linux | 4,334,496 | 4,368,016 | 4,354,048 | 4,407,296 |
+| Mac | 2,624,392 | 2,653,208 | 2,650,112 | 2,670,592 |
+| Windows | 2,644,480 | 2,677,248 | 2,650,112 | 2,695,168 |
+
+A build without anything to share has nothing of this: 2.5 KB more, below its limit. Looked at and not taken: the calls to the portal of the desktop in the program once in place of seven times, estimated 8 to 10 KB less. That is work for the next tidy-up.
 
 ## 23c: Cloth
 

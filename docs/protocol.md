@@ -247,6 +247,75 @@ Accepted only from paired devices.
 - **A change does not end the link.** The name is different: it is in the identity, so a new one counts from the next start.
 - **The same colour twice:** of two paired computers one gives way, see "Colours" in `docs/plan/06-window.md`.
 
+### Setup packets (`deskweave.setup.*`)
+
+For 10 minutes after a pairing by the number, one of the two computers may choose for both what they share (`setup.rs`). A person sits
+at both then: one has just read the number, the other one has typed it.
+
+| Type | Body | From |
+|---|---|---|
+| `deskweave.setup.take` | `turn`: number | the one that chooses from now on |
+| `deskweave.setup.page` | `page`: `share`, `system`, `place`, `go`, `over` or `back` | the one that chooses: the other one shows the page that belongs to it |
+| `deskweave.setup.choice` | `things`: list of `control`, `screen`, `clipboard`, `files`; `way`: `both`, `to` or `from` | the one that chooses |
+| `deskweave.setup.is` | `way`; `on`, `locked` and `cannot`: lists of the same words; `asks`: `accessibility`, `controlled`, `controls` or empty; `refused`: boolean; `desktop`: `gnome`, `kde` or `other` | both, at the start and whenever it changes, for 20 minutes after the number, also after the end |
+| `deskweave.setup.end` | `why`: `done`, `over` or `changed` | both |
+
+**`to` is that the sender acts on the other one:** it controls it, asks to see its screen, and sends it files. These are the rights that each side
+gives the other one, by the names of `docs/features.md`. `both` is `to` and `from` together. Until the clipboard has a right for each way, it goes `both` ways or `cannot`.
+
+| Thing | `to`, at the sender | `to`, at the receiver | `from`, at the sender | `from`, at the receiver |
+|---|---|---|---|---|
+| `control` | `kvm-send` | `kvm-receive` | `kvm-receive` | `kvm-send` |
+| `screen` | `screen-show` | `screen-look` | `screen-look` | `screen-show` |
+| `files` | `files-send` | `files-receive` | `files-receive` | `files-send` |
+
+`clipboard` with `both` is `clipboard` and `clipboard-images` at both.
+
+- **Who chooses:** first the one where the number was typed. `turn` begins with 0 there and goes up by one each time the other one takes it, so the first `take` has 1.
+  A `take` with a lower turn, or one that jumps, is ignored. If both have taken it at the same turn, the greater device ID has it. A `choice` or a
+  `page` from the other one is ignored.
+- **After `take` comes `choice`,** always: the last one, seen from the new sender, or nothing at all if there was none. Who loses it forgets its own
+  choice, which may have been on its way. Until the new one is there, nothing goes on or off, and nothing is told.
+- **A choice** is the whole of it: what it does not name goes off. The receiver changes its own rights for the sender, and no others: no other device, no
+  switch for all, no lock of the administrator, not "always" for the screen. The sender turns on only what is `on` there, so nothing is on at one side only.
+- **`is` belongs to its `way`:** it counts only if that is the way of the last choice, seen from the other side. Before a choice it is `both`. Who gets the first `is`
+  of the other one says its own again: that may have come before the other one had saved the pairing, and then nobody heard it. No choice is carried out
+  while the first `is` is missing, however long that takes; it comes at the next link at the latest.
+- **`locked`** is what an administrator turned off, **`cannot`** what this computer is not able to do, both for the `way`. If a way needs two rights and one of
+  them is locked, the thing is locked.
+- **`asks`** is what the system there still wants to know from the person: on a Mac the permission for Accessibility, on GNOME and KDE that it is `controlled`, and
+  then that it `controls`. As long as its page has not been read there, that right stays off, and until the system has said yes the thing is not in `on`. `refused`: it said no. A desktop that has nothing to ask with is `cannot`, until `control` is chosen anew.
+  `controls` comes when the other one lets this one in: who chooses turns its right on as soon as it reads `controls`, and then has the thing not in its own `on`, either.
+  No packet makes a system ask: when `control` was not chosen in between, the page comes again.
+- **The end:** "Done" on either computer (`done`), 10 minutes (`over`, each by its own clock), a right for this device that a hand changes on either
+  computer, the emergency keys, or "turn everything off" (`changed`). A restart and unpairing end it without a word. "Done" waits until the last choice is done at both. A new `take` or
+  `choice` that comes before that ends it at once and counts no more; the app shows then what is shared, because the last choice may be lost. What was locked or missing there for a moment does not come on again.
+- **After the end** nothing goes on any more. Each side keeps what was chosen and is `on` in the last `is` of both, and takes the rest away. It then says `is` again if that
+  is less, so an `is` after the end only takes away. What a hand has changed stays as the hand left it. For the other one the thing stays `on`, so it keeps its
+  own right.
+- A `take`, `page` or `choice` after the end, or without a number before, is answered with `end` and `over`. So is an `is` of a computer that this one has no open or ended choosing with
+  (it was started again), but not while the pairing is still being saved.
+- **A right that changes ends the link,** as always. At each new link both tell again what they told, in this order: `take`, `page` and `choice` from
+  the one that chooses, then `is`, then `end`. Whatever was on its way when the last link ended is lost. The same once more changes nothing.
+- They are in no list: only a computer that was paired by the number gets one. A packet with anything else in it is ignored as a whole. The last choice always counts.
+  But at most 30 times in 60 s something goes on: then it waits for the end of that minute. What takes away never waits.
+
+**Worked example.** The number was typed on A. B is a GNOME desktop that has not been asked yet. A chooses `files` and `control`, both ways:
+
+| | From | Packet | Then |
+|---|---|---|---|
+| 1 | A, B | `is`: `both`, all lists empty, `asks` empty | the page of A shows what can be chosen |
+| 2 | A | `choice`: `control`, `files`; `both` | B turns on `files-receive` and `files-send`, and the link ends |
+| 3 | A, B | on each new link once more what was told: A `page`, `choice` and `is`, B `is` | nothing new |
+| 4 | B | `is`: `both`, `on` `files`, `asks` `controlled`, `desktop` `gnome` | A turns on the same two, and the link ends. B shows the page before the question |
+| 5 | A | `is`: `both`, `on` `files` | |
+| 6 | B | the page was read: B turns on `kvm-receive`, so its desktop asks. Yes: `is` with `on` `files`, `asks` `controls` | A turns on `kvm-receive`. B shows the next page |
+| 7 | B | the page was read: B turns on `kvm-send`, its desktop asks. Yes: `is` with `on` `control`, `files`, `asks` empty | A turns on `kvm-send` |
+| 8 | A | `is`: `on` `control`, `files` | both show that all is on |
+| 9 | A | "Done": `end`, `done` | nothing is on at one side only, so nothing changes |
+
+If A presses "Done" after 4, `control` is on at neither side, and what B had turned on for it goes off again.
+
 ### Payload transfers
 
 Large data that does not fit in a JSON packet uses KDE Connect's separate TLS payload channel

@@ -253,8 +253,8 @@ impl TrustStore {
     /// `None`: it is not paired.
     pub fn ask(&mut self, device_id: &str, ids: &[&str]) -> Option<Saving> {
         let device = self.devices.get(device_id)?;
+        // One can be in it twice, if two have asked: each of them has its own answer.
         let mut asked = self.asked.remove(device_id).unwrap_or_default();
-        asked.retain(|id| !ids.contains(&id.as_str()));
         asked.extend(ids.iter().map(|id| (*id).to_owned()));
         self.asked.insert(device_id.to_owned(), asked);
         Some(self.write(device, Turn::First))
@@ -265,11 +265,11 @@ impl TrustStore {
         let Some(asked) = self.asked.get_mut(device_id) else {
             return;
         };
-        let (now, later) = std::mem::take(asked)
-            .into_iter()
-            .partition(|id| ids.contains(&id.as_str()));
-        *asked = later;
-        let now: Vec<String> = now;
+        let at = |asked: &[String], id| asked.iter().position(|asked| asked == id);
+        let now = ids
+            .iter()
+            .filter_map(|id| Some(asked.remove(at(asked, id)?)));
+        let now: Vec<String> = now.collect();
         if asked.is_empty() {
             self.asked.remove(device_id);
         }
@@ -693,6 +693,24 @@ pub(crate) mod tests {
         denied.wait().expect("saved");
         let b = Some(vec!["b".to_owned()]);
         assert_eq!((choice(&store), choice(&reload())), (b.clone(), b));
+
+        // Two ask for the same at once, and only one of them may.
+        for first in [true, false] {
+            let asked = [(); 2].map(|()| store.ask(&id, &["b", "c"]).expect("paired"));
+            for asked in asked {
+                asked.wait().expect("saved");
+            }
+            store.answer(&id, &["b", "c"], first);
+            store.answer(&id, &["b", "c"], !first);
+            saving::all_until(Turn::Later).wait().expect("all");
+            let both = Some(vec!["b".to_owned(), "c".to_owned()]);
+            assert_eq!((choice(&store), choice(&reload())), (both.clone(), both));
+            store
+                .deny(&id, &["c"])
+                .expect("paired")
+                .wait()
+                .expect("saved");
+        }
 
         // What waits does not bring it back.
         store.seen(&id);

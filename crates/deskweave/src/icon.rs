@@ -394,7 +394,11 @@ impl Icon {
             };
             // A new one, for the reason in `show_note`.
             self.close_pop_up(kind);
-            self.notify(kind, news.title, news.body, button(&files), 1);
+            let button = match news.opens {
+                true => vec!["look", "Change"],
+                false => button(&files),
+            };
+            self.notify(kind, news.title, news.body, button, 1);
             if let Some(pop_up) = &mut self.pop_ups[kind] {
                 pop_up.files = files;
                 (pop_up.job, pop_up.device) = (news.job, news.device);
@@ -672,7 +676,7 @@ impl Icon {
                     return;
                 };
                 match (member, what) {
-                    ("ActionInvoked", Value::Str(key)) if kind == REQUEST && key == "look" => {
+                    ("ActionInvoked", Value::Str(key)) if key == "look" => {
                         self.close_pop_up(kind);
                         self.wishes.push(Press::Open);
                     }

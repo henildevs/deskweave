@@ -90,6 +90,18 @@ Fits none of your devices: notifications
 | `(not built in)` | this program was built without it |
 | `(off for now)` | you turned everything off with `pause on` |
 
+## When one computer sets up both
+
+Right after two computers were connected with the number, one of them can choose for both what they share: mouse and keyboard, screen,
+clipboard and files, both ways or only one. So you do not have to do it twice. This works for 10 minutes, and only for these two:
+
+- It ends as soon as you press "Done", change something for that device by hand, turn everything off for now, use the emergency keys, or start
+  Weave again. After that each computer has its own choice again.
+- What your administrator has locked stays off, and then it stays off on both.
+- Your system asks its own questions only after you went on from the page that explains them.
+- If the app is not in front while the other computer adds something or is done, a pop-up says what is shared now. There are no pop-ups on a Mac
+  yet: there it stands in the app when you open it.
+
 ## The colour of a computer
 
 Each computer has one colour, and every app shows it in that colour. So orange on this screen is the same computer as

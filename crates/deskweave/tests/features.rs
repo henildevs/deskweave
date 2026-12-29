@@ -476,7 +476,12 @@ fn starting_at_login_is_one_file_that_the_command_reads_back() {
         ".config/autostart/deskweave.desktop"
     };
     let file = daemon.tmp.path().join(file);
+    let asked = || {
+        let status = daemon.ipc_call("status", Map::new());
+        status.result.expect("status")["login_asked"].clone()
+    };
     assert_eq!(login(&[]), "start at login: off\n");
+    assert_eq!(asked(), false, "showing it is no answer");
     assert!(!file.exists());
     assert_eq!(login(&["on"]), "start at login: on\n");
     let text = fs::read_to_string(&file).expect("read");
@@ -492,6 +497,10 @@ fn starting_at_login_is_one_file_that_the_command_reads_back() {
     };
     let answer = set("startAtLogin", json!(true)).result.expect("settings");
     assert_eq!(answer["startAtLogin"], true);
+    // Whoever switched it is not asked any more.
+    assert_eq!(asked(), true);
+    let config = fs::read_to_string(daemon.config_dir.join("config.json"));
+    assert!(config.expect("read").contains("\"loginAsked\": true"));
     // A switch only where there is an icon; the test's daemon has it off.
     let has_icon = cfg!(feature = "icon");
     assert_eq!(
@@ -507,7 +516,7 @@ fn starting_at_login_is_one_file_that_the_command_reads_back() {
     } else {
         assert!(!icon.ok, "it is not built in");
     }
-    for name in ["startAtLogin", "icon"] {
+    for name in ["startAtLogin", "icon", "loginAsked"] {
         assert!(!set(name, json!("yes")).ok, "{name}");
     }
 
