@@ -61,6 +61,7 @@ pub fn status(app: &AppState) -> Value {
             .stored()
             .unread
             .map(|file| file.display().to_string()),
+        login_asked: app.features.stored().login_asked,
     };
     json!(status)
 }
@@ -98,6 +99,18 @@ pub async fn feature_command(req: &ipc::Request, app: &Rc<AppState>) -> Result<V
     Ok(with_warning(result, warning))
 }
 
+/// Nobody has to be asked any more whether it starts at login.
+async fn login_asked(app: &AppState) -> Result<(), Refusal> {
+    if !app.features.stored().login_asked {
+        let asked = |config: &mut identity::Config| {
+            config.login_asked = true;
+            Ok(())
+        };
+        change_section(app, "loginAsked", true, &asked).await?;
+    }
+    Ok(())
+}
+
 /// The `settings` command: changes one setting of this computer if asked to, and returns them.
 pub async fn settings_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal> {
     let bad_args = |msg: String| Refusal(ErrorCode::BadArgs, msg, None);
@@ -124,6 +137,13 @@ pub async fn settings_command(req: &ipc::Request, app: &AppState) -> Result<Valu
             .borrow()
             .changes
             .mark(changes::SETTINGS);
+        // The switch counts also if that cannot be kept.
+        let _ = login_asked(app).await;
+    } else if let Some(asked) = req.args.get("loginAsked") {
+        if asked != true {
+            return Err(bad_args(missing("loginAsked")));
+        }
+        login_asked(app).await?;
     } else if let Some(name) = req.args.get("colour") {
         let msg = || format!("'colour' must be one of: {}", COLOURS.join(", "));
         let name = colour::named(name).ok_or_else(|| bad_args(msg()))?;

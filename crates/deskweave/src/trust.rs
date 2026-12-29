@@ -217,7 +217,7 @@ impl TrustStore {
                 paired_at,
                 last_address: rec["lastAddress"].as_str().and_then(|a| a.parse().ok()),
                 // What is not a list allows nothing.
-                allow: rec.get("allow").map(ids),
+                allow: rec.get("allow").map(ids).map(features::renamed),
                 label: (rec["label"].as_str())
                     .map(packet::sanitize_name)
                     .filter(|label| !label.is_empty()),
@@ -253,8 +253,8 @@ impl TrustStore {
     /// `None`: it is not paired.
     pub fn ask(&mut self, device_id: &str, ids: &[&str]) -> Option<Saving> {
         let device = self.devices.get(device_id)?;
+        // One can be in it twice, if two have asked: each of them has its own answer.
         let mut asked = self.asked.remove(device_id).unwrap_or_default();
-        asked.retain(|id| !ids.contains(&id.as_str()));
         asked.extend(ids.iter().map(|id| (*id).to_owned()));
         self.asked.insert(device_id.to_owned(), asked);
         Some(self.write(device, Turn::First))
@@ -265,11 +265,11 @@ impl TrustStore {
         let Some(asked) = self.asked.get_mut(device_id) else {
             return;
         };
-        let (now, later) = std::mem::take(asked)
-            .into_iter()
-            .partition(|id| ids.contains(&id.as_str()));
-        *asked = later;
-        let now: Vec<String> = now;
+        let at = |asked: &[String], id| asked.iter().position(|asked| asked == id);
+        let now = ids
+            .iter()
+            .filter_map(|id| Some(asked.remove(at(asked, id)?)));
+        let now: Vec<String> = now.collect();
         if asked.is_empty() {
             self.asked.remove(device_id);
         }
@@ -453,7 +453,9 @@ pub(crate) mod tests {
             cert_pem: String::new(),
             paired_at: 0,
             last_address: None,
-            allow: Some(allow.iter().map(|id| (*id).to_owned()).collect()),
+            allow: Some(features::renamed(
+                allow.iter().map(|id| (*id).to_owned()).collect(),
+            )),
             label: None,
             colour: None,
             own_colour: None,
@@ -506,7 +508,10 @@ pub(crate) mod tests {
                 cert_pem: cert_pem.clone(),
                 paired_at: 1797865371,
                 last_address: Some(Ipv4Addr::new(10, 0, 0, 7)),
-                allow: Some(vec!["clipboard".to_owned(), "of-the-future".to_owned()]),
+                allow: Some(vec![
+                    "clipboard-send".to_owned(),
+                    "of-the-future".to_owned(),
+                ]),
                 label: Some("Mine".to_owned()),
                 colour: Some("plum"),
                 own_colour: Colour::read(
@@ -597,7 +602,8 @@ pub(crate) mod tests {
 
         // A choice that cannot be read is lost, and the pairing is not.
         let choice = |store: &TrustStore| store.get(&id).expect("still paired").allow.clone();
-        let both = vec!["clipboard".to_owned(), "of-the-future".to_owned()];
+        let both = ["clipboard-send", "of-the-future"];
+        let both: Vec<_> = both.map(str::to_owned).into();
         assert_eq!(choice(&reloaded), Some(both));
         let mut file: Value = serde_json::from_str(&saved).expect("JSON");
         for (allow, read) in [
@@ -606,6 +612,17 @@ pub(crate) mod tests {
             (serde_json::json!({ "clipboard": true }), &[]),
             (serde_json::json!([]), &[]),
             (serde_json::json!([1, "files-send", null]), &["files-send"]),
+            // Of an older version, in which these two were for both ways.
+            (
+                serde_json::json!(["clipboard", "x", "clipboard-images"]),
+                &[
+                    "clipboard-receive",
+                    "clipboard-send",
+                    "x",
+                    "clipboard-images-receive",
+                    "clipboard-images-send",
+                ],
+            ),
         ] {
             file["allow"] = allow;
             fs::write(&file_path, file.to_string()).expect("write");
@@ -693,6 +710,24 @@ pub(crate) mod tests {
         denied.wait().expect("saved");
         let b = Some(vec!["b".to_owned()]);
         assert_eq!((choice(&store), choice(&reload())), (b.clone(), b));
+
+        // Two ask for the same at once, and only one of them may.
+        for first in [true, false] {
+            let asked = [(); 2].map(|()| store.ask(&id, &["b", "c"]).expect("paired"));
+            for asked in asked {
+                asked.wait().expect("saved");
+            }
+            store.answer(&id, &["b", "c"], first);
+            store.answer(&id, &["b", "c"], !first);
+            saving::all_until(Turn::Later).wait().expect("all");
+            let both = Some(vec!["b".to_owned(), "c".to_owned()]);
+            assert_eq!((choice(&store), choice(&reload())), (both.clone(), both));
+            store
+                .deny(&id, &["c"])
+                .expect("paired")
+                .wait()
+                .expect("saved");
+        }
 
         // What waits does not bring it back.
         store.seen(&id);

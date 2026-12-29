@@ -11,15 +11,17 @@ pub type Chosen = Result<Vec<PathBuf>, String>;
 
 #[cfg(target_os = "linux")]
 pub fn choose(title: &'static str, folder: bool, then: impl FnOnce(Chosen) + Send + 'static) {
-    std::thread::spawn(move || then(zbus::block_on(ask(title, folder)).map_err(|e| e.to_string())));
+    std::thread::spawn(move || {
+        then(ask(title, folder).map_err(|e| e.to_string()));
+    });
 }
 
 /// Every desktop answers it with a dialog of its own.
 #[cfg(target_os = "linux")]
-async fn ask(title: &str, folder: bool) -> zbus::Result<Vec<PathBuf>> {
+fn ask(title: &str, folder: bool) -> zbus::Result<Vec<PathBuf>> {
     use std::collections::HashMap;
     let options = HashMap::from([("directory", folder.into()), ("multiple", (!folder).into())]);
-    let (_, mut chosen) = portal("FileChooser", "OpenFile", title, options).await?;
+    let (_, mut chosen) = portal("FileChooser", "OpenFile", title.into(), options)?;
     let uris = chosen.remove("uris").map(Vec::<String>::try_from);
     let uris = uris.transpose()?.unwrap_or_default();
     Ok(uris.iter().filter_map(|uri| path(uri)).collect())
@@ -30,9 +32,9 @@ async fn ask(title: &str, folder: bool) -> zbus::Result<Vec<PathBuf>> {
 #[cfg(target_os = "linux")]
 pub fn reveal(path: PathBuf, inside: bool, then: impl FnOnce(bool) + Send + 'static) {
     let method = if inside { "OpenFile" } else { "OpenDirectory" };
-    let show = async move |path: &PathBuf| {
+    let show = move |path: &PathBuf| {
         let file = zbus::zvariant::Fd::from(std::os::fd::OwnedFd::from(open(path, inside)?));
-        let answer = portal("OpenURI", method, file, Default::default()).await?;
+        let answer = portal("OpenURI", method, file.into(), Default::default())?;
         // 1: the user closed something.
         match answer.0 {
             0 | 1 => Ok(()),
@@ -40,7 +42,7 @@ pub fn reveal(path: PathBuf, inside: bool, then: impl FnOnce(bool) + Send + 'sta
         }
     };
     std::thread::spawn(move || {
-        if zbus::block_on(show(&path)).is_err() {
+        if show(&path).is_err() {
             then(is_there(&path, inside));
         }
     });
@@ -60,21 +62,42 @@ pub fn is_there(path: &std::path::Path, inside: bool) -> bool {
     if inside { path.is_dir() } else { path.exists() }
 }
 
-/// Asks `org.freedesktop.portal.*` and waits for what the user does.
 #[cfg(target_os = "linux")]
-async fn portal(
+const PORTAL: &str = "org.freedesktop.portal.Desktop";
+
+#[cfg(target_os = "linux")]
+#[inline(never)]
+fn bus() -> zbus::Result<zbus::Connection> {
+    zbus::block_on(zbus::Connection::session())
+}
+
+/// Asks the bus and waits. Not in two pieces of the program: what waits is large.
+#[cfg(target_os = "linux")]
+#[inline(never)]
+fn call(
+    bus: &zbus::Connection,
     interface: &str,
     method: &str,
-    what: impl zbus::export::serde::Serialize + zbus::zvariant::Type,
+    body: &zbus::zvariant::Structure<'_>,
+) -> zbus::Result<zbus::Message> {
+    let path = "/org/freedesktop/portal/desktop";
+    let interface = format!("org.freedesktop.portal.{interface}");
+    zbus::block_on(bus.call_method(Some(PORTAL), path, Some(interface), method, body))
+}
+
+/// Asks `org.freedesktop.portal.*` and waits for what the user does.
+#[cfg(target_os = "linux")]
+fn portal(
+    interface: &str,
+    method: &str,
+    what: zbus::zvariant::Value<'_>,
     mut options: std::collections::HashMap<&str, zbus::zvariant::Value<'_>>,
 ) -> zbus::Result<Answer> {
     use zbus::{
-        Connection, MatchRule, MessageStream, export::ordered_stream::OrderedStreamExt,
-        message::Type,
+        MatchRule, MessageStream, export::ordered_stream::OrderedStreamExt, message::Type,
+        zvariant::StructureBuilder,
     };
-
-    const PORTAL: &str = "org.freedesktop.portal.Desktop";
-    let bus = Connection::session().await?;
+    let bus = bus()?;
     // The answer is a signal of an object that has our name on the bus. Whoever asks first and
     // listens then can miss it.
     let me = bus.unique_name().map(|name| name.replace('.', "_"));
@@ -90,15 +113,15 @@ async fn portal(
         .interface("org.freedesktop.portal.Request")?
         .member("Response")?
         .build();
-    let mut answers = MessageStream::for_match_rule(answer, &bus, None).await?;
-    let path = "/org/freedesktop/portal/desktop";
-    let interface = format!("org.freedesktop.portal.{interface}");
+    let mut answers = zbus::block_on(MessageStream::for_match_rule(answer, &bus, None))?;
     options.insert("handle_token", "deskweave".into());
-    let body = ("", what, options);
-    let said = bus
-        .call_method(Some(PORTAL), path, Some(interface), method, &body)
-        .await?;
-    while let Some(answer) = answers.next().await {
+    let body = StructureBuilder::new()
+        .add_field("")
+        .append_field(what)
+        .add_field(options)
+        .build()?;
+    let said = call(&bus, interface, method, &body)?;
+    while let Some(answer) = zbus::block_on(answers.next()) {
         let answer = answer?;
         // Any program can send us such a signal, and the rule does not stop it: a file of its choice.
         if answer.header().sender() == said.header().sender() {
@@ -178,9 +201,121 @@ pub fn reveal(path: PathBuf, inside: bool, then: impl FnOnce(bool) + Send + 'sta
     space.activateFileViewerSelectingURLs(&NSArray::from_slice(&[&*url]));
 }
 
+/// Opens the settings of the system: for this program in the network, or for Accessibility. Linux needs neither.
+#[cfg(any(target_os = "linux", test))]
+pub fn settings(_is_network: bool) {}
+
+#[cfg(all(target_os = "macos", not(test)))]
+pub fn settings(is_network: bool) {
+    use objc2_foundation::{NSString, NSURL};
+    let place = match is_network {
+        true => "Privacy_LocalNetwork",
+        false => "Privacy_Accessibility",
+    };
+    let place = format!("x-apple.systempreferences:com.apple.preference.security?{place}");
+    if let Some(url) = NSURL::URLWithString(&NSString::from_str(&place)) {
+        objc2_app_kit::NSWorkspace::sharedWorkspace().openURL(&url);
+    }
+}
+
+/// The page with the programs that the firewall lets through.
+#[cfg(all(windows, not(test)))]
+pub fn settings(_is_network: bool) {
+    let folder = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    let program = PathBuf::from(folder).join(r"System32\control.exe");
+    let page = [
+        "/name",
+        "Microsoft.WindowsFirewall",
+        "/page",
+        "pageConfigureApps",
+    ];
+    let _ = std::process::Command::new(program).args(page).spawn();
+}
+
+/// Whether the person has told this system that nothing should move.
+#[cfg(target_os = "linux")]
+pub fn is_calm(then: impl FnOnce(bool) + Send + 'static) {
+    std::thread::spawn(move || {
+        if let Ok(all) = looks() {
+            then(wants_calm(&all));
+        }
+    });
+}
+
+#[cfg(target_os = "linux")]
+type Looks = std::collections::HashMap<
+    String,
+    std::collections::HashMap<String, zbus::zvariant::OwnedValue>,
+>;
+
+/// Each desktop has its own word for it, and a newer one is for all.
+#[cfg(target_os = "linux")]
+const LOOKS: [(&str, &str); 3] = [
+    ("org.freedesktop.appearance", "reduced-motion"),
+    ("org.gnome.desktop.interface", "enable-animations"),
+    ("org.kde.kdeglobals.KDE", "AnimationDurationFactor"),
+];
+
+#[cfg(target_os = "linux")]
+fn looks() -> zbus::Result<Looks> {
+    let bus = bus()?;
+    let groups = LOOKS.map(|(group, _)| group).to_vec();
+    let groups = zbus::zvariant::StructureBuilder::new().add_field(groups);
+    let said = call(&bus, "Settings", "ReadAll", &groups.build()?)?;
+    said.body().deserialize()
+}
+
+#[cfg(target_os = "linux")]
+fn wants_calm(all: &Looks) -> bool {
+    use zbus::zvariant::Value;
+    let is_said = |(group, key): (&str, &str)| match all.get(group)?.get(key).map(|it| &**it)? {
+        Value::U32(reduced) => Some(*reduced == 1),
+        Value::Bool(moves) => Some(!moves),
+        Value::Str(factor) => factor.parse::<f32>().ok().map(|factor| factor == 0.0),
+        _ => None,
+    };
+    LOOKS.into_iter().filter_map(is_said).any(|calm| calm)
+}
+
+#[cfg(target_os = "macos")]
+pub fn is_calm(then: impl FnOnce(bool) + Send + 'static) {
+    let space = objc2_app_kit::NSWorkspace::sharedWorkspace();
+    then(space.accessibilityDisplayShouldReduceMotion());
+}
+
+#[cfg(windows)]
+pub fn is_calm(then: impl FnOnce(bool) + Send + 'static) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
+    };
+    let mut moves = windows::core::BOOL::from(true);
+    let to = Some((&raw mut moves).cast());
+    // SAFETY: For this question Windows writes one BOOL, and it lives longer than the call.
+    if unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, to, Default::default()) }
+        .is_ok()
+    {
+        then(!moves.as_bool());
+    }
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_desktop_says_in_its_way_that_nothing_moves() {
+        use zbus::zvariant::Value;
+        let says = |at: usize, value: Value<'_>| {
+            let (group, key) = LOOKS[at];
+            let value = value.try_into().expect("a value");
+            let group = (group.to_owned(), [(key.to_owned(), value)].into());
+            wants_calm(&[group].into())
+        };
+        assert!(says(0, 1u32.into()) && !says(0, 0u32.into()));
+        assert!(says(1, false.into()) && !says(1, true.into()));
+        assert!(says(2, "0".into()) && says(2, "0.0".into()) && !says(2, "0.5".into()));
+        assert!(!says(2, "".into()) && !wants_calm(&Looks::new()));
+    }
 
     #[test]
     fn a_path_from_the_portal() {

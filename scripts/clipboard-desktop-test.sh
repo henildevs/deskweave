@@ -178,12 +178,16 @@ run_pair_test() {
   }
   wait_for "A sees B ($mode)" 10 a_sees_b
 
-  dw_cli A pair "$ID_B" >/dev/null
-  b_sees_req() {
-    dw_cli B devices --json | grep -q '"pair_state":"requested_by_peer"'
+  # A shows the number while this runs, and B types it.
+  dw_cli A number show >"${base}/number" 2>&1 &
+  local shows=$!
+  number_of() { sed -n 's/^number \([0-9]\{4\}\)$/\1/p' "${base}/number" | head -1 | grep -q .; }
+  wait_for "A shows the number ($mode)" 10 number_of
+  b_types() {
+    dw_cli B number "$ID_A" "$(sed -n 's/^number \([0-9]\{4\}\)$/\1/p' "${base}/number" | head -1)" >/dev/null
   }
-  wait_for "B sees pair request ($mode)" 10 b_sees_req
-  dw_cli B accept "$ID_A" >/dev/null
+  wait_for "B types it ($mode)" 10 b_types
+  kill "$shows" 2>/dev/null || true
   both_paired() {
     dw_cli A devices --json | grep -q '"pair_state":"paired"' &&
       dw_cli B devices --json | grep -q '"pair_state":"paired"'

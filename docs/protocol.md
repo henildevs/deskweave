@@ -77,8 +77,8 @@ Sent by both sides immediately after the TLS handshake completes.
 
 The lists in the table are the longest ones, with every feature. **Each device gets its own**: the
 types of the features that it may use (plan 05c), if they are built in and the administrator's
-policy does not lock them. `kdeconnect.ping` and `deskweave.colour` are always there, and they are all that a device gets which
-is not paired. The lists are only in the identity inside TLS, where the certificate of the peer is
+policy does not lock them. `kdeconnect.ping`, `deskweave.colour` and `deskweave.number` are always there, and they are all that a
+device gets which is not paired. The lists are only in the identity inside TLS, where the certificate of the peer is
 known; the one before it, which anybody can read, has none.
 
 A peer reads the lists only when a link starts. So what a device may do is fixed for as long as a
@@ -94,6 +94,10 @@ dropped, and so is one of ours before it is written. The same holds for a payloa
 lane, which exists only for a device that may use `kvm-receive` or `kvm-send`.
 
 ### Pairing packet (`kdeconnect.pair`)
+
+Between two computers that both know the number, it never pairs: see the next section. A device that names `deskweave.number`
+in one of its two lists and asks with `pair: true` hears `pair: false`, and `pair` on the control socket is refused for it.
+`pair: false` still ends a pairing. Phones and older programs pair this way, and only the command `deskweave` gives the yes.
 
 | Body field | Type | Notes |
 |---|---|---|
@@ -124,6 +128,97 @@ that device (ID and certificate) starts with `false`, unless one of the two has 
 back while there is no link, and ours comes after it, we are paired alone only until the next link. If we were started anew since, it hears `false` after its first packet that only a paired device may send. KDE
 Connect answers the same.
 
+### The number (`deskweave.number.*`)
+
+Two computers pair when the four digits that one of them shows are typed on the other one. This is the only way between two
+that name `deskweave.number` in their lists. These packets are the only new ones that are taken before a pairing, and only
+from a device that names it. A line of them has at most 512 bytes; a longer one reaches the check with an empty body, and
+its body is never read. All values are exactly 64 small hex characters.
+
+| Packet | Body |
+|---|---|
+| `deskweave.number.ready` | `state`: `looks`, `shows`, `types`, `stopped` (after the wrong ones, until "New number"), or `away` (the page is closed, or the one that hears it was put aside) |
+| `deskweave.number.try` | `random`; from the one that types |
+| `deskweave.number.go` | `random`, `point`; from the one that shows |
+| `deskweave.number.answer` | `point`, `proof`; from the one that types |
+| `deskweave.number.end` | `why`: `paired` (with `proof`), `wrong`, `busy`, `closed`, `not_saved` |
+
+**Who takes part.** Only while the app has the page open (`number` with `do: open` on the control socket, for as long as
+that connection lives). A computer tells each device that it is linked with, is not paired with, and that names the number,
+its `state` when the link starts, whenever it changes, and when a pairing with it ends while the link lives: so it
+also hears `away` then, as nothing was told to it while it was paired. All but `away` count as ready. A device that is ready is shown as
+such in `devices` also while the page here is closed. After "Not this one" it hears `away`, counts as not there until the
+page here closes, and is not offered again until it said `away` itself, its link ended, or the page here opened anew.
+
+**Who shows.** One that pressed "Show it here" (`show`, or `open` with `show: true`) shows the number until another one that
+is ready begins to show (its `ready` changes to `shows`), or its page closes: the last press counts. If both press at the same moment, both hear
+that, and the one with the greatest ID shows it.
+Otherwise the one with the greatest ID of those that are ready shows it (IDs are compared as text, byte by byte), as long as none of them says `shows` or `stopped`; one
+that is `stopped` still counts as the one that shows. The others type, and the person says whose number: a number is tried
+with that one only.
+
+**The number.** 0000 to 9999 from the system's random generator, each as likely. One for the whole screen, good for one try:
+every try that got a `go` ends with a new one. One try at a time; a `try` while another runs hears `busy` and changes nothing
+for it. A `try` for a computer that shows no number, is stopped or has its page closed hears `closed` and counts for nobody.
+Every try counts from the moment `go` is sent: any end other than `paired` is a wrong one, by `end` with any reason, by
+time (10 s in all), by a broken connection, or because a page was closed or the other one was put aside. After three wrong
+ones no number is shown and none is taken until "New number"; for 10 minutes after such a stop each "New number" is good
+for one try only. The one that types counts its own wrong ones too (after its `answer` went out), for each device on its
+own: after three it says `stopped` with that one's ID and takes no `type` for it, until its page opens anew or that one goes
+from `stopped` to showing again. Only a pairing starts the counts anew, and for the one that types also a new link of that device; closing the
+page does not. A `try` that crosses one of ours to the same device ends both as `busy`. `busy` and `closed` are told to the
+person only while our `try` has had no answer yet; after our proof any end counts, and is told as `wrong`.
+
+**When a pairing ends while the link lives** (it is unpaired, its saving fails, or one that believes alone hears `pair: false`),
+both take part in the number again at once, on the same link. What a paired device told about its page is kept meanwhile.
+An `end` with `paired` that belongs to no try, from a device that is not paired here, is answered with `pair: false`.
+
+**The check** is CPace as draft-irtf-cfrg-cpace-21 describes it, with ristretto255 and SHA-512, in the initiator/responder
+form (`transcript_ir`, not `transcript_oc`). A, the initiator, is the one that shows: its point goes first.
+
+- PRS: the four digits as ASCII, with leading zeros (`0042`).
+- CI: `lv_cat("weave number 1", SPKI of the one that shows, SPKI of the one that types)`, with the public keys of the TLS
+  connection. Lengths are LEB128, as in the draft. Two equal keys end the try before it begins.
+- sid: the 32 random bytes of the one that types (`try`), then those of the one that shows (`go`). Two equal ones end the
+  try before it begins.
+- ADa and ADb are empty.
+- A scalar: 32 random bytes with the top 4 bits cleared, read little-endian (section 8.3).
+- If K is the neutral element, which also covers a point that is no point or the neutral one, the try ends. So does a
+  point that is the same as one's own.
+- Key confirmation as in section 10.4: `mac_key = SHA-512("CPaceMac" || sid || ISK)`, and each proof is
+  HMAC-SHA-256(`mac_key`, `lv_cat(own point, "")`). Proofs are compared in constant time.
+
+The steps: `try` (random of the one that types); `go` (random and point of the one that shows); `answer` (point and proof
+of the one that types); the one that shows checks the proof, saves the pairing, and only then sends `end` with `paired` and
+its own proof; the one that types saves when that proof is right. If saving fails on one side, that side says `not_saved`
+or `pair: false`, and the pairing ends on both. What is not expected, comes twice or in another order ends the try, and
+`end` with `wrong` goes back. Packets of the number from a third device during a try change nothing for it. One `type` on
+the control socket is exactly one `try`; the service never repeats it, also not after a broken connection.
+
+Somebody in between has other TLS keys, so another CI and another secret on each side. Who does not know the number has a
+chance of 1 in 10,000 for each try, and 2 in 10,000 for one that stands between both, as it has one try on each side. Each
+further typing of the same number adds one guess.
+
+**Worked example** (`cpace.rs`, `the_worked_example`; the draft's own values in appendix B.3 are checked there, too):
+
+| | |
+|---|---|
+| number | `4827` |
+| SPKI shows, SPKI types | the ASCII texts `SPKI shows`, `SPKI types` |
+| CI | `0e7765617665206e756d62657220310a53504b492073686f77730a53504b49207479706573` |
+| random of the one that types, of the one that shows | 32 bytes `11`, 32 bytes `22`; sid is both, 64 bytes |
+| random for the scalars, A and B | 32 bytes `33`, 32 bytes `44` (the top 4 bits are then cleared) |
+| generator g | `c0aa91f7673cd3eab6f75eb323532adc9c626e8d291a9ad67870ebab6e859856` |
+| Ya (in `go`) | `283c24dafc9268104b0de01f3a2277331929796fdcb0ca7b0d8666e6f4429416` |
+| Yb (in `answer`) | `32123c2c90c4a2ee92781a7b22b9f05882e820e4dc3a78abc083e539eeb04f2c` |
+| K | `52ed66ca6884b4cb1303a161f98b4f4873d3ffbd4b19d10c2fdfd5045722d15b` |
+| ISK | `db891260a32ffe6a951cda2c880ac8d966883acf6ff3cef4a30f8aa408f9ab24` `1086bb48567834feb7bba3ec5e6c9bd9fdcb90257f64c255743e0629808fbc6e` |
+| mac_key | `532744a3961674d760583238eef1f57fa8156fa29458c0a4de43a527b4b577d6` `1838df139667146ba5c897daceeca5a601c1753ba7439d598f1743f63909c5f7` |
+| proof of the one that types (in `answer`) | `5e97ba343dc1bf815a00b1e1f5fb9f52ec048200a1db72fd2c040400601a2b30` |
+| proof of the one that shows (in `end`) | `e20f296724980b31e70bc6ae8b653d9ba416108d4e466e2e911f8f56a45e63cc` |
+
+The number, the random bytes and the secrets are never logged.
+
 ### Ping packet (`kdeconnect.ping`)
 
 Accepted only from paired devices.
@@ -151,6 +246,76 @@ Accepted only from paired devices.
 - **At most 30 new colours of one device in 60 s** count, the rest is ignored without an answer. A new link does not start the time again.
 - **A change does not end the link.** The name is different: it is in the identity, so a new one counts from the next start.
 - **The same colour twice:** of two paired computers one gives way, see "Colours" in `docs/plan/06-window.md`.
+
+### Setup packets (`deskweave.setup.*`)
+
+For 10 minutes after a pairing by the number, one of the two computers may choose for both what they share (`setup.rs`). A person sits
+at both then: one has just read the number, the other one has typed it.
+
+| Type | Body | From |
+|---|---|---|
+| `deskweave.setup.take` | `turn`: number | the one that chooses from now on |
+| `deskweave.setup.page` | `page`: `share`, `system`, `place`, `go`, `over` or `back` | the one that chooses: the other one shows the page that belongs to it |
+| `deskweave.setup.choice` | `things`: list of `control`, `screen`, `clipboard`, `files`; `way`: `both`, `to` or `from` | the one that chooses |
+| `deskweave.setup.is` | `way`; `on`, `locked` and `cannot`: lists of the same words; `asks`: `accessibility`, `controlled`, `controls` or empty; `refused`: boolean; `desktop`: `gnome`, `kde` or `other` | both, at the start and whenever it changes, for 20 minutes after the number, also after the end |
+| `deskweave.setup.end` | `why`: `done`, `over` or `changed` | both |
+
+**`to` is that the sender acts on the other one:** it controls it, asks to see its screen, and sends it files. These are the rights that each side
+gives the other one, by the names of `docs/features.md`. `both` is `to` and `from` together.
+
+| Thing | `to`, at the sender | `to`, at the receiver | `from`, at the sender | `from`, at the receiver |
+|---|---|---|---|---|
+| `control` | `kvm-send` | `kvm-receive` | `kvm-receive` | `kvm-send` |
+| `screen` | `screen-show` | `screen-look` | `screen-look` | `screen-show` |
+| `clipboard` | `clipboard-send` | `clipboard-receive` | `clipboard-receive` | `clipboard-send` |
+| `files` | `files-send` | `files-receive` | `files-receive` | `files-send` |
+
+With `clipboard` go the images: `clipboard-images-send` with `clipboard-send`, and `clipboard-images-receive` with `clipboard-receive`.
+
+- **Who chooses:** first the one where the number was typed. `turn` begins with 0 there and goes up by one each time the other one takes it, so the first `take` has 1.
+  A `take` with a lower turn, or one that jumps, is ignored. If both have taken it at the same turn, the greater device ID has it. A `choice` or a
+  `page` from the other one is ignored.
+- **After `take` comes `choice`,** always: the last one, seen from the new sender, or nothing at all if there was none. Who loses it forgets its own
+  choice, which may have been on its way. Until the new one is there, nothing goes on or off, and nothing is told.
+- **A choice** is the whole of it: what it does not name goes off. The receiver changes its own rights for the sender, and no others: no other device, no
+  switch for all, no lock of the administrator, not "always" for the screen. The sender turns on only what is `on` there, so nothing is on at one side only.
+- **`is` belongs to its `way`:** it counts only if that is the way of the last choice, seen from the other side. Before a choice it is `both`. Who gets the first `is`
+  of the other one says its own again: that may have come before the other one had saved the pairing, and then nobody heard it. No choice is carried out
+  while the first `is` is missing, however long that takes; it comes at the next link at the latest.
+- **`locked`** is what an administrator turned off, **`cannot`** what this computer is not able to do, both for the `way`. If a way needs two rights and one of
+  them is locked, the thing is locked.
+- **`asks`** is what the system there still wants to know from the person: on a Mac the permission for Accessibility, on GNOME and KDE that it is `controlled`, and
+  then that it `controls`. As long as its page has not been read there, that right stays off, and until the system has said yes the thing is not in `on`. `refused`: it said no. A desktop that has nothing to ask with is `cannot`, until `control` is chosen anew.
+  `controls` comes when the other one lets this one in: who chooses turns its right on as soon as it reads `controls`, and then has the thing not in its own `on`, either.
+  No packet makes a system ask: when `control` was not chosen in between, the page comes again.
+- **The end:** "Done" on either computer (`done`), 10 minutes (`over`, each by its own clock), a right for this device that a hand changes on either
+  computer, the emergency keys, or "turn everything off" (`changed`). A restart and unpairing end it without a word. "Done" waits until the last choice is done at both. A new `take` or
+  `choice` that comes before that ends it at once and counts no more; the app shows then what is shared, because the last choice may be lost. What was locked or missing there for a moment does not come on again.
+- **After the end** nothing goes on any more. Each side keeps what was chosen and is `on` in the last `is` of both, and takes the rest away. It then says `is` again if that
+  is less, so an `is` after the end only takes away. What a hand has changed stays as the hand left it. For the other one the thing stays `on`, so it keeps its
+  own right.
+- A `take`, `page` or `choice` after the end, or without a number before, is answered with `end` and `over`. So is an `is` of a computer that this one has no open or ended choosing with
+  (it was started again), but not while the pairing is still being saved.
+- **A right that changes ends the link,** as always. At each new link both tell again what they told, in this order: `take`, `page` and `choice` from
+  the one that chooses, then `is`, then `end`. Whatever was on its way when the last link ended is lost. The same once more changes nothing.
+- They are in no list: only a computer that was paired by the number gets one. A packet with anything else in it is ignored as a whole. The last choice always counts.
+  But at most 30 times in 60 s something goes on: then it waits for the end of that minute. What takes away never waits.
+
+**Worked example.** The number was typed on A. B is a GNOME desktop that has not been asked yet. A chooses `files` and `control`, both ways:
+
+| | From | Packet | Then |
+|---|---|---|---|
+| 1 | A, B | `is`: `both`, all lists empty, `asks` empty | the page of A shows what can be chosen |
+| 2 | A | `choice`: `control`, `files`; `both` | B turns on `files-receive` and `files-send`, and the link ends |
+| 3 | A, B | on each new link once more what was told: A `page`, `choice` and `is`, B `is` | nothing new |
+| 4 | B | `is`: `both`, `on` `files`, `asks` `controlled`, `desktop` `gnome` | A turns on the same two, and the link ends. B shows the page before the question |
+| 5 | A | `is`: `both`, `on` `files` | |
+| 6 | B | the page was read: B turns on `kvm-receive`, so its desktop asks. Yes: `is` with `on` `files`, `asks` `controls` | A turns on `kvm-receive`. B shows the next page |
+| 7 | B | the page was read: B turns on `kvm-send`, its desktop asks. Yes: `is` with `on` `control`, `files`, `asks` empty | A turns on `kvm-send` |
+| 8 | A | `is`: `on` `control`, `files` | both show that all is on |
+| 9 | A | "Done": `end`, `done` | nothing is on at one side only, so nothing changes |
+
+If A presses "Done" after 4, `control` is on at neither side, and what B had turned on for it goes off again.
 
 ### Payload transfers
 
@@ -183,16 +348,17 @@ A packet carrying a payload adds two top-level fields next to `id`, `type`, and 
 
 ### Clipboard packets
 
-Accepted only from paired devices. Ignored from a device that may not use `clipboard` (the default).
+Accepted only from paired devices. Ignored from a device that may not use `clipboard-receive` (the default).
 Clipboard text, image bytes, and file names are **never** logged; `debug` logs record only
 byte counts and device IDs.
 
-`kdeconnect.clipboard` and `kdeconnect.clipboard.connect` belong to the feature `clipboard`,
-`kdeconnect.clipboard.file` to `clipboard-images`. See "Capability lists".
+`kdeconnect.clipboard` and `kdeconnect.clipboard.connect` belong to `clipboard-receive` when they come in and to `clipboard-send` when they
+go out, `kdeconnect.clipboard.file` to `clipboard-images-receive` and `clipboard-images-send`. So a device that shares the clipboard only one way
+finds these types in only one of our two lists. See "Capability lists".
 
 #### `kdeconnect.clipboard`
 
-Sent on each local clipboard change to the devices that may use `clipboard`.
+Sent on each local clipboard change to the devices that may use `clipboard-send`.
 
 | Body field | Type | Notes |
 |---|---|---|
@@ -200,8 +366,8 @@ Sent on each local clipboard change to the devices that may use `clipboard`.
 
 #### `kdeconnect.clipboard.connect`
 
-Sent once per newly connected or newly paired capable peer that may use `clipboard`, if a last text is set.
-Not if an image was sent or received after that text and the peer takes images (`clipboard-images`): the older text could
+Sent once per newly connected or newly paired capable peer that may use `clipboard-send`, if a last text is set.
+Not if an image was sent or received after that text and the peer takes images (`clipboard-images-send`): the older text could
 replace the image there. The image itself is not sent again.
 (Note: the upstream KDE Connect `protocol.md` example mistakenly writes `"type": "kdeconnect.clipboard"`;
 the real packet type on the wire is `kdeconnect.clipboard.connect`.)
@@ -211,9 +377,11 @@ the real packet type on the wire is `kdeconnect.clipboard.connect`.)
 | `content` | string | UTF-8 text |
 | `timestamp` | integer | Milliseconds since the Unix epoch of the last local change; ignored on receive when `0` or older than our last local change |
 
+A text that was copied here while no device had `clipboard-send` is not sent later, when one gets it.
+
 #### `kdeconnect.clipboard.file`
 
-Used for clipboard images (the feature `clipboard-images`, up to `"maxImageMB": 10` in `config.json`). In `kdeconnect-kde` (`plugins/clipboard/clipboardplugin.cpp`), the packet is
+Used for clipboard images (up to `"maxImageMB": 10` in `config.json`). In `kdeconnect-kde` (`plugins/clipboard/clipboardplugin.cpp`), the packet is
 sent only when the peer lists `kdeconnect.clipboard.file` in `incomingCapabilities`, images are
 encoded as PNG (`CLIPBOARD_IMAGE_EXTENSION` is `".PNG"`), the default `maxClipboardFileSizeMB` is
 `50`, and received files are saved to a temporary folder and placed on the clipboard as a file
@@ -236,7 +404,7 @@ Weave rules for images:
   as the one that a device sent less than 2 s ago is not sent back.
 - An image that is still being fetched when a text comes from a device, something copied here is sent, or another image is
   offered, is dropped: what is newer stays.
-- From a device that may not use `clipboard-images`, `kdeconnect.clipboard.file` packets are ignored
+- From a device that may not use `clipboard-images-receive`, `kdeconnect.clipboard.file` packets are ignored
   without fetching. On the sender, `deskweave clipboard` says after 30 s that the image was not
   fetched.
 
@@ -582,6 +750,7 @@ mean `broken`, and so does a number that the other end does not know: an older W
 | Max simultaneous open payload offers | `4` |
 | Pairing request timeout | `30 s`; then `120 s` for our own yes, if we asked. A new link does not start it again |
 | Max pairing clock skew | `1 800 s` (30 minutes) |
+| A try of the number | `10 s` in all; a line of `deskweave.number.*` at most `512` bytes; three wrong ones stop it, then one for each "New number" for `10 min` |
 | Per-key rate limit (UDP IP, TCP IP, device ID) | 1 per `500 ms`, max `1 024` tracked keys. If two devices call each other in that time, the call from the lower device ID stays. After a call that failed, the device may call at once, and it is called once more after `1.1 s` (`2.2 s` if the caller has the lower ID; Android refuses a second call within `1 s`) if it has not |
 | Pairing failure lockout | `5` failures per IP in `10 min` (refused, run out, taken back, or gone with the link), max `1 024` tracked IPs |
 | Max simultaneous unpaired links | `42` |

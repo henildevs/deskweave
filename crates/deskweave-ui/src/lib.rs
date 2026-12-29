@@ -3,11 +3,13 @@
 #![cfg_attr(not(test), warn(clippy::too_many_lines))]
 slint::include_modules!();
 pub mod letters;
+mod loom;
 #[cfg(test)]
 #[path = "../../deskweave-core/src/name_test.rs"]
 mod name_test;
 pub mod picture;
 pub mod state;
+pub mod walk;
 pub mod words;
 
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgb8Pixel, SharedPixelBuffer, VecModel};
@@ -25,20 +27,22 @@ pub fn window() -> Result<App, slint::PlatformError> {
     say.set_desk(words::DESK.into());
     say.set_back(words::BACK.into());
     say.set_add(words::ADD.into());
+    say.set_add_first(words::ADD_FIRST.into());
     say.set_settings(words::SETTINGS.into());
     say.set_edit(words::EDIT.into());
     say.set_close(words::CLOSE.into());
     say.set_undo(words::UNDO.into());
     say.set_or_drop(words::OR_DROP.into());
     say.set_let_go(words::LET_GO.into());
-    say.set_example(words::EXAMPLE.into());
-    say.set_messages(words::MESSAGES.into());
-    say.set_copied(words::COPIED.into());
-    say.set_received(words::CAME.into());
     say.set_places(list(words::PLACES));
     say.set_looks(list(words::LOOKS));
     say.set_spots(list(words::SPOTS));
-    say.set_this_one(words::THIS_ONE.into());
+    say.set_address(words::walk::ITS_ADDRESS.into());
+    loom::set_up(&app);
+    app.global::<Do>().on_digit(|text, at| {
+        let sign = text.chars().nth(at.max(0) as usize);
+        sign.map(String::from).unwrap_or_default().into()
+    });
     // The last pictures: all computers of the map, or both halves, in one size and the one before.
     // Of large ones only the one before, which is the other half: at 4K each takes megabytes.
     let made = RefCell::new(Vec::<((Shades, i32, i32, [f32; 4], Course), Image)>::new());
@@ -236,29 +240,77 @@ pub fn show(app: &App, view: state::View) {
     app.set_said(view.said.into());
     app.set_bar(view.bar);
     app.set_sight(view.sight);
+    app.set_note(view.note.into());
+    app.set_notes(filled(app.get_notes(), view.notes));
+    app.set_is_under(view.is_under);
+    app.set_offer(view.offer.into());
+    app.set_offers_first(view.is_first);
     app.global::<Do>().set_asks(!view.question.title.is_empty());
     app.set_answers(filled(app.get_answers(), view.question.presses));
     app.set_question_text(view.question.text.into());
     app.set_question(view.question.title.into());
     app.set_can_edit(view.can_edit);
-    app.set_left(part(app.get_left(), view.left));
     app.set_right(part(app.get_right(), view.right));
+    let connects = view.page == Page::Pair;
+    app.set_scene(scene(app.get_scene(), view.scene));
+    let loom = app.global::<Loom>();
+    if connects {
+        loom.invoke_turn()
+    } else {
+        loom.invoke_gone()
+    }
+    let other_row = app.get_buttons() != view.row;
+    app.set_buttons(view.row.into());
     if turned {
         app.invoke_turned();
+    } else if other_row {
+        app.invoke_waits();
+    }
+}
+
+fn scene(old: Scene, new: walk::Scene) -> Scene {
+    Scene {
+        title: new.title.into(),
+        text: new.text.into(),
+        presses: filled(old.presses, new.presses),
+        waits: new.waits,
+        number: new.number.into(),
+        is_address: new.is_address,
+        places: new.places,
+        has_field: new.field.is_some(),
+        field: new.field.unwrap_or_default().into(),
+        ropes: filled(old.ropes, new.ropes),
+        ties: filled(old.ties, new.ties),
+        tiles: filled(old.tiles, new.tiles),
+        arrow: new.arrow,
+        left_name: new.names[0].as_str().into(),
+        right_name: new.names[1].as_str().into(),
     }
 }
 
 fn part(old: Part, new: state::Part) -> Part {
+    let groups = [
+        ("", new.lines, Image::default()),
+        (words::MESSAGES, new.messages, Image::default()),
+        (words::COPIED, new.copied, new.picture),
+        (words::CAME, new.received, Image::default()),
+    ];
+    let groups = groups.into_iter().filter(|(_, lines, _)| !lines.is_empty());
+    let groups = groups.map(|(title, lines, picture)| {
+        let was = old.groups.iter().find(|group| group.title == title);
+        Group {
+            title: title.into(),
+            lines: filled(was.unwrap_or_default().lines, lines),
+            picture,
+        }
+    });
+    let groups = groups.collect();
     Part {
-        lines: filled(old.lines, new.lines),
-        messages: filled(old.messages, new.messages),
-        copied: filled(old.copied, new.copied),
+        groups: filled(old.groups.clone(), groups),
         arrived: filled(old.arrived, new.arrived),
-        received: filled(old.received, new.received),
         files: filled(old.files, new.files),
         theirs: filled(old.theirs, new.theirs),
         presses: filled(old.presses, new.presses),
-        spots: filled(old.spots, new.spots),
         ..new.said
     }
 }

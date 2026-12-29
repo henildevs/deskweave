@@ -207,8 +207,8 @@ jobs:
             sudo chown -R "$(id -u):$(id -g)" /tmp/apt-cache-window
           fi
           sudo dpkg -i --force-unsafe-io /tmp/apt-cache-window/*.deb
-      - run: cargo fmt -p deskweave-ui --check
-      - run: cargo clippy -p deskweave-ui --all-targets --locked -- -D warnings
+      - run: cargo fmt -p deskweave-ui -p deskweave-cloth --check
+      - run: cargo clippy -p deskweave-ui -p deskweave-cloth --all-targets --locked -- -D warnings
         if: runner.os == 'Linux'
       # Cargo takes the library from the commit that `Cargo.toml` names. Else a change of vendor/ would count for nothing here.
       - name: Is vendor/ what is built?
@@ -229,7 +229,7 @@ jobs:
             export PICTURES="$PWD/target/pictures"
             mkdir -p "$PICTURES"
           fi
-          cargo test -p deskweave-ui --profile drawn --locked
+          cargo test -p deskweave-ui -p deskweave-cloth --profile drawn --locked
         env:
           # On Linux two windows with a daemon each connect, and use everything.
           DESKWEAVED: ${{ github.workspace }}/target/drawn/deskweaved

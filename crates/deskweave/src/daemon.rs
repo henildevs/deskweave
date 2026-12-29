@@ -591,6 +591,9 @@ async fn serve(
     }
 
     crate::task::spawn(follow_changes(Rc::clone(&app)));
+    if crate::setup::HAS {
+        crate::task::spawn(crate::setup::follow(Rc::clone(&app)));
+    }
 
     let shutdown = Rc::<Notify>::default();
     #[cfg(feature = "icon")]

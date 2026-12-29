@@ -65,8 +65,11 @@ All devices, computers and phones alike, speak KDE Connect protocol version 8
   same machine), use the first free port in 1716–1764 and announce it in `tcpPort`.
 - **Connection:** TCP, identity with `targetDeviceId`, then TLS with the roles swapped as the
   spec says, then identity again inside TLS. Newline-terminated JSON packets.
-- **Pairing:** `kdeconnect.pair` with `timestamp`, rejected if more than 30 minutes off. Show
-  the spec's 8-character verification code on both sides.
+- **Pairing:** between two computers with Weave only by the number (`deskweave.number.*`, plan 23a): four digits that one
+  shows are typed on the other one, and CPace (draft-irtf-cfrg-cpace-21, ristretto255) over the TLS connection checks them
+  without sending them. The pure machine is `number.rs`, the check `cpace.rs`. Phones and older programs still pair with
+  `kdeconnect.pair` and `timestamp`, rejected if more than 30 minutes off, with the spec's 8-character code, and only the
+  command `deskweave` gives that yes. Between two that name `deskweave.number`, `pair: true` is answered with `pair: false`.
 - **Payloads** (files and large data): the spec's payload transfer on a separate TLS connection,
   ports 1739–1764.
 
@@ -126,7 +129,8 @@ From TwinDesk `SECURITY.md` and KDE Connect `core/backends/lan/lanlinkprovider.c
   a phone can ask to pair later; this is why TwinDesk's 70 s rule is not used.
 - The plain-text identity must arrive within 1 s of the TCP connection, and the encrypted
   identity within 1 s of the TLS handshake. Each is at most 8192 bytes.
-- From an unpaired device, only `kdeconnect.identity` and `kdeconnect.pair` are processed.
+- From an unpaired device, only `kdeconnect.identity`, `kdeconnect.pair` and the packets of the number are processed;
+  a line of the number has at most 512 bytes, and a longer one reaches the check with an empty body.
   Everything else is dropped and logged at `debug`; the first such packet of a link is answered with
   `pair: false`. No more than 8192 bytes of a line are kept before pairing. A longer one is dropped as it comes, up to its end, with
   the same answer, and after each piece the other links get a turn.
@@ -155,6 +159,7 @@ From TwinDesk `SECURITY.md` and KDE Connect `core/backends/lan/lanlinkprovider.c
   Steps of the mouse over UDP (4.5) have neither this limit nor an age: what the system kept of them is done, however late.
 - At most four copied pictures are offered at a time. A fifth device waits for a place, unless something newer is copied.
 - From a paired device, at most 30 new colours in 60 s count (`deskweave.colour`), also over several links. Each may be a write to the disk.
+  The same number counts for the setup packets (`deskweave.setup.*`).
 
 ### 4.5 Fast input lane (computer to computer)
 
@@ -234,7 +239,7 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   device ended it itself, or the link had lived for less than 2 s, our first call comes after 2 s. When we ended it, because somebody changed
   here what the device may do, we announce ourselves after 1.1 s, and the same calls follow until it is back: a device that has not noticed
   the end yet does not listen, and a firewall here can stop its own calls. We also call who is missing when the app opens; when something is copied, the computers that may get it, but
-  no phone (on a Mac only while another device is connected that gets the clipboard: macOS does not tell of a copy, and nobody
+  no phone (on a Mac only while another device is connected that shares the clipboard: macOS does not tell of a copy, and nobody
   looks for one then); and when a file is to go to a device, that one. At most every 5 s each. Otherwise nobody is called, and nothing runs on a clock, with one
   exception (`missing.rs`): a break in the middle of the network can be over without anybody noticing. So a computer whose link broke
   and that is still missing after these calls gets one announcement by UDP every 2 minutes, after half an hour every 10. Not a phone,
@@ -337,18 +342,20 @@ in says so. Where something is changed but could not be saved, the answer has a 
 | `status` | | this computer, its addresses, and what runs |
 | `shutdown` | | ends the daemon: `stopping` |
 | `watch` | [`window`] | tells of changes, see above |
-| `devices` | | `devices`, all that are paired or connected (`device_json` in `devices.rs`), and `paused` |
+| `devices` | | `devices`, all that are paired or connected (`device_json` in `devices.rs`; `ready` for those that know the number), `paused`, and `number`: `null` while the page is closed, else `shows`, `wrong`, `stopped`, `from` |
+| `number` | `do`: `open` [`show`], `close`, `show`, `new`, `aside` `id`, `type` `id` `number` | the page for the number, open for as long as the connection that opened it lives, which then has no time limit. `type` goes on a connection of its own, not on the one that holds the page, so that the end of the page ends the try; it answers when its one try is over: `paired`, or refused with `why` `wrong`, `busy`, `gone`, `closed`, `stopped` or `not_saved` |
 | `connect` | `address`, with the port | calls it: `connected`, `id` |
 | `refresh` | | looks for devices: `announced`, to how many addresses |
-| `pair` | `id`, [`confirm`], [`code`] | asks the device to pair: `pair_state`, `verification` |
+| `pair` | `id`, [`confirm`], [`code`] | asks the device to pair: `pair_state`, `verification`. Refused for one that knows the number |
 | `accept`, `reject`, `unpair` | `id`, [`code`] | `pair_state`. With the `code` that the user saw, a yes cannot count for another request that came meanwhile |
 | `ping` | `id`, [`code`] | `sent` |
 | `device` | `id`, [`label`], [`colour`] | how the user calls it, and its colour here: the device |
 | `allow`, `deny` | `id`, `features`: a list of words | what this device may use: the device, and `notThere`, what it does not allow itself yet |
 | `features` | | all features, and which device may use them (`list` in `features.rs`) |
+| `setup` | `id`, `do`: `take`, `choose` (`things`, `way`), `page` (`page`), `ask`, `done` | for 10 minutes after a pairing by the number: chooses for both computers. `ask`: the page before the question of the system was read. Refused with `over` or `not_here`. The answer is the `setup` that each device has in `devices` |
 | `feature` | `id`, `on` | turns a global feature on or off, or takes another one from every device: as `features` |
 | `pause` | `on` | `paused` |
-| `settings` | nothing or one of `name`, `colour`, `look`, `folder`, `icon`, `startAtLogin` | all settings (`control/settings.rs`) |
+| `settings` | nothing or one of `name`, `colour`, `look`, `folder`, `icon`, `startAtLogin`, `loginAsked` (only `true`) | all settings (`control/settings.rs`) |
 | `clipboard` | [`sendConcealed`], [`show`] | the state of the clipboard, and with `show` its `text` |
 | `clipboard-picture` | | `last`, `bytes`, and then the picture, see above |
 | `kvm` | nothing or one of `place` (`device`, `edge`), `unplace`, `places` | who drives whom, and where the computers stand (`control/kvm.rs`) |
@@ -358,6 +365,19 @@ in says so. Where something is changed but could not be saved, the answer has a 
 | `front` | `on` | whether the app is in front. Then no pop-up says what became of files |
 | `notifications` | nothing or one of `peek`, `dismiss`, `action`, `reply` | the list (`status` in `notify/mod.rs`) |
 | `screen` | nothing or `do`: `ask` (`id`, `scale`, `dark`, `words`), `shown`, `once`, `always`, `no`, `close` (each with `id` and `number`; `close` ends what this computer sees), `stop` (`id`: that one sees this screen no longer), or `forget` (`id`) | who sees this screen, or whose screen this computer sees (`ScreenStatus` in `deskweave-core/src/ipc.rs`). Only with the feature `screen`, and only the app uses it |
+
+**`setup` in `devices`** is null, or how it stands with choosing for both, all seen from the computer that answers:
+
+| Field | What |
+|---|---|
+| `asks_here` | this computer chooses |
+| `page` | the page that the one that chooses shows |
+| `on`, `way` | what is on at both, and which way: `to` is from here to there |
+| `locked`, `cannot` | what one of the two may not, or is not able to do. `place` in `locked`: where the other one stands cannot be chosen here |
+| `here`, `there` | `asks`: null, or the question of the system that is next; `desktop`; `refused` |
+| `seconds` | what is left of the 10 minutes |
+| `waits` | the last choice is not done at both yet. A question of the system is no reason for that. Offer "Done" only when it is false; `setup` with `done` before that ends it as soon as the choice is done. If the other computer chooses anew before that, `setup` comes back with `ended` `done` |
+| `ended` | null, `done`, `over` or `changed`. It stays until `setup` with `done` here, so that the app can show it also later |
 
 ## 7. Files and folders
 
@@ -378,6 +398,7 @@ The milestone that first needs a library pins its exact version. These are the d
 | Area | Choice | Notes |
 |---|---|---|
 | TLS | `rustls` 0.23 + `ring`, `tokio-rustls`, `x509-cert` | Section 4.2 |
+| The number | `curve25519-dalek` 5.1.1 without its default features, with `zeroize`, and `zeroize` | Only ristretto255 for CPace; SHA-512, HMAC and the random bytes come from `ring`. Not older: RUSTSEC-2026-0620 is repaired in 5.1.0 (plan 23a) |
 | mDNS | decided in plan 02b | `mdns-sd` runs its own thread, which breaks the one-thread daemon. UDP broadcast covers discovery until then. |
 | X.509 parsing | `rustls`, `x509-cert` | Public key from what rustls checks the signature with, subject CN with `x509-cert`; for pinning and the verification code |
 | Input capture and emulation | our own everywhere: on Wayland `zbus` and `reis` for GNOME and KDE, `wayland-client` with a virtual pointer and keyboard for sway and the like (plans 04e, 04f, 04g); `x11rb` on X11; `core-graphics` on macOS; `SendInput`, raw input and hooks on Windows, through `windows-sys` (plan 19) | X11 capture is missing upstream, so it is our own, with XFixes barriers and XInput 2 (plan 04b). |

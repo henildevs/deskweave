@@ -66,7 +66,7 @@ enum ClipboardCmd {
 
 pub struct ClipboardController {
     sync: Rc<RefCell<clipboard::Sync>>,
-    max_image_mb: Cell<u32>,
+    cfg: Cell<identity::ClipboardConfig>,
     image_cfg: clipboard::SharedImageConfig,
     payload_state: Rc<PayloadState>,
     /// Images on their way in or out.
@@ -94,7 +94,7 @@ impl ClipboardController {
     ) -> Rc<Self> {
         let ctrl = Rc::new(Self::new(cfg, Rc::new(PayloadState::new(limits))));
         ctrl.sync.borrow_mut().changes = link_ctx.registry.borrow().changes.clone();
-        if cfg.sync {
+        if cfg.sync() {
             ctrl.start_backend(link_ctx).await;
         }
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -121,10 +121,10 @@ impl ClipboardController {
     }
 
     pub fn summary(&self) -> ipc::ClipboardStatus {
-        let cfg = self.config();
+        let cfg = self.cfg.get();
         ipc::ClipboardStatus {
-            sync: cfg.sync,
-            images: cfg.images,
+            sync: cfg.sync(),
+            images: cfg.images(),
             backend: self.backend.borrow().0.to_owned(),
         }
     }
@@ -133,20 +133,20 @@ impl ClipboardController {
         let max_bytes = clipboard::max_image_bytes_from_mb(cfg.max_image_mb);
         Self {
             sync: Rc::new(RefCell::new(clipboard::Sync::new_with_images(
-                cfg.sync,
+                cfg.sync(),
                 cfg.send_concealed,
-                cfg.images,
+                cfg.images(),
                 max_bytes,
             ))),
-            max_image_mb: Cell::new(cfg.max_image_mb),
-            image_cfg: Arc::new(AtomicUsize::new(if cfg.images { max_bytes } else { 0 })),
+            cfg: Cell::new(cfg),
+            image_cfg: Arc::new(AtomicUsize::new(if cfg.images() { max_bytes } else { 0 })),
             payload_state,
             transfers: Tasks::default(),
             fetches: RefCell::default(),
             writes: Tasks::default(),
             backend: Rc::new(RefCell::new(BackendState(
                 "none",
-                (!cfg.sync).then(|| "sync off".to_owned()),
+                (!cfg.sync()).then(|| "sync off".to_owned()),
             ))),
             cmd_tx: RefCell::new(None),
             #[cfg(target_os = "macos")]
@@ -157,22 +157,13 @@ impl ClipboardController {
         }
     }
 
-    fn config(&self) -> identity::ClipboardConfig {
-        let s = self.sync.borrow();
-        identity::ClipboardConfig {
-            sync: s.sync_enabled(),
-            send_concealed: s.send_concealed(),
-            images: s.images_enabled(),
-            max_image_mb: self.max_image_mb.get(),
-        }
-    }
-
-    /// The notes are about images: they go with the right to send them.
+    /// The notes are about images, from the device or to it: they go with the last right to images.
     pub fn drop_notes(&self, registry: &Registry) {
         let mut sync = self.sync.borrow_mut();
         let before = sync.notes.len();
-        let gets_images = |id: &str| registry.allows(id, features::CLIPBOARD_IMAGES);
-        sync.notes.retain(|id, _| gets_images(id));
+        let images = [features::IMAGES_RECEIVE, features::IMAGES_SEND];
+        let shares_images = |id: &str| images.iter().any(|right| registry.allows(id, right));
+        sync.notes.retain(|id, _| shares_images(id));
         if sync.notes.len() != before {
             registry.changes.mark(crate::changes::CLIPBOARD);
         }
@@ -184,8 +175,8 @@ impl ClipboardController {
     pub fn drop_waiting(&self, registry: &Registry) {
         let current = &self.sync.borrow().current;
         let right = match current.kind {
-            "image" => features::CLIPBOARD_IMAGES,
-            _ => features::CLIPBOARD,
+            "image" => features::IMAGES_RECEIVE,
+            _ => features::CLIPBOARD_RECEIVE,
         };
         if let Some(device) = &current.device
             && !registry.allows(device, right)
@@ -196,12 +187,12 @@ impl ClipboardController {
     }
 
     pub fn status_json(&self, registry: &Registry) -> Value {
-        let cfg = self.config();
+        let cfg = self.cfg.get();
         let BackendState(backend, reason) = &*self.backend.borrow();
         let mut obj = json!({
-            "sync": cfg.sync,
+            "sync": cfg.sync(),
             "sendConcealed": cfg.send_concealed,
-            "images": cfg.images,
+            "images": cfg.images(),
             "maxImageMB": cfg.max_image_mb,
             "backend": backend,
         });
@@ -215,7 +206,7 @@ impl ClipboardController {
         let sync = self.sync.borrow();
         obj["notes"] = json!(sync.notes.values().collect::<Vec<_>>());
         obj["notesOf"] = json!(sync.notes.keys().collect::<Vec<_>>());
-        if cfg.sync && *backend == "none" {
+        if cfg.sync() && *backend == "none" {
             obj["why"] = json!("not_possible");
         } else if !sync.notes.is_empty() {
             obj["why"] = json!("image_failed");
@@ -225,7 +216,7 @@ impl ClipboardController {
     }
 
     pub fn text_from_device(&self, registry: &Registry) -> Option<String> {
-        let may = |device: &str| registry.allows(device, features::CLIPBOARD);
+        let may = |device: &str| registry.allows(device, features::CLIPBOARD_RECEIVE);
         self.sync.borrow().text_from_device(may)
     }
 
@@ -235,7 +226,7 @@ impl ClipboardController {
         &self,
         registry: &RefCell<Registry>,
     ) -> (Value, Option<Rc<Vec<u8>>>) {
-        let may = |id: &str| registry.borrow().allows(id, features::CLIPBOARD_IMAGES);
+        let may = |id: &str| registry.borrow().allows(id, features::IMAGES_RECEIVE);
         let current = self.sync.borrow().current.clone();
         let mut png = None;
         if self.sync.borrow().has_picture_from_device(may) {
@@ -313,14 +304,8 @@ impl ClipboardController {
                 if !backend.is_there_or_comes() {
                     return backend;
                 }
-                // Its right may be gone by now.
-                let may = |device: &str, right| ctx.registry.borrow().allows(device, right);
-                if let Some(cmd) = late.filter(|cmd| match cmd {
-                    ClipboardCmd::Text(device, _) => may(device, features::CLIPBOARD),
-                    ClipboardCmd::Image(device, _) => may(device, features::CLIPBOARD_IMAGES),
-                    ClipboardCmd::ReadAgain(_) => false,
-                }) {
-                    put(&mut backend, &sync, cmd);
+                if let Some(cmd) = late {
+                    put(&mut backend, &sync, &ctx.registry, cmd);
                 }
             }
             run_clipboard_backend(
@@ -360,30 +345,47 @@ impl ClipboardController {
     /// Brings the clipboard to these settings. What is turned off has ended when this returns.
     pub async fn apply(&self, new_cfg: identity::ClipboardConfig, link_ctx: &Rc<LinkContext>) {
         let max_bytes = clipboard::max_image_bytes_from_mb(new_cfg.max_image_mb);
+        self.cfg.set(new_cfg);
         let hides_passwords = {
             let mut s = self.sync.borrow_mut();
             let hides = s.send_concealed() && !new_cfg.send_concealed;
-            s.set_sync(new_cfg.sync);
+            s.set_sync(new_cfg.sync());
             s.set_send_concealed(new_cfg.send_concealed);
-            s.set_images(new_cfg.images);
+            s.set_images(new_cfg.images());
             s.set_max_image_bytes(max_bytes);
             s.notes.clear();
             hides
         };
-        self.max_image_mb.set(new_cfg.max_image_mb);
-        let largest = if new_cfg.images { max_bytes } else { 0 };
+        let largest = if new_cfg.images() { max_bytes } else { 0 };
         self.image_cfg.store(largest, Relaxed);
-        if !new_cfg.sync {
+        if !new_cfg.sync() {
             self.stop_backend().await;
             // Nearly always it is closed at once. If not, the other settings do not wait for it.
             let _ = tokio::time::timeout(Duration::from_millis(50), self.closed()).await;
             return;
         }
         // Nobody knows any more whether a picture that is on its way is a concealed one.
-        if !new_cfg.images || hides_passwords {
+        if !new_cfg.images() || hides_passwords {
             self.end_transfers().await;
         }
         self.start_backend(link_ctx).await;
+    }
+
+    /// What was copied while nobody got it stays here. In the step in which the gate opens.
+    pub fn begins(&self, old: identity::ClipboardConfig, new: identity::ClipboardConfig) {
+        let (texts, images) = (new.send && !old.send, new.images_send && !old.images_send);
+        if texts {
+            self.forget();
+        } else if images {
+            self.sync.borrow_mut().forget_image();
+        }
+        // On a Mac it can be there, and nobody has looked yet. Without a backend the next one skips it.
+        #[cfg(target_os = "macos")]
+        if self.cmd_tx.borrow().is_some()
+            && (texts && clipboard::macos::skip() || images && clipboard::macos::skip_image())
+        {
+            self.sync.borrow_mut().skipped(packet::now_millis());
+        }
     }
 
     /// What was copied until now goes to nobody any more.
@@ -468,7 +470,7 @@ impl ClipboardController {
                 };
                 // It may have waited here while the device lost the right.
                 let registry = link_ctx.registry.borrow();
-                if !should_fetch || !registry.allows(&device_id, features::CLIPBOARD_IMAGES) {
+                if !should_fetch || !registry.allows(&device_id, features::IMAGES_RECEIVE) {
                     return;
                 }
                 drop(registry);
@@ -609,12 +611,18 @@ fn handle_local_change(
     }
 }
 
-fn put(backend: &mut ClipboardBackend, sync: &RefCell<clipboard::Sync>, cmd: ClipboardCmd) {
-    // What was still waiting when the clipboard or its images were turned off must not come any more.
-    let is_on = {
-        let sync = sync.borrow();
-        let is_image = matches!(cmd, ClipboardCmd::Image(..));
-        sync.sync_enabled() && (!is_image || sync.images_enabled())
+fn put(
+    backend: &mut ClipboardBackend,
+    sync: &RefCell<clipboard::Sync>,
+    registry: &RefCell<Registry>,
+    cmd: ClipboardCmd,
+) {
+    // What was still waiting when the device lost the right must not come any more.
+    let may = |device: &str, right| registry.borrow().allows(device, right);
+    let is_on = match &cmd {
+        ClipboardCmd::Text(device, _) => may(device, features::CLIPBOARD_RECEIVE),
+        ClipboardCmd::Image(device, _) => may(device, features::IMAGES_RECEIVE),
+        _ => true,
     };
     if backend.has_ended() {
         // So the same text or picture can be sent again.
@@ -686,7 +694,7 @@ async fn run_clipboard_backend(
             }
             msg = cmd_rx.recv() => {
                 match msg {
-                    Some(cmd) => put(&mut backend, &sync, cmd),
+                    Some(cmd) => put(&mut backend, &sync, &link_ctx.registry, cmd),
                     None => break,
                 }
             }
@@ -766,7 +774,7 @@ async fn run_clipboard_backend(
         };
         (held, asked) = (None, None); // what a device sent is newer
         match cmd {
-            Some(cmd) => put(&mut backend, &sync, cmd),
+            Some(cmd) => put(&mut backend, &sync, &link_ctx.registry, cmd),
             None => break,
         }
     }
@@ -835,7 +843,7 @@ mod tests {
         for n in 0..=payload::MAX_OPEN_OFFERS {
             let id = n.to_string().repeat(32);
             let mut registry = ctx.registry.borrow_mut();
-            let device = device(&id, &[features::CLIPBOARD, features::CLIPBOARD_IMAGES]);
+            let device = device(&id, &["clipboard", "clipboard-images"]);
             registry.trust.keep(device).wait().expect("save");
             let (tx, link) = mpsc::unbounded_channel();
             let types = [packet::TYPE_CLIPBOARD, packet::TYPE_CLIPBOARD_FILE];
@@ -916,8 +924,8 @@ mod tests {
             .wait()
             .expect("save");
         let cfg = identity::ClipboardConfig {
-            sync: true,
-            images: true,
+            receive: true,
+            images_receive: true,
             ..identity::ClipboardConfig::default()
         };
         let state = Rc::new(PayloadState::new(PayloadLimits::default()));
@@ -925,11 +933,8 @@ mod tests {
         let local = tokio::task::LocalSet::new();
         let _in_it = local.enter();
         for on in [false, true] {
-            let saved = (ctx.registry.borrow_mut().trust).set_allowed(
-                ID,
-                &[features::CLIPBOARD_IMAGES],
-                on,
-            );
+            let saved =
+                (ctx.registry.borrow_mut().trust).set_allowed(ID, &[features::IMAGES_RECEIVE], on);
             saved.expect("save");
             let offer = ClipboardEvent::IncomingFile {
                 device_id: ID.to_owned(),
@@ -955,25 +960,74 @@ mod tests {
     }
 
     #[test]
-    fn a_text_that_waited_is_not_put_when_sync_is_off() {
-        let sync = RefCell::new(clipboard::Sync::new(true, false));
-        for on in [false, true] {
-            sync.borrow_mut().set_sync(on);
-            let cmd = ClipboardCmd::Text("phone".to_owned(), "text".to_owned());
-            put(&mut ClipboardBackend::none("test"), &sync, cmd);
-            assert_eq!(sync.borrow().text_from_device(|_| true).is_some(), on);
+    fn what_waited_is_not_put_when_the_device_may_not_give_it() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ctx = context(tmp.path());
+        for (allow, text, image) in [
+            (&[][..], false, false),
+            (&["clipboard"], true, false),
+            (&["clipboard", "clipboard-images"], true, true),
+            (
+                &[features::CLIPBOARD_SEND, features::IMAGES_SEND],
+                false,
+                false,
+            ),
+        ] {
+            let saved = ctx.registry.borrow_mut().trust.keep(device(ID, allow));
+            saved.wait().expect("save");
+            for (cmd, goes) in [
+                (ClipboardCmd::Text(ID.to_owned(), "text".to_owned()), text),
+                (ClipboardCmd::Image(ID.to_owned(), Vec::new()), image),
+            ] {
+                let sync = RefCell::new(clipboard::Sync::new(true, false));
+                put(
+                    &mut ClipboardBackend::none("test"),
+                    &sync,
+                    &ctx.registry,
+                    cmd,
+                );
+                assert_eq!(
+                    sync.borrow().current_json()["kind"] != "none",
+                    goes,
+                    "{allow:?}"
+                );
+            }
         }
     }
 
-    #[test]
-    fn an_image_that_waited_is_not_put_when_images_are_off() {
-        let sync = RefCell::new(clipboard::Sync::new(true, false));
-        for on in [false, true] {
-            sync.borrow_mut().set_images(on);
-            let cmd = ClipboardCmd::Image("phone".to_owned(), Vec::new());
-            put(&mut ClipboardBackend::none("test"), &sync, cmd);
-            assert_eq!(sync.borrow().current_json()["kind"] == "image", on);
-        }
+    /// What was copied while everybody only gave goes to nobody, also not at the next link.
+    #[tokio::test]
+    async fn what_was_copied_before_somebody_gets_it_stays_here() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ctx = context(tmp.path());
+        let only_takes = identity::ClipboardConfig {
+            receive: true,
+            images_receive: true,
+            ..identity::ClipboardConfig::default()
+        };
+        let ctrl = ClipboardController::new(
+            only_takes,
+            Rc::new(PayloadState::new(PayloadLimits::default())),
+        );
+        let copied = |text: &str| {
+            let sync = &ctrl.sync;
+            drop(sync.borrow_mut().on_local_change(text, false, 1));
+            sync.borrow().on_link(false).is_some()
+        };
+        assert!(copied("before"));
+        let both = identity::ClipboardConfig {
+            send: true,
+            ..only_takes
+        };
+        ctrl.begins(only_takes, both);
+        let applied = tokio::task::LocalSet::new();
+        applied.run_until(ctrl.apply(both, &ctx)).await;
+        assert!(ctrl.sync.borrow().on_link(false).is_none());
+        assert!(copied("after"));
+        // Another change of the settings costs nothing.
+        applied.run_until(ctrl.apply(both, &ctx)).await;
+        assert!(ctrl.sync.borrow().on_link(false).is_some());
+        applied.run_until(ctrl.stop()).await;
     }
 
     #[tokio::test]

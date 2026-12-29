@@ -63,6 +63,8 @@ tokio-rustls = { version = "=0.26.6", default-features = false, features = ["rin
 x509-cert = { version = "=0.3.2", default-features = false, features = ["std"] }
 socket2 = { version = "=0.6.7", features = ["all"] }
 ring = "=0.17.14"
+curve25519-dalek = { version = "=5.1.1", default-features = false, features = ["zeroize"] }  # the number: ristretto255 for CPace
+zeroize = { version = "=1.9.2", default-features = false }  # wipes the secrets of the number
 if-addrs = "=0.16.0"
 simple-dns = { version = "=0.13.1", optional = true, default-features = false, features = ["std"] }
 

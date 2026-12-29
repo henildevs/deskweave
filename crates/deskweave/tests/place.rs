@@ -104,15 +104,7 @@ fn connect(a: &DaemonGuard, b: &DaemonGuard) {
 fn two() -> (DaemonGuard, DaemonGuard) {
     let (a, b) = (start(), start());
     connect(&a, &b);
-    assert!(a.run_cli(&["pair", &b.device_id]).status.success());
-    let asked = || b.run_cli(&["accept", &a.device_id]).status.success();
-    wait_until("the yes", asked);
-    wait_until("paired", || {
-        [(&a, &b), (&b, &a)].iter().all(|(x, y)| {
-            x.find_device(&y.device_id)
-                .is_some_and(|d| d["paired"] == true)
-        })
-    });
+    common::pair_by_number(&a, &b);
     for (x, y) in [(&a, &b), (&b, &a)] {
         x.choose("allow", &y.device_id, BOTH);
     }

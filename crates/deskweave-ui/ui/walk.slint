@@ -1,0 +1,402 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Connecting: a dark picture on top, in which the ribbons of the computers come closer, and one thing to do below it.
+import { Look, Ink, Tone, Place, Act, Do, Say, Scene, Loom, Tie, Tile } from "tokens.slint";
+import { Words, Icon, Icons, IconButton, Button, Pressable } from "parts.slint";
+
+// The picture is dark in both looks.
+global Dark {
+    out property <color> ground: #1c2126;
+    out property <color> text: #f4f2ec;
+}
+
+component Heading inherits Words {
+    in property <length> line;
+    font-family: "Deskweave Headings";
+    font-weight: 750;
+    letter-spacing: -0.03 * self.font-size;
+    line-height-factor: line / (self.font-metrics.ascent - self.font-metrics.descent);
+    wrap: word-wrap;
+}
+
+// Two lines, if they are no longer than this. Only measured.
+component Even inherits Heading {
+    out property <bool> fits: self.preferred-height < 2.5 * self.line;
+    visible: false;
+}
+
+// The number that stands behind the ribbons, or the address of this computer.
+component Number inherits Words {
+    ink: Dark.text;
+    font-family: "Deskweave Headings";
+    font-weight: 750;
+    horizontal-alignment: center;
+    vertical-alignment: center;
+}
+
+// What is typed, each digit over a line of its own. The next one is lighter.
+component Places inherits Rectangle {
+    in property <string> typed;
+    in property <length> unit;
+    width: (4 * 92 + 3 * 18) * unit;
+    for i in 4: Rectangle {
+        x: i * 110 * root.unit;
+        y: 0;
+        width: 92 * root.unit;
+        Number {
+            text: root.typed.character-count > i ? Do.digit(root.typed, i) : "";
+            font-size: 148 * root.unit;
+            // The line belongs to the digit.
+            y: (parent.height - self.height) / 2 + 0.05 * self.font-size;
+        }
+        Rectangle {
+            y: parent.height / 2 + 68 * root.unit;
+            height: Math.max(2px, 6 * root.unit);
+            background: i == root.typed.character-count ? Dark.text : #4f5354;
+        }
+    }
+}
+
+// A thing to share: its name, on which nothing ever lies. The strands beside it are in the picture.
+component Named inherits Pressable {
+    in property <Tie> tie;
+    in property <int> at;
+    in property <length> unit;
+    in property <length> size;
+    in property <float> name-x: Loom.names[at];
+    property <float> near: self.tie.on || self.tie.locked ? 0 : self.pressed ? 0.82 : self.hover || self.focused ? 0.62 : 0;
+    changed near => { Loom.near(self.at, self.near); }
+    enabled: !tie.locked;
+    quick: true;
+    border-radius: 0px;
+    ring: Dark.text;
+    ring-gap: -3px;
+    clicked => { Do.act(Act.walk, "thing " + self.tie.word); }
+    Rectangle {
+        x: root.name-x * 1phx;
+        width: 232 * root.unit;
+        HorizontalLayout {
+            alignment: center;
+            spacing: 11 * root.unit;
+            VerticalLayout {
+                alignment: center;
+                Icon {
+                    size: 18 * root.unit;
+                    icon: root.tie.locked ? Icons.lock : Icons.of(root.tie.word);
+                    ink: root.tie.on ? Dark.text : #deddd8;
+                }
+            }
+            Words {
+                text: root.tie.text;
+                ink: root.tie.on ? Dark.text : #deddd8;
+                font-size: root.size;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+// A computer where it stands, or a side that is free. The colour of who stands there, and the name above its ribbon.
+component Stand inherits Pressable {
+    in property <Tile> tile;
+    in property <length> unit;
+    in property <length> letters;
+    in property <bool> narrow;
+    property <bool> is-there: tile.tone != Tone.none;
+    property <float> left: tile.chosen ? 1 - Loom.put : 0;
+    enabled: tile.word != "";
+    quick: true;
+    border-radius: 9 * unit;
+    ring: Dark.text;
+    ring-gap: 2px;
+    background: is-there ? transparent : self.hover ? #424748 : #33383b;
+    clicked => { Do.act(Act.walk, self.tile.word); }
+    // The name belongs to the picture, and comes with it.
+    Rectangle {
+        x: (tile.place == Place.left ? -170 : tile.place == Place.right ? 170 : 0) * root.left * root.unit;
+        y: (tile.place == Place.above ? -110 : tile.place == Place.below ? 110 : 0) * root.left * root.unit;
+        width: root.width;
+        height: root.height;
+        opacity: 1 - 0.7 * root.left;
+        if root.is-there: Image {
+            width: 100%;
+            height: 100%;
+            image-fit: fill;
+            source: Loom.tile(root.tile.tone, self.width / 1phx, self.height / 1phx, root.border-radius / 1phx);
+        }
+        Words {
+            y: root.is-there ? (root.narrow ? 8px : 10.5 * root.unit) : (parent.height - self.height) / 2;
+            width: Math.min(self.preferred-width, parent.width * 0.85);
+            text: root.tile.name;
+            ink: Dark.text;
+            font-size: root.letters;
+            font-weight: root.is-there ? 700 : 600;
+        }
+    }
+}
+
+// One of the three ways.
+component Way inherits Pressable {
+    in property <string> icon;
+    in property <bool> chosen;
+    width: 44px;
+    height: 36px;
+    border-radius: 8px;
+    ring-gap: 1px;
+    quick: true;
+    Icon { size: 20px; thick: 2; icon: root.icon; ink: root.chosen || root.hover ? Look.plain.text : Look.plain.second; }
+}
+
+component Ways inherits HorizontalLayout {
+    in property <Scene> scene;
+    in property <length> room;
+    in property <length> size;
+    spacing: size == 16px ? 8px : 14px;
+    // The names share what is left, and a short one leaves the rest to the other one.
+    property <length> both: room - 138px - 2 * self.spacing;
+    property <length> a: first.preferred-width;
+    property <length> b: last.preferred-width;
+    first := Words {
+        max-width: Math.max(root.both / 2, root.both - root.b);
+        text: root.scene.left-name;
+        font-size: root.size;
+        font-weight: 600;
+        vertical-alignment: center;
+        horizontal-alignment: right;
+    }
+    Rectangle {
+        width: 138px;
+        height: 42px;
+        border-radius: 11px;
+        background: Look.dark ? #393b3d : #e1e1df;
+        Rectangle {
+            x: 3px + root.scene.arrow * 44px;
+            width: 44px;
+            height: 36px;
+            border-radius: 8px;
+            background: Look.dark ? #57595c : #ffffff;
+            drop-shadow-blur: 3px;
+            drop-shadow-offset-y: 1px;
+            drop-shadow-color: #00000033;
+        }
+        for icon[i] in ["M20 12H4M9 7l-5 5 5 5", "M4 9h16M16 5l4 4-4 4M20 15H4M8 11l-4 4 4 4", "M4 12h16M15 7l5 5-5 5"]: Way {
+            x: 3px + i * 44px;
+            icon: icon;
+            chosen: root.scene.arrow == i;
+            clicked => { Do.act(Act.walk, "way " + i); }
+        }
+    }
+    last := Words {
+        max-width: Math.max(root.both / 2, root.both - root.a);
+        text: root.scene.right-name;
+        font-size: root.size;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+}
+
+component AddressField inherits Rectangle {
+    in property <string> value;
+    width: 200px;
+    height: 44px;
+    border-radius: 11px;
+    background: Look.plain.card;
+    border-width: input.has-focus ? 2px : 1px;
+    border-color: input.has-focus ? Look.plain.main : Look.plain.line;
+    init => { Do.address = value; }
+    Words { visible: input.text == ""; x: 16px; text: Say.address; ink: Look.plain.second; font-size: 17px; vertical-alignment: center; }
+    input := TextInput {
+        x: 14px;
+        width: parent.width - 28px;
+        text: root.value;
+        color: Look.plain.text;
+        selection-background-color: Look.plain.main;
+        selection-foreground-color: Look.plain.on-main;
+        font-size: 17px;
+        font-weight: 600;
+        single-line: true;
+        vertical-alignment: center;
+        edited => { Do.address = self.text; }
+        accepted => { Do.go(Act.walk, "call"); }
+    }
+}
+
+export component Walk inherits Rectangle {
+    in property <Scene> scene;
+    in property <bool> narrow;
+
+    property <length> side: narrow ? 24px : 32px;
+    property <length> foot: narrow ? 24px : 28px;
+    // Only the picture grows with the app. If there is little room, the words come first.
+    property <length> words: below.y + below.height + (scene.presses.length > 0 ? row.height + 14px : 0px) + foot;
+    property <length> art: Math.max(36px, Math.min(root.height - words, narrow ? Math.max(220px, root.height - 420px) : root.height - 246px));
+    // How large one step of the ribbons is, and one unit of what stands between them.
+    property <float> scale: narrow ? art / 209.5px : Math.max(root.width / 780px, art / 290px);
+    property <float> unit: narrow ? Math.min(root.width / 420px, art / 220px) : Math.min(root.width / 780px, art / 290px);
+    property <int> pixels-wide: Math.round(root.width / 1phx);
+    property <int> pixels-high: Math.round(art / 1phx);
+    property <float> step: scale * 1px / 1phx;
+    property <float> pixel-unit: unit * 1px / 1phx;
+    function sized() { Loom.sized(pixels-wide, pixels-high, step, pixel-unit, narrow); }
+    init => { sized(); }
+    changed pixels-wide => { sized(); }
+    changed pixels-high => { sized(); }
+    changed step => { sized(); }
+    changed pixel-unit => { sized(); }
+    Timer { interval: 16ms; running: Loom.moves; triggered => { Loom.frame(animation-tick()); } }
+
+    background: Look.plain.surface;
+    picture := Rectangle {
+        y: 0;
+        height: root.art;
+        background: Dark.ground;
+        clip: true;
+        for piece[i] in Loom.pieces: Image {
+            x: i * Math.ceil(root.pixels-wide / 20) * 1phx;
+            y: piece.top * 1phx;
+            width: piece.picture.width * 1phx;
+            height: piece.picture.height * 1phx;
+            source: piece.picture;
+        }
+        Rectangle {
+            visible: root.scene.number != "" || root.scene.places;
+            // The address stands alone.
+            property <length> from: root.scene.is-address ? 0px : Loom.begins * 1phx;
+            x: from;
+            width: root.scene.is-address ? parent.width : (Loom.ends - Loom.begins) * 1phx;
+            clip: true;
+            Number {
+                visible: !root.scene.places;
+                property <length> large: root.narrow ? (root.scene.is-address ? 38.6 * root.unit * 1px : 62 * root.unit * 1px) : (root.scene.is-address ? 92 : 148) * root.unit * 1px;
+                x: root.width / 2 - parent.from - self.width / 2;
+                width: Math.max(self.preferred-width, 1px);
+                text: root.scene.number;
+                // A long one of the newer kind has to fit, too.
+                // The signs stand in the middle, not the room below them.
+                y: (parent.height - self.height) / 2 + (root.scene.is-address ? 0.03 : 0.05) * self.font-size;
+                font-size: Math.min(self.large, (root.width - 40px) * 1.55 / Math.max(root.scene.number.character-count, 1));
+                letter-spacing: root.scene.is-address ? 0px : 0.022 * self.font-size;
+            }
+            if root.scene.places: Places {
+                x: root.width / 2 - parent.from - self.width / 2;
+                unit: (root.narrow ? 0.42 : 1) * root.unit * 1px;
+                typed: root.scene.number;
+            }
+        }
+        for tie[i] in root.scene.ties: Named {
+            property <length> high: (root.narrow ? 36 : 42) * root.unit * 1px;
+            property <length> pitch: (root.narrow ? 47 : 56) * root.unit * 1px;
+            y: (parent.height - (root.scene.ties.length - 1) * self.pitch - self.high) / 2 + (root.narrow ? 0 : 3) * root.unit * 1px + i * self.pitch;
+            height: self.high;
+            at: i;
+            tie: tie;
+            unit: root.unit * 1px;
+            size: (root.narrow ? 17 : 15.5) * root.unit * 1px;
+        }
+        for tile in root.scene.tiles.length > 0 ? root.scene.tiles : Loom.fade < 1 ? Loom.tiles : []: Stand {
+            visible: root.scene.tiles.length > 0 || Loom.fade < 1;
+            opacity: root.scene.tiles.length > 0 ? 1 : 1 - Loom.fade;
+            property <float> part: root.unit;
+            width: (root.narrow ? 100 : 138) * self.part * 1px;
+            height: (root.narrow ? 56 : 78) * self.part * 1px;
+            x: (parent.width - self.width) / 2 + (tile.place == Place.left ? -1 : tile.place == Place.right ? 1 : 0) * (root.narrow ? 108 : 148) * self.part * 1px;
+            y: (parent.height - self.height) / 2 + (tile.place == Place.above ? -1 : tile.place == Place.below ? 1 : 0) * (root.narrow ? 64 : 88) * self.part * 1px;
+            tile: tile;
+            unit: self.part * 1px;
+            letters: (root.narrow ? 13 : 15) * self.part * 1px;
+            narrow: root.narrow;
+        }
+    }
+    body := Rectangle {
+        y: root.art;
+        x: root.side;
+        width: parent.width - 2 * root.side;
+        height: parent.height - self.y;
+        opacity: Loom.come;
+        property <length> top: (root.narrow ? 23px : 27px) + 8px * (1 - Loom.come);
+        property <length> letters: root.narrow ? 30px : 34px;
+        property <length> line: root.narrow ? 34px : 38px;
+        title := Heading {
+            x: 0;
+            y: parent.top;
+            // Two lines of one length look better than a long one and a single word.
+            property <length> all: one.preferred-width;
+            property <length> even: all <= parent.width || all > 1.8 * parent.width ? parent.width
+                : a.fits ? a.width : b.fits ? b.width : c.fits ? c.width : d.fits ? d.width : e.fits ? e.width : parent.width;
+            width: even;
+            height: self.preferred-height;
+            text: root.scene.title;
+            font-size: parent.letters;
+            line: parent.line;
+        }
+        one := Heading { visible: false; wrap: no-wrap; text: root.scene.title; font-size: parent.letters; line: parent.line; }
+        a := Even { text: root.scene.title; font-size: parent.letters; line: parent.line; width: 0.53 * one.preferred-width; }
+        b := Even { text: root.scene.title; font-size: parent.letters; line: parent.line; width: 0.56 * one.preferred-width; }
+        c := Even { text: root.scene.title; font-size: parent.letters; line: parent.line; width: 0.6 * one.preferred-width; }
+        d := Even { text: root.scene.title; font-size: parent.letters; line: parent.line; width: 0.63 * one.preferred-width; }
+        e := Even { text: root.scene.title; font-size: parent.letters; line: parent.line; width: 0.7 * one.preferred-width; }
+        text := Words {
+            x: 0;
+            y: title.y + title.height + (below.beside ? 7px : 25px);
+            width: parent.width;
+            height: root.scene.text == "" ? 0px : self.preferred-height;
+            text: root.scene.text;
+            ink: Look.plain.second;
+            font-size: 18px;
+            line-height-factor: 26px / (self.font-metrics.ascent - self.font-metrics.descent);
+            wrap: word-wrap;
+        }
+        below := Rectangle {
+            property <bool> beside: root.scene.arrow < 0 || !root.narrow;
+            y: text.y + text.height + (beside ? 0px : root.scene.text == "" ? 4px : 28px);
+            height: beside ? 0px : 42px;
+        }
+        if root.scene.arrow >= 0: Ways {
+            room: root.narrow ? parent.width : parent.width - 150px;
+            x: root.narrow ? (parent.width - self.width) / 2 : parent.width - self.width;
+            y: root.narrow ? below.y : row.y + 2px;
+            width: self.preferred-width;
+            height: 42px;
+            scene: root.scene;
+            size: root.narrow ? 16px : 18px;
+        }
+        row := FlexboxLayout {
+            visible: !root.scene.waits;
+            x: 0;
+            y: parent.height - self.height - root.foot - (root.scene.has-field && !root.narrow ? 2px : 0px);
+            width: root.scene.arrow >= 0 && !root.narrow ? 150px : parent.width;
+            height: self.preferred-height;
+            spacing: 10px;
+            alignment: start;
+            if root.scene.has-field: AddressField { value: root.scene.field; }
+            for press[i] in root.scene.presses: HorizontalLayout {
+                alignment: start;
+                // Below the names, and not one more of them.
+                min-width: i > 1 && press.of == "show" ? body.width : 0px;
+                Button {
+                    tall: 44px;
+                    pad: 20px;
+                    letters: 17px;
+                    border-radius: 11px;
+                    press: press;
+                    ink: { main: Look.plain.main, on-main: Look.plain.on-main, text: Look.plain.text, button: Look.dark ? #45494c : #d8d9d5 };
+                }
+            }
+        }
+    }
+    // On its own ground, because the cloth may lie under it. The last one for the Tab key.
+    Rectangle {
+        x: parent.width - 40px;
+        y: 10px;
+        width: 30px;
+        height: 30px;
+        border-radius: 15px;
+        background: Dark.ground;
+        IconButton {
+            ink: { text: white, second: Dark.text, hover: #f4f2ec33, main: Dark.text };
+            icon: Icons.close;
+            hint: Say.close;
+            act: Act.close;
+        }
+    }
+}

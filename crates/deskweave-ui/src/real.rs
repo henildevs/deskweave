@@ -74,11 +74,11 @@ done
 "#;
 
 fn sign(d: &Desk) -> String {
-    view(&d.known(), &d.shown()).sight.title.to_string()
+    view(&d.known(), &d.open).sight.title.to_string()
 }
 
 fn asked(d: &Desk) -> deskweave_ui::state::Question {
-    view(&d.known(), &d.shown()).question
+    view(&d.known(), &d.open).question
 }
 
 /// The other one says yes, and its daemon ends while this one looks. This window is dark.
@@ -86,7 +86,7 @@ fn looks(home: &Path) {
     press(Act::Choice, "screen-show on");
     tell("may look", "");
     until("its screen can be asked for", |d| {
-        view(&d.known(), &d.shown()).right.said.see.of == "ask"
+        view(&d.known(), &d.open).right.said.see.of == "ask"
     });
     press(Act::Sight, "ask");
     until("its picture is here", |d| {
@@ -111,7 +111,7 @@ fn is_seen(id: &str) {
     until("the question, and its half second counts", |d| {
         !asked(d).title.is_empty() && matches!(d.question, Some((.., Some(_))))
     });
-    sleep(READ);
+    sleep(SEEN);
     let once = look(|d| asked(d).presses.remove(0).of);
     assert!(once.starts_with("once "), "{once}");
     press(Act::Sight, &once);
@@ -147,6 +147,133 @@ fn is_seen(id: &str) {
     press(Act::Map, "");
 }
 
+/// The computer with the greater ID shows a number, whichever of the two it is. The first try is a wrong one.
+fn number(which: &str) {
+    until("a number", |d| step(d) == Some(Step::Code));
+    let [first, second] = ["wrong", "right"].map(|it| format!("{which} {it}"));
+    if let Some(number) = look(shows) {
+        tell(&first, &number);
+        until("a wrong one, and another number", |d| {
+            d.all["devices"]["number"]["wrong"] == 1 && shows(d).is_some()
+        });
+        tell(&second, &look(shows).expect("a number"));
+    } else {
+        let number: u16 = wait_for(&first).parse().expect("a number");
+        types(&format!("{:04}", (number + 1) % 10_000));
+        until("it was wrong", |d| page(d).title == w::walk::ANOTHER_NUMBER);
+        assert!(look(|d| d.it().is_none()), "nothing is paired");
+        types(&wait_for(&second));
+    }
+}
+
+/// Three wrong ones, then a new number, and that is the right one.
+fn three_wrong(me: &str) {
+    let has_page = |d: &Desk| step(d) == Some(Step::Code) && (shows(d).is_some() || page(d).places);
+    until("a number", has_page);
+    if look(shows).is_some() {
+        println!("{me} shows it, so it has the greater ID");
+        for i in 1..=3 {
+            tell(&format!("wrong {i}"), &look(shows).expect("a number"));
+            until("a wrong one", move |d| {
+                d.all["devices"]["number"]["wrong"] == i
+            });
+        }
+        assert!(look(
+            |d| page(d).title == w::walk::THREE_WRONG && page(d).number.is_empty()
+        ));
+        go("new");
+        until("a new number", |d| shows(d).is_some());
+        tell("a new one", &look(shows).expect("a number"));
+    } else {
+        for i in 1..=3 {
+            let number: u16 = wait_for(&format!("wrong {i}")).parse().expect("a number");
+            types(&format!("{:04}", (number + 1) % 10_000));
+            until("it was wrong", move |d| {
+                page(d).title
+                    == if i < 3 {
+                        w::walk::ANOTHER_NUMBER
+                    } else {
+                        w::walk::TOO_MANY
+                    }
+            });
+        }
+        let number = wait_for("a new one");
+        until("it can be typed", |d| page(d).places);
+        types(&number);
+    }
+}
+
+fn asks_here(d: &Desk) -> bool {
+    d.known().walk.asks_here
+}
+
+fn ended(d: &Desk) -> String {
+    let mut all = entries(&d.all);
+    let ended = all.find_map(|it| it["setup"]["ended"].as_str());
+    ended.unwrap_or_default().to_owned()
+}
+
+/// Whoever is asked goes on, and "Done" is pressed as soon as it is there.
+fn finish() {
+    let end = Instant::now() + Duration::from_secs(30);
+    while look(|d| step(d).is_some()) {
+        assert!(
+            Instant::now() < end,
+            "it stays at: {}",
+            look(Desk::view_text)
+        );
+        let next = look(|d| {
+            let page = page(d);
+            let has = |of: &str| page.presses.iter().any(|press| press.of == of);
+            let can = !page.waits && d.turned.elapsed() >= SEEN && d.pending == 0;
+            let next = ["done", "share", "later", "change"]
+                .into_iter()
+                .find(|of| has(of));
+            next.filter(|_| can)
+        });
+        if let Some(next) = next {
+            println!("{next}");
+            press(Act::Walk, next);
+        }
+        sleep(Duration::from_millis(50));
+    }
+}
+
+/// Files are on at both, or at none.
+fn the_same(time: &str, [me, other]: [&str; 2]) {
+    until("both know it", |d| {
+        let is_known = matches!(d.choice("files"), Some(Switch::On | Switch::Off));
+        d.pending == 0 && is_known && d.it().is_some_and(|it| it.here)
+    });
+    let mine = look(|d| format!("{:?}", d.choice("files")));
+    tell(&format!("files {time} {me}"), &mine);
+    let theirs = wait_for(&format!("files {time} {other}"));
+    println!("files: {mine} {theirs}");
+    assert_eq!(mine, theirs, "{time}");
+}
+
+/// Off and on again: the files still go only to the other one.
+fn one_way() {
+    let right = |d: &Desk, half: &str| {
+        let it = entries(&d.all).next().expect("it is there");
+        it["features"][half].as_str().map(str::to_owned)
+    };
+    let is_one_way = move |d: &Desk| {
+        let rights = ["files-send", "files-receive"].map(|half| right(d, half));
+        rights == ["on", "off"].map(|state| Some(state.to_owned()))
+            && d.it()
+                .is_some_and(|it| it.here && it.way("files") == deskweave_ui::walk::Way::To)
+    };
+    until("one way", is_one_way);
+    press(Act::Choice, "files off");
+    until("off", |d| d.choice("files") == Some(Switch::Off));
+    until("connected again", |d| {
+        d.busy.is_empty() && entries(&d.all).any(|it| it["theyAllow"].is_array())
+    });
+    press(Act::Choice, "files on");
+    until("one way as before", is_one_way);
+}
+
 /// The one who asks.
 #[test]
 #[ignore = "started by two_computers"]
@@ -169,79 +296,39 @@ fn one() {
         }
 
         // An address where nobody is, then the other computer by itself.
-        press(Act::Look, "");
-        press(Act::Name, "127.0.0.9:9");
-        until(
-            "no answer there",
-            |d| matches!(step(&d.open), Step::Stopped(_, what, _, Some(a)) if what == "No answer there" && a == "127.0.0.9:9"),
+        go("nothing");
+        go("address");
+        go("call 127.0.0.9:9");
+        until("no answer there", |d| {
+            page(d).field.as_deref() == Some("127.0.0.9:9") && step(d) == Some(Step::Address)
+        });
+        tell("alone", "");
+
+        number("first");
+        until("what to share", |d| step(d) == Some(Step::Share));
+        let is_mine = |d: &Desk| d.known().walk.asks_here;
+        // Whoever typed it is asked first.
+        if !look(is_mine) {
+            go("take");
+        }
+        until("it is asked here", is_mine);
+        assert!(
+            look(|d| d.known().walk.on.is_empty()),
+            "nothing is on before"
         );
-        wait_for("other is there");
-        press(Act::Add, "");
-        press(Act::Look, "");
-        until("found", |d| matches!(step(&d.open), Step::Found(_)));
-
-        // It is the only one, so looking for another one takes its time, and then says so.
-        press(Act::Look, "");
-        until("it looks", |d| matches!(step(&d.open), Step::Looking));
-        until("no other one", |d| {
-            matches!(step(&d.open), Step::Found(_))
-                && d.known().bar.is_some_and(|bar| bar.text == w::NO_OTHER)
-        });
-
-        // The other one says yes first, but here the codes differ.
-        press(Act::Connect, "");
-        tell("code 1", &code());
-        wait_for("yes 1");
-        until("the other yes is there, but not ours", |d| {
-            let yes = |e: &Value| e["pair_state"] == "accepted_by_peer" && e["paired"] == false;
-            entries(&d.all).any(yes) && matches!(step(&d.open), Step::Code(..))
-        });
-        press(Act::Differ, "");
-        until("nothing is paired", |d| {
-            d.pending == 0 && !entries(&d.all).any(|e| e["paired"] == true)
-        });
-        until("it is certain", |d| {
-            matches!(step(&d.open), Step::Differs(_, true))
-        });
-
-        // Escape is a no as well.
-        wait_for("gone 1");
-        press(Act::Look, "");
-        until("found again", |d| matches!(step(&d.open), Step::Found(_)));
-        press(Act::Connect, "");
-        tell("code 2", &code());
-        wait_for("seen 2");
-        press(Act::Cancel, "");
-        wait_for("gone 2");
-
-        // And now for real.
-        press(Act::Look, "");
-        until("found a third time", |d| {
-            matches!(step(&d.open), Step::Found(_))
-        });
-        press(Act::Connect, "");
-        tell("code 3", &code());
-        press(Act::Same, "");
-        until(
-            "waiting for the other yes",
-            |d| matches!(step(&d.shown()), Step::Waiting(_, left) if *left > 0.5),
-        );
-        tell("waits 3", "");
-        until("what should work", |d| {
-            matches!(step(&d.open), Step::What(_))
-        });
-        press(Act::All, "");
-        until("where it stands", |d| {
-            matches!(step(&d.open), Step::Where(_)) && d.pending == 0
-        });
-        press(Act::Place, "1");
-        until("the other one has to allow it too", |d| {
-            matches!(step(&d.open), Step::There(_)) && d.pending == 0
-        });
-        tell("all 3", "");
-        until("try it", |d| matches!(step(&d.open), Step::Try(_)));
+        tell("asked here", "");
+        wait_for("nothing is on");
+        go("all");
+        go("share");
+        go("side 1");
+        go("side");
+        until("the mouse can be tried", |d| step(d) == Some(Step::Go));
         assert_eq!(look(|d| d.it().map(|it| it.place)), Some(Place::Right));
-        press(Act::Done, "");
+        tell("the mouse", "");
+        wait_for("the other place");
+        go("later");
+        go("done");
+        until("the map", |d| d.open == Open::Map && d.pending == 0);
 
         // A switch.
         let id = look(|d| d.it().map(|it| it.id)).expect("it is there");
@@ -275,7 +362,7 @@ fn one() {
                 .collect();
             tell("choose", &paths.join("\n"));
         };
-        let files = |d: &Desk| view(&d.known(), &d.shown()).right.files;
+        let files = |d: &Desk| view(&d.known(), &d.open).right.files;
         choose(&["a b.txt", "big.bin"]);
         press(Act::Send, "");
         until("the second file moves", move |d| {
@@ -287,7 +374,7 @@ fn one() {
         });
         press(Act::Stop, "");
         let rest = move |d: &Desk| {
-            let part = view(&d.known(), &d.shown()).right;
+            let part = view(&d.known(), &d.open).right;
             part.said.running == w::not_sent(1) && part.files.len() == 1
         };
         until("the second one can be sent again", rest);
@@ -328,7 +415,7 @@ fn one() {
         fs::create_dir_all(home.join("Photos/empty")).expect("created");
         std::os::unix::fs::symlink("x", home.join("Photos/link")).expect("a link");
         until("it takes folders", |d| {
-            let part = view(&d.known(), &d.shown()).right;
+            let part = view(&d.known(), &d.open).right;
             part.said.send_folder.act == Act::SendFolder
         });
         choose(&["Photos"]);
@@ -676,7 +763,7 @@ fn drag_files(home: &Path, id: &str) {
 fn one_again() {
     window_that(|| {
         until("nothing is connected any more", |d| {
-            d.away.is_none() && matches!(step(&d.open), Step::Looking | Step::Found(_))
+            d.away.is_none() && matches!(step(d), Some(Step::Open | Step::Code))
         });
         wait_for("gone 3");
 
@@ -713,17 +800,8 @@ fn one_again() {
         assert!(kill("-CONT").expect("kill").success());
         assert!(silent.wait().expect("a child").success());
 
-        // While the question is open, first the daemon ends, and then the window.
-        let ask = || {
-            press(Act::Add, "");
-            press(Act::Look, "");
-            until("found once more", |d| {
-                matches!(step(&d.open), Step::Found(_))
-            });
-            press(Act::Connect, "");
-            code()
-        };
-        tell("code 4", &ask());
+        // With the number on both screens, first the daemon ends, and then the window.
+        until("the number once more", |d| step(d) == Some(Step::Code));
         wait_for("seen 4");
         assert!(cli(&["stop"]));
         until("nothing goes on without it", |d| {
@@ -744,7 +822,77 @@ fn one_again() {
             d.known().bar.is_some_and(|bar| bar.text == w::UPDATED)
         });
         wait_for("gone 4");
-        tell("code 5", &ask());
+        press(Act::Add, "");
+        // Connected, disconnected and connected once more, and no app or service starts anew.
+        for time in ["second", "third", "fourth"] {
+            if time == "fourth" {
+                until("it is there", |d| step(d) == Some(Step::Code));
+                go("aside");
+                wait_for("put aside");
+                sleep(Duration::from_secs(2));
+                assert!(look(|d| step(d) == Some(Step::Open)));
+                // The page opens anew: only then it begins again.
+                press(Act::Map, "");
+                tell("a while", "");
+                wait_for("still aside");
+                press(Act::Add, "");
+                three_wrong("a");
+            } else {
+                number(time);
+            }
+            until("what to share", |d| step(d) == Some(Step::Share));
+            if !look(asks_here) {
+                go("take");
+            }
+            until("it is asked here", asks_here);
+            go("thing files");
+            if time == "third" {
+                press(Act::Walk, "way 2");
+            }
+            tell(&format!("asked {time}"), "");
+            wait_for(&format!("ready {time}"));
+            match time {
+                // "Go on" here and "Choose here" there at the same moment.
+                "second" => {
+                    tell("now second", "");
+                    press(Act::Walk, "share");
+                    finish();
+                }
+                // The other one is done, and here nothing was pressed yet.
+                _ if time == "third" => {
+                    press(Act::Walk, "share");
+                    tell("now third", "");
+                    wait_for("files third b");
+                    until("it is done", |d| {
+                        step(d) == Some(Step::Back) && ended(d) == "done"
+                    });
+                    go("done");
+                }
+                // The connection is lost in the middle.
+                _ => {
+                    tell("now fourth", "");
+                    until("it does not answer", |d| step(d) == Some(Step::Unheard));
+                    tell("unheard", "");
+                    until("it goes on by itself", |d| step(d) != Some(Step::Unheard));
+                    if look(|d| step(d) == Some(Step::Share)) {
+                        go("share");
+                    }
+                    finish();
+                }
+            }
+            the_same(time, ["a", "b"]);
+            let id = look(|d| d.it().map(|it| it.id)).expect("it is there");
+            press(Act::Open, &id);
+            if time == "third" {
+                one_way();
+            }
+            press(Act::Forget, "");
+            press(Act::ForgetNow, "");
+            wait_for(&format!("gone {time}"));
+            press(Act::Map, "");
+            press(Act::Add, "");
+        }
+        until("the number again", |d| step(d) == Some(Step::Code));
         wait_for("seen 5");
     });
 }
@@ -753,41 +901,29 @@ fn one_again() {
 #[test]
 #[ignore = "started by two_computers"]
 fn other() {
+    wait_for("alone");
     window_that(|| {
         until("the daemon runs", |d| {
             d.away.is_none() && d.all["status"].is_object()
         });
-        tell("other is there", "");
-
-        assert_eq!(code(), wait_for("code 1"));
-        press(Act::Same, "");
-        until("what should work", |d| {
-            matches!(step(&d.open), Step::What(_))
+        number("first");
+        wait_for("asked here");
+        until("it is asked there", |d| {
+            let walk = d.known().walk;
+            step(d) == Some(Step::Share) && !walk.asks_here && walk.on.is_empty()
         });
-        tell("yes 1", "");
-        until("they said no there", |d| {
-            matches!(step(&d.open), Step::Stopped(.., None))
+        tell("nothing is on", "");
+        wait_for("the mouse");
+        until("everything is on here, too", |d| {
+            let it = d.it().expect("it is there");
+            step(d) == Some(Step::Go) && it.place == Place::Left && d.known().walk.on.len() == 4
         });
-        tell("gone 1", "");
-
-        assert_eq!(code(), wait_for("code 2"));
-        tell("seen 2", "");
-        until("the question is taken back", |d| {
-            matches!(step(&d.open), Step::Stopped(.., None))
+        tell("the other place", "");
+        // It is finished over there.
+        until("the end", |d| {
+            step(d) == Some(Step::Back) && entries(&d.all).any(|it| it["setup"]["ended"] == "done")
         });
-        tell("gone 2", "");
-
-        assert_eq!(code(), wait_for("code 3"));
-        wait_for("waits 3");
-        press(Act::Same, "");
-        until("what should work", |d| {
-            matches!(step(&d.open), Step::What(_))
-        });
-        wait_for("all 3");
-        press(Act::All, "");
-        until("try it", |d| matches!(step(&d.open), Step::Try(_)));
-        assert_eq!(look(|d| d.it().map(|it| it.place)), Some(Place::Left));
-        press(Act::Done, "");
+        go("done");
         until("only this side shares the clipboard", |d| {
             d.choice("clipboard") == Some(Switch::Half)
         });
@@ -817,17 +953,55 @@ fn other() {
             d.all["devices"].is_object() && d.it().is_none()
         });
         tell("gone 3", "");
-        assert_eq!(code(), wait_for("code 4"));
-        tell("seen 4", "");
-        until("the daemon there has ended", |d| {
-            matches!(step(&d.open), Step::Stopped(.., None))
-        });
-        tell("gone 4", "");
-        assert_eq!(code(), wait_for("code 5"));
-        tell("seen 5", "");
-        until("closing the window was a no", |d| {
-            matches!(step(&d.open), Step::Stopped(.., None))
-        });
+        press(Act::Add, "");
+        for time in ["4", "5"] {
+            until("the number once more", |d| step(d) == Some(Step::Code));
+            tell(&format!("seen {time}"), "");
+            until("nobody is there any more", |d| step(d) == Some(Step::Gone));
+            go("back");
+            if time == "5" {
+                break;
+            }
+            tell("gone 4", "");
+            for time in ["second", "third", "fourth"] {
+                if time == "fourth" {
+                    until("put aside there", |d| step(d) == Some(Step::Gone));
+                    tell("put aside", "");
+                    wait_for("a while");
+                    assert!(look(|d| step(d) == Some(Step::Gone)), "not by itself");
+                    tell("still aside", "");
+                    three_wrong("b");
+                } else {
+                    number(time);
+                }
+                wait_for(&format!("asked {time}"));
+                until("it is asked there", |d| {
+                    step(d) == Some(Step::Share) && !asks_here(d)
+                });
+                until("it could be read", |d| d.turned.elapsed() >= SEEN);
+                tell(&format!("ready {time}"), "");
+                wait_for(&format!("now {time}"));
+                match time {
+                    "second" => {
+                        press(Act::Walk, "take");
+                        finish();
+                    }
+                    _ if time == "third" => finish(),
+                    _ => {
+                        assert!(cli(&["stop"]));
+                        until("its service is gone", |d| d.away.is_some());
+                        wait_for("unheard");
+                        press(Act::Resume, "start");
+                        until("it is there again", |d| d.it().is_some_and(|it| it.here));
+                    }
+                }
+                the_same(time, ["b", "a"]);
+                until("disconnected over there", |d| d.it().is_none());
+                tell(&format!("gone {time}"), "");
+                press(Act::Map, "");
+                press(Act::Add, "");
+            }
+        }
 
         press(Act::Settings, "");
         press(Act::Quit, "");
@@ -845,8 +1019,7 @@ fn silent() {
     window_that(|| {
         until("a window without an answer", |d| {
             let shown = d.app.upgrade().is_some_and(|app| app.window().is_visible());
-            let bar = view(&d.known(), &d.shown()).bar.text;
-            shown && bar.starts_with(w::SILENT)
+            shown && view(&d.known(), &d.open).bar.text.starts_with(w::SILENT)
         });
         tell("it does not answer", "");
     });
@@ -970,6 +1143,260 @@ async fn answer(
     request.try_into().expect("a path")
 }
 
+/// One of three: "a" and "b" are connected, and then "c" comes, twice. Only "a" knows which side is taken.
+#[test]
+#[ignore = "started by three_computers"]
+fn of_three() {
+    let me = std::env::var("ME").expect("set");
+    if me == "c" {
+        wait_for("open 1");
+    }
+    window_that(move || {
+        until("the daemon runs", |d| {
+            d.away.is_none() && d.all["status"].is_object()
+        });
+        match &*me {
+            "a" => has_others(),
+            "b" => stays(),
+            _ => comes(),
+        }
+    });
+}
+
+/// `asks`: what to share is asked here.
+fn connects(which: &str, asks: bool) {
+    until("a number", |d| shows(d).is_some() || page(d).places);
+    match look(shows) {
+        Some(number) => tell(which, &number),
+        None => types(&wait_for(which)),
+    }
+    until("what to share", |d| step(d) == Some(Step::Share));
+    if asks {
+        if !look(asks_here) {
+            go("take");
+        }
+        go("all");
+        go("share");
+    }
+}
+
+/// Without a mouse that goes over.
+fn ends() {
+    go("later");
+    go("done");
+    until("the map", |d| d.open == Open::Map && d.pending == 0);
+}
+fn is_over() {
+    until("the end", |d| {
+        step(d) == Some(Step::Back) && ended(d) == "done"
+    });
+    go("done");
+    until("the map", |d| d.open == Open::Map);
+}
+
+fn differs(desk: &Desk) -> bool {
+    step(desk) == Some(Step::Go) && page(desk).title == w::BOTH_DIFFER
+}
+fn has_others() {
+    connects("a and b", true);
+    go("side 1");
+    go("side");
+    until("the mouse can be tried", |d| step(d) == Some(Step::Go));
+    ends();
+    let stands = |place| look(move |d| d.known().devices.into_iter().find(|it| it.place == place));
+    let b = stands(Place::Right).expect("it is there").id;
+    for (round, side, place) in [
+        ("1", "side 0", Place::Left),
+        ("2", "side 2", Place::Above),
+        ("3", "side 3", Place::Below),
+    ] {
+        if round != "1" {
+            wait_for(&format!("open {round} there"));
+        }
+        press(Act::Add, "");
+        tell(&format!("open {round}"), "");
+        connects(&format!("a and c {round}"), round != "2");
+        until("the side is asked here", |d| {
+            step(d) == Some(Step::Stands) && asks_here(d)
+        });
+        wait_for(&format!("c waits {round}"));
+        if round == "3" {
+            // "c" has taken it over, and chosen the side where "b" stands.
+            until("they do not agree", differs);
+            go("stands");
+            until("the side is asked here again", asks_here);
+        }
+        let free = look(|d| {
+            let tiles = page(d).tiles.into_iter();
+            Vec::from_iter(
+                tiles
+                    .map(|it| it.word.to_string())
+                    .filter(|it| !it.is_empty()),
+            )
+        });
+        assert_eq!(
+            free,
+            ["side 0", "side 2", "side 3"],
+            "\"b\" stands on the right"
+        );
+        go(side);
+        go("side");
+        // "c" keeps what was chosen there last, until somebody chooses there what fits.
+        until("the mouse can be tried", |d| {
+            step(d) == Some(Step::Go) && !differs(d)
+        });
+        wait_for(&format!("c stands {round}"));
+        // Only where the side was chosen last there is something to press.
+        if round == "3" {
+            is_over()
+        } else {
+            ends()
+        }
+        assert_eq!(stands(Place::Right).expect("it stays").id, b);
+        // A place is kept for whoever comes back, and then nobody is asked for it.
+        let c = stands(place).expect("it is there").id;
+        assert!(cli(&["kvm", "unplace", &c]));
+        wait_for(&format!("c stands nowhere {round}"));
+        press(Act::Open, &c);
+        press(Act::Forget, "");
+        press(Act::ForgetNow, "");
+        wait_for(&format!("c is gone {round}"));
+        press(Act::Map, "");
+    }
+    tell("all is done", "");
+}
+
+fn stays() {
+    connects("a and b", false);
+    is_over();
+    wait_for("all is done");
+    let it = look(Desk::it).expect("it is there");
+    assert!(it.here && it.place == Place::Left);
+}
+
+fn comes() {
+    for (round, place) in [
+        ("1", Place::Right),
+        ("2", Place::Below),
+        ("3", Place::Above),
+    ] {
+        if round != "1" {
+            press(Act::Map, "");
+            press(Act::Add, "");
+            tell(&format!("open {round} there"), "");
+        }
+        connects(&format!("a and c {round}"), round == "2");
+        until("the side is asked there", |d| {
+            step(d) == Some(Step::Stands) && !asks_here(d)
+        });
+        press(Act::Walk, "side 1");
+        sleep(Duration::from_secs(1));
+        assert!(look(|d| {
+            step(d) == Some(Step::Stands)
+                && !asks_here(d)
+                && d.it().is_some_and(|it| it.place == Place::Nowhere)
+        }));
+        if round == "3" {
+            go("take");
+            go("side 0");
+            go("side");
+        }
+        tell(&format!("c waits {round}"), "");
+        if round == "3" {
+            until("they do not agree", differs);
+            go("stands");
+            until("the side is asked here again", asks_here);
+            go("side 2");
+            go("side");
+        }
+        until("it stands", move |d| {
+            step(d) == Some(Step::Go) && d.it().is_some_and(|it| it.place == place)
+        });
+        tell(&format!("c stands {round}"), "");
+        if round == "3" {
+            ends()
+        } else {
+            is_over()
+        }
+        until("it stands nowhere", |d| {
+            d.it().is_some_and(|it| it.place == Place::Nowhere)
+        });
+        tell(&format!("c stands nowhere {round}"), "");
+        until("disconnected over there", |d| d.it().is_none());
+        tell(&format!("c is gone {round}"), "");
+    }
+}
+
+/// Its own files, and never those of whoever runs the test.
+fn at_home(window: &mut Command, home: &Path, display: &str) {
+    for name in ["CONFIG_DIR", "DATA_DIR", "RUNTIME_DIR"] {
+        window.env_remove(format!("DESKWEAVE_{name}"));
+    }
+    (window.env_remove("WAYLAND_DISPLAY"))
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_DATA_HOME")
+        .env("DISPLAY", display)
+        .env("HOME", home)
+        .env("XDG_RUNTIME_DIR", home.join("run"))
+        .env("MEET", home.with_file_name("meet"));
+}
+
+/// A display and a home with the daemon and the window in it.
+fn computer(home: &Path, daemon: &Path, display: &str) -> Program {
+    let mut screen = Command::new("Xvfb");
+    screen.args([display, "-screen", "0", "1700x1000x24"]);
+    let screen = Program(screen.spawn().expect("Xvfb"));
+    fs::create_dir_all(home.join("run")).expect("a folder");
+    // The window starts the daemon that lies beside it.
+    fs::copy(daemon, home.join("deskweaved")).expect("copied");
+    let me = std::env::current_exe().expect("a path");
+    fs::copy(me, home.join("window")).expect("copied");
+    let socket = Path::new("/tmp/.X11-unix").join(display.replace(':', "X"));
+    let end = Instant::now() + Duration::from_secs(30);
+    while std::os::unix::net::UnixStream::connect(&socket).is_err() {
+        assert!(Instant::now() < end, "no display");
+        sleep(Duration::from_millis(50));
+    }
+    screen
+}
+
+#[test]
+fn three_computers() {
+    let Some(daemon) = std::env::var_os("DESKWEAVED") else {
+        assert!(std::env::var_os("CI").is_none(), "DESKWEAVED is not set");
+        return println!("skipped: DESKWEAVED is not set");
+    };
+    let folder = std::env::temp_dir().join(format!("deskweave-ui-3-{}", std::process::id()));
+    fs::create_dir_all(folder.join("meet")).expect("a folder");
+    let start = |(me, display, port, theirs): (&str, &str, &str, &str)| {
+        let home = folder.join(me);
+        let screen = computer(&home, daemon.as_ref(), display);
+        let mut window = window_for(&home.join("window"), "real::of_three");
+        at_home(&mut window, &home, display);
+        on_port(&mut window, port, theirs)
+            .env("ME", me)
+            .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/none");
+        (Program(window.spawn().expect("a window")), screen)
+    };
+    let all = [
+        ("a", ":93", "17171", "17172,127.0.0.1:17173"),
+        ("b", ":94", "17172", "17171"),
+        ("c", ":95", "17173", "17171"),
+    ];
+    let mut all = all.map(start);
+    let ended = all.each_mut().map(|it| it.0.0.wait());
+    for me in ["a", "b", "c"] {
+        let socket = folder.join(me).join("run/deskweave/ctl.sock");
+        if let Ok(mut socket) = std::os::unix::net::UnixStream::connect(socket) {
+            let _ = std::io::Write::write_all(&mut socket, b"{\"id\":1,\"cmd\":\"shutdown\"}\n");
+        }
+    }
+    let is_fine =
+        |end: &std::io::Result<_>| matches!(end, Ok(end) if std::process::ExitStatus::success(end));
+    assert!(ended.iter().all(is_fine), "{ended:?}");
+    fs::remove_dir_all(folder).expect("removed");
+}
+
 /// Ends with the test, however it ends.
 #[test]
 fn two_computers() {
@@ -998,27 +1425,11 @@ fn two_computers() {
     let _portal = zbus::block_on(portal.expect("right names").build()).expect("a portal");
     let mut screens = Vec::new();
     for (me, display) in [("a", ":91"), ("b", ":92")] {
-        let mut screen = Command::new("Xvfb");
-        screen.args([display, "-screen", "0", "1700x1000x24"]);
-        screens.push(Program(screen.spawn().expect("Xvfb")));
         let home = folder.join(me);
-        fs::create_dir_all(home.join("run")).expect("a folder");
-        // The window starts the daemon that lies beside it.
-        fs::copy(&daemon, home.join("deskweaved")).expect("copied");
+        screens.push(computer(&home, daemon.as_ref(), display));
         fs::write(home.join("media"), MEDIA).expect("written");
         let runs = std::os::unix::fs::PermissionsExt::from_mode(0o700);
         fs::set_permissions(home.join("media"), runs).expect("a program");
-        fs::copy(
-            std::env::current_exe().expect("a path"),
-            home.join("window"),
-        )
-        .expect("copied");
-        let socket = Path::new("/tmp/.X11-unix").join(display.replace(':', "X"));
-        let end = Instant::now() + Duration::from_secs(30);
-        while std::os::unix::net::UnixStream::connect(&socket).is_err() {
-            assert!(Instant::now() < end, "no display");
-            sleep(Duration::from_millis(50));
-        }
     }
     let start = |me: &str, role: &str| {
         let home = folder.join(me);
@@ -1027,20 +1438,10 @@ fn two_computers() {
             _ => (":92", "1", "17162", "17161", "unix:path=/none"),
         };
         let mut window = window_for(&home.join("window"), role);
+        at_home(&mut window, &home, display);
         on_port(&mut window, port, theirs)
-            .env_remove("WAYLAND_DISPLAY")
-            // Each its own files, and never those of whoever runs the test.
-            .env_remove("XDG_CONFIG_HOME")
-            .env_remove("XDG_DATA_HOME")
-            .env_remove("DESKWEAVE_CONFIG_DIR")
-            .env_remove("DESKWEAVE_DATA_DIR")
-            .env_remove("DESKWEAVE_RUNTIME_DIR")
-            .env("DISPLAY", display)
             .env("WINIT_X11_SCALE_FACTOR", scale)
-            .env("HOME", &home)
-            .env("XDG_RUNTIME_DIR", home.join("run"))
             .env("DESKWEAVE_MEDIA_PROGRAM", home.join("media"))
-            .env("MEET", folder.join("meet"))
             .env("DBUS_SESSION_BUS_ADDRESS", bus);
         window.spawn().expect("a window")
     };

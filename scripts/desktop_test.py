@@ -135,10 +135,15 @@ def pair(a, b):
     a.cli("connect", f"127.0.0.1:{b.port}")
     wait("link", lambda: a.peer("connected") and b.peer("connected"))
     id_a, id_b = b.peer("device_id") or b.peer("id"), a.peer("device_id") or a.peer("id")
-    a.cli("pair", id_b)
-    wait("question", lambda: b.peer("pair_state") == "requested_by_peer")
-    b.cli("accept", id_a)
+    # A shows the number while this runs, and B types it.
+    shows = start(a.name + "-number", [BIN + "/deskweave", "number", "show"], **a.env)
+
+    def number():
+        said = open(f"{DIR}/{a.name}-number.log", errors="replace").read().splitlines()
+        return next((line.split()[1] for line in said if line.startswith("number ")), None)
+    b.cli("number", id_a, wait("the number", number))
     wait("pair", lambda: a.peer("paired") and b.peer("paired"))
+    shows.wait(10)
 
     def linked():
         """Pairing ends the link, and a real computer is found again by itself. Here nothing is searched."""

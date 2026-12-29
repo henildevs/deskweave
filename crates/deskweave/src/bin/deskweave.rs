@@ -26,7 +26,10 @@ Commands:
   devices [--json]    List known and connected devices
   connect <ip:port>   Connect to a device by address
   refresh             Re-announce on discovery addresses
-  pair <device>       Ask a device to pair
+  number [show]       Open the page for the number; with show, show it here
+  number <device> <number>  Type the number that the other computer shows: that pairs both
+  number new          A new number after three wrong ones
+  pair <device>       Ask a phone or an older program to pair
   accept <code>       Accept the request with this code
   reject <code>       Reject or cancel the request with this code
   unpair <device>     Unpair a paired device
@@ -99,7 +102,7 @@ fn answer_timeout(cmd: &str) -> Duration {
     // They may have to wait for a sleeping disk, another device, or until everything is closed.
     if matches!(
         cmd,
-        "send" | "files" | "allow" | "deny" | "feature" | "connect" | "pause"
+        "send" | "files" | "allow" | "deny" | "feature" | "connect" | "pause" | "number"
     ) {
         SEND_TIMEOUT
     } else {
@@ -352,6 +355,100 @@ fn cmd_device(sock_path: &Path, cmd: &str, word: &str) -> Result<(), Stop> {
     Ok(())
 }
 
+/// A request on a connection that stays.
+fn ask(conn: &mut BufReader<UnixStream>, args: &Value) -> Result<Value, Stop> {
+    let args = args.as_object().cloned().unwrap_or_default();
+    let cmd = if args.contains_key("do") {
+        "number"
+    } else {
+        "devices"
+    };
+    let req = Request {
+        id: 1,
+        cmd: cmd.to_owned(),
+        args,
+    };
+    let mut line = Vec::new();
+    let sent = conn.get_mut().write_all(&ipc::encode_request(&req));
+    let came = sent.and_then(|()| conn.read_until(b'\n', &mut line));
+    let resp = came.ok().and_then(|_| ipc::decode_response(&line).ok());
+    let resp = resp.ok_or_else(bad_response)?;
+    match (resp.result, resp.error) {
+        (Some(result), None) => Ok(result),
+        (_, error) => {
+            let msg = error.map_or_else(|| "unknown error".to_owned(), |e| e.message);
+            eprintln!("error: {}", for_terminal(&msg));
+            Err(Stop::Failed)
+        }
+    }
+}
+
+/// `number`: the page is open for as long as this runs. It types the number, or says what is there until a pairing.
+fn cmd_number(sock_path: &Path, show: bool, typed: Option<(&str, &str)>) -> Result<(), Stop> {
+    let typed = match typed {
+        Some((word, digits)) => {
+            Some((device_id(&all_devices(sock_path)?, "number", word)?, digits))
+        }
+        None => None,
+    };
+    let stream = UnixStream::connect(sock_path).map_err(|_| {
+        eprintln!("deskweaved is not running");
+        Stop::Failed
+    })?;
+    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+    let mut conn = BufReader::new(stream);
+    ask(&mut conn, &json!({ "do": "open", "show": show }))?;
+    if let Some((id, digits)) = typed {
+        // On a connection of its own: the end of this one ends the page, and with it the try.
+        let args = json!({ "do": "type", "id": id, "number": digits });
+        call_daemon(sock_path, "number", &args)?;
+        let choices = choices(&all_devices(sock_path)?, &id);
+        println!("{}", choices.unwrap_or_else(|| "paired".to_owned()));
+        return Ok(());
+    }
+    let paired = |now: &Value| {
+        now["devices"]
+            .as_array()
+            .map(|d| d.iter().filter(|d| d["paired"] == true).count())
+    };
+    let (mut said, mut before) = (String::new(), None);
+    loop {
+        let now = ask(&mut conn, &json!({}))?;
+        let count = paired(&now);
+        if before.is_some_and(|before| count > before) {
+            println!("paired");
+            return Ok(());
+        }
+        before = Some(count);
+        let number = &now["number"];
+        // Each one that shows, by its name: a stranger can show one, too.
+        let devices = now["devices"].as_array().map_or(&[][..], Vec::as_slice);
+        let from = number["from"].as_array().into_iter().flatten();
+        let from: Vec<String> = from
+            .filter_map(Value::as_str)
+            .map(|id| {
+                let device = devices.iter().find(|d| text(d, "id") == id);
+                let name = for_terminal(device.map_or("", shown_name));
+                format!("type what {name} shows:  deskweave number {id} <number>")
+            })
+            .collect();
+        let say = match (number["shows"].as_str(), number["stopped"].as_str()) {
+            (Some(digits), _) => format!("number {digits}"),
+            (_, Some("here")) => {
+                "three wrong ones; for a new number:  deskweave number new".to_owned()
+            }
+            (_, Some(_)) => "the other computer needs a new number".to_owned(),
+            _ if !from.is_empty() => from.join("\n"),
+            _ => "waiting for another computer with the page open".to_owned(),
+        };
+        if say != said {
+            println!("{say}");
+            said = say;
+        }
+        thread::sleep(PROGRESS_INTERVAL);
+    }
+}
+
 fn print_json(val: &Value) -> Result<(), Stop> {
     match serde_json::to_string(val) {
         Ok(line) => {
@@ -500,6 +597,10 @@ fn cmd_devices(sock_path: &Path, json_out: bool) -> Result<(), Stop> {
             "accepted_by_peer" => {
                 println!("  If the code was the same there, type:  deskweave accept {code}");
             }
+            // It knows the number.
+            "not_paired" if dev.get("ready").is_some() => {
+                println!("  to pair, type on both:  deskweave number");
+            }
             "not_paired" if connected => {
                 let start = id.get(..8).unwrap_or(id);
                 println!("  to pair, type:  deskweave pair {start}");
@@ -519,9 +620,24 @@ fn allowed(entry: &Value) -> impl Iterator<Item = (&'static Word, String)> {
         match off.len() {
             0 => Some((word, String::new())),
             n if n == word.features.len() => None,
-            _ => Some((word, format!(" (without {})", off.join(", ")))),
+            _ => Some((word, format!(" (without {})", together(&off).join(", ")))),
         }
     })
+}
+
+/// One name where both ways of a thing are meant.
+fn together(ids: &[&'static str]) -> Vec<&'static str> {
+    let mut names = ids.to_vec();
+    for (both, [first, second]) in features::BOTH_WAYS {
+        if names.contains(&first) && names.contains(&second) {
+            names.retain(|id| *id != second);
+            names
+                .iter_mut()
+                .filter(|id| **id == first)
+                .for_each(|id| *id = both);
+        }
+    }
+    names
 }
 
 fn may_use(entry: &Value) -> String {
@@ -621,7 +737,7 @@ fn cmd_choice(sock_path: &Path, cmd: &str, device: &str, words: &[&str]) -> Resu
     println!("{name} may now:");
     for (w, note) in allowed(&entry) {
         println!("  {:<13} {}{note}", w.word, w.text);
-        if w.word == "clipboard" && PHONES.contains(&text(&entry, "type")) {
+        if w.word == "clipboard" && note.is_empty() && PHONES.contains(&text(&entry, "type")) {
             println!(
                 "    Copied text goes to it by itself. From it, tap \"Send clipboard\" in the app."
             );
@@ -1123,8 +1239,9 @@ fn who_may(result: &Value, devices: &[Value]) -> Option<String> {
         let who = who.collect::<Vec<_>>().join(", ");
         let who = if who.is_empty() { "(off)" } else { &who };
         let mut line = format!("{:<13} {who}", w.word);
-        for (id, why) in blocked {
-            line += &format!("; {id} is {why}");
+        let ids: Vec<_> = blocked.iter().map(|(id, _)| *id).collect();
+        for id in together(&ids) {
+            line += &format!("; {id} is {}", blocked[0].1);
         }
         lines.push(line);
     }
@@ -1254,6 +1371,12 @@ fn run() -> Result<(), Stop> {
             println!("announced to {n} address(es)");
             Ok(())
         }
+        ["number"] => cmd_number(&sock_path()?, false, None),
+        ["number", "show"] => cmd_number(&sock_path()?, true, None),
+        ["number", "new"] => {
+            call_daemon(&sock_path()?, "number", &json!({ "do": "new" })).map(drop)
+        }
+        ["number", word, digits] => cmd_number(&sock_path()?, false, Some((word, digits))),
         ["pair" | "accept" | "reject" | "unpair" | "ping"] => missing_arg(),
         [
             cmd @ ("pair" | "accept" | "reject" | "unpair" | "ping"),
@@ -1354,14 +1477,20 @@ mod tests {
         };
         assert_eq!(entry(&[]), "");
         assert_eq!(
-            entry(&["clipboard"]),
+            entry(&["clipboard-receive", "clipboard-send"]),
             "clipboard (without clipboard-images)"
+        );
+        assert_eq!(
+            entry(&["clipboard-send", "clipboard-images-send"]),
+            "clipboard (without clipboard-receive, clipboard-images-receive)"
         );
         let some = entry(&["files-send", "kvm-receive"]);
         assert_eq!(some, "files (without files-receive), be-controlled");
         let all = [
-            "clipboard",
-            "clipboard-images",
+            "clipboard-receive",
+            "clipboard-send",
+            "clipboard-images-receive",
+            "clipboard-images-send",
             "files-receive",
             "files-send",
             "kvm-send",
@@ -1504,7 +1633,9 @@ mod tests {
             let mut all: Vec<Value> = ids
                 .map(|id| json!({ "id": id, "state": state(id) }))
                 .collect();
-            all[1]["needs"] = json!(["clipboard"]);
+            for (images, text) in [(2, "clipboard-receive"), (3, "clipboard-send")] {
+                all[images]["needs"] = json!([text]);
+            }
             all.extend(features::global().map(|id| json!({ "id": id, "state": "on" })));
             json!({ "features": all, "choices": [] })
         };
@@ -1516,9 +1647,15 @@ mod tests {
             "be-controlled",
             "swap-control",
         ];
-        let both = ["clipboard", "clipboard-images", "kvm-send"];
+        let both = [
+            "clipboard-receive",
+            "clipboard-send",
+            "clipboard-images-receive",
+            "clipboard-images-send",
+            "kvm-send",
+        ];
         let devices = [
-            device("Kitchen laptop", &words, &both[..1]),
+            device("Kitchen laptop", &words, &both[..2]),
             device("MacBook", &words, &both),
             json!({ "name": "Stranger", "paired": false }),
         ];
@@ -1536,8 +1673,13 @@ mod tests {
              Fits none of your devices: notifications"
         );
         // An administrator looks here whether a lock works.
-        let mut locked = list(&["clipboard", "files-send", "notifications-receive"]);
-        locked["features"][6]["state"] = json!("not-built");
+        let mut locked = list(&[
+            "clipboard-receive",
+            "clipboard-send",
+            "files-send",
+            "notifications-receive",
+        ]);
+        locked["features"][8]["state"] = json!("not-built");
         let locked = who_may(&locked, &devices[..1]).expect("lines");
         assert_eq!(
             locked,
@@ -1557,7 +1699,7 @@ mod tests {
         assert!(nobody.starts_with(lines), "{nobody}");
 
         // A name cannot look like a state, and devices with one name can be told apart.
-        let mut same = ["locked off", "Twin", "twin"].map(|name| device(name, &words, &both[..2]));
+        let mut same = ["locked off", "Twin", "twin"].map(|name| device(name, &words, &both[..4]));
         for (dev, id) in same
             .iter_mut()
             .zip(["aaaa1111-1", "bbbb2222-2", "cccc3333-3"])

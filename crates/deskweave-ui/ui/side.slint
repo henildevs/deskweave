@@ -1,7 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// One device, this computer, or one half while connecting: always the same order.
-import { Now, Drag, Part, Ink, Look, Act, Do, Say, Tone } from "tokens.slint";
-import { Words, Button, Back, IconButton, Icons, Lines, FileView, ProblemView, SpotsView, DialogDrawing, SightView, RowButton } from "parts.slint";
+// One device or this computer: always the same order.
+import { Now, Drag, Part, Ink, Press, Look, Act, Do, Say } from "tokens.slint";
+import { Words, Button, Back, IconButton, Icons, Lines, FileView, ProblemView, SightView, RowButton } from "parts.slint";
+
+// Once in the program for all rows of buttons. `full`: they share the whole width.
+component Presses inherits VerticalLayout {
+    in property <[Press]> presses;
+    in property <Ink> ink;
+    in property <bool> full;
+    alignment: start;
+    FlexboxLayout {
+        spacing: 8px;
+        alignment: root.full ? stretch : start;
+        for press in root.presses: Button { press: press; ink: root.ink; }
+    }
+}
 
 export component PartView inherits VerticalLayout {
     in property <Part> part;
@@ -9,15 +22,10 @@ export component PartView inherits VerticalLayout {
     in property <bool> narrow;
     in property <length> gap: 20px;
     in property <length> title-size: narrow ? 23px : part.title.character-count > 34 ? 25px : 28px;
-    // While connecting the buttons stand at the bottom, at the same height in both halves.
-    in property <bool> pinned;
-    // The colour of this computer.
-    in property <Tone> ours;
     // Set here too: else Slint copies all of this to each place that sets them.
     padding: 0px;
     padding-top: self.padding;
     spacing: gap;
-    alignment: pinned && part.presses.length == 0 ? start : stretch;
     VerticalLayout {
         alignment: start;
         spacing: 7px;
@@ -39,16 +47,7 @@ export component PartView inherits VerticalLayout {
             text: root.part.text;
             ink: root.ink.second;
             wrap: word-wrap;
-            // Only the side of a device scrolls.
-            height: root.pinned ? Math.min(self.preferred-height, 120px) : self.preferred-height;
-            low: self.preferred-height > self.height + 0.5px;
         }
-    }
-    if part.time > 0: Rectangle {
-        height: 6px;
-        border-radius: 3px;
-        background: root.ink.button;
-        Rectangle { x: 0; width: parent.width * root.part.time; border-radius: 3px; background: root.ink.main; }
     }
     if part.sight.title != "": SightView { sight: root.part.sight; ink: root.ink; }
     if part.files.length > 0: VerticalLayout {
@@ -75,41 +74,19 @@ export component PartView inherits VerticalLayout {
         Words { text: Drag.over && Drag.on == "" ? Say.let-go : Say.or-drop; ink: root.ink.second; font-size: 13px; }
     }
     if part.see.text != "": RowButton { icon: Icons.eye; press: root.part.see; ink: root.ink; }
-    if part.theirs.length > 0: FlexboxLayout {
-        spacing: 8px;
-        alignment: start;
-        for press in root.part.theirs: Button { press: press; ink: root.ink; }
-    }
-    if part.spots.length > 0: HorizontalLayout {
-        alignment: start;
-        SpotsView { spots: root.part.spots; ink: root.ink; tone: root.ours; wide: !root.narrow ? 112px : root.part.title.character-count > 20 ? 72px : 84px; }
-    }
-    if part.has-dialog && !narrow: DialogDrawing { button: root.part.button; ink: root.ink; }
-    if part.lines.length > 0: Lines { lines: root.part.lines; ink: root.ink; }
-    if part.messages.length > 0: VerticalLayout {
-        spacing: 8px;
-        Words { text: Say.messages; ink: root.ink.text; font-weight: 650; }
-        Lines { lines: root.part.messages; ink: root.ink; }
-    }
-    if part.copied.length > 0: VerticalLayout {
-        spacing: 8px;
-        Words { text: Say.copied; ink: root.ink.text; font-weight: 650; }
-        Lines { lines: root.part.copied; picture: root.part.picture; ink: root.ink; }
-    }
-    if part.received.length > 0: VerticalLayout {
-        spacing: 8px;
-        Words { text: Say.received; ink: root.ink.text; font-weight: 650; }
-        Lines { lines: root.part.received; ink: root.ink; }
-    }
-    if part.presses.length > 0 && !part.fixed: VerticalLayout {
-        vertical-stretch: root.pinned ? 1 : 0;
-        alignment: root.pinned ? end : start;
-        FlexboxLayout {
-            spacing: 8px;
-            alignment: root.pinned ? start : stretch;
-            for press in root.part.presses: Button { press: press; ink: root.ink; }
+    if part.theirs.length > 0: Presses { presses: root.part.theirs; ink: root.ink; }
+    // One pattern for all, as each `if` of its own needs 7 KB in the program.
+    for group in root.part.groups: VerticalLayout {
+        spacing: group.title == "" ? 0px : 8px;
+        Words {
+            height: group.title == "" ? 0px : self.preferred-height;
+            text: group.title;
+            ink: root.ink.text;
+            font-weight: 650;
         }
+        Lines { lines: group.lines; picture: group.picture; ink: root.ink; }
     }
+    if part.presses.length > 0 && !part.fixed: Presses { presses: root.part.presses; ink: root.ink; full: true; }
 }
 
 // The side of the window in the colour of the open device. In a narrow window it is the whole window.
@@ -165,7 +142,8 @@ export component Side inherits Rectangle {
     bar := Rectangle {
         y: parent.height - self.height;
         height: root.part.fixed ? 68px : 0px;
-        if root.part.fixed: Rectangle { y: 0; height: 1px; background: root.ink.line; }
+        visible: root.part.fixed;
+        Rectangle { y: 0; height: 1px; background: root.ink.line; }
         if root.part.fixed: HorizontalLayout {
             x: root.m;
             y: 16px;

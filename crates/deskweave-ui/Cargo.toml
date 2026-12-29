@@ -8,6 +8,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+deskweave-cloth = { path = "../deskweave-cloth", version = "0.3.1" }
 deskweave-core = { path = "../deskweave-core", version = "0.3.1" }
 png = "=0.18.1" # for the picture that was copied last; Slint builds with it anyway
 serde_json = "=1.0.157"
@@ -33,7 +34,7 @@ zbus = { version = "=5.19.0", default-features = false, features = ["async-io"] 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "=0.6.2"
 objc2 = "=0.6.5"
-objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSApplication", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSView", "NSWindow", "NSWorkspace", "block2"] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSApplication", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSView", "NSWindow", "NSWorkspace", "block2"] }
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSArray", "NSString", "NSURL"] }
 
 [build-dependencies]

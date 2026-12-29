@@ -106,7 +106,7 @@ RULES = [
     (r"crates/deskweave-media/src/capture/windows", {"windows"}),
     (r"crates/deskweave-media/src/capture/macos", {"lint", "features", "mac-media"}),
     (r"crates/deskweave-media/", {"lint", "linux-tests", "gnome", "features", "minimal", "mac-media", "windows"}),
-    (r"crates/deskweave-ui/|vendor/", {"app", "windows-app", "mac-image"}),
+    (r"crates/deskweave-(ui|cloth)/|vendor/", {"app", "windows-app", "mac-image"}),
     (r"crates/deskweave/(Cargo\.toml|build\.rs)$", ALL),
     (r"crates/deskweave/src/(bin/|login\.rs$)", SERVICE),
     # What else changes in the daemon cannot break the image: the full run after the merge tries it.
@@ -208,6 +208,7 @@ def self_test():
         "scripts/budget.ps1": {"windows", "windows-app"}, "scripts/windows-tests.ps1": {"windows-tests"},
         "crates/deskweave/src/windows_pipe.rs": WINDOWS, "crates/deskweave/tests/windows.rs": {"windows", "windows-tests"},
         "crates/deskweave-core/src/pipe.rs": WINDOWS, "crates/deskweave-core/tests/pipe.rs": {"windows", "windows-tests"},
+        "crates/deskweave-cloth/src/lib.rs": {"app", "windows-app", "mac-image"},
         "crates/deskweave-ui/src/windows_shell.rs": {"windows-app"}, "packaging/windows.rs": WINDOWS, "packaging/windows.ico": WINDOWS,
         "crates/deskweave/src/kvm/wayland_held.rs": other_ends | {"gnome"}, "crates/deskweave/src/kvm/crossing.rs": SERVICE - {"mac-image"},
         "crates/deskweave/src/kvm/mac_core.rs": SERVICE - {"mac-image"}, "crates/deskweave/src/kvm/mac_drag.rs": other_ends | {"gnome"},

@@ -33,7 +33,7 @@ use std::time::{Duration, Instant};
 
 use deskweave::packet::Capabilities;
 use deskweave::trust::{TrustStore, TrustedDevice};
-use deskweave::{features, identity};
+use deskweave::{features, identity, number};
 use deskweave_core::ipc::{self, Request, Response};
 use deskweave_core::paths;
 #[cfg(windows)]
@@ -717,7 +717,55 @@ pub fn capabilities() -> Capabilities {
         follows: false,
         always_sees: None,
     };
-    features::Features::default().capabilities(Some(&device))
+    // It plays an older program, which pairs by `kdeconnect.pair`.
+    let mut lists = features::Features::default().capabilities(Some(&device));
+    for list in [&mut lists.incoming, &mut lists.outgoing] {
+        list.retain(|kind| *kind != number::CAPABILITY);
+    }
+    lists
+}
+
+/// The page for the number, open for as long as this lives.
+pub struct Page(#[allow(dead_code, reason = "it holds the connection")] UnixStream);
+
+impl DaemonGuard {
+    pub fn number_page(&self, show: bool) -> Page {
+        let args = serde_json::json!({ "do": "open", "show": show });
+        let mut reader = BufReader::new(self.ipc_ask("number", args));
+        let mut line = Vec::new();
+        reader.read_until(b'\n', &mut line).expect("an answer");
+        assert!(ipc::decode_response(&line).expect("decode").ok);
+        Page(reader.into_inner())
+    }
+
+    /// `number` in `devices`.
+    pub fn number(&self) -> Value {
+        let answer = self.ipc_call("devices", serde_json::json!({}));
+        answer.result.expect("devices")["number"].take()
+    }
+}
+
+/// Pairs two services as a person does it: both pages open, the number of the one typed on the other.
+pub fn pair_by_number(a: &DaemonGuard, b: &DaemonGuard) {
+    let pages = (a.number_page(false), b.number_page(false));
+    let shows = |d: &DaemonGuard| d.number()["shows"].as_str().map(str::to_owned);
+    let (shows_it, types_it, number) = until_some("one of them shows a number", || {
+        let on_a = shows(a).map(|number| (a, b, number));
+        on_a.or_else(|| shows(b).map(|number| (b, a, number)))
+    });
+    let id = &shows_it.device_id;
+    wait_until("the other one knows it", || {
+        types_it.number()["from"]
+            .as_array()
+            .is_some_and(|from| from.iter().any(|f| f == id))
+    });
+    let args = serde_json::json!({ "do": "type", "id": id, "number": number });
+    let answer = types_it.ipc_call("number", args);
+    assert!(answer.ok, "{:?}", answer.error);
+    wait_until("both saved it", || {
+        a.trusted_path(&b.device_id).exists() && b.trusted_path(&a.device_id).exists()
+    });
+    drop(pages);
 }
 
 /// Saves a paired phone that was last seen at this address, for a daemon that is still to start.

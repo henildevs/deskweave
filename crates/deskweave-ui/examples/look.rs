@@ -17,8 +17,8 @@ struct World {
     known: Known,
     open: Open,
     app: slint::Weak<App>,
-    /// Counts what was opened and undone, so that a timer that comes too late does nothing.
-    turn: u32,
+    /// The situation, as in the list.
+    at: usize,
 }
 type Shared = Rc<RefCell<World>>;
 
@@ -37,7 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         known,
         open,
         app: app.as_weak(),
-        turn: 0,
+        at: made_up::NAMES.iter().position(|n| *n == name).unwrap_or(0),
     }));
     world.borrow_mut().known.theme = match args.get(1).map(String::as_str) {
         Some("light") => Theme::Light,
@@ -63,20 +63,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         of.borrow_mut().put(&id, place);
         draw(&of.borrow());
     });
-    let (of, mut at) = (
-        world.clone(),
-        made_up::NAMES.iter().position(|n| *n == name).unwrap_or(0),
-    );
+    let of = world.clone();
     app.global::<Do>().on_key(move |key| {
         let step = match key.chars().next() {
             Some(k) if k == char::from(Key::F2) => made_up::NAMES.len() - 1,
             Some(k) if k == char::from(Key::F3) => 1,
             _ => return,
         };
-        at = (at + step) % made_up::NAMES.len();
-        turn_to(&of, made_up::NAMES[at]);
+        let at = of.borrow().at + step;
+        turn_to(&of, at);
     });
-    begin(&world);
     app.run()?;
     Ok(())
 }
@@ -88,15 +84,16 @@ fn draw(world: &World) {
     }
 }
 
-fn turn_to(world: &Shared, name: &str) {
+fn turn_to(world: &Shared, at: usize) {
     let mut w = world.borrow_mut();
+    w.at = at % made_up::NAMES.len();
+    let name = made_up::NAMES[w.at];
     let (known, open) = made_up::situation(name).expect("it is in the list");
     w.known = Known {
         theme: w.known.theme,
         ..known
     };
     w.open = open;
-    w.turn += 1;
     if let Some(app) = w.app.upgrade() {
         app.global::<Say>().set_desk(name.into());
         app.global::<Say>().set_program(name.into());
@@ -105,48 +102,8 @@ fn turn_to(world: &Shared, name: &str) {
     draw(&world.borrow());
 }
 
-/// What goes on by itself in a situation, as if another computer answered.
-fn begin(world: &Shared) {
-    let open = world.borrow().open.clone();
-    match open {
-        Open::Pair(Step::Looking) => later(world, 2500, |w| {
-            w.open = Open::Pair(Step::Found(made_up::other()))
-        }),
-        Open::Pair(Step::Waiting(it, time)) => later(world, 250, move |w| {
-            let next = if time < 0.9 {
-                Step::What(it)
-            } else {
-                Step::Waiting(it, time - 0.008)
-            };
-            w.open = Open::Pair(next);
-        }),
-        Open::Pair(Step::There(it)) => later(world, 2500, |w| w.open = Open::Pair(Step::Try(it))),
-        Open::Pair(Step::Try(it)) => later(world, 4000, |w| {
-            w.known.pointer = it.id.clone();
-            w.open = Open::Pair(Step::Worked(it));
-        }),
-        _ => {}
-    }
-}
-
-/// Does something after a time, if nothing else was opened or undone until then.
-fn later(world: &Shared, ms: u64, what: impl FnOnce(&mut World) + 'static) {
-    let turn = world.borrow().turn;
-    let world = world.clone();
-    slint::Timer::single_shot(Duration::from_millis(ms), move || {
-        if world.borrow().turn == turn {
-            what(&mut world.borrow_mut());
-            draw(&world.borrow());
-            begin(&world);
-        }
-    });
-}
-
 fn act_on(world: &Shared, act: Act, on: &str) {
     let mut w = world.borrow_mut();
-    if !still_asked(&w.open, act, on) {
-        return;
-    }
     let was = w.open.clone();
     let id = match &w.open {
         Open::Device(id)
@@ -166,9 +123,17 @@ fn act_on(world: &Shared, act: Act, on: &str) {
         | Act::Copied
         | Act::Message
         | Act::Sight
+        | Act::Login
         | Act::Answer => {}
+        // What a press leads to is known only to the service. Here the next page is shown.
+        Act::Walk if on.starts_with("key ") => {}
+        Act::Walk | Act::Allow | Act::Add => {
+            let at = if act == Act::Walk { w.at + 1 } else { 2 };
+            drop(w);
+            return turn_to(world, at);
+        }
         Act::Close | Act::Quit => slint::quit_event_loop().expect("the loop runs"),
-        Act::Map | Act::Cancel | Act::Done => {
+        Act::Map | Act::Cancel => {
             w.known.pointer.clear();
             w.open = Open::Map;
         }
@@ -177,37 +142,6 @@ fn act_on(world: &Shared, act: Act, on: &str) {
         Act::Keys => w.open = Open::Keys,
         Act::Edit => w.open = Open::Edit(id),
         Act::Forget => w.open = Open::Forget(id),
-        Act::Add => w.open = Open::Pair(Step::Add),
-        Act::Look => w.open = Open::Pair(Step::Looking),
-        Act::Phone => w.open = Open::Pair(Step::PhoneSteps),
-        Act::Connect => {
-            w.open = Open::Pair(Step::Code(
-                made_up::other(),
-                "9B4F".into(),
-                "21C7".into(),
-                1.0,
-            ))
-        }
-        Act::Same => w.open = Open::Pair(Step::Waiting(made_up::other(), 1.0)),
-        Act::Guide => w.open = Open::Pair(Step::What(made_up::other())),
-        Act::Differ => w.open = Open::Pair(Step::Differs(made_up::other(), true)),
-        Act::All | Act::Choose => {
-            // The one that was just connected, in case it was forgotten before.
-            let new = made_up::known().devices.swap_remove(0);
-            if w.known.device("mac").is_none() {
-                let taken = w.known.devices.iter().any(|d| d.place == new.place);
-                let place = if taken { Place::Nowhere } else { new.place };
-                w.known.devices.insert(0, Device { place, ..new });
-            }
-            if act == Act::All {
-                w.open = Open::Pair(Step::There(made_up::other()));
-            } else {
-                w.device("mac", |d| {
-                    d.choices.iter_mut().for_each(|c| c.1 = Switch::Off)
-                });
-                w.open = Open::Device("mac".into());
-            }
-        }
         Act::Choice => {
             w.device(&id, |d| {
                 d.emergency = false;
@@ -271,11 +205,8 @@ fn act_on(world: &Shared, act: Act, on: &str) {
         Act::Arrivals => w.known.arrivals = w.known.arrivals.map(|on| !on),
     }
     let moved_on = w.open != was;
-    if moved_on || act == Act::Undo || act == Act::ForgetNow {
-        w.turn += 1;
-        if act != Act::ForgetNow {
-            w.known.undo = None;
-        }
+    if act == Act::Undo || moved_on && act != Act::ForgetNow {
+        w.known.undo = None;
     }
     drop(w);
     draw(&world.borrow());
@@ -297,10 +228,6 @@ fn act_on(world: &Shared, act: Act, on: &str) {
             drop(w);
             draw(&world.borrow());
         });
-    } else if act == Act::ForgetNow {
-        later(world, 6000, |w| w.known.undo = None);
-    } else if moved_on {
-        begin(world);
     }
 }
 

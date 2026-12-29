@@ -2,7 +2,7 @@
 //! What the daemon answers -> what is known. `all` is one object: each command with its last answer.
 //! What is missing or has another kind counts as nothing, so an answer of another version breaks
 //! nothing.
-use deskweave_ui::{state::*, words as w};
+use deskweave_ui::{state::*, walk::Way, words as w};
 use serde_json::Value;
 use std::path::Path;
 
@@ -10,7 +10,16 @@ use std::path::Path;
 const WORDS: [(&str, &[&str]); 9] = [
     ("control", &["kvm-send"]),
     ("notifications", &["notifications-receive"]),
-    ("clipboard", &["clipboard", "clipboard-images"]),
+    (
+        // The images need the text of the same way: alone they are chosen, and nothing goes.
+        "clipboard",
+        &[
+            "clipboard-send",
+            "clipboard-receive",
+            // What a service of 0.3.1 or before calls it, until it starts anew.
+            "clipboard",
+        ],
+    ),
     ("files", &["files-send", "files-receive"]),
     ("drag", &["files-drag"]),
     ("be-controlled", &["kvm-receive"]),
@@ -145,11 +154,31 @@ fn is_off(state: &Value) -> bool {
     ["off", "locked", "not-built"].contains(&text(state).as_str())
 }
 
+fn is_set(device: &Value, id: &str) -> bool {
+    device["features"][id].is_string() && !is_off(&device["features"][id])
+}
+
+/// The features of this word that we allow to the device.
+fn given(device: &Value, word: &str) -> impl Iterator<Item = &'static str> {
+    let ids = WORDS.iter().find(|w| w.0 == word).map_or(&[][..], |w| w.1);
+    ids.iter().copied().filter(move |id| is_set(device, id))
+}
+
 /// Whether we allow this word to the device.
 pub fn is_on(device: &Value, word: &str) -> bool {
-    let ids = WORDS.iter().find(|w| w.0 == word).map_or(&[][..], |w| w.1);
-    ids.iter()
-        .any(|id| device["features"][id].is_string() && !is_off(&device["features"][id]))
+    given(device, word).next().is_some()
+}
+
+/// Whether this thing goes that way, as far as it depends on this computer.
+pub fn is_shared(device: &Value, thing: &str, way: Way) -> bool {
+    let (to, from) = match thing {
+        "control" => ("kvm-send", "kvm-receive"),
+        "screen" => ("screen-show", "screen-look"),
+        "files" => ("files-send", "files-receive"),
+        _ => ("clipboard-send", "clipboard-receive"),
+    };
+    let is_on = |id: &str| device["features"][id] == "on";
+    (way == Way::From || is_on(to)) && (way == Way::To || is_on(from))
 }
 
 /// Everything that we allow to the device, by the IDs of the daemon.
@@ -159,13 +188,52 @@ pub fn allowed(device: &Value) -> Vec<String> {
     on.map(|(id, _)| id.clone()).collect()
 }
 
-/// Whether the other side allows its half. `None`: not known, as it is not connected.
-pub fn they_allow(device: &Value, word: &str) -> Option<bool> {
-    let theirs = device["theyAllow"]
-        .as_array()
-        .filter(|_| word != SWAP_CONTROL)?;
-    let ids = WORDS.iter().find(|w| w.0 == word)?.1;
-    Some(ids.iter().any(|id| theirs.iter().any(|t| t == id)))
+/// What is on here for this word, without what the other side is known to keep back.
+fn goes(device: &Value, word: &str) -> Vec<&'static str> {
+    let theirs = device["theyAllow"].as_array();
+    let theirs = theirs.filter(|_| word != SWAP_CONTROL);
+    let is_theirs = |id: &&str| theirs.is_none_or(|all| all.iter().any(|it| it == id));
+    given(device, word).filter(is_theirs).collect()
+}
+
+/// For the clipboard and files, which have a half for each way.
+fn way(device: &Value, word: &str) -> Way {
+    let goes = goes(device, word);
+    let has = |end| goes.iter().any(|id| id.ends_with(end));
+    match (has("-send"), has("-receive")) {
+        (true, false) => Way::To,
+        (false, true) => Way::From,
+        _ => Way::Both,
+    }
+}
+
+/// What to ask for when a switch goes on, so that it goes no other way than before. `again`: what is on now. Else the
+/// halves that the other side allows, which is `they`, and all if that is not known or nothing.
+pub fn to_allow(device: &Value, they: &Value, word: &str, again: bool) -> Vec<String> {
+    let features = &device["features"];
+    let is_allowed = |id: &str| match again {
+        true => is_set(device, id),
+        false => list(they).any(|it| it == id),
+    };
+    let ways = ["send", "receive"].iter();
+    let ways = ways.filter(|way| is_allowed(&format!("{word}-{way}")));
+    let mut ids = Vec::new();
+    for way in ways.filter(|_| ["clipboard", "files"].contains(&word)) {
+        ids.push(format!("{word}-{way}"));
+        let images = format!("clipboard-images-{way}");
+        if word == "clipboard" && (!again || is_allowed(&images)) {
+            ids.push(images);
+        }
+    }
+    // One that is locked would refuse the others, too.
+    let is_free = |id: &String| !["locked", "not-built"].contains(&&*text(&features[id]));
+    if ids.iter().any(is_free) {
+        ids.retain(is_free);
+    }
+    if ids.is_empty() {
+        ids.push(word.into());
+    }
+    ids
 }
 
 fn choices(device: &Value) -> Vec<(&'static str, Switch)> {
@@ -173,10 +241,10 @@ fn choices(device: &Value) -> Vec<(&'static str, Switch)> {
         .iter()
         .filter(|w| list(&device["offers"]).any(|o| o == w.0))
         .filter(|w| w.0 != SWAP_CONTROL || is_on(device, "be-controlled"));
-    let choice = |word| match (is_on(device, word), they_allow(device, word)) {
-        (false, _) => Switch::Off,
-        (true, Some(false)) => Switch::Half,
-        (true, _) => Switch::On,
+    let choice = |word| match is_on(device, word) {
+        false => Switch::Off,
+        true if goes(device, word).is_empty() => Switch::Half,
+        true => Switch::On,
     };
     offered.map(|w| (w.0, choice(w.0))).collect()
 }
@@ -325,6 +393,15 @@ fn other_place(all: &Value, device: &Value) -> Option<(Option<&'static str>, &'s
     Some((here, words(there), button))
 }
 
+/// Somebody chose a side over there that does not fit: here it stands at another one, or somebody else has it already.
+pub fn clash(all: &Value, id: &str) -> Option<String> {
+    let device = entry(all, id);
+    let (here, there, _) = other_place(all, device)?;
+    let taken = &all["kvm"]["neighbours"][edge(told(all, device))?];
+    let differs = here.is_some() || taken.is_string();
+    differs.then(|| w::walk::says_it_is(&name(device), there, here))
+}
+
 /// Where somebody chose on the other side that it stands, seen from here.
 fn told(all: &Value, device: &Value) -> Place {
     let told = &all["kvm"]["told"][text(&device["id"])];
@@ -335,16 +412,13 @@ fn told(all: &Value, device: &Value) -> Place {
 
 /// It takes a mouse, or gives its own, but cannot be told where it stands.
 fn is_older(all: &Value, device: &Value) -> bool {
-    let has_both = |word: &&str| is_on(device, word) && they_allow(device, word) == Some(true);
-    let has_mouse = ["control", "be-controlled"].iter().any(has_both);
+    let has_mouse = device["theyAllow"].is_array()
+        && ["control", "be-controlled"]
+            .iter()
+            .any(|word| !goes(device, word).is_empty());
     let told = all["kvm"]["told"].as_object();
     let knows = told.is_none_or(|told| told.contains_key(&text(&device["id"])));
     is_here(device) && has_mouse && !knows
-}
-
-/// Whether it can say no more about where it stands than it has said.
-pub fn has_told(all: &Value, device: &Value) -> bool {
-    all["kvm"]["told"][text(&device["id"])].is_string() || is_older(all, device)
 }
 
 /// What ended it, or why it did not even begin, or the files stayed here. And whether that lies with this computer.
@@ -650,6 +724,12 @@ fn copied(last: &Value, id: &str, when: impl Fn(&Value) -> String) -> Vec<Line> 
     vec![line]
 }
 
+/// This computer has no network. One that is connected in another way knows better.
+pub fn is_offline(all: &Value) -> bool {
+    let addresses = all["status"]["addresses"].as_array();
+    addresses.is_some_and(Vec::is_empty) && !entries(all).any(is_here)
+}
+
 /// `now`: the seconds since 1970.
 #[expect(
     clippy::too_many_lines,
@@ -663,10 +743,7 @@ pub fn known(all: &Value, now: u64) -> Known {
     };
     let is_paused = all["devices"]["paused"] == true;
     let paired = paired(all);
-    let addresses = status["addresses"].as_array();
-    // One that is connected in another way knows better.
-    let no_network =
-        addresses.is_some_and(Vec::is_empty) && !paired.iter().any(|device| is_here(device));
+    let no_network = is_offline(all);
     let tones = tones(&paired, ours(all));
     let mut taken = Vec::new();
     for tone in paired.iter().filter_map(|d| tone(d)) {
@@ -712,6 +789,7 @@ pub fn known(all: &Value, now: u64) -> Known {
             told: told(all, device),
             older: is_older(all, device),
             always_sees: device["screenAlways"] == true,
+            ways: ["clipboard", "files"].map(|word| (word, way(device, word))),
             other_system: device["mac"] == !cfg!(target_os = "macos"),
             message: message(all, |m| m["device"] == id),
             // Without the switch the daemon does not say it either.
@@ -741,11 +819,6 @@ pub fn known(all: &Value, now: u64) -> Known {
             f["id"] == "kvm-send" && !is_off
         }),
         locked: kvm["locked"] == true,
-        asks: match kvm["asks"] == true {
-            true => Asks::Desktop(w::yes_here()),
-            false if cfg!(target_os = "macos") => Asks::Macos,
-            false => Asks::Nobody,
-        },
         name: match first_of([&settings["name"], &status["device_name"]]) {
             unknown if unknown.is_empty() => w::THIS_COMPUTER.into(), // no daemon has answered yet
             name => name,
@@ -845,7 +918,7 @@ mod tests {
 
     /// A laptop on the right with everything on, a phone, and a computer that is away.
     fn all() -> Value {
-        let on = json!({ "clipboard": "on", "clipboard-images": "on", "files-receive": "on",
+        let on = json!({ "clipboard-send": "on", "clipboard-receive": "on", "files-receive": "on",
             "files-send": "on", "kvm-receive": "off", "kvm-send": "on", "notifications-receive": "off" });
         let offers = json!(["clipboard", "files", "control", "be-controlled"]);
         json!({
@@ -864,7 +937,7 @@ mod tests {
                 { "id": "mac", "name": "MacBook", "type": "laptop", "paired": true, "connected": true,
                   "features": on, "offers": offers, "label": null, "colour": null,
                   "pairedAt": NOW - 90_000, "lastSeen": null,
-                  "theyAllow": ["clipboard", "files-send", "kvm-send"] },
+                  "theyAllow": ["clipboard-send", "clipboard-receive", "files-send", "files-receive", "kvm-send"] },
                 { "id": "phone", "name": "Pixel", "type": "phone", "paired": true, "connected": true,
                   "features": { "notifications-receive": "on" }, "colour": "coral",
                   "offers": ["clipboard", "files", "notifications"], "label": "My phone",
@@ -1065,9 +1138,118 @@ mod tests {
     #[test]
     fn nothing_on() {
         let mut all = all();
-        mac(&mut all)["features"] = json!({ "clipboard": "off", "kvm-send": "off" });
+        mac(&mut all)["features"] = json!({ "clipboard-send": "off", "kvm-send": "off" });
         assert_eq!(side(&all, "mac").said.text, w::NOTHING_ON);
         assert_eq!(map(&all)[1], w::ALL_IS_OFF);
+        // The images are still chosen, and wait for the text.
+        for images in ["clipboard-images-send", "clipboard-images-receive"] {
+            mac(&mut all)["features"][images] = json!("needs");
+        }
+        assert_eq!(map(&all)[1], w::ALL_IS_OFF);
+        assert!(!is_on(mac(&mut all), "clipboard"));
+        mac(&mut all)["features"]["clipboard-receive"] = json!("on");
+        assert!(is_on(mac(&mut all), "clipboard"), "one way is enough");
+    }
+
+    /// What both allow counts, and each half for itself.
+    #[test]
+    fn one_way_only() {
+        for (ours, theirs, state, line) in [
+            ("send receive", Some("send receive"), Switch::On, None),
+            (
+                "send",
+                Some("send receive"),
+                Switch::On,
+                Some("Only to MacBook"),
+            ),
+            (
+                "send receive",
+                Some("receive"),
+                Switch::On,
+                Some("Only to desk"),
+            ),
+            ("receive", None, Switch::On, Some("Only to desk")),
+            ("send", Some("receive"), Switch::Half, None),
+            ("send receive", Some(""), Switch::Half, None),
+        ] {
+            let mut all = all();
+            for word in ["clipboard", "files"] {
+                for way in ["send", "receive"] {
+                    let is_on = ours.split(' ').any(|it| it == way);
+                    let state = if is_on { "on" } else { "off" };
+                    mac(&mut all)["features"][format!("{word}-{way}")] = json!(state);
+                }
+            }
+            let ids = theirs.map(|theirs| {
+                let ways = theirs.split(' ').filter(|way| !way.is_empty());
+                let ids = ways.flat_map(|way| ["clipboard", "files"].map(|w| format!("{w}-{way}")));
+                ids.collect::<Vec<_>>()
+            });
+            mac(&mut all)["theyAllow"] = json!(ids);
+            let device = known(&all, NOW).devices.swap_remove(0);
+            for (at, word) in [(1, "clipboard"), (2, "files")] {
+                assert_eq!(device.choices[at], (word, state), "{ours} {theirs:?}");
+                let text = side(&all, "mac").lines[at].text.to_string();
+                let text = text.replace(['\u{2068}', '\u{2069}'], "");
+                match line {
+                    Some(line) => assert_eq!(text, line, "{ours} {theirs:?}"),
+                    None => assert!(!text.starts_with("Only to"), "{text}"),
+                }
+            }
+            // Nothing offers to send what does not go.
+            let gets = state == Switch::On && line != Some("Only to desk");
+            assert_eq!(device.gets(), gets, "{ours} {theirs:?}");
+        }
+    }
+
+    #[test]
+    fn a_switch_goes_on_as_it_was() {
+        let half = |way: &str| {
+            [
+                format!("clipboard-{way}"),
+                format!("clipboard-images-{way}"),
+            ]
+        };
+        let (send, receive) = (half("send").to_vec(), half("receive").to_vec());
+        let both = [send.clone(), receive.clone()].concat();
+        let off = json!({ "features": {} });
+        let on = |they: Value| to_allow(&off, &they, "clipboard", false);
+        assert_eq!(on(json!(["clipboard-send", "files-receive"])), send);
+        assert_eq!(on(json!(["clipboard-receive"])), receive);
+        assert_eq!(on(json!(both)), both);
+        assert_eq!(on(json!(["kvm-send"])), ["clipboard"], "nothing of it");
+        assert_eq!(on(Value::Null), ["clipboard"], "not known");
+        let files = to_allow(&off, &json!(["files-receive"]), "files", false);
+        assert_eq!(files, ["files-receive"]);
+        let control = to_allow(&off, &json!(["kvm-receive"]), "control", false);
+        assert_eq!(control, ["control"]);
+
+        // Exactly what was on, whatever the other one allows.
+        let again = |features: Value| {
+            to_allow(
+                &json!({ "features": features }),
+                &json!(both),
+                "clipboard",
+                true,
+            )
+        };
+        let mut features = json!({ "clipboard-send": "on", "clipboard-receive": "off",
+            "clipboard-images-send": "off", "clipboard-images-receive": "needs" });
+        assert_eq!(again(features.clone()), ["clipboard-send"]);
+        features["clipboard-images-send"] = json!("on");
+        assert_eq!(again(features), send);
+        let old = json!({ "clipboard": "on", "clipboard-images": "on" });
+        assert_eq!(again(old), ["clipboard"], "a service of before");
+
+        // One that an administrator has locked does not keep the other one off.
+        let locked = json!({ "features": { "clipboard-receive": "locked", "clipboard-images-send": "locked",
+            "clipboard-images-receive": "locked" } });
+        assert_eq!(
+            to_allow(&locked, &json!(both), "clipboard", false),
+            ["clipboard-send"]
+        );
+        let refused = to_allow(&locked, &json!(["clipboard-receive"]), "clipboard", false);
+        assert_eq!(refused, receive, "it says why, and gives nothing else");
     }
 
     #[test]
@@ -1495,17 +1677,15 @@ mod tests {
         }
     }
 
-    /// Whether this computer asks for somebody, and all titles of problems: on the map, on the page of the laptop,
-    /// in the settings and on the last page of connecting.
+    /// Whether this computer asks for somebody, and all titles of problems: on the map, on the page of the laptop
+    /// and in the settings.
     fn told(all: &Value) -> (bool, Vec<String>) {
         let known = known(all, NOW);
         let map = view(&known, &Open::Map);
-        let last = Step::Worked(other(all, "mac"));
-        let pages = [Open::Device("mac".into()), Open::Settings, Open::Pair(last)];
-        let sides = pages.iter().flat_map(|open| {
-            let view = view(&known, open);
-            [view.left.said.problem, view.right.said.problem]
-        });
+        let pages = [Open::Device("mac".into()), Open::Settings];
+        let sides = pages
+            .iter()
+            .map(|open| view(&known, open).right.said.problem);
         let titles = sides.map(|p| p.title.to_string());
         let lines = map.devices.iter().take(2).map(|d| d.line.to_string());
         let said = lines.chain(titles).filter(|t| !t.is_empty());
