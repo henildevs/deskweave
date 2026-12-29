@@ -165,7 +165,9 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-26-intel]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # A Mac can vanish in the middle of a step, without a log. Then only this limit ends the job, so it is not far above the
+    # longest time that was needed: 27 minutes.
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -445,7 +447,7 @@ jobs:
     needs: plan
     if: fromJSON(needs.plan.outputs.todo)['macos-intel']
     runs-on: macos-26-intel
-    timeout-minutes: 30
+    timeout-minutes: 20 # at most 11 were needed, see `app`
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -483,7 +485,7 @@ jobs:
     needs: plan
     if: fromJSON(needs.plan.outputs.todo)['mac-image']
     runs-on: macos-26-intel
-    timeout-minutes: 30
+    timeout-minutes: 35 # at most 29 were needed, see `app`
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -538,7 +540,7 @@ jobs:
     needs: plan
     if: fromJSON(needs.plan.outputs.todo)['macos-tests']
     runs-on: macos-26-intel
-    timeout-minutes: 20
+    timeout-minutes: 25 # at most 18 were needed, see `app`. A slow Mac without a stored build needs a few more.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -585,8 +587,9 @@ jobs:
     needs: plan
     if: fromJSON(needs.plan.outputs.todo)['mac-media']
     runs-on: macos-26-intel
-    # More than the limits of its steps: a step that runs out of time keeps its log, a job does not.
-    timeout-minutes: 40
+    # A step that runs out of time keeps its log, a job does not. So there is room for one such step above the 18 minutes that
+    # were needed at most, but not for all of them at once, see `app`.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0

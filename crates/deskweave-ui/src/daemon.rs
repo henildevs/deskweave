@@ -412,7 +412,8 @@ fn begin(child: &mut Option<Child>, tell: &impl Fn(News)) -> Result<(), Away> {
     }
     let begun = Instant::now();
     let (mut is_new, mut is_slow) = (false, false);
-    while begun.elapsed() < LONGEST {
+    // The computer may have stood still meanwhile. Nobody hears "no answer" before "it takes long".
+    while !is_slow || begun.elapsed() < LONGEST {
         // First how it is, then whether it answers: another one may have been faster.
         let lives = lives(child);
         if Line::open().is_ok() {
