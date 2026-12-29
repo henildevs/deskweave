@@ -17,14 +17,12 @@ use crate::end::End;
 use crate::keys::Mine;
 use crate::line::{Mouth, Orders};
 use crate::message::{FromView, Note, Pointer, part_head};
-use crate::pace::Pace;
+use crate::pace::{GOOD_TIME, Network, Pace};
 use crate::tiles::{Coder, Frame, Offer, Part, Rect};
 use crate::way::{Way, call, read_from_view};
 
 /// If nobody sees the view for so long, the session is over.
 const HIDDEN: Duration = Duration::from_secs(30);
-/// If the way holds up a picture for longer, dear tiles go at half size, until the next one would need less than half of this.
-const GOOD_TIME: Duration = Duration::from_millis(250);
 /// The view says that it is less sharp only after so long,
 const SOFT_FOR: Duration = Duration::from_secs(1);
 /// and then for at least so long.
@@ -137,8 +135,9 @@ impl Shared {
         }
     }
 
-    fn hear(&self, said: FromView) -> Result<(), End> {
+    fn hear(&self, said: FromView, network: Network) -> Result<(), End> {
         let mut now = self.lock();
+        now.pace.network = network;
         match said {
             FromView::Got(number) => now.pace.got(Instant::now(), number),
             FromView::Drawn(picture) => now.pace.drawn(picture),
@@ -210,7 +209,7 @@ async fn pictures(
     streams: &mut Streams,
 ) -> End {
     let connection = &way.connection;
-    let pace = Pace::new(Instant::now(), connection.rtt());
+    let pace = Pace::new(Instant::now(), network(connection));
     // It lives as long as the program.
     let shared: &'static Shared = Box::leak(Box::new(Shared {
         now: Mutex::new(Now {
@@ -307,7 +306,7 @@ impl Slow {
     /// A new picture, that would need so long without any tile at half size.
     fn begins(&mut self, takes: Duration) {
         self.held = Duration::ZERO;
-        self.is &= takes > GOOD_TIME / 2;
+        self.is &= takes > GOOD_TIME;
     }
 
     fn held(&mut self, longer: Duration) -> bool {
@@ -487,6 +486,14 @@ async fn write(
     std::future::pending().await
 }
 
+fn network(connection: &Connection) -> Network {
+    let path = connection.stats().path;
+    Network {
+        takes: path.cwnd as usize,
+        way: path.min_rtt,
+    }
+}
+
 async fn hear(
     connection: &Connection,
     view: &mut RecvStream,
@@ -522,7 +529,7 @@ async fn hear(
             }
             seen = is;
         }
-        if let Err(end) = shared.hear(said) {
+        if let Err(end) = shared.hear(said, network(connection)) {
             return end;
         }
     }

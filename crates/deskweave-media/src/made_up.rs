@@ -33,7 +33,8 @@ const STEP: usize = 24;
 const TURN: usize = 30;
 /// For so long the display of `dark` is off.
 const DARK: Duration = Duration::from_secs(2);
-const FILM: Duration = Duration::from_secs(4);
+/// When the test makes the file of the pictures taken so long, the film of `stops` ends.
+const ENDED: u64 = 1024 * 1024;
 /// For so long the desktop of `asks` asks.
 const ASKS: Duration = Duration::from_millis(1500);
 
@@ -62,7 +63,7 @@ enum Moves {
     Scrolling,
     /// Thirty times a second a quarter of it, and nothing makes that smaller.
     Film,
-    /// A film that stands still after [`FILM`].
+    /// A film that stands still from [`ENDED`] on.
     Stops,
     /// Only the pointer, 125 times a second.
     Mouse,
@@ -72,7 +73,6 @@ enum Moves {
 struct MadeUp {
     moves: Moves,
     number: u32,
-    begun: Instant,
     next: Instant,
     /// How often the pointer has moved.
     pointed: u16,
@@ -106,7 +106,6 @@ impl MadeUp {
         Self {
             moves,
             number: 0,
-            begun: Instant::now(),
             next: Instant::now(),
             pointed: 0,
             dark: match std::env::var("MADE_UP").as_deref() {
@@ -177,6 +176,14 @@ fn clock() -> u32 {
     (since.expect("after 1970").as_millis() & 0xff_ffff) as u32
 }
 
+impl MadeUp {
+    /// Whether the test has ended the film.
+    fn is_ended(&self) -> bool {
+        let file = self.taken.as_ref();
+        file.is_some_and(|file| file.metadata().is_ok_and(|is| is.len() >= ENDED))
+    }
+}
+
 impl Source for MadeUp {
     fn wait(&mut self, limit: Option<Duration>) -> Result<Option<New>, End> {
         if let Some(is_off) = self.dark.pop() {
@@ -186,7 +193,7 @@ impl Source for MadeUp {
         let every = match self.moves {
             _ if self.number == 0 => Duration::ZERO,
             Moves::Typing => Duration::from_millis(100),
-            Moves::Stops if self.begun.elapsed() > FILM => Duration::from_secs(1_000_000),
+            Moves::Stops if self.is_ended() => Duration::from_secs(1_000_000),
             Moves::Scrolling | Moves::Film | Moves::Stops => {
                 Duration::from_nanos(1_000_000_000 / 30)
             }
