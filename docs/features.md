@@ -38,13 +38,15 @@ deskweave feature off files                     # no device may use it any more
 - `deskweave allow <device> be-controlled` is a big step: that device can then type here. Allow it
   only for a computer of your own.
 
-`clipboard` and `files` have two halves. Name one of these ids to change only that half, for
-example `deskweave deny "My phone" clipboard-images`:
+`clipboard` and `files` have parts. Name one of these ids to change only that part. For example, after
+`deskweave deny MacBook clipboard-receive` what you copy still goes to the MacBook, and what is copied there stays there:
 
 | Id | What it does | Word |
 |---|---|---|
-| `clipboard` | shares copied text | `clipboard` |
-| `clipboard-images` | shares copied images; needs `clipboard` | `clipboard` |
+| `clipboard-receive` | text that is copied on the device can be pasted here | `clipboard` |
+| `clipboard-send` | text that is copied here goes to the device | `clipboard` |
+| `clipboard-images-receive` | the same for images from the device; needs `clipboard-receive` | `clipboard` |
+| `clipboard-images-send` | the same for images from here; needs `clipboard-send` | `clipboard` |
 | `files-receive` | receives files, folders, links and texts that the device shares with this computer | `files` |
 | `files-send` | sends files, folders and links that you choose to the device | `files` |
 | `files-drag` | takes files that you drag over the edge to the device; needs `files-send`, and `control` for the way there | `drag` |
@@ -55,6 +57,9 @@ example `deskweave deny "My phone" clipboard-images`:
 | `mdns` | finds other devices on networks that filter broadcasts | none, see below |
 | `icon` | shows an icon in the panel of Linux or beside the clock of Windows, and who wants to connect | none, see below |
 | `arrivals` | says in a pop-up when one of your computers goes or is back; comes with the icon, not on a Mac | none, see below |
+
+`clipboard-images` still works, too, and means the images both ways. What older versions saved stays as it was: both ways. If you go back to an
+older version, it does not know the four new ids, and the clipboard is off until you allow it there again.
 
 `mdns`, `icon` and `arrivals` belong to no device and are on from the start. `deskweave feature off icon` turns
 the icon off for the whole computer, `deskweave feature on icon` on again.
@@ -533,6 +538,8 @@ Create this file as root. Weave reads it when it starts, so restart it after a c
   lists (ACLs) on macOS are not checked.
 - The folder that contains `Deskweave` or `deskweave` must be writable by root only, as it is by
   default on Linux. Otherwise somebody could move the whole folder away.
+- `clipboard` locks the clipboard both ways, `clipboard-images` the images both ways. To lock one way, name its id, for example
+  `clipboard-send`: then nothing that is copied here leaves this computer through Weave's clipboard.
 - An id that this version does not know is ignored, with a warning in the log. So check the result
   with `deskweave features`: it must say `locked off` for this id or its word.
 - **If the file is there but something is wrong with it, every feature is turned off.** The log
@@ -579,7 +586,7 @@ cargo build --release -p deskweave --no-default-features --features mdns,clipboa
 | Cargo feature | Contains |
 |---|---|
 | `mdns` | `mdns` |
-| `clipboard` | `clipboard`, `clipboard-images` |
+| `clipboard` | `clipboard-receive`, `clipboard-send`, `clipboard-images-receive`, `clipboard-images-send` |
 | `files` | `files-receive`, `files-send` |
 | `kvm` | `kvm-receive`, `kvm-send` |
 | `drag` | `files-drag`; needs `files` and `kvm`, and on Linux `kvm-portal` |

@@ -261,15 +261,16 @@ at both then: one has just read the number, the other one has typed it.
 | `deskweave.setup.end` | `why`: `done`, `over` or `changed` | both |
 
 **`to` is that the sender acts on the other one:** it controls it, asks to see its screen, and sends it files. These are the rights that each side
-gives the other one, by the names of `docs/features.md`. `both` is `to` and `from` together. Until the clipboard has a right for each way, it goes `both` ways or `cannot`.
+gives the other one, by the names of `docs/features.md`. `both` is `to` and `from` together.
 
 | Thing | `to`, at the sender | `to`, at the receiver | `from`, at the sender | `from`, at the receiver |
 |---|---|---|---|---|
 | `control` | `kvm-send` | `kvm-receive` | `kvm-receive` | `kvm-send` |
 | `screen` | `screen-show` | `screen-look` | `screen-look` | `screen-show` |
+| `clipboard` | `clipboard-send` | `clipboard-receive` | `clipboard-receive` | `clipboard-send` |
 | `files` | `files-send` | `files-receive` | `files-receive` | `files-send` |
 
-`clipboard` with `both` is `clipboard` and `clipboard-images` at both.
+With `clipboard` go the images: `clipboard-images-send` with `clipboard-send`, and `clipboard-images-receive` with `clipboard-receive`.
 
 - **Who chooses:** first the one where the number was typed. `turn` begins with 0 there and goes up by one each time the other one takes it, so the first `take` has 1.
   A `take` with a lower turn, or one that jumps, is ignored. If both have taken it at the same turn, the greater device ID has it. A `choice` or a
@@ -347,16 +348,17 @@ A packet carrying a payload adds two top-level fields next to `id`, `type`, and 
 
 ### Clipboard packets
 
-Accepted only from paired devices. Ignored from a device that may not use `clipboard` (the default).
+Accepted only from paired devices. Ignored from a device that may not use `clipboard-receive` (the default).
 Clipboard text, image bytes, and file names are **never** logged; `debug` logs record only
 byte counts and device IDs.
 
-`kdeconnect.clipboard` and `kdeconnect.clipboard.connect` belong to the feature `clipboard`,
-`kdeconnect.clipboard.file` to `clipboard-images`. See "Capability lists".
+`kdeconnect.clipboard` and `kdeconnect.clipboard.connect` belong to `clipboard-receive` when they come in and to `clipboard-send` when they
+go out, `kdeconnect.clipboard.file` to `clipboard-images-receive` and `clipboard-images-send`. So a device that shares the clipboard only one way
+finds these types in only one of our two lists. See "Capability lists".
 
 #### `kdeconnect.clipboard`
 
-Sent on each local clipboard change to the devices that may use `clipboard`.
+Sent on each local clipboard change to the devices that may use `clipboard-send`.
 
 | Body field | Type | Notes |
 |---|---|---|
@@ -364,8 +366,8 @@ Sent on each local clipboard change to the devices that may use `clipboard`.
 
 #### `kdeconnect.clipboard.connect`
 
-Sent once per newly connected or newly paired capable peer that may use `clipboard`, if a last text is set.
-Not if an image was sent or received after that text and the peer takes images (`clipboard-images`): the older text could
+Sent once per newly connected or newly paired capable peer that may use `clipboard-send`, if a last text is set.
+Not if an image was sent or received after that text and the peer takes images (`clipboard-images-send`): the older text could
 replace the image there. The image itself is not sent again.
 (Note: the upstream KDE Connect `protocol.md` example mistakenly writes `"type": "kdeconnect.clipboard"`;
 the real packet type on the wire is `kdeconnect.clipboard.connect`.)
@@ -375,9 +377,11 @@ the real packet type on the wire is `kdeconnect.clipboard.connect`.)
 | `content` | string | UTF-8 text |
 | `timestamp` | integer | Milliseconds since the Unix epoch of the last local change; ignored on receive when `0` or older than our last local change |
 
+A text that was copied here while no device had `clipboard-send` is not sent later, when one gets it.
+
 #### `kdeconnect.clipboard.file`
 
-Used for clipboard images (the feature `clipboard-images`, up to `"maxImageMB": 10` in `config.json`). In `kdeconnect-kde` (`plugins/clipboard/clipboardplugin.cpp`), the packet is
+Used for clipboard images (up to `"maxImageMB": 10` in `config.json`). In `kdeconnect-kde` (`plugins/clipboard/clipboardplugin.cpp`), the packet is
 sent only when the peer lists `kdeconnect.clipboard.file` in `incomingCapabilities`, images are
 encoded as PNG (`CLIPBOARD_IMAGE_EXTENSION` is `".PNG"`), the default `maxClipboardFileSizeMB` is
 `50`, and received files are saved to a temporary folder and placed on the clipboard as a file
@@ -400,7 +404,7 @@ Weave rules for images:
   as the one that a device sent less than 2 s ago is not sent back.
 - An image that is still being fetched when a text comes from a device, something copied here is sent, or another image is
   offered, is dropped: what is newer stays.
-- From a device that may not use `clipboard-images`, `kdeconnect.clipboard.file` packets are ignored
+- From a device that may not use `clipboard-images-receive`, `kdeconnect.clipboard.file` packets are ignored
   without fetching. On the sender, `deskweave clipboard` says after 30 s that the image was not
   fetched.
 

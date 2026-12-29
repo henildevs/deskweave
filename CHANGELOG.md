@@ -15,6 +15,11 @@
 - Right after two computers were connected with the number, one of them can choose for both what they share. It works for 10
   minutes. Your desktop or your Mac asks its own questions only when you go on from the page about them. The pages in the app come next.
 
+**Clipboard**
+
+- The clipboard can go only one way, for each device: `deskweave deny <device> clipboard-receive` keeps out what is copied there,
+  `clipboard-send` keeps here what you copy. The word `clipboard` still means both ways, and what you allowed stays as it was.
+
 **When a computer comes back**
 
 - A computer that comes only for a moment again and again, for example a laptop with its lid closed, is announced only the first time. After such a short

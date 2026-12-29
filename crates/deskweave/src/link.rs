@@ -1859,7 +1859,7 @@ mod tests {
         };
         in_time(async {
             for long in [0, AT_ONCE] {
-                test("clipboard", |text| Packet::clipboard(&text), long).await;
+                test("clipboard-receive", |text| Packet::clipboard(&text), long).await;
                 test("files-receive", share, long).await;
             }
         })

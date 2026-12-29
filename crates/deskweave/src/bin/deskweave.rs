@@ -620,9 +620,24 @@ fn allowed(entry: &Value) -> impl Iterator<Item = (&'static Word, String)> {
         match off.len() {
             0 => Some((word, String::new())),
             n if n == word.features.len() => None,
-            _ => Some((word, format!(" (without {})", off.join(", ")))),
+            _ => Some((word, format!(" (without {})", together(&off).join(", ")))),
         }
     })
+}
+
+/// One name where both ways of a thing are meant.
+fn together(ids: &[&'static str]) -> Vec<&'static str> {
+    let mut names = ids.to_vec();
+    for (both, [first, second]) in features::BOTH_WAYS {
+        if names.contains(&first) && names.contains(&second) {
+            names.retain(|id| *id != second);
+            names
+                .iter_mut()
+                .filter(|id| **id == first)
+                .for_each(|id| *id = both);
+        }
+    }
+    names
 }
 
 fn may_use(entry: &Value) -> String {
@@ -722,7 +737,7 @@ fn cmd_choice(sock_path: &Path, cmd: &str, device: &str, words: &[&str]) -> Resu
     println!("{name} may now:");
     for (w, note) in allowed(&entry) {
         println!("  {:<13} {}{note}", w.word, w.text);
-        if w.word == "clipboard" && PHONES.contains(&text(&entry, "type")) {
+        if w.word == "clipboard" && note.is_empty() && PHONES.contains(&text(&entry, "type")) {
             println!(
                 "    Copied text goes to it by itself. From it, tap \"Send clipboard\" in the app."
             );
@@ -1224,8 +1239,9 @@ fn who_may(result: &Value, devices: &[Value]) -> Option<String> {
         let who = who.collect::<Vec<_>>().join(", ");
         let who = if who.is_empty() { "(off)" } else { &who };
         let mut line = format!("{:<13} {who}", w.word);
-        for (id, why) in blocked {
-            line += &format!("; {id} is {why}");
+        let ids: Vec<_> = blocked.iter().map(|(id, _)| *id).collect();
+        for id in together(&ids) {
+            line += &format!("; {id} is {}", blocked[0].1);
         }
         lines.push(line);
     }
@@ -1461,14 +1477,20 @@ mod tests {
         };
         assert_eq!(entry(&[]), "");
         assert_eq!(
-            entry(&["clipboard"]),
+            entry(&["clipboard-receive", "clipboard-send"]),
             "clipboard (without clipboard-images)"
+        );
+        assert_eq!(
+            entry(&["clipboard-send", "clipboard-images-send"]),
+            "clipboard (without clipboard-receive, clipboard-images-receive)"
         );
         let some = entry(&["files-send", "kvm-receive"]);
         assert_eq!(some, "files (without files-receive), be-controlled");
         let all = [
-            "clipboard",
-            "clipboard-images",
+            "clipboard-receive",
+            "clipboard-send",
+            "clipboard-images-receive",
+            "clipboard-images-send",
             "files-receive",
             "files-send",
             "kvm-send",
@@ -1611,7 +1633,9 @@ mod tests {
             let mut all: Vec<Value> = ids
                 .map(|id| json!({ "id": id, "state": state(id) }))
                 .collect();
-            all[1]["needs"] = json!(["clipboard"]);
+            for (images, text) in [(2, "clipboard-receive"), (3, "clipboard-send")] {
+                all[images]["needs"] = json!([text]);
+            }
             all.extend(features::global().map(|id| json!({ "id": id, "state": "on" })));
             json!({ "features": all, "choices": [] })
         };
@@ -1623,9 +1647,15 @@ mod tests {
             "be-controlled",
             "swap-control",
         ];
-        let both = ["clipboard", "clipboard-images", "kvm-send"];
+        let both = [
+            "clipboard-receive",
+            "clipboard-send",
+            "clipboard-images-receive",
+            "clipboard-images-send",
+            "kvm-send",
+        ];
         let devices = [
-            device("Kitchen laptop", &words, &both[..1]),
+            device("Kitchen laptop", &words, &both[..2]),
             device("MacBook", &words, &both),
             json!({ "name": "Stranger", "paired": false }),
         ];
@@ -1643,8 +1673,13 @@ mod tests {
              Fits none of your devices: notifications"
         );
         // An administrator looks here whether a lock works.
-        let mut locked = list(&["clipboard", "files-send", "notifications-receive"]);
-        locked["features"][6]["state"] = json!("not-built");
+        let mut locked = list(&[
+            "clipboard-receive",
+            "clipboard-send",
+            "files-send",
+            "notifications-receive",
+        ]);
+        locked["features"][8]["state"] = json!("not-built");
         let locked = who_may(&locked, &devices[..1]).expect("lines");
         assert_eq!(
             locked,
@@ -1664,7 +1699,7 @@ mod tests {
         assert!(nobody.starts_with(lines), "{nobody}");
 
         // A name cannot look like a state, and devices with one name can be told apart.
-        let mut same = ["locked off", "Twin", "twin"].map(|name| device(name, &words, &both[..2]));
+        let mut same = ["locked off", "Twin", "twin"].map(|name| device(name, &words, &both[..4]));
         for (dev, id) in same
             .iter_mut()
             .zip(["aaaa1111-1", "bbbb2222-2", "cccc3333-3"])

@@ -20,8 +20,20 @@ use crate::trust::{TrustStore, TrustedDevice};
 pub const MDNS: &str = "mdns";
 pub const ICON: &str = "icon";
 pub const ARRIVALS: &str = "arrivals";
+/// The device may put its text here.
+pub const CLIPBOARD_RECEIVE: &str = "clipboard-receive";
+/// It gets the text that is copied here.
+pub const CLIPBOARD_SEND: &str = "clipboard-send";
+pub const IMAGES_RECEIVE: &str = "clipboard-images-receive";
+pub const IMAGES_SEND: &str = "clipboard-images-send";
+/// These two were features of their own until each way got a right. They stand in saved choices, in the files of
+/// administrators and in what people type, and mean both ways.
 pub const CLIPBOARD: &str = "clipboard";
 pub const CLIPBOARD_IMAGES: &str = "clipboard-images";
+pub const BOTH_WAYS: [(&str, [&str; 2]); 2] = [
+    (CLIPBOARD, [CLIPBOARD_RECEIVE, CLIPBOARD_SEND]),
+    (CLIPBOARD_IMAGES, [IMAGES_RECEIVE, IMAGES_SEND]),
+];
 pub const FILES_RECEIVE: &str = "files-receive";
 pub const FILES_SEND: &str = "files-send";
 pub const FILES_DRAG: &str = "files-drag";
@@ -107,24 +119,44 @@ pub(crate) static FEATURES: &[Feature] = &[
         switch: |c| &mut c.arrivals,
     },
     Feature {
-        id: CLIPBOARD,
+        id: CLIPBOARD_RECEIVE,
         section: "clipboard",
         built: cfg!(feature = "clipboard"),
         global: false,
         needs: &[],
         incoming: CLIPBOARD_TYPES,
-        outgoing: CLIPBOARD_TYPES,
-        switch: |c| &mut c.clipboard.sync,
+        outgoing: &[],
+        switch: |c| &mut c.clipboard.receive,
     },
     Feature {
-        id: CLIPBOARD_IMAGES,
+        id: CLIPBOARD_SEND,
         section: "clipboard",
         built: cfg!(feature = "clipboard"),
         global: false,
-        needs: &[CLIPBOARD],
+        needs: &[],
+        incoming: &[],
+        outgoing: CLIPBOARD_TYPES,
+        switch: |c| &mut c.clipboard.send,
+    },
+    Feature {
+        id: IMAGES_RECEIVE,
+        section: "clipboard",
+        built: cfg!(feature = "clipboard"),
+        global: false,
+        needs: &[CLIPBOARD_RECEIVE],
         incoming: &[packet::TYPE_CLIPBOARD_FILE],
+        outgoing: &[],
+        switch: |c| &mut c.clipboard.images_receive,
+    },
+    Feature {
+        id: IMAGES_SEND,
+        section: "clipboard",
+        built: cfg!(feature = "clipboard"),
+        global: false,
+        needs: &[CLIPBOARD_SEND],
+        incoming: &[],
         outgoing: &[packet::TYPE_CLIPBOARD_FILE],
-        switch: |c| &mut c.clipboard.images,
+        switch: |c| &mut c.clipboard.images_send,
     },
     Feature {
         id: FILES_RECEIVE,
@@ -264,7 +296,12 @@ pub const WORDS: &[Word] = &[
     Word {
         word: CLIPBOARD,
         text: "share copied text and images, both ways",
-        features: &[CLIPBOARD, CLIPBOARD_IMAGES],
+        features: &[
+            CLIPBOARD_RECEIVE,
+            CLIPBOARD_SEND,
+            IMAGES_RECEIVE,
+            IMAGES_SEND,
+        ],
         not_for: &[],
     },
     Word {
@@ -392,6 +429,18 @@ pub fn find(id: &str) -> Result<&'static Feature, Refusal> {
     })
 }
 
+/// The features of today for the names in a file, which may be from an older version.
+pub fn renamed(ids: Vec<String>) -> Vec<String> {
+    let mut all = Vec::new();
+    for id in ids {
+        match BOTH_WAYS.iter().find(|(old, _)| id == *old) {
+            Some((_, ways)) => all.extend(ways.map(str::to_owned)),
+            None => all.push(id),
+        }
+    }
+    all
+}
+
 /// The features whose other half a device allows, by the two lists that it sent. One type is enough:
 /// a phone does not know all of ours.
 pub fn allowed_there(incoming: &HashSet<String>, outgoing: &HashSet<String>) -> Vec<&'static str> {
@@ -412,8 +461,9 @@ pub fn has(device: &TrustedDevice, id: &str) -> bool {
 }
 
 impl Features {
-    pub fn new(stored: Config, policy: Policy) -> Self {
-        if let Policy::Off(ids) = &policy {
+    pub fn new(stored: Config, mut policy: Policy) -> Self {
+        if let Policy::Off(ids) = &mut policy {
+            *ids = renamed(std::mem::take(ids));
             for id in ids.iter().filter(|id| find(id).is_err()) {
                 warn!("the policy names an unknown feature: {id:?}");
             }
@@ -536,6 +586,7 @@ impl Features {
     pub fn choose(&self, word: &str, on: bool) -> Result<Vec<&'static str>, Refusal> {
         let ids = match WORDS.iter().find(|w| w.word == word) {
             Some(word) => word.features.to_vec(),
+            None if word == CLIPBOARD_IMAGES => vec![IMAGES_RECEIVE, IMAGES_SEND],
             None => match find(word)? {
                 f if f.global => {
                     let msg = format!("'{word}' is not for one device");
@@ -685,6 +736,17 @@ mod tests {
     use super::*;
     use crate::trust::tests::device;
 
+    #[cfg(feature = "clipboard")]
+    const COPIES: [&str; 4] = [
+        CLIPBOARD_RECEIVE,
+        CLIPBOARD_SEND,
+        IMAGES_RECEIVE,
+        IMAGES_SEND,
+    ];
+    /// As older versions saved it.
+    #[cfg(feature = "clipboard")]
+    const BOTH: &[&str] = &["clipboard", "clipboard-images"];
+
     fn features(locked: &[&str]) -> Features {
         let locked = locked.iter().map(|id| (*id).to_owned()).collect();
         Features::new(Config::default(), Policy::Off(locked))
@@ -770,52 +832,62 @@ mod tests {
         let f = features(&[]);
         let trust = paired(&[("a", &[CLIPBOARD])]);
         let device = trust.get("a").expect("paired");
-        assert!(!f.allows(device, CLIPBOARD) && !f.config(&trust).clipboard.sync);
-        assert_eq!(state(&f.list(&trust), CLIPBOARD), "not-built");
+        assert!(!f.allows(device, CLIPBOARD_SEND) && !f.config(&trust).clipboard.sync());
+        assert_eq!(state(&f.list(&trust), CLIPBOARD_SEND), "not-built");
         let err = f.choose("clipboard", true).expect_err("not built");
-        assert_eq!(err.1, "feature 'clipboard' is not built into this program");
+        assert_eq!(
+            err.1,
+            "feature 'clipboard-receive' is not built into this program"
+        );
         assert!(f.choose("clipboard", false).is_ok());
     }
 
     #[test]
     #[cfg(feature = "clipboard")]
     fn the_gate() {
-        // allowed, locked: may use clipboard, may use images, states
-        let both = &[CLIPBOARD, CLIPBOARD_IMAGES][..];
-        for (allow, locked, uses, states) in [
-            (&[][..], &[][..], (false, false), ("off", "off")),
-            (&[CLIPBOARD], &[], (true, false), ("on", "off")),
-            (&[CLIPBOARD_IMAGES], &[], (false, false), ("off", "needs")),
-            (both, &[], (true, true), ("on", "on")),
-            (both, &[CLIPBOARD], (false, false), ("locked", "needs")),
-            (both, &[CLIPBOARD_IMAGES], (true, false), ("on", "locked")),
-            (both, &["other"], (true, true), ("on", "on")),
+        // Allowed, locked, and the states of: text from it, text to it, images from it, images to it.
+        for (allow, locked, states) in [
+            (&[][..], &[][..], ["off"; 4]),
+            (&["clipboard"], &[], ["on", "on", "off", "off"]),
+            (&[CLIPBOARD_SEND], &[], ["off", "on", "off", "off"]),
             (
-                &["Clipboard", "clip", "", "nope"],
+                &[CLIPBOARD_RECEIVE, "clipboard-images"],
                 &[],
-                (false, false),
-                ("off", "off"),
+                ["on", "off", "on", "needs"],
             ),
+            (&["clipboard-images"], &[], ["off", "off", "needs", "needs"]),
+            (BOTH, &[], ["on"; 4]),
+            (BOTH, &["clipboard"], ["locked", "locked", "needs", "needs"]),
+            (
+                BOTH,
+                &["clipboard-images"],
+                ["on", "on", "locked", "locked"],
+            ),
+            (BOTH, &[CLIPBOARD_SEND], ["on", "locked", "on", "needs"]),
+            (BOTH, &["other"], ["on"; 4]),
+            (&["Clipboard", "clip", "", "nope"], &[], ["off"; 4]),
         ] {
             let f = features(locked);
             let case = format!("allowed {allow:?}, locked {locked:?}");
             let trust = paired(&[("a", &[]), ("b", allow)]);
             let [a, b] = ["a", "b"].map(|id| trust.get(id).expect("paired"));
-            let may = |device| {
-                (
-                    f.allows(device, CLIPBOARD),
-                    f.allows(device, CLIPBOARD_IMAGES),
-                )
-            };
-            assert_eq!((may(a), may(b)), ((false, false), uses), "{case}");
+            let uses = states.map(|state| state == "on");
+            assert_eq!(COPIES.map(|id| f.allows(a, id)), [false; 4], "{case}");
+            assert_eq!(COPIES.map(|id| f.allows(b, id)), uses, "{case}");
             let config = f.config(&trust).clipboard;
-            assert_eq!((config.sync, config.images), uses, "{case}");
-            let list = f.list(&trust);
-            let got = (state(&list, CLIPBOARD), state(&list, CLIPBOARD_IMAGES));
-            assert_eq!((got.0.as_str(), got.1.as_str()), states, "{case}");
-            let of_b = f.of_device(b);
-            assert_eq!(of_b[CLIPBOARD], states.0, "{case}");
-            assert_eq!(of_b[CLIPBOARD_IMAGES], states.1, "{case}");
+            let runs = [
+                config.receive,
+                config.send,
+                config.images_receive,
+                config.images_send,
+            ];
+            assert_eq!(runs, uses, "{case}");
+            let types = [packet::TYPE_CLIPBOARD, packet::TYPE_CLIPBOARD_FILE];
+            let [text, image] = types.map(|t| [f.may_receive(b, t), f.may_send(b, t)]);
+            assert_eq!([text, image].concat(), uses, "{case}");
+            let (list, of_b) = (f.list(&trust), f.of_device(b));
+            assert_eq!(COPIES.map(|id| state(&list, id)), states, "{case}");
+            assert_eq!(COPIES.map(|id| of_b[id].clone()), states, "{case}");
         }
         let all_off = Features::new(Config::default(), Policy::AllOff);
         let all: Vec<&str> = FEATURES.iter().map(|f| f.id).collect();
@@ -836,8 +908,8 @@ mod tests {
         assert!(!f.may_receive(b, share) && f.may_send(b, share));
         assert!(f.may_send(b, packet::TYPE_CLIPBOARD) && !f.may_send(a, packet::TYPE_CLIPBOARD));
         let config = f.config(&trust);
-        assert!(config.files.receive && config.files.send && config.clipboard.sync);
-        assert!(!config.clipboard.images && !config.kvm.send && !config.notifications.receive);
+        assert!(config.files.receive && config.files.send && config.clipboard.sync());
+        assert!(!config.clipboard.images() && !config.kvm.send && !config.notifications.receive);
         // What is in no feature never passes, and the list for each has only its own types.
         assert!(!f.may_receive(b, "kdeconnect.runcommand") && !f.may_send(b, "kdeconnect.sms"));
         let always = [packet::TYPE_PING, packet::TYPE_COLOUR, number::CAPABILITY];
@@ -951,7 +1023,7 @@ mod tests {
     #[cfg(feature = "clipboard")]
     fn words_and_ids() {
         let f = features(&[]);
-        let both = Ok(vec![CLIPBOARD, CLIPBOARD_IMAGES]);
+        let both = Ok(COPIES.to_vec());
         for on in [true, false] {
             assert_eq!(f.choose("clipboard", on), both);
             assert_eq!(
@@ -963,21 +1035,26 @@ mod tests {
                 assert_eq!(refusal.0, ErrorCode::BadArgs);
             }
         }
-        assert_eq!(f.choose(CLIPBOARD_IMAGES, true), both, "with what it needs");
-        assert_eq!(
-            f.choose(CLIPBOARD_IMAGES, false),
-            Ok(vec![CLIPBOARD_IMAGES])
-        );
+        let mut with_text = f.choose("clipboard-images", true).expect("known");
+        with_text.sort_by_key(|id| COPIES.iter().position(|copy| copy == id));
+        assert_eq!(with_text, COPIES, "with what it needs");
+        let images = vec![IMAGES_RECEIVE, IMAGES_SEND];
+        assert_eq!(f.choose("clipboard-images", false), Ok(images));
+        let one_way = vec![CLIPBOARD_SEND, IMAGES_SEND];
+        assert_eq!(f.choose(IMAGES_SEND, true), Ok(one_way));
 
         // A locked feature cannot be allowed, and can be denied.
-        let f = features(&[CLIPBOARD_IMAGES]);
-        assert_eq!(f.choose("clipboard", true), Ok(vec![CLIPBOARD]));
+        let f = features(&["clipboard-images"]);
+        assert_eq!(f.choose("clipboard", true), Ok(COPIES[..2].to_vec()));
         assert_eq!(f.choose("clipboard", false), both);
         let locked = |id: &str| format!("feature '{id}' is turned off by your administrator");
-        let f = features(&[CLIPBOARD]);
-        for word in ["clipboard", CLIPBOARD_IMAGES] {
+        let f = features(&["clipboard"]);
+        for word in BOTH {
             let Refusal(code, msg, _) = f.choose(word, true).expect_err("locked");
-            assert_eq!((code, msg), (ErrorCode::BadState, locked(CLIPBOARD)));
+            assert_eq!(
+                (code, msg),
+                (ErrorCode::BadState, locked(CLIPBOARD_RECEIVE))
+            );
         }
     }
 
@@ -1048,10 +1125,10 @@ mod tests {
             all.find(|e| e["id"] == id).expect("entry")
         };
         assert_eq!(
-            *entry(CLIPBOARD),
-            json!({ "id": "clipboard", "on": true, "state": "on", "devices": ["a"], "needs": [], "why": null })
+            *entry(CLIPBOARD_SEND),
+            json!({ "id": "clipboard-send", "on": true, "state": "on", "devices": ["a"], "needs": [], "why": null })
         );
-        let images = entry(CLIPBOARD_IMAGES);
+        let images = entry(IMAGES_SEND);
         assert_eq!(
             (&images["on"], &images["devices"]),
             (&json!(true), &json!([]))
@@ -1063,7 +1140,7 @@ mod tests {
             json!({
                 "word": "clipboard",
                 "text": "share copied text and images, both ways",
-                "features": ["clipboard", "clipboard-images"],
+                "features": COPIES,
             })
         );
     }

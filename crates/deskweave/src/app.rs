@@ -394,12 +394,18 @@ async fn change_rights(
     let savings = {
         let mut reg = app.link_ctx.registry.borrow_mut();
         let had = |reg: &Registry, device: &String| {
-            let had = ids.iter().filter(|id| reg.allows(device, id));
-            had.copied().collect::<Vec<_>>()
+            // Also what needs one of them and is not named: the images go with the text.
+            let all = features::FEATURES.iter().map(|f| f.id);
+            all.filter(|id| reg.allows(device, id)).collect::<Vec<_>>()
         };
         let before: Vec<_> = devices.iter().map(|device| had(&reg, device)).collect();
+        #[cfg(feature = "clipboard")]
+        let copies = app.features.config(&reg.trust).clipboard;
         // From here on the gate is closed, or open.
         let savings = change(&mut reg);
+        // Not only when the modules hear of it: until then a new link would still bring what was copied before.
+        #[cfg(feature = "clipboard")]
+        (app.clipboard).begins(copies, app.features.config(&reg.trust).clipboard);
         for (device, before) in devices.iter().zip(before) {
             #[cfg(feature = "files")]
             let is_busy = app.files.as_ref().is_ok_and(|files| files.is_busy(device));
@@ -409,7 +415,9 @@ async fn change_rights(
             let lost = before.into_iter().filter(|id| !after.contains(id));
             let lost: Vec<_> = lost.collect();
             #[cfg(feature = "clipboard")]
-            (lost_images |= lost.contains(&features::CLIPBOARD_IMAGES));
+            (lost_images |= [features::IMAGES_RECEIVE, features::IMAGES_SEND]
+                .iter()
+                .any(|id| lost.contains(id)));
             reg.take_away(device, &lost);
             // Before anything waits: until its link ends, a mouse on the lane still works.
             let address = reg.close_outdated_link(device);

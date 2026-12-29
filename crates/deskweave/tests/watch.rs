@@ -640,12 +640,12 @@ fn a_pause_wins_over_everything_and_forgets_nothing() {
     let args = json!({ "id": ids[0], "features": ["clipboard"] });
     let allowed = call(&daemon, "allow", args).expect("saved");
     assert_eq!(allowed["warningWhy"], "paused");
-    assert_eq!(allowed["features"]["clipboard"], "paused");
+    assert_eq!(allowed["features"]["clipboard-send"], "paused");
     assert!(
         daemon
             .saved_choice(&ids[0])
             .to_string()
-            .contains("\"clipboard\"")
+            .contains("\"clipboard-send\"")
     );
     assert!(!peers[0].is_closed(), "it has the same lists");
     assert_eq!(clipboard(), json!(false));

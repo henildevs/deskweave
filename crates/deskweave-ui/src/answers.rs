@@ -10,7 +10,16 @@ use std::path::Path;
 const WORDS: [(&str, &[&str]); 9] = [
     ("control", &["kvm-send"]),
     ("notifications", &["notifications-receive"]),
-    ("clipboard", &["clipboard", "clipboard-images"]),
+    (
+        // The images need the text of the same way: alone they are chosen, and nothing goes.
+        "clipboard",
+        &[
+            "clipboard-send",
+            "clipboard-receive",
+            // What a service of 0.3.1 or before calls it, until it starts anew.
+            "clipboard",
+        ],
+    ),
     ("files", &["files-send", "files-receive"]),
     ("drag", &["files-drag"]),
     ("be-controlled", &["kvm-receive"]),
@@ -845,7 +854,7 @@ mod tests {
 
     /// A laptop on the right with everything on, a phone, and a computer that is away.
     fn all() -> Value {
-        let on = json!({ "clipboard": "on", "clipboard-images": "on", "files-receive": "on",
+        let on = json!({ "clipboard-send": "on", "clipboard-receive": "on", "files-receive": "on",
             "files-send": "on", "kvm-receive": "off", "kvm-send": "on", "notifications-receive": "off" });
         let offers = json!(["clipboard", "files", "control", "be-controlled"]);
         json!({
@@ -864,7 +873,7 @@ mod tests {
                 { "id": "mac", "name": "MacBook", "type": "laptop", "paired": true, "connected": true,
                   "features": on, "offers": offers, "label": null, "colour": null,
                   "pairedAt": NOW - 90_000, "lastSeen": null,
-                  "theyAllow": ["clipboard", "files-send", "kvm-send"] },
+                  "theyAllow": ["clipboard-send", "files-send", "kvm-send"] },
                 { "id": "phone", "name": "Pixel", "type": "phone", "paired": true, "connected": true,
                   "features": { "notifications-receive": "on" }, "colour": "coral",
                   "offers": ["clipboard", "files", "notifications"], "label": "My phone",
@@ -1065,9 +1074,17 @@ mod tests {
     #[test]
     fn nothing_on() {
         let mut all = all();
-        mac(&mut all)["features"] = json!({ "clipboard": "off", "kvm-send": "off" });
+        mac(&mut all)["features"] = json!({ "clipboard-send": "off", "kvm-send": "off" });
         assert_eq!(side(&all, "mac").said.text, w::NOTHING_ON);
         assert_eq!(map(&all)[1], w::ALL_IS_OFF);
+        // The images are still chosen, and wait for the text.
+        for images in ["clipboard-images-send", "clipboard-images-receive"] {
+            mac(&mut all)["features"][images] = json!("needs");
+        }
+        assert_eq!(map(&all)[1], w::ALL_IS_OFF);
+        assert!(!is_on(mac(&mut all), "clipboard"));
+        mac(&mut all)["features"]["clipboard-receive"] = json!("on");
+        assert!(is_on(mac(&mut all), "clipboard"), "one way is enough");
     }
 
     #[test]

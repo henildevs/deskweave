@@ -51,20 +51,34 @@ pub const DEFAULT_MAX_IMAGE_MB: u32 = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClipboardConfig {
-    pub sync: bool,
+    pub receive: bool,
+    pub send: bool,
+    pub images_receive: bool,
+    pub images_send: bool,
     pub send_concealed: bool,
-    pub images: bool,
     pub max_image_mb: u32,
 }
 
 impl Default for ClipboardConfig {
     fn default() -> Self {
         Self {
-            sync: false,
+            receive: false,
+            send: false,
+            images_receive: false,
+            images_send: false,
             send_concealed: false,
-            images: false,
             max_image_mb: DEFAULT_MAX_IMAGE_MB,
         }
+    }
+}
+
+impl ClipboardConfig {
+    pub fn sync(&self) -> bool {
+        self.receive || self.send
+    }
+
+    pub fn images(&self) -> bool {
+        self.images_receive || self.images_send
     }
 }
 
@@ -470,9 +484,11 @@ fn load_or_create_config(config_dir: &Path, device_id: &str) -> Result<Config, I
         arrivals: parsed.arrivals,
         login_asked: parsed.login_asked,
         clipboard: ClipboardConfig {
-            sync: parsed.clipboard.sync,
+            receive: parsed.clipboard.sync,
+            send: parsed.clipboard.sync,
             send_concealed: parsed.clipboard.send_concealed,
-            images: parsed.clipboard.images,
+            images_receive: parsed.clipboard.images,
+            images_send: parsed.clipboard.images,
             max_image_mb: parsed.clipboard.max_image_mb,
         },
         files: parsed.files.clone(),
@@ -523,9 +539,9 @@ pub fn save_section(
         "arrivals" => serde_json::json!(config.arrivals),
         "loginAsked" => serde_json::json!(config.login_asked),
         "clipboard" => serde_json::json!({
-            "sync": config.clipboard.sync,
+            "sync": config.clipboard.sync(),
             "sendConcealed": config.clipboard.send_concealed,
-            "images": config.clipboard.images,
+            "images": config.clipboard.images(),
             "maxImageMB": config.clipboard.max_image_mb,
         }),
         "files" => serde_json::json!(config.files),
@@ -982,16 +998,18 @@ mod tests {
 
         let (_, loaded) = load_or_create_with_config(&data, &cfg).expect("load");
         assert!(!loaded.mdns);
-        assert!(!loaded.clipboard.sync);
+        assert!(!loaded.clipboard.sync());
         assert!(!loaded.clipboard.send_concealed);
-        assert!(!loaded.clipboard.images);
+        assert!(!loaded.clipboard.images());
         assert_eq!(loaded.clipboard.max_image_mb, 10);
 
         let config = Config {
             clipboard: ClipboardConfig {
-                sync: true,
+                receive: true,
+                send: true,
+                images_receive: true,
+                images_send: true,
                 send_concealed: true,
-                images: true,
                 max_image_mb: 20,
             },
             ..Config::default()
@@ -1019,9 +1037,9 @@ mod tests {
         assert_eq!(raw["clipboard"]["maxImageMB"], 20);
 
         let (_, reloaded) = load_or_create_with_config(&data, &cfg).expect("reload");
-        assert!(reloaded.clipboard.sync);
+        assert!(reloaded.clipboard.sync());
         assert!(reloaded.clipboard.send_concealed);
-        assert!(reloaded.clipboard.images);
+        assert!(reloaded.clipboard.images());
         assert_eq!(reloaded.clipboard.max_image_mb, 20);
     }
 }

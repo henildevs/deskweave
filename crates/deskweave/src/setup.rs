@@ -40,23 +40,24 @@ pub const HAS: bool = cfg!(any(
 const THINGS: [&str; 4] = ["control", "screen", "clipboard", "files"];
 type Set = u8;
 const CONTROL: Set = 1;
-const CLIPBOARD: Set = 4;
 
 /// Two for each thing: that the other computer acts on this one, and that this one acts on the other. [`Rights`] has one bit
-/// for each, in this order.
-const RIGHTS: [&str; 8] = [
+/// for each, in this order. The pictures come last: they go with the text, and may be missing.
+const RIGHTS: [&str; 10] = [
     features::KVM_RECEIVE,
     features::KVM_SEND,
     features::SCREEN_LOOK,
     features::SCREEN_SHOW,
-    // Until 23e both are for both ways, and the pictures may be missing.
-    features::CLIPBOARD,
-    features::CLIPBOARD_IMAGES,
+    features::CLIPBOARD_RECEIVE,
+    features::CLIPBOARD_SEND,
     features::FILES_RECEIVE,
     features::FILES_SEND,
+    features::IMAGES_RECEIVE,
+    features::IMAGES_SEND,
 ];
-type Rights = u8;
-const IMAGES: Rights = 1 << 5;
+type Rights = u16;
+const TEXTS: Rights = 0b11 << 4;
+const IMAGES: Rights = 0b11 << 8;
 
 const PAGES: [&str; 6] = ["share", "system", "place", "go", "over", "back"];
 const ACCESSIBILITY: &str = "accessibility";
@@ -70,17 +71,19 @@ const CHANGED: &str = "changed";
 
 /// The names of these things.
 fn names(set: Set) -> Vec<&'static str> {
-    pick(&THINGS, set)
+    pick(&THINGS, set.into())
 }
 
-fn pick(all: &[&'static str], bits: u8) -> Vec<&'static str> {
+fn pick(all: &[&'static str], bits: Rights) -> Vec<&'static str> {
     let is_in = |(i, name): (usize, &&'static str)| (bits & 1 << i != 0).then_some(*name);
     all.iter().enumerate().filter_map(is_in).collect()
 }
 
 /// The rights for these things, both ways.
 fn rights_for(set: Set) -> Rights {
-    (0..THINGS.len()).fold(0, |rights, i| rights | ((set >> i & 1) * 3) << (2 * i))
+    let both = |rights, i| rights | Rights::from((set >> i & 1) * 3) << (2 * i);
+    let rights = (0..THINGS.len()).fold(0, both);
+    rights | (rights & TEXTS) << 4
 }
 
 /// The things that one of these rights belongs to.
@@ -147,8 +150,8 @@ impl Way {
     fn rights(self) -> Rights {
         match self {
             Self::Both => Rights::MAX,
-            Self::To => 0b1010_1010,
-            Self::From => 0b0101_0101,
+            Self::To => 0b10_1010_1010,
+            Self::From => 0b01_0101_0101,
         }
     }
 }
@@ -379,9 +382,8 @@ impl Setup {
         let locked = those(|right| features.usable(right).is_err_and(|e| e.2.is_some()));
         let cannot = those(|right| features.usable(right).is_err_and(|e| e.2.is_none()));
         let cannot = cannot | self.broken;
-        let one_way = if way == Way::Both { 0 } else { CLIPBOARD };
-        let locked = things_of(locked & needs) & !one_way;
-        (locked, (things_of(cannot & needs) | one_way) & !locked)
+        let locked = things_of(locked & needs);
+        (locked, things_of(cannot & needs) & !locked)
     }
 
     /// What is chosen and possible on both sides.
@@ -470,9 +472,7 @@ impl Setup {
             self.shared() & set
         };
         let mut stays = rights_for(stays) & way.rights();
-        if features.usable(features::CLIPBOARD_IMAGES).is_err() {
-            stays &= !IMAGES;
-        }
+        stays &= !(IMAGES & those(|right| features.usable(right).is_err()));
         let mut may = Rights::MAX;
         if self.asks_here {
             // It goes on only where it is on there, too.
@@ -804,7 +804,7 @@ impl Setup {
             Way::To => "Only from here to there",
             Way::From => "Only from there to here",
         };
-        format!("{way}: {}.", pick(&names, on).join(", "))
+        format!("{way}: {}.", pick(&names, on.into()).join(", "))
     }
 }
 
@@ -1008,12 +1008,19 @@ mod tests {
     use super::*;
     use crate::devices::LinkMeta;
     use crate::features::{
-        CLIPBOARD_IMAGES, FILES_RECEIVE, FILES_SEND, KVM_RECEIVE, KVM_SEND, NOTIFICATIONS_RECEIVE,
-        Policy,
+        CLIPBOARD_RECEIVE, CLIPBOARD_SEND, FILES_RECEIVE, FILES_SEND, IMAGES_RECEIVE, IMAGES_SEND,
+        KVM_RECEIVE, KVM_SEND, NOTIFICATIONS_RECEIVE, Policy,
     };
     use crate::identity::{self, Config};
     use crate::trust::{TrustStore, tests::device};
 
+    /// Both ways, as they are sorted.
+    const COPIES: [&str; 4] = [
+        IMAGES_RECEIVE,
+        IMAGES_SEND,
+        CLIPBOARD_RECEIVE,
+        CLIPBOARD_SEND,
+    ];
     const IDS: [&str; 2] = [
         "11111111111111111111111111111111",
         "22222222222222222222222222222222",
@@ -1256,8 +1263,8 @@ mod tests {
         for i in [0, 1] {
             assert_eq!(two.on(i), json!(ALL));
             assert!(!two.setup(i).asks_here || i == 0);
-            let all = ["clipboard", CLIPBOARD_IMAGES, FILES_RECEIVE, FILES_SEND];
-            assert_eq!(two.rights(i), [&all[..], &BOTH_KVM[..]].concat());
+            let files = [FILES_RECEIVE, FILES_SEND];
+            assert_eq!(two.rights(i), [&COPIES[..], &files, &BOTH_KVM].concat());
             assert_eq!(two.0[i].changes, 1, "the link ends once");
         }
         // Only one way, seen from each of the two.
@@ -1297,17 +1304,36 @@ mod tests {
     }
 
     #[test]
-    fn the_clipboard_goes_no_single_way_yet() {
+    fn the_clipboard_goes_one_way_with_its_pictures() {
+        let gives = [IMAGES_SEND, CLIPBOARD_SEND];
+        let takes = [IMAGES_RECEIVE, CLIPBOARD_RECEIVE];
         let mut two = Two::new([QUIET; 2], [&[]; 2]);
-        two.choose(0, &["clipboard", "files"], "to");
-        assert_eq!((two.on(0), two.on(1)), (json!(["files"]), json!(["files"])));
-        let cannot = two.json(0)["cannot"].clone();
-        assert!(
-            cannot
-                .as_array()
-                .expect("a list")
-                .contains(&json!("clipboard"))
-        );
+        // From one way to the other, and what both had goes off again.
+        for (way, here, there) in [
+            ("to", gives, takes),
+            ("from", takes, gives),
+            ("both", [""; 2], [""; 2]),
+            ("to", gives, takes),
+        ] {
+            two.choose(0, &["clipboard"], way);
+            for (i, rights) in [here, there].into_iter().enumerate() {
+                assert_eq!(two.on(i), json!(["clipboard"]), "{way}");
+                match way {
+                    "both" => assert_eq!(two.rights(i), COPIES),
+                    _ => assert_eq!(two.rights(i), rights, "{way}"),
+                }
+            }
+        }
+        // A lock counts only in the way that needs it.
+        for (locked, goes) in [("clipboard", false), (CLIPBOARD_SEND, true)] {
+            let mut two = Two::new([QUIET; 2], [&[], &[locked]]);
+            two.choose(0, &["clipboard"], "to");
+            assert_eq!(two.on(0) == json!(["clipboard"]), goes, "{locked}");
+            assert_eq!(two.has(1, CLIPBOARD_RECEIVE), goes, "{locked}");
+            two.choose(0, &["clipboard"], "both");
+            assert!(two.rights(0).is_empty() && two.rights(1).is_empty());
+            assert_eq!(two.json(0)["locked"], json!(["clipboard"]));
+        }
     }
 
     #[test]
@@ -1338,10 +1364,10 @@ mod tests {
             assert!(!two.has(i, KVM_SEND));
         }
         // Pictures are locked, and the text goes all the same.
-        let mut two = Two::new([QUIET; 2], [&[], &[CLIPBOARD_IMAGES]]);
+        let mut two = Two::new([QUIET; 2], [&[], &["clipboard-images"]]);
         two.choose(0, &["clipboard"], "both");
         assert_eq!(two.on(0), json!(["clipboard"]));
-        assert!(!two.has(1, CLIPBOARD_IMAGES));
+        assert_eq!(two.rights(1), [CLIPBOARD_RECEIVE, CLIPBOARD_SEND]);
     }
 
     #[test]
@@ -1360,7 +1386,7 @@ mod tests {
         two.choose(0, &["clipboard"], "both");
         two.is_over_for_time(1);
         two.sends(0, "choice", &choice);
-        let is = ["clipboard", CLIPBOARD_IMAGES];
+        let is = COPIES;
         assert_eq!(
             (two.rights(0), two.rights(1)),
             (
@@ -1491,7 +1517,7 @@ mod tests {
         two.by_hand(1, FILES_SEND, false);
         two.run();
         assert_eq!(two.on(1), json!(["clipboard"]), "a hand did the rest");
-        let copies = ["clipboard", CLIPBOARD_IMAGES];
+        let copies = COPIES;
         assert_eq!(two.rights(1), [&copies[..], &[FILES_RECEIVE]].concat());
         assert_eq!(
             two.rights(0),
@@ -1819,7 +1845,7 @@ mod tests {
                 "choice",
                 &json!({ "things": ["clipboard"], "way": "both" }),
             );
-            assert!(!two.has(1, "clipboard"));
+            assert!(!two.has(1, CLIPBOARD_RECEIVE));
         }
     }
 
@@ -1847,7 +1873,7 @@ mod tests {
         two.done(0);
         two.run();
         for i in [0, 1] {
-            assert_eq!(two.rights(i), ["clipboard", CLIPBOARD_IMAGES]);
+            assert_eq!(two.rights(i), COPIES);
         }
     }
 
@@ -2000,7 +2026,7 @@ mod tests {
                     at_done.get_or_insert(rights.unwrap_or(0));
                 }
                 12 if any(3) == 0 => {
-                    let at = any(8);
+                    let at = any(RIGHTS.len());
                     two.by_hand(1, RIGHTS[at], any(2) == 0);
                     by_hand = 1 << at;
                 }
@@ -2035,7 +2061,7 @@ mod tests {
                 .chosen
                 .map_or(0, |(set, way)| rights_for(set) & way.rights());
             assert_eq!(new & !chosen, 0, "seed {seed}: nobody chose it");
-            let told = rights_for(setup.shown() | things_of(hand));
+            let told = rights_for(setup.shown() | things_of(hand)) | hand;
             assert!(
                 setup.is_open() || now & !told == 0,
                 "seed {seed}: it is on, and nobody tells it"
@@ -2289,7 +2315,9 @@ mod tests {
                     return Some("one still waits");
                 }
             }
-            let hand = things_of(a.hand | b.hand);
+            // The pictures belong to the clipboard.
+            let hand = a.hand | b.hand;
+            let hand = things_of(hand | hand >> 4 & TEXTS);
             let has = [0, 1].map(|i| those(|right| self.has(i, right)));
             // The right of the other one that belongs to it.
             let other = |i: usize| {
@@ -2298,8 +2326,7 @@ mod tests {
                         .iter()
                         .position(|r| *r == right)
                         .expect("one of them");
-                    // The clipboard is the same at both.
-                    let at = if at / 2 == 2 { at } else { at ^ 1 };
+                    let at = at ^ 1;
                     has[1 - i] >> at & 1 != 0
                 })
             };
@@ -2390,13 +2417,18 @@ mod tests {
     /// Both persons do anything at any time, and links break. Returns what they did, if it ends badly.
     fn random_walk(seed: u64, systems: [System; 2]) -> Option<String> {
         let mut any = random(seed);
-        let locks: [[&[&str]; 2]; 4] = [
+        let locks: [[&[&str]; 2]; 9] = [
             [&[]; 2],
             [&[KVM_SEND], &[]],
             [&[], &[KVM_SEND]],
             [&[], &[FILES_RECEIVE]],
+            [&[CLIPBOARD_SEND], &[]],
+            [&[CLIPBOARD_RECEIVE], &[]],
+            [&[], &[CLIPBOARD_SEND]],
+            [&[], &[CLIPBOARD_RECEIVE]],
+            [&["clipboard"], &[]],
         ];
-        let mut two = Two::new(systems, locks[any(4)]);
+        let mut two = Two::new(systems, locks[any(9)]);
         let mut said = Vec::new();
         // For each: what may still go on after "Done" there.
         let mut at_done: [Option<Rights>; 2] = [None; 2];
@@ -2409,7 +2441,8 @@ mod tests {
             let what = match any(27) {
                 0..5 => {
                     let i = usize::from(!two.setup(0).asks_here);
-                    let things: &[&str] = [&[][..], &["files"], &["control"], &ALL][any(4)];
+                    let things: &[&str] =
+                        [&[][..], &["files"], &["control"], &ALL, &["clipboard"]][any(5)];
                     let way = ["both", "to", "from"][any(3)];
                     let choice = json!({ "things": things, "way": way });
                     let done = two.does(i, "choose", choice).is_ok();

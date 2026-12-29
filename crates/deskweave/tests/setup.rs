@@ -138,9 +138,17 @@ impl Two {
     }
 }
 
-const ALL: [&str; 6] = [
-    "clipboard",
-    "clipboard-images",
+const COPIES: [&str; 4] = [
+    "clipboard-images-receive",
+    "clipboard-images-send",
+    "clipboard-receive",
+    "clipboard-send",
+];
+const ALL: [&str; 8] = [
+    "clipboard-images-receive",
+    "clipboard-images-send",
+    "clipboard-receive",
+    "clipboard-send",
     "files-receive",
     "files-send",
     "kvm-receive",
@@ -178,6 +186,17 @@ fn one_choice_counts_on_both_and_stays_after_done() {
     );
     does(&two.0, &two.1.device_id, "page", json!({ "page": "place" })).expect("told");
     two.until("the page", || two.setups()[1]["page"] == "place");
+
+    // Only from the first to the second, with the pictures.
+    two.choose(&["clipboard"], "from");
+    two.until("the clipboard goes one way", || {
+        two.rights()
+            == [
+                ["clipboard-images-receive", "clipboard-receive"],
+                ["clipboard-images-send", "clipboard-send"],
+            ]
+    });
+    two.until_on(&["clipboard"]);
 
     // "Choose here" on the other one, and only one way.
     does(&two.1, &two.0.device_id, "take", json!({})).expect("taken");
@@ -232,7 +251,7 @@ fn a_hand_on_one_side_ends_it_for_both() {
         json!({ "things": ["files"], "way": "both" }),
     );
     assert_eq!(refused, Err(Some("over".to_owned())));
-    assert_eq!(two.rights()[1], ["clipboard", "clipboard-images"]);
+    assert_eq!(two.rights()[1], COPIES);
     assert_eq!(two.setups()[1]["on"], json!(["clipboard"]));
 }
 

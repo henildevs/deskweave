@@ -115,7 +115,10 @@ fn the_icon_stays_on_and_is_no_right_of_a_device() {
     d.stop();
     let d = start(DaemonGuard::new_temp());
     assert_eq!(state(&d, "icon"), "on");
-    assert_eq!(d.saved_choice(ID), json!(["clipboard"]));
+    assert_eq!(
+        d.saved_choice(ID),
+        json!(["clipboard-receive", "clipboard-send"])
+    );
     assert_eq!(
         d.find_device(ID).expect("it")["features"]["icon"],
         json!(null)
@@ -158,8 +161,16 @@ fn a_feature_brings_what_it_needs() {
     let (ok, text) = cli(&d, &format!("allow {ID} clipboard-images"));
     let may = "Peer may now:\n  clipboard     share copied text and images, both ways";
     assert_eq!((ok, text.as_str()), (true, may));
-    let states = || [state(&d, "clipboard"), state(&d, "clipboard-images")];
-    assert_eq!(states(), ["on", "on"]);
+    let states = || {
+        [
+            "clipboard-receive",
+            "clipboard-send",
+            "clipboard-images-receive",
+            "clipboard-images-send",
+        ]
+        .map(|id| state(&d, id))
+    };
+    assert_eq!(states(), ["on"; 4]);
     let status = d.ipc_call("clipboard", Map::new()).result.expect("status");
     let why = (status["backend"] == "none").then_some("not_possible");
     assert_eq!(status["why"], json!(why), "{status}");
@@ -172,16 +183,23 @@ fn a_feature_brings_what_it_needs() {
     let (_, list) = cli(&d, "features");
     let line = "clipboard     Peer (without clipboard-images)\n";
     assert!(list.starts_with(line), "{list}");
-    assert_eq!(states(), ["on", "off"]);
+    assert_eq!(states(), ["on", "on", "off", "off"]);
 
-    // The word stands for both.
+    // Only one way, with what it needs.
+    assert!(cli(&d, &format!("deny {ID} clipboard")).0);
+    let (ok, text) = cli(&d, &format!("allow {ID} clipboard-images-send"));
+    let one_way = "(without clipboard-receive, clipboard-images-receive)";
+    assert!(ok && text.ends_with(one_way), "{text}");
+    assert_eq!(states(), ["off", "on", "off", "on"]);
+
+    // The word stands for all of it.
     let (ok, text) = cli(&d, &format!("allow {ID} clipboard"));
     assert_eq!((ok, text.as_str()), (true, may));
     let (ok, text) = cli(&d, &format!("deny {ID} clipboard"));
     let says = "Peer may no longer:\n  clipboard     share copied text and images, both ways\n\
                 It may do nothing now.";
     assert_eq!((ok, text.as_str()), (true, says));
-    assert_eq!(states(), ["off", "off"]);
+    assert_eq!(states(), ["off"; 4]);
     assert_eq!(d.saved_choice(ID), json!([]));
 }
 
@@ -195,10 +213,10 @@ fn taking_away_works_even_if_it_cannot_be_saved() {
     assert!(ok && text.contains(warning), "{text}");
     let (ok, text) = cli(&d, "feature off clipboard");
     assert!(ok && text.contains(warning), "{text}");
-    assert_eq!(state(&d, "clipboard"), "off");
+    assert_eq!(state(&d, "clipboard-send"), "off");
     // Allowing is not worth a promise that is not kept.
     assert!(!cli(&d, &format!("allow {ID} clipboard")).0);
-    assert_eq!(state(&d, "clipboard"), "off");
+    assert_eq!(state(&d, "clipboard-send"), "off");
 
     // The same for a window, and for a setting.
     common::break_config(&d);
@@ -315,7 +333,7 @@ fn a_policy_locks_features_off() {
         &format!("allow {ID} clipboard"),
         &format!("allow {ID} clipboard-images"),
     ] {
-        let expected = format!("error: feature 'clipboard' {locked}");
+        let expected = format!("error: feature 'clipboard-receive' {locked}");
         assert_eq!(cli(&d, line), (false, expected), "{line}");
     }
     for line in [
@@ -359,7 +377,10 @@ fn a_policy_locks_features_off() {
     // What is locked can be taken away.
     let (ok, text) = cli(&d, &format!("deny {ID} be-controlled"));
     assert!(ok, "{text}");
-    assert_eq!(d.saved_choice(ID), json!(["clipboard"]));
+    assert_eq!(
+        d.saved_choice(ID),
+        json!(["clipboard-receive", "clipboard-send"])
+    );
     // Changing something else in the same section does not save the lock.
     let concealed = args(json!({ "sendConcealed": true }));
     assert!(d.ipc_call("clipboard", concealed).ok);
@@ -369,7 +390,7 @@ fn a_policy_locks_features_off() {
     assert_eq!(d.stop().code(), Some(0));
 
     let d = start(DaemonGuard::new_temp(), None);
-    assert_eq!(state(&d, "clipboard"), "on", "the lock is gone");
+    assert_eq!(state(&d, "clipboard-send"), "on", "the lock is gone");
     assert_eq!(state(&d, "kvm-receive"), "off");
     let status = d.ipc_call("status", Map::new()).result.expect("status");
     assert_eq!(status["mdns"], cfg!(feature = "mdns"));

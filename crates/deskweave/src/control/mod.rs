@@ -57,8 +57,8 @@ const LEFT_OUT: [(&str, &str); 7] = [
     ("send", features::FILES_SEND),
     ("files", features::FILES_RECEIVE),
     ("files-text", features::FILES_RECEIVE),
-    ("clipboard", features::CLIPBOARD),
-    ("clipboard-picture", features::CLIPBOARD_IMAGES),
+    ("clipboard", features::CLIPBOARD_RECEIVE),
+    ("clipboard-picture", features::IMAGES_RECEIVE),
     ("kvm", features::KVM_RECEIVE),
     ("notifications", features::NOTIFICATIONS_RECEIVE),
 ];

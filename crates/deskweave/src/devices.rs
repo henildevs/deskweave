@@ -530,10 +530,12 @@ impl Registry {
             let mut types = features::find(id).into_iter().flat_map(|f| f.outgoing);
             types.any(|t| device.incoming_capabilities.contains(*t))
         };
+        // What only comes from there needs nothing of it.
+        let sends = |id: &&str| features::find(id).is_ok_and(|f| !f.outgoing.is_empty());
         let words = features::WORDS.iter().filter(|w| {
             // Nothing is sent for that one.
             w.word != features::SWAP_CONTROL
-                && w.features.iter().any(|id| ids.contains(id))
+                && w.features.iter().any(|id| ids.contains(id) && sends(id))
                 && !w.features.iter().any(takes)
         });
         words.map(|w| w.word).collect()
@@ -580,9 +582,9 @@ impl Registry {
         self.files_tx = tx;
     }
 
-    /// Only if this device may use the clipboard. A text that it shares comes as a file does.
+    /// Only if this device may put something on the clipboard. A text that it shares comes as a file does.
     pub fn put_on_clipboard(&self, device_id: &str, text: &str) {
-        if self.allows(device_id, features::CLIPBOARD)
+        if self.allows(device_id, features::CLIPBOARD_RECEIVE)
             && let Some(ref tx) = self.clipboard_tx
         {
             let _ = tx.send(ClipboardEvent::Incoming {
@@ -630,10 +632,18 @@ impl Registry {
         self.link_for(device_id, pkt_type).is_some()
     }
 
+    /// Also one that only gives: what is copied here in between makes its next text new again.
     pub fn has_connected_clipboard_peer(&self) -> bool {
         let types = [packet::TYPE_CLIPBOARD, packet::TYPE_CLIPBOARD_FILE];
-        let takes_one = |id: &String| types.iter().any(|t| self.peer_accepts_packet(id, t));
-        self.devices.keys().any(takes_one)
+        let gives = |entry: &DeviceEntry, t| {
+            entry.link.is_some()
+                && entry.outgoing_capabilities.contains(t)
+                && self.may_receive(&entry.id, t)
+        };
+        let shares = |entry: &DeviceEntry| {
+            (types.iter()).any(|t| self.peer_accepts_packet(&entry.id, t) || gives(entry, t))
+        };
+        self.devices.values().any(shares)
     }
 
     pub fn capable_peers(
@@ -2304,9 +2314,9 @@ mod tests {
     #[cfg(all(feature = "kvm", feature = "clipboard", target_os = "linux"))]
     #[test]
     fn a_link_that_ends_for_a_choice_is_not_lost() {
-        let mut probe = Probe::new(&[features::KVM_SEND, features::CLIPBOARD]);
+        let mut probe = Probe::new(&[features::KVM_SEND, features::CLIPBOARD_SEND]);
         let trust = &mut probe.registry.trust;
-        let denied = trust.set_allowed(ID, &[features::CLIPBOARD], false);
+        let denied = trust.set_allowed(ID, &[features::CLIPBOARD_SEND], false);
         denied.expect("saved");
         assert!(probe.registry.close_outdated_link(ID).is_some());
         assert_eq!(probe.lost(), Some(false));
