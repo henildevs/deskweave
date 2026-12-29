@@ -464,3 +464,49 @@ fn the_rate_falls_only_while_something_waits() {
         assert_eq!(window.rate < before, falls, "after {took} ms");
     }
 }
+
+/// While we always have more to send, what waits because of us counts as a part of the way. One packet that finds the line
+/// empty tells better, and such a mistake does not mean that the line wobbles.
+#[test]
+fn a_slow_line_is_not_taken_for_a_long_one() {
+    let mut run = Run::new(Line {
+        rate: 5.0,
+        way: 10.0,
+        place: 436_000.0,
+        ..LINE
+    });
+    run.lasts(2_000 * MS);
+    let guessed = run.window.way.as_ref().expect("it is known").usual;
+    assert!(guessed > 0.1, "{guessed}");
+    run.lasts(3_000 * MS);
+    let way = run.window.way.as_ref().expect("it is known");
+    assert!(way.usual < 0.035, "{} s", way.usual);
+    assert!(way.differs < 0.015, "{} s", way.differs);
+}
+
+/// After a guess the way counts as much as ever when it really is longer.
+#[test]
+fn a_way_that_gets_longer_does_not_leave_the_line_empty() {
+    let mut run = Run::new(Line {
+        rate: 20.0,
+        way: 20.0,
+        place: 1e6,
+        ..LINE
+    });
+    run.lasts(6_000 * MS);
+    run.line.way += 100.0;
+    let got = run.lasts(10_000 * MS).got(10_000 * MS);
+    assert!(got > 14.0, "{got} Mbit/s");
+}
+
+/// A Wi-Fi has short ways between long ones.
+#[test]
+fn one_short_way_says_little_if_the_usual_one_was_measured() {
+    let (now, mut window) = (Instant::now(), Window::new(Instant::now()));
+    for i in 0..20 {
+        window.took(now + i * 50 * MS, 0.04, true);
+    }
+    window.took(now + 1_000 * MS, 0.01, true);
+    let usual = window.way.expect("it is known").usual;
+    assert!(usual > 0.037, "{usual} s");
+}
