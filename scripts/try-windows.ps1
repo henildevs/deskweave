@@ -25,6 +25,7 @@ public static class Win {
     [DllImport("user32")] static extern bool SetProcessDpiAwarenessContext(IntPtr how);
     [DllImport("user32")] static extern bool EnumChildWindows(IntPtr window, Each each, IntPtr a);
     [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int length);
+    [DllImport("userenv", CharSet = CharSet.Unicode)] public static extern int CreateAppContainerProfile(string name, string shown, string text, IntPtr rights, int count, out IntPtr sid);
     [DllImport("dwmapi")] static extern int DwmGetWindowAttribute(IntPtr window, int what, out Rect rect, int size);
     [DllImport("user32")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
     [DllImport("user32", CharSet = CharSet.Unicode)] static extern bool SystemParametersInfo(uint what, int size, ref Contrast how, uint tell);
@@ -441,6 +442,10 @@ try {
     $null = New-Item -ItemType Directory "$folder\elsewhere"
     'mine' | Set-Content "$folder\elsewhere\mine.txt"
     $null = New-Item -ItemType Junction "$settings\elsewhere" -Target "$folder\elsewhere"
+    $null = [Win]::CreateAppContainerProfile('deskweave.view', $name, $name, 0, 0, [ref][IntPtr]::Zero) # as for looking at another screen
+    # Windows makes it in the folder of the person, whatever the environment says.
+    $container = "$([Environment]::GetFolderPath('LocalApplicationData'))\Packages\deskweave.view"
+    if (!(Test-Path $container)) { throw 'the container of the view was not made' }
     $null = Start-Process "$place\uninstall.exe"
     $page = Get-Page
     Press $page (Wait-Until 'the box' { $box = [Win]::Child($page, '&Delete'); if ($box -ne [IntPtr]::Zero) { $box } })
@@ -450,6 +455,7 @@ try {
     if ((Get-ItemProperty $run).$name -ne '"C:\elsewhere\deskweaved.exe"') { throw 'the start at login of another copy is gone' }
     if (!(Test-Path "$folder\elsewhere\mine.txt")) { throw 'it deleted something outside of its folders' }
     if (Get-Ours) { throw 'it still runs' }
+    if (Test-Path $container) { throw 'the container of the view is still there' }
     Step 'good'
 } catch {
     "FAILED while ${now}: $_" | Out-Host

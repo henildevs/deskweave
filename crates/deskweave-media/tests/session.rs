@@ -69,6 +69,14 @@ static ENVIRONMENT: Mutex<()> = Mutex::new(());
 impl End {
     async fn new(role: Role, moves: &str, folder: &tempfile::TempDir) -> Self {
         let seen = folder.path().join(format!("seen-{role:?}"));
+        #[cfg(windows)]
+        {
+            // The view runs in a container, which writes into no file but this one.
+            std::fs::write(&seen, "").expect("a file");
+            let mut open = std::process::Command::new("icacls");
+            let open = open.arg(&seen).args(["/grant", "*S-1-15-2-1:F"]).output();
+            assert!(open.expect("it runs").status.success());
+        }
         Self::begin(role, moves, Some(seen), None, 1.0, json!({})).await
     }
 
@@ -260,8 +268,13 @@ async fn introduce(show: &mut End, view: &mut End, port_of_view: u16) {
 
 async fn are_connected(show: &mut End, view: &mut End) {
     for end in [show, view] {
-        assert_eq!(end.hear().await, FromMedia::Connected);
-        assert_eq!(end.hear().await, FromMedia::Drawing);
+        for word in [FromMedia::Connected, FromMedia::Drawing] {
+            let heard = end.hear().await;
+            if let FromMedia::Ended { why } = &heard {
+                panic!("it ended: {why}");
+            }
+            assert_eq!(heard, word);
+        }
     }
 }
 
@@ -827,7 +840,7 @@ async fn when_macos_locks_everybody_hears_it() {
     // One in this program, too, which shows when macOS says so.
     let (tell, told) = std::sync::mpsc::channel();
     let ends = Box::new(move |end| {
-        let _ = tell.send((end, Instant::now()));
+        let _ = tell.send(end);
     });
     let mut screen = deskweave_media::open(wish(ends)).expect("a capture");
     assert_eq!(screen.is_hidden(), Ok(false));
@@ -852,10 +865,12 @@ async fn when_macos_locks_everybody_hears_it() {
         looked = Instant::now();
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    let locked = Instant::now();
-    let (why, at) = told.recv_timeout(5 * SECOND).expect("it is told");
-    assert_eq!(why, Why::Locked);
-    assert!(at.saturating_duration_since(locked) < SECOND);
+    // The program waits like this, and a picture would be no error. No time is measured: while macOS puts up its lock the whole
+    // Mac is held up. How long "locked" may last before it is an end is tried in `nothing_leaves_until_it_is_certain`.
+    let ended = screen.wait(Some(20 * SECOND));
+    assert_eq!(ended.err(), Some(Why::Locked));
+    assert_eq!(told.recv_timeout(5 * SECOND), Ok(Why::Locked));
+    assert_eq!(screen.grab().err(), Some(Why::Locked));
     for end in [&mut show, &mut view] {
         let why = timeout(5 * SECOND, end.ends()).await;
         assert_eq!(why.as_deref(), Ok("locked"));
