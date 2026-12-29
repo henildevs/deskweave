@@ -668,6 +668,8 @@ jobs:
       - run: cargo test --lib --locked -- --nocapture --test-threads=1 kvm::macos_capture
         env:
           DESKWEAVE_TEST_KVM: "macos"
+      # The tests before have looked for others in the network. Here macOS asks whether they may, and that would lie over the pictures.
+      - run: osascript -e 'tell application "System Events" to click button 1 of window 1 of process "UserNotificationCenter"' || true
       # On the Intel machines the chooser never appears, and the display never goes dark.
       - run: cargo test -p deskweave-media --lib --locked capture::macos -- --nocapture --test-threads=1
         env:
