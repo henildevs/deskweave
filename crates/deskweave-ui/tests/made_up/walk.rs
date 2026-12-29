@@ -50,7 +50,12 @@ pub fn page(name: &str, it: &str) -> Option<(Known, Open)> {
     // Everything is on here, and the other one says nothing of it.
     if let Some(name) = name.strip_suffix("-here") {
         let (mut known, open) = page(name, it)?;
-        known.walk.on_here = vec!["control", "screen", "clipboard", "files"];
+        known.walk.on_here = ["control", "clipboard", "files", "screen"]
+            .map(|thing| (thing, Way::Both))
+            .into();
+        if name.ends_with("one-way") {
+            known.walk.on_here = vec![("clipboard", Way::To), ("files", Way::From)];
+        }
         known.walk.on.clear();
         return Some((known, open));
     }

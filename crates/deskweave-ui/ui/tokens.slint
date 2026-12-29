@@ -55,8 +55,12 @@ export struct Rope { tone: Tone, right: bool, reach: float, down: float }
 export struct Tie { word: string, text: string, on: bool, locked: bool }
 // This computer in the middle, and a side of it. `word`: what a press on it says, if it can be pressed.
 export struct Tile { place: Place, name: string, tone: Tone, chosen: bool, word: string }
+// A thing that is shared, only its picture. `text`: what it says when the mouse is on it.
+export struct Sign { word: string, text: string }
 export struct Scene {
     title: string, text: string, presses: [Press],
+    // Below the text: with whom, and what.
+    shared: string, signs: [Sign],
     // They have their room, but come a moment later.
     waits: bool,
     // The large one behind the ribbons. `places`: it is typed here, each digit in a place of its own.

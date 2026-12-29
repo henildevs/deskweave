@@ -2071,7 +2071,14 @@ fn every_page_of_connecting_has_the_words_of_the_design() {
             names.extend(scene.number.chars().map(String::from));
         }
         let buttons = buttons.collect::<Vec<_>>().join(" ");
-        let says = [name, &scene.title, &scene.text, &buttons, &names.join(", ")].join(" | ");
+        let signs = scene.signs.iter().map(|it| format!(" ({})", it.text));
+        let text = format!(
+            "{} {}{}",
+            scene.text,
+            scene.shared,
+            String::from_iter(signs)
+        );
+        let says = [name, &scene.title, text.trim(), &buttons, &names.join(", ")].join(" | ");
         let says = says.replace(['\u{2068}', '\u{2069}'], "");
         if says.trim_end() != line {
             others.push(format!("{}\n{line}", says.trim_end()));

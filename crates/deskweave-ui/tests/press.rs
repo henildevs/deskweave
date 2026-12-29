@@ -276,10 +276,7 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "go-clash",
-        &[
-            ("Choose the side again", "Walk stands"),
-            ("Later", "Walk later"),
-        ],
+        &[("Choose the side", "Walk stands"), ("Later", "Walk later")],
     ),
     ("back-waits", &[]),
     ("done-1", &[]),
@@ -1381,10 +1378,16 @@ fn a_sign_says_who_is_gone() {
 /// No icon without a hint.
 #[test]
 fn an_icon_has_a_hint() {
-    for name in ["device", "map-1", "code-types"] {
+    for (name, kind, count) in [
+        ("device", "IconButton", 1),
+        ("map-1", "IconButton", 1),
+        ("code-types", "IconButton", 1),
+        ("back-1-here", "Meaning", 4),
+        ("back-one-way-here", "Meaning", 2),
+    ] {
         let c = open(name, Theme::Light, (1060, 640));
-        let icons = c.any("IconButton");
-        assert!(!icons.is_empty());
+        let icons = c.any(kind);
+        assert!(icons.len() >= count, "{name}: {}", icons.len());
         for icon in &icons {
             c.point(LogicalPosition::new(300.0, 28.0));
             mock_elapsed_time(Duration::from_secs(3));
