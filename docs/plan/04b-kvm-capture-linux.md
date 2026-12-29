@@ -210,6 +210,11 @@ these two files, `input-capture` or the version of GNOME change.**
    - Buttons, keys and scrolling: numbered EVENTS on the lane, fenced with the number and
      totals of the last move, and **always** as `deskweave.kvm.events` on TLS too, in order.
      The receiver waits for the TLS copy when a lane datagram is lost.
+   - Each lane packet of events also carries those before it, up to 8 in all, and the last one goes again at +8 ms and +24 ms.
+     So a lost event does not wait for TCP. The times are those of the moves, with a count of their own: a mouse
+     that moves would put the events off each time. These events belong to one crossing: they are gone with it, whatever ends it (the pointer
+     comes home, the emergency keys, the link is lost, sharing is turned off, Weave stops). Nothing else clears them. While
+     the lane is down none are sent again, and with its first answer the last ones go again. The lock changes nothing.
    - Key repeat: generate repeats on the sender while a non-modifier key is held, the way
      TwinDesk does. The receiver never sees a held key go silent.
 4. **Lane health.**

@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::crossing::Held;
 use super::keys::{Hotkey, Keys, repeats};
-use super::lane::{EventKind, InputEvent, LaneBody};
+use super::lane::{EventKind, InputEvent, LaneBody, MAX_EVENTS_PER_PACKET};
 use super::receiver::MoveTotals;
 use crate::few::FewMap;
 use crate::json::json;
@@ -18,7 +18,8 @@ use crate::packet::{self, Packet};
 
 /// Moves go out at most this often, the first at once.
 const MOVE_GAP: Duration = Duration::from_millis(2);
-/// After the last move it is sent again, in case it was lost, and then with each PING for a while.
+/// The last move and the last events are sent again so long after them, in case they were lost. The move also goes with
+/// each PING for a while.
 const RESEND_AT: [Duration; 2] = [Duration::from_millis(8), Duration::from_millis(24)];
 const RESEND_WITH_PING: Duration = Duration::from_secs(3);
 const PING_EVERY: Duration = Duration::from_millis(250);
@@ -40,6 +41,24 @@ pub enum Out {
     Home(&'static str),
 }
 
+/// When something was sent on the lane, and how often again since then.
+#[derive(Debug, Clone, Copy, Default)]
+struct Sent {
+    at: Option<Instant>,
+    again: usize,
+}
+
+impl Sent {
+    fn now(now: Instant) -> Self {
+        let at = Some(now);
+        Self { at, again: 0 }
+    }
+
+    fn due(&self) -> Option<Instant> {
+        Some(self.at? + *RESEND_AT.get(self.again)?)
+    }
+}
+
 /// One session of driving, from `enter` until the pointer comes home.
 #[derive(Debug)]
 pub struct Drive {
@@ -59,10 +78,14 @@ pub struct Drive {
     sent: MoveTotals,
     /// The last event sent before that move.
     sent_after: u32,
-    sent_at: Option<Instant>,
-    resends: usize,
+    move_sent: Sent,
 
     last_event: u32,
+    /// The last events of this route, the oldest first. Each packet of events on the lane carries them all: whoever lost
+    /// one gets it with the next, and what is there already is dropped by its number.
+    events: Vec<InputEvent>,
+    /// Not the same as `move_sent`: a mouse that moves would put the events off each time.
+    events_sent: Sent,
     keys: Keys,
     held: FewMap<u16, ()>,
     repeat: Option<(u16, Instant)>,
@@ -86,9 +109,10 @@ impl Drive {
                 dy: 0.0,
             },
             sent_after: 0,
-            sent_at: None,
-            resends: 0,
+            move_sent: Sent::default(),
             last_event: 0,
+            events: Vec::new(),
+            events_sent: Sent::default(),
             keys: Keys::new(held),
             held: FewMap::default(),
             repeat: None,
@@ -158,7 +182,10 @@ impl Drive {
     /// A scroll event.
     pub fn scroll(&mut self, kind: EventKind, now: Instant) -> Vec<Out> {
         let mut out = Vec::new();
-        self.send_event(kind, now, &mut out);
+        // No packet can carry it, nor the events beside it.
+        if !matches!(kind, EventKind::ScrollSmooth { value, .. } if !value.is_finite()) {
+            self.send_event(kind, now, &mut out);
+        }
         out
     }
 
@@ -197,19 +224,28 @@ impl Drive {
             fence_dy: self.sent.dy,
             kind,
         };
-        let route = self.route;
+        if self.events.len() == MAX_EVENTS_PER_PACKET {
+            self.events.remove(0);
+        }
+        self.events.push(event);
+        self.events_sent = Sent::now(now);
         if self.lane_up {
-            let events = vec![event];
-            out.push(Out::Lane(LaneBody::Events { route, events }));
+            out.push(self.last_events());
         }
         let body = json!({ "events": [event_json(&event)] });
-        out.push(Out::Tls(Packet::kvm(packet::TYPE_KVM_EVENTS, route, body)));
+        let packet = Packet::kvm(packet::TYPE_KVM_EVENTS, self.route, body);
+        out.push(Out::Tls(packet));
+    }
+
+    fn last_events(&self) -> Out {
+        let (route, events) = (self.route, self.events.clone());
+        Out::Lane(LaneBody::Events { route, events })
     }
 
     /// When the motion that was not sent yet may go.
     fn move_due(&self) -> Option<Instant> {
         let moved = self.at != (self.sent.dx, self.sent.dy);
-        moved.then(|| self.sent_at.map_or(self.start, |at| at + MOVE_GAP))
+        moved.then(|| self.move_sent.at.map_or(self.start, |at| at + MOVE_GAP))
     }
 
     fn send_move(&mut self, now: Instant, out: &mut Vec<Out>) {
@@ -219,8 +255,7 @@ impl Drive {
             dy: self.at.1,
         };
         self.sent_after = self.last_event;
-        self.sent_at = Some(now);
-        self.resends = 0;
+        self.move_sent = Sent::now(now);
         out.push(self.last_move());
     }
 
@@ -240,10 +275,9 @@ impl Drive {
         Out::Tls(Packet::kvm(packet::TYPE_KVM_MOVE, route, body))
     }
 
-    /// When a lane move is sent again. TLS loses nothing.
-    fn resend_due(&self) -> Option<Instant> {
-        let after = RESEND_AT.get(self.resends).filter(|_| self.lane_up)?;
-        Some(self.sent_at? + *after)
+    /// When this is sent again on the lane. TLS loses nothing.
+    fn resend_due(&self, sent: Sent) -> Option<Instant> {
+        sent.due().filter(|_| self.lane_up)
     }
 
     /// When [`Self::tick`] has something to do next.
@@ -255,7 +289,8 @@ impl Drive {
         };
         [
             self.move_due(),
-            self.resend_due(),
+            self.resend_due(self.move_sent),
+            self.resend_due(self.events_sent),
             self.ping_at,
             (!self.lane_up).then_some(self.tls_ping_at),
             self.repeat.map(|(_, at)| at),
@@ -290,7 +325,7 @@ impl Drive {
                 t_us: u64::try_from(t_us).unwrap_or(u64::MAX),
             }));
             let recent = |at: Instant| now.saturating_duration_since(at) < RESEND_WITH_PING;
-            if self.lane_up && self.sent_at.is_some_and(recent) {
+            if self.lane_up && self.move_sent.at.is_some_and(recent) {
                 out.push(self.last_move());
             }
         }
@@ -306,14 +341,20 @@ impl Drive {
             && now >= at
         {
             self.repeat = Some((code, now + REPEAT_EVERY));
-            let pressed = true;
+            let (pressed, sent) = (true, self.events_sent);
             self.send_event(EventKind::Key { code, pressed }, now, &mut out);
+            // The next repeat, or the release, carries it soon enough.
+            self.events_sent = sent;
         }
         if self.move_due().is_some_and(|due| now >= due) {
             self.send_move(now, &mut out);
-        } else if self.resend_due().is_some_and(|due| now >= due) {
-            self.resends += 1;
+        } else if (self.resend_due(self.move_sent)).is_some_and(|due| now >= due) {
+            self.move_sent.again += 1;
             out.push(self.last_move());
+        }
+        if (self.resend_due(self.events_sent)).is_some_and(|due| now >= due) {
+            self.events_sent.again += 1;
+            out.push(self.last_events());
         }
         out
     }
@@ -448,7 +489,11 @@ mod tests {
             let mut events = Vec::new();
             for (_, out) in &self.log {
                 match out {
-                    Out::Lane(LaneBody::Events { events: some, .. }) if lane => events.extend(some),
+                    // Each once: it also carries earlier ones.
+                    Out::Lane(LaneBody::Events { events: some, .. }) if lane => {
+                        let had = events.last().map_or(0, |e: &InputEvent| e.seq);
+                        events.extend(some.iter().filter(|e| e.seq > had));
+                    }
                     Out::Tls(p) if !lane && p.packet_type == packet::TYPE_KVM_EVENTS => {
                         let list = p.body["events"].as_array().expect("events");
                         events.extend(list.iter().map(|e| parse_json_event(e).expect("event")));
@@ -457,6 +502,25 @@ mod tests {
                 }
             }
             events
+        }
+
+        /// The packets of events on the lane: when, and which numbers.
+        fn lane_events(&self) -> Vec<(u64, Vec<u32>)> {
+            let pick = |(ms, out): &(u64, Out)| match out {
+                Out::Lane(LaneBody::Events { events, .. }) => {
+                    Some((*ms, events.iter().map(|e| e.seq).collect()))
+                }
+                _ => None,
+            };
+            self.log.iter().filter_map(pick).collect()
+        }
+
+        fn wheel(&mut self) {
+            let (axis, v120) = (ScrollAxis::Vertical, -120);
+            let out = self
+                .drive
+                .scroll(EventKind::Scroll { axis, v120 }, self.now);
+            self.note(out);
         }
 
         fn home(&self) -> Option<(u64, &'static str)> {
@@ -492,6 +556,125 @@ mod tests {
         times.extend((1..12).map(|n| n * 250));
         let expected: Vec<_> = times.into_iter().map(|ms| (ms, 1, 5.0, 0)).collect();
         assert_eq!(r.lane_moves(), expected);
+    }
+
+    #[test]
+    fn the_last_events_are_sent_again_with_those_before() {
+        let mut r = Rig::driving();
+        r.key(A, true);
+        r.until(10);
+        r.key(A, false);
+        r.until(3600);
+        let both = || vec![1, 2];
+        let expected = [
+            (0, vec![1]),
+            (8, vec![1]),
+            (10, both()),
+            (18, both()),
+            (34, both()),
+        ];
+        assert_eq!(r.lane_events(), expected, "and then nothing more");
+        assert_eq!(r.tls(packet::TYPE_KVM_EVENTS).len(), 2, "each once");
+    }
+
+    /// Else a click that was lost holds the pointer there until TLS brings it.
+    #[test]
+    fn a_mouse_that_moves_does_not_put_the_events_off() {
+        let mut r = Rig::driving();
+        r.click(true);
+        for ms in 1..60 {
+            r.until(ms);
+            r.motion(1.0, 0.0);
+        }
+        let times: Vec<_> = r.lane_events().iter().map(|e| e.0).collect();
+        assert_eq!(times, [0, 8, 24]);
+        assert!(r.lane_moves().len() > 25);
+    }
+
+    #[test]
+    fn many_events_need_no_more_packets_and_none_waits_for_ever() {
+        let mut r = Rig::driving();
+        for ms in 0..20 {
+            r.until(ms * 2);
+            r.wheel();
+        }
+        r.until(1000);
+        let packets = r.lane_events();
+        let times: Vec<_> = packets.iter().map(|p| p.0).collect();
+        let expected: Vec<_> = (0..20).map(|n| n * 2).chain([46, 62]).collect();
+        assert_eq!(
+            times, expected,
+            "two more after the last one, not after each"
+        );
+        for seq in 1..=20 {
+            let times = packets.iter().filter(|p| p.1.contains(&seq)).count();
+            assert!((3..=10).contains(&times), "{seq}: {times}");
+        }
+
+        // The lane alone brings them all, each once and in order.
+        r.log.retain(|(_, out)| matches!(out, Out::Lane(_)));
+        for lose in [2, 3] {
+            assert_eq!(story(&r.log, lose).0.len(), 20, "1 in {lose} lost");
+        }
+    }
+
+    #[test]
+    fn a_held_key_costs_no_more_packets() {
+        let mut r = Rig::driving();
+        r.key(A, true);
+        r.until(550);
+        // Its own times go on while the key repeats.
+        r.click(true);
+        r.until(600);
+        let times: Vec<_> = r.lane_events().iter().map(|e| e.0).collect();
+        assert_eq!(times, [0, 8, 24, 500, 533, 550, 558, 566, 574, 599]);
+    }
+
+    #[test]
+    fn copies_that_come_late_press_nothing() {
+        let mut r = Rig::driving();
+        r.key(A, true);
+        r.click(true);
+        r.until(30);
+        r.key(A, false);
+        r.click(false);
+        r.until(100);
+        let mut receiver = Receiver::new();
+        receiver.on_enter(1, Edge::Left, 0.5, Instant::now());
+        let packets = || {
+            r.log.iter().filter_map(|(_, out)| match out {
+                Out::Lane(LaneBody::Events { events, .. }) => Some(events),
+                _ => None,
+            })
+        };
+        let ops: Vec<_> = packets()
+            .flat_map(|events| receiver.on_events(1, events, Via::Lane))
+            .collect();
+        assert_eq!(ops.len(), 4, "each once: {ops:?}");
+        for route in [1, 2] {
+            // Still there, gone, and there again with another route.
+            for events in packets() {
+                assert_eq!(receiver.on_events(1, events, Via::Lane), []);
+            }
+            receiver.on_leave(route);
+            for events in packets() {
+                assert_eq!(receiver.on_events(1, events, Via::Lane), []);
+            }
+            receiver.on_enter(route + 1, Edge::Left, 0.5, Instant::now());
+        }
+        assert!(!receiver.has_pressed());
+    }
+
+    #[test]
+    fn a_step_that_is_no_number_goes_nowhere() {
+        let mut r = Rig::driving();
+        let axis = ScrollAxis::Vertical;
+        for value in [f64::NAN, f64::INFINITY] {
+            let out = r
+                .drive
+                .scroll(EventKind::ScrollSmooth { axis, value }, r.now);
+            assert_eq!(out, [], "it would keep the next eight off the lane");
+        }
     }
 
     // inputlane.js LaneDrive.event().
@@ -571,7 +754,7 @@ mod tests {
         r.motion(1.0, 0.0);
         r.click(true);
         assert_eq!(r.lane_moves(), []);
-        assert_eq!(r.events(true), []);
+        assert_eq!(r.lane_events(), []);
         assert_eq!(r.events(false).len(), 1);
         let moved = &r.tls(packet::TYPE_KVM_MOVE)[0].1;
         assert_eq!(
@@ -591,6 +774,9 @@ mod tests {
         r.answers = true;
         r.until(1750);
         assert!(r.drive.lane_up());
+        let late = r.lane_events();
+        assert!(late.iter().all(|e| *e == (1750, vec![1])), "{late:?}");
+        assert_eq!(late.len(), 2, "TLS may still wait with it");
         r.log.clear();
         r.motion(1.0, 0.0);
         assert_eq!(r.lane_moves(), [(1750, 3, 7.0, 1)]);
@@ -691,7 +877,8 @@ mod tests {
         assert_eq!(r.events(false).len(), 2);
     }
 
-    /// Feeds what was sent to a [`Receiver`], losing every `lose`-th datagram, and tells where the
+    /// Feeds what was sent to a [`Receiver`], losing every `lose`-th pair of datagrams (a move and events that go again
+    /// take turns: every second one would always be the move), and tells where the
     /// pointer was at each event, and at the end.
     fn story(log: &[(u64, Out)], lose: usize) -> (Vec<(f64, f64)>, (f64, f64)) {
         let mut receiver = Receiver::new();
@@ -701,7 +888,7 @@ mod tests {
             let ops = match out {
                 Out::Lane(body) => {
                     datagrams += 1;
-                    if datagrams % lose == 0 {
+                    if datagrams / 2 % lose == lose - 1 {
                         continue;
                     }
                     match body {

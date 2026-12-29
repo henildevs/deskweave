@@ -49,6 +49,11 @@
   "Accessibility", take Weave out of the list with "-", then turn sharing on again in Weave. If macOS asks whether Weave may find devices in the local
   network, allow it: without that Weave finds nobody.
 
+**On a weak Wi-Fi**
+
+- Keys, clicks and the wheel on another computer come late far less often when the Wi-Fi loses something. Before, a lost key could take
+  a quarter of a second and more. Only when the Wi-Fi is gone for a moment do they still wait.
+
 **On sway, labwc and the like**
 
 - What you drag quickly from an edge that leads to another computer is taken where you pressed the button, also when Weave hears of it late because this computer is busy.

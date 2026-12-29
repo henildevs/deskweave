@@ -1001,13 +1001,16 @@ The receiver:
 
 The sender:
 
-- sends **every** event on TLS too, in order, whether the lane works or not;
+- sends **every** event on TLS too, once and in order, whether the lane works or not;
 - uses a higher `route` for each `enter` on the same link, starting at `1` or above. The receiver
   ignores an `enter` whose route is not higher than all earlier ones on that link;
 - sends a lane PING every `250 ms` while it drives. After 3 without a PONG the lane is down: moves
   go as `deskweave.kvm.move`, with a `deskweave.kvm.ping` every `500 ms`, until a PONG comes;
 - sends a move at most every `2 ms`, and the last one again after `8` and `24 ms` and with each
   PING for `3 s`;
+- puts the last events of the route, up to 8, into every lane EVENTS packet, and sends the last such packet again `8` and `24 ms`
+  after its newest event. So an event that the lane lost comes a moment later and does not wait for TCP. The
+  receiver drops by `seq` what it has. A repeat of a held key starts no times of its own;
 - repeats a held key itself, after `500 ms` and then every `33 ms`, as another press of that key.
   A receiver whose system repeats held keys ignores these;
 - gives up when `lane` does not come within `1 s`, or when it hears nothing for `2 s`. Any PONG
