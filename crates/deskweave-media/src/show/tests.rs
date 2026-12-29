@@ -16,6 +16,11 @@ use crate::message::{FromShow, HEAD};
 use crate::tiles::{Decoder, part_numbers};
 use crate::way::answer;
 
+fn takes(takes: usize) -> Network {
+    let way = Duration::ZERO;
+    Network { takes, way }
+}
+
 /// How often the screen of `busy` was taken.
 static TAKEN: AtomicU32 = AtomicU32::new(0);
 
@@ -433,7 +438,7 @@ fn a_hidden_view_does_not_make_the_way_slow() {
     let now = Instant::now();
     let shared = Shared {
         now: Mutex::new(Now {
-            pace: Pace::new(now, 100_000),
+            pace: Pace::new(now, takes(100_000)),
             seen: false,
             first: Some(now),
         }),
@@ -441,7 +446,7 @@ fn a_hidden_view_does_not_make_the_way_slow() {
     };
     let hear = |after, said| {
         thread::sleep(Duration::from_millis(after));
-        assert!(shared.hear(said, 100_000).is_ok());
+        assert!(shared.hear(said, takes(100_000)).is_ok());
     };
     thread::scope(|scope| {
         scope.spawn(|| hear(300, FromView::Seen(true)));
@@ -472,7 +477,7 @@ fn with_each_word_of_the_view_it_asks_what_the_network_takes_now() {
     let now = Instant::now();
     let shared = Shared {
         now: Mutex::new(Now {
-            pace: Pace::new(now, 10_000),
+            pace: Pace::new(now, takes(10_000)),
             seen: true,
             first: None,
         }),
@@ -480,7 +485,7 @@ fn with_each_word_of_the_view_it_asks_what_the_network_takes_now() {
     };
     shared.lock().pace.sent(now, 1, 1, 20_000, false);
     assert_eq!(shared.lock().pace.room(now), None);
-    assert!(shared.hear(FromView::Seen(true), 11_000).is_ok());
+    assert!(shared.hear(FromView::Seen(true), takes(11_000)).is_ok());
     assert!(shared.lock().pace.room(now).is_some());
 }
 
@@ -621,7 +626,7 @@ impl Taking {
     fn new(source: impl Source + Send + 'static) -> Self {
         let shared: &'static Shared = Box::leak(Box::new(Shared {
             now: Mutex::new(Now {
-                pace: Pace::new(Instant::now(), 100_000),
+                pace: Pace::new(Instant::now(), takes(100_000)),
                 seen: true,
                 first: None,
             }),
@@ -653,7 +658,7 @@ impl Taking {
     }
 
     fn hear(&self, said: FromView) {
-        assert!(self.shared.hear(said, 100_000).is_ok());
+        assert!(self.shared.hear(said, takes(100_000)).is_ok());
     }
 
     fn drawn(&self, part: &Part) {

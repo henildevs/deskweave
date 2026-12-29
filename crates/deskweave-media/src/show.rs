@@ -17,7 +17,7 @@ use crate::end::End;
 use crate::keys::Mine;
 use crate::line::{Mouth, Orders};
 use crate::message::{FromView, Note, Pointer, part_head};
-use crate::pace::{GOOD_TIME, Pace};
+use crate::pace::{GOOD_TIME, Network, Pace};
 use crate::tiles::{Coder, Frame, Offer, Part, Rect};
 use crate::way::{Way, call, read_from_view};
 
@@ -135,10 +135,9 @@ impl Shared {
         }
     }
 
-    /// `window`: so much the network takes at once now.
-    fn hear(&self, said: FromView, window: usize) -> Result<(), End> {
+    fn hear(&self, said: FromView, network: Network) -> Result<(), End> {
         let mut now = self.lock();
-        now.pace.network_takes(window);
+        now.pace.network = network;
         match said {
             FromView::Got(number) => now.pace.got(Instant::now(), number),
             FromView::Drawn(picture) => now.pace.drawn(picture),
@@ -210,7 +209,7 @@ async fn pictures(
     streams: &mut Streams,
 ) -> End {
     let connection = &way.connection;
-    let pace = Pace::new(Instant::now(), network_takes(connection));
+    let pace = Pace::new(Instant::now(), network(connection));
     // It lives as long as the program.
     let shared: &'static Shared = Box::leak(Box::new(Shared {
         now: Mutex::new(Now {
@@ -487,8 +486,12 @@ async fn write(
     std::future::pending().await
 }
 
-fn network_takes(connection: &Connection) -> usize {
-    connection.stats().path.cwnd as usize
+fn network(connection: &Connection) -> Network {
+    let path = connection.stats().path;
+    Network {
+        takes: path.cwnd as usize,
+        way: path.min_rtt,
+    }
 }
 
 async fn hear(
@@ -526,7 +529,7 @@ async fn hear(
             }
             seen = is;
         }
-        if let Err(end) = shared.hear(said, network_takes(connection)) {
+        if let Err(end) = shared.hear(said, network(connection)) {
             return end;
         }
     }

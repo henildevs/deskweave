@@ -29,9 +29,10 @@ impl Net {
     }
 
     /// The rule for the way lets a bit more out than fits.
-    fn takes(&self, now: Duration) -> usize {
+    fn network(&self, now: Duration) -> Network {
         let (rate, way) = self.at(now);
-        (rate * (way + 20 * MS).as_secs_f64()) as usize
+        let takes = (rate * (way + 20 * MS).as_secs_f64()) as usize;
+        Network { takes, way }
     }
 
     fn at(&self, now: Duration) -> (f64, Duration) {
@@ -62,7 +63,7 @@ struct Seen {
 /// screen does, up to `whole`, a new picture of everything.
 fn run(net: &Net, changes: &[(Duration, usize)], whole: usize) -> Seen {
     let start = Instant::now();
-    let mut pace = Pace::new(start, net.takes(Duration::ZERO));
+    let mut pace = Pace::new(start, net.network(Duration::ZERO));
     let mut events = BinaryHeap::new();
     for (n, (at, _)) in changes.iter().enumerate() {
         events.push(Reverse((*at, Event::Changed(n))));
@@ -80,7 +81,7 @@ fn run(net: &Net, changes: &[(Duration, usize)], whole: usize) -> Seen {
         match event {
             Event::Changed(n) => waiting.push(n),
             Event::Got(number) => {
-                pace.network_takes(net.takes(now));
+                pace.network = net.network(now);
                 pace.got(start + now, number).expect("it was sent");
             }
             Event::Drawn(number) => pace.drawn(number).expect("it was sent"),
@@ -226,6 +227,30 @@ fn ten_times_less_room_is_noticed_within_a_second() {
     assert!(worst(&between(14, 20)) < 150 * MS, "{:?}", between(14, 20));
 }
 
+/// A film at half size on a network that is good again: these pictures are small, but they have to show that whole ones would
+/// fit. Otherwise it stays soft for as long as it plays.
+#[test]
+fn small_pictures_on_a_long_way_do_not_look_like_a_slow_one() {
+    let second = Duration::from_secs(1);
+    for way in [2, 20, 50] {
+        let net = Net::new(20.0, way * MS).then(4 * second, 300.0, way * MS);
+        let film: Vec<_> = (0..300).map(|n| (33 * MS * n, 500_000)).collect();
+        let rate = *run(&net, &film, 500_000).rates.last().expect("some");
+        // Whole ones have 2 MB.
+        let takes = Duration::from_secs_f64(2.0 * 8.0 / rate);
+        assert!(takes < GOOD_TIME, "{way} ms: {rate} Mbit/s");
+    }
+}
+
+/// It may arrive a moment after the way itself. That does not make the network a fast one.
+#[test]
+fn a_letter_does_not_make_the_network_fast() {
+    let (now, mut pace) = new();
+    pace.sent(now, 1, 1, 500, true);
+    assert_eq!(pace.got(now + MS / 50, 1), Ok(()));
+    assert_eq!(pace.rate, FIRST_RATE);
+}
+
 #[test]
 fn a_way_ten_times_longer_holds_nothing_up_for_a_second() {
     let second = Duration::from_secs(1);
@@ -261,7 +286,8 @@ fn losses_in_bursts_do_not_stop_it() {
 
 fn new() -> (Instant, Pace) {
     let now = Instant::now();
-    (now, Pace::new(now, 12_500))
+    let (takes, way) = (12_500, Duration::ZERO);
+    (now, Pace::new(now, Network { takes, way }))
 }
 
 #[test]
@@ -344,7 +370,7 @@ fn a_view_cannot_confirm_what_it_did_not_get() {
 fn a_view_that_confirms_too_early_gets_no_more_than_the_limit() {
     let (mut now, mut pace) = new();
     for number in 1..1000 {
-        pace.sent(now, number, number, 100_000, true);
+        pace.sent(now, number, number, LARGEST_PART, true);
         now += Duration::from_nanos(1);
         assert_eq!(pace.got(now, number), Ok(()));
         assert_eq!(pace.drawn(number), Ok(()));
