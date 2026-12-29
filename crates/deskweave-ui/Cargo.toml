@@ -10,7 +10,7 @@ publish = false
 [dependencies]
 deskweave-cloth = { path = "../deskweave-cloth", version = "0.3.1" }
 deskweave-core = { path = "../deskweave-core", version = "0.3.1" }
-png = "=0.18.1" # for the picture that was copied last; Slint builds with it anyway
+png = "=0.18.1" # for the picture that was copied last
 serde_json = "=1.0.157"
 # `unstable-winit-030`: only with it the window can come to the front.
 slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit-x11", "backend-winit-wayland", "renderer-software", "software-renderer-path", "unstable-winit-030"] }

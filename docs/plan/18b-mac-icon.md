@@ -184,7 +184,7 @@ The limits of the service stay: 8192 KiB and 20 ms in 30 s, now also **measured 
   twenty (R11: 9.1 MB own and 28 MB in all on macOS 26), and a hundred new states nothing (R10). After a thousand it has 8.4 MB of its own on
   macOS 15 and 9.8 MB on 26: 0.5 to 1.1 KB for each opening, and that is macOS's own (review).
 - On Intel, where CI looks. Set by the rule of plan 19: little more than what is measured, and one step more only with a reason.
-- `MAX_BYTES` of the disk image stays at 4,560,000 for each kind of processor. With the icon it has 4.09 million. (3,980,000 since the app has nothing any more that reads pictures for Slint.)
+- `MAX_BYTES` of the disk image stays at 4,560,000 for each kind of processor. With the icon it has 4.09 million. (4,020,000 since the app has nothing any more that reads pictures for Slint.)
 
 ## Tests
 

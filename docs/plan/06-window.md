@@ -435,8 +435,9 @@ The limits stay.
 Linux (measured: 14,404 to 14,551 KiB). The size on Linux is 9,595,448 bytes, so its limit stays.
 
 **Without what reads pictures for Slint.** Slint always brings what reads PNG, JPEG and SVG files, and the app never asks for it
-(`vendor/i-slint-backend-winit/README.md`). All 2,175 pictures of `tests/drawn.rs` are the same before and after, dot for dot. Measured in CI,
-and the limits are close above it, so that it stays so:
+(`vendor/i-slint-backend-winit/README.md`). That it needs none of it is shown by the build of the app alone: Slint then has no function that
+reads a picture, so a use of one would not compile. The pictures of `tests/drawn.rs` cannot show that: the library for tests brings the readers
+back. Measured in CI, and the limits are close above it, so that it stays so:
 
 | | Before | After | Limit before | Limit now |
 |---|---|---|---|---|
@@ -446,7 +447,8 @@ and the limits are close above it, so that it stays so:
 | `.deb` | 4,622,148 | 4,392,128 | 5,500,000 | 4,500,000 |
 | `.rpm` | 4,629,497 | 4,400,065 | 5,500,000 | 4,500,000 |
 | Installer for Windows | 3,713,208 | 3,394,295 | 4,194,304 | 3,500,000 |
-| Image for a Mac, one kind of processor | 4,205,683 | 3,863,481 | 4,560,000 | 3,980,000 |
+| Image for a Mac, one kind of processor | 4,205,683 | 3,863,481 | 4,560,000 | 4,020,000 |
+| Image for both kinds of Mac (before: 0.3.1) | 8,369,824 | 7,926,320 | 9,120,000 | 8,040,000 |
 | Memory on Linux (PSS), the mean of four each on one machine | 14,447 KiB | 14,074 | 16,384 | 15,360 |
 | On Windows, own / all | 6,520 / 24,716 KiB | 6,704 / 24,596 | 7,680 / 27,648 | 7,424 / 26,624 |
 | On a Mac (footprint) | 16,048 KiB | 15,828 | 18,432 | 17,408 |

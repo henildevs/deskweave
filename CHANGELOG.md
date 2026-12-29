@@ -51,7 +51,7 @@
 
 **Smaller**
 
-- The app is a tenth smaller: on Linux 9.0 MB instead of 10.0, on Windows 5.3 instead of 6.3, on a Mac 5.4 instead of 6.3. A part that reads
+- The app is about a tenth smaller: on Linux 9.0 MB instead of 9.9, on Windows 5.3 instead of 6.2, on a Mac 5.4 instead of 6.2. A part that reads
   picture files, and that it never used, is gone. Nothing looks different.
 
 **On sway, labwc and the like**
