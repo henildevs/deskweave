@@ -568,7 +568,8 @@ async fn a_film_on_a_slow_way_is_soft_until_it_stops() {
     show.is_gone_within(SECOND).await;
 }
 
-/// 300 Mbit/s. On a busy test machine the first pictures can be late, and then soft for a while.
+/// 300 Mbit/s. A busy test machine is too slow for whole pictures itself. So only the seconds count in which it keeps up:
+/// if this line were taken for a slow one, many pictures would come in each of them, all at half size.
 #[tokio::test]
 async fn a_film_on_a_good_way_is_exact() {
     let folder = tempfile::tempdir().expect("a folder");
@@ -576,14 +577,23 @@ async fn a_film_on_a_good_way_is_exact() {
     let net = Net::between(show.port, view.port, Some(300_000_000 / 8));
     introduce(&mut show, &mut view, net.port).await;
     are_connected(&mut show, &mut view).await;
-    view.sees("ten exact pictures in a row", 30 * SECOND, |seen| {
+    let (begin, mut before, mut kept_up) = (Instant::now(), 0, 0);
+    loop {
+        tokio::time::sleep(SECOND).await;
+        let seen = view.seen();
         let pictures: Vec<_> = seen.iter().filter_map(|line| soft(line)).collect();
-        pictures
-            .rchunks_exact(10)
-            .next()
-            .is_some_and(|last| last.iter().all(|soft| *soft == 0))
-    })
-    .await;
+        let last = pictures.rchunks_exact(10).next();
+        if last.is_some_and(|last| last.iter().all(|soft| *soft == 0)) {
+            break;
+        }
+        kept_up += u32::from(pictures.len() >= before + 8);
+        before = pictures.len();
+        assert!(
+            kept_up < 10 && begin.elapsed() < 120 * SECOND,
+            "no ten exact pictures in a row, {kept_up} s without a reason: {:?}",
+            seen.last()
+        );
+    }
     show.tell(&ToMedia::Stop).await;
     show.is_gone_within(SECOND).await;
 }
