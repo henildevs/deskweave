@@ -574,11 +574,14 @@ fn programs_get_the_keys_of_the_layout_here() {
     let screen = Screen::open();
     driver.enter_window();
     screen.set_layout("00000409");
-    // Held: each repeat of the other keyboard counts.
+    // Held: each repeat of the other keyboard counts. One after the other: what a busy program has not read yet, Windows
+    // joins into one press that counts twice.
     driver.key(A, true);
+    screen.gets(&["down 41", "char 61"]);
     driver.key(A, true);
+    screen.gets(&["again 41", "char 61"]);
     driver.key(A, false);
-    screen.gets(&["down 41", "char 61", "again 41", "char 61", "up 41"]);
+    screen.gets(&["up 41"]);
     // Num Lock twice, Pause, Break (Ctrl+Pause), an arrow and the same place on the number pad with Shift.
     driver.chord(&[69]);
     driver.chord(&[69]);
