@@ -166,6 +166,16 @@ impl Source for Real {
         self.screen.is_hidden().map_err(over)
     }
 
+    #[cfg(not(target_os = "macos"))]
+    fn heed(&mut self) -> Result<(), End> {
+        #[cfg(target_os = "linux")]
+        let heard = self.screen.heed();
+        // What it took stays there for `wait`.
+        #[cfg(windows)]
+        let heard = self.screen.news().map(drop);
+        heard.map_err(over)
+    }
+
     fn pointer(&mut self) -> Result<Vec<Pointer>, End> {
         let now = self.screen.pointer().map_err(over)?;
         let mut new: Vec<_> = now.shape.map(Pointer::Shape).into_iter().collect();

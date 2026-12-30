@@ -318,6 +318,11 @@ impl Portal {
         })
     }
 
+    /// Whether it is over. A thread of its own reads what the desktop tells, and to ask for news would count as looking.
+    pub fn heed(&self) -> Result<(), End> {
+        self.shared.lock_open().map(drop)
+    }
+
     /// The newest picture, and where it is different from the one before. Without news it is the same one again, until the next
     /// one is wanted.
     pub fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {

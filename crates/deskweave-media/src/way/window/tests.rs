@@ -484,6 +484,21 @@ fn a_slow_line_is_not_taken_for_a_long_one() {
     assert!(way.differs < 0.015, "{} s", way.differs);
 }
 
+/// What is shorter than a guess corrects it at once. After one packet that found the line empty it is measured, and no guess.
+#[test]
+fn a_guess_ends_with_the_first_measurement() {
+    let mut now = Instant::now();
+    let mut window = Window::new(now);
+    window.took(now, 0.020, true);
+    window.way.as_mut().expect("it is known").guessed = true;
+    for took in [0.021, 0.012] {
+        now += 10 * MS;
+        window.took(now, took, true);
+    }
+    let usual = window.way.as_ref().expect("it is known").usual;
+    assert!(usual > 0.019, "{usual} s");
+}
+
 /// After a guess the way counts as much as ever when it really is longer.
 #[test]
 fn a_way_that_gets_longer_does_not_leave_the_line_empty() {

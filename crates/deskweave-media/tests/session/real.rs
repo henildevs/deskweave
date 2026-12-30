@@ -138,6 +138,53 @@ async fn the_pointer_is_where_it_is_and_the_end_of_a_display_is_one() {
     assert_eq!(view.ends().await, "display_gone");
 }
 
+#[tokio::test]
+async fn after_a_logout_both_know_why_it_is_over() {
+    if !has("x11", "after_a_logout_both_know_why_it_is_over") {
+        return;
+    }
+    for shown_goes in [true, false] {
+        let (mut shown, mut desk) = (Desk::new(), Desk::new());
+        furnish(&shown);
+        let (mut show, mut view) = seen_from(&shown.name, &desk).await;
+        desk.shows("a picture", 10 * SECOND, |look| look.has_no_card())
+            .await;
+        let gone = if shown_goes { &mut shown } else { &mut desk };
+        gone.log_out();
+        let begin = Instant::now();
+        assert_eq!(view.ends().await, "display_gone");
+        let to_show = if shown_goes { "display_gone" } else { "closed" };
+        assert_eq!(show.ends().await, to_show);
+        assert!(begin.elapsed() < SECOND, "{:?}", begin.elapsed());
+        view.is_gone_within(3 * SECOND).await;
+    }
+}
+
+/// While nobody can see the view, no picture is fetched, but the desktop is still heard. Otherwise an X server would keep all
+/// that it tells, and this would end with `hidden` after half a minute.
+#[tokio::test]
+async fn a_logout_is_heard_while_the_view_is_covered() {
+    if !has("x11", "a_logout_is_heard_while_the_view_is_covered") {
+        return;
+    }
+    let (mut shown, desk) = (Desk::new(), Desk::new());
+    furnish(&shown);
+    let (mut show, mut view) = seen_from(&shown.name, &desk).await;
+    desk.shows("a picture", 10 * SECOND, |look| look.has_no_card())
+        .await;
+    desk.cover();
+    // As something is new, the program waits for the view, and not for the desktop.
+    for place in [50, 60] {
+        shown.point(place, place);
+        tokio::time::sleep(SECOND).await;
+    }
+    shown.log_out();
+    let begin = Instant::now();
+    assert_eq!(show.ends().await, "display_gone");
+    assert_eq!(view.ends().await, "display_gone");
+    assert!(begin.elapsed() < 10 * SECOND, "{:?}", begin.elapsed());
+}
+
 struct Sway {
     process: Child,
     folder: tempfile::TempDir,
@@ -288,4 +335,20 @@ async fn a_view_on_sway_draws_only_what_changed_and_nothing_is_wrong() {
     assert!(sway.says(&["output", "*", "scale", "1"]));
     let is_same = |look: &Look| look.dots == parts.dots;
     desk.shows("the same", 2 * SECOND, is_same).await;
+}
+
+#[tokio::test]
+async fn after_a_logout_from_sway_both_know_why_it_is_over() {
+    if !has(
+        "wayland",
+        "after_a_logout_from_sway_both_know_why_it_is_over",
+    ) {
+        return;
+    }
+    let (mut sway, desk) = (Sway::new().await, Desk::new());
+    let shown = sway.socket("wayland-").expect("it is there");
+    let (mut show, mut view) = seen_from(shown.to_str().expect("a plain name"), &desk).await;
+    let _ = sway.process.kill();
+    assert_eq!(show.ends().await, "display_gone");
+    assert_eq!(view.ends().await, "display_gone");
 }

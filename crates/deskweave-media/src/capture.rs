@@ -96,7 +96,8 @@ pub enum End {
     /// The permission was taken away.
     #[cfg(target_os = "macos")]
     Forbidden,
-    /// The display that is shown was taken away or switched off. On GNOME this is also any other change of the displays.
+    /// The display that is shown was taken away or switched off, or its desktop ended (X11, wlroots). On GNOME this is also any
+    /// other change of the displays.
     Gone,
     /// The connection ended. The text is for the log.
     Broken(String),
@@ -178,6 +179,16 @@ impl Screen {
             Self::X11(x11) => x11.news(),
             Self::Wayland(wayland) => wayland.news(),
             Self::Portal(portal) => portal.news(),
+        }
+    }
+
+    /// For who looks at no picture now: takes what the desktop tells off its hands, and asks for nothing. So GNOME and KDE go
+    /// on drawing nothing for us.
+    pub fn heed(&mut self) -> Result<(), End> {
+        match self {
+            Self::X11(x11) => x11.news().map(drop),
+            Self::Wayland(wayland) => wayland.news().map(drop),
+            Self::Portal(portal) => portal.heed(),
         }
     }
 
