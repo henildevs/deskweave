@@ -506,10 +506,15 @@ impl Desk {
         let number = &self.all["devices"]["number"];
         let sees = answers::sight(&self.all["screen"]).filter(|_| step == Step::Seen);
         let other = |id: &str| answers::other(&self.all, id);
-        let (on, way) = match step {
+        let (mut on, way) = match step {
             Step::Back => self.shared(id),
             _ => self.wish(setup, step == Step::Share),
         };
+        let on_here = self.on_here(step, &on, way);
+        // The eye says more than that it may ask.
+        if step == Step::Back && way != Way::To && on_here.iter().any(|on| on.0 == "screen") {
+            on.retain(|thing| *thing != "screen");
+        }
         let place = answers::place(&self.all, id);
         let problem = known.device(id).and_then(|d| d.problem.as_ref());
         let problem = problem.filter(|_| step == Step::Go);
@@ -541,7 +546,7 @@ impl Desk {
             silent: going.silent.clone(),
             asks_here: setup["asks_here"] == true,
             waits: setup["waits"] == true && setup["ended"].is_null(),
-            on_here: self.on_here(step, &on, way),
+            on_here,
             on,
             way,
             locked: things(&setup["locked"]),
@@ -597,6 +602,8 @@ impl Desk {
                 things.contains(thing) && [Way::Both, by].contains(&way)
             };
             let is_named = |by| match (step, mine) {
+                // Every other word for it means that it asks first.
+                _ if *thing == "screen" => false,
                 (Step::Allow, _) if *thing == "control" => true,
                 (Step::Back, _) => is_in(on, way, by),
                 (Step::Share, Some(_)) => true,
@@ -2275,6 +2282,39 @@ mod tests {
             Step::Unheard,
         ] {
             assert!(pages.contains(&step), "{step:?}");
+        }
+    }
+
+    /// Who may look without asking is said on every page, whatever was chosen, here or there. Nothing else says so, and the
+    /// last page does not say less beside it.
+    #[test]
+    fn the_eye_says_that_nobody_asks() {
+        let ways = [None, Some(Way::Both), Some(Way::To), Some(Way::From)];
+        let words = |way| match way {
+            Way::Both => "both",
+            Way::To => "to",
+            Way::From => "from",
+        };
+        for page in ["share", "system", "place", "go", "over", "back"] {
+            for (told, wish) in ways.iter().flat_map(|told| ways.map(|wish| (*told, wish))) {
+                for (mine, is_on, always) in (0..8).map(|n| (n & 1 > 0, n & 2 > 0, n & 4 > 0)) {
+                    let on: &[_] = if told.is_some() { &THINGS } else { &[] };
+                    let way = told.unwrap_or(Way::Both);
+                    let more =
+                        json!({ "asks_here": mine, "page": page, "on": on, "way": words(way) });
+                    let mut desk = after_the_number(more);
+                    desk.going.wish = wish.map(|way| (THINGS.to_vec(), way));
+                    let device = &mut desk.all["devices"]["devices"][0];
+                    device["features"]["screen-look"] = json!(if is_on { "on" } else { "off" });
+                    device["screenAlways"] = json!(always);
+                    let scene = shown(&desk);
+                    let what = format!("{page} {told:?} {wish:?} {mine} {is_on} {always}");
+                    let is_there = scene.signs.iter().any(|sign| sign.text == "Screen");
+                    assert_eq!(is_there, is_on && always, "{what}");
+                    let is_less = page == "back" && way != Way::To && scene.text.contains("ask");
+                    assert!(!is_there || !is_less, "{what}: {}", scene.text);
+                }
+            }
         }
     }
 
