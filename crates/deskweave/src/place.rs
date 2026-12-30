@@ -189,7 +189,9 @@ impl Registry {
             return;
         };
         let mut side = before;
-        side.hears(told, self.they_ask(device));
+        // Where a third one stands it does not wait: it would come later, over what was chosen here.
+        let is_free = told.edge.is_some_and(|edge| self.is_free(edge, device));
+        side.hears(told, is_free && self.they_ask(device));
         if side == before {
             return;
         }
@@ -232,10 +234,16 @@ impl Registry {
         self.placed.notify_one();
     }
 
+    /// This device may stand there, and no other one does.
+    fn is_free(&self, edge: &str, device: &str) -> bool {
+        let places = self.features.stored().kvm.neighbours;
+        let there = places.get(edge).filter(|there| *there != device);
+        self.features.check(features::KVM_SEND).is_ok()
+            && there.is_none_or(|there| self.trust.get(there).is_none())
+    }
+
     /// The next device whose place has to follow what it told, or when to look again.
     pub fn next_move(&self, asks: bool, now: Instant) -> Result<Move, Option<Instant>> {
-        let places = self.features.stored().kvm.neighbours;
-        let may_place = self.features.check(features::KVM_SEND).is_ok();
         let mut later: Option<Instant> = None;
         for device in self.trust.iter() {
             let id = &device.device_id;
@@ -245,10 +253,7 @@ impl Registry {
             let Some(to) = self.side(id).and_then(Side::has_to_go) else {
                 continue;
             };
-            let is_free = to.is_none_or(|edge| {
-                let there = places.get(edge).filter(|there| *there != id);
-                may_place && there.is_none_or(|there| self.trust.get(there).is_none())
-            });
+            let is_free = to.is_none_or(|edge| self.is_free(edge, id));
             // The gate may have closed since it came.
             let may = [features::KVM_SEND, features::KVM_RECEIVE];
             let may = may
@@ -369,7 +374,10 @@ mod tests {
         /// The first one has the greater ID.
         fn hears(&mut self, i: usize, word: Word) {
             match word {
-                Word::Place(told) => self.sides[i].hears(told, !self.asks[i]),
+                Word::Place(told) => {
+                    let is_free = told.edge != self.taken[i];
+                    self.sides[i].hears(told, is_free && !self.asks[i]);
+                }
                 Word::Take(turn) => {
                     self.asks[i] &= turn < self.turns[i] || turn == self.turns[i] && i == 0;
                     self.turns[i] = self.turns[i].max(turn);

@@ -438,6 +438,22 @@ fn a_side_that_is_taken_there_is_chosen_anew_from_either_side() {
     agree("top", "bottom");
     place(1, &ids[0], "top");
     agree("bottom", "top");
+
+    // Both choose a side that is taken there. It does not come later either, when all is over and the third one goes.
+    kvm(0, json!({ "unplace": ids[1] }));
+    two.until("it stands nowhere", || {
+        [0, 1].iter().all(|i| places(*i).0.is_null())
+    });
+    takes(1);
+    place(1, &ids[0], "left");
+    takes(0);
+    place(0, &ids[1], "left");
+    let differ = || places(1) == (json!("left"), json!("right"));
+    two.until("the second one says that they differ", differ);
+    does(&two.0, &ids[1], "done", json!({})).expect("done");
+    kvm(1, json!({ "unplace": ID }));
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(differ(), "{:?}", places(1));
 }
 
 #[test]
