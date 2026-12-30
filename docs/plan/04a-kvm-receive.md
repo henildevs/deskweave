@@ -58,6 +58,9 @@ Also in this plan, from the review of PR #12: the CLI's timeout message.
   `es`); a gap in the events is filled by TLS instead of being skipped after 100 ms;
 - routes only go up on a link; TLS 1.2 links have no lane;
 - any packet from the sender counts against the 3 s silence, not only moves and events;
+- after 2 s of silence, when the sender has gone home, the next packet ends the session first, so nothing is typed late, also
+  when the silence was here: the computer slept, or the service waited for a display that stood still (#234 did not count
+  that, but no PING is answered then either). Up to that time a held key stays down;
 - the backend opens in the background, and X11 is no fallback inside a Wayland session;
 - `remote_desktop_portal` is not needed, `libei` is enough;
 - memory: a strict 1 MiB for what the daemon allocates itself (`RssAnon`), and 7.5 MiB total as a

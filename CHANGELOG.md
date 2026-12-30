@@ -56,6 +56,8 @@
 
 - Keys, clicks and the wheel on another computer come late far less often when the Wi-Fi loses something. Before, a lost key could take
   a quarter of a second and more. Only when the Wi-Fi is gone for a moment do they still wait.
+- When the connection to a computer that you control is gone for about 2 seconds, you are back on your own computer. What you typed or clicked there
+  meanwhile is dropped now, not typed later.
 
 **Smaller**
 
