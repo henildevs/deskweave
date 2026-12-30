@@ -6,6 +6,7 @@
 mod window;
 
 use std::any::Any;
+use std::cell::Cell;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -58,11 +59,13 @@ pub struct Way {
 }
 
 /// For the side whose screen is seen. Also gives the lasting stream of the view, and whether anybody can see it: only
-/// when it has said so do both know each other.
+/// when it has said so do both know each other. With `stop` it is over before that. The view may already believe that it
+/// was let in, so it hears of it, too.
 pub async fn call(
     socket: UdpSocket,
     mine: &Mine,
     peer: Peer,
+    stop: impl Future<Output = End>,
 ) -> Result<(Way, RecvStream, bool), End> {
     let crypto = mine.to_call(peer.key).map_err(|_| End::Broken)?;
     let mut config = ClientConfig::new(Arc::new(crypto));
@@ -70,35 +73,53 @@ pub async fn call(
     let mut endpoint = open(socket, None)?;
     endpoint.set_default_client_config(config);
     let mut why = End::Silent;
+    let met = Cell::new(None);
     let calls = async {
         loop {
-            match timeout(ONE_CALL, one_call(&endpoint, peer.address)).await {
+            match timeout(ONE_CALL, one_call(&endpoint, peer.address, &met)).await {
                 Ok(Ok(all)) => return all,
                 Ok(Err(e)) if is_another_key(&e) => why = End::Refused,
                 Ok(Err(_)) | Err(_) => {}
             }
+            // The view hears at once that this call is over, and can end, too.
+            drop(met.take());
             sleep(BEFORE_THE_NEXT_CALL).await;
         }
     };
-    let called = timeout(TIME_TO_CONNECT, calls).await;
-    let (connection, stream, seen) = called.map_err(|_| why)??;
-    let way = Way {
+    let stopped = tokio::select! {
+        called = timeout(TIME_TO_CONNECT, calls) => Ok(called),
+        end = stop => Err(end),
+    };
+    let way = |connection| Way {
         endpoint,
         connection,
         reason: End::from_view,
     };
-    Ok((way, stream, seen))
+    match stopped {
+        Ok(called) => {
+            let (connection, stream, seen) = called.map_err(|_| why)??;
+            Ok((way(connection), stream, seen))
+        }
+        Err(end) => {
+            if let Some(connection) = met.take() {
+                way(connection).close(end, None).await;
+            }
+            Err(end)
+        }
+    }
 }
 
 async fn one_call(
     endpoint: &Endpoint,
     to: SocketAddr,
+    met: &Cell<Option<Connection>>,
 ) -> Result<Result<(Connection, RecvStream, bool), End>, ConnectionError> {
     // The name is not used: a key says who it is.
     let Ok(connecting) = endpoint.connect(to, "weave") else {
         return Err(ConnectionError::LocallyClosed);
     };
     let connection = connecting.await?;
+    met.set(Some(connection.clone()));
     let mut stream = connection.accept_uni().await?;
     match read_from_view(&connection, &mut stream).await {
         Ok(FromView::Seen(is)) => Ok(Ok((connection, stream, is))),

@@ -191,6 +191,40 @@ async fn a_hidden_view_gets_nothing() {
     assert!((29..33).contains(&took.as_secs()), "{took:?}");
 }
 
+/// Also while nobody can see the view, the desktop is heard: here it tells that the display is gone.
+#[tokio::test]
+async fn a_display_that_goes_while_the_view_is_hidden_ends_it() {
+    struct Goes(Busy, Instant);
+    impl Source for Goes {
+        fn wait(&mut self, limit: Option<Duration>) -> Result<Option<New>, End> {
+            self.0.wait(limit)
+        }
+
+        fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
+            self.0.grab()
+        }
+
+        fn heed(&mut self) -> Result<(), End> {
+            let is_there = self.1.elapsed() < Duration::from_secs(2);
+            is_there.then_some(()).ok_or(End::DisplayGone)
+        }
+    }
+    static OTHER: AtomicU32 = AtomicU32::new(0);
+    let begin = Instant::now();
+    let goes = |_: Begin| -> Result<Box<dyn Source>, End> {
+        Ok(Box::new(Goes(
+            Busy([0; 64 * 64 * 4], &OTHER),
+            Instant::now(),
+        )))
+    };
+    let view = async |mut stream: SendStream, connection: Connection| {
+        let _ = stream.write_all(&FromView::Seen(false).write()).await;
+        let _ = connection.closed().await;
+    };
+    assert_eq!(against(goes, view).await, End::DisplayGone);
+    assert!(begin.elapsed() < Duration::from_secs(8));
+}
+
 /// A screen that cannot be taken ends it with its own reason, and the other side hears that one.
 #[tokio::test]
 async fn the_reason_of_the_screen_goes_to_both() {
@@ -203,6 +237,39 @@ async fn the_reason_of_the_screen_goes_to_both() {
     let end = against(|_| Err(End::NothingToShow), view).await;
     assert_eq!(end, End::NothingToShow);
     assert_eq!(heard.get(), Some(End::NothingToShow));
+}
+
+/// The view was let in, and that it can be seen is still on its way.
+#[tokio::test]
+async fn a_stop_before_the_first_word_of_the_view_is_told() {
+    let socket = UdpSocket::bind("127.0.0.1:0").expect("a socket");
+    let (mine, other) = (Mine::new().expect("a key"), Mine::new().expect("a key"));
+    // It lets the call in, but never says a word. So the stop comes before that, however slow the machine is.
+    let crypto = other.to_answer(mine.public().to_vec()).expect("a config");
+    let config = quinn::ServerConfig::with_crypto(Arc::new(crypto));
+    let at = ([127, 0, 0, 1], 0).into();
+    let endpoint = quinn::Endpoint::server(config, at).expect("a socket");
+    let peer = Peer {
+        address: endpoint.local_addr().expect("an address"),
+        key: other.public().to_vec(),
+    };
+    let (order, orders) = unbounded_channel();
+    order.send(Ok(peer)).expect("it listens");
+    let line = tempfile::tempfile().expect("a file");
+    let mouth = Box::leak(Box::new(Mouth::to(line)));
+    let session = session(socket, mine, orders, mouth, |_, _| Err(End::Broken));
+    let view = async {
+        let incoming = endpoint.accept().await.expect("a call");
+        let connection = incoming.await.expect("the right key");
+        order.send(Err(End::Stopped)).expect("it listens");
+        timeout(Duration::from_secs(2), connection.closed()).await
+    };
+    let (end, heard) = tokio::join!(session, view);
+    assert_eq!(end, End::Stopped);
+    let Ok(quinn::ConnectionError::ApplicationClosed(said)) = heard else {
+        panic!("{heard:?}");
+    };
+    assert_eq!(End::from_show(said.error_code.into()), End::Stopped);
 }
 
 /// Each picture has another size, and then nothing changes any more. A new size may only come now and then, but the last
@@ -444,13 +511,14 @@ fn a_hidden_view_does_not_make_the_way_slow() {
         }),
         changed: Condvar::new(),
     };
+    let mut source = Busy([0; 64 * 64 * 4], &TAKEN);
     let hear = |after, said| {
         thread::sleep(Duration::from_millis(after));
         assert!(shared.hear(said, takes(100_000)).is_ok());
     };
     thread::scope(|scope| {
         scope.spawn(|| hear(300, FromView::Seen(true)));
-        let (_, held) = shared.room(true);
+        let (_, held) = shared.room(true, &mut source).expect("it goes on");
         assert!(shared.lock().seen, "it waited for the view");
         assert!(
             held < Duration::from_millis(100),
@@ -466,7 +534,7 @@ fn a_hidden_view_does_not_make_the_way_slow() {
             hear(300, FromView::Got(1));
             hear(0, FromView::Drawn(1));
         });
-        let (_, held) = shared.room(true);
+        let (_, held) = shared.room(true, &mut source).expect("it goes on");
         assert!(held > Duration::from_millis(100), "{held:?} of the way");
     });
 }
@@ -491,6 +559,105 @@ fn with_each_word_of_the_view_it_asks_what_the_network_takes_now() {
 
 const SIDE: u16 = 512;
 
+/// What the desktop needs to tell its news is not the way.
+#[test]
+fn the_time_of_the_desktop_does_not_hold_up() {
+    const LONG: Duration = Duration::from_millis(100);
+    struct Slow(&'static Shared);
+    impl Source for Slow {
+        fn wait(&mut self, _: Option<Duration>) -> Result<Option<New>, End> {
+            Ok(None)
+        }
+
+        fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
+            Err(End::DisplayGone)
+        }
+
+        fn heed(&mut self) -> Result<(), End> {
+            thread::sleep(LONG);
+            // Now the way is empty, so there is room, however late it is.
+            assert!(self.0.lock().pace.got(Instant::now(), 1).is_ok());
+            Ok(())
+        }
+    }
+    let begin = Instant::now();
+    let shared: &'static Shared = Box::leak(Box::new(Shared {
+        now: Mutex::new(Now {
+            pace: Pace::new(begin, takes(10_000)),
+            seen: true,
+            first: None,
+        }),
+        changed: Condvar::new(),
+    }));
+    shared.lock().pace.sent(begin, 1, 1, 20_000, false);
+    let (_, held) = shared.room(false, &mut Slow(shared)).expect("room");
+    assert!(held >= HEED, "{held:?}");
+    assert!(begin.elapsed() - held >= LONG, "{held:?}");
+}
+
+/// Not only what it takes in the beginning.
+#[tokio::test]
+async fn what_the_network_takes_comes_from_the_connection() {
+    let free = || UdpSocket::bind("127.0.0.1:0").expect("a socket");
+    let (socket, theirs) = (free(), free());
+    let (mine, other) = (Mine::new().expect("a key"), Mine::new().expect("a key"));
+    let peer = |socket: &UdpSocket, key: &Mine| Peer {
+        address: socket.local_addr().expect("an address"),
+        key: key.public().to_vec(),
+    };
+    let (to_view, to_show) = (peer(&theirs, &other), peer(&socket, &mine));
+    let (called, answered) = tokio::join!(
+        call(socket, &mine, to_view, std::future::pending()),
+        answer(theirs, &other, to_show, true)
+    );
+    let (way, mut said, _) = called.expect("the right key");
+    let (view, mut says) = answered.expect("the right key");
+    let first = network(&way.connection);
+    let shared = Shared {
+        now: Mutex::new(Now {
+            pace: Pace::new(Instant::now(), first),
+            seen: true,
+            first: None,
+        }),
+        changed: Condvar::new(),
+    };
+    let sends = async {
+        let mut stream = way.connection.open_uni().await.expect("it is open");
+        stream
+            .write_all(&vec![0; 1024 * 1024])
+            .await
+            .expect("it is open");
+        stream.finish().expect("it is open");
+        std::future::pending::<()>().await;
+    };
+    let takes = async {
+        let mut stream = view.connection.accept_uni().await.expect("it is open");
+        while (stream.read_chunk(1024 * 1024, true).await).is_ok_and(|all| all.is_some()) {}
+    };
+    let speaks = async {
+        loop {
+            says.write_all(&FromView::Seen(true).write())
+                .await
+                .expect("it is open");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            let (heard, is) = (
+                shared.lock().pace.network.takes,
+                network(&way.connection).takes,
+            );
+            if heard == is && heard != first.takes {
+                break;
+            }
+        }
+    };
+    tokio::select! {
+        end = hear(&way.connection, &mut said, true, &shared) => panic!("{end:?}"),
+        () = sends => {}
+        ((), done) = async { tokio::join!(takes, timeout(Duration::from_secs(10), speaks)) } => {
+            done.expect("it says what it takes now");
+        }
+    }
+}
+
 /// Large pictures that nothing makes smaller.
 struct Large {
     hidden: &'static AtomicBool,
@@ -507,6 +674,15 @@ fn noise(seed: u8) -> Vec<u8> {
     };
     (0..usize::from(SIDE).pow(2) * 4).map(|_| next()).collect()
 }
+
+/// Whether each dot is as `Large` had it in this picture. The fourth byte says nothing.
+fn is_noise(decoder: &Decoder, seed: u8) -> bool {
+    let picture = decoder.picture().expect("a picture");
+    let drawn = noise(seed);
+    let drawn = (drawn.as_chunks().0.iter()).map(|dot| u32::from_le_bytes(*dot) << 8);
+    drawn.eq(picture.pixels.iter().map(|dot| dot << 8))
+}
+
 impl Source for Large {
     fn wait(&mut self, limit: Option<Duration>) -> Result<Option<New>, End> {
         let begin = Instant::now();
@@ -544,7 +720,8 @@ impl Source for Large {
     }
 }
 
-/// The desktop gets dark or locked in the middle of a picture. The rest of it waits, and the next one comes whole.
+/// The desktop gets dark or locked in the middle of a picture. The rest of it waits, and the next one comes, too. On a slow
+/// machine both can be at half size at first, but in the end each dot is right.
 #[tokio::test]
 async fn nothing_leaves_while_the_desktop_is_hidden() {
     static IS_HIDDEN: AtomicBool = AtomicBool::new(false);
@@ -560,7 +737,7 @@ async fn nothing_leaves_while_the_desktop_is_hidden() {
     let view = async |mut say: SendStream, connection: Connection| {
         let mut decoder = Decoder::new();
         let mut lasting = Vec::new();
-        // The number of the picture that is whole with it.
+        // The number of the picture that is whole with it, and whether it is the last one with each dot.
         let mut next = async || loop {
             let mut stream = connection.accept_uni().await.expect("a stream");
             let mut head = [0; HEAD];
@@ -577,13 +754,7 @@ async fn nothing_leaves_while_the_desktop_is_hidden() {
             for said in said {
                 say.write_all(&said.write()).await.expect("it listens");
             }
-            let is = |seed| {
-                let picture = decoder.picture().expect("a picture");
-                let drawn = noise(seed);
-                let drawn = (drawn.as_chunks().0.iter()).map(|dot| u32::from_le_bytes(*dot) << 8);
-                drawn.eq(picture.pixels.iter().map(|dot| dot << 8))
-            };
-            break drawn.map(|drawn| is(drawn.picture as u8 - 1));
+            break drawn.map(|drawn| (drawn.picture, is_noise(&decoder, 1)));
         };
         assert_eq!(next().await, None, "it has more than one part");
         IS_HIDDEN.store(true, Ordering::Relaxed);
@@ -596,12 +767,11 @@ async fn nothing_leaves_while_the_desktop_is_hidden() {
         }
         assert!(late <= 6, "{late} parts");
         IS_HIDDEN.store(false, Ordering::Relaxed);
-        for _ in 0..2 {
-            while next().await.is_none_or(|is_right| {
-                assert!(is_right, "not as it was drawn");
-                false
-            }) {}
+        let mut drawn = Vec::new();
+        while drawn.last().is_none_or(|(_, is_right)| !is_right) {
+            drawn.extend(next().await);
         }
+        assert_eq!(drawn[0], (1, false), "the rest of the first one");
         // The head of the first one is read already.
         let mut notes = [0; HEAD + 2];
         let [stream] = &mut lasting[..] else {
@@ -616,17 +786,53 @@ async fn nothing_leaves_while_the_desktop_is_hidden() {
     assert_eq!(end.expect("both come"), End::Closed);
 }
 
+/// The desktop is hidden for longer than a slow way may hold up a picture. That is not the way, so the rest is exact, too.
+#[test]
+fn a_hidden_desktop_is_no_slow_way() {
+    static IS_HIDDEN: AtomicBool = AtomicBool::new(false);
+    let source = Large {
+        hidden: &IS_HIDDEN,
+        most: 1,
+        bytes: Vec::new(),
+        pictures: 0,
+        said: false,
+    };
+    // So much never waits for room, however slow the machine is.
+    let mut taking = Taking::with(10_000_000, source);
+    let mut decoder = Decoder::new();
+    let mut take = |ms| {
+        let part = taking.part(ms)?;
+        taking.drawn(&part);
+        let drawn = decoder.take(Instant::now(), part.bytes);
+        Some(drawn.expect("it is right").is_some())
+    };
+    assert_eq!(take(5_000), Some(false), "it has more than one part");
+    IS_HIDDEN.store(true, Ordering::Relaxed);
+    while let Some(is_whole) = take(3 * GOOD_TIME.as_millis() as u64) {
+        assert!(!is_whole, "the rest waits");
+    }
+    IS_HIDDEN.store(false, Ordering::Relaxed);
+    while !take(5_000).expect("the rest") {}
+    assert!(is_noise(&decoder, 0), "not as it was drawn");
+}
+
 /// `take_pictures` with a way and a view that do only what the test says.
 struct Taking {
     shared: &'static Shared,
+    /// So many bytes the way takes at once.
+    takes: usize,
     out: Receiver<Out>,
 }
 
 impl Taking {
     fn new(source: impl Source + Send + 'static) -> Self {
+        Self::with(100_000, source)
+    }
+
+    fn with(most: usize, source: impl Source + Send + 'static) -> Self {
         let shared: &'static Shared = Box::leak(Box::new(Shared {
             now: Mutex::new(Now {
-                pace: Pace::new(Instant::now(), takes(100_000)),
+                pace: Pace::new(Instant::now(), takes(most)),
                 seen: true,
                 first: None,
             }),
@@ -634,7 +840,11 @@ impl Taking {
         }));
         let (parts, out) = channel(1);
         thread::spawn(move || take_pictures(Box::new(source), shared, &parts));
-        Self { shared, out }
+        Self {
+            shared,
+            takes: most,
+            out,
+        }
     }
 
     fn next(&mut self, ms: u64) -> Option<Out> {
@@ -658,7 +868,7 @@ impl Taking {
     }
 
     fn hear(&self, said: FromView) {
-        assert!(self.shared.hear(said, takes(100_000)).is_ok());
+        assert!(self.shared.hear(said, takes(self.takes)).is_ok());
     }
 
     fn drawn(&self, part: &Part) {

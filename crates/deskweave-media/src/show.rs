@@ -47,6 +47,10 @@ pub trait Source {
     fn is_hidden(&mut self) -> Result<bool, End> {
         Ok(false)
     }
+    /// Reads what the desktop tells, and leaves it for the next `wait`. Does not wait.
+    fn heed(&mut self) -> Result<(), End> {
+        self.is_hidden().map(drop)
+    }
     /// What is new about the pointer, if it is not in the picture. Does not wait.
     fn pointer(&mut self) -> Result<Vec<Pointer>, End> {
         Ok(Vec::new())
@@ -94,6 +98,10 @@ pub struct Begin {
 /// Opened only when both ends know each other.
 pub type Open = fn(Begin) -> Result<Box<dyn Source>, End>;
 
+/// While there is no room for a part, the news of the desktop are read this often. Otherwise they pile up in its memory: the X
+/// server keeps each move of the mouse until we have read it.
+const HEED: Duration = Duration::from_secs(1);
+
 /// What both threads need to know.
 struct Shared {
     now: Mutex<Now>,
@@ -115,19 +123,30 @@ impl Shared {
     }
 
     /// Waits until a part may go out, and says how large it may be, and how long the way held it up. `new`: it would be the
-    /// first one of a new picture.
-    fn room(&self, new: bool) -> (usize, Duration) {
+    /// first one of a new picture. Meanwhile the desktop goes on telling its news, for as long as nobody can see the view.
+    fn room(&self, new: bool, source: &mut dyn Source) -> Result<(usize, Duration), End> {
         let mut held = Duration::ZERO;
+        let mut next = Instant::now() + HEED;
         let mut now = self.lock();
         loop {
             if let Some(room) = now.pace.room(Instant::now())
                 && (now.seen || now.first.is_none())
                 && (!new || now.pace.may_begin())
             {
-                return (room, held);
+                return Ok((room, held));
             }
             let (goes, begun) = (now.seen || now.first.is_none(), Instant::now());
-            now = (self.changed.wait(now)).unwrap_or_else(PoisonError::into_inner);
+            let left = next.saturating_duration_since(begun);
+            if left.is_zero() {
+                drop(now);
+                source.heed()?;
+                next = Instant::now() + HEED;
+                now = self.lock();
+                // How long that took does not count: it was not the way either.
+                continue;
+            }
+            let waited = self.changed.wait_timeout(now, left);
+            now = waited.unwrap_or_else(PoisonError::into_inner).0;
             // While nobody can see the view, it is not the way.
             if goes {
                 held += begun.elapsed();
@@ -165,10 +184,7 @@ pub async fn session(
         Some(Err(end)) => return ended(mouth, end),
         None => return ended(mouth, End::Stopped),
     };
-    let called = tokio::select! {
-        called = call(socket, &mine, peer) => called,
-        end = last_order(&mut orders) => Err(end),
-    };
+    let called = call(socket, &mine, peer, last_order(&mut orders)).await;
     let (way, mut view, seen) = match called {
         Ok(all) => all,
         Err(end) => return ended(mouth, end),
@@ -348,7 +364,7 @@ fn take_pictures(
     let mut sharpened = 0;
     loop {
         if coder.is_free() {
-            shared.room(true);
+            shared.room(true, &mut *source)?;
             let now = Instant::now();
             let sharpens_at = coder.sharpens_at();
             if let Some(note) = sentence.next(now, sharpens_at.is_some()) {
@@ -371,7 +387,7 @@ fn take_pictures(
                 source.wait(limit)?
             };
             // Meanwhile somebody may have hidden the view.
-            let (room, _) = shared.room(true);
+            let (room, _) = shared.room(true, &mut *source)?;
             if new.is_some() {
                 newest = Instant::now();
             }
@@ -417,7 +433,7 @@ fn take_pictures(
                 }
             }
         }
-        let (room, longer) = shared.room(false);
+        let (room, longer) = shared.room(false, &mut *source)?;
         coder.soften(slow.held(longer));
         if source.is_hidden()? {
             // The view shows only whole pictures, so the rest can wait. What is new comes after it.

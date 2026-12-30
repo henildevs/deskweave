@@ -237,6 +237,7 @@ impl ClientCertVerifier for Only {
 
 #[cfg(test)]
 mod tests {
+    use std::future::pending;
     use std::net::UdpSocket;
 
     use super::*;
@@ -255,7 +256,7 @@ mod tests {
         let to_seen = peer(&sockets[0], seen[0]);
         let [one, other] = sockets;
         let (called, answered) = tokio::join!(
-            call(one, seen[1], to_looks),
+            call(one, seen[1], to_looks, pending()),
             answer(other, looks[1], to_seen, true)
         );
         [called.err(), answered.err()]

@@ -359,6 +359,14 @@ fn broken(e: impl std::fmt::Display) -> End {
     End::Broken(e.to_string())
 }
 
+fn lost(e: impl Into<DispatchError>) -> End {
+    match e.into() {
+        // The desktop is gone, as after a logout.
+        DispatchError::Backend(WaylandError::Io(_)) => End::Gone,
+        e => broken(e),
+    }
+}
+
 impl Wayland {
     /// Connects to the desktop of `$WAYLAND_DISPLAY`.
     pub fn open() -> Result<Self, NotThere> {
@@ -464,9 +472,7 @@ impl Wayland {
     /// The last call before each wait for the descriptor, also after [`Wayland::want_picture`]: only here things go out.
     pub fn news(&mut self) -> Result<News, End> {
         loop {
-            self.queue
-                .dispatch_pending(&mut self.state)
-                .map_err(broken)?;
+            self.queue.dispatch_pending(&mut self.state).map_err(lost)?;
             let Some(guard) = self.conn.prepare_read() else {
                 continue;
             };
@@ -475,7 +481,7 @@ impl Wayland {
                 Ok(0) => break,
                 Ok(_) => {}
                 Err(WaylandError::Io(e)) if e.kind() == ErrorKind::WouldBlock => break,
-                Err(e) => return Err(broken(e)),
+                Err(e) => return Err(lost(e)),
             }
         }
         self.go_on()?;
@@ -556,7 +562,7 @@ impl Wayland {
         match self.conn.flush() {
             // The desktop is busy. The rest goes out the next time.
             Err(WaylandError::Io(e)) if e.kind() == ErrorKind::WouldBlock => Ok(()),
-            done => done.map_err(broken),
+            done => done.map_err(lost),
         }
     }
 
@@ -568,7 +574,7 @@ impl Wayland {
             self.go_on()?;
             self.queue
                 .blocking_dispatch(&mut self.state)
-                .map_err(broken)?;
+                .map_err(lost)?;
         }
         let screen = &mut self.state.screen;
         screen.is_ready = false;
