@@ -214,7 +214,7 @@ pub fn end_typing(app: &App) {
     slint::platform::update_timers_and_animations(); // lets the field hear of it
 }
 
-pub fn show(app: &App, view: state::View) {
+pub fn show(app: &App, mut view: state::View) {
     let turned = app.get_turn() != view.turn;
     app.set_turn(view.turn.into());
     let ids = |rows: ModelRc<Device>| rows.iter().map(|d| d.id).collect::<Vec<_>>();
@@ -232,6 +232,8 @@ pub fn show(app: &App, view: state::View) {
     let now = app.global::<Now>();
     now.set_part(view.sent);
     now.set_left(view.remains.into());
+    let marks = std::mem::take(&mut view.scene.marks);
+    now.set_marks(filled(now.get_marks(), marks));
     app.set_page(view.page);
     app.set_devices(filled(app.get_devices(), view.devices));
     app.set_shelf(filled(app.get_shelf(), view.shelf));
@@ -268,10 +270,18 @@ pub fn show(app: &App, view: state::View) {
     }
 }
 
+/// So that its last word never stands alone in a line.
+fn joined(text: &str) -> slint::SharedString {
+    match text.rsplit_once(' ') {
+        Some((start, last)) => slint::format!("{start}\u{a0}{last}"),
+        None => text.into(),
+    }
+}
+
 fn scene(old: Scene, new: walk::Scene) -> Scene {
     Scene {
         title: new.title.into(),
-        text: new.text.into(),
+        text: joined(&new.text),
         presses: filled(old.presses, new.presses),
         shared: new.shared.into(),
         signs: filled(old.signs, new.signs),

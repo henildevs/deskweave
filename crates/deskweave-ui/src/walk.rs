@@ -154,6 +154,8 @@ pub struct Other {
     pub id: String,
     pub name: String,
     pub tone: Tone,
+    /// Not the first one with this name on the page where one of several is chosen: "(2)".
+    pub mark: String,
 }
 
 /// One page.
@@ -162,6 +164,8 @@ pub struct Scene {
     pub title: String,
     pub text: String,
     pub presses: Vec<Press>,
+    /// What stands behind their names, if anything does.
+    pub marks: Vec<slint::SharedString>,
     /// With whom, and what, below the text.
     pub shared: String,
     pub signs: Vec<Sign>,
@@ -243,7 +247,7 @@ pub fn scene(known: &Known, step: Step) -> Scene {
         ),
         Step::Unheard => {
             let title = w::does_not_answer(&walk.other.name);
-            say(title, w::BY_ITSELF, vec![main(w::DONE, "done")])
+            say(title, w::BY_ITSELF, vec![main(w::CLOSE, "done")])
         }
         Step::Unfinished => {
             let again = vec![main(w::CHOOSE_AGAIN, "change")];
@@ -335,7 +339,11 @@ fn code(walk: &Walk, step: Step) -> Scene {
         // Anybody can say that it shows one. So there is always another way on.
         let others = walk.many.iter().map(one);
         let presses = others.chain([press(w::SHOW_HERE, "show")]).collect();
-        return say(w::WHERE_IS_IT, "", presses);
+        let marks = walk.many.iter().map(|it| it.mark.as_str().into());
+        return Scene {
+            marks: marks.collect(),
+            ..say(w::WHERE_IS_IT, "", presses)
+        };
     }
     match (number.stopped, &number.shows) {
         (Some(Stopped::Here), _) => {
@@ -460,7 +468,9 @@ fn stands(known: &Known) -> Scene {
         tone: known.tone,
         ..Tile::default()
     }];
-    for (i, place) in PLACES[..4].iter().enumerate() {
+    // As one reads: so the Tab key goes.
+    for i in [2, 0, 1, 3] {
+        let place = &PLACES[i];
         let taken = is_there(*place);
         let chosen = taken.is_none() && walk.side == *place;
         let (name, tone) = match taken {
@@ -561,6 +571,7 @@ fn ropes(known: &Known, step: Step) -> Vec<Rope> {
         right,
         reach,
         down,
+        beside: step == Step::Code,
     };
     let mut others = walk.many.iter().map(|it| it.tone);
     let first = others.next().filter(|_| step == Step::Many);
