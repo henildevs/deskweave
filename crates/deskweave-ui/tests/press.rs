@@ -111,6 +111,9 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ("open-1", &[]),
     ("open-2", &[("It is open there", "Walk nothing")]),
     ("open-3", &[("Back", "Walk back")]),
+    ("open-old", &[("Start again", "Resume ")]),
+    ("open-unread", &[("Start again", "Resume ")]),
+    ("offline-unread", &[("Start again", "Resume ")]),
     ("code-shows", &[("Not this one", "Walk aside")]),
     (
         "code-types",
