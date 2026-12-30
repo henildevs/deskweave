@@ -136,6 +136,8 @@ is ignored. An older Weave does not name the types, so the page says that the ot
 **Time limits.** No `asking` or `no` within 5 s: "does not answer". The app gets 10 s to appear, else `no_sign`. The question: 30 s, then `no_answer`. From `yes` to the connection: 10 s. From there to the first picture: 15 s, else `nothing_to_show`; a question of the desktop or of macOS has 60 s of its own, else `no_answer`.
 After a no or a stop 60 s until the next question, twice as long each time, up to an hour. After a question that nobody answered the same, up to 5 minutes, but never less than a wait that a no has made longer.
 "Close" at A during the question closes it at B, too. As who asks could open and close questions without end, the next one then waits 5 s, and twice as long each time, up to 5 minutes.
+A computer with "Always" can begin three looks at once, then one every 20 seconds, however they end. A look longer than that has paid for itself. Each computer counts alone, and who has to wait reads that it was asked just now.
+For 2 s after our own program said `locked`, nobody can begin. The word of the other computer does not count for that.
 
 ## The messages between the two ends
 
