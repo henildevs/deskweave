@@ -47,8 +47,55 @@ fn is_on_the_mac(name: &str) -> bool {
     .contains(&name)
 }
 
+/// A line about all of it, which takes the place of the words of the page.
+fn line(what: &str) -> Option<Problem> {
+    let unread = |file: &str| format!("{} {file}", w::SETTINGS_UNREAD);
+    let text = match what {
+        "old" => w::OTHER_VERSION.into(),
+        "updated" => w::UPDATED.into(),
+        "unread" => unread("/home/ann/.config/deskweave/config.json"),
+        "unread-windows" => unread(r"C:\Users\Ann Example\AppData\Roaming\deskweave\config.json"),
+        // The widest there is.
+        "unread-wide" => unread(&format!("/home/ann/{}/config.json", "W".repeat(180))),
+        // About 200 letters.
+        "unread-long" => unread(&format!(
+            "/home/ann/{}.config/deskweave/config.json",
+            "a folder with a long name/Documents-from-the-last-year/".repeat(3)
+        )),
+        _ => return None,
+    };
+    let start_again = Press {
+        text: w::START_AGAIN.into(),
+        act: Act::Resume,
+        ..Press::default()
+    };
+    Some(Problem {
+        text: text.into(),
+        press: match what {
+            "updated" => Press::default(),
+            _ => start_again,
+        },
+        ..Problem::default()
+    })
+}
+
 /// `it`: what the other one is called.
 pub fn page(name: &str, it: &str) -> Option<(Known, Open)> {
+    for what in [
+        "off",
+        "old",
+        "updated",
+        "unread",
+        "unread-long",
+        "unread-wide",
+        "unread-windows",
+    ] {
+        let name = name.strip_suffix(what).and_then(|n| n.strip_suffix('-'));
+        if let Some((mut known, open)) = name.and_then(|name| page(name, it)) {
+            (known.paused, known.bar) = (what == "off", line(what));
+            return Some((known, open));
+        }
+    }
     // Everything is on here, and the other one says nothing of it.
     if let Some(name) = name.strip_suffix("-here") {
         let (mut known, open) = page(name, it)?;
@@ -119,32 +166,9 @@ fn change(name: &str, known: &mut Known, walk: &mut Walk) -> Option<Step> {
             walk.system = System::Windows;
             Step::First
         }
-        "open-1" | "open-2" | "open-3" => {
+        "open" | "open-1" | "open-2" | "open-3" => {
             (walk.late, walk.more) = (name == "open-2", name == "open-3");
             Step::Open
-        }
-        // They come by themselves while nobody is connected. The line takes the place of the second sentence.
-        "open-old" | "open-unread" | "offline-unread" => {
-            let text = match name {
-                "open-old" => w::OTHER_VERSION.into(),
-                _ => {
-                    let file = "/home/ann/.config/deskweave/config.json";
-                    format!("{} {file}", w::SETTINGS_UNREAD)
-                }
-            };
-            known.bar = Some(Problem {
-                text: text.into(),
-                press: Press {
-                    text: w::START_AGAIN.into(),
-                    act: Act::Resume,
-                    ..Press::default()
-                },
-                ..Problem::default()
-            });
-            match name {
-                "offline-unread" => Step::Offline,
-                _ => Step::Open,
-            }
         }
         "code-shows" => {
             walk.number.shows = Some("4827".into());
