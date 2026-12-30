@@ -167,6 +167,26 @@ impl Cloth {
         (end + self.from) * self.scale
     }
 
+    /// Where a ribbon ends of which `seen` pixels are to be seen, up to the tip of its longest strip.
+    #[must_use]
+    pub fn end(&self, left: bool, seen: f32) -> f32 {
+        let columns = &self.columns[usize::from(!left)];
+        let at = if left {
+            seen
+        } else {
+            columns.len() as f32 - seen
+        };
+        let lean = columns[(at as usize).min(columns.len() - 1)].lean;
+        let x = at / self.scale - self.from;
+        // Each strip leans, so one of its two corners is the first one.
+        let corner = |i: usize| {
+            let lean = lean * (i.div_ceil(2) as f32 * (2.0 * HALF / 5.0) - HALF);
+            let along = if left { x + lean } else { WIDE - x - lean };
+            along - STEPS[i / 2]
+        };
+        (0..10).map(corner).fold(f32::MAX, f32::min)
+    }
+
     /// The columns `from..to`, into a picture that is as wide as that. If there are two or more ribbons, the first
     /// two are woven.
     pub fn paint(&self, out: &mut [u8], from: usize, to: usize, ropes: &[Rope], ties: &[Tie]) {

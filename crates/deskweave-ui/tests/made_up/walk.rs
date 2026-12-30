@@ -11,6 +11,7 @@ fn one(id: &str, name: &str, tone: Tone) -> Other {
         id: id.into(),
         name: name.into(),
         tone,
+        ..Other::default()
     }
 }
 
@@ -36,6 +37,7 @@ fn is_on_the_mac(name: &str) -> bool {
         "none-mac",
         "address-2",
         "many",
+        "many-same",
         "unheard",
         "go-1",
         "go-one-way",
@@ -197,7 +199,7 @@ fn change(name: &str, known: &mut Known, walk: &mut Walk) -> Option<Step> {
         }
         "go-clash" => {
             let [there, here] = [w::PLACES[1], w::PLACES[0]];
-            walk.clash = w::walk::says_it_is(&walk.other.name, there, Some(here));
+            walk.clash = w::walk::sides_say(&known.name, Some(here), &walk.other.name, there);
             Step::Go
         }
         "go-1" | "go-one-way" | "go-late" | "go-late-why" => {
@@ -257,6 +259,16 @@ fn ends(name: &str, known: &mut Known, walk: &mut Walk) -> Option<Step> {
         "many" => {
             let studio = one("studio", "Studio PC", Tone::Leaf);
             walk.many = vec![walk.other.clone(), studio];
+            Step::Many
+        }
+        "many-same" => {
+            let marks = ["", "(2)", "(3)", "(4)", "(5)"].into_iter().enumerate();
+            let same = |(i, mark): (usize, &str)| Other {
+                id: i.to_string(),
+                mark: mark.into(),
+                ..walk.other.clone()
+            };
+            walk.many = marks.map(same).collect();
             Step::Many
         }
         "many-5" => {

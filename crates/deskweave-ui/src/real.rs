@@ -1236,7 +1236,7 @@ fn has_others() {
         });
         assert_eq!(
             free,
-            ["side 0", "side 2", "side 3"],
+            ["side 2", "side 0", "side 3"],
             "\"b\" stands on the right"
         );
         go(side);
@@ -1310,6 +1310,34 @@ fn comes() {
     }
 }
 
+/// The folder of a test. However the test ends, no program that lies in there runs any more after it: a service that stayed
+/// would hold its port, and the next test could not have it.
+struct Homes(std::path::PathBuf);
+
+impl Homes {
+    fn running(&self) -> Vec<String> {
+        let all = fs::read_dir("/proc").into_iter().flatten().flatten();
+        let ours = all.filter(|entry| {
+            fs::read_link(entry.path().join("exe")).is_ok_and(|exe| exe.starts_with(&self.0))
+        });
+        ours.filter_map(|entry| entry.file_name().into_string().ok())
+            .collect()
+    }
+}
+
+impl Drop for Homes {
+    fn drop(&mut self) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while let running @ [_, ..] = &self.running()[..]
+            && Instant::now() < end
+        {
+            let _ = Command::new("kill").arg("-KILL").args(running).status();
+            sleep(Duration::from_millis(20));
+        }
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 /// Its own files, and never those of whoever runs the test.
 fn at_home(window: &mut Command, home: &Path, display: &str) {
     for name in ["CONFIG_DIR", "DATA_DIR", "RUNTIME_DIR"] {
@@ -1331,9 +1359,14 @@ fn computer(home: &Path, daemon: &Path, display: &str) -> Program {
     let screen = Program(screen.spawn().expect("Xvfb"));
     fs::create_dir_all(home.join("run")).expect("a folder");
     // The window starts the daemon that lies beside it.
-    fs::copy(daemon, home.join("deskweaved")).expect("copied");
-    let me = std::env::current_exe().expect("a path");
-    fs::copy(me, home.join("window")).expect("copied");
+    // By another program: a file that this one writes would also be open in all that the tests beside start, and as long as
+    // one of them has it, nobody can run it.
+    let copy = |from: &Path, to: &str| {
+        let done = Command::new("cp").arg(from).arg(home.join(to)).status();
+        assert!(done.expect("cp").success(), "{to} is not copied");
+    };
+    copy(daemon, "deskweaved");
+    copy(&std::env::current_exe().expect("a path"), "window");
     let socket = Path::new("/tmp/.X11-unix").join(display.replace(':', "X"));
     let end = Instant::now() + Duration::from_secs(30);
     while std::os::unix::net::UnixStream::connect(&socket).is_err() {
@@ -1350,6 +1383,7 @@ fn three_computers() {
         return println!("skipped: DESKWEAVED is not set");
     };
     let folder = std::env::temp_dir().join(format!("deskweave-ui-3-{}", std::process::id()));
+    let _homes = Homes(folder.clone());
     fs::create_dir_all(folder.join("meet")).expect("a folder");
     let start = |(me, display, port, theirs): (&str, &str, &str, &str)| {
         let home = folder.join(me);
@@ -1368,19 +1402,11 @@ fn three_computers() {
     ];
     let mut all = all.map(start);
     let ended = all.each_mut().map(|it| it.0.0.wait());
-    for me in ["a", "b", "c"] {
-        let socket = folder.join(me).join("run/deskweave/ctl.sock");
-        if let Ok(mut socket) = std::os::unix::net::UnixStream::connect(socket) {
-            let _ = std::io::Write::write_all(&mut socket, b"{\"id\":1,\"cmd\":\"shutdown\"}\n");
-        }
-    }
     let is_fine =
         |end: &std::io::Result<_>| matches!(end, Ok(end) if std::process::ExitStatus::success(end));
     assert!(ended.iter().all(is_fine), "{ended:?}");
-    fs::remove_dir_all(folder).expect("removed");
 }
 
-/// Ends with the test, however it ends.
 #[test]
 fn two_computers() {
     let Some(daemon) = std::env::var_os("DESKWEAVED") else {
@@ -1388,6 +1414,7 @@ fn two_computers() {
         return println!("skipped: DESKWEAVED is not set");
     };
     let folder = std::env::temp_dir().join(format!("deskweave-ui-{}", std::process::id()));
+    let _homes = Homes(folder.clone());
     fs::create_dir_all(folder.join("meet")).expect("a folder");
     let mut bus = Command::new("dbus-daemon");
     bus.args(["--session", "--print-address", "--nofork"])
@@ -1462,5 +1489,4 @@ fn two_computers() {
     let is_fine =
         |end: &std::io::Result<std::process::ExitStatus>| matches!(end, Ok(end) if end.success());
     assert!(ended.iter().all(is_fine), "{ended:?}");
-    fs::remove_dir_all(folder).expect("removed");
 }

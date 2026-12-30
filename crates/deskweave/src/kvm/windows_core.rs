@@ -42,6 +42,14 @@ const MADE_UP: u32 = 0x200;
 /// On layouts with AltGr, Windows adds a left Ctrl to it.
 const ALT_GR_CTRL: u32 = MADE_UP | 0x1D;
 
+/// So long after the pointer was put back, in milliseconds, Windows may still give its old place. Seen in the trials: up to
+/// 35 ms, and the time of a step may be 16 ms old. The rest is room for a slow computer.
+const UNSURE: i32 = 80;
+/// Shorter steps, in pixels, are always as Windows says. Else a quick hand between two places near each other would be wrong
+/// at each step of that time. A hand makes longer ones only if it crosses a screen in about an eighth of a second. Towards
+/// the other place each of them then loses the distance of the two.
+const LONG: i64 = 128;
+
 const LEFT_CTRL: u16 = 29;
 const RIGHT_CTRL: u16 = 97;
 const HANGUL: u16 = 122;
@@ -65,6 +73,8 @@ pub struct Mouse {
     pub data: u32,
     /// Where the pointer would be, minus where it is.
     pub step: (i64, i64),
+    /// Where the pointer would be.
+    pub to: (i64, i64),
     /// In milliseconds. It starts again at 0 after 49 days.
     pub time: u32,
 }
@@ -93,6 +103,10 @@ pub struct Core {
     crossed_at: Option<u32>,
     /// The pointer stands in the middle, also for a moment after driving has ended.
     is_away: bool,
+    /// The two last places of it, and when it was put from one to the other.
+    put_back: Option<([(i64, i64); 2], u32)>,
+    /// Where Windows said it was at the last step.
+    said: Option<(i64, i64)>,
 }
 
 /// The capture asks for both parts in one place.
@@ -152,6 +166,7 @@ impl Core {
             self.from_home.insert(number);
         }
         self.down.clear();
+        self.said = None;
         self.hold.prepare();
     }
 
@@ -168,9 +183,32 @@ impl Core {
         self.is_away = false;
     }
 
-    /// The pointer was put to another place at `time`, and is still away.
-    pub fn moved(&mut self, time: u32) {
-        self.crossed_at = Some(time);
+    /// While it is away, the pointer was put `to` its place at `time`: another program had moved it.
+    pub fn moved(&mut self, from: (i32, i32), to: (i32, i32), time: u32) {
+        let places = [from, to].map(|(x, y)| (x.into(), y.into()));
+        self.put_back = Some((places, time));
+    }
+
+    /// When the pointer was put somewhere else, by us or by another program, Windows does not change everything at once: for a
+    /// moment it still counts steps from the place before, or still tells that place. Then the step looks like a jump. So
+    /// for a moment a long step is from the nearer one of the two places.
+    fn way(&mut self, mouse: Mouse) -> (i64, i64) {
+        let from = |(x, y)| (mouse.to.0 - x, mouse.to.1 - y);
+        let far = |(x, y): &(i64, i64)| x.saturating_mul(*x).saturating_add(y.saturating_mul(*y));
+        let said = from(mouse.step);
+        if let Some(last) = self.said.replace(said).filter(|last| *last != said) {
+            self.put_back = Some(([last, said], mouse.time));
+        }
+        let is_unsure = |at: u32| mouse.time.wrapping_sub(at).cast_signed() <= UNSURE;
+        self.put_back = self.put_back.filter(|(_, at)| is_unsure(*at));
+        match self.put_back {
+            Some((places, _)) if far(&mouse.step) >= LONG * LONG => {
+                let [was, is] = places.map(from);
+                let ways = [mouse.step, was, is].into_iter();
+                ways.min_by_key(far).unwrap_or(mouse.step)
+            }
+            _ => mouse.step,
+        }
     }
 
     /// What a hook reports. `extra`: its `dwExtraInfo`.
@@ -279,7 +317,10 @@ impl Core {
         };
         match mouse.message {
             MOVED if self.is_old(mouse.time) => (Did::Other, NOTHING),
-            MOVED => (Did::Move(mouse.step.0, mouse.step.1), NOTHING),
+            MOVED => {
+                let (right, down) = self.way(mouse);
+                (Did::Move(right, down), NOTHING)
+            }
             LEFT_DOWN => button(272, true),
             LEFT_UP => button(272, false),
             RIGHT_DOWN => button(273, true),
@@ -379,6 +420,7 @@ mod tests {
             data: (data << 16).cast_unsigned(),
             step: (3, -2),
             time: AT + 1,
+            ..Mouse::default()
         })
     }
 
@@ -458,16 +500,141 @@ mod tests {
         );
     }
 
-    /// Without this the step that was on its way would count from the wrong place.
+    /// A step of (`x`, `y`) from one place, while Windows says that the pointer is at another.
+    fn step_from((from, x, y): ((i32, i32), i32, i32), said: (i32, i32), time: u32) -> Input {
+        let to = (i64::from(from.0 + x), i64::from(from.1 + y));
+        Input::Mouse(Mouse {
+            message: MOVED,
+            step: (to.0 - i64::from(said.0), to.1 - i64::from(said.1)),
+            to,
+            time,
+            ..Mouse::default()
+        })
+    }
+
+    fn way(dx: i32, dy: i32) -> Vec<Captured> {
+        let (dx, dy) = (dx.into(), dy.into());
+        vec![Captured::Motion { dx, dy }]
+    }
+
+    const MIDDLE: (i32, i32) = (512, 384);
+    const EDGE: (i32, i32) = (1014, 192);
+
+    /// At the crossing and at home a step from before does not count. While the pointer is away each one counts.
     #[test]
-    fn after_the_pointer_was_put_somewhere_else_old_steps_do_not_count() {
+    fn after_the_pointer_was_put_somewhere_else_old_steps_count_only_while_it_is_away() {
         let mut core = driving();
-        core.moved(AT + 50);
-        for (time, count) in [(AT + 50, 0), (AT + 51, 1)] {
-            let (pass, told) = does(&mut core, step(time));
-            assert_eq!((pass, told.len()), (false, count), "{time}");
+        assert_eq!(does(&mut core, step(AT)), (false, vec![]), "crossed");
+        assert_eq!(does(&mut core, step(AT + 1)).1.len(), 1);
+
+        core.moved(EDGE, MIDDLE, AT + 50);
+        for time in [AT + 34, AT + 50, AT + 51, AT + 60] {
+            for from in [EDGE, MIDDLE] {
+                for said in [EDGE, MIDDLE] {
+                    let one = step_from((from, 3, -2), said, time);
+                    assert_eq!(does(&mut core, one), (false, way(3, -2)), "{time}");
+                }
+            }
         }
         assert!(core.is_driving());
+
+        assert!(core.leave(Instant::now()));
+        core.came_home(AT + 200);
+        assert!(!does(&mut core, step(AT + 200)).0, "home");
+        assert!(does(&mut core, step(AT + 201)).0);
+    }
+
+    /// Whoever moved the pointer. 51 ms: 35 ms as seen, by a clock that is 16 ms wrong. Then a long step is a long step.
+    #[test]
+    fn both_places_count_only_for_a_moment() {
+        // The second pair is one above the other.
+        for (was, is) in [(EDGE, MIDDLE), ((512, 700), MIDDLE)] {
+            for ours in [true, false] {
+                // A step may be older than the news that the pointer was put back.
+                for (time, is_near) in [
+                    (AT + 34, true),
+                    (AT + 50, true),
+                    (AT + 101, true),
+                    (AT + 160, false),
+                ] {
+                    let mut core = driving();
+                    if ours {
+                        does(&mut core, step_from((was, 1, 1), was, AT + 20));
+                        core.moved(was, is, AT + 50);
+                    } else {
+                        for said in [was, is] {
+                            does(&mut core, step_from((said, 1, 1), said, AT + 50));
+                        }
+                    }
+                    // Windows still says the old place, or still counts from it.
+                    let (from, said) = if ours { (is, was) } else { (was, is) };
+                    let told = does(&mut core, step_from((from, 3, -2), said, time)).1;
+                    let (x, y) = (from.0 - said.0, from.1 - said.1);
+                    let want = if is_near {
+                        way(3, -2)
+                    } else {
+                        way(x + 3, y - 2)
+                    };
+                    assert_eq!(told, want, "{was:?}, by us: {ours}, {time}");
+                }
+            }
+        }
+        // Put back again: the newest places count. And Windows may say another one, if it did not let us.
+        let other = (100, 700);
+        for (from, x, y) in [(other, 1, 1), ((20, 20), 150, 0)] {
+            let mut core = driving();
+            core.moved(EDGE, MIDDLE, AT + 50);
+            core.moved(other, MIDDLE, AT + 51);
+            let said = if from == other { MIDDLE } else { from };
+            let told = does(&mut core, step_from((from, x, y), said, AT + 51)).1;
+            assert_eq!(told, way(x, y), "from {from:?}");
+        }
+    }
+
+    /// Any program can send a step of any length.
+    #[test]
+    fn the_longest_step_ends_nothing() {
+        let mut core = driving();
+        core.moved((i32::MIN, i32::MIN), (i32::MIN, i32::MAX), AT + 50);
+        let long = Input::Mouse(Mouse {
+            message: MOVED,
+            step: (i64::from(u32::MAX), i64::from(u32::MAX)),
+            to: (i32::MAX.into(), i32::MAX.into()),
+            time: AT + 50,
+            ..Mouse::default()
+        });
+        assert_eq!(does(&mut core, long).1.len(), 1);
+    }
+
+    /// A quick hand while two places are near each other: no step may be taken for one from the other place.
+    #[test]
+    fn steps_of_a_hand_are_never_shortened() {
+        for apart in [4, 40, 70, 100, 130, 200] {
+            for x in [-120, -70, -4, 1, 4, 30, 60, 100, 120] {
+                let mut core = driving();
+                core.moved((MIDDLE.0 + apart, MIDDLE.1), MIDDLE, AT + 50);
+                for time in 0..20 {
+                    let one = step_from((MIDDLE, x, 0), MIDDLE, AT + 50 + time);
+                    assert_eq!(does(&mut core, one).1, way(x, 0), "{apart} apart");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_click_a_turn_and_a_key_while_the_pointer_is_put_back_pass_once() {
+        let mut core = driving();
+        core.moved(EDGE, MIDDLE, AT + 1);
+        for input in [
+            mouse(LEFT_DOWN, 0),
+            mouse(LEFT_UP, 0),
+            mouse(WHEEL, 120),
+            key(LETTER, true),
+            key(LETTER, false),
+        ] {
+            let (pass, told) = does(&mut core, input);
+            assert_eq!((pass, told.len()), (false, 1));
+        }
     }
 
     #[test]

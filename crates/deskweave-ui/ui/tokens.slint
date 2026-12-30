@@ -50,7 +50,7 @@ export struct Problem { title: string, text: string, press: Press,
     // It lies with this computer, so the map says it once, below this one.
     ours: bool }
 // Connecting: a ribbon, from which side it comes, how far in percent of the picture, and how far it is moved down.
-export struct Rope { tone: Tone, right: bool, reach: float, down: float }
+export struct Rope { tone: Tone, right: bool, reach: float, down: float, beside: bool }
 // One thing to share, as a strand between the two computers.
 export struct Tie { word: string, text: string, on: bool, locked: bool }
 // This computer in the middle, and a side of it. `word`: what a press on it says, if it can be pressed.
@@ -116,6 +116,8 @@ export global Say {
 export global Now {
     in property <float> part;
     in property <string> left;
+    // What stands behind the names of a scene, "(2)". It is never cut.
+    in property <[string]> marks;
 }
 
 // Files that somebody holds over the window. They come from another program, so no touch area sees them.
