@@ -20,6 +20,9 @@ as a new user (26 December 2026). The look stays as it is (plan 06); what change
 The order follows what people complain about most with programs of this kind. At the top, by far: "it says connected, but the pointer does not go
 over, and nothing says why", mostly because Scroll Lock was on. That is 21a. Each later part gets its details here before its code.
 
+**In `main`:** 21a to 21e, 21g (as plan 22), and 21h to 21k, all of them in 0.3.0 or before. **Open:** the later step of 21e, and 21f, of which only parts are done.
+**The pages of connecting** are new with plan 23, which is in no version yet. What 21a, 21b and 21h say about those pages is how they were up to 0.3.1.
+
 ## 21a: the map speaks
 
 **One rule, in one place** (`note` in `state.rs`). Below the name of a device on the map, and in the shelf, stands one short line, the first of
@@ -50,7 +53,7 @@ these that is true:
 - **Accent** (dot and words) still means only: something has to be done about it here. "Your desktop asks" now belongs to it. Scroll Lock
   does not: whoever pressed it wanted it.
 
-**On the last page of connecting,** in the half of this computer:
+**On the last page of connecting,** in the half of this computer (up to 0.3.1; now one line at the bottom of the map asks once whether Weave shall start at login):
 
 - "You can close this. Weave goes on." True everywhere, also where no icon can be shown.
 - "Start by itself, when you log in": the row of the settings, with its switch. It is asked and never turned on in secret. It shows how it is, and
@@ -76,7 +79,7 @@ these that is true:
 
 ## 21b: connecting, to its end
 
-**The steps,** the same on every system: the code, "What should work between them?", **"Where does it stand?"**, "One moment" while the other side has
+**The steps,** the same on every system (up to 0.3.1, see [plan 23](23-connect.md)): the code, "What should work between them?", **"Where does it stand?"**, "One moment" while the other side has
 not said yes, "Try it", "That works". `connecting.rs` chooses the step, `pair()` in `state.rs` draws it.
 
 - **The permission is asked for inside the steps.** Before "Turn on all three" one sentence says that the desktop asks, how often at most, that it may not
@@ -141,8 +144,8 @@ What a person sees: open the lid, and the other computer is there before the han
   It waits until nothing moves any more and two seconds were quiet, so many small jobs after each other are one message.
 - Who said five and sent two has not sent all: after 10 seconds, or when it is gone, the transfer has failed with `incomplete`, and says how many are here.
   If the others still come, they join it. A phone or an older Weave that never says how many there are can only be told about what came.
-- "Sent" means today that the bytes have left. The other side confirms only a folder, so a receiver that is killed in the middle of a small file still
-  counts as one that got it. That needs a change of the protocol, later, and until then no message outside the app claims that ordinary files were sent.
+- "Sent" means that the bytes have left. Since plan 22 another Weave also confirms each file, and only then we say "arrived". No message outside the app claims
+  that files arrived which nobody has confirmed.
 - It shares one row with the messages about who comes and goes (18c): 10 seconds between two, and the files first, as they say why something is missing. A file in
   the middle fails only 30 seconds after its computer has gone, so "is not here any more" waits for it, at most a minute.
 - The next message about files takes the place of the one before, but not of one that says what is missing: of those the last four stay, until the same
@@ -183,12 +186,12 @@ quarter of a second later, also at the very top.
 
 | A push needs | Throws that go over | The same, up to 0.6 s long (96) | Touchpad: slowest | Touchpad: over 1 s |
 |---|---|---|---|---|
-| 60 pixels, 0.15 s (today) | 66 | 29 | 0.17 s | 0 of 45 |
+| 60 pixels, 0.15 s (before) | 66 | 29 | 0.17 s | 0 of 45 |
 | 300 pixels, 0.15 s | 42 | 20 | 1.81 s | 8 |
 | **60 pixels, 0.4 s** | **12** | **0** | **0.67 s** | **0** |
 | 300 pixels, 0.5 s | 5 | 0 | 1.81 s | 12 |
 
-  If the hand pushes 20 pixels more after the throw, 58 of the 144 go over, and 132 today. With shorter strokes than these, or longer pauses, a touchpad can need about 2 seconds.
+  If the hand pushes 20 pixels more after the throw, 58 of the 144 go over, and 132 before. With shorter strokes than these, or longer pauses, a touchpad can need about 2 seconds.
 - **The app:** no new switch and no new words.
 - **Not known:** real hands, nobody has recorded any. The two numbers stand at one place in the code and are tried by hand before a release.
 - **Measured:** 20 throws of 0.2 to 0.7 seconds at the button that closes a program, straight ones and slanted ones from the middle of the screen, and a click 20, 50 and 100 ms later.
@@ -233,7 +236,7 @@ down in the settings of the computer that is typed on.
 
 - **A switch for each computer**, `swap-control`, like the other ones: on its page, with `allow` and `deny`, and an administrator can lock it. It allows nothing: who
   turns it on does not let that computer type here by it.
-- **Offered once,** on the last page of connecting, in the card with "Start by itself". It is off until somebody wants it, as the two keys change places,
+- **Offered once,** on the last page of connecting, in the card with "Start by itself" (up to 0.3.1; the new pages do not offer it). It is off until somebody wants it, as the two keys change places,
   also in a terminal. Nothing pops up later.
 - **Only between a Mac and another system.** Each tells the paired ones whether it is a Mac, with its colour, and nobody else. From an older version nobody knows it: the switch is
   there, the offer is not.
@@ -267,11 +270,10 @@ down in the settings of the computer that is typed on.
 
 ## Tests
 
-- **`state.rs`:** the rule, with each of its lines and which one wins; driven; the last page with the switch on, off and missing; the row
+- **`state.rs`:** the rule, with each of its lines and which one wins; driven; the row
   "Stands" only for computers, and only where this one can control others.
 - **`answers.rs`:** from the JSON of the service to the line on the map, for every problem that a device can have.
 - **`words.rs`:** every short form is short, and every word in its list exists.
-- **`connecting.rs`:** the time runs on the page with the code.
 - **Drawn** (`tests/drawn.rs`): five computers, each with a line, in all sizes and with the names that hurt: nothing is cut, nothing lies on
   another, all of it can be read, light and dark. The two pictures of "it controls us" and "nothing is on" are no longer those of a calm map.
-- At rest nothing is drawn: the bar of the code runs for 30 seconds at most, as the one after the yes.
+- At rest nothing is drawn.

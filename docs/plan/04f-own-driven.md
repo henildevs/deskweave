@@ -1,12 +1,14 @@
 # 04f: A Linux computer on Wayland is controlled by our own code
 
+> **Built**, all three steps, and so is [04g](04g-own-capture-everywhere.md). "Today" means the time before.
+
 ## Goal
 
 - On Wayland, Weave moves the pointer and types without `input-emulation`, a library of Lan Mouse under the GPL. Part of issue #59.
 - What the library does wrong today is right afterwards: keys that stay pressed, a pointer that appears in the wrong place.
 - **Nobody is asked again** after the update. The permission that GNOME or KDE gave stays good.
 
-This plan does not make the Linux program free of Lan Mouse yet: `input-capture`, for the edges, stays until **04g** (below).
+This plan did not make the Linux program free of Lan Mouse yet: `input-capture`, for the edges, stayed until **04g**.
 
 Nothing is copied from Lan Mouse, TwinDesk or another GPL project. Their sources were not opened for this plan, and are not
 opened for the code. What was used is under "Sources".
@@ -204,6 +206,8 @@ Our own type for events in place of `input_event` is **not** a step here: as lon
 
 ## 04g: the rest, a plan of its own
 
+It is [a page of its own](04g-own-capture-everywhere.md) now, and built. What stands here was written before it.
+
 It is not small enough to belong here. `input-capture` can go when each desktop that still uses it has something else:
 
 - **KDE first**, by `edge_portal.rs`: tried once, 20 of 20 ways back work on Plasma 6.8. Not tried: going away, held buttons, several screens. 503 KB less.
@@ -215,7 +219,7 @@ It is not small enough to belong here. `input-capture` can go when each desktop 
 - `deny.toml`: `allow-git` for lan-mouse and `GPL-3.0-or-later` go; in `packaging/about.toml` too. `licences.txt` is made from the tree and follows by itself.
 - **The app uses Slint, under GPL-3.0-only *or* a free licence with conditions *or* a paid one.** Today we take the GPL. Another licence for Weave needs another choice there. Issue #59 does not
   say this yet.
-- The parts that follow TwinDesk closely (9 files in #59, part 2) are written anew. The list has to be made again: 27 source files carry the label "Derived from TwinDesk", 22 when the issue was written.
+- The parts that follow TwinDesk closely (9 files in #59, part 2) are written anew. The list has to be made again: 32 source files carry the label "Derived from TwinDesk" on 30 December 2026, 22 when the issue was written.
   `wayland.rs` has none, and gets none.
 
 Whether the licence changes is the owner's decision, and not part of this.
@@ -229,7 +233,7 @@ Whether the licence changes is the owner's decision, and not part of this.
 | The desktop hangs | the queue, see above. The service goes on and answers in under 7 ms |
 | It hangs, and the other computer goes away, or its right is taken away | the letting go waits in the queue too. It is never dropped |
 | It hangs, and Weave is turned off or ends | the socket is closed, and the desktop lets go when it reads that |
-| KDE or GNOME 51 hangs or its portal was started anew, and Weave ends | all is let go, but Weave leaves with an abort: `input-capture` ends too late, without a runtime. It did so before; 04g removes that library |
+| KDE or GNOME 51 hangs or its portal was started anew, and Weave ends | all is let go. Weave left with an abort, as before, because `input-capture` ended too late; 04g has removed that library |
 | The session is ended (lock, "stop" in the bar of GNOME, log out) | noticed at once, everything forgotten, the reason in the app. Step 2 brings it back after a lock |
 | Stopped by hand in the bar of GNOME | stays stopped until the switch in the app is used, as today. The libei connection does not say why it ended, so step 2 asks for the lock |
 | The portal never answers | 10 s for each question; only the user's own answer has no limit. The service goes on meanwhile |
@@ -251,7 +255,7 @@ Whether the licence changes is the owner's decision, and not part of this.
 | 2 | The pretended portal, with a lock that is told later or never; refused while locked, and by the user; no token; the portal gone, slow or silent; the other computer, its right or the switch gone meanwhile; another computer comes | unit | opened while locked, or without a token; a `leave` that is not heard; an `enter` kept for ever; two openings at once |
 | 1 | Thousands of packets at once are done in few turns, so they do not stay in memory | unit | one packet for each turn |
 | 1 | **GNOME 46**: a way in and back (is there), and now the place, a key, a second start without a question | `scripts/gnome-desktop-test.py` | token not saved |
-| 1, 2 | GNOME 48, 50, 51 and KDE 6.8 | by hand on a branch `try/`. KDE belongs into CI with 04g | |
+| 1, 2 | GNOME 48, 50, 51 and KDE 6.8 | by hand on a branch `try/`. KDE is in CI since 04g | |
 | 3 | Keymaps: names, numbers, Caps as Control, German with right Alt, no Shift, cut off, 0 bytes, one key, two layouts | unit | reading only names; the part before the first `[` |
 | 3 | sway with a client that watches: place, also on a second screen with a scaling of 1.5, keys with Shift, Caps Lock, wheel; stopped for a moment and for more than 5 s; killed; **a second virtual keyboard sends a keymap with one key, then we type**; a German one while Shift is held; a held button and the switch, or the service, turned off | `tests/kvm/sway.rs`, job of today | no `modifiers` after Shift; no `sync` at the end |
 
@@ -275,8 +279,8 @@ drag a window. Lock it, unlock it, cross again (step 2). Change the layout in th
 - **Put right, but for the dead edge:** on GNOME 51 and KDE the mouse part stopped answering `kvm` status after somebody came in through another edge, on main as well. Found on GNOME 51.0 and 51.2:
   the library asks the user again for a new edge, and its `create` (in `Library::watch`, `wayland_capture.rs`) returns only after the answer. Until then the whole mouse part waited. After it
   the edge took nothing any more in 3 of 3 runs. With our own capture opened for 51.2 it answered within 2 ms each time, 35 times in through all four edges. KDE was not tried again.
-  Now the library is asked in the background, unless this computer drives another one just then: on 51.0 each of 45 answers came within 3 ms. The edge is still dead afterwards, which is
-  the library's part. So 04g only has to replace that, for 47, 51.0, 51.1 and KDE.
+  Now the library is asked in the background, unless this computer drives another one just then: on 51.0 each of 45 answers came within 3 ms. The edge is still dead afterwards, which was
+  the library's part. 04g has replaced it.
 - Each change of the *list* of layouts makes GNOME 46, 48 and 51 ask again whether Weave may capture. That is 04e's part, and rare.
 
 ## Not worth it

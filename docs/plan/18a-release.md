@@ -1,6 +1,6 @@
 # 18a: The first release, for Linux and Mac
 
-Revision 2, after gate 0. Needs 06 (window, starting at login). Windows (19) comes next; nothing is built for it here.
+Revision 2, after gate 0. Needs 06 (window, starting at login). Windows came with 0.2.0: what a release has for it stands in plan 19, part 19i.
 
 ## Goal
 
@@ -9,20 +9,21 @@ connected without a terminal. Every file of a release is built by GitHub from a 
 
 **Decided by the owner:** the name is "Weave". There will be no paid Apple account, so Apple does not check the app and macOS warns about it. Only
 GitHub, no Homebrew. One download for both kinds of Mac. No automatic updates (20). GPL-3.0-only for now. What is published stays under it for
-everybody who has it (#59). The icon is chosen later.
+everybody who has it (#59).
 
 **Our own code** (issue #59): nothing is ported. TwinDesk's `packaging.js`, `firewall-utf8.js` and `linux-firewalld-zones.js` are n/a: we have no such
 lists and read no firewall.
 
 ## What people see
 
-Three downloads. Their names are the same in every release, so a link to the newest one never changes.
+Four downloads. Their names are the same in every release, so a link to the newest one never changes. What people see on Windows stands in plan 19.
 
 | File | For | Size |
 |---|---|---|
 | `deskweave-linux-x86_64.deb` | Ubuntu 22.04 and newer, Debian 12 and newer, and what builds on them | 4.4 MB (measured) |
 | `deskweave-linux-x86_64.rpm` | Fedora; the same file works on openSUSE Leap 16 and Tumbleweed | 4.4 MB (measured) |
 | `deskweave-mac-universal.dmg` | macOS 13 and newer, Intel and Apple silicon in one file | 7.9 MB (measured) |
+| `deskweave-windows-x86_64.exe` | Windows 11 | 3.4 MB (measured) |
 
 | | Linux | Mac |
 |---|---|---|
@@ -90,15 +91,12 @@ page. **The technical names stay `deskweave`:** command, daemon, crates, `.deb`,
 variables, the `deskweave.*` packets. Why: `texlive-binaries` in Ubuntu and Debian contains `/usr/bin/weave` (looked up in the
 package), and a package of ours with that file could not be installed beside it; Homebrew has another `weave`, too; and pairings and
 settings depend on the technical names. After 0.3.1 the repository became `withweave/weave` and the ID of the app `io.github.withweave.weave`: that is
-what permissions on a Mac depend on.
+what permissions on a Mac depend on. So with the first version after 0.3.1 macOS has to allow Weave once more.
 
 The name that people see stands in one place, `crates/deskweave-core/src/name.rs`, as a macro, so that `concat!` can build the sentences. The scripts
 for the packages read it there. A test fails if "Deskweave" or "Weave" is typed elsewhere in the program. What must not change although it looks like
 text: `# Made by Deskweave` in the entries of the file managers (we find our own by it), the folder `/Library/Application Support/Deskweave` of the
-policy, the names of the fonts inside the program. For those who test today: their builds are 0.1.0 too, so the new window does not notice an old
-daemon, and they quit the old one before installing, and "When you log in" has to be turned on
-once more on both systems, because the path is another one: else the old copy goes on starting at each login while the switch
-shows "off".
+policy, the names of the fonts inside the program.
 
 ## How it is built and signed
 
@@ -114,21 +112,23 @@ published by itself:** a person presses "Publish release", after the owner's yes
 | `mac-half` | builds without a cache, for each kind of Mac on an Intel Mac of its own, at the same time | `contents: read` |
 | `mac` | makes the disk image from both halves, and signs it. Starts none of our programs | `contents: read` |
 | `mac-try` | tries the same image on macOS 26 and 15 (Intel) and on Apple silicon | `contents: read` |
+| `windows` | builds without a cache, makes the installer, and both once more with a higher version | `contents: read` |
+| `windows-try` | tries the installer and the update | `contents: read` |
 | `draft` | checks that the files are the ones that were tried, states their origin, makes a draft, adds all files and looks at them | `contents: write`, `id-token: write`, `attestations: write` |
 
 - **What stops it:** any red job, or a file over its limit. A job that found no free Mac is started again alone.
-- `ci.yml` is not run a second time: it ran on `main` already, and four Macs more would wait for one of the five there are. If a commit changed only
-  texts, it did not run; the message names the command that starts it.
+- `ci.yml` is not run a second time: it ran on `main` already, and its Macs would wait again for one of the five there are. That full run is always started
+  by hand; if it is missing, the message names the command.
 - One release at a time: a concurrency group of its own, and a second run waits. All actions are pinned by their SHA, as in `ci.yml`.
-- The files go from job to job as `release-linux` and `release-mac`. Their SHA-256 sums go another way, as an output of the job that made them, and
+- The files go from job to job as `release-linux`, `release-mac` and `release-windows`. Their SHA-256 sums go another way, as an output of the job that made them, and
   each later job compares them. The same sums stand in `SHA256SUMS` beside the files.
 - **Started again after a failure,** `draft` deletes a draft of this version and makes a new one. A tag of this version stops it. If something fails, no
-  draft is left. The rehearsal ends before it, so `scripts/release.py --self-test` runs its two scripts against a made-up GitHub, on each PR. Not tried
-  yet with the real one.
+  draft is left. The rehearsal ends before it, so `scripts/release.py --self-test` runs its two scripts against a made-up GitHub, on each PR. The real one
+  has made the draft of every release since 0.1.0.
 - **The only secret is the key for the Mac app,** and only the job `mac` sees it. `draft` does not check out the repository, compiles nothing and runs no code of our dependencies: it only takes the
   finished files. So what is compiled never holds the right to write. A pull request can start none of this, and in a fork it does nothing.
 
-**Three settings on GitHub, once, by the owner, before the first draft:**
+**Three settings on GitHub, made once by the owner:**
 - "Immutable releases" on. Then nobody can swap a file or move a tag of a release that is out.
 - A ruleset for tags `v*`: only the owner makes, moves or deletes one. Else somebody with write access could put `v0.1.0` on another commit
   first, and publishing would take that tag.
@@ -147,10 +147,10 @@ release by hand, and publish a draft without asking; and a workflow on a branch 
 workflow, and `--repo` finds them under neither name. Tried with all four files of 0.3.1, this works:
 `gh attestation verify <file> --owner henildevs --signer-workflow henildevs/deskweave/.github/workflows/release.yml --source-ref refs/heads/main`
 
-**Versions and changelog.** The one place is `version` in `Cargo.toml`. The first release is 0.1.0. After each release a PR raises it, so a build of
-`main` never looks like a release. It is not marked as "pre-release", because then the links to the newest file do not work; the text says that things
+**Versions and changelog.** The one place is `version` in `Cargo.toml`. The first release is 0.1.0. A PR of its own raises it right before each
+release, so until then a build of `main` has the number of the last one. It is not marked as "pre-release", because then the links to the newest file do not work; the text says that things
 may still change. `CHANGELOG.md` is written by hand in the words of the window, a few lines for each version. Its section becomes the text of the
-release, followed by the three files, the steps for the Mac and the known limits.
+release, followed by the files, the steps for the Mac and the known limits.
 
 **Signature on the Mac:** with the hardened runtime, in a release by our own certificate (see above), else "ad hoc"; Apple silicon starts nothing without one. **Nothing
 nightly:** no nightly compiler, and no builds of `main` among the releases.
@@ -197,10 +197,10 @@ nightly:** no nightly compiler, and no builds of `main` among the releases.
 - **Starting at login stays as it is,** one file in the home folder. A systemd service would be a second way for the same.
 
 **In the disk image:** `Weave.app` and a link to Applications. Made by `scripts/mac-app.sh image`, from programs that are built already. In the
-app: the three programs in `Contents/MacOS`, each for both kinds of processor, and in `Contents/Resources` the icon, `copyright.txt`,
+app: the three programs in `Contents/MacOS`, the icon in the menu bar in `Contents/Helpers` (18b), each for both kinds of processor, and in `Contents/Resources` the icon, `copyright.txt`,
 `licences.txt` and `font-license.txt`.
 
-- **Its libraries for Apple's systems** (`objc2` and its relatives, `block2`, `dispatch`, `objc-sys`, eleven names) bring no file with their licence, and
+- **Its libraries for Apple's systems** (`objc2` and its relatives, `block2`, `dispatch`, `objc-sys`) bring no file with their licence, and
   the names of some stand nowhere in them. So `licences.hbs` says who wrote them, as their repository does. `scripts/check-licences.sh` looks for
   names that are missing, for the packages and for the image.
 - **Its look:** a picture with a ribbon that runs through the W to Applications, and no bars around it. `packaging/mac-image/` has the picture, and
@@ -213,13 +213,13 @@ app: the three programs in `Contents/MacOS`, each for both kinds of processor, a
 
 ## Changes in the program
 
-- **"Quit Weave"** in the settings of the window, on both systems. A Mac has no icon in its menu bar yet, and GNOME often shows none, so today nobody
-  can end the daemon there without a terminal. It sends `shutdown`, the daemon lets go of all keys that are held and stops what it sends and
-  receives, and the window closes when the daemon has ended. A transfer is not asked about, but the line says "Also stops files on their way". What
+- **"Quit Weave"** in the settings of the window, on both systems. A Mac had no icon in its menu bar then (18b), and GNOME often shows none, so nobody
+  could end the daemon there without a terminal. It sends `shutdown`, the daemon lets go of all keys that are held and stops what it sends and
+  receives, and the window closes when the daemon has ended. A transfer is not asked about, but the line says "This computer cannot be reached then, and files on their way stop". What
   was forgotten just before is forgotten first. If the daemon hangs, the window stays and says so. For this line the window is 672 high at first, not
   640, and "Turn off for now" says it shorter.
 - **Not from the disk image.** If the window lies on a disk in `/Volumes/` that cannot be written, or where macOS puts an app that was not moved (`AppTranslocation`), it starts no
-  daemon and says "Move Weave to Applications, and open it there." If the installed one runs already, it shows that one. The check exists in `login.rs` and moves to `deskweave-core`.
+  daemon and says "Move Weave to Applications, and open it there." If the installed one runs already, it shows that one. The check is in `paths.rs` of `deskweave-core`.
 - **One line in the entry for the login** of a Mac, `AssociatedBundleIdentifiers`. Apple asks for it, so that macOS counts the daemon to the app for
   the permission of the local network.
 
@@ -244,14 +244,15 @@ that belongs to the owner of the computer. The window already names the firewall
 |---|---|---|
 | `.deb`, `.rpm` | 4.4 MB each | 4.5 MB each, checked in `package-linux.sh` |
 | `.dmg` for both kinds of Mac | 7.93 MB (8.37 MB in 0.3.1); for Intel only: 3.86 MB | 4.02 MB for each kind of processor, so 8.04 MB; checked in `mac-app.sh` |
-| On the disk | Linux 16.1 MB, Mac about 18 MB | by the limits of `budget.sh` for each program |
+| Installer for Windows | 3.4 MB | 3.5 MB, checked in `windows-installer.ps1` |
+| On the disk | Linux 14.3 MB, Mac about 18 MB, Windows 8.7 MB | by the limits of `budget.sh` and `budget.ps1` for each program |
 
 ## Tests
 
 | When | What |
 |---|---|
-| Each PR that builds the window | the packages are made in the job `app`; the `.deb` is tried in a container of Ubuntu 22.04, the oldest, the `.rpm` in Fedora, at the same time: about a minute and a half more. On the Intel Mac a disk image is made from the programs that are built anyway, so for Intel only, and tried whole with `scripts/try-mac-image.sh`: one to two and a half minutes |
-| Only for a release | the packages in Ubuntu 22.04, 24.04, 26.04, Debian 12 and 13, Fedora and openSUSE Leap; the image on macOS 15 and 26 with Intel, and on Apple silicon |
+| Each PR that builds the window | the packages are made in the job `app`; the `.deb` is tried in a container of Ubuntu 22.04, the oldest, the `.rpm` in Fedora, at the same time: about a minute and a half more. The job `mac-image` makes a disk image, for Intel only, and tries it whole with `scripts/try-mac-image.sh`: one to two and a half minutes |
+| Only for a release | the packages in Ubuntu 22.04, 24.04, 26.04, Debian 12 and 13, Fedora and openSUSE Leap; the image on macOS 15 and 26 with Intel, and on Apple silicon. For Windows: 19i |
 
 - **`scripts/try-package.sh <image> <packages> <the same, higher version>`, in each container:** install with the tool of the system; start `deskweave-ui` as an ordinary user under Xvfb: its
   window is there and `deskweaved` answers. Install a package with a higher version over it: the old daemon still answers. Remove: no program, no
@@ -287,8 +288,7 @@ that belongs to the owner of the computer. The window already names the firewall
 
 | | Why |
 |---|---|
-| A new icon | the owner decides later. One file |
-| Icon in the menu bar of a Mac | needs another main loop in the daemon, so a plan of its own: 18b. Until then "Quit Weave" is in the window |
+| Icon in the menu bar of a Mac | needs another main loop in the daemon, so a plan of its own: 18b, in Weave since 0.2.1 |
 | A tarball | GNOME starts no program by a double click on its file, so it would need a terminal each time |
 | Our own source for `apt` and `dnf` | would bring updates, but needs a key: with 20 |
 | Homebrew | its own list takes no app that Apple has not checked, and a list of our own means typing commands |

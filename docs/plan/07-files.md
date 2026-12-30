@@ -2,6 +2,10 @@
 
 Revision 3: gate 0 passed after two rounds. All findings are applied.
 
+> **Built.** Later came whole folders ([07d](07d-folders.md)), dragging ([07c](07c-drag.md)), the app and its pop-ups
+> ([06](06-window.md), [21](21-the-app-tells.md)), and between two computers with Weave "arrived" and going on after a break
+> ([22](22-files-arrive.md)).
+
 ## Goal
 
 Send files, and links, between paired devices: phone to computer, computer to phone, computer to
@@ -52,7 +56,7 @@ Both need plan 05 (05a and 05b) merged. Neither needs 04b.
 
 | Topic | Decision | Why |
 |---|---|---|
-| Wire | `kdeconnect.share.request` for phones and computers alike; no `deskweave.*` packet | one path to secure and test |
+| Wire | `kdeconnect.share.request` for phones and computers alike; no `deskweave.*` packet (`deskweave.files.*` came with 07d and 22) | one path to secure and test |
 | Bytes | streamed, one 256 KiB buffer per transfer | Android's own buffer size; never a whole file in memory |
 | Disk work | in tokio's blocking pool, one job at a time per transfer | a slow disk must not freeze the pointer, see "Disk work" |
 | Order | per device, one file at a time in each direction | KDE Connect does the same |
@@ -345,7 +349,7 @@ before the end of the first. An update packet before each new job would tell the
    that shrank fails, without a TLS close, so the receiver deletes its part.
 6. A failure ends the batch, as in KDE Connect.
 7. `sent` means that all bytes and the TLS close were written. KDE Connect has no receipt. The help
-   text says this.
+   text says this. Since plan 22 another Weave tells when it has the file: then it is `arrived`.
 
 ### File manager menus (Linux)
 
@@ -375,8 +379,8 @@ and removed when the feature is turned off. From `linux/sendto.js`:
 - Devices with the same name: each shows its whole ID. A name is too short to hold one, so no device
   can take over the entry of another by a new name.
 - Every file has the line `# Made by Deskweave`. Only files with that line are replaced or removed.
-- Thunar is left out: its actions live in one file that belongs to the user. macOS gets a Share
-  extension with the `.app` (plan 18).
+- Thunar is left out: its actions live in one file that belongs to the user. A Mac has no such
+  menu yet.
 
 ## CLI and control commands
 
@@ -388,7 +392,7 @@ deskweave files text                  the last received text
 deskweave send [--no-wait] <id> <file or link>...        (07b)
 ```
 
-- Turning on and off is `deskweave feature on|off files-receive` (plan 05). No second way.
+- Turning on and off is `deskweave allow` or `deny <device> files` (05c).
 - `send` asks once a second and shows progress on a terminal. Exit code 0: all sent; 1: failed or
   cancelled. Ctrl-C stops only the display, and `send` says so when it starts. `--no-wait` returns
   once the batch is accepted. After `--`, everything is a file.
@@ -460,7 +464,7 @@ gone, therefore cleans up by itself.
 | Names | as above | the same; the file system ignores case, which `create_new` handles |
 | Quarantine mark | none | `com.apple.quarantine` |
 | Permission prompt | none | the system may ask once for access to Downloads; the disk job waits, the daemon does not |
-| Menus | four file managers | plan 18 |
+| Menus | four file managers | none yet |
 
 X11 and Wayland do not matter for this plan. They will for 07c.
 

@@ -1,8 +1,9 @@
 # 05: Feature switches
 
 > **History.** [05c](05c-choice-per-device.md) replaced the switch for each feature: what a device may use is chosen for
-> each paired device. Only `mdns` and `icon` still have a switch. Leaving features out of a build and the policy of an
-> administrator count as they stand here.
+> each paired device. Only `mdns`, `icon` and `arrivals` still have a switch. Leaving features out of a build and the policy of an
+> administrator count as they stand here. `input-event` and `input-emulation` in the tables are gone since
+> [04g](04g-own-capture-everywhere.md).
 
 Revision 3, after two rounds of gate 0.
 
@@ -39,7 +40,7 @@ packet types it adds to the incoming and to the outgoing capability list.
 - 04b adds the row `kvm-send`, with the Cargo feature `kvm`. Later plans add theirs.
 - `mdns` stays on by default, as it is today: without it, computers do not find each other on
   networks that filter broadcasts. It is the only exception to "off by default".
-- `kvm-portal` is a Cargo feature only (the GNOME and KDE portal stack: zbus, ashpd). It has no
+- `kvm-portal` is a Cargo feature only (the GNOME and KDE portal stack: `zbus` and `reis`). It has no
   switch and no row in the table.
 - `clipboard-images` has a switch and can be locked, but no Cargo feature of its own: it adds no
   dependency on Linux and runs through every clipboard backend. Review this in plan 07.

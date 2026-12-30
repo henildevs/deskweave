@@ -20,9 +20,8 @@ One app that does what TwinDesk does for computers and Android phones (see
 | 1 | Linux x86-64: X11, and Wayland on GNOME 46 and 48+, KDE Plasma 6.1+, wlroots (sway, Hyprland) | Main development platform |
 | 1 | macOS 13+ on Intel (`x86_64-apple-darwin`) | macOS 26 is the last Intel release. Rust has this target at Tier 2 since 1.90, so our CI is the safety net. |
 | 1 | Android 10+ and LineageOS 18.1+ phones | Through the stock **KDE Connect** app (F-Droid build, no Google services) and ADB. We write no phone app. |
-| 1 | Windows 11 (`x86_64-pc-windows-msvc`) | Windows on ARM runs the same programs; the tests run there after a merge. Windows 10 has no tests of its own: used on one computer with 22H2, parts tried on Windows Server 2022 (plan 19). |
+| 1 | Windows 11 (`x86_64-pc-windows-msvc`). Windows 10 should work, too | Built and tested in every pull request that touches programs. Windows on ARM runs the same programs; the tests run there after a merge. Windows 10 has no tests of its own: used on one computer with 22H2, parts tried on Windows Server 2022. What is still missing stands in plan 19. |
 | 1 | macOS 13+ on Apple silicon (`aarch64-apple-darwin`) | In the same disk image as Intel. Only a release builds that half, and starts it on such a Mac; the tests run there after a merge. |
-| 1 | Windows 11 (`x86_64-pc-windows-msvc`). Windows 10 should work, too: used on one computer | Built and tested in every pull request that touches programs. What is still missing stands in plan 19. |
 | 2 (later) | Linux arm64 | Should mostly just build |
 | 2 (later) | Browser page for iPhone and others | Late milestone |
 | Not planned | Native iOS app | |
@@ -110,7 +109,7 @@ Therefore:
 
 From TwinDesk `SECURITY.md` and KDE Connect `core/backends/lan/lanlinkprovider.cpp`:
 
-- At most 5 failed pairing attempts (rejected or timed out) per remote address per 10 minutes.
+- At most 5 failed pairing attempts (refused, run out, taken back, or gone with the link) per remote address per 10 minutes.
   The 6th request is ignored until the window passes (TwinDesk `shared/pairfail.js`).
 - At most one new connection per remote address, and one per device ID, every 500 ms
   (KDE Connect's rate limit). The limiter tracks at most 1024 keys. If a second address uses the
@@ -163,15 +162,15 @@ From TwinDesk `SECURITY.md` and KDE Connect `core/backends/lan/lanlinkprovider.c
 
 ### 4.5 Fast input lane (computer to computer)
 
-Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk's tdv2
-(`native/tdfast/src/wire.rs`, `docs/protocol.md`):
+Pointer motion does not go through TLS while the lane works. It uses a UDP lane modelled on TwinDesk's tdv2
+(`native/tdfast/src/wire.rs`):
 
 - AES-256-GCM, a 64-bit sequence number in the nonce, a 64-packet replay window, at most 1200
   bytes per datagram.
 - **The keys come from the TLS session** through the exporter
   (`export_keying_material`, label `EXPORTER-deskweave-input-lane-v1`), one key per direction.
   No key is ever sent in a packet.
-- The milestone that adds the lane gives the exact wire format and its own test vectors.
+- The exact wire format and our own test vectors stand in [protocol.md](protocol.md), "Input lane (UDP)".
 
 ## 5. Runtime and code rules
 
@@ -188,7 +187,7 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   3. While the files feature uses the disk, and for one second after, that work runs in tokio's
      blocking pool: at most one job at a time per transfer, two when sending.
      Besides transfers of files and folders that is the clean-up when it is turned on, the check of a
-     chosen folder or of files to send, the entries for the Linux file managers, `deskweave files`, and the name of the receive folder for
+     chosen folder or of files to send, the entries for the Linux file managers, `deskweave files`, the look whether what the icon shows or could not send is a folder, and the name of the receive folder for
      the pop-up about dragged files (one such question at a time). A slow disk
      must not freeze the pointer (plan 07).
   4. macOS, while a drag pushes at an edge that files may cross: one job in the same pool asks what
@@ -222,7 +221,7 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   A link whose own address this computer does not have any more (Wi-Fi off, or a cable pulled, also when the Wi-Fi is in
   the same network) counts as not connected at once. It ends if the address is missing for about 11 s after the change,
   or at once when there is a new address or another way to the device.
-- **After a change of the network** (an address, a route, an adapter; on Windows waking up, too) we look once when it was quiet for 1 s,
+- **After a change of the network** (an address, a route, an adapter; on Windows waking up, too, and then all links end at once) we look once when it was quiet for 1 s,
   and at most every 3 s (`Debounce`). Then every link is asked once whether the other side still knows it (`ask_after`: for a moment
   the keepalive starts after 1 s instead of 30). A "no" ends the link. Silence ends it as late as always, so a phone that sleeps or a slow
   network loses nothing. While data of ours waits for an answer the system does not ask, it sends that data again. And every paired device without a link is called.
@@ -285,8 +284,8 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
 - **Direction of the imports.** `daemon.rs` starts and stops everything. `control/` answers the
   commands of the control socket. `app.rs` holds the state that both use, and changes it. These three
   import the feature modules. A feature module (`clipboard`, `files`, `kvm`, `mdns`, `notify`,
-  `icon`) never imports `daemon`, `app` or `control`. What both sides need is in a small file of its
-  own, like `memory.rs`. `dropped.rs` only makes the text of a pop-up for `daemon.rs`, out of what `files` and
+  `icon`, `screen`) never imports `daemon`, `app` or `control`. What both sides need is in a small file of its
+  own, like `memory.rs`. `tray.rs`, `dropped.rs` and `files_say.rs` only make what the icon and its pop-ups say, out of what `app.rs`, `files` and
   `kvm` know.
 - **Command-line parsing** by hand over `std::env::args`. No `clap`.
 - **Logging:** `log` plus a small logger of our own (`logger.rs`), to stderr. What is told is in the environment variable
@@ -311,7 +310,8 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   socket `0600`, so only the same user can connect.
 - On Windows a named pipe with the user's ID in its name, which only that user can open. The command and the window
   first check that it belongs to the same user.
-- Newline-delimited JSON. Each request has an `id` and a `cmd`. Each response echoes the `id`.
+- Newline-delimited JSON. Each request has an `id` and a `cmd`, and `args` with what the command takes. Each response echoes the `id` and has
+  `ok`, and `result` or `error` (`code`, `message`, [`why`]).
 - One running daemon per user: a new daemon that can connect to an existing socket exits.
 - All commands stand in the table below. The plans say why each one is as it is. This is also where TwinDesk's Local API
   ends up.
@@ -334,7 +334,7 @@ Pointer motion does not go through TLS. It uses a UDP lane modelled on TwinDesk'
   "Picture".
 
 **All commands.** `control/mod.rs` hands them out. In brackets is what may be left out. A command whose feature is not built
-in says so. Where something is changed but could not be saved, the answer has a `warning`, too. Only the answers of
+in says so; `front` and `screen` are unknown then. Where something is changed but could not be saved, the answer has a `warning`, too. Only the answers of
 `status` and `screen` are structs so far (`Status` and `ScreenStatus` in `deskweave-core/src/ipc.rs`); for the others the code that is named counts.
 
 | Command | What it takes | What it does, and answers with |
@@ -399,11 +399,11 @@ The milestone that first needs a library pins its exact version. These are the d
 |---|---|---|
 | TLS | `rustls` 0.23 + `ring`, `tokio-rustls`, `x509-cert` | Section 4.2 |
 | The number | `curve25519-dalek` 5.1.1 without its default features, with `zeroize`, and `zeroize` | Only ristretto255 for CPace; SHA-512, HMAC and the random bytes come from `ring`. Not older: RUSTSEC-2026-0620 is repaired in 5.1.0 (plan 23a) |
-| mDNS | decided in plan 02b | `mdns-sd` runs its own thread, which breaks the one-thread daemon. UDP broadcast covers discovery until then. |
+| mDNS | our own (`mdns.rs`), with `simple-dns` for the packets (plan 02b) | `mdns-sd` runs its own thread, which breaks the one-thread daemon. |
 | X.509 parsing | `rustls`, `x509-cert` | Public key from what rustls checks the signature with, subject CN with `x509-cert`; for pinning and the verification code |
 | Input capture and emulation | our own everywhere: on Wayland `zbus` and `reis` for GNOME and KDE, `wayland-client` with a virtual pointer and keyboard for sway and the like (plans 04e, 04f, 04g); `x11rb` on X11; `core-graphics` on macOS; `SendInput`, raw input and hooks on Windows, through `windows-sys` (plan 19) | X11 capture is missing upstream, so it is our own, with XFixes barriers and XInput 2 (plan 04b). |
 | Clipboard | Own backends on the daemon thread: `x11rb` (XFixes), `wayland-client` with ext/wlr data-control, `objc2-app-kit` on macOS. On Windows the calls of the system on a second thread, and `png` for bitmaps (plan 19) | `arboard` and `wl-clipboard-rs` start threads. GNOME's Mutter has no data-control, so GNOME uses the X11 backend through XWayland (plan 03). |
-| Notifications | our own connection to the session bus with the messages of `zbus` (plan 08), straight to `org.freedesktop.Notifications` (Linux); none on macOS yet, although the app that they waited for is there since 0.1.0 | One version for the portals, the icon and this. `notify-rust` needs another one, so two D-Bus stacks, and pretends to be another app on macOS (plan 08). |
+| Notifications | our own connection to the session bus with the messages of `zbus` (plan 08), straight to `org.freedesktop.Notifications` (Linux); none on macOS and Windows yet: there only the list in the app | One version for the portals, the icon and this. `notify-rust` needs another one, so two D-Bus stacks, and pretends to be another app on macOS (plan 08). |
 | Tray | our own `org.kde.StatusNotifierItem` and `com.canonical.dbusmenu` over `zbus` on Linux (plan 06d) | Inside `deskweaved`, on its thread. Can be turned off. `tray-icon` and `ksni` would bring a thread and more crates. On Windows `Shell_NotifyIconW`, from a hidden window on a second thread (plan 19). On a Mac `NSStatusItem` in a program of its own, because AppKit alone needs more memory than the daemon (plan 18b). |
 | Settings window | Slint, software renderer | Fallback if Intel macOS breaks: iced with tiny-skia |
 | Screen capture | `x11rb` (X11), `wayland-client` (sway and the like), the portal over `zbus` with PipeWire loaded at runtime (GNOME, KDE), ScreenCaptureKit through `objc2` (macOS), Windows.Graphics.Capture | Plan 11 |
@@ -416,20 +416,20 @@ The milestone that first needs a library pins its exact version. These are the d
 ## 9. Budgets (checked in CI)
 
 `scripts/budget.sh` measures every build on Linux and on Intel macOS and fails CI when a number
-goes over. `scripts/budget.ps1` does it on Windows. The numbers live only in these two scripts. Each plan says whether it changes them. A
+goes over. `scripts/budget.ps1` does it on Windows. The numbers live only in these two scripts, those of the packages in `scripts/package-linux.sh`, `scripts/mac-app.sh` and `scripts/windows-installer.ps1`, and the one of `deskweave-media` for a Mac in `ci.yml`. Each plan says whether it changes them. A
 budget is raised only by the architect, in the plan, with the reason.
 
 What it measures: stripped binary size, memory (RSS) after 10 s idle, CPU time used over 30 s
 idle, and on Linux the thread count and the memory the daemon allocated itself (`RssAnon`). That
 last one is the strict limit. Total RSS also counts code pages, which the system shares and can
 drop, and varies from run to run; its limit is a backstop. Memory, CPU time and threads are
-measured idle, with clipboard sync on, and on Linux also with receiving input on, and with a
-neighbour to drive.
-The smallest build (`--no-default-features`) has its own, tighter limits.
+measured idle, with clipboard sync, files or notifications on, on Linux also with receiving input on, and with a
+neighbour to drive, and on macOS with the icon.
+The smallest build (`--no-default-features`) has its own, tighter limits. Beside it the size of `deskweave-media` is checked.
 
 The window has a build profile (`--profile window`) and limits of its own
 (`scripts/budget.sh target/window window`): size, memory (PSS) with the
-daemon running, CPU time and wakeups at rest, CPU time while files are sent (with made-up devices), and that closing it ends the program. On macOS only
+daemon running, CPU time to start, CPU time and wakeups at rest, CPU time while files are sent (with made-up devices), and that closing it ends the program. On macOS only
 the size and the memory (footprint) count.
 
 On Windows the same is measured for the daemon, the command and the window: size, memory (all of it, and what
@@ -451,11 +451,12 @@ settings window under 30 MB; no process at all for pictures while no session run
 | The window, drawn | `crates/deskweave-ui/tests/drawn.rs`: every situation in light and dark at each width, without a display; the pictures are an artifact of the pull request | Linux, macOS Intel and Windows |
 | The window with a real daemon | `crates/deskweave-ui/src/real.rs` (Linux) and `windows_real.rs`: starting, pairing, settings, and a daemon that ends or hangs | Linux and Windows |
 | Integration tests | `crates/*/tests/`, starting real binaries with separate temp folders and loopback ports | the same systems; on Windows with `scripts/windows-tests.ps1`, for what is built there so far |
-| Protocol fixtures | packets from the KDE Connect spec and TwinDesk vectors, under `tests/fixtures/` | yes |
+| Protocol fixtures | our own vectors of the input lane, and keys, a certificate and a picture for tests, under `crates/deskweave/tests/fixtures/` | yes |
 | Desktop input and clipboard | Xvfb, and sway with `WLR_BACKENDS=headless`; on Windows being driven and driving on the desktop of the machine (`tests/kvm/windows*.rs`) | Linux and Windows |
-| A real GNOME | `scripts/gnome-desktop-test.sh`: GNOME Shell without a screen; the bare pointer crosses, also while the other computer controls this one; a held window stays at home | Linux (`ubuntu-24.04`, GNOME 46), if `kvm` changes |
-| A real KDE | `scripts/kde-desktop-test.sh`: KWin without a screen, in a container; the height both ways, a no that stays one, a part of KDE that ends, the keys of KDE, and a hand here while the other computer controls this one | Linux (`ubuntu-24.04`, Plasma 6.8 of Fedora 45), in the same job |
-| KDE Connect interop | stock `kdeconnectd` from Ubuntu 26.04 packages (KDE Connect 25.12, protocol 8) under `dbus-run-session` | Linux (`ubuntu-26.04`), from milestone 2 |
+| A real GNOME | `scripts/gnome-desktop-test.sh`: GNOME Shell without a screen; the bare pointer crosses, also while the other computer controls this one; a held window stays at home | Linux (`ubuntu-24.04`, GNOME 46), if a change can matter there (`scripts/ci_plan.py`). The newest GNOME and sway (`scripts/newest-desktops.sh`), if these tests change, and in a full run |
+| A real KDE | `scripts/kde-desktop-test.sh`: KWin without a screen, in a container; the height both ways, a no that stays one, a part of KDE that ends, the keys of KDE, and a hand here while the other computer controls this one | Linux (`ubuntu-24.04`, Plasma 6.8 of Fedora 45, and Plasma 5.27), in the same job |
+| Lock screens of X11 | `scripts/x11-lockers.sh`: the ones that people have get the input, and nothing behind them is seen | Linux, as the newest GNOME and sway |
+| KDE Connect interop | stock `kdeconnectd` from Ubuntu 26.04 packages (KDE Connect 25.12, protocol 8) under `dbus-run-session`; and KDE Connect for Android in an emulator (`scripts/interop-android.sh`), which downloads that app | Linux (`ubuntu-26.04`; the emulator on `ubuntu-24.04`) |
 | Linux packages | `scripts/try-package.sh`: install, start, update while it runs and remove, in clean containers. Only installing uses the internet, for the libraries of the system | Ubuntu 22.04 and Fedora; seven systems for a release (`release.yml`) |
 | Disk image for the Mac | `scripts/try-mac-image.sh`: open it, copy the app, its signature and parts, start and end it; from the image no daemon starts | macOS Intel; for a release also macOS 15 and Apple silicon |
 | Installer for Windows | `scripts/try-windows.ps1`: install, update while it runs, remove; a file in use, a service that hangs, a cut-off update, a full disk, started twice; pictures of its pages | Windows; for a release also with a higher version of the same programs |

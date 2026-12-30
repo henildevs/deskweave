@@ -5,17 +5,18 @@ just before work starts. Large milestones may be split into several numbered pla
 says what each milestone covers and where its TwinDesk reference is; the detailed plan is the
 contract.
 
-**The order now** (issue #67). The milestones keep their numbers.
-1. **Finish what is started:** mouse and keyboard on Mac and Linux (04), clipboard (03), files (07), the window (06).
-2. **First release for Mac and Linux** (18a). At the very end it would show too late what people use and what breaks.
-3. **Windows** (19).
-4. **Screen sharing** (11).
-5. **Three or more devices** (15): common on a desk.
-6. **The rest, in the order of this page:** 09, 10, 12, 13, then 18b, and 08c and 08d at the end: Deskweave is first of
-   all for computers, and it was getting too phone-centric.
-7. **Only when users ask for them:** 14, 16, 17. They are large, and mouse, clipboard, files and screens do not need them.
+**The order now** (30 December 2026; it began with issue #67). The milestones keep their numbers.
 
-The app tells how things are (21) goes along: its first part comes before screen sharing.
+Done, and in the releases up to 0.3.1: mouse and keyboard (04), clipboard (03), files (07, 22), the app (06, and 21 but for some
+small things of 21f), the first release for Mac and Linux (18a), and Windows (19) since 0.2.0, all but dragging files from there
+(19j). Done, but in no release yet: connecting with a number (23).
+
+1. **Screen sharing** (11). In work, and in no release yet. First only looking.
+2. **Three or more devices** (15): common on a desk.
+3. **The rest, in the order of this page:** 09, 10, 12, 13, and 08c and 08d at the end: Weave is first of
+   all for computers, and it was getting too phone-centric.
+4. **Only when users ask for them:** 14, 16, 17. They are large, and mouse, clipboard, files and screens do not need them.
+
 Automatic updates (20) stay later, without a plan yet.
 
 TwinDesk paths are at commit `1004343` (see `../twindesk-reference.md`). "Tests" are files in
@@ -31,7 +32,8 @@ in CI on Linux and Intel macOS.
 
 ### 02 Connecting, identity, discovery and pairing
 Device ID and certificate, UDP and mDNS discovery, the TLS connection, pairing with the
-verification code, the trust store, abuse limits. Interop with stock KDE Connect.
+verification code, the trust store, abuse limits. Interop with stock KDE Connect. Two computers with Weave
+pair with a number instead (23).
 - Behaviour: `linux/discovery.js`, `linux/identity.js`, `linux/hostpair.js`, `linux/link.js`,
   `shared/protocol.js` (`hello`, `welcome`, `pair.*`), `SECURITY.md`,
   `docs/guide/privacy-and-security.md`
@@ -104,10 +106,10 @@ features, and 05d shows only what fits the user's devices (`05c-choice-per-devic
 ### 06 App and icon, settings, autostart
 Parts: 06a, 06b, 06c, 06d
 
-The `deskweave-ui` binary (Slint): connecting, a map of all screens, one side for the open device, files, the
+The `deskweave-ui` binary (Slint): connecting (its pages are those of 23 now), a map of all screens, one side for the open device, files, the
 settings; the icon in the panel; starting at login. Split into 06a (what the daemon needs for it), 06b (the window),
 06c (files, clipboard and messages in it) and 06d (icon, login, pop-up). Plan: `06-window.md`. The icon in the menu bar
-of a Mac comes with 18b.
+of a Mac came with 18b.
 - Behaviour: `linux/ui-*.js`, `linux/autostart.js`, `linux/settings.js`, `linux/store.js`,
   `docs/guide/getting-started.md`
 - Tests: `traymenu.js`, `linux-autostart.js`, `modules.js`, `lazy-features.js`, `welcome.js`,
@@ -124,6 +126,10 @@ Parts: 22a, 22b, 22c, 22d
 
 "Arrived" is said only when the other computer has the file (22a, 22b), and between two Weaves files go on by themselves after a break (22c, 22d).
 Plan: `22-files-arrive.md`. It has no reference in TwinDesk.
+
+### 23 Connecting, the new walk
+Two computers connect with a number of four digits, and one of them sets up both. Phones pair by command only. Plan:
+[`23-connect.md`](23-connect.md). It has no reference in TwinDesk.
 
 ### 07 Files
 Parts: 07a, 07b, 07c, 07d
@@ -167,6 +173,8 @@ phone camera as webcam (v4l2loopback), phone mic and sound. Media runs in `deskw
 ## Screens and sound between computers
 
 ### 11 Screen sharing and remote screen
+Parts: 11a, 11b, 11c, 11d, 11e, 11f, 11f2, 11g, 11h, 11i, 11j
+
 Seeing the screen of another computer, later also using it. Processes of their own, only while somebody
 looks. The first version works in the local network only. Its plan must not rule out
 connections over the internet later: it does not take for granted that both computers are in the same
@@ -201,8 +209,8 @@ there will be no paid Apple account, so macOS warns at the first start, and the 
 - Tests: `packaging.js`, `firewall-utf8.js`, `linux-firewalld-zones.js` (all n/a, see the plan)
 
 ### 18b More packaging
-Everything else about packaging, and what the first release shows to be missing. First the icon in the menu bar
-of a Mac, see `18b-mac-icon.md`.
+Everything else about packaging, and what the first release shows to be missing. The icon in the menu bar
+of a Mac is there since 0.2.1, see `18b-mac-icon.md`.
 
 ### 18c Which computer went, and which is back
 A pop-up on Linux and Windows. Plan: [`18c-comes-and-goes.md`](18c-comes-and-goes.md).
@@ -210,8 +218,8 @@ A pop-up on Linux and Windows. Plan: [`18c-comes-and-goes.md`](18c-comes-and-goe
 ### 19 Windows
 Parts: 19a, 19b, 19c, 19d, 19e, 19f1, 19f2, 19f3, 19g1, 19g2, 19g3, 19h0, 19h1, 19h2, 19h3, 19i, 19j
 
-Windows 11, computers only: the same daemon, command and window. Windows 10 should work, but nothing tests it. Plan, written after
-tries on GitHub's Windows machines: [`19-windows.md`](19-windows.md). In this order:
+Windows 11, computers only: the same daemon, command and app. Windows 10 should work, but has no tests of its own. Plan, written after
+tries on GitHub's Windows machines: [`19-windows.md`](19-windows.md). All but 19j is done. In this order:
 - 19a: the core runs there (a named pipe as the control socket, private files, policy, network changes). 19b: CI and budgets.
 - 19c: the window. 19d: icon beside the clock, pop-ups, starting at login.
 - 19a3: a refused port 1716 no longer ends the daemon, on any system.
@@ -219,7 +227,7 @@ tries on GitHub's Windows machines: [`19-windows.md`](19-windows.md). In this or
 - 19g1 and 19g2: being driven; the switch appears when a hand at that computer takes over (19g2). 19g3: Caps Lock agrees on both computers, on any system.
 - 19h0: one core for Mac and Windows. 19h1 to 19h3: driving others; turned on only when the mouse always comes home.
 - 19i: installer, tried by CI, and in a release from 0.2.0 on. Unsigned at first, so Windows warns, and the page says so.
-- 19j: dragging files over the edge, after the first Windows release.
+- 19j: dragging files over the edge. Open.
 
 It never works over the lock screen, over the question for permission, or over programs that run as administrator, and
 nothing is built to get around that.

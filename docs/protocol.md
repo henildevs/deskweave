@@ -18,13 +18,13 @@ All packets are UTF-8 JSON objects terminated by `\n`:
 | `type` | string | Packet type (for example `kdeconnect.identity`, `kdeconnect.pair`, `kdeconnect.ping`) |
 | `body` | object | Packet-specific fields; non-object `body` is rejected |
 
-Extra top-level fields (such as future payload fields) are ignored on decode.
+Other top-level fields are ignored on decode, except the two of a payload (see "Payload transfers").
 
 ### Transport, ports, and TLS
 
 | Setting | Value |
 |---|---|
-| UDP discovery port | `1716` (IPv4 broadcast to `255.255.255.255:1716`, `SO_REUSEADDR`, `SO_REUSEPORT`, `SO_BROADCAST`) |
+| UDP discovery port | `1716` (IPv4 broadcast to `255.255.255.255:1716`, `SO_REUSEADDR`, `SO_BROADCAST`, and `SO_REUSEPORT`, which Windows does not have) |
 | TCP listener port | First free port in `1716–1764` on `0.0.0.0` |
 | TLS library | `rustls` 0.23 with the `ring` provider (TLS 1.3 and TLS 1.2) |
 | Device key / cert | ECDSA P-384, self-signed, `CN=<deviceId>, O=KDE, OU=KDE Connect`, no basic-constraints extension |
@@ -36,7 +36,8 @@ Extra top-level fields (such as future payload fields) are ignored on decode.
 ### Identity packets (`kdeconnect.identity`)
 
 Device IDs match `^[a-zA-Z0-9_-]{32,38}$` (newly generated IDs are 32 lowercase hex characters).
-Device names strip `"',;:.!?()[]<>`, truncate to 32 Unicode scalar values, and trim whitespace.
+Device names strip `"',;:.!?()[]<>`, the double quotes `U+201C` to `U+201F`, control, direction and other invisible characters,
+and every mark on a letter after its second; then they truncate to 32 Unicode scalar values, and trim whitespace.
 
 #### UDP announcement
 
@@ -57,8 +58,8 @@ Sent by the side that opened the TCP connection, before TLS.
 | `deviceId` | string | Valid device ID |
 | `deviceName` | string | Must be non-empty after sanitizing |
 | `protocolVersion` | integer | `8` (missing counts as `0`) |
-| `targetDeviceId` | string | Optional; included only when target is known |
-| `targetProtocolVersion` | integer | Optional; included only when target is known. KDE Connect on Android sends it as text (`"8"`), which is accepted too |
+| `targetDeviceId` | string | Optional; included only if the device was heard from this address. The device that is called ends a call that names another one |
+| `targetProtocolVersion` | integer | Optional; included together with `targetDeviceId`. Anything else than `8` ends the call. KDE Connect on Android sends it as text (`"8"`), which is accepted too |
 
 #### Encrypted identity
 
@@ -68,14 +69,15 @@ Sent by both sides immediately after the TLS handshake completes.
 |---|---|---|
 | `deviceId` | string | Must match certificate CN and any pre-TLS `deviceId` |
 | `deviceName` | string | Must be non-empty after sanitizing |
-| `deviceType` | string | Always `"desktop"` from Weave in this milestone |
+| `deviceType` | string | Always `"desktop"` from Weave |
 | `protocolVersion` | integer | Must match any pre-TLS `protocolVersion` |
-| `incomingCapabilities` | array of string | `["kdeconnect.ping", "deskweave.colour", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "kdeconnect.share.request", "kdeconnect.share.request.update", "deskweave.files.folder", "deskweave.files.saved", "deskweave.files.rest", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "deskweave.kvm.place", "deskweave.kvm.scaled", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "kdeconnect.notification"]` |
-| `outgoingCapabilities` | array of string | `["kdeconnect.ping", "deskweave.colour", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "kdeconnect.share.request", "deskweave.files.folder", "deskweave.files.saved", "deskweave.files.rest", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "deskweave.kvm.place", "deskweave.kvm.scaled", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "kdeconnect.notification.request", "kdeconnect.notification.reply", "kdeconnect.notification.action"]` |
+| `incomingCapabilities` | array of string | `["kdeconnect.ping", "deskweave.colour", "deskweave.number", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "kdeconnect.share.request", "kdeconnect.share.request.update", "deskweave.files.folder", "deskweave.files.saved", "deskweave.files.rest", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "deskweave.kvm.place", "deskweave.kvm.scaled", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "kdeconnect.notification"]` |
+| `outgoingCapabilities` | array of string | `["kdeconnect.ping", "deskweave.colour", "deskweave.number", "kdeconnect.clipboard", "kdeconnect.clipboard.connect", "kdeconnect.clipboard.file", "kdeconnect.share.request", "deskweave.files.folder", "deskweave.files.saved", "deskweave.files.rest", "deskweave.kvm.lane", "deskweave.kvm.return", "deskweave.kvm.pong", "deskweave.kvm.place", "deskweave.kvm.scaled", "deskweave.kvm.enter", "deskweave.kvm.leave", "deskweave.kvm.events", "deskweave.kvm.move", "deskweave.kvm.lock", "deskweave.kvm.ping", "kdeconnect.notification.request", "kdeconnect.notification.reply", "kdeconnect.notification.action"]` |
 
 #### Capability lists
 
-The lists in the table are the longest ones, with every feature. **Each device gets its own**: the
+The lists in the table are the longest ones, with every feature of a release. A build with the Cargo feature `screen` adds
+`deskweave.screen.look` and `deskweave.screen.show` at the end of both. **Each device gets its own**: the
 types of the features that it may use (plan 05c), if they are built in and the administrator's
 policy does not lock them. `kdeconnect.ping`, `deskweave.colour` and `deskweave.number` are always there, and they are all that a
 device gets which is not paired. The lists are only in the identity inside TLS, where the certificate of the peer is
@@ -83,10 +85,11 @@ known; the one before it, which anybody can read, has none.
 
 A peer reads the lists only when a link starts. So what a device may do is fixed for as long as a
 link lives: a change closes the link, and about a second later Weave announces itself to that
-device, once, to get a new one. The pause is for the Android app: a new connection within 300 ms
-replaces the old one there without loading the plugins again. If a paired device, or one whose yes waits for ours, ends its link, we do
-the same after two seconds, unless there is a new link by then: a firewall here may have stopped its
-announcement. After pairing on a link that is open,
+device to get a new one. The pause is for the Android app: a new connection within 300 ms
+replaces the old one there without loading the plugins again. If there is no new link by then, Weave calls the device after about
+2, 14, 38, 62 and 74 s more, until there is one. Each call is an announcement to it, and 0.3 s later a TCP connection of ours: a
+firewall here may have stopped its own. The same calls follow when a paired device, or one whose yes waits for ours, ends its
+link. After pairing on a link that is open,
 the lists stay the same, as a device that was just paired may do nothing yet.
 
 Lists are only a hint for the peer. Whatever it sends, a packet of a feature that it may not use is
@@ -145,7 +148,7 @@ its body is never read. All values are exactly 64 small hex characters.
 
 **Who takes part.** Only while the app has the page open (`number` with `do: open` on the control socket, for as long as
 that connection lives). A computer tells each device that it is linked with, is not paired with, and that names the number,
-its `state` when the link starts, whenever it changes, and when a pairing with it ends while the link lives: so it
+its `state` when the link starts (nothing while that is `away`), whenever it changes, and when a pairing with it ends while the link lives: so it
 also hears `away` then, as nothing was told to it while it was paired. All but `away` count as ready. A device that is ready is shown as
 such in `devices` also while the page here is closed. After "Not this one" it hears `away`, counts as not there until the
 page here closes, and is not offered again until it said `away` itself, its link ended, or the page here opened anew.
@@ -165,9 +168,9 @@ time (10 s in all), by a broken connection, or because a page was closed or the 
 ones no number is shown and none is taken until "New number"; for 10 minutes after such a stop each "New number" is good
 for one try only. The one that types counts its own wrong ones too (after its `answer` went out), for each device on its
 own: after three it says `stopped` with that one's ID and takes no `type` for it, until its page opens anew or that one goes
-from `stopped` to showing again. Only a pairing starts the counts anew, and for the one that types also a new link of that device; closing the
+from `stopped` to another state than `away`. Only a pairing starts the counts anew, and for the one that types also a new link of that device; closing the
 page does not. A `try` that crosses one of ours to the same device ends both as `busy`. `busy` and `closed` are told to the
-person only while our `try` has had no answer yet; after our proof any end counts, and is told as `wrong`.
+person only while our `try` has had no answer yet; after our proof any end counts, and these two are told as `wrong`.
 
 **When a pairing ends while the link lives** (it is unpaired, its saving fails, or one that believes alone hears `pair: false`),
 both take part in the number again at once, on the same link. What a paired device told about its page is kept meanwhile.
@@ -342,9 +345,9 @@ A packet carrying a payload adds two top-level fields next to `id`, `type`, and 
 | TLS roles | **Sender is TLS server** (`startServerEncryption()` in `compositeuploadjob.cpp`); **receiver is TLS client** (`connectToHostEncrypted()` in `landevicelink.cpp`) |
 | Peer authentication | Both sides require mutual TLS with the paired certificate (`VerifyPeer` in `lanlinkprovider.cpp`). Weave additionally verifies handshake signatures via `ring` and requires the payload certificate to match the **control link's certificate byte for byte**. |
 | Source IP check | Weave accepts only a connection from the control link's peer IP (connections from other IPs are closed and logged at `debug`). If the link is replaced while a file or folder waits to be fetched, the address of the new link counts, too. The certificate is checked in any case. |
-| Size handling | Sender writes exactly `payloadSize` bytes, flushes, shuts down, and closes the listener. Receiver refuses missing, zero, negative, or oversized `payloadSize` before connecting; errors if the stream ends short; stops reading at `payloadSize` and closes if extra bytes are sent. |
+| Size handling | Sender writes exactly `payloadSize` bytes, flushes, shuts down, and closes the listener. The receiver of a clipboard image or an icon refuses missing, zero, negative, or oversized `payloadSize` before connecting; errors if the stream ends short; stops reading at `payloadSize` and closes if extra bytes are sent. Files have rules of their own, see "Share packets". |
 | Timeouts | `30 s` waiting for receiver to connect (confirmed in `CompositeUploadJob`, `m_timeout.setInterval(30000)`); `5 s` TCP connect and TLS handshake; `30 s` overall read/write limit for a clipboard image, `30 s` of silence for a file. |
-| Concurrency | At most `4` open clipboard images per daemon; a fifth is refused at `debug`. Fetching: one image per device, and a new one ends the fetch of the last. Files: one at a time per device. |
+| Concurrency | At most `4` open clipboard images per daemon; a fifth waits for a place, unless something newer is copied. Fetching: one image per device, and a new one ends the fetch of the last. Files: one at a time per device. |
 
 ### Clipboard packets
 
@@ -509,7 +512,7 @@ After an answer without "go on" the sender closes the connection. The receiver w
 
 - **Nothing more comes:** if the job ends at the sender for another reason, it sends an empty packet `deskweave.files.rest`. Then the last job is over for the receiver, as
   if it was stopped there.
-- Weave asks for 24 hours after a break, at most once in 2 s, and more and more rarely, up to once a minute, while the link is there but nobody answers. It gives up after 10 breaks in a row without one more file that arrived. A file whose size or time has changed since
+- Weave asks for 24 hours after a break, at most once in 2 s, and more and more rarely, up to once a minute, while the link is there but nobody answers. It goes on after 10 breaks in a row without one more file that arrived, and gives up at the eleventh. A file whose size or time has changed since
   it was chosen, or a folder with other sums, is not sent any more.
 - Later files for the same device wait behind such a job: the receiver remembers only the last one, so a later one would take its place.
 - **What the receiver remembers** is one job for each device: the last one of which a file came. What a packet gets depends on that:
@@ -631,7 +634,7 @@ plain text that they are.
 - **Icons** (a payload: PNG, at most 256 KiB, 1 to 1024 pixels wide and high) are fetched at once,
   also for a silent notification, with at most 4 connections for each device. `payloadHash` (at most
   64 bytes) says whether we have it already. An icon that is not here after 3 s is given up.
-- An icon that we do not want, on a Mac all of them: we connect and close, because a phone otherwise
+- An icon that we do not want, on a Mac and on Windows all of them: we connect and close, because a phone otherwise
   waits with an open port. This is done only for ports in the payload range.
 - `silent` `true`: nothing pops up. It only changes a pop-up that is on screen, and not on GNOME.
 
@@ -642,7 +645,7 @@ Only to devices that list the type.
 | Packet | Body | When |
 |---|---|---|
 | `kdeconnect.notification.request` | `{"request": true}` | a link begins with a device that may use `notifications-receive`: the phone answers with everything it shows. Phones are asked again 5 s later |
-| `kdeconnect.notification.request` | `{"request": false}` | Weave stops. The app ignores it today |
+| `kdeconnect.notification.request` | `{"request": false}` | Weave stops, or no device may use `notifications-receive` any more. The app ignores it today |
 | `kdeconnect.notification.request` | `{"cancel": "<id>"}` | the user dismissed a clearable one |
 | `kdeconnect.notification.action` | `{"key": "<id>", "action": "<label>"}` | the user pressed a button. The label is sent exactly as it came, and is the one that the user last saw |
 | `kdeconnect.notification.reply` | `{"requestReplyId": "<id>", "message": "<text>"}` | the user replied, with at most 5 000 characters. Each reply ID works once |
@@ -688,6 +691,7 @@ programs exchange it by UDP, and here they only learn of each other. Only with t
 | Limit | Value |
 |---|---|
 | Until `asking` or `no` | `5 s` |
+| From `asking` to `yes` or `no`, where one looks | `50 s`, then `silent` |
 | Until the app shows the question | `10 s`, then `no_sign` |
 | The question | `30 s`, then `no_answer` |
 | Until the program names its key | `5 s` |
@@ -729,7 +733,7 @@ mean `broken`, and so does a number that the other end does not know: an older W
 |---|---|
 | One call, and all of them | `3 s`, `10 s` |
 | Calls at the same time | `8` from the address of the other computer, `8` from all others |
-| At rest | a PING of QUIC after `2 s` |
+| At rest | a PING of QUIC after `1 s` |
 | Silence | after `5 s` to `7 s` the picture counts as old, after `10 s` the session ends |
 | Parts at the same time | `32` |
 | Pictures that are not drawn | `2` |
@@ -751,7 +755,7 @@ mean `broken`, and so does a number that the other end does not know: an older W
 | Pairing request timeout | `30 s`; then `120 s` for our own yes, if we asked. A new link does not start it again |
 | Max pairing clock skew | `1 800 s` (30 minutes) |
 | A try of the number | `10 s` in all; a line of `deskweave.number.*` at most `512` bytes; three wrong ones stop it, then one for each "New number" for `10 min` |
-| Per-key rate limit (UDP IP, TCP IP, device ID) | 1 per `500 ms`, max `1 024` tracked keys. If two devices call each other in that time, the call from the lower device ID stays. After a call that failed, the device may call at once, and it is called once more after `1.1 s` (`2.2 s` if the caller has the lower ID; Android refuses a second call within `1 s`) if it has not |
+| Per-key rate limit (UDP IP, TCP IP, device ID) | 1 per `500 ms`, max `1 024` tracked keys. If two devices call each other in that time, the one stays that says whom it is for (`targetDeviceId`); if both or none do, the one from the lower device ID. After a call that failed, the device may call at once, and it is called once more after `1.1 s` (`2.2 s` if the caller has the lower ID; Android refuses a second call within `1 s`) if it has not |
 | Pairing failure lockout | `5` failures per IP in `10 min` (refused, run out, taken back, or gone with the link), max `1 024` tracked IPs |
 | Max simultaneous unpaired links | `42` |
 
@@ -783,6 +787,7 @@ Announcements are sent at startup, on `deskweave refresh`, and after a network c
 If the system refuses UDP port `1716`, because another program holds it for itself, the daemon announces from any free port
 and does not hear the announcements of others. `status` then has `"udp_blocked": true`. The next start tries again.
 Without mDNS, others find such a computer only when it announces itself: at its start, after a change of the network, or with `refresh`.
+A paired device without a link is also called alone, see "Who calls whom" in `docs/architecture.md`.
 
 ### mDNS (`_kdeconnect._udp.local`)
 
@@ -810,11 +815,12 @@ the first private or link-local one of the peer, else the sender's.
 ### Network changes
 
 No polling is used. Linux watches `NETLINK_ROUTE` (`RTMGRP_LINK | RTMGRP_IPV4_IFADDR |
-RTMGRP_IPV4_ROUTE`) and macOS watches `PF_ROUTE`, both via `tokio::io::unix::AsyncFd`. After
-an event, the daemon waits until 2 s pass with no further events (each event resets the 2 s
-timer; no timer exists while idle). If the set of `(ip, broadcast)` adapter pairs changed, it
-re-announces on UDP, rejoins multicast on new adapters, and repeats mDNS startup announce and
-browse.
+RTMGRP_IPV4_ROUTE`) and macOS watches `PF_ROUTE`, both via `tokio::io::unix::AsyncFd`. Windows calls the daemon at a
+change of an address, and when it wakes up. After
+an event, the daemon waits until 1 s passes with no further events (each event resets the 1 s
+timer; no timer exists while idle), and at least 3 s after its last look. If the set of `(ip, broadcast)` adapter pairs changed, or
+Windows woke up, it re-announces on UDP, rejoins multicast on new adapters, and repeats mDNS startup announce and
+browse. What happens to the links stands in section 5 of `docs/architecture.md`.
 
 ## Mouse and keyboard (`deskweave.kvm.*` and input lane)
 
@@ -913,6 +919,7 @@ first with `return`. A computer that drives another one ignores `enter`.
 For one second after somebody used the mouse or the emergency keys here to take control back, `enter` is answered with
 `return`. The computer that lost it waits twice as long each time that this happens again within 10 s after its last wait, less than 2 s after
 it came in: 2 s, 4 s and so on, at most 30 s. After the first second the `return` has the `why` `not_now`. The wait is forgotten when the pointer goes from here to that computer.
+With the Cargo feature `screen`, every `enter` hears `not_now`, too, while somebody here is asked who may see the screen.
 
 **Why not.** A computer with Windows cannot be driven at times. Then it ends the session with `return`, and answers each `enter` with
 it, as long as that lasts. `why` is one of these words, and for any other the sender says only that it does not work right now:
@@ -920,8 +927,11 @@ it, as long as that lasts. `why` is one of these words, and for any other the se
 - `locked`: it is locked, or asks for permission.
 - `remote`: somebody uses it through a remote desktop.
 
-A computer with GNOME or KDE also says `locked`, when the desktop has ended the control because of a lock. After that, and when the
-portal has gone, the next `enter` opens it again: `lane` comes when the desktop is ready, or `return` after 500 ms.
+On Windows and on Wayland `why` can also be `hangs`: for 5 s the desktop, or a program there that listens to the mouse or the keyboard,
+took nothing of what came. It has no sentence of its own at the sender.
+
+A computer with GNOME or KDE also answers an `enter` with `locked`, while the lock lasts for which the desktop has ended the control. The end itself has no `why`. After that, and when the
+portal has gone, the next `enter` opens it again: `lane` comes when the desktop is ready, or `return` with `not_now` after 500 ms.
 
 Pressed keys and buttons are released on `leave`, a new `enter`, link loss, unpairing, receiving
 turned off, daemon shutdown, or after `3 s` in which the sender sent nothing at all. Any
@@ -996,7 +1006,7 @@ The receiver:
   dropped: their TLS copy comes;
 - skips missing events only when TLS delivers a later one. TLS keeps the order, so the missing
   ones were never sent. A lost lane datagram never costs a key release;
-- limits one scroll event to 100 clicks, ignores totals beyond `1e9` pixels, and ignores a
+- limits one scroll event to 100 clicks, ignores totals beyond `1e9` pixels and codes above `0x2ff`, and ignores a
   `deskweave.kvm.events` packet with more than 256 events.
 
 The sender:
