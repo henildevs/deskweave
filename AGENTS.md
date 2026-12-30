@@ -65,9 +65,9 @@ library also `tests/deps.rs`, and if it costs memory or time at rest, the budget
   pass. If a budget cannot be met, report the measured number under **Different from the plan**.
 - `cargo fmt --all`, `cargo clippy --all-targets -- -D warnings` and `cargo test` must pass locally
   and in CI. No `#[allow(...)]` without a comment saying why.
-- The window is always a command of its own: the same with `-p deskweave-ui`. Never `--workspace`:
+- The window is always a command of its own: the same with `-p deskweave-ui -p deskweave-cloth`. Never `--workspace`:
   built together, the daemon would get libraries of the window and grow. Its tests draw much, so add
-  `--profile drawn` to `cargo test`: they need 40 % of the time.
+  `--profile drawn` to `cargo test`: they need 40 % of the time. The program for the screen is one more: `-p deskweave-media`.
 - Every `.rs` file starts with `// SPDX-License-Identifier: GPL-3.0-only`.
 - No `unwrap()` outside tests. Use `expect("<why this cannot fail>")` only for true invariants.
 - No `unsafe` unless the plan allows it. Every `unsafe` block gets a `// SAFETY:` comment.
@@ -76,7 +76,7 @@ library also `tests/deps.rs`, and if it costs memory or time at rest, the budget
 - Files holding keys or trust data are created with mode `0600`, their folders `0700`.
 - Tests use only loopback networking and temporary folders. No real hardware, no internet, no
   sleeping longer than the plan allows.
-- Features are off by default; only `mdns` and `icon` are on from the start. A feature that is off starts no task, opens no socket and loads
+- Features are off by default; only `mdns`, `icon` and `arrivals` are on from the start. A feature that is off starts no task, opens no socket and loads
   no heavy library.
 - Every feature has one row in `crates/deskweave/src/features.rs`, a Cargo feature, and is allowed by
   the user for each paired device; the policy file can lock it off (plans 05 and 05c). Its packet

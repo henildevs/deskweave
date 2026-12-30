@@ -26,7 +26,8 @@ The architect fixes the plan before an implementer starts.
 
 The PR is marked ready only when all of the following hold:
 - `cargo fmt`, `clippy -D warnings`, `cargo test` and `scripts/budget.sh` pass locally, and the same for
-  the window with `-p deskweave-ui` (tests with `--profile drawn`), never both in one command (`--workspace`);
+  the window with `-p deskweave-ui -p deskweave-cloth` (tests with `--profile drawn`) and for the program for the screen with `-p deskweave-media`,
+  never all in one command (`--workspace`);
 - the CI job `all-checks` is green; it needs every job that runs on a pull request. A skipped job
   already passed with exactly the same files (`scripts/ci_plan.py`);
 - the PR body is complete, as in `.github/pull_request_template.md`: every item of "Done when" in the plan, what was **not** tried, and the numbers of the
@@ -97,7 +98,7 @@ dimension:
 | Correctness | does the code do what the plan says, on every platform path; error paths, cancellation, races, every "release on exit" path. **And: is it simple?** Is there already a function for this? Is a fact now written in two places? Which lines can go? Does it follow the patterns in `AGENTS.md`? |
 | Security | trust boundaries: certificate pinning, signature checks, size and rate limits, input from the network, secrets or clipboard or key data in logs, file permissions |
 | Tests | the list of cases from TwinDesk is complete and true; each test would fail if its feature broke. **Mutation check:** break each security or safety check by hand, run the tests, and expect a failure |
-| Lightness | new dependencies (`cargo tree` diff, features), threads, timers, polling, binary size, RSS, idle CPU, against `docs/architecture.md` section 5 |
+| Lightness | new dependencies (`cargo tree` diff, features), threads, timers, polling, binary size, RSS, idle CPU, against `docs/architecture.md` sections 5 and 9 |
 
 A finding states: file and line, what is wrong, and a concrete case where it fails.
 
@@ -136,7 +137,7 @@ their own PR.
 **After the merge** `main` repeats nothing: its files have just passed in the pull request. Only when the
 stored builds became old (libraries, the version of Rust, `ci.yml`) do all jobs run there, because pull
 requests load those builds from `main`. Meanwhile `stored-builds.yml` deletes the old ones, because GitHub keeps
-only 10 GB and else throws out some that are needed. The full run has everything that a pull request left out. Only it also has Apple silicon, the icon on macOS 15, the
+only 10 GB and else throws out some that are needed. The full run has everything that a pull request left out. Only it also has Apple silicon, Windows on ARM, the icon on macOS 15, the
 newest GNOME and sway (`gnome-newest` and `sway-newest`), and real lock screens: that of GNOME, and eight of X11 (`x11-lockers`). A pull
 request has GNOME 46, sway 1.9 and the newest KDE. These three run there, too, when their own scripts, `ci.yml` or the code for just these desktops have changed, or when they have not run for a week. It is started by hand for each new state of `main`, in a fork, so that it takes no machine
 away from a pull request:
