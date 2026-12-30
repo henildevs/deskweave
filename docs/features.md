@@ -527,7 +527,9 @@ unless you [allowed that](#dragging-files-over-the-edge). The pointer may cross 
 that is allowed `be-controlled` must be connected: without it, what you let go at the edge can hang on the pointer until the
 next click. On sway, labwc, KDE Plasma 5 and the like the pointer does not cross while a mouse button is held.
 
-On sway, labwc and the like you can click, scroll and drag at an edge that leads to another computer, as at any other. On KDE Plasma
+On sway, labwc and the like you can click, scroll and drag at an edge that leads to another computer, as at any other. On Hyprland
+a click there counts when you let go, for what lies there then, and what you drag from there comes in one jump. The wheel does nothing there while a button is held.
+A launcher that was open when the pointer left gets your keys again when the mouse is over it. Tried on 0.57.2 in a test without a real screen. On KDE Plasma
 5.27 the first click there only opens the edge for half a second, and the next one arrives. The pointer
 also goes over while a program covers the whole screen, unless it is a lock screen that uses the desktop's own lock. If a screen
 is plugged in on sway while the pointer is away, it comes home, but sway gives the keys to the new, empty workspace until you click.

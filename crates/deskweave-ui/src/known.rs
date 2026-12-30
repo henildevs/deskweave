@@ -163,12 +163,14 @@ impl Desk {
             Some(Away::Silent) => Some(bar(format!("{}.", w::SILENT), w::TRY_AGAIN, "start")),
             Some(Away::Old) => Some(bar(w::OTHER_VERSION.into(), w::START_AGAIN, "restart")),
             None if self.bar.is_some() => self.bar.clone(),
+            // To start again would break it off, and its page has other buttons. It is said after that.
+            None if self.connects() => None,
             // First of all these: the daemon may be the new one.
             None if self.updated => Some(bar(w::UPDATED.into(), "", "")),
             None if version.is_string() && version != env!("CARGO_PKG_VERSION") => {
                 Some(bar(w::OTHER_VERSION.into(), w::START_AGAIN, "restart"))
             }
-            None if !is_pairing && self.all["status"]["settings_unread"].is_string() => {
+            None if self.all["status"]["settings_unread"].is_string() => {
                 let file = answers::text(&self.all["status"]["settings_unread"]);
                 let text = format!("{} {file}", w::SETTINGS_UNREAD);
                 Some(bar(text, w::START_AGAIN, "restart"))
@@ -259,11 +261,72 @@ mod tests {
         desk.all["status"]["settings_unread"] = json!("/home/ann/config.json");
         let bar = desk.known().bar.expect("a line");
         assert!(bar.text.ends_with(": /home/ann/config.json") && bar.press.of == "restart");
-        desk.open = Open::Pair(Step::Open);
-        assert!(
-            desk.known().bar.is_none(),
-            "not in the middle of connecting"
-        );
+    }
+
+    /// All pages where nothing goes on say it, so also the first one, which comes by itself while nobody is connected. Only
+    /// the way back stays beside it. From the number on it waits, but what has gone wrong is said.
+    #[test]
+    fn to_start_again_breaks_no_connecting_off() {
+        for (status, says) in [
+            (json!({ "version": "0.0.9" }), w::OTHER_VERSION),
+            (json!({ "settings_unread": "/a" }), w::SETTINGS_UNREAD),
+        ] {
+            // Another one is connected.
+            let mut desk = desk(Step::Open, json!({ "id": "c", "paired": true }));
+            desk.all["status"] = status;
+            let mut check = |step, is_said| {
+                desk.open = Open::Pair(step);
+                let show = |desk: &Desk| view(&desk.known(), &desk.open).scene;
+                let scene = show(&desk);
+                assert_eq!(scene.text.starts_with(says), is_said, "{step:?}");
+                let own = deskweave_ui::walk::scene(&desk.known(), step).presses;
+                if is_said {
+                    let back = own.iter().filter(|press| press.text == w::walk::BACK);
+                    let back = back.map(|press| press.of.to_string());
+                    let all: Vec<_> = std::iter::once("restart".to_owned()).chain(back).collect();
+                    let there = scene.presses.iter().map(|press| press.of.to_string());
+                    assert_eq!(there.collect::<Vec<_>>(), all, "{step:?}");
+                    assert_eq!(
+                        all.len(),
+                        1 + usize::from(step != Step::Unfinished),
+                        "{step:?}"
+                    );
+                } else {
+                    assert!(scene.presses == own, "{step:?}");
+                }
+                // The app itself was replaced. That waits just as long.
+                desk.updated = true;
+                assert_eq!(show(&desk).text == w::UPDATED, is_said, "{step:?}");
+                desk.bar = Some(bar(w::NOT_COPIED.into(), "", ""));
+                assert_eq!(show(&desk).text, w::NOT_COPIED, "{step:?}");
+                (desk.updated, desk.bar) = (false, None);
+            };
+            for step in [
+                Step::Open,
+                Step::Nothing,
+                Step::Address,
+                Step::Offline,
+                Step::Gone,
+                Step::Unfinished,
+            ] {
+                check(step, true);
+            }
+            for step in [
+                Step::Seen,
+                Step::Many,
+                Step::Code,
+                Step::Share,
+                Step::Allow,
+                Step::Stands,
+                Step::Desktop,
+                Step::Go,
+                Step::Over,
+                Step::Back,
+                Step::Unheard,
+            ] {
+                check(step, false);
+            }
+        }
     }
 
     #[test]
@@ -273,6 +336,10 @@ mod tests {
         desk.all["settings"] = json!({ "name": "desk", "newName": "Studio" });
         let bar = desk.known().bar.expect("a line");
         assert_eq!((&*bar.text, &*bar.press.of), (w::NEW_NAME, "restart"));
+        // That is no reason to start again before the first one is connected.
+        desk.open = Open::Pair(Step::Open);
+        assert!(desk.known().bar.is_none());
+        desk.open = Open::Settings;
         desk.all["files"] = json!({ "transfers": [{ "direction": "in", "state": "running" }] });
         let bar = desk.known().bar.expect("a line");
         assert!(

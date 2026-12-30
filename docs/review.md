@@ -138,8 +138,8 @@ their own PR.
 stored builds became old (libraries, the version of Rust, `ci.yml`) do all jobs run there, because pull
 requests load those builds from `main`. Meanwhile `stored-builds.yml` deletes the old ones, because GitHub keeps
 only 10 GB and else throws out some that are needed. The full run has everything that a pull request left out. Only it also has Apple silicon, Windows on ARM, the icon on macOS 15, the
-newest GNOME and sway (`gnome-newest` and `sway-newest`), and real lock screens: that of GNOME, and eight of X11 (`x11-lockers`). A pull
-request has GNOME 46, sway 1.9 and the newest KDE. These three run there, too, when their own scripts, `ci.yml` or the code for just these desktops have changed, or when they have not run for a week. It is started by hand for each new state of `main`, in a fork, so that it takes no machine
+newest GNOME, sway and Hyprland (`gnome-newest`, `sway-newest` and `hyprland-newest`), and real lock screens: that of GNOME, and eight of X11 (`x11-lockers`). A pull
+request has GNOME 46, sway 1.9 and the newest KDE. These four run there, too, when their own scripts, `ci.yml` or the code for just these desktops have changed, or when they have not run for a week. It is started by hand for each new state of `main`, in a fork, so that it takes no machine
 away from a pull request:
 
 ```sh

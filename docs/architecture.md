@@ -506,6 +506,9 @@ holds changed copies of other people's packages, each with its licence and the r
   **If Weave hangs meanwhile, the system ends it after 30 s** (`alarm`), as these desktops have no keys that end this. It writes no line about it, and nothing starts it again but the person or the next login. One that somebody has stopped (`SIGSTOP`) is ended only when it goes on.
   - Where another program has the keyboard for itself, such as an open menu, sway from 1.10 on does not give it to us. The pointer comes back after a second, and the app says why.
   - sway 1.9 does not let a strip hold the pointer. So the strip grows over its screen, and the pointer moves on it, unseen: it comes home where it has got to meanwhile. It is home as soon as it gets to a second screen, or to a strip at another edge.
+  - What is done at the edge without a push is for the program under the strip. The strip lets the pointer through for a moment, and we give the click or the wheel on. Hyprland does not look again under a
+    pointer that rests, so there it would come back to the strip. Weave asks after the first one whether the pointer has left, and from then on takes the strips away for it. As a held button would be lost with its
+    strip, all of it is given on when the last button is up. If the screen locks meanwhile, the lock screen gets that click.
   - At a lock sway takes back everything itself. labwc 0.7 and 0.8 first say that the strip is not shown any more, and that counts. labwc 0.20 says nothing until the lock screen has its first picture,
     some milliseconds later.
   - Where a key has to be held to cross, a push without it takes the keyboard for some hundredths of a second. A key typed just then gets lost.
