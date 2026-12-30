@@ -191,6 +191,40 @@ async fn a_hidden_view_gets_nothing() {
     assert!((29..33).contains(&took.as_secs()), "{took:?}");
 }
 
+/// Also while nobody can see the view, the desktop is heard: here it tells that the display is gone.
+#[tokio::test]
+async fn a_display_that_goes_while_the_view_is_hidden_ends_it() {
+    struct Goes(Busy, Instant);
+    impl Source for Goes {
+        fn wait(&mut self, limit: Option<Duration>) -> Result<Option<New>, End> {
+            self.0.wait(limit)
+        }
+
+        fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
+            self.0.grab()
+        }
+
+        fn heed(&mut self) -> Result<(), End> {
+            let is_there = self.1.elapsed() < Duration::from_secs(2);
+            is_there.then_some(()).ok_or(End::DisplayGone)
+        }
+    }
+    static OTHER: AtomicU32 = AtomicU32::new(0);
+    let begin = Instant::now();
+    let goes = |_: Begin| -> Result<Box<dyn Source>, End> {
+        Ok(Box::new(Goes(
+            Busy([0; 64 * 64 * 4], &OTHER),
+            Instant::now(),
+        )))
+    };
+    let view = async |mut stream: SendStream, connection: Connection| {
+        let _ = stream.write_all(&FromView::Seen(false).write()).await;
+        let _ = connection.closed().await;
+    };
+    assert_eq!(against(goes, view).await, End::DisplayGone);
+    assert!(begin.elapsed() < Duration::from_secs(8));
+}
+
 /// A screen that cannot be taken ends it with its own reason, and the other side hears that one.
 #[tokio::test]
 async fn the_reason_of_the_screen_goes_to_both() {
@@ -203,6 +237,39 @@ async fn the_reason_of_the_screen_goes_to_both() {
     let end = against(|_| Err(End::NothingToShow), view).await;
     assert_eq!(end, End::NothingToShow);
     assert_eq!(heard.get(), Some(End::NothingToShow));
+}
+
+/// The view was let in, and that it can be seen is still on its way.
+#[tokio::test]
+async fn a_stop_before_the_first_word_of_the_view_is_told() {
+    let socket = UdpSocket::bind("127.0.0.1:0").expect("a socket");
+    let (mine, other) = (Mine::new().expect("a key"), Mine::new().expect("a key"));
+    // It lets the call in, but never says a word. So the stop comes before that, however slow the machine is.
+    let crypto = other.to_answer(mine.public().to_vec()).expect("a config");
+    let config = quinn::ServerConfig::with_crypto(Arc::new(crypto));
+    let at = ([127, 0, 0, 1], 0).into();
+    let endpoint = quinn::Endpoint::server(config, at).expect("a socket");
+    let peer = Peer {
+        address: endpoint.local_addr().expect("an address"),
+        key: other.public().to_vec(),
+    };
+    let (order, orders) = unbounded_channel();
+    order.send(Ok(peer)).expect("it listens");
+    let line = tempfile::tempfile().expect("a file");
+    let mouth = Box::leak(Box::new(Mouth::to(line)));
+    let session = session(socket, mine, orders, mouth, |_, _| Err(End::Broken));
+    let view = async {
+        let incoming = endpoint.accept().await.expect("a call");
+        let connection = incoming.await.expect("the right key");
+        order.send(Err(End::Stopped)).expect("it listens");
+        timeout(Duration::from_secs(2), connection.closed()).await
+    };
+    let (end, heard) = tokio::join!(session, view);
+    assert_eq!(end, End::Stopped);
+    let Ok(quinn::ConnectionError::ApplicationClosed(said)) = heard else {
+        panic!("{heard:?}");
+    };
+    assert_eq!(End::from_show(said.error_code.into()), End::Stopped);
 }
 
 /// Each picture has another size, and then nothing changes any more. A new size may only come now and then, but the last
@@ -444,13 +511,14 @@ fn a_hidden_view_does_not_make_the_way_slow() {
         }),
         changed: Condvar::new(),
     };
+    let mut source = Busy([0; 64 * 64 * 4], &TAKEN);
     let hear = |after, said| {
         thread::sleep(Duration::from_millis(after));
         assert!(shared.hear(said, takes(100_000)).is_ok());
     };
     thread::scope(|scope| {
         scope.spawn(|| hear(300, FromView::Seen(true)));
-        let (_, held) = shared.room(true);
+        let (_, held) = shared.room(true, &mut source).expect("it goes on");
         assert!(shared.lock().seen, "it waited for the view");
         assert!(
             held < Duration::from_millis(100),
@@ -466,7 +534,7 @@ fn a_hidden_view_does_not_make_the_way_slow() {
             hear(300, FromView::Got(1));
             hear(0, FromView::Drawn(1));
         });
-        let (_, held) = shared.room(true);
+        let (_, held) = shared.room(true, &mut source).expect("it goes on");
         assert!(held > Duration::from_millis(100), "{held:?} of the way");
     });
 }
@@ -490,6 +558,105 @@ fn with_each_word_of_the_view_it_asks_what_the_network_takes_now() {
 }
 
 const SIDE: u16 = 512;
+
+/// What the desktop needs to tell its news is not the way.
+#[test]
+fn the_time_of_the_desktop_does_not_hold_up() {
+    const LONG: Duration = Duration::from_millis(100);
+    struct Slow(&'static Shared);
+    impl Source for Slow {
+        fn wait(&mut self, _: Option<Duration>) -> Result<Option<New>, End> {
+            Ok(None)
+        }
+
+        fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
+            Err(End::DisplayGone)
+        }
+
+        fn heed(&mut self) -> Result<(), End> {
+            thread::sleep(LONG);
+            // Now the way is empty, so there is room, however late it is.
+            assert!(self.0.lock().pace.got(Instant::now(), 1).is_ok());
+            Ok(())
+        }
+    }
+    let begin = Instant::now();
+    let shared: &'static Shared = Box::leak(Box::new(Shared {
+        now: Mutex::new(Now {
+            pace: Pace::new(begin, takes(10_000)),
+            seen: true,
+            first: None,
+        }),
+        changed: Condvar::new(),
+    }));
+    shared.lock().pace.sent(begin, 1, 1, 20_000, false);
+    let (_, held) = shared.room(false, &mut Slow(shared)).expect("room");
+    assert!(held >= HEED, "{held:?}");
+    assert!(begin.elapsed() - held >= LONG, "{held:?}");
+}
+
+/// Not only what it takes in the beginning.
+#[tokio::test]
+async fn what_the_network_takes_comes_from_the_connection() {
+    let free = || UdpSocket::bind("127.0.0.1:0").expect("a socket");
+    let (socket, theirs) = (free(), free());
+    let (mine, other) = (Mine::new().expect("a key"), Mine::new().expect("a key"));
+    let peer = |socket: &UdpSocket, key: &Mine| Peer {
+        address: socket.local_addr().expect("an address"),
+        key: key.public().to_vec(),
+    };
+    let (to_view, to_show) = (peer(&theirs, &other), peer(&socket, &mine));
+    let (called, answered) = tokio::join!(
+        call(socket, &mine, to_view, std::future::pending()),
+        answer(theirs, &other, to_show, true)
+    );
+    let (way, mut said, _) = called.expect("the right key");
+    let (view, mut says) = answered.expect("the right key");
+    let first = network(&way.connection);
+    let shared = Shared {
+        now: Mutex::new(Now {
+            pace: Pace::new(Instant::now(), first),
+            seen: true,
+            first: None,
+        }),
+        changed: Condvar::new(),
+    };
+    let sends = async {
+        let mut stream = way.connection.open_uni().await.expect("it is open");
+        stream
+            .write_all(&vec![0; 1024 * 1024])
+            .await
+            .expect("it is open");
+        stream.finish().expect("it is open");
+        std::future::pending::<()>().await;
+    };
+    let takes = async {
+        let mut stream = view.connection.accept_uni().await.expect("it is open");
+        while (stream.read_chunk(1024 * 1024, true).await).is_ok_and(|all| all.is_some()) {}
+    };
+    let speaks = async {
+        loop {
+            says.write_all(&FromView::Seen(true).write())
+                .await
+                .expect("it is open");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            let (heard, is) = (
+                shared.lock().pace.network.takes,
+                network(&way.connection).takes,
+            );
+            if heard == is && heard != first.takes {
+                break;
+            }
+        }
+    };
+    tokio::select! {
+        end = hear(&way.connection, &mut said, true, &shared) => panic!("{end:?}"),
+        () = sends => {}
+        ((), done) = async { tokio::join!(takes, timeout(Duration::from_secs(10), speaks)) } => {
+            done.expect("it says what it takes now");
+        }
+    }
+}
 
 /// Large pictures that nothing makes smaller.
 struct Large {

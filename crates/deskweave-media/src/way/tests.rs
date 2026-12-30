@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::future::pending;
+
 use super::*;
 
 fn at(ip: &str) -> UdpSocket {
@@ -52,7 +54,7 @@ async fn calls_that_do_not_go_on_keep_nobody_out() {
     let both = async {
         let right = async {
             sleep(Duration::from_secs(1)).await;
-            call(one, &seen, to_looks).await
+            call(one, &seen, to_looks, pending()).await
         };
         let (called, answered) = tokio::join!(right, answer(other, &looks, to_seen, true));
         (called.err(), answered.err())
@@ -77,7 +79,7 @@ async fn two() -> (Way, Way, Peer, Mine) {
     let (to_looks, to_seen) = (peer(&other, &looks), peer(&one, &seen));
     let again = peer(&other, &looks);
     let (called, answered) = tokio::join!(
-        call(one, &seen, to_looks),
+        call(one, &seen, to_looks, pending()),
         answer(other, &looks, to_seen, true)
     );
     let (called, answered) = (called.expect("the key"), answered.expect("the key"));
@@ -87,7 +89,7 @@ async fn two() -> (Way, Way, Peer, Mine) {
 #[tokio::test]
 async fn nobody_comes_in_after_the_first() {
     let (_called, answered, to_looks, seen) = two().await;
-    let more = call(at("127.0.0.1"), &seen, to_looks);
+    let more = call(at("127.0.0.1"), &seen, to_looks, pending());
     let somebody = tokio::select! {
         _ = more => panic!("it has 10 s"),
         somebody = timeout(Duration::from_secs(1), answered.endpoint.accept()) => somebody,
@@ -138,10 +140,34 @@ async fn a_goodbye_in_place_of_the_first_word_counts() {
         std::future::pending().await
     };
     tokio::select! {
-        called = timeout(ONE_CALL, call(one, &seen, to_looks)) => {
+        called = timeout(ONE_CALL, call(one, &seen, to_looks, pending())) => {
             assert_eq!(called.expect("at once").err(), Some(End::Closed));
         }
         () = view => {}
+    }
+}
+
+/// If the first word gets lost, the call is over for both at the same time. The view does not have to wait for its own limit.
+#[tokio::test]
+async fn a_call_without_a_first_word_is_over_for_the_view_too() {
+    let (seen, looks) = (Mine::new().expect("a key"), Mine::new().expect("a key"));
+    let (one, other) = (at("127.0.0.1"), at("127.0.0.1"));
+    let to_looks = peer(&other, &looks);
+    let crypto = looks.to_answer(seen.public().to_vec()).expect("a config");
+    let config = ServerConfig::with_crypto(Arc::new(crypto));
+    let endpoint = open(other, Some(config)).expect("a socket");
+    let view = async {
+        let incoming = endpoint.accept().await.expect("a call");
+        let connection = incoming.await.expect("the right key");
+        // It lets in no other one.
+        timeout(ONE_CALL * 2, connection.closed()).await
+    };
+    tokio::select! {
+        _ = call(one, &seen, to_looks, pending()) => panic!("it goes on calling"),
+        heard = view => {
+            let heard = heard.expect("it hears the end");
+            assert!(matches!(heard, ConnectionError::ApplicationClosed(_)), "{heard:?}");
+        }
     }
 }
 

@@ -10,10 +10,14 @@ mod fit;
 #[cfg(target_os = "linux")]
 mod pointers;
 
+#[cfg(target_os = "linux")]
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::Arc;
+#[cfg(target_os = "linux")]
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use deskweave_core::screen_line::FromMedia;
@@ -89,6 +93,8 @@ fn run(view: &mut View) -> Result<(), End> {
     let mut app = App::new(face, view.says.clone(), view.mouth);
     app.title = format!("{name} - {}", deskweave_core::name!());
     app.scene.is_dark = view.dark;
+    #[cfg(target_os = "linux")]
+    hear_of_a_sudden_end(&view.says, view.mouth);
     let _ = events.run_app(&mut app);
     // It never ends by itself.
     leave(
@@ -101,10 +107,37 @@ fn run(view: &mut View) -> Result<(), End> {
 /// The other end should hear of it, and with that the program ends. Whatever keeps the thread of the network from it, a
 /// moment later it ends all the same.
 fn leave(says: &tokio::sync::mpsc::Sender<Say>, mouth: &Mouth, end: End) -> ! {
+    #[cfg(target_os = "linux")]
+    IS_SHOWN.set(false);
+    say_goodbye(says, mouth, end);
+    std::process::exit(0)
+}
+
+fn say_goodbye(says: &tokio::sync::mpsc::Sender<Say>, mouth: &Mouth, end: End) {
     let _ = says.try_send(Say::End(end));
     std::thread::sleep(GOODBYE);
     mouth.say_end(end);
-    std::process::exit(0)
+}
+
+#[cfg(target_os = "linux")]
+thread_local! {
+    /// If the program ends on this thread now, that is not our doing.
+    static IS_SHOWN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// When the X server goes away, as after a logout, its library ends the program at once.
+#[cfg(target_os = "linux")]
+fn hear_of_a_sudden_end(says: &tokio::sync::mpsc::Sender<Say>, mouth: &'static Mouth) {
+    static TO: OnceLock<(tokio::sync::mpsc::Sender<Say>, &Mouth)> = OnceLock::new();
+    extern "C" fn ends() {
+        if let Some((says, mouth)) = TO.get().filter(|_| IS_SHOWN.get()) {
+            say_goodbye(says, mouth, End::DisplayGone);
+        }
+    }
+    let _ = TO.set((says.clone(), mouth));
+    IS_SHOWN.set(true);
+    // SAFETY: the function lives as long as the program, and it may be called at any time.
+    unsafe { libc::atexit(ends) };
 }
 
 type Dots = Surface<Rc<Window>, Rc<Window>>;
