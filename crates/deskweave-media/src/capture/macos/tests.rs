@@ -316,13 +316,7 @@ fn what_is_drawn_while_nobody_fetches_is_not_lost() {
 }
 
 fn used() -> Duration {
-    let mut time = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: it only writes into `time`.
-    unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &raw mut time) };
-    Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+    clock(libc::CLOCK_PROCESS_CPUTIME_ID)
 }
 
 /// A screen that stands still for a minute, and then one change. macOS says nothing at all after 10 to 20 s.

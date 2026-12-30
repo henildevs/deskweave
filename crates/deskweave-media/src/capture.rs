@@ -233,6 +233,18 @@ pub use windows::Windows as Screen;
 #[cfg(target_os = "macos")]
 pub use macos::Mac as Screen;
 
+/// What this clock says.
+#[cfg(unix)]
+pub fn clock(clock: libc::clockid_t) -> Duration {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: it only writes to `time`. It cannot fail with the clocks that we ask.
+    unsafe { libc::clock_gettime(clock, &raw mut time) };
+    Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+}
+
 /// The pointer's picture, with every second, third, ... pixel if it is too large.
 #[cfg(target_os = "linux")]
 fn small((width, height): (u16, u16), hot: (u16, u16), pixels: &[u32]) -> Shape {

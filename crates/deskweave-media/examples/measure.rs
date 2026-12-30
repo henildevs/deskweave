@@ -29,17 +29,6 @@ mod system {
         Screen::open(ask).expect("a display")
     }
 
-    /// The processor time of this program so far.
-    pub fn used() -> Duration {
-        let mut time = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // SAFETY: it only writes into `time`.
-        unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &raw mut time) };
-        Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
-    }
-
     pub fn memory() -> String {
         let status = std::fs::read_to_string("/proc/self/status").expect("status");
         let of = |what: &str| {
@@ -82,17 +71,6 @@ mod system {
             tell,
         })
         .expect("a display")
-    }
-
-    /// The processor time of this program so far.
-    pub fn used() -> Duration {
-        let mut time = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // SAFETY: it only writes into `time`.
-        unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &raw mut time) };
-        Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
     }
 
     pub fn memory() -> String {
@@ -172,7 +150,15 @@ mod common {
 
     use deskweave_media::tiles::{Coder, Decoder, Offer};
 
-    use super::system::{memory, open, used, wait};
+    #[cfg(windows)]
+    use super::system::used;
+    use super::system::{memory, open, wait};
+
+    /// The processor time of this program so far.
+    #[cfg(unix)]
+    fn used() -> Duration {
+        deskweave_media::capture::clock(libc::CLOCK_PROCESS_CPUTIME_ID)
+    }
 
     fn ms(time: Duration) -> f64 {
         time.as_secs_f64() * 1000.0
