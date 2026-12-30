@@ -14,13 +14,20 @@ pub mod pipe;
 #[cfg(all(target_os = "linux", feature = "dbus"))]
 pub mod portal;
 pub mod screen_line;
+pub mod test_env;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// The first call of each program. What the linker is told counts only for the libraries that a program names, and this
-/// for all that come later.
+/// The first call of each program.
+pub fn starts() {
+    test_env::sign();
+    #[cfg(windows)]
+    load_only_from_windows();
+}
+
+/// What the linker is told counts only for the libraries that a program names, and this for all that come later.
 #[cfg(windows)]
-pub fn load_only_from_windows() {
+fn load_only_from_windows() {
     use windows_sys::Win32::System::LibraryLoader::{
         LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
     };

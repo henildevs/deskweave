@@ -40,6 +40,7 @@ use crate::link::{CONNECT_TIMEOUT, LinkContext};
 use crate::packet::{self, Packet};
 use crate::payload::{self, PayloadLimits};
 use crate::saving::{self, Saving, Turn};
+use deskweave_core::test_env;
 
 /// For each device.
 const MAX_ENTRIES: usize = 50;
@@ -859,8 +860,8 @@ pub async fn switch(ctx: &LinkContext, limits: PayloadLimits, on: bool) {
 
 fn start(ctx: &LinkContext, limits: PayloadLimits, icons: PathBuf) {
     let mut sync_step = SYNC_STEP;
-    if ctx.test_mode
-        && let Ok(ms) = std::env::var("DESKWEAVE_NOTIFY_SYNC_MS")
+    if ctx.is_test()
+        && let Some(ms) = test_env::var("DESKWEAVE_NOTIFY_SYNC_MS")
         && let Ok(ms) = ms.parse()
     {
         sync_step = Duration::from_millis(ms);

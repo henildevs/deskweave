@@ -127,6 +127,14 @@ pub struct LinkContext {
     pub test_mode: bool,
 }
 
+impl LinkContext {
+    /// Never in a release: so nothing of it is in there.
+    #[inline(always)]
+    pub fn is_test(&self) -> bool {
+        deskweave_core::test_env::HERE && self.test_mode
+    }
+}
+
 /// The system asks the other side whether it is still there once nothing came for so long. To set it counts the silence
 /// before, too: a short time asks at once. A link that the other side has given up ends with the answer. Without one it
 /// ends as late as always.
@@ -261,7 +269,7 @@ fn known_port(ctx: &LinkContext, sender: IpAddr, id: &str) -> Option<u16> {
     let reg = ctx.registry.borrow();
     let last = reg.trust.get(id)?.last_address?;
     // In a test a real Weave may run at the usual one.
-    let usual = (!ctx.test_mode).then_some(packet::TCP_PORT_MIN);
+    let usual = (!ctx.is_test()).then_some(packet::TCP_PORT_MIN);
     let port = reg.devices.get(id).and_then(|device| device.port);
     port.or(usual).filter(|_| sender == last)
 }

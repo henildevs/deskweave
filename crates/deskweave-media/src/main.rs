@@ -8,14 +8,13 @@
 mod made_up;
 
 fn main() {
-    #[cfg(windows)]
-    deskweave_core::load_only_from_windows();
+    deskweave_core::starts();
     #[cfg(target_os = "linux")]
     if deskweave_media::asks() {
         return;
     }
     #[cfg(debug_assertions)]
-    if std::env::var_os("MADE_UP").is_some() {
+    if deskweave_core::test_env::var("MADE_UP").is_some() {
         return made_up::main();
     }
     deskweave_media::run(deskweave_media::prepare, deskweave_media::view);

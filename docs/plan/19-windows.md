@@ -187,7 +187,7 @@ Microsoft; else a hidden one like that of the icon); then text, then `dib.rs`, t
 
 ### 1. Control socket: a named pipe
 
-`\\.\pipe\deskweave-<SID of the user>`. With `DESKWEAVE_RUNTIME_DIR` set (tests), a name made from that folder.
+`\\.\pipe\deskweave-<SID of the user>`. In a build for tests the folder of the test stands behind it.
 
 - **Why no Unix socket?** Windows has them, but tokio does not offer them there, and Rust's own are not stable. tokio has named pipes, with what we need.
 - **Rights:** `O:<user>D:P(A;;GA;;;<user>)` and "no remote clients". Another user is refused (R2). The default is not enough: with it, another user **can

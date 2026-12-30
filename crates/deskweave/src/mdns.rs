@@ -356,7 +356,7 @@ impl Mdns {
             svc,
             listener: RefCell::new(Some(crate::task::spawn(listen))),
             adapters: Rc::clone(adapters),
-            test_mode: ctx.test_mode,
+            test_mode: ctx.is_test(),
         };
         mdns.announce().await;
         Some(mdns)
@@ -393,7 +393,7 @@ impl MdnsService {
         tcp_port: u16,
         adapters: &[Adapter],
     ) -> Option<Rc<Self>> {
-        match bind_socket(port, adapters, ctx.test_mode) {
+        match bind_socket(port, adapters, ctx.is_test()) {
             Ok((socket, local_port)) => Some(Rc::new(Self {
                 socket: Rc::new(socket),
                 port: local_port,
@@ -496,7 +496,7 @@ impl MdnsService {
             let is_ours =
                 src_ip.is_loopback() || adapters_ref.borrow().iter().any(|a| a.ip == src_ip);
 
-            if (!is_ours || ctx.test_mode) && should_answer(data, &self.device_id) {
+            if (!is_ours || ctx.is_test()) && should_answer(data, &self.device_id) {
                 let ips = Self::adapter_ips(&adapters_ref.borrow());
                 let resp = build_response(
                     &self.device_id,
@@ -514,11 +514,11 @@ impl MdnsService {
 
             let found = parse_discovered(data, src_ip, &self.device_id);
             for svc in found {
-                if svc.ip.is_loopback() && !ctx.test_mode {
+                if svc.ip.is_loopback() && !ctx.is_test() {
                     continue;
                 }
                 if !(packet::TCP_PORT_MIN..=packet::TCP_PORT_MAX).contains(&svc.port)
-                    && !ctx.test_mode
+                    && !ctx.is_test()
                 {
                     continue;
                 }

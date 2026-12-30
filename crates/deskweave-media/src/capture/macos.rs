@@ -54,8 +54,9 @@ const BUFFERS: isize = 4;
 /// So many places are remembered while nobody fetches the picture.
 const MANY: usize = 1000;
 /// macOS always makes a first picture, also of a display on which nothing changes. Mostly it is there after 0.15 s, but while
-/// macOS rearranges its displays it says nothing for up to 3 s.
-const FIRST_PICTURE: Duration = ANSWER;
+/// macOS rearranges its displays it says nothing for up to 3 s. And one start in some thousand goes wrong: the picture comes
+/// after 15 s or not at all. After so long it begins again, once. With more a Mac that is only slow would never get there.
+const NO_FIRST: Duration = Duration::from_secs(5);
 /// For an answer of macOS. The first one after a start takes a third of a second.
 const ANSWER: Duration = Duration::from_secs(10);
 /// For the person in front of the chooser.
@@ -228,6 +229,9 @@ struct State {
     came: (u16, u16),
     /// The one that macOS was asked for.
     asked: (u16, u16),
+    /// Since when the first picture is awaited. Not a second time, if it has begun again for that.
+    awaited: Option<Instant>,
+    tried: bool,
     /// The capture whose messages count.
     stream: Option<Address>,
     /// Something is new for who waits.
@@ -246,6 +250,7 @@ impl State {
     /// Keeps where a new picture differs from the one before, until somebody fetches it. `None`: nobody knows.
     fn note(&mut self, size: (u16, u16), changes: Option<Vec<Rect>>) {
         let is_same = std::mem::replace(&mut self.came, size) == size;
+        (self.awaited, self.tried) = (None, false);
         self.changes.extend(changes.iter().flatten());
         // Nobody has fetched for long: comparing all is cheaper than a long list.
         if !is_same || changes.is_none() || self.changes.len() > MANY {
@@ -256,6 +261,35 @@ impl State {
                 height: size.1,
             }];
         }
+    }
+
+    /// It has begun. The first picture may have come already.
+    fn awaits(&mut self, now: Instant) {
+        self.awaited = (self.came == (0, 0) && !self.tried).then_some(now);
+    }
+
+    /// Whether macOS has to begin again: it was hidden, or the first picture does not come.
+    fn begins_again(&self, now: Instant) -> bool {
+        self.again || self.awaited.is_some_and(|since| now >= since + NO_FIRST)
+    }
+
+    /// Before it begins again.
+    fn starts_over(&mut self) {
+        self.tried = self.awaited.take().is_some() && !self.again;
+        // The next picture is compared as a whole.
+        (self.again, self.came) = (false, (0, 0));
+        // What the old one still says does not count any more.
+        self.stream = None;
+    }
+
+    /// Whether the display has another size than the pictures that macOS was asked for.
+    fn is_resized(&mut self, size: (u16, u16), now: Instant) -> bool {
+        if size == self.asked {
+            return false;
+        }
+        (self.asked, self.came) = (size, (0, 0));
+        self.awaits(now);
+        true
     }
 }
 
@@ -387,10 +421,8 @@ impl Shared {
             self.end(End::Broken(format!("a display of {display:?}")));
             return None;
         };
-        if size != state.asked {
-            // The display has another size now, and macOS squeezes it into the old one.
-            state.asked = size;
-            state.came = (0, 0);
+        if state.is_resized(size, Instant::now()) {
+            // macOS squeezes it into the old one.
             return Some(size);
         }
         // One in the old size, which was on its way.
@@ -874,8 +906,10 @@ impl Mac {
             None => Some(permission(&shared, &queue)?),
             Some(_) => None,
         };
+        let stream = begin(&filter, &hears, &queue).map_err(not_open)?;
+        shared.lock().awaits(Instant::now());
         let mac = Self {
-            stream: begin(&filter, &hears, &queue).map_err(not_open)?,
+            stream,
             _ear: ear,
             _chooser: chooser,
             filter,
@@ -904,7 +938,7 @@ impl Mac {
     }
 
     pub fn news(&mut self) -> Result<News, End> {
-        if !self.shared.look()? && self.shared.lock().again {
+        if !self.shared.look()? && self.shared.lock().begins_again(Instant::now()) {
             self.begin_again()?;
         }
         let mut state = self.shared.lock();
@@ -929,17 +963,14 @@ impl Mac {
 
     /// The same as before, without a new question. That it was hidden only means that nobody saw it for a while.
     fn begin_again(&mut self) -> Result<(), End> {
-        {
-            let mut state = self.shared.lock();
-            // The next picture is compared as a whole.
-            (state.again, state.came) = (false, (0, 0));
-            // What the old one still says does not count any more.
-            state.stream = None;
-        }
+        self.shared.lock().starts_over();
         // SAFETY: a plain call. If it does not run any more, macOS only says so to nobody.
         unsafe { self.stream.stopCaptureWithCompletionHandler(None) };
         match begin(&self.filter, &self.hears, &self.queue) {
-            Ok(stream) => self.stream = stream,
+            Ok(stream) => {
+                self.stream = stream;
+                self.shared.lock().awaits(Instant::now());
+            }
             Err(end) => {
                 // It may have gone dark again meanwhile.
                 if !self.shared.look_now()? {
@@ -950,16 +981,10 @@ impl Mac {
         Ok(())
     }
 
-    /// The picture as it is now, and where it may be different from the last time. The size can be another one.
+    /// The picture as it is now, and where it may be different from the last time. The size can be another one. The first time
+    /// only after [`Mac::news`] told of one.
     pub fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
         self.handed_out.clear();
-        if self.shown.is_none() {
-            let nothing = |state: &mut State| {
-                state.newest.is_none() && state.over.is_none() && state.hidden.is_none()
-            };
-            let (woke, state) = (&self.shared.woke, self.shared.lock());
-            drop(woke.wait_timeout_while(state, FIRST_PICTURE, nothing));
-        }
         let newest = {
             let mut state = self.shared.lock();
             if state.newest.is_some() {

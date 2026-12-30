@@ -1306,8 +1306,7 @@ fn sock_path() -> Result<PathBuf, Stop> {
 }
 
 fn main() -> ExitCode {
-    #[cfg(windows)]
-    deskweave_core::load_only_from_windows();
+    deskweave_core::starts();
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(stop) => ExitCode::from(stop as u8),

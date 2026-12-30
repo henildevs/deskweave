@@ -121,7 +121,7 @@ pub async fn listen_loop(socket: Rc<UdpSocket>, ctx: Rc<LinkContext>, tcp_port: 
         }
 
         let sender_ip = sender.ip().to_canonical();
-        if sender_ip.is_loopback() && !ctx.test_mode {
+        if sender_ip.is_loopback() && !ctx.is_test() {
             continue;
         }
 
@@ -159,7 +159,7 @@ pub async fn listen_loop(socket: Rc<UdpSocket>, ctx: Rc<LinkContext>, tcp_port: 
         let Some(peer_tcp_port) = pkt.body_u16("tcpPort") else {
             continue;
         };
-        if !(packet::TCP_PORT_MIN..=packet::TCP_PORT_MAX).contains(&peer_tcp_port) && !ctx.test_mode
+        if !(packet::TCP_PORT_MIN..=packet::TCP_PORT_MAX).contains(&peer_tcp_port) && !ctx.is_test()
         {
             continue;
         }
@@ -169,7 +169,7 @@ pub async fn listen_loop(socket: Rc<UdpSocket>, ctx: Rc<LinkContext>, tcp_port: 
         let Some(slot) = link::may_call(&ctx, sender_ip, &device_id, proto) else {
             continue;
         };
-        let reverse_port = if ctx.test_mode {
+        let reverse_port = if ctx.is_test() {
             sender.port()
         } else {
             packet::UDP_PORT

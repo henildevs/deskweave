@@ -51,25 +51,29 @@ wait_for() {
   done
 }
 
+# The two find each other only when they are told to. Stops if somebody uses a Weave here.
+python3 "$(dirname "$0")/no-search.py" > "${TMP_ROOT}/hold" &
+PIDS+=("$!")
+until grep -q held "${TMP_ROOT}/hold"; do
+  kill -0 "${PIDS[0]}" 2>/dev/null || exit 1
+  sleep 0.1
+done
+
 start_daemon() {
   local side="$1" dir="$2" env_kind="$3" env_val="$4" xdg_dir="$5"
-  local cfg="${dir}/config" data="${dir}/data" rt="${dir}/runtime" log="${dir}/daemon.log"
-  mkdir -p "$cfg" "$data" "$rt"
+  local cfg="${dir}/config" data="${dir}/data" rt="${xdg_dir:-${dir}/runtime}" log="${dir}/daemon.log"
+  mkdir -p "$cfg/deskweave" "$data" "$rt"
   chmod 700 "$rt"
-  printf '{"mdns":false,"icon":false}\n' > "$cfg/config.json"
+  printf '{"mdns":false,"icon":false}\n' > "$cfg/deskweave/config.json"
 
-  local desktop=(-u DISPLAY XDG_RUNTIME_DIR="$xdg_dir" WAYLAND_DISPLAY="$env_val")
+  local desktop=(-u DISPLAY WAYLAND_DISPLAY="$env_val")
   if [[ "$env_kind" == "x11" ]]; then
     desktop=(-u WAYLAND_DISPLAY DISPLAY="$env_val")
   fi
   env "${desktop[@]}" \
-    DESKWEAVE_CONFIG_DIR="$cfg" \
-    DESKWEAVE_DATA_DIR="$data" \
-    DESKWEAVE_RUNTIME_DIR="$rt" \
-    DESKWEAVE_TCP_PORT=0 \
-    DESKWEAVE_UDP_PORT=0 \
-    DESKWEAVE_DISCOVERY_TARGETS="" \
-    DESKWEAVE_TEST_MODE=1 \
+    XDG_CONFIG_HOME="$cfg" \
+    XDG_DATA_HOME="$data" \
+    XDG_RUNTIME_DIR="$rt" \
     DESKWEAVE_LOG=debug \
     "$DAEMON_BIN" >"$log" 2>&1 &
   local pid=$!
@@ -100,7 +104,7 @@ dw_cli() {
   eval "cfg=\$CFG_${side}"
   eval "data=\$DATA_${side}"
   eval "rt=\$RT_${side}"
-  DESKWEAVE_CONFIG_DIR="$cfg" DESKWEAVE_DATA_DIR="$data" DESKWEAVE_RUNTIME_DIR="$rt" \
+  XDG_CONFIG_HOME="$cfg" XDG_DATA_HOME="$data" XDG_RUNTIME_DIR="$rt" \
     "$CLI_BIN" "$@"
 }
 

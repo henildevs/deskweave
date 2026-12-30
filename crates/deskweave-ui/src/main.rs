@@ -262,8 +262,7 @@ fn release_later() {
 
 /// The window stays hidden until it is clear that there is no other one.
 fn open() -> Result<App, slint::PlatformError> {
-    #[cfg(windows)]
-    deskweave_core::load_only_from_windows();
+    deskweave_core::starts();
     daemon::was_replaced(); // the first call remembers which file this is
     let app = window()?;
     let (start, wanted) = channel();

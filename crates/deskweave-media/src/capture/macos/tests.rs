@@ -206,11 +206,31 @@ impl Both {
 
 fn open() -> Result<Mac, NotOpen> {
     let tell = Box::new(|_| {});
-    Mac::open(Ask {
+    let screen = Mac::open(Ask {
         always: true,
         token: None,
         tell,
-    })
+    })?;
+    {
+        // Unless it is there already.
+        let state = screen.shared.lock();
+        assert_eq!(state.awaited.is_some(), state.came == (0, 0));
+    }
+    Ok(screen)
+}
+
+/// Waits for the first picture as `show` does it.
+fn first(screen: &mut Mac) -> Duration {
+    let begin = Instant::now();
+    loop {
+        let news = screen.news().expect("news");
+        if news.picture {
+            screen.grab().expect("a picture");
+            return begin.elapsed();
+        }
+        assert!(begin.elapsed() < ms(15_000), "no first picture");
+        screen.wait(news.again);
+    }
 }
 
 fn median(mut all: Vec<Duration>) -> (Duration, Duration) {
@@ -438,7 +458,7 @@ fn ends(limit: Duration, what: impl FnOnce()) -> (End, Duration) {
         tell,
     })
     .expect("a capture");
-    screen.grab().expect("a picture");
+    first(&mut screen);
     // The purple dot comes slowly, and its pictures would wake it, too.
     sleep(ms(2000));
     screen.grab().expect("a picture");
@@ -542,6 +562,73 @@ fn changes_wait_until_somebody_fetches() {
     }
     assert_eq!(is((9, 7), Some(Vec::new())).len(), MANY);
     assert_eq!(is((9, 7), Some(vec![part(1)])), [whole(9, 7)]);
+}
+
+/// One start in some thousand gives no picture. A desktop that rests is no reason to begin again.
+#[test]
+fn only_without_a_first_picture_it_begins_again() {
+    let (mut state, begin) = (State::default(), Instant::now());
+    let late = begin + NO_FIRST;
+    // A good one took up to 2.9 s, and after 15 s the service gives up.
+    assert!(NO_FIRST > ms(3000) && NO_FIRST < ms(7000));
+    assert!(!state.begins_again(late));
+    state.awaits(begin);
+    assert!(!state.begins_again(late - ms(1)) && state.begins_again(late));
+    // Once: the next one may take as long as it needs.
+    state.stream = Some(1);
+    state.starts_over();
+    assert_eq!(state.stream, None);
+    state.awaits(begin);
+    assert!(!state.begins_again(late));
+    // With a picture it only rests, until the display has another size.
+    state.note((100, 100), None);
+    state.awaits(begin);
+    assert!(!state.begins_again(late));
+    assert!(state.is_resized((100, 200), begin) && state.begins_again(late));
+    assert!(!state.is_resized((100, 200), late) && state.begins_again(late));
+    // It was hidden before the picture came: that is no try.
+    state.again = true;
+    state.starts_over();
+    assert!(!state.begins_again(late));
+    state.awaits(begin);
+    assert!(state.begins_again(late));
+}
+
+/// As if macOS had forgotten the first picture.
+#[test]
+fn without_a_first_picture_it_begins_again() {
+    let Some(_one) = is_on("no first picture") else {
+        return;
+    };
+    let mut screen = open().expect("a capture");
+    {
+        let mut state = screen.shared.lock();
+        (state.stream, state.newest, state.came) = (None, None, (0, 0));
+        state.awaits(Instant::now());
+    }
+    let old = screen.stream.clone();
+    let took = first(&mut screen);
+    println!("the picture is there after {took:?}");
+    assert!(took >= NO_FIRST && took < NO_FIRST + ms(4000));
+    assert!(screen.shared.is_ours(&screen.stream) && !screen.shared.is_ours(&old));
+    // The old one has ended: macOS cannot stop it a second time.
+    let (tell, told) = channel();
+    let done = RcBlock::new(move |error: *mut NSError| {
+        let _ = tell.send(error.is_null());
+    });
+    // SAFETY: a plain call, and macOS copies the block.
+    unsafe { old.stopCaptureWithCompletionHandler(Some(&done)) };
+    assert_eq!(told.recv_timeout(ANSWER), Ok(false));
+    // After it was hidden the first picture is awaited, too. It is often there at once, so here none arrives before `go`.
+    let (go, wait) = channel::<()>();
+    screen.queue.exec_async(move || {
+        let _ = wait.recv();
+    });
+    screen.shared.lock().again = true;
+    screen.news().expect("news");
+    assert!(screen.shared.lock().awaited.is_some());
+    drop(go);
+    first(&mut screen);
 }
 
 /// What macOS says about changes is cut to the picture.
@@ -731,7 +818,7 @@ fn beginning_again_leaves_nothing() {
     let mut all = Vec::new();
     for _ in 0..3 {
         for _ in 0..12 {
-            open().expect("a capture").grab().expect("a picture");
+            first(&mut open().expect("a capture"));
         }
         all.push(memory());
     }
@@ -832,7 +919,7 @@ fn a_stop_is_final() {
         return;
     };
     let mut screen = open().expect("a capture");
-    screen.grab().expect("a picture");
+    first(&mut screen);
     let error = |code| {
         // SAFETY: a name that is there since macOS 12.3.
         let domain = unsafe { objc2_screen_capture_kit::SCStreamErrorDomain };
