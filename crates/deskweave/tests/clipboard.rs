@@ -1643,11 +1643,7 @@ fn what_changes_while_the_picture_is_read_again_is_not_shown() {
     // Without it, the daemon would leave the clipboard alone as soon as the first one is gone.
     let _stays = paired(&d, "77770000777700007777000077770017", "OtherPeer");
 
-    let signal = |to: &std::process::Child, signal: &str| {
-        let pid = to.id().to_string();
-        let sent = Command::new("kill").args([signal, &pid]).status();
-        assert!(sent.expect("kill runs").success());
-    };
+    let signal = |to: &std::process::Child, signal: &str| common::signal(to.id(), signal);
     let ends = |mut program: std::process::Child| {
         program.kill().expect("ended");
         program.wait().expect("waited");

@@ -353,9 +353,7 @@ impl DaemonGuard {
     }
 
     pub fn signal(&self, name: &str) {
-        let pid = self.pid().expect("pid").to_string();
-        let done = Command::new("kill").args([name, &pid]).status();
-        assert!(done.expect("kill").success());
+        signal(self.pid().expect("pid"), name);
     }
 
     /// What is saved of the choice for this device.
@@ -654,6 +652,16 @@ pub fn output(cmd: &mut Command) -> Output {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     spawn(cmd).wait_with_output().expect("wait for a program")
+}
+
+/// Runs a program that has to end well.
+pub fn done(cmd: &mut Command) {
+    let output = output(cmd);
+    assert!(output.status.success(), "{cmd:?}: {output:?}");
+}
+
+pub fn signal(pid: u32, name: &str) {
+    done(Command::new("kill").args([name, &pid.to_string()]));
 }
 
 /// The first of `count` ports that are free, on TCP and UDP. They lie below those that the system
