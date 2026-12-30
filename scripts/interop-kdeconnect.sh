@@ -25,6 +25,11 @@ dbus-run-session -- bash -euo pipefail -c '
   XVFB_DW_PID=""
 
   dump_logs() {
+    # Which of them still run, and how each of them waits. A kdeconnectd that hangs writes no more than one that has ended.
+    ps -o pid,ppid,stat,etimes,wchan:32,args -s "$(ps -o sid= $$ | tr -d " ")" | cut -c1-150 >&2 || true
+    tail -n 20 "${TMP_ROOT}"/xvfb-*.log >&2 || true
+    echo "Names on the bus: $(timeout 5 gdbus call --session --dest org.freedesktop.DBus \
+      --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.ListNames 2>&1 || true)" >&2
     echo "=== Last 200 lines of kdeconnectd.log ===" >&2
     tail -n 200 "$KDE_LOG" >&2 || true
     echo "=== Last 200 lines of deskweaved.log ===" >&2
