@@ -3,7 +3,6 @@
 //! Each test has a display of its own, an Xvfb that nobody sees. They run with `DESKWEAVE_TEST_SCREEN=x11`.
 
 use std::io::{BufRead as _, BufReader};
-use std::os::fd::AsRawFd as _;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -283,13 +282,7 @@ fn look(display: &str) -> Result<X11, String> {
 }
 
 fn is_readable(x11: &X11, within: Duration) -> bool {
-    let mut socket = libc::pollfd {
-        fd: x11.as_fd().as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    // SAFETY: it is one entry, and it lives until the call is over.
-    unsafe { libc::poll(&raw mut socket, 1, within.as_millis() as i32) == 1 }
+    crate::capture::wait(x11.as_fd(), Some(within))
 }
 
 /// Waits as the program will: for the descriptor, and never by asking again and again.

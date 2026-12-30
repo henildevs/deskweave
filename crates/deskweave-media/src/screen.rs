@@ -94,7 +94,6 @@ use {
     crate::capture::portal::Prepared,
     crate::capture::{NotThere, Told},
     deskweave_core::screen_line::FromMedia,
-    std::os::fd::{AsFd, AsRawFd},
 };
 use {
     crate::capture::{End as Over, NotOpen, Screen},
@@ -153,19 +152,7 @@ impl Source for Real {
             }
             // Some desktops have to be asked whether the display is on again.
             let limit = news.again.into_iter().chain(left).min();
-            #[cfg(not(target_os = "linux"))]
             self.screen.wait(limit);
-            #[cfg(target_os = "linux")]
-            {
-                let limit = limit.map_or(-1, |time| time.as_millis() as i32 + 1);
-                let mut socket = libc::pollfd {
-                    fd: self.screen.as_fd().as_raw_fd(),
-                    events: libc::POLLIN,
-                    revents: 0,
-                };
-                // SAFETY: it is one entry, and it lives until the call is over. An error is only another turn.
-                unsafe { libc::poll(&raw mut socket, 1, limit) };
-            }
         }
     }
 

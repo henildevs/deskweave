@@ -15,9 +15,6 @@ fn main() {
 
 #[cfg(target_os = "linux")]
 mod system {
-    use std::os::fd::{AsFd as _, AsRawFd as _};
-    use std::time::Duration;
-
     use deskweave_media::capture::{Ask, Screen};
 
     pub fn open() -> Screen {
@@ -44,23 +41,10 @@ mod system {
             of("VmHWM"),
         )
     }
-
-    pub fn wait(screen: &Screen, time: Duration) {
-        let mut socket = libc::pollfd {
-            fd: screen.as_fd().as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let time = time.as_nanos().div_ceil(1_000_000) as i32;
-        // SAFETY: it is one entry, and it lives until the call is over.
-        unsafe { libc::poll(&raw mut socket, 1, time) };
-    }
 }
 
 #[cfg(target_os = "macos")]
 mod system {
-    use std::time::Duration;
-
     use deskweave_media::capture::{Ask, Screen};
 
     pub fn open() -> Screen {
@@ -89,10 +73,6 @@ mod system {
             mb(is.ri_phys_footprint),
             mb(is.ri_lifetime_max_phys_footprint),
         )
-    }
-
-    pub fn wait(screen: &Screen, time: Duration) {
-        screen.wait(Some(time));
     }
 }
 
@@ -139,10 +119,6 @@ mod system {
             mb(is.PeakWorkingSetSize),
         )
     }
-
-    pub fn wait(screen: &Screen, time: Duration) {
-        screen.wait(Some(time));
-    }
 }
 
 mod common {
@@ -152,7 +128,7 @@ mod common {
 
     #[cfg(windows)]
     use super::system::used;
-    use super::system::{memory, open, wait};
+    use super::system::{memory, open};
 
     /// The processor time of this program so far.
     #[cfg(unix)]
@@ -186,7 +162,7 @@ mod common {
             }
             if !news.picture {
                 let left = Duration::from_secs(seconds.into()).saturating_sub(start.elapsed());
-                wait(&screen, left.min(news.again.unwrap_or(left)));
+                screen.wait(Some(left.min(news.again.unwrap_or(left))));
                 wakes += 1;
                 continue;
             }

@@ -22,7 +22,7 @@ pub mod windows;
 pub mod x11;
 
 #[cfg(target_os = "linux")]
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::{AsFd, AsRawFd as _, BorrowedFd};
 use std::time::Duration;
 
 #[cfg(target_os = "linux")]
@@ -197,6 +197,11 @@ impl Screen {
         }
     }
 
+    /// Waits until `news` may have something to say, at most so long. `news` is the last call before it.
+    pub fn wait(&self, limit: Option<Duration>) {
+        wait(self.as_fd(), limit);
+    }
+
     pub fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
         match self {
             Self::X11(x11) => x11.grab(),
@@ -232,6 +237,28 @@ pub use windows::Windows as Screen;
 /// The main display of macOS.
 #[cfg(target_os = "macos")]
 pub use macos::Mac as Screen;
+
+/// Waits until there is something to read, at most so long. Whether there is.
+#[cfg(target_os = "linux")]
+fn wait(from: BorrowedFd<'_>, limit: Option<Duration>) -> bool {
+    let mut one = libc::pollfd {
+        fd: from.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: it is one entry, and `from` stays open until the call is over.
+    unsafe { libc::poll(&raw mut one, 1, whole_ms(limit)) == 1 }
+}
+
+/// Never shorter than `limit`: whoever waits for what is left of a time would else ask again and again at its end. Only what is
+/// longer than a day ends after a day, as `poll` has no number for every time. Then nothing has come, and it is asked again.
+#[cfg(target_os = "linux")]
+fn whole_ms(limit: Option<Duration>) -> i32 {
+    limit.map_or(-1, |limit| {
+        let seconds = limit.as_secs().min(24 * 60 * 60) as i32;
+        seconds * 1000 + limit.subsec_nanos().div_ceil(1_000_000) as i32
+    })
+}
 
 /// What this clock says.
 #[cfg(unix)]
@@ -270,5 +297,19 @@ fn small((width, height): (u16, u16), hot: (u16, u16), pixels: &[u32]) -> Shape 
         hot_x: (hot.0 / step).min(width - 1),
         hot_y: (hot.1 / step).min(height - 1),
         pixels,
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_wait_is_shorter_than_it_should_be() {
+        let ms = |nanos| whole_ms(Some(Duration::from_nanos(nanos)));
+        assert_eq!([0, 1, 1_000_000, 1_000_100].map(ms), [0, 1, 1, 2]);
+        assert_eq!(whole_ms(Some(Duration::from_secs(5))), 5000);
+        assert_eq!(whole_ms(Some(Duration::MAX)), 86_401_000);
+        assert_eq!(whole_ms(None), -1);
     }
 }
