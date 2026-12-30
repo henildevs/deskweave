@@ -1296,6 +1296,28 @@ mod tests {
     }
 
     #[test]
+    fn what_the_app_opens_when_the_service_is_there() {
+        for (is_known, is_paired, opens) in [
+            (false, false, Open::Pair(Step::Open)),
+            (false, true, Open::Map),
+            (true, true, Open::Map),
+        ] {
+            let devices = json!({ "devices": [{ "id": "b", "name": "b", "paired": is_paired }] });
+            let mut desk = Desk::new(slint::Weak::default(), channel().0);
+            desk.open = Open::Pair(Step::First);
+            if is_known {
+                desk.all["devices"] = devices.clone();
+            }
+            // The numbers of its files begin again.
+            desk.all["files"] = json!({ "transfers": [] });
+            assert!(desk.opens);
+            desk.is_there(Answers(Instant::now(), vec![("devices", devices)]));
+            assert!(desk.open == opens, "{is_known} {is_paired}");
+            assert!(!desk.opens && desk.away.is_none() && desk.all["files"].is_null());
+        }
+    }
+
+    #[test]
     fn every_press_sends_its_command() {
         let device = Open::Device("b".into());
         let edit = Open::Edit("b".into());

@@ -170,14 +170,12 @@ impl Desk {
         all.find(|d| d["setup"].is_object() && self.left.as_deref() != d["id"].as_str())
     }
 
-    /// The number is on the page, or what comes after it. And whoever is seen can always stop that.
+    /// The number is on the page, or what comes after it: also while the other one does not answer for a moment, for what is
+    /// chosen so far lives only in the service. And whoever is seen can always stop that.
     pub(super) fn connects(&self) -> bool {
         let is_calm = |step: &Step| {
-            use Step::{Address, First, Gone, Nothing, Offline, Open, Unfinished, Unheard};
-            let calm = [
-                First, Open, Nothing, Address, Offline, Gone, Unheard, Unfinished,
-            ];
-            calm.contains(step)
+            use Step::{Address, First, Gone, Nothing, Offline, Open, Unfinished};
+            [First, Open, Nothing, Address, Offline, Gone, Unfinished].contains(step)
         };
         matches!(&self.open, Open::Pair(step) if !is_calm(step))
     }
@@ -3067,9 +3065,14 @@ mod tests {
         let mut desk = after_the_number(json!({ "page": "back", "waits": true }));
         let scene = |desk: &Desk| view(&desk.known(), &desk.open).scene;
         assert!(page_of(&desk) == Step::Back && scene(&desk).waits);
+        // A line without a button changes nothing of that.
+        desk.bar = Some(bar(w::NOT_COPIED.into(), "", ""));
+        assert!(scene(&desk).waits && scene(&desk).text == w::NOT_COPIED);
+        desk.bar = None;
         desk.all["devices"]["paused"] = json!(true);
         let scene = scene(&desk);
-        assert!(!scene.waits && scene.presses[0].text == w::ON_AGAIN);
+        assert!(!scene.waits && scene.presses.len() == 1);
+        assert_eq!(scene.presses[0].text, w::ON_AGAIN);
     }
 
     /// After an update the service of before still runs. Nobody is connected, so the app opens the page that looks for others,
