@@ -184,6 +184,8 @@ struct System {
     desktop: &'static str,
     /// To be controlled, and to control.
     answers: [Answer; 2],
+    /// Only on a Mac: the app is open, maybe behind the System Settings.
+    has_app: bool,
 }
 
 /// What one of the two says of itself.
@@ -745,7 +747,14 @@ impl Registry {
             let before = setup.here.filter(|here| here.way == is.way);
             is.on &= before.map_or(0, |here| here.on);
         }
-        let next = match setup.is_held || !is.asks.is_empty() && setup.read != [false; 2] {
+        // Somebody may give the permission in the System Settings without the button of the page.
+        let is_on_page = is_open && setup.page == "system" && system.has_app;
+        let looks = match is.asks {
+            "" => false,
+            ACCESSIBILITY if is_on_page => true,
+            _ => setup.read != [false; 2],
+        };
+        let next = match setup.is_held || looks {
             true => end.min(Instant::now() + LOOK),
             false => end,
         };
@@ -838,6 +847,7 @@ async fn system(app: &AppState) -> System {
     #[cfg(all(target_os = "macos", feature = "kvm"))]
     {
         system.is_mac = true;
+        system.has_app = app.window.borrow().strong_count() > 0;
         if !crate::kvm::macos::may_control() {
             system.answers = [Answer::Waits; 2];
         } else if let Ok(kvm) = &app.kvm {
@@ -1038,16 +1048,19 @@ mod tests {
         is_mac: false,
         desktop: "gnome",
         answers: [Answer::Waits; 2],
+        has_app: false,
     };
     const MAC: System = System {
         is_mac: true,
         desktop: "other",
         answers: [Answer::Waits; 2],
+        has_app: false,
     };
     const QUIET: System = System {
         is_mac: false,
         desktop: "other",
         answers: [Answer::Open; 2],
+        has_app: false,
     };
     const BOTH_KVM: [&str; 2] = [KVM_RECEIVE, KVM_SEND];
 
@@ -1757,6 +1770,86 @@ mod tests {
             (two.on(0), two.on(1)),
             (json!(["control"]), json!(["control"]))
         );
+    }
+
+    /// How often this side looks at its system from now until nothing is left of the setup, if nobody does anything.
+    fn looks(two: &mut Two, i: usize) -> usize {
+        let mut looks = 0;
+        loop {
+            two.run();
+            let since = two.setup(i).since;
+            let end = since + if two.setup(i).is_open() { TIME } else { KEPT };
+            let side = &mut two.0[i];
+            let news = Rc::clone(&side.registry.setup_news);
+            let is_woken = || {
+                let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+                std::pin::pin!(news.notified())
+                    .poll(&mut context)
+                    .is_ready()
+            };
+            is_woken();
+            let Some(next) = side.registry.setup_is(IDS[1 - i], &side.system) else {
+                return looks;
+            };
+            assert!(!is_woken(), "a look is no reason for the next one");
+            let wait = next.saturating_duration_since(Instant::now());
+            looks += usize::from(next < end);
+            // The clock goes on.
+            for i in [0, 1] {
+                two.change(i, |s| {
+                    s.since = s.since.checked_sub(wait).expect("a time");
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn a_mac_looks_by_itself_only_while_its_page_is_open() {
+        let new = |mac: usize, system: System, page: &str| {
+            let mut systems = [QUIET; 2];
+            systems[mac] = System {
+                has_app: true,
+                ..system
+            };
+            let mut two = Two::new(systems, [&[]; 2]);
+            two.choose(0, &["control"], "both");
+            let told = two.does(0, "page", json!({ "page": page }));
+            assert_eq!(told.ok(), Some(0));
+            two.run();
+            two
+        };
+        for mac in [0, 1] {
+            // Each second, but not after the ten minutes.
+            let mut two = new(mac, MAC, "system");
+            let times = looks(&mut two, mac);
+            assert!((595..=601).contains(&times), "{times}");
+            assert_eq!(two.json(mac)["ended"], OVER);
+            // To look is not to press: nothing went on, and the button still asks.
+            let mut two = new(mac, MAC, "system");
+            for _ in 0..3 {
+                two.run();
+            }
+            assert_eq!(two.setup(mac).read, [false; 2]);
+            assert!(two.rights(mac).is_empty());
+            assert_eq!(two.ask(mac).len(), 2);
+
+            // The yes comes without the button. Both go on, and nobody looks any more.
+            let mut two = new(mac, MAC, "system");
+            two.answers(mac, [Answer::Open; 2]);
+            for i in [0, 1] {
+                assert_eq!(two.on(i), json!(["control"]));
+                assert_eq!(asks(&two, i), [Value::Null, Value::Null]);
+            }
+            assert_eq!(looks(&mut two, mac), 0);
+
+            for page in ["share", "place", "go", "over", "back"] {
+                assert_eq!(looks(&mut new(mac, MAC, page), mac), 0, "{page}");
+            }
+            let mut two = new(mac, MAC, "system");
+            two.0[mac].system.has_app = false;
+            assert_eq!(looks(&mut two, mac), 0, "the app is closed");
+            assert_eq!(looks(&mut new(mac, GNOME, "system"), mac), 0, "no Mac");
+        }
     }
 
     #[test]

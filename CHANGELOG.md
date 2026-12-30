@@ -13,6 +13,7 @@
   way, with `deskweave accept <code>`.
 - Right after two computers were connected with the number, one of them can choose for both what they share. It works for 10
   minutes. Your desktop or your Mac asks its own questions only when you go on from the page about them.
+  On a Mac you may also switch Weave on in the System Settings yourself: while that page is open, it goes on then.
 
 - The app has new pages for all of this, from the number to the first time that the mouse goes over and back. Each computer
   is a ribbon in its colour, and what you share weaves the two together. The computer in front of you is always on the left.
