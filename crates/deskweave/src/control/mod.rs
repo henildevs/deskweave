@@ -125,6 +125,8 @@ fn start_watching(req: &ipc::Request, app: &AppState) -> Result<(Rc<()>, Rc<Noti
     let front = Rc::new(Notify::new());
     if is_window {
         *app.window.borrow_mut() = Rc::downgrade(&front);
+        // Its page may be the one where a Mac looks by itself.
+        app.link_ctx.registry.borrow().setup_news.notify_one();
         #[cfg(feature = "screen")]
         app.screen.sign_changed();
         #[cfg(feature = "icon")]
