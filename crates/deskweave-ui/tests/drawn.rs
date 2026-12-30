@@ -2132,7 +2132,8 @@ fn no_word_stands_alone_in_the_last_line() {
     let mut counted = 0;
     for name in made_up::NAMES {
         let c = open(name, Theme::Light, (380, 680));
-        if c.view.page != Page::Pair {
+        // The path of a file is one long word.
+        if c.view.page != Page::Pair || name.ends_with("-unread") {
             continue;
         }
         let picture = c.app.window().take_snapshot().unwrap();

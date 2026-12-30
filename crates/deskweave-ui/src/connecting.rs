@@ -170,6 +170,18 @@ impl Desk {
         all.find(|d| d["setup"].is_object() && self.left.as_deref() != d["id"].as_str())
     }
 
+    /// The number is on the page, or what comes after it. And whoever is seen can always stop that.
+    pub(super) fn connects(&self) -> bool {
+        let is_calm = |step: &Step| {
+            use Step::{Address, First, Gone, Nothing, Offline, Open, Unfinished, Unheard};
+            let calm = [
+                First, Open, Nothing, Address, Offline, Gone, Unheard, Unfinished,
+            ];
+            calm.contains(step)
+        };
+        matches!(&self.open, Open::Pair(step) if !is_calm(step))
+    }
+
     /// The page goes on by itself when something changed here or there.
     pub(super) fn follow(&mut self) {
         if self.pending > 0 || self.away.is_some() {
@@ -3047,6 +3059,59 @@ mod tests {
         assert!(ask(|desk| desk.open == Open::Map));
         let done = json!(["setup", { "do": "done", "id": "b" }]);
         assert_eq!(took().first(), Some(&done));
+    }
+
+    /// The buttons of the page are not to be seen yet, but the one of the line is.
+    #[test]
+    fn a_page_that_waits_can_be_turned_on_again() {
+        let mut desk = after_the_number(json!({ "page": "back", "waits": true }));
+        let scene = |desk: &Desk| view(&desk.known(), &desk.open).scene;
+        assert!(page_of(&desk) == Step::Back && scene(&desk).waits);
+        desk.all["devices"]["paused"] = json!(true);
+        let scene = scene(&desk);
+        assert!(!scene.waits && scene.presses[0].text == w::ON_AGAIN);
+    }
+
+    /// After an update the service of before still runs. Nobody is connected, so the app opens the page that looks for others,
+    /// and with one connected "Your desk". On both the first button is the one that starts it again.
+    #[test]
+    fn a_service_of_another_version_is_started_again_with_keys() {
+        let mut app: Option<Keys> = None;
+        for (is_paired, addresses) in [
+            (false, json!(["192.0.2.1"])),
+            (false, json!([])),
+            (true, json!(["192.0.2.1"])),
+        ] {
+            let (start, wanted) = channel();
+            let mut desk = Desk::new(slint::Weak::default(), start);
+            let device = one(json!({ "paired": is_paired }));
+            desk.is_there(Answers(
+                Instant::now(),
+                vec![
+                    (
+                        "status",
+                        json!({ "version": "0.0.9", "addresses": addresses }),
+                    ),
+                    ("devices", json!({ "devices": [device] })),
+                ],
+            ));
+            assert_eq!(desk.open == Open::Map, is_paired);
+            let keys = match app.take() {
+                None => Keys::new(desk),
+                Some(keys) => {
+                    DESK.set(Some(desk));
+                    keys
+                }
+            };
+            keys.look();
+            keys.key(Key::Tab);
+            keys.key(Key::Return);
+            assert!(wanted.try_recv().is_ok(), "{is_paired} {addresses}");
+            let mut all = Vec::new();
+            with(|desk| all = std::mem::take(&mut desk.tried));
+            assert_eq!(all, [("shutdown", json!({}))]);
+            app = Some(keys);
+        }
     }
 
     #[test]

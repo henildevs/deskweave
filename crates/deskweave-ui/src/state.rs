@@ -417,6 +417,7 @@ fn over(known: &Known, step: Step) -> Scene {
             main: true,
             ..line.press
         }];
+        scene.waits = false;
     }
     scene
 }

@@ -537,23 +537,7 @@ impl Desk {
             News::Answers(_) if self.away == Some(Away::Ending) => {}
             News::Away(away) => self.lose(away),
             News::Slow => self.slow(),
-            News::Answers(answers) => {
-                self.opens = false;
-                if self.away.take().is_some() {
-                    self.unsay();
-                    // The numbers of the transfers may begin again.
-                    self.all["files"] = Value::Null;
-                }
-                let is_first = self.all["devices"].is_null();
-                self.take(answers);
-                // Who has nothing connected yet starts with that.
-                if is_first && !entries(&self.all).any(|d| d["paired"] == true) {
-                    self.open = Open::Pair(Step::Open);
-                } else if self.open == Open::Pair(Step::First) {
-                    self.open = Open::Map;
-                }
-                self.follow();
-            }
+            News::Answers(answers) => self.is_there(answers),
         }
         if !app.window().is_visible() {
             #[cfg(windows)]
@@ -561,6 +545,25 @@ impl Desk {
             app.show()
                 .expect("the display is there: the loop runs on it");
         }
+    }
+
+    /// It runs, and says how all of it is.
+    fn is_there(&mut self, answers: Answers) {
+        self.opens = false;
+        if self.away.take().is_some() {
+            self.unsay();
+            // The numbers of the transfers may begin again.
+            self.all["files"] = Value::Null;
+        }
+        let is_first = self.all["devices"].is_null();
+        self.take(answers);
+        // Who has nothing connected yet starts with that.
+        if is_first && !entries(&self.all).any(|d| d["paired"] == true) {
+            self.open = Open::Pair(Step::Open);
+        } else if self.open == Open::Pair(Step::First) {
+            self.open = Open::Map;
+        }
+        self.follow();
     }
 
     /// It is not there after a moment, as it should be.

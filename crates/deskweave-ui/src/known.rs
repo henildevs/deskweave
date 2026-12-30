@@ -163,12 +163,14 @@ impl Desk {
             Some(Away::Silent) => Some(bar(format!("{}.", w::SILENT), w::TRY_AGAIN, "start")),
             Some(Away::Old) => Some(bar(w::OTHER_VERSION.into(), w::START_AGAIN, "restart")),
             None if self.bar.is_some() => self.bar.clone(),
+            // To start again would break it off, and its page has other buttons. It is said after that.
+            None if self.connects() => None,
             // First of all these: the daemon may be the new one.
             None if self.updated => Some(bar(w::UPDATED.into(), "", "")),
             None if version.is_string() && version != env!("CARGO_PKG_VERSION") => {
                 Some(bar(w::OTHER_VERSION.into(), w::START_AGAIN, "restart"))
             }
-            None if !is_pairing && self.all["status"]["settings_unread"].is_string() => {
+            None if self.all["status"]["settings_unread"].is_string() => {
                 let file = answers::text(&self.all["status"]["settings_unread"]);
                 let text = format!("{} {file}", w::SETTINGS_UNREAD);
                 Some(bar(text, w::START_AGAIN, "restart"))
@@ -259,11 +261,55 @@ mod tests {
         desk.all["status"]["settings_unread"] = json!("/home/ann/config.json");
         let bar = desk.known().bar.expect("a line");
         assert!(bar.text.ends_with(": /home/ann/config.json") && bar.press.of == "restart");
-        desk.open = Open::Pair(Step::Open);
-        assert!(
-            desk.known().bar.is_none(),
-            "not in the middle of connecting"
-        );
+    }
+
+    /// All pages where nothing goes on say it, so also the first one, which comes by itself while nobody is connected. From
+    /// the number on it waits.
+    #[test]
+    fn to_start_again_breaks_no_connecting_off() {
+        for (status, says) in [
+            (json!({ "version": "0.0.9" }), w::OTHER_VERSION),
+            (json!({ "settings_unread": "/a" }), w::SETTINGS_UNREAD),
+        ] {
+            let mut desk = desk(Step::Open, json!({}));
+            desk.all["status"] = status;
+            let mut check = |step, is_said| {
+                desk.open = Open::Pair(step);
+                let scene = view(&desk.known(), &desk.open).scene;
+                let restarts = |press: &Press| press.act == Act::Resume && press.of == "restart";
+                let can = scene.presses.iter().any(restarts) && !scene.waits;
+                assert_eq!(
+                    (scene.text.starts_with(says), can),
+                    (is_said, is_said),
+                    "{step:?}"
+                );
+            };
+            for step in [
+                Step::Open,
+                Step::Nothing,
+                Step::Address,
+                Step::Offline,
+                Step::Gone,
+                Step::Unheard,
+                Step::Unfinished,
+            ] {
+                check(step, true);
+            }
+            for step in [
+                Step::Seen,
+                Step::Many,
+                Step::Code,
+                Step::Share,
+                Step::Allow,
+                Step::Stands,
+                Step::Desktop,
+                Step::Go,
+                Step::Over,
+                Step::Back,
+            ] {
+                check(step, false);
+            }
+        }
     }
 
     #[test]

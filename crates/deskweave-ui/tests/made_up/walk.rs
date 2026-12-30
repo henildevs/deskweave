@@ -123,6 +123,29 @@ fn change(name: &str, known: &mut Known, walk: &mut Walk) -> Option<Step> {
             (walk.late, walk.more) = (name == "open-2", name == "open-3");
             Step::Open
         }
+        // They come by themselves while nobody is connected. The line takes the place of the second sentence.
+        "open-old" | "open-unread" | "offline-unread" => {
+            let text = match name {
+                "open-old" => w::OTHER_VERSION.into(),
+                _ => {
+                    let file = "/home/ann/.config/deskweave/config.json";
+                    format!("{} {file}", w::SETTINGS_UNREAD)
+                }
+            };
+            known.bar = Some(Problem {
+                text: text.into(),
+                press: Press {
+                    text: w::START_AGAIN.into(),
+                    act: Act::Resume,
+                    ..Press::default()
+                },
+                ..Problem::default()
+            });
+            match name {
+                "offline-unread" => Step::Offline,
+                _ => Step::Open,
+            }
+        }
         "code-shows" => {
             walk.number.shows = Some("4827".into());
             Step::Code
