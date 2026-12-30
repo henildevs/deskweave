@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Takes pictures of this desktop as a session does, and says what happens: `look <once|always> [token]`. For the tests on
+//! Takes pictures of this desktop as a session does, and says what happens: `capture <once|always> [token]`. For the tests on
 //! real desktops. What it is told, a line each: `save <file>` writes the picture as PPM, as it was put together from what
 //! changed; `wait <ms>` does nothing for so long; `late <ms>` fetches the next picture only so long after the news of it; `end` ends
 //! the capture and the program. Between all that it sleeps without a limit, as a session does.
@@ -10,7 +10,9 @@ fn main() {}
 
 #[cfg(target_os = "linux")]
 fn main() {
-    linux::run();
+    if !deskweave_media::asks() {
+        linux::run();
+    }
 }
 
 #[cfg(target_os = "linux")]

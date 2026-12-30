@@ -5,6 +5,11 @@
 //! `measure.ps1` draw something for it.
 
 fn main() {
+    // On GNOME and KDE this program starts itself once more, for the question.
+    #[cfg(target_os = "linux")]
+    if deskweave_media::asks() {
+        return;
+    }
     common::run();
 }
 

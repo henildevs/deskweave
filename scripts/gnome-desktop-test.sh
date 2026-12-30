@@ -3,7 +3,7 @@
 # dragged go along, and with a window, a scroll bar or marked text in its hand it stays at home. It also leaves while the other
 # computer controls this one. In a folder, a runtime folder and a session bus of its own; it
 # touches nothing of the desktop of whoever runs it. Usage: gnome-desktop-test.sh <folder of the programs> [rounds]
-# With TEST=gnome-screen-test.py it is the picture of the screen instead, and the folder has `look`, an example of deskweave-media.
+# With TEST=gnome-screen-test.py it is the picture of the screen instead, and the folder has `capture`, an example of deskweave-media.
 # Needs on Ubuntu: gnome-shell xwayland xvfb dbus procps python3-gi gir1.2-gtk-4.0 xdg-desktop-portal-gnome
 #   xdg-desktop-portal-gtk pipewire wireplumber dconf-gsettings-backend libgl1-mesa-dri adwaita-icon-theme fonts-dejavu-core
 set -euo pipefail

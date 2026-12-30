@@ -102,6 +102,29 @@ pub type Open = fn(Begin) -> Result<Box<dyn Source>, End>;
 /// server keeps each move of the mouse until we have read it.
 const HEED: Duration = Duration::from_secs(1);
 
+/// [`Open`] with something in it.
+type Opens = dyn FnOnce(Begin) -> Result<Box<dyn Source>, End> + Send;
+
+/// What there is before the call.
+pub struct Ready {
+    /// Nothing has to be opened after it, so the whole fence can be there before anything of the other computer is read.
+    pub is_all_open: bool,
+    pub open: Box<Opens>,
+}
+
+impl Ready {
+    /// Opens all of it only when both ends know each other.
+    pub fn later(open: Open) -> Self {
+        Self {
+            is_all_open: false,
+            open: Box::new(open),
+        }
+    }
+}
+
+/// Before the call, with `always` and the token of [`Begin`].
+pub type Prepare = fn(bool, Option<&str>) -> Ready;
+
 /// What both threads need to know.
 struct Shared {
     now: Mutex<Now>,
