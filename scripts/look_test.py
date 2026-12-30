@@ -309,14 +309,20 @@ def look(answer, rectangle, sign, stop, lock, hide=None):
     closes()
     tokens = {first, both.token()}
     begins(None, False)
-    closes()
-    # Three looks at once with "Always". The fourth has to wait.
-    both.b.screen(do="ask", id=both.at_view, scale=1.0, words=words())
-    check("the fourth is refused", comes(lambda: both.b.screen()["now"] is None, 3) and both.b.stage() == "closed", both.b.screen())
-    left = both.b.screen()["last"]["again"]
-    check("for 20 s at most, and no program runs", left is not None and 0 < left <= 20 and not list(medias()), left)
     again()
     tokens.add(both.token())
+    # A new service has counted none, so three looks can begin at once with "Always". The fourth has to wait. They are short: 20 s
+    # after the first one it could begin again, also on a slow machine.
+    for _ in range(3):
+        both.look(None)
+        wait("picture", lambda: both.b.stage() == "on")
+        both.b.screen(do="close", id=both.at_view, number=both.b.screen()["now"]["number"])
+    wait("rest", lambda: both.a.screen()["now"] is None and both.b.screen()["now"] is None)
+    both.b.screen(do="ask", id=both.at_view, scale=1.0, words=words())
+    check("the fourth is refused", comes(lambda: both.b.screen()["now"] is None, 3) and both.b.stage() == "closed", both.b.screen())
+    left = (both.b.screen()["last"] or {}).get("again")
+    check("for 20 s at most, and no program runs", left is not None and 0 < left <= 20 and not list(medias()), left)
+    again()
 
     def unseen():
         """What the desktop says is heard, too, while nobody can see the view."""
