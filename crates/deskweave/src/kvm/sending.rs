@@ -1418,7 +1418,7 @@ mod tests {
     use tokio::sync::{mpsc, oneshot};
 
     use super::super::capture::tests::Recorder;
-    use super::super::lane::LaneKey;
+    use super::super::lane::{InputEvent, LaneKey, RawLaneKeys};
     use super::super::receiver::ScreenRect;
     use super::super::service;
     use super::super::tests::{PEER, RX, Rig, TX, key};
@@ -2110,6 +2110,74 @@ mod tests {
         h.captured(Captured::Event(click)).await;
         assert!(matches!(h.datagram().await, LaneBody::Events { events, .. } if events.len() == 1));
         assert_eq!(h.sent_types(), ["events"]);
+    }
+
+    /// What was typed on one computer must not come to the next one.
+    #[tokio::test]
+    async fn the_next_computer_gets_no_event_of_the_one_before() {
+        const OTHER_TX: [u8; 32] = [3; 32];
+        const OTHER_RX: [u8; 32] = [4; 32];
+        let mut h = Home::new().await;
+        let other_keys = RawLaneKeys {
+            tx: OTHER_TX,
+            rx: OTHER_RX,
+        };
+        h.rig.link("other", Some(other_keys)).await;
+        let mut config = settings("right");
+        config
+            .neighbours
+            .insert("top".to_owned(), "other".to_owned());
+        h.rig.mgr.apply_config(config).await;
+        let from = h.rig.peer_sock.local_addr().expect("addr");
+        for (edge, device, tx, rx, code) in [
+            (Edge::Right, PEER, TX, RX, 30),
+            (Edge::Top, "other", OTHER_TX, OTHER_RX, 48),
+        ] {
+            h.push(edge).await;
+            assert_eq!(h.state(), "driving");
+            let Value::Object(body) = json!({"route": 1, "lanePort": from.port()}) else {
+                panic!("object")
+            };
+            let lane = Packet::new(packet::TYPE_KVM_LANE, body);
+            h.rig.mgr.handle_packet(device, lane, Instant::now()).await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            h.rig.mgr.tick(Instant::now()).await;
+            let pong = LaneKey::new(&rx).seal_body(1, &LaneBody::Pong { t_us: 0 });
+            h.rig.mgr.handle_datagram(&pong.expect("seal"), from).await;
+            assert_eq!(h.rig.mgr.status_json()["lane"], "up");
+            h.now = Instant::now();
+            h.key(code, true).await;
+            h.key(code, false).await;
+            for after in [10, 30, 300] {
+                h.rig.mgr.tick(h.now + Duration::from_millis(after)).await;
+            }
+
+            let (mut buf, mut packets, wait) = ([0; 400], 0, Duration::from_millis(50));
+            let mut last = 0;
+            while let Ok(came) =
+                tokio::time::timeout(wait, h.rig.peer_sock.recv_from(&mut buf)).await
+            {
+                let (n, _) = came.expect("recv");
+                let body = LaneKey::new(&tx).open_body(&buf[..n]);
+                let (seq, body) = body.expect("for this computer");
+                assert!(seq > last, "{seq} after {last}: it would be refused");
+                last = seq;
+                if let LaneBody::Events { events, .. } = body {
+                    packets += 1;
+                    assert!(events.len() <= 2, "{events:?}");
+                    let ours = |e: &InputEvent| match e.kind {
+                        EventKind::Key { code: typed, .. } => typed == code,
+                        _ => false,
+                    };
+                    assert!(events.iter().all(ours), "{events:?}");
+                }
+            }
+            assert_eq!(packets, 4, "two, and both again twice");
+            h.rig.mgr.go_home("test", None).await;
+            h.rig.mgr.tick(h.now + Duration::from_secs(1)).await;
+            let more = tokio::time::timeout(wait, h.rig.peer_sock.recv_from(&mut buf)).await;
+            assert!(more.is_err(), "nothing after leaving");
+        }
     }
 
     #[tokio::test]
