@@ -354,7 +354,18 @@ fn the_place_is_chosen_before_the_mouse_may_go_there() {
 fn who_takes_it_while_the_other_one_chooses_counts() {
     let two = Two::new(DaemonOptions::default(), DaemonOptions::default());
     std::thread::scope(|scope| {
-        scope.spawn(|| two.choose(&["control", "files"], "both"));
+        scope.spawn(|| {
+            let args = json!({ "things": ["control", "files"], "way": "both" });
+            let chosen = does(&two.0, &two.1.device_id, "choose", args);
+            // Or the other one was quicker, and it is known here already.
+            assert!(
+                matches!(
+                    chosen.as_ref().map_err(Option::as_deref),
+                    Ok(_) | Err(Some("not_here"))
+                ),
+                "{chosen:?}"
+            );
+        });
         scope.spawn(|| does(&two.1, &two.0.device_id, "take", json!({})).expect("taken"));
     });
     // Whichever came first, both have the same.
