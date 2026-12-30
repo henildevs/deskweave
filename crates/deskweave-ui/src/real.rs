@@ -2,9 +2,10 @@
 //! Two windows and two daemons, each pair with a folder and a display of its own. The windows are
 //! the ones of `main`; the test presses what a hand would press and waits for what an eye would see.
 //!
-//! It needs `Xvfb`, and the daemon that was built before, with the screens and in a debug build, because only that
-//! one takes the made-up program for the picture:
-//! `cargo build -p deskweave --features screen --profile drawn`, then `DESKWEAVED=target/drawn/deskweaved`.
+//! It needs `Xvfb`, and the daemon and the program for the picture that were built before, with the screens and in a debug
+//! build, because only that daemon takes the program that it is told:
+//! `cargo build -p deskweave -p deskweave-media --features deskweave/screen --profile drawn`, then
+//! `DESKWEAVED=target/drawn/deskweaved`.
 use super::*;
 use crate::by_hand::*;
 use crate::dropping::LOOK;
@@ -77,6 +78,11 @@ fn sign(d: &Desk) -> String {
     view(&d.known(), &d.open).sight.title.to_string()
 }
 
+/// The same at the end that looks: there it stands on the page of the other one.
+fn says(d: &Desk) -> deskweave_ui::state::Problem {
+    view(&d.known(), &d.open).right.said.sight
+}
+
 fn asked(d: &Desk) -> deskweave_ui::state::Question {
     view(&d.known(), &d.open).question
 }
@@ -103,11 +109,7 @@ fn looks(home: &Path) {
     until("it is back", |d| d.it().is_some_and(|it| it.here));
 }
 
-/// Somebody looks at this screen, and no icon says it here: the window does.
-fn is_seen(id: &str) {
-    wait_for("may look");
-    press(Act::Open, id);
-    press(Act::Choice, "screen-look on");
+fn answers_once() {
     until("the question, and its half second counts", |d| {
         !asked(d).title.is_empty() && matches!(d.question, Some((.., Some(_))))
     });
@@ -118,6 +120,14 @@ fn is_seen(id: &str) {
     until("the sign", |d| {
         sign(d).ends_with("sees this screen") && asked(d).title.is_empty()
     });
+}
+
+/// Somebody looks at this screen, and no icon says it here: the window does.
+fn is_seen(id: &str) {
+    wait_for("may look");
+    press(Act::Open, id);
+    press(Act::Choice, "screen-look on");
+    answers_once();
     wait_for("looks");
     // Neither the button nor the desktop closes it without a word.
     for how in ["the button", "Alt+F4"] {
@@ -508,6 +518,7 @@ fn one() {
         let pid = daemon_pid();
         press(Act::Open, &id);
         looks(&home);
+        looks_in_earnest(&home);
 
         // Moving, and back.
         press(Act::Place, "2");
@@ -579,6 +590,126 @@ fn one() {
         tell("forgot 3", "");
         // Closing the window now ends the time for "Undo".
     });
+}
+
+/// The real program for the picture takes the place of the made-up one.
+fn real_media(home: &Path) {
+    let program = std::env::var_os("DESKWEAVED").expect("set");
+    let real = Path::new(&program).with_file_name("deskweave-media");
+    fs::remove_file(home.join("media")).expect("it was there");
+    fs::copy(real, home.join("media")).expect("it is built, too");
+}
+
+const VIOLET: u32 = 0x80_00_ff;
+
+/// So many dots of this display are violet.
+fn violet() -> usize {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{ConnectionExt, ImageFormat};
+    let (x, screen) = x11rb::connect(None).expect("the display");
+    let screen = &x.setup().roots[screen];
+    let (wide, high) = (screen.width_in_pixels, screen.height_in_pixels);
+    let all = x.get_image(ImageFormat::Z_PIXMAP, screen.root, 0, 0, wide, high, !0);
+    let all = all.expect("asked").reply().expect("the dots").data;
+    let dots = all.as_chunks::<4>().0.iter();
+    dots.filter(|dot| u32::from_le_bytes(**dot) & 0xff_ff_ff == VIOLET)
+        .count()
+}
+
+fn shows_violet(is: bool) {
+    let end = Instant::now() + Duration::from_secs(30);
+    // Smaller than there, as the view makes all of it fit.
+    while (violet() > 3000) != is {
+        assert!(
+            Instant::now() < end,
+            "{} violet dots, wanted: {is}",
+            violet()
+        );
+        sleep(Duration::from_millis(50));
+    }
+}
+
+/// Everything is real now, and what the other screen shows is on this one. First this one closes it, then the other one stops it.
+fn looks_in_earnest(home: &Path) {
+    real_media(home);
+    // Its daemon was away, and this one here may not have noticed that yet.
+    wait_for("it can be seen");
+    shows_violet(false);
+    for round in ["close", "stop"] {
+        until("it can be asked for again", |d| {
+            view(&d.known(), &d.open).right.said.see.of == "ask"
+        });
+        press(Act::Sight, "ask");
+        until("it is asked", |d| d.all["screen"]["now"].is_object());
+        assert!(look(|d| asked(d).title.is_empty()), "only the other one");
+        until("its picture is here", |d| {
+            let whom = d.it().map(|it| w::looks_at(&it.name));
+            d.all["screen"]["now"]["stage"] == "on"
+                && whom.is_some_and(|whom| says(d).title == whom)
+        });
+        shows_violet(true);
+        if round == "close" {
+            let close = look(|d| says(d).press.of);
+            assert!(close.starts_with("close "), "{close}");
+            press(Act::Sight, &close);
+        } else {
+            tell("sees it", "");
+            until("it says who has stopped it", |d| {
+                let title = view(&d.known(), &d.open).right.said.problem.title;
+                d.it()
+                    .is_some_and(|it| title.ends_with("stopped it") && title.contains(&*it.name))
+            });
+        }
+        until("it is over", |d| d.all["screen"]["now"].is_null());
+        shows_violet(false);
+    }
+    tell("saw it", "");
+}
+
+fn is_seen_in_earnest(home: &Path) {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{ConnectionExt, CreateWindowAux, WindowClass};
+    real_media(home);
+    let (x, screen) = x11rb::connect(None).expect("the display");
+    let (me, root) = (
+        x.generate_id().expect("an id"),
+        x.setup().roots[screen].root,
+    );
+    let look = CreateWindowAux::new()
+        .background_pixel(VIOLET)
+        .override_redirect(1);
+    let kind = WindowClass::INPUT_OUTPUT;
+    x.create_window(0, me, root, 1400, 700, 300, 300, 0, kind, 0, &look)
+        .expect("asked");
+    x.map_window(me).expect("asked");
+    x.flush().expect("sent");
+    shows_violet(true);
+    tell("it can be seen", "");
+    for round in ["close", "stop"] {
+        answers_once();
+        if round == "stop" {
+            wait_for("sees it");
+            let stop = crate::by_hand::look(|d| view(&d.known(), &d.open).sight.press.of);
+            assert!(stop.starts_with("stop "), "{stop}");
+            press(Act::Sight, &stop);
+        }
+        // The next question may be there already.
+        until("nobody sees it any more", |d| {
+            d.all["screen"]["now"]["stage"] != "on" && sign(d).is_empty()
+        });
+    }
+    wait_for("saw it");
+    // Whoever may not look into this program still sees whose child it is.
+    let films = |entry: fs::DirEntry| {
+        let stat = fs::read_to_string(entry.path().join("stat")).unwrap_or_default();
+        let rest = stat.split_once(" (media) ").map(|(_, rest)| rest);
+        rest.is_some_and(|rest| rest.split(' ').nth(1) == Some(&daemon_pid().to_string()))
+    };
+    let end = Instant::now() + Duration::from_secs(10);
+    while fs::read_dir("/proc").expect("proc").flatten().any(films) {
+        assert!(Instant::now() < end, "the program for the picture stays");
+        sleep(Duration::from_millis(50));
+    }
 }
 
 /// Another program, as X11 has it: it holds the pointer, tells the window, and is asked for the names.
@@ -668,7 +799,8 @@ impl Source {
 }
 
 fn xdotool(args: &[&str]) -> String {
-    let run = Command::new("xdotool")
+    let run = Command::new("timeout")
+        .args(["30", "xdotool"])
         .args(args)
         .output()
         .expect("xdotool");
@@ -681,7 +813,8 @@ fn xdotool(args: &[&str]) -> String {
 
 fn my_window() -> String {
     let me = std::process::id().to_string();
-    xdotool(&["search", "--onlyvisible", "--pid", &me])
+    // The display may show it a moment later than the app.
+    xdotool(&["search", "--sync", "--onlyvisible", "--pid", &me])
 }
 
 /// The real way of X11, to the device `id` on the map.
@@ -829,6 +962,7 @@ fn one_again() {
                 until("it is there", |d| step(d) == Some(Step::Code));
                 go("aside");
                 wait_for("put aside");
+                until("it is open", |d| step(d) == Some(Step::Open));
                 sleep(Duration::from_secs(2));
                 assert!(look(|d| step(d) == Some(Step::Open)));
                 // The page opens anew: only then it begins again.
@@ -873,7 +1007,11 @@ fn one_again() {
                     tell("now fourth", "");
                     until("it does not answer", |d| step(d) == Some(Step::Unheard));
                     tell("unheard", "");
-                    until("it goes on by itself", |d| step(d) != Some(Step::Unheard));
+                    // It may ask for a moment, until the other one says that it knows nothing of this any more.
+                    until("it goes on by itself", |d| {
+                        step(d) != Some(Step::Unheard)
+                            && (step(d) != Some(Step::Share) || can_go("share")(d))
+                    });
                     if look(|d| step(d) == Some(Step::Share)) {
                         go("share");
                     }
@@ -948,6 +1086,7 @@ fn other() {
         assert!(cli(&["send", &id, &folder.display().to_string()]));
 
         is_seen(&id);
+        is_seen_in_earnest(&home);
         wait_for("forgot 3");
         until("forgotten over there", |d| {
             d.all["devices"].is_object() && d.it().is_none()

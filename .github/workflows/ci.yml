@@ -164,7 +164,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-26-intel]
+        os: ${{ fromJSON(fromJSON(needs.plan.outputs.todo)['app-mac'] && '["ubuntu-24.04", "macos-26-intel"]' || '["ubuntu-24.04"]') }}
     runs-on: ${{ matrix.os }}
     # A Mac can vanish in the middle of a step, without a log. Then only this limit ends the job, so it is not far above the
     # longest time that was needed: 27 minutes.
@@ -223,8 +223,10 @@ jobs:
           done
       - run: cargo build --release --locked
         if: runner.os == 'Linux'
-      # The service with the screens, in a debug build: only that one takes a made-up program for the picture.
-      - run: cargo build -p deskweave --features screen --profile drawn --locked
+      # The service with the screens and the program for the picture, in a debug build: only that service takes a made-up one, too.
+      - run: cargo build -p deskweave -p deskweave-media --features deskweave/screen --profile drawn --locked
+        if: runner.os == 'Linux'
+      - run: python3 scripts/shipped.py --for-tests target/drawn/deskweave{,d,-media}
         if: runner.os == 'Linux'
       - run: python3 scripts/shipped.py --for-tests target/drawn/deskweave{,d}
         if: runner.os == 'Linux'
@@ -308,7 +310,7 @@ jobs:
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: rust-toolchain.toml
-          key: ${{ fromJSON(needs.plan.outputs.todo)['app'] }}-${{ matrix.os }}
+          key: ${{ fromJSON(needs.plan.outputs.todo)[runner.os == 'Linux' && 'app' || 'app-mac'] }}
 
   deny:
     runs-on: ubuntu-24.04
