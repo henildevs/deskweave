@@ -156,6 +156,8 @@ enum Done {
     /// The keyboard went back for a moment.
     Keys,
     GiveBack,
+    /// What came to a strip was given on.
+    Given,
     /// A strip got the keyboard and had not asked.
     NotAsked,
 }
@@ -194,6 +196,19 @@ struct Desk {
     /// The times of what was given on. They are 1 ms before those of the mouse, whose times never go back. So if it comes
     /// here again, it is known.
     ours: Vec<u32>,
+    /// The desktop does not look again under a pointer that rests, so what was given on was lost. From then on all strips go
+    /// for that. While a button is held they must not, as then the desktop tells nobody when it is let go. So all that the
+    /// buttons did is given on at once when the last one is up.
+    is_sticky: bool,
+    /// The desktop has looked again, so it always does.
+    looks_again: bool,
+    /// So many answers are still to come, whether the desktop has looked. Until that is known, what the buttons did on the
+    /// strip is kept, and the wheel.
+    asked: u32,
+    kept: Vec<(u32, ButtonState)>,
+    /// The buttons that are down on the strip, also those that were pressed for the other computer.
+    down: Vec<u32>,
+    turned: Vec<[(f64, i32); 2]>,
     pointer: Option<(WlPointer, ZwpRelativePointerV1)>,
     keyboard: Option<WlKeyboard>,
     /// One see-through pixel, for all strips.
@@ -414,6 +429,12 @@ impl Desk {
             given: Vec::new(),
             is_given: false,
             ours: Vec::new(),
+            is_sticky: false,
+            looks_again: false,
+            asked: 0,
+            kept: Vec::new(),
+            down: Vec::new(),
+            turned: Vec::new(),
             pointer: None,
             keyboard: None,
             pixel: None,
@@ -597,9 +618,15 @@ impl Desk {
         // The first button has let the pointer go. The others may be up again, which was told to the program. So they are
         // let go at once, or they would stay pressed.
         for button in self.pressed.clone() {
-            self.give_button(self.pressed_at, button, false);
+            self.give_button(self.pressed_at, button, ButtonState::Released);
+        }
+        if !self.looks_again {
+            self.let_go(self.pressed_at);
         }
         self.given.clear();
+        self.kept.clear();
+        self.down.clear();
+        self.turned.clear();
         self.is_given = false;
         self.inside = None;
         self.over();
@@ -812,14 +839,27 @@ impl Desk {
     /// The pointer goes through all strips to the programs under them, for a while: in a corner one lies over the other. `None`: nothing here can give on what came
     /// to the strip. The next click gets there by itself then.
     fn let_through(&mut self) -> Option<&ZwlrVirtualPointerV1> {
-        let id = self.inside.as_ref()?.strip;
-        self.strip(id).filter(|s| !s.is_hidden)?;
-        let nothing = self.compositor.as_ref()?.create_region(&self.qh, ());
-        for strip in &self.strips {
-            strip.surface.set_input_region(Some(&nothing));
-            strip.surface.commit();
+        // What was on its way when the strips went is for the same program.
+        let is_through = self.is_sticky && self.open.is_some() && self.inside.is_none();
+        if !is_through {
+            let id = self.inside.as_ref()?.strip;
+            self.strip(id).filter(|s| !s.is_hidden)?;
         }
-        nothing.destroy();
+        if self.is_sticky {
+            if !self.down.is_empty() {
+                return None;
+            }
+            for strip in std::mem::take(&mut self.strips) {
+                self.end(strip);
+            }
+        } else {
+            let nothing = self.compositor.as_ref()?.create_region(&self.qh, ());
+            for strip in &self.strips {
+                strip.surface.set_input_region(Some(&nothing));
+                strip.surface.commit();
+            }
+            nothing.destroy();
+        }
         self.open = Some(Instant::now() + OPEN);
         if self.hand.is_none() {
             let hands = self.hands.as_ref();
@@ -832,6 +872,8 @@ impl Desk {
         self.open = None;
         // What was given on before the last has come here by now, or never will.
         self.ours.truncate(1);
+        // Where all have gone, new ones come. The pointer gets into one also if it rests there, so a push is seen.
+        self.stale |= self.is_sticky;
         for strip in &self.strips {
             strip.surface.set_input_region(None);
             strip.surface.commit();
@@ -842,6 +884,102 @@ impl Desk {
     fn remember(&mut self, ours: u32) {
         self.ours.truncate(7);
         self.ours.insert(0, ours);
+    }
+
+    /// Asks whether the desktop looks again, until that is known.
+    fn ask(&mut self) -> bool {
+        let is_unknown = !self.is_sticky && !self.looks_again;
+        if is_unknown {
+            self.asked += 1;
+            self.conn.display().sync(&self.qh, Done::Given);
+        }
+        is_unknown
+    }
+
+    /// The desktop has worked off what was given on. If it had looked, the pointer would have left the strip before that.
+    fn answered(&mut self) {
+        self.asked -= 1;
+        if self.asked > 0 {
+            return;
+        }
+        // Where another button is held, the wheel is lost.
+        let turned = std::mem::take(&mut self.turned);
+        let is_lost = self.is_given || !turned.is_empty();
+        if self.looks_again || self.is_explained() || !is_lost {
+            return;
+        }
+        self.is_given = false;
+        let strip = self.inside.as_ref().and_then(|i| self.strip(i.strip));
+        if !self.is_resting() || strip.is_none_or(|s| s.is_hidden) {
+            return;
+        }
+        log::debug!("kvm: the desktop does not look again, so the strips go for each click");
+        self.is_sticky = true;
+        if self.down.is_empty() {
+            self.give_kept(self.pressed_at);
+            for turned in turned {
+                self.give_wheel(turned);
+            }
+        }
+    }
+
+    /// A button that we have not let go before we gave something on holds the pointer in the strip on every desktop.
+    fn is_explained(&self) -> bool {
+        self.down.iter().any(|down| !self.given.contains(down))
+    }
+
+    fn keep(&mut self, button: u32, state: ButtonState) {
+        let is_down = self.down.contains(&button);
+        let is_kept = if state == ButtonState::Pressed {
+            if self.asked == 0 && self.down.is_empty() {
+                self.kept.clear();
+            }
+            if !is_down {
+                self.down.push(button);
+            }
+            self.is_resting()
+        } else {
+            self.down.retain(|down| *down != button);
+            is_down && self.kept.iter().any(|(kept, _)| *kept == button)
+        };
+        if is_kept && !self.looks_again {
+            if self.kept.is_empty() {
+                self.pressed_from = self.pointer_at();
+            }
+            self.kept.push((button, state));
+        }
+    }
+
+    /// The first try, before it was known that it is lost, still holds these.
+    fn let_go(&mut self, time: u32) {
+        if let Some(hand) = &self.hand {
+            for button in std::mem::take(&mut self.given) {
+                hand.button(time, button, ButtonState::Released);
+                hand.frame();
+            }
+        }
+    }
+
+    /// All buttons are up. What is dragged begins where it was pressed, and goes in one jump to where the pointer is now.
+    fn give_kept(&mut self, time: u32) {
+        let kept = std::mem::take(&mut self.kept);
+        let (from, to) = (self.pressed_from, self.pointer_at());
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        self.let_go(time);
+        if let Some((last, others)) = kept.split_last()
+            && self.is_resting()
+            && let Some(hand) = self.let_through()
+        {
+            let give = |(button, state)| {
+                hand.button(time, button, state);
+                hand.frame();
+            };
+            look(hand, time);
+            go(hand, time, -dx, -dy);
+            others.iter().copied().for_each(give);
+            go(hand, time, dx, dy);
+            give(*last);
+        }
     }
 
     /// Whether the pointer only rests at the edge: what it does is for the program there.
@@ -858,8 +996,15 @@ impl Desk {
 
     /// A button on the strip. The program gets the press from us and the release from the mouse itself, so what is dragged
     /// from the edge goes on.
-    fn give_button(&mut self, time: u32, button: u32, is_pressed: bool) {
-        if is_pressed {
+    fn give_button(&mut self, time: u32, button: u32, state: ButtonState) {
+        self.keep(button, state);
+        if self.is_sticky {
+            if self.down.is_empty() {
+                self.give_kept(time);
+            }
+            return;
+        }
+        if state == ButtonState::Pressed {
             if self.is_resting() {
                 if self.pressed.is_empty() {
                     self.pressed_from = self.pointer_at();
@@ -908,6 +1053,7 @@ impl Desk {
             self.remember(ours);
             self.given.extend(pressed);
             self.is_given = true;
+            self.ask();
         }
     }
 
@@ -927,13 +1073,19 @@ impl Desk {
                 }
             }
             self.remember(ours);
+            if self.ask() {
+                self.turned.push(turned);
+            }
         }
     }
 
     fn moved(&mut self, dx: f64, dy: f64) {
         // Where the pointer still lies in the strip, nothing enters it.
         let strip = self.inside.as_ref().and_then(|i| self.strip(i.strip));
+        // What is dragged on a sticky desktop stays in it, too, and is no push.
+        let is_dragged = self.is_sticky && !self.kept.is_empty();
         if strip.is_some_and(|s| outward(s.place.edge, dx, dy) > 0.0)
+            && !is_dragged
             && self.rests <= Some(Instant::now())
         {
             self.touched();
@@ -957,12 +1109,17 @@ impl Desk {
                 let Some(strip) = self.strips.iter().find(|s| s.surface == surface) else {
                     return;
                 };
+                // As with `is_put_back`. In a corner two new ones come under the pointer, one after the other.
+                let is_new = self.is_sticky && strip.since.elapsed() < OPEN;
                 self.inside = Some(Inside {
                     strip: strip.id,
                     serial,
                     at: (surface_x, surface_y),
                 });
-                if !std::mem::take(&mut self.is_put_back) {
+                // With a button held it does not get in.
+                self.kept.clear();
+                self.down.clear();
+                if !std::mem::take(&mut self.is_put_back) && !is_new {
                     self.touched();
                 }
             }
@@ -975,7 +1132,11 @@ impl Desk {
                     inside.at = (surface_x, surface_y);
                 }
             }
-            E::Leave { .. } => self.left(),
+            E::Leave { .. } => {
+                // While a button is held the pointer does not leave by itself.
+                self.looks_again |= self.asked > 0 && !self.given.is_empty();
+                self.left();
+            }
             E::Button {
                 time,
                 button,
@@ -984,18 +1145,20 @@ impl Desk {
             } => {
                 let pressed = state == ButtonState::Pressed;
                 if self.ours.contains(&time) {
-                    // Another one was pressed here before the desktop heard of us, so it came back. Now both can go.
-                    let at = self.given.iter().position(|given| *given == button);
-                    self.is_given &= !pressed;
-                    if let Some(at) = at.filter(|_| pressed) {
-                        self.given.swap_remove(at);
-                        if !self.pressed.is_empty() {
-                            self.pressed.insert(0, button);
+                    // Another one was pressed here before the desktop heard of us, so it came back. Now both can go. If there
+                    // is no other, `answered` sees to it.
+                    if pressed && (self.asked == 0 || self.is_explained()) {
+                        self.is_given = false;
+                        if let Some(at) = self.given.iter().position(|given| *given == button) {
+                            self.given.swap_remove(at);
+                            if !self.pressed.is_empty() {
+                                self.pressed.insert(0, button);
+                            }
                         }
                     }
                     return;
                 }
-                self.give_button(time, button, pressed);
+                self.give_button(time, button, state);
                 if let Some(input) = Input::button(button, pressed) {
                     self.input(input);
                 }
@@ -1224,6 +1387,7 @@ on!(WlCallback, Done, |desk, _callback, _event, done| {
         Done::Lock => desk.lock_again(),
         Done::Keys => desk.kept_keys(),
         Done::GiveBack => desk.is_home(),
+        Done::Given => desk.answered(),
         Done::NotAsked => desk.not_asked(),
     }
 });
@@ -1301,6 +1465,8 @@ delegate_noop!(Desk: ZwlrVirtualPointerV1);
 
 #[cfg(test)]
 pub(super) mod tests {
+    use std::sync::mpsc::Receiver;
+
     use super::super::virtual_input::tests::desktop;
     use super::*;
 
@@ -1338,5 +1504,273 @@ pub(super) mod tests {
             let words = format!("this desktop has no {lacks}");
             assert_eq!(strips(lacks).await.err(), Some(words));
         }
+    }
+
+    const TURN: [(f64, i32); 2] = [(15.0, 120), (0.0, 0)];
+
+    fn enter(desk: &mut Desk) {
+        desk.on_pointer(wl_pointer::Event::Enter {
+            serial: 0,
+            surface: desk.strips[0].surface.clone(),
+            surface_x: 0.0,
+            surface_y: 300.0,
+        });
+    }
+
+    fn button(time: u32, button: u32, state: ButtonState) -> wl_pointer::Event {
+        wl_pointer::Event::Button {
+            serial: 0,
+            time,
+            button,
+            state: WEnum::Value(state),
+        }
+    }
+
+    /// The pointer is on a strip.
+    async fn at_an_edge() -> (Strips, Receiver<Vec<u8>>) {
+        let names = NEEDS.into_iter().chain(["zwlr_virtual_pointer_manager_v1"]);
+        let (conn, asked) = desktop(names.collect());
+        let mut strips = Strips::on(conn).await.expect("it opens");
+        let desk = &mut strips.desk;
+        let rect = |x, width| ScreenRect {
+            x,
+            y: 0,
+            width,
+            height: 720,
+        };
+        let place = Place {
+            edge: Edge::Right,
+            rect: rect(1279, 1),
+            output: 0,
+            screen: rect(0, 1280),
+        };
+        desk.add(place).expect("a strip");
+        desk.inside = Some(Inside {
+            strip: desk.ids,
+            serial: 0,
+            at: (0.0, 300.0),
+        });
+        (strips, asked)
+    }
+
+    /// The left button was pressed there and given on, and the desktop has not answered yet.
+    async fn that_gave_a_press() -> (Strips, Receiver<Vec<u8>>) {
+        let (mut strips, asked) = at_an_edge().await;
+        let desk = &mut strips.desk;
+        desk.on_pointer(button(100, 272, ButtonState::Pressed));
+        desk.give_pressed();
+        assert_eq!(given_on(desk, &asked), [(272, 0), (272, 1)]);
+        assert_eq!(desk.asked, 1);
+        (strips, asked)
+    }
+
+    /// The buttons that our virtual pointer let go (0) and pressed (1) since the last time.
+    fn given_on(desk: &Desk, asked: &Receiver<Vec<u8>>) -> Vec<(u32, u32)> {
+        const END: u32 = 1;
+        let hand = desk.hand.as_ref().expect("a virtual pointer");
+        hand.button(0, END, ButtonState::Released);
+        flush(&desk.conn).expect("flush");
+        let mut all = Vec::new();
+        loop {
+            let body = asked.recv_timeout(ANSWER).expect("the end");
+            let words = body.as_chunks().0.iter();
+            let words = words.map(|word| u32::from_ne_bytes(*word));
+            match words.collect::<Vec<_>>()[..] {
+                [_, END, 0] => return all,
+                [_, button @ (272 | 273), state] => all.push((button, state)),
+                _ => {}
+            }
+        }
+    }
+
+    /// It is given once more. If the button is still held, the strip stays until that is up.
+    #[tokio::test]
+    async fn a_press_that_was_lost_is_given_once_more() {
+        for is_held in [false, true] {
+            let (mut strips, asked) = that_gave_a_press().await;
+            let desk = &mut strips.desk;
+            let up = button(180, 272, ButtonState::Released);
+            if is_held {
+                desk.answered();
+                assert!(desk.is_sticky && desk.strips.len() == 1);
+                assert!(given_on(desk, &asked).is_empty());
+                desk.on_pointer(up);
+            } else {
+                desk.on_pointer(up);
+                desk.on_pointer(button(99, 272, ButtonState::Pressed));
+                desk.answered();
+            }
+            // First what the first try holds is let go.
+            assert_eq!(given_on(desk, &asked), [(272, 0), (272, 1), (272, 0)]);
+            assert!(desk.is_sticky && desk.strips.is_empty());
+            assert!(desk.given.is_empty() && desk.kept.is_empty());
+            desk.on_pointer(button(180, 272, ButtonState::Released));
+            assert!(given_on(desk, &asked).is_empty());
+        }
+    }
+
+    /// Once that is known, nothing is given before the last button is up. Then it is all of it, as it came.
+    #[tokio::test]
+    async fn what_is_held_waits_on_a_sticky_desktop() {
+        let (mut strips, asked) = at_an_edge().await;
+        let desk = &mut strips.desk;
+        desk.is_sticky = true;
+        desk.on_pointer(button(100, 272, ButtonState::Pressed));
+        desk.on_pointer(button(150, 273, ButtonState::Pressed));
+        desk.give_wheel(TURN);
+        desk.on_pointer(button(200, 272, ButtonState::Released));
+        assert!(desk.hand.is_none() && desk.strips.len() == 1);
+        desk.on_pointer(button(250, 273, ButtonState::Released));
+        let all = [(272, 1), (273, 1), (272, 0), (273, 0)];
+        assert_eq!(given_on(desk, &asked), all);
+        assert!(desk.strips.is_empty() && desk.given.is_empty());
+    }
+
+    /// sway 1.9 puts its own time where we send 0, so what comes back is not known as ours. The second button explains it all
+    /// the same. On a sticky desktop nothing comes back, and the next answer tells.
+    #[tokio::test]
+    async fn while_a_button_waits_nothing_is_concluded() {
+        let (mut strips, asked) = that_gave_a_press().await;
+        let desk = &mut strips.desk;
+        desk.on_pointer(button(101, 273, ButtonState::Pressed));
+        desk.on_pointer(button(5000, 272, ButtonState::Released));
+        desk.on_pointer(button(5000, 272, ButtonState::Pressed));
+        desk.answered();
+        assert!(!desk.is_sticky && desk.is_given && desk.asked == 0);
+        assert_eq!(desk.pressed, [273, 272]);
+        assert_eq!(given_on(desk, &asked), [(272, 0)]);
+        // That comes back, too, and then both go.
+        desk.on_pointer(button(5000, 272, ButtonState::Released));
+        let both = [(273, 0), (272, 0), (273, 1), (272, 1), (272, 0)];
+        assert_eq!(given_on(desk, &asked), both);
+        let surface = desk.strips[0].surface.clone();
+        desk.on_pointer(wl_pointer::Event::Leave { serial: 0, surface });
+        desk.answered();
+        assert!(desk.looks_again && !desk.is_sticky);
+
+        let (mut strips, asked) = that_gave_a_press().await;
+        let desk = &mut strips.desk;
+        desk.on_pointer(button(101, 273, ButtonState::Pressed));
+        desk.answered();
+        assert!(!desk.is_sticky);
+        desk.on_pointer(button(200, 273, ButtonState::Released));
+        desk.answered();
+        assert!(desk.is_sticky && desk.strips.len() == 1);
+        assert_eq!(given_on(desk, &asked), [(273, 0), (273, 1), (273, 0)]);
+        desk.on_pointer(button(300, 272, ButtonState::Released));
+        let all = [(272, 0), (272, 1), (273, 1), (273, 0), (272, 0)];
+        assert_eq!(given_on(desk, &asked), all);
+        assert!(desk.given.is_empty() && desk.kept.is_empty());
+    }
+
+    /// On a desktop that looks again nothing is given twice, also if a second button kept the pointer in the strip.
+    #[tokio::test]
+    async fn a_desktop_that_looks_again_is_not_asked_again() {
+        let (mut strips, _asked) = that_gave_a_press().await;
+        let desk = &mut strips.desk;
+        desk.on_pointer(button(101, 273, ButtonState::Pressed));
+        desk.on_pointer(button(99, 272, ButtonState::Pressed));
+        desk.answered();
+        assert!(!desk.is_sticky);
+        assert_eq!(desk.pressed, [272, 273]);
+        desk.give_pressed();
+        let surface = desk.strips[0].surface.clone();
+        desk.on_pointer(wl_pointer::Event::Leave { serial: 0, surface });
+        desk.answered();
+        assert!(desk.looks_again && !desk.is_sticky);
+        assert!(!desk.ask());
+    }
+
+    /// What is dragged stays in the strip there, also when it is pushed outward.
+    #[tokio::test]
+    async fn a_drag_on_a_sticky_desktop_is_no_push() {
+        let (mut strips, asked) = at_an_edge().await;
+        let desk = &mut strips.desk;
+        desk.is_sticky = true;
+        desk.on_pointer(button(100, 272, ButtonState::Pressed));
+        desk.moved(50.0, 0.0);
+        assert!(!desk.is_pushing && !desk.cross());
+        desk.on_pointer(button(200, 272, ButtonState::Released));
+        assert_eq!(given_on(desk, &asked), [(272, 1), (272, 0)]);
+    }
+
+    #[tokio::test]
+    async fn a_wheel_that_was_lost_is_given_once_more() {
+        let (mut strips, _asked) = at_an_edge().await;
+        let desk = &mut strips.desk;
+        desk.turned_at = 100;
+        desk.give_wheel(TURN);
+        desk.answered();
+        assert!(desk.is_sticky && desk.strips.is_empty());
+        assert_eq!(desk.ours, [99, 99]);
+    }
+
+    /// It was pressed for the other computer, and is still held at home. On a sticky desktop the strips stay as long.
+    #[tokio::test]
+    async fn a_button_from_before_explains_a_lost_wheel() {
+        let (mut strips, asked) = at_an_edge().await;
+        let desk = &mut strips.desk;
+        desk.back = Some(Instant::now() + LIMIT);
+        desk.on_pointer(button(100, 273, ButtonState::Pressed));
+        desk.back = None;
+        desk.give_wheel(TURN);
+        desk.answered();
+        assert!(!desk.is_sticky);
+
+        desk.is_sticky = true;
+        desk.give_wheel(TURN);
+        desk.on_pointer(button(200, 272, ButtonState::Pressed));
+        desk.on_pointer(button(300, 272, ButtonState::Released));
+        assert_eq!(desk.strips.len(), 1);
+        desk.on_pointer(button(400, 273, ButtonState::Released));
+        assert_eq!(given_on(desk, &asked), [(272, 1), (272, 0)]);
+    }
+
+    /// A lock screen lies over it.
+    #[tokio::test]
+    async fn a_hidden_strip_tells_nothing() {
+        let (mut strips, _asked) = that_gave_a_press().await;
+        let desk = &mut strips.desk;
+        desk.strips[0].is_hidden = true;
+        desk.answered();
+        assert!(!desk.is_sticky);
+    }
+
+    /// Such as when the other computer goes. Else our virtual pointer would hold the button for ever.
+    #[tokio::test]
+    async fn a_strip_that_ends_before_the_answer_lets_go() {
+        let (mut strips, asked) = that_gave_a_press().await;
+        let desk = &mut strips.desk;
+        desk.on_pointer(button(101, 273, ButtonState::Pressed));
+        let strip = desk.strips.remove(0);
+        desk.end(strip);
+        assert_eq!(given_on(desk, &asked), [(272, 0)]);
+    }
+
+    #[tokio::test]
+    async fn to_enter_a_new_strip_on_a_sticky_desktop_is_no_touch() {
+        let (mut strips, _asked) = at_an_edge().await;
+        let desk = &mut strips.desk;
+        desk.is_sticky = true;
+        enter(desk);
+        assert!(!desk.is_pushing);
+        desk.strips[0].since -= OPEN;
+        enter(desk);
+        assert!(desk.is_pushing);
+    }
+
+    /// Its release was told to nobody. It must not keep the pointer from a push, nor another button from its click.
+    #[tokio::test]
+    async fn who_enters_a_strip_holds_nothing() {
+        let (mut strips, asked) = at_an_edge().await;
+        let desk = &mut strips.desk;
+        desk.is_sticky = true;
+        desk.on_pointer(button(100, 272, ButtonState::Pressed));
+        enter(desk);
+        desk.moved(5.0, 0.0);
+        assert!(desk.is_pushing);
+        desk.on_pointer(button(200, 273, ButtonState::Pressed));
+        desk.on_pointer(button(300, 273, ButtonState::Released));
+        assert_eq!(given_on(desk, &asked), [(273, 1), (273, 0)]);
     }
 }
