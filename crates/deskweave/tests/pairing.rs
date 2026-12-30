@@ -752,7 +752,7 @@ fn a_no_that_is_lost_with_the_link_is_said_again() {
     // It does not read any more, and then it is gone.
     b.signal("-STOP");
     call(&a, "unpair", json!({ "id": b.device_id })).expect("no");
-    b.signal("-KILL");
+    b.crash();
     wait_until("the link is gone", || {
         let device = a.find_device(&b.device_id);
         device.is_none_or(|d| d["connected"] == false)
@@ -761,7 +761,6 @@ fn a_no_that_is_lost_with_the_link_is_said_again() {
     assert_eq!(state(&b2, &a.device_id), "paired", "it believes so");
     connect_again(&a, &b2);
     not_paired(&b2, &a.device_id);
-    b.stop();
 }
 
 /// Our request ends with its link while the yes is on its way.
