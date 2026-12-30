@@ -19,6 +19,8 @@
 - On a Mac and on Windows the app starts the service only after a page that says what the system is about to ask.
 - "Your desk" says at the bottom what is still missing, one thing at a time, and offers a computer that looks for this one.
 - If the two say something else about the side where the other one stands, "Choose the side" ends that, on whichever of the two you press it. Only where a third computer stands already you have to choose another side.
+- A side that a third computer has on the other one is no choice that stays open: the next side counts, on whichever of the two you
+  choose it. And nothing moves by itself later, when that side gets free.
 - The pages say with small pictures what is shared with the other computer already. A picture says its word when the mouse is on it.
 - The word of a small picture stands below it, stays there when the mouse moves, and covers nothing beside it. So it is for all pictures of the app.
 - Where your system is set to show no animations, the new pages show everything at once.
