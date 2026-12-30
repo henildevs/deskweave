@@ -67,14 +67,12 @@ A click or a key ends that at once, as before, and now scrolling does, too. On X
 
 ## Known limits
 
-- The Mac does not place the pointer where it came in; it goes on from where it was. A driven
-  Wayland computer does the same. Placing it is part of 04c.
+- The Mac did not place the pointer where it came in; it went on from where it was. A driven
+  Wayland computer did the same. Since 04c and 04f both place it.
 - **Gestures** with three and four fingers stay on the computer with the touchpad. The InputCapture
-  portal knows keyboard, pointer and touchscreen only, also in version 2, and the pinned
-  `input-capture` has no such event. Newer `libei` has gesture events, but the portal does not offer
+  portal knows keyboard, pointer and touchscreen only, also in version 2. Newer `libei` has gesture events, but the portal does not offer
   them.
-- **The permission question on GNOME and KDE** comes each time `kvm send` is turned on or Deskweave
-  starts. Remembering
+- **The permission question on GNOME and KDE** came each time control was allowed or Deskweave
+  started. Since 04e and 04g it comes once with GNOME 51 and later, and with KDE Plasma 6.8 if its box is ticked. Remembering
   it needs version 2 of the portal: `xdg-desktop-portal` 1.21.1 and a desktop part that supports it.
-  `xdg-desktop-portal-gnome` has that after version 49. Ubuntu 24.04 has 1.18.4 and 46.2. The pinned
-  `input-capture` uses the version 1 call and hides the session, so it has to change as well.
+  `xdg-desktop-portal-gnome` has that after version 49. Ubuntu 24.04 has 1.18.4 and 46.2, so it still asks each time.

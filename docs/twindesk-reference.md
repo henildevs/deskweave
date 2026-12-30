@@ -35,7 +35,7 @@ Only the architect moves this pin, in its own commit, and says so in the plan th
 
 ## How a plan uses TwinDesk
 
-Each plan has a **TwinDesk references** section with three lists:
+A plan for something that TwinDesk has, too, can name three things there, mostly under "References":
 
 1. **Behaviour:** source files and docs that define what the feature does. They are for the reader; the author gets
    the reader's notes.
@@ -49,12 +49,12 @@ Each plan has a **TwinDesk references** section with three lists:
 | TwinDesk | Weave | Why |
 |---|---|---|
 | Electron app plus native helpers | One Rust daemon, with a settings window and media process that run only when needed | Lightness |
-| Own protocol: UDP beacon on 47801, WSS on 47800, RSA certificates, `pair.*` | KDE Connect protocol v8: UDP/TCP 1716, TLS, `kdeconnect.pair`, plus `deskweave.*` packets between computers | Phones use the stock KDE Connect app from F-Droid; no phone code to maintain |
+| Own protocol: UDP beacon on 47801, WSS on 47800, RSA certificates, `pair.*` | KDE Connect protocol v8: UDP/TCP 1716, TLS, `kdeconnect.pair` for phones, plus `deskweave.*` packets between computers, also for pairing them | Phones use the stock KDE Connect app from F-Droid; no phone code to maintain |
 | TwinDesk Android app | KDE Connect Android app, plus ADB and scrcpy for screen, apps, camera and mic | Same reason; works on LineageOS without Google services |
 | Input lane key sent inside `welcome` | Input lane keys derived from the TLS session (exporter) | Key never travels in a message |
 | iOS app, Android TV, AirPlay, Full KVM login screen | Not planned for now | Out of current platform scope |
 | 30+ interface languages | English only at first | Later milestone |
-| Self-updater | Later | Distribution packages update instead |
+| Self-updater | Later | Until then a new version is installed by hand (`docs/install.md`) |
 
 ## No copied code
 

@@ -1,5 +1,7 @@
 # 04g: Our own capture everywhere, and Lan Mouse goes
 
+> **Built**, all four steps. "Today" means the time before.
+
 ## Goal
 
 - Each Wayland desktop gives its edges to our own code: `input-capture` and `input-event` go, and with them the last code of Lan Mouse (issue #59).
@@ -188,7 +190,8 @@ and 51.2, before and after step 2. X11, Windows and a Mac see it. The way for th
 - Touchpad gestures do not cross. Neither way tells them.
 - One seat: with two mice and two pointers on one computer, only the first can cross.
 - **sway 1.9 with two screens: comes home early.** The strip grows over one screen only, and a pointer that wanders to the other one is home. A surface for each screen would be more code for one old version. A notification that comes under the pointer does the same, on one screen, too.
-- **KDE: a held button does not stay at home.** With the library and with our code 10 of 10 crossed. KDE does not say that a button is held, so nobody is asked there. As today; 07c looks at it.
+- **KDE: a held button does not stay at home.** With the library and with our code 10 of 10 crossed. KDE does not say that a button is held, so nobody is asked there. Since 0.2.3 the pointer comes back when
+  the button is let go, and what was dragged is let go at the edge here.
 - GNOME 51 loses a drag at the edge now and then, with every way that was tried. Without a capture none hangs.
 - What is held in a program of Wayland is known only on GNOME 46 to 50 (the strip of 04e), and on sway and labwc.
 - GNOME, two screens: somebody who comes in from another computer can arrive at the wrong height if the pointer here lies right at the outer edge of the other screen.
@@ -244,7 +247,7 @@ Found in step 1:
 
 - KDE 6.8.4 has version 2 of the portal and saves the permission, but only if the user ticks a box that starts without a tick. The token stays the same from start to start. It holds over a killed part of KDE, too.
 - 6.7.4 needs the end of the session said to KDE's own part when the portal is dead, as GNOME 46 does.
-- A held button crosses each time, and what is dragged hangs (20 of 20, with the library as well): plan 07c.
+- A held button crosses each time, and what is dragged hangs (20 of 20, with the library as well). Repaired in 0.2.3, see "Limits that stay".
 
 Found in step 2, on GNOME 51.0 (Ubuntu 26.10) and 51.2 (Fedora 45), with the real portal and a pretended hand:
 

@@ -4,6 +4,8 @@ A person opens Weave on two computers, types one number of four digits, chooses 
 
 Phones have no page in the new walk. What the service can do with a phone stays as it is.
 
+All five parts are in `main` since 29 December 2026 (#278), and in no version yet.
+
 | Part | What | Where |
 |---|---|---|
 | 23a | the number | service: `number.rs` |
@@ -98,7 +100,7 @@ After the number both know that a person sits at both. For the next **10 minutes
 |---|---|
 | `deskweave.setup.take` | `turn`: number, the first is 1 |
 | `deskweave.setup.choice` | `things`: list, `way` |
-| `deskweave.setup.is` | `on`: list, `way`, `locked`: list, `cannot`: list, `asks`: `accessibility`, `controlled`, `controls`, or empty |
+| `deskweave.setup.is` | `on`: list, `way`, `locked`: list, `cannot`: list, `asks`: `accessibility`, `controlled`, `controls`, or empty; `refused`: boolean; `desktop`: `gnome`, `kde` or `other` |
 | `deskweave.setup.page` | `page`: `share`, `system`, `place`, `go`, `over`, `back`; from the one that asks, so that the other one shows the page that belongs to it |
 | `deskweave.setup.end` | `why`: `done`, `over`, `changed` |
 

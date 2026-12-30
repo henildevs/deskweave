@@ -4,7 +4,7 @@ First only looking. Using the other computer from here is a plan of its own (11j
 the internet stays possible.
 
 The numbers come from trials on rented machines and in containers, without a real graphics card or a real Wi-Fi. TwinDesk: behaviour only, no code (issue 60).
-Nothing of this is built yet.
+It is in no version yet. How far each step is in `main` stands under [Steps](#steps).
 
 ## What a person sees
 
@@ -83,7 +83,7 @@ sequenceDiagram
 - **The firewall.** The services open the UDP sockets, on the ports for files, and hand them over. Both ends send first (A one packet through the plain
   socket, before `quinn` gets it), so that the answers come through where only outgoing packets are allowed. Tried on Windows Server 2025, Windows 11 and macOS 26 with rules that block: whoever sends first gets the answers.
   Windows counts the socket as that of the service, so its question comes for the service only. macOS goes by the program that uses it.
-- **On a Mac** `deskweave-media` lies in a bundle of its own in `Contents/Helpers`, with a name of its own, as `deskweave-icon` does. macOS then asks for the permission of Weave,
+- **On a Mac** `deskweave-media` gets a bundle of its own in `Contents/Helpers` (11f2), with a name of its own, as `deskweave-icon` has one. macOS then asks for the permission of Weave,
   tried. `view` stands in the Dock, `show` does not.
 
 ## The private line between service and `deskweave-media`
@@ -289,7 +289,7 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
 | Windows 10, and 11 before 24H2 | The same. But there the picture comes about 50 times a second though nothing changed, and nobody says what did. So the older way (Desktop Duplication) is asked only for that: its pictures are not used. Where it cannot be had, everything is compared, which needs more of the processor. The same while large parts change all the time, as it would make fewer pictures then. At the beginning everything is compared, too, until it is known that Windows sends pictures by itself: only then a report that comes late does no harm. If it stops doing so later, a change that is told late waits for the next picture. No machine of CI sends pictures by itself, so each change of this rule needs a run on Windows Server 2022 by hand. It takes one of the few places that Windows gives for this (four, if nobody changed it): another program that records the screen in the older way could be refused. If Weave is the one that is refused, the look goes on, and the older way is used as soon as a place is free. The fence (S14) does not keep it away. Where the graphics card draws the pointer itself, only a report of its own says where it is; this part is not tried, as the machines of the tests have no such card | The same. Seen on Windows Server 2022, and used on one Windows 10 22H2, but not yet with the older way beside it |
 
 - **Windows goes on filming the desktop behind the lock** and behind the question for administrator rights. So we end it ourselves: at the notification of the
-  session, and after a look at the desktop in front before each picture leaves. Nothing in the service does that today.
+  session, and after a look at the desktop in front before each picture leaves. `deskweave-media` does that itself.
   Locked, another person, Remote Desktop connected or disconnected, logged out, asleep, another desktop in front: each of them ends it for good. A dark display does not.
 - **Windows: what does not end it.** Another size or scale, a new start of what draws the desktop, HDR on or off, a second display that comes or goes: the capture begins anew by itself.
   It stays with the monitor for which somebody has said yes, and never goes to another one by itself. If this monitor is gone for about 4 s, the capture ends.
@@ -342,6 +342,8 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
 
 ## Budgets
 
+"Now" is from before the first step. On 30 December 2026 the service without `screen` had 4.39 / 2.68 / 2.66 MB, and the app, with 11a in it, 9.04 / 5.35 / 5.42 MB.
+
 | | Now | With `screen` |
 |---|---|---|
 | Service, Linux / Windows / Mac | 4.27 / 2.60 / 2.57 MB | the goal is + 0.1 MB; the limit is set after 11a and again after 11b. Memory the same |
@@ -354,6 +356,10 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
 A build without the feature stays as small as today.
 
 ## Steps
+
+**On 30 December 2026** the code of these is in `main`: 11a, 11b, 11c, 11d; much of 11e; the picture of 11f, with lock and dark display; capture, lock and fence of 11g. **Open:** the conditions of 11e, 11f2,
+the second half of 11g (`full` and the installers), 11h, 11i and 11j. That code is in `main` does not say that all under "Done when" was shown. The end of a look when the computer that looks is locked (S8) is in `main`, too;
+its pull request (#261) has the number 11h, but it is not the 11h of this table.
 
 | Step | What | Done when |
 |---|---|---|

@@ -9,7 +9,7 @@ other programs of this kind learned the hard way, from their documentation and f
 A Windows computer is a full member of the desk: found, paired, clipboard, files, mouse and keyboard both ways, with the same window. It stays as light
 as on Linux, and it never asks for more rights than an ordinary program has.
 
-- **For:** Windows 11 on Intel and AMD (`x86_64-pc-windows-msvc`). Windows 10 22H2 should work, but GitHub has no such machine. ARM is under "Later".
+- **For:** Windows 11 on Intel and AMD (`x86_64-pc-windows-msvc`). Windows 10 has no tests, as GitHub has no such machine; Weave is used on one computer with 22H2. ARM is under "Later".
 - **Our own code** (#59, #60): nothing is ported and no GPL dependency is added. TwinDesk only shows which problems exist. Its `windows/test` and
   `windows-helper/test` are n/a, except as a list of cases for gate 0.
 
@@ -33,15 +33,15 @@ as on Linux, and it never asks for more rights than an ordinary program has.
 | **The question of the firewall** | the first start of the daemon | allow *private* networks. This needs an administrator's yes |
 
 - **Without the yes to the firewall,** Windows makes rules that block Weave, also if a user without administrator rights presses "Allow". Then nobody
-  finds this computer, and files sent from here are not fetched. The window says under "No device found": "Windows may block Weave. Ask for it to be
-  allowed on private networks in Windows Security, Firewall." We set no rule ourselves, as on Linux and Mac. The question does not come on
+  finds this computer, and files sent from here are not fetched. If nothing is found, the app says: "Use the same Wi-Fi or router, and let Weave
+  through the firewall." We set no rule ourselves, as on Linux and Mac. The question does not come on
   GitHub's machines (R2), so its wording is checked by hand.
 - **What signing costs.** Nothing is bought. A paid certificate would not even remove the first warning: Microsoft says that a new signed file is
   warned about, too, until enough people have used it. But a signature is what Smart App Control wants, and it carries the good name to the next version.
 
 | Way | Price | For us |
 |---|---|---|
-| Unsigned | nothing | **the first Windows release** |
+| Unsigned | nothing | **every release so far** |
 | [SignPath Foundation](https://signpath.org/terms) | free for open source | **waits for the owner.** A project must already be released, and be known a little. Their name stands as the publisher. Needs a page "Code signing policy" and a person's yes for each release. GPL is fine. They may say no |
 | Microsoft Store, as MSIX | free for one person in most markets; Microsoft signs, no warning at all, updates included | the owner decides: an account with an identity card and a photo of the face. Another kind of package, see "Later" |
 | Microsoft Artifact Signing | from 9.99 dollars a month | a single person must live in the USA or Canada |
@@ -50,11 +50,11 @@ as on Linux, and it never asks for more rights than an ordinary program has.
 
 | What | What we do |
 |---|---|
-| **A program that runs as administrator is in front** (Task Manager, an installer) | Windows keeps an ordinary program away from it. `SendInput` even reports success while nothing happens, and neither the hooks nor raw input hear a key or the mouse (R4, R10). So Weave looks at the program in front, which it may (R4). Driving: the pointer does not cross, or comes home. Driven: control goes back. The window: "A program with administrator rights is in front. Windows does not let Weave work there." |
-| **"Do you want to allow this app …" and the lock screen** | They are on a desktop that only Windows itself may use. The pointer comes home, and all keys that we pressed are let go. "This computer is locked or asks for permission. Answer there, with its own mouse." |
+| **A program that runs as administrator is in front** (Task Manager, an installer) | Windows keeps an ordinary program away from it. `SendInput` even reports success while nothing happens, and neither the hooks nor raw input hear a key or the mouse (R4, R10). So Weave looks at the program in front, which it may (R4). Driving: the pointer does not cross, or comes home. Driven: control goes back. The app: "An administrator's program is in front there" (or "here"), and what to do. |
+| **"Do you want to allow this app …" and the lock screen** | They are on a desktop that only Windows itself may use. The pointer comes home, and all keys that we pressed are let go. "It is locked, or asks for permission. Answer there, with its own mouse." |
 | Ctrl+Alt+Del, Win+L | always act on the computer with the keyboard. Win+L locks it, so the pointer comes home |
-| Remote desktop into this computer | clipboard and files work. Mouse and keyboard say "not while somebody uses this computer from far away" |
-| Windows keeps the port of the search (UDP 1716) for itself, or another program has it | Weave runs without hearing the search of others, and the window says so (19a3). Today the daemon ends |
+| Remote desktop into this computer | clipboard and files work. Of mouse and keyboard the app says "Somebody uses it from far away" |
+| Windows keeps the port of the search (UDP 1716) for itself, or another program has it | Weave runs without hearing the search of others, and the app says so (19a3) |
 | No mouse at this computer | Windows may show no pointer while Weave moves it. The window of the other computer says what to do (part 5). Weave does not change the settings of Windows for it |
 
 **Who says it.** The window of the computer that drives, because there somebody is waiting: it hears the reason in `return` (part 5). The other one writes it into its log and shows it in its
@@ -80,7 +80,7 @@ Lines are guesses, with tests. Bytes are what the daemon grows, also guesses whe
 | **19d3** Start at login | the switch works | `windows_login.rs`, `login.rs` | `RegSetKeyValueW`, `RegGetValueW` | 170, tests 100 | 2 KB |
 | **19d4** After sleep | all is connected again | `windows_netwatch.rs`, `netwatch.rs`, `devices.rs` | `PowerRegisterSuspendResumeNotification` | 80, tests 70 | 1 KB |
 | **19a3** A port that is refused | UDP 1716 is taken: the daemon runs, says so, and is found all the same | `daemon.rs`, `control/settings.rs`, `words.rs`. All systems | none | 60, tests 60 | 1 KB |
-| **19e** Clipboard | text and pictures both ways, secrets left out | see "The next part: 19e" | `AddClipboardFormatListener`, `OpenClipboard` and its family | 550, tests 450 | 200 KB |
+| **19e** Clipboard | text and pictures both ways, secrets left out | see "19e, the clipboard" | `AddClipboardFormatListener`, `OpenClipboard` and its family | 550, tests 450 | 200 KB |
 | **19f1** Files | send and receive single files | `files/{disk,name,windows}.rs` | `CreateFileW`, `GetDiskFreeSpaceExW` | 500 | 150 KB |
 | **19f2** Folders | send and receive folders, and nothing gets out of them | `files/{windows_dir,windows,disk,mod,send,name}.rs`, `features.rs`, `words.rs` | `GetFileInformationByHandleEx`, `NtCreateFile` and `NtSetInformationFile`: the plan in part 9 did not hold, see there | 500, tests 550 | 26 KB, measured |
 | **19f3** Files and a short break | several files arrive although the link was new for a moment | `files/{send,mod}.rs`. All systems | none | 90, tests 100 | 1 KB |
@@ -114,7 +114,9 @@ without Visual Studio or a game may lack it. The rest (`ucrt`) is a part of Wind
 something into Downloads. `budget.ps1` checks both. `if-addrs`, `ring`, `rustls`, `rcgen`,
 `socket2` build as they are.
 
-### The next part: 19e, the clipboard
+### 19e, the clipboard
+
+This was written before the code. The tests that only Windows has are in `tests/clipboard/windows.rs`, and the limits of today in `scripts/budget.ps1`.
 
 **Done when:** on Windows, "Clipboard" can be turned on in the window. Text and pictures that are copied here arrive at a Linux computer, and the other way round. Passwords marked as such stay here. A
 program that hangs, or that blocks the clipboard, stops neither the daemon nor the icon. All limits below hold in CI.
@@ -164,7 +166,7 @@ program that hangs, or that blocks the clipboard, stops neither the daemon nor t
 **Tests.**
 - *Everywhere (`dib.rs`):* 24 and 32 bits, rows from below and from above, the short and the newest header, colour masks, a width whose rows need filling, numbers that lie (width 0, 2^31, more rows than
   bytes), 40 million pixels and one more. 32 bits that call the fourth byte unused: if it is 0 everywhere, the picture is opaque; if not, it is transparency (a guess from reports; by hand with real programs).
-- *In CI on Windows,* in `tests/clipboard.rs` with a mode `windows` that uses the calls of Windows itself, and what only Windows has in `tests/windows_clipboard.rs`: text both ways with line ends and characters outside the first 65,536; a picture both ways; each of
+- *In CI on Windows,* in `tests/clipboard.rs` with a mode `windows` that uses the calls of Windows itself, and what only Windows has in `tests/clipboard/windows.rs`: text both ways with line ends and characters outside the first 65,536; a picture both ways; each of
   the four marks; the largest text and picture; 50 copies in a row, the last one arrives; what came from a device does not go back; what is the same is not written again.
 - *At the start:* what was in the clipboard before goes to nobody.
 - *Two programs of our own in the test:* one holds the clipboard open for 300 ms (the change arrives with the next try) and one for ever (the daemon answers, the icon too, and the next copy after its end arrives). One
@@ -211,11 +213,11 @@ Started "as administrator" it refuses to run: every ordinary program of the user
   owners and rights is needed, as a file would. Something of a wrong kind in it turns everything off, as today.
 - **Ports:** on Windows `SO_REUSEADDR` lets another program take a port over. So the TCP port gets `SO_EXCLUSIVEADDRUSE`. Only the two UDP sockets for
   discovery stay shared; what comes in there is not trusted anyway.
-- **A port that Windows refuses (19a3).** Today: for TCP the daemon tries 1716 to 1764 and takes the first free one. But if UDP 1716 is refused, it writes one line into the log and **ends**, on
-  every system. The icon never comes, and nobody learns why. This happens when another program holds the port for itself, or when Windows has set it aside. People report the
+- **A port that Windows refuses (19a3).** For TCP the daemon tries 1716 to 1764 and takes the first free one. But if UDP 1716 was refused, before 19a3 it wrote one line into the log and **ended**, on
+  every system. The icon never came, and nobody learned why. This happens when another program holds the port for itself, or when Windows has set it aside. People report the
   second for computers with Hyper-V, WSL or Docker, which set aside whole blocks, and other ones after each restart.
-  - *What people notice:* Weave runs. The window says under "No device found": "Another program or Windows itself uses port 1716. This computer does not hear when others search. It can
-    still be found, or connect by address." Found, because it announces itself at the start, when the network changes and when somebody searches here, and mDNS (port 5353) still hears.
+  - *What people notice:* Weave runs. If nothing is found, the app says: "Another program here uses port 1716." This computer does not hear when others search. It can
+    still be found, or connect by address. Found, because it announces itself at the start, when the network changes and when somebody searches here, and mDNS (port 5353) still hears.
     A phone without mDNS that comes later is found only after a search here.
   - *How:* if `bind_listen_socket` fails, take `bind_send_only_socket`, which is there already for port 0, with one warning in the log. `status` gets `udpBlocked: true`, but not with port 0, which the tests choose on purpose. No second port and no new try by
     a timer: others only call 1716. The next start tries again.
@@ -226,7 +228,7 @@ Started "as administrator" it refuses to run: every ordinary program of the user
 
 ### 4. Threads
 
-tokio sleeps in one call of Windows, and a message loop in another. They cannot share a thread without polling. So, named exceptions in `architecture.md`, today with `windows` and `input`; 19e adds `clipboard` there:
+tokio sleeps in one call of Windows, and a message loop in another. They cannot share a thread without polling. So, named exceptions in `architecture.md`:
 
 | Thread | Lives while | Does |
 |---|---|---|
@@ -301,7 +303,7 @@ The window of `windows` is a real one, because a "message-only" window gets no b
 - **The news is not always there.** Once in four changes an administrator's program came to the front and `EVENT_SYSTEM_FOREGROUND` did not come (R13). So the daemon looks once more whenever the other computer asks whether it is there: 4 times a
   second, with no timer of our own. That also finds a remote desktop, so `WTSRegisterSessionNotification` is not used: the change of the desktop came before its news of the lock on both systems, and a library less is loaded.
 - **No mouse here, no pointer.** Windows hides the pointer when there is no mouse. If `GetSystemMetrics(SM_MOUSEPRESENT)` is 0, the answer to `enter` (`deskweave.kvm.lane`) says so with an optional `"mouse": false`, and the window of the other computer
-  says: "Its pointer may be invisible, because it has no mouse. Plug one in, or turn on Mouse Keys there: Settings, Accessibility, Mouse." Microsoft
+  says: "Its pointer may be invisible. It has no mouse. Plug one in there, or turn on Mouse Keys: Settings, Accessibility, Mouse." Microsoft
   [advises the same](https://learn.microsoft.com/en-us/windows/powertoys/mouse-without-borders) for its own program. We do not turn Mouse Keys on ourselves: it is a setting of the user, and reports about what it does do not agree.
 - **Caps Lock agrees.** *Noticed otherwise:* it is on at home and off there, so capitals come out the wrong way round. *How:* `enter` gets an optional `"capsLock": bool`. Before the first key the driven computer taps its own if it differs. It is a part of its own (19g3), because it touches all systems.
   Coming home changes nothing at home. Who does not know it leaves the field out: Wayland, and older versions. Told by: the state of the pointer on X11, the flags of an event on a Mac, `GetKeyState` on Windows (19h2). Used by: Windows and X11, and a
@@ -424,7 +426,7 @@ pixels, nearly transparent, stands under it and shows no pointer: it is gone, th
   come up; one screen at 100 and one at 200 percent; sleep 20 times, and then mouse, keys and clipboard work; `powercfg /requests` does not name Weave.
 - 19h3, in CI: after 50 crossings as many handles, pictures and windows as before. 1000 were tried once on both systems: 194 handles before, 190 after, and 199 and 192.
 - A mouse that reports places instead of steps (tablets, virtual machines, remote desktop) does not cross, as on X11.
-- All of this was seen with injected input. The owner repeats it with a real mouse and keyboard, by hand, before the first Windows release.
+- All of this was seen with injected input. 0.2.0 came out before anybody had repeated it with a real mouse and keyboard, by hand.
 
 ### 7. Several screens with different scale
 
@@ -478,16 +480,16 @@ All three programs say in their manifest that they know each screen's scale. The
 - **A stop after the end of the folder.** The sender closes with a reset, and the receiver looks for it before the last rename. Windows tells of a reset only to somebody who reads, and never after the other side has closed the connection
   properly (R15). So a sender now ends a folder with the end of TLS only, on every system. **Known limit:** an older Weave still closes; if it stops a folder in that last moment, a Windows computer can keep it.
 - **Long paths** in a folder work (over 800 characters tested), at most 32 767. The Explorer itself has trouble with some over 260, and says so when one is opened.
-- **Files and a short break (19f3).** After each sleep all links are closed, also after one second (part 11). *Noticed today, on every system:* somebody sends ten files, the laptop sleeps for a moment; the file on its way
+- **Files and a short break (19f3).** After each sleep all links are closed, also after one second (part 11). *Noticed before 19f3, on every system:* somebody sends ten files, the laptop sleeps for a moment; the file on its way
   often arrives, because it has a connection of its own that nobody closes. But the next one finds no link, and **the rest of the ten fails** with "the device is not connected", although the link is back after about 2 s.
   - *How:* before each next file, the sender (`target` in `send.rs`) and the receiver (`receive` in `mod.rs`) wait up to 8 s for the link of the same device. 8, because the first call comes after about 2 s, and because a
     receiver gives up on a group of files after 10 s (`BATCH_GAP`), also in older versions. "Cancel" works meanwhile. A device that was removed is not waited for. The first file of a group does not wait.
-  - *An offer that got lost:* the news of the next file may lie in the old link when the receiving laptop falls asleep. Today the sender then waits 30 s and blames a firewall. So if the link was replaced while nobody has fetched the
+  - *An offer that got lost:* the news of the next file may lie in the old link when the receiving laptop falls asleep. The sender then waited 30 s and blamed a firewall. So if the link was replaced while nobody has fetched the
     file, the sender sends the same packet with the same port once more over the new link, and lets the new address of the device in. The offer stays open: a second one could make a receiver that is
     just connecting report a failure, or give it the next file under the wrong name. The packet that is sent once more says so (`again`), so a phone that gives two files the same number loses none. The receiver ignores it if the last file that it was offered has the same `id` and port, also when that one is here already, because the packet can be late; the next file gets another port, so that an older receiver, which keeps both packets, cannot fetch it under this name; without the `id`, two files of the same name and size from two folders would look like one. Older receivers may
     still show a failure in this rare case, although the file is there.
   - *Phones:* they wait only 1 s for the next file, says our own code. The rest arrives there as a second group. Better than today, when it does not arrive.
-  - *Not in it:* going on in the middle of a file. If the connection of the file itself dies, that file fails, and nothing half stays behind.
+  - *Not in it:* going on in the middle of a file. If the connection of the file itself dies, that file fails, and nothing half stays behind. Since [plan 22](22-files-arrive.md) it begins again between two Weaves, also after more than 8 s.
   - *Test:* three files, `end_links` during the first one; all three arrive, once each. The link goes after the offer of the second and before it is fetched: the same, once with the news lost and once with a receiver that was just connecting, and nobody reports an error. Two files with the same name and size from two folders, and a slow disk at the receiver: both arrive. The device stays away: after 8 s the message of today. *By hand:* ten large files, close the lid for a moment, and for two minutes.
 - Sending: the button and dropping on the window. An entry in Explorer's menu is under "Later".
 
@@ -497,7 +499,7 @@ All three programs say in their manifest that they know each screen's scale. The
 - Daemon and window are marked as window programs, else a black console opens beside them (seen in R2). The command stays a console program. Without a console the daemon writes its
   log to `%LOCALAPPDATA%\deskweave\deskweaved.log`, new at each start (the one before is kept) and again from the top after 4 MB.
 - **Pop-ups** through the icon (`NIF_INFO`): Windows accepted one in 19 ms (R6), without another library. At most 63 and 255 characters, and no buttons. Pop-ups with buttons need an
-  entry in the start menu with an ID and a large library: "Later". With the icon off there are none. 19d2 has the one about somebody who wants to connect. Those of
+  entry in the start menu with an ID and a large library: "Later". With the icon off there are none. They say who goes and comes back (18c), and how it went with files (21d). Those of
   a phone come later, over the same way.
 - **What the window does for the icon (19c2):** when the daemon says `front`, it calls `SetForegroundWindow`; the daemon has allowed that at the click. It has a sentence for
   `login_blocked` (`startAtLogin` was refused because it is turned off in Windows), and calls the place "beside the clock". `iconShown: false` means here that
@@ -516,7 +518,7 @@ All three programs say in their manifest that they know each screen's scale. The
 - **Login:** one value in `HKCU\…\CurrentVersion\Run`. It stands in Settings, Apps, Startup. If somebody turns it off there, Windows notes that in `Explorer\StartupApproved\Run`. Microsoft does not describe
   this place, so we only read it: then the switch in Weave is off, and turning it on says where to do it. We never write there. The uninstaller deletes the value (R8).
 - **The installer and an open window:** it runs `deskweave stop`, then asks the window to close with `taskkill`, which belongs to Windows, only for this user and without force. The
-  window was gone after 39 ms, everything after 1.5 s (R11). With the daemon running this was not tried: the throwaway build did not start there without a variable. A test in 19i.
+  window was gone after 39 ms, everything after 1.5 s (R11). With the daemon running, `try-windows.ps1` tries it (19i).
 - **19i, also in the test:** installing over an older version keeps settings, keys and paired devices, and the old and the new version still talk to each other. **Also on the page:** a network that Windows calls "public" blocks us; other firewalls; with a
   VPN, enter the address; on a computer of an employer, ask first, as a protection program may raise an alarm; the rule of the firewall stays after removing; two programs of this kind at once fight for the mouse. **No release waits for a signature.**
 
@@ -525,13 +527,15 @@ All three programs say in their manifest that they know each screen's scale. The
 | Feature | On Windows |
 |---|---|
 | `mdns`, `clipboard` (with images), `files`, `kvm`, `icon` | yes |
-| `notifications` (of a phone) | list in the window, pop-ups without buttons |
+| `notifications` (of a phone) | list in the app, no pop-ups yet |
 | `drag` | receiving from a Mac: with 19g2. From Windows: 19j |
 | `kvm-portal` | does nothing, as on a Mac |
 
 A build without a feature has none of its code, calls or crates. The switches, the choice for each device and the policy work as they are.
 
 **Measured, release build:** the size of the program, the memory that belongs to it alone ("private") after 10 s, and processor time in 30 s.
+The table is from the time of each part. The sizes and limits of today stand in `scripts/budget.ps1` and `scripts/windows-installer.ps1`: on 30 December 2026
+the daemon had 2.68 MB (limit 2.70), the command 0.33 (0.33), the app 5.35 (5.43) and the installer 3.39 (3.50).
 
 | | Measured | First limit |
 |---|---|---|
@@ -612,15 +616,17 @@ By hand only with a double click, and with a list of few steps for each part.
 | `windows-tests` | the same, and tests | 4 without stored builds, 3 with, at the same time as `windows` |
 | `windows-app` | the window, 19c on; the installer and its try, 19i on | 20 without stored builds, 7 with (measured in 19c2), and 2 for the installer (R22) |
 
-- **Stored builds:** GitHub keeps 10 GB for a repository and then throws out the oldest. 7.4 are used, 8.3 with the window on Windows. Stored, from `main` only: Rust itself, and the
+On 29 and 30 December 2026 the three took 11 to 13, 16 to 18 and 12 to 25 minutes.
+
+- **Stored builds:** GitHub keeps 10 GB for a repository and then throws out the oldest. 8.9 were used on 30 December 2026. Stored, from `main` only: Rust itself, and the
   libraries for `windows`, `windows-tests` and `windows-app`. Not stored: anything of `windows-11-arm`, installers, NSIS, our own crates. 19b measured 691 MB: Rust itself 278,
   `windows` 213, `windows-tests` 200. 19c2 measured 894 MB for `windows-app`. If all this gets near 10 GB, that one goes first.
-- The stored builds do not notice a changed `[profile]`: `rust-cache` reads the `Cargo.toml` of each crate, and ours has the profiles in the one above them. So the Windows jobs put
-  `hashFiles('Cargo.toml')` into its `key`. The jobs we have share this gap; a small PR of its own.
+- The stored builds do not notice a changed `[profile]`: `rust-cache` reads the `Cargo.toml` of each crate, and ours has the profiles in the one above them. So all jobs put
+  `hashFiles('Cargo.toml')` into its `key`.
 
 - `ci_plan.py`: a file `windows*.rs` or `*.nsi` starts only these jobs. A file for X11, Wayland or the Mac does not start them. `windows` itself checks the builds with no feature and with all, so that
   `features` gets no slower.
-- Pull requests use `windows-2025`. `windows-11-arm` runs the tests after a merge, as Apple silicon does. Windows machines did not make us wait in any of the runs, unlike Macs.
+- Pull requests use `windows-2025`. `windows-11-arm` runs the tests only in the full run that somebody starts by hand, as Apple silicon does. Windows machines did not make us wait in any of the runs, unlike Macs.
 - `release.yml` has the jobs `windows` and `windows-try`, and `WINDOWS` in `scripts/release.py` turns them on. Then the draft has one file more, with its sum and its statement of origin. The
   self-test of `release.py` tries both, and says which pages have to change with the switch.
 

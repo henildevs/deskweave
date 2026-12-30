@@ -46,13 +46,13 @@ Look here before you invent something. If it is already there, use it.
 5. **One way to change rights:** `change_rights` in `app.rs`.
 6. **Errors:** `Refusal` or `Reason` for what a person will read: a word for the program and a sentence for the person. An
    enum where the code decides by it. `String` only for what goes to the log.
-7. **The window first reads, then decides, then draws:** `answers.rs`, `state.rs`, then the drawing.
+7. **The app first reads, then decides, then draws:** `answers.rs`, `state.rs`, then the drawing.
 8. **A limit is a named constant**, with its reason beside it.
 9. **A new answer of the daemon is a struct** in `deskweave-core/src/ipc.rs`, like `Status`, and not a loose `json!`.
 
 A new feature touches: `Cargo.toml`, `features.rs`, `packet.rs`, `identity.rs`, `devices.rs`, `link.rs`, `app.rs`, `daemon.rs`, `lib.rs`,
 `control/` (a file of its own, and the list of commands in `docs/architecture.md`), `changes.rs` if it has a state that people see, the
-command, the window, the tests, `docs/features.md`, `docs/protocol.md`, `docs/architecture.md` and `CHANGELOG.md`. With a new
+command, the app, the tests, `docs/features.md`, `docs/protocol.md`, `docs/architecture.md` and `CHANGELOG.md`. With a new
 library also `tests/deps.rs`, and if it costs memory or time at rest, the budget scripts: only the architect changes a limit there.
 
 ## Hard rules
@@ -65,9 +65,9 @@ library also `tests/deps.rs`, and if it costs memory or time at rest, the budget
   pass. If a budget cannot be met, report the measured number under **Different from the plan**.
 - `cargo fmt --all`, `cargo clippy --all-targets -- -D warnings` and `cargo test` must pass locally
   and in CI. No `#[allow(...)]` without a comment saying why.
-- The window is always a command of its own: the same with `-p deskweave-ui`. Never `--workspace`:
-  built together, the daemon would get libraries of the window and grow. Its tests draw much, so add
-  `--profile drawn` to `cargo test`: they need 40 % of the time.
+- The app is always a command of its own: the same with `-p deskweave-ui -p deskweave-cloth`. Never `--workspace`:
+  built together, the daemon would get libraries of the app and grow. Its tests draw much, so add
+  `--profile drawn` to `cargo test`: they need 40 % of the time. The program for the screen is one more: `-p deskweave-media`.
 - Every `.rs` file starts with `// SPDX-License-Identifier: GPL-3.0-only`.
 - No `unwrap()` outside tests. Use `expect("<why this cannot fail>")` only for true invariants.
 - No `unsafe` unless the plan allows it. Every `unsafe` block gets a `// SAFETY:` comment.
@@ -76,7 +76,7 @@ library also `tests/deps.rs`, and if it costs memory or time at rest, the budget
 - Files holding keys or trust data are created with mode `0600`, their folders `0700`.
 - Tests use only loopback networking and temporary folders. No real hardware, no internet, no
   sleeping longer than the plan allows.
-- Features are off by default; only `mdns` and `icon` are on from the start. A feature that is off starts no task, opens no socket and loads
+- Features are off by default; only `mdns`, `icon` and `arrivals` are on from the start. A feature that is off starts no task, opens no socket and loads
   no heavy library.
 - Every feature has one row in `crates/deskweave/src/features.rs`, a Cargo feature, and is allowed by
   the user for each paired device; the policy file can lock it off (plans 05 and 05c). Its packet

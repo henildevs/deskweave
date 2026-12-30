@@ -3,6 +3,9 @@
 A paired device may do nothing until you allow it. Each device has its own choice, and it counts
 for this computer only: the other device has its own settings.
 
+This page describes the branch `main`, so some of it comes only with the next version. What 0.3.1 can do stands on
+[its own page](https://github.com/withweave/weave/blob/v0.3.1/docs/features.md).
+
 ```sh
 deskweave allow "My phone"                      # show what you can allow it
 deskweave allow "My phone" clipboard files      # it may use these now
@@ -64,8 +67,9 @@ older version, it does not know the four new ids, and the clipboard is off until
 `mdns`, `icon` and `arrivals` belong to no device and are on from the start. `deskweave feature off icon` turns
 the icon off for the whole computer, `deskweave feature on icon` on again.
 
-What `arrivals` says: `“<name>” is not here any more`, when a computer was away for 15 seconds, and `“<name>” is connected`, when that one is back. If files
-did not arrive, it says that too. If your pointer was there, you hear at once that it is back here. About the same computer there is one message a minute
+What `arrivals` says: `“<name>” is not here any more`, when a computer was away for 15 seconds, and `“<name>” is connected`, when that one is back. After it was
+here for less than three minutes, its next return is told only once it has stayed for three. If files did not arrive, it says that too. If your
+pointer was there, you hear at once that it is back here. About the same computer there is one message a minute
 at most. Phones are never named. What shows the icon also shows this, so without `icon` there
 is none of it. Without `arrivals` the messages about files still come: they go with `files`. The icon need not be seen for that: it works on GNOME without the extension for icons, too.
 
@@ -78,6 +82,7 @@ your clipboard, mouse or keyboard, and gives its memory back. One exception: if 
 ```
 clipboard     MacBook (without clipboard-images), Kitchen laptop
 files         (off)
+drag          (off)
 control       MacBook
 be-controlled (off)
 swap-control  (off)
@@ -97,8 +102,9 @@ Fits none of your devices: notifications
 
 ## When one computer sets up both
 
-Right after two computers were connected with the number, one of them can choose for both what they share: mouse and keyboard, screen,
-clipboard and files, both ways or only one. So you do not have to do it twice. This works for 10 minutes, and only for these two:
+Right after two computers were connected with the number, one of them can choose for both what they share: mouse and keyboard,
+clipboard and files, both ways or only one. In a build with [`screen`](#seeing-the-screen-of-another-computer) the screen is there, too.
+So you do not have to do it twice. This works for 10 minutes, and only for these two:
 
 - It ends as soon as you press "Done", change something for that device by hand, turn everything off for now, use the emergency keys, or start
   Weave again. After that each computer has its own choice again.
@@ -187,26 +193,26 @@ It is a W, and what is below it tells how things are: nothing (nobody is here), 
 arrow to the right (the pointer is on another computer), an arrow to the left (another computer uses this
 one), or a box on a line (something is on its way). Two bars without a W: turned off for now. The menu
 says the same in words. There you can bring the pointer back, stop what is being sent or received, turn
-everything off for now and on again, open the window, and quit. After you quit, no device can reach
+everything off for now and on again, open the app, and quit. After you quit, no device can reach
 this computer until Weave starts again.
 
 Nobody can bring a question onto your screen from outside. In the app, "+" can become "Connect <name>" while a computer
 near you is looking for another one, and nothing happens until you press it. Two computers connect with the number that
 one of them shows. A phone is connected with the command only: `deskweave devices` shows the code of its question, and
-`deskweave accept` says yes to it.
+`deskweave accept <code>` says yes to it.
 
 KDE Plasma and most other desktops show such icons. GNOME needs the extension "AppIndicator and
 KStatusNotifierItem Support", which Ubuntu has already. Without it there is no icon, but the pop-ups
-still come. The settings in the window say so: "This desktop shows no such icons". You can leave the
+still come. The app's settings say so: "This desktop shows no such icons". You can leave the
 switch on: the icon comes as soon as there is a panel for it.
 
 Windows puts new icons behind the small arrow beside the clock. To see it always, drag it from there to the
-clock. A click opens the window, the other mouse button the menu. A click on the pop-up opens the window, too.
+clock. A click opens the app, the other mouse button the menu. A click on the pop-up opens the app, too.
 
 On a Mac the W is in the menu bar, and a click opens the menu. If the bar is full, macOS hides what does not fit.
 On macOS 26 you can also choose it yourself: System Settings, Menu Bar, "Allow in the Menu Bar". When macOS does
-not show the W, the settings of Weave say so. There are no pop-ups on a Mac yet: open Weave to see who wants to
-connect.
+not show the W, the settings of Weave say so. There are no pop-ups on a Mac yet: what they would say stands in
+the app.
 
 ## Starting when you log in
 
@@ -237,7 +243,8 @@ in the KDE Connect app of your phone, or on the other computer.
   If that folder is gone (a drive that is unplugged), they go to Downloads meanwhile.
   The app lists the last files on the page of the device they came from. That list begins anew with each start of Weave. While it is empty, the
   page names the folder instead, and "Open" shows what is in it.
-- **Nothing is ever opened by itself**, and nothing pops up yet. `deskweave files` lists what came.
+- **Nothing is ever opened by itself.** On Linux and Windows [a pop-up says](#dragging-files-over-the-edge) when files are there.
+  `deskweave files` lists what came.
 - A file never replaces another one: the second `photo.jpg` becomes `photo 2.jpg`.
 - On Windows some names are changed, because Windows would hide their ending or treat them in a special way:
   `invoice.pdf.lnk` becomes `invoice.pdf.lnk.download`, `desktop.ini` becomes `_desktop.ini`, and `NUL`
@@ -264,25 +271,27 @@ deskweave send "My phone" photo.jpg notes.pdf https://example.org/
 - What starts with `http://` or `https://` is a link. After `--`, nothing is a link.
 - If one file is missing, nothing at all is sent.
 - **"Arrived" means that the other computer has saved them.** **"Sent" means only that all bytes left this
-  computer**: a phone, and Weave up to 0.2.2, do not say whether they saved a file.
+  computer**: a phone, and Weave up to 0.2.3, do not say whether they saved a file.
 - Ctrl-C ends only the display. `deskweave files` shows what is going on, and
   `deskweave files cancel <number>` stops it. With `--no-wait`, the command returns at once.
 - One selection after the other goes to a device; up to 16 more wait. If a file fails, those behind
   it in the same selection are not sent.
+- If the connection breaks off between two computers, the rest goes on by itself when the other one is back, for up to 24 hours. Both need Weave 0.3.0
+  or newer, and it must not be started again on either of them meanwhile.
 - On Linux, each device that may use `files` also gets an entry `Send to <name> (Weave)`
   in Files (under Scripts), Caja (Scripts), Nemo and Dolphin, if they are installed. Taking `files` away removes
-  the entry. Only files with the line `# Made by Deskweave` are ever changed or removed. An error
-  is not shown there; `deskweave files` lists transfers that failed.
+  the entry. Only files with the line `# Made by Deskweave` are ever changed or removed. If something
+  fails, a pop-up says it, as long as the icon is on. `deskweave files` lists it, too.
 - "... did not fetch the file": a firewall on this computer may block `deskweaved`, or the
   other device does not allow it.
 
-In the window, open the device and press "Send files" or "Send a folder", or drop files and folders on the device.
+In the app, open the device and press "Send files" or "Send a folder", or drop files and folders on the device.
 
 ### Whole folders
 
 `deskweave send "My laptop" Photos` sends the folder with all that is in it. That works between computers
 that both have Weave, in a version that knows folders. KDE Connect cannot take folders, so for a phone
-the command says so, and nothing is sent. The window has no "Send a folder" there. Choose the files in it instead.
+the command says so, and nothing is sent. The app has no "Send a folder" there. Choose the files in it instead.
 
 - It arrives complete or not at all. If something breaks off, nothing of it is left on the other side.
 - **Not sent:** links (on Windows also junctions), pipes and devices in the folder, and what goes away meanwhile. At the end you see
@@ -317,10 +326,10 @@ on all systems:
   If it has changed since you listed it, nothing is sent: list it again.
 - `deskweave notifications reply <number>` sends the text that you type as a reply.
 
-The window shows the last one on the page of the phone, if you allow it. "Open" shows all of it, with
+The app shows the last one on the page of the phone, if you allow it. "Open" shows all of it, with
 its buttons (in quotes) and a field for your answer. The line at the top says which app on which phone
 it came from. Only Return and "Send" send the answer. If the phone is not connected, or if the
-notification has changed or gone meanwhile, nothing is sent, the window says so, and what you typed stays.
+notification has changed or gone meanwhile, nothing is sent, the app says so, and what you typed stays.
 
 Good to know:
 
@@ -399,11 +408,11 @@ is the first one in the list below. The list of all is in the app and in `deskwe
 - Let go before the pointer is over there: that is an ordinary drop at home, or nothing happens.
 - Esc on the other computer, or coming back with the button held: nothing is sent.
 - With Shift, Control, Option or Command held on a Mac, or Alt on GNOME, files stay at home. So they never cross if you
-  have set `"crossModifier"`, and the window says so. With Control or Shift on GNOME they cross, always as a copy.
+  have set `"crossModifier"`, and the app says so. With Control or Shift on GNOME they cross, always as a copy.
 - Only files cross. A text, a window, or a picture out of a web page stays.
 - If macOS asks whether Weave may read a folder, answer it and push once more.
 - At most 10 000 files at once. A folder counts as one.
-- Why something did not cross stands in the window for ten minutes. On Linux a pop-up says it, too.
+- Why something did not cross stands in the app for ten minutes. On Linux a pop-up says it, too.
 
 ## Using one mouse and keyboard for two computers
 
@@ -511,8 +520,7 @@ protection program may warn of Weave or block it, and a game with protection aga
 have not tried such games. If one refuses, quit Weave and try again.
 
 Touchpad gestures with three or four fingers always act on the computer with the touchpad: the
-desktop does not pass them on. GNOME and KDE ask for permission each time `control` begins to be used:
-when the first device gets it, and when Weave starts.
+desktop does not pass them on.
 
 On GNOME, a text or a window that you drag against the edge stays on this computer, and a file does
 unless you [allowed that](#dragging-files-over-the-edge). The pointer may cross for a moment, and comes back when you let go. For that, a computer
@@ -570,8 +578,8 @@ programs may run.
 
 ## Seeing the screen of another computer
 
-**This is being built** (`docs/plan/11-screen.md`). The finished programs do not have it, and a build with `--features screen`
-asks and answers, but has no picture yet. It has two more words, for computers:
+**This is being built** (`docs/plan/11-screen.md`). The finished programs do not have it. A build with `--features screen`
+asks and answers, and shows the picture if the program `deskweave-media` lies beside `deskweaved`. It has two more words, for computers:
 
 | Word and id | What it allows |
 |---|---|
@@ -605,7 +613,7 @@ cargo build --release -p deskweave --no-default-features --features mdns,clipboa
 | `mdns` | `mdns` |
 | `clipboard` | `clipboard-receive`, `clipboard-send`, `clipboard-images-receive`, `clipboard-images-send` |
 | `files` | `files-receive`, `files-send` |
-| `kvm` | `kvm-receive`, `kvm-send` |
+| `kvm` | `kvm-receive`, `kvm-send`, `swap-control` |
 | `drag` | `files-drag`; needs `files` and `kvm`, and on Linux `kvm-portal` |
 | `kvm-portal` | control of GNOME and KDE on Wayland; needs `kvm` |
 | `notifications` | `notifications-receive` |

@@ -1,6 +1,6 @@
 # 05c: A choice for each device
 
-Revision 3, after gate 0. Nothing here is built or tried yet; what was only read is marked at the end. Fits the code
+Revision 3, after gate 0. **Built:** 05c and 05d. What was only read is marked at the end. Fits the code
 with 08b (pop-ups) in it.
 
 ## Goal
@@ -51,7 +51,7 @@ only some features start off (`FRESH_OFF`). Here all start off, and there is no 
 1. **The switch for the whole computer goes away.** A feature works with a device if it is built in, not locked by the
    administrator, and allowed for this device (and so is what it needs). A feature **runs** if it is allowed for at
    least one paired device. Else it is off exactly as today: no socket, no clipboard watching, no input backend. Only
-   `mdns` keeps its switch, as it belongs to no device.
+   `mdns` keeps its switch, as it belongs to no device. (Later `icon` and `arrivals` came, for the same reason.)
 2. **Taking away everywhere** stays possible: `deskweave feature off <word>` is `deny` for every device and takes the
    same words, so `clipboard` takes the images too. `feature on clipboard` changes nothing and says which command to
    use, because it would have to guess the device. `feature on|off mdns` works as before.
@@ -72,6 +72,8 @@ only some features start off (`FRESH_OFF`). Here all start off, and there is no 
 | `be-controlled` | `kvm-receive` | computers | let it control the mouse and keyboard **here** |
 | `notifications` | `notifications-receive` | phones | show its notifications here |
 
+- Later words: `drag` (07c) and `swap-control` (21h), both for computers, and `clipboard-receive` and `clipboard-send`, one way each
+  (23e). Today's table is `WORDS` in `features.rs`.
 - A word gives all its features that are built in and not locked. If none is left, it is an error with the reason.
 - The ID of one feature works too: `deskweave deny MacBook clipboard-images` leaves the text. If a word and an ID are
   the same (`clipboard`), the word counts. Allowing a feature also allows what it needs.
@@ -213,7 +215,7 @@ keys or for a `Notify` of the registry (`RemoveTrust`), and applies the settings
 
 | To whom | Lists |
 |---|---|
-| not paired | only `kdeconnect.ping`, and since issue #121 `deskweave.colour`. Today a stranger in the network learns every feature we have. |
+| not paired | only `kdeconnect.ping`, since issue #121 `deskweave.colour`, and since plan 23 `deskweave.number`. Before 05c a stranger in the network learned every feature we have. |
 | paired | `kdeconnect.ping` and the types of what this device may use |
 
 `run_after_tls` works them out for each link, from the certificate of the TLS connection: only the certificate in the
@@ -385,6 +387,9 @@ their features gets a row in the table of words, and the lists are no longer "li
 - After unpairing, the other side keeps the old lists until the next link. The gate is closed at once.
 
 ## Questions for the owner
+
+All three are decided. 1 and 2: as recommended, and `deskweave pause` came with 06a. 3: 09 and 10 come after 11 and 15, see the
+[roadmap](00-roadmap.md).
 
 1. **No switch for the whole computer any more?** The price: after `feature off` or the emergency keys, each device has
    to be allowed again, and only the log remembers which ones had it. Recommendation: yes, one choice in one place; a

@@ -641,6 +641,25 @@ mod tests {
         assert!(key_a.open(&bad_magic).is_none());
     }
 
+    /// The largest that this program sends: a path that takes 1280 bytes, the least of IPv6, takes it whole.
+    #[test]
+    fn eight_of_the_longest_events_fit() {
+        let event = InputEvent {
+            seq: u32::MAX,
+            fence_move: u32::MAX,
+            fence_dx: f64::MAX,
+            fence_dy: f64::MAX,
+            kind: EventKind::ScrollSmooth {
+                axis: ScrollAxis::Vertical,
+                value: f64::MAX,
+            },
+        };
+        let events = vec![event; MAX_EVENTS_PER_PACKET];
+        let key = LaneKey::new(&[7; 32]);
+        let datagram = key.seal_body(1, &LaneBody::Events { route: 1, events });
+        assert_eq!(datagram.expect("seal").len(), 305);
+    }
+
     #[test]
     fn replay_window_rules() {
         let mut w = ReplayWindow::new();

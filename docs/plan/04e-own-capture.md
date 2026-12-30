@@ -1,5 +1,8 @@
 # 04e: Our own capture on Wayland, and a held button that stays at home
 
+> **Built**, all three parts. "Today" and "the library" mean the time before [04g](04g-own-capture-everywhere.md): since then
+> Wayland goes through our own code only, and the library is gone. GNOME 45 and 47 cannot go over the edge any more.
+
 ## Goal
 
 - With a held button the pointer stays at home on GNOME, as on X11 and on a Mac: also while a window is moved, text is
@@ -390,22 +393,22 @@ Each is a pull request of its own, and useful alone. Lines without tests.
    keeps the library: GNOME Shell stood still there each time a second session began, and with the library it did not. Part 2 of 07c can start after this.
 3. **It asks once, from GNOME 51.2 on.** `CreateSession2`, the token file, coming back after a lock, and what the app says when somebody stopped it.
 
-**Postponed to issue #59:** our own part for KDE, once it was tried with KWin, and our own layer shell for sway. Then the library goes.
+**Postponed, and built with [04g](04g-own-capture-everywhere.md):** our own part for KDE, and our own layer shell for sway.
 
 ## Not proven yet
 
 - GNOME 51: why drags hang there, on 51.2 too, with our own capture as with the library. Without a capture none hangs.
 - Marking in an X11 program hangs now and then on GNOME 46 and 48, until the next click: 4 of 220 with today's code, 8 of 300 with part 1, 3 of 420 with part 2 (GNOME 46).
   The strip has no part in it, as the first question finds that button. Not looked into.
-- KDE: nothing was tried. KWin can run without a screen, but the question of its portal is a window of KDE, and its input goes over an
-  interface of its own, so the tries need a harness of their own: not little work. Until then the library stays there.
+- KDE: nothing was tried here; 04g did. KWin can run without a screen, but the question of its portal is a window of KDE, and its input goes over an
+  interface of its own, so the tries need a harness of their own: not little work.
 - A screen at 30 Hz, or a busy computer: the pointer may get into the strip later than `ENTER`. Then the first touch is lost, and the next one crosses.
 - Real hardware: a mouse, a touchpad, more than 60 Hz, a locked and a suspended computer.
 - The session that is ended at the part of GNOME is not in the specification for programs. In a Flatpak it would be refused. Weave is no Flatpak.
 
 ## Left out, and why
 
-- `input-emulation`, for being driven, and the last part of the library: the rest of #59, a plan of its own.
+- `input-emulation`, for being driven, and the last part of the library: [04f](04f-own-driven.md) and 04g.
 - A held button without XWayland, on KDE and on GNOME 51: no way was found or tried. `Repair` stays for GNOME.
 - Touchpad gestures: the portal does not tell them.
 - Fractions of the 200 pixels for small screens: a screen is never that small.

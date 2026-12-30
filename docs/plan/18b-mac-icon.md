@@ -20,7 +20,7 @@ they need for it is small.
 | macOS 26, Intel, at rest, icon on | Service: all / own memory | Icon: all / own memory | Threads in the service | If the part of macOS for menus breaks |
 |---|---|---|---|---|
 | Today, without an icon | 3.9 / 1.1 MB | none | 1 | |
-| (a) In the service, on its main thread; the rest moves to a second one | **22.5 / 5.0 MB**, limit is 8 | none | 4 | mouse, keyboard and files stop, too |
+| (a) In the service, on its main thread; the rest moves to a second one | **22.5 / 5.0 MB**, limit was 8 then | none | 4 | mouse, keyboard and files stop, too |
 | **(b) A program of its own, started by the service** | **4.1 / 1.2 MB** | 21 / **4.8 MB** | **1** | only the W is gone |
 
 "All" also counts what macOS shares between programs. "Own" is what this program alone needs (`footprint`). The others (R2, R7, R8):
@@ -76,7 +76,7 @@ should also be the one in the list of macOS 26; we could not see that page.
 | Menu | the entries of `icon_view.rs`, no list of its own. The texts change while it is open: "Bring the pointer back" came and went (R2). "Turn off for now", "Turn on again", "Open Weave" and "Quit" did what they say, with the mouse or the keys (R10). **"Open Weave" is a double click:** the service starts `/usr/bin/open Weave.app`. The app itself cannot come back when it is hidden with Command-H, and after the yellow button the app in front would keep the keyboard (review) |
 | Hint, and what VoiceOver reads | "Weave: Connected" and so on, for all states, as on Windows |
 | Settings | "Icon in the menu bar", with the switch. If macOS does not show it: "macOS does not show it right now". If its program broke or is not there: "It broke. Turn it off and on again." |
-| Pop-up when a device wants to connect | not here, as today: the request waits in the app. See "Left out" |
+| Pop-ups | none, see "Left out" |
 
 **An open menu does not disturb the mouse.** Tried with the test that drives another computer: the pointer crosses, moves, clicks, drags, scrolls and
 types there and comes home, while the menu on the Mac stays open. None of it reaches the menu, because Weave takes the events before any program (R2, R6).
@@ -170,7 +170,8 @@ service the icon goes.
 
 ## Limits
 
-The limits of the service stay: 8192 KiB and 20 ms in 30 s, now also **measured with the icon on**. Before, this row did not exist on a Mac.
+The limits of the service are not raised for it, and are now also **measured with the icon on**: 20 ms in 30 s, and 8192 KiB, which are 6144 KiB now.
+Before, this row did not exist on a Mac.
 
 | New row in `scripts/budget.sh`, only macOS | Limit | Measured |
 |---|---|---|
@@ -184,7 +185,7 @@ The limits of the service stay: 8192 KiB and 20 ms in 30 s, now also **measured 
   twenty (R11: 9.1 MB own and 28 MB in all on macOS 26), and a hundred new states nothing (R10). After a thousand it has 8.4 MB of its own on
   macOS 15 and 9.8 MB on 26: 0.5 to 1.1 KB for each opening, and that is macOS's own (review).
 - On Intel, where CI looks. Set by the rule of plan 19: little more than what is measured, and one step more only with a reason.
-- `MAX_BYTES` of the disk image stays at 4,560,000 for each kind of processor. With the icon it has 4.09 million. (4,020,000 since the app has nothing any more that reads pictures for Slint.)
+- `MAX_BYTES` of the disk image stayed at 4,560,000 for each kind of processor. With the icon it had 4.09 million. (Now 4,020,000 and 3.86 million, since the app has nothing any more that reads pictures for Slint.)
 
 ## Tests
 
@@ -209,14 +210,14 @@ The limits of the service stay: 8192 KiB and 20 ms in 30 s, now also **measured 
 
 **Pull requests try it on macOS 26.** The full run before a release does so on macOS 15, too (`macos-15-icon`): some mistakes show only there.
 
-**Before the next release**, apart from the PR, on a real Mac. If a managed Mac forbids a step, that is written down here, never worked around:
+**Apart from the PR**, on a real Mac. If a Mac forbids a step, that is written down here, never worked around:
 
 - Update a signed 0.1.2 that may control this Mac: controlling still works without a new question.
 - Open Weave the first time after a real download with a browser.
 - Drag the new version over a running Weave.
 - The menu bar that hides itself: the W comes and goes with it, and the settings say nothing.
 
-**By hand, by the owner, with the app only** (one Mac and one other computer; not before the PR is merged):
+**By hand, by the owner, with the app only** (one Mac and one other computer):
 
 1. Open Weave. The W is in the menu bar. Look at it with a light, a dark and a coloured desktop picture, and in dark mode.
 2. Click it, choose "Open Weave", then "Turn off for now" and "Turn on again".
@@ -230,7 +231,7 @@ The limits of the service stay: 8192 KiB and 20 ms in 30 s, now also **measured 
 
 | | Why |
 |---|---|
-| Pop-ups on a Mac ("wants to connect") | needs Apple's permission for messages and a question to people. The new program has the ID that this needs, so it can come later there |
+| Pop-ups on a Mac, such as who goes and comes back (18c) | needs Apple's permission for messages and a question to people. The new program has the ID that this needs, so it can come later there |
 | A shortcut for the menu, pictures in the menu | nobody asked; macOS 27 hides pictures in menus anyway |
 | Asking people to allow the icon, or explaining it in a pop-up | their choice. The settings of Weave say how it is |
 | The icon without the service | Weave does not run then, and the W would say something wrong |
