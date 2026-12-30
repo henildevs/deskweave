@@ -3103,6 +3103,12 @@ mod tests {
         let scene = scene(&desk);
         assert!(!scene.waits && scene.presses.len() == 1);
         assert_eq!(scene.presses[0].text, w::ON_AGAIN);
+        // Its words go with this button, and nothing beside them says the opposite.
+        assert_eq!(
+            (&*scene.title, &*scene.text),
+            ("Weave is off", "Nothing is shared.")
+        );
+        assert!(scene.shared.is_empty() && scene.signs.is_empty());
     }
 
     /// After an update the service of before still runs. Nobody is connected, so the app opens the page that looks for others,

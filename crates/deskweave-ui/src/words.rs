@@ -459,6 +459,28 @@ pub const NEW_NAME: &str = concat!(
 /// Before the path of the file.
 pub const SETTINGS_UNREAD: &str = "The settings cannot be read, and no change is saved. Repair or \
                                    delete this file, then start again:";
+/// The same line on a page of connecting: there it has a title, which goes with its button.
+pub fn on_a_page(line: &str) -> Option<(&'static str, String)> {
+    let (title, text) = match line {
+        OTHER_VERSION => (
+            concat!("Start ", name!(), " again"),
+            "Another version still runs.",
+        ),
+        IS_OFF => (concat!(name!(), " is off"), "Nothing is shared."),
+        UPDATED => (
+            concat!(name!(), " was updated"),
+            "Close this window and open it again.",
+        ),
+        _ => {
+            let file = line.strip_prefix(SETTINGS_UNREAD)?.trim_start();
+            // A line may end after it, as after "/".
+            let file = file.replace('\\', "\\\u{200b}");
+            let text = "No change is saved. Repair or delete this file, then start again:";
+            return Some(("The settings cannot be read", format!("{text}\n{file}")));
+        }
+    };
+    Some((title, text.into()))
+}
 pub const FILES_FIRST: &str = "That can be done when the files have arrived.";
 pub const ASK_AGAIN: &str = "Ask again";
 pub const DID_NOT_WORK: &str = "That did not work";

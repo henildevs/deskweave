@@ -268,8 +268,17 @@ mod tests {
     #[test]
     fn to_start_again_breaks_no_connecting_off() {
         for (status, says) in [
-            (json!({ "version": "0.0.9" }), w::OTHER_VERSION),
-            (json!({ "settings_unread": "/a" }), w::SETTINGS_UNREAD),
+            (
+                json!({ "version": "0.0.9" }),
+                ("Start Weave again", "Another version still runs."),
+            ),
+            (
+                json!({ "settings_unread": "/a" }),
+                (
+                    "The settings cannot be read",
+                    "No change is saved. Repair or delete this file, then start again:\n/a",
+                ),
+            ),
         ] {
             // Another one is connected.
             let mut desk = desk(Step::Open, json!({ "id": "c", "paired": true }));
@@ -278,8 +287,10 @@ mod tests {
                 desk.open = Open::Pair(step);
                 let show = |desk: &Desk| view(&desk.known(), &desk.open).scene;
                 let scene = show(&desk);
-                assert_eq!(scene.text.starts_with(says), is_said, "{step:?}");
-                let own = deskweave_ui::walk::scene(&desk.known(), step).presses;
+                assert_eq!((&*scene.title, &*scene.text) == says, is_said, "{step:?}");
+                assert!(!is_said || scene.field.is_none(), "{step:?}");
+                let page = deskweave_ui::walk::scene(&desk.known(), step);
+                let own = page.presses;
                 if is_said {
                     let back = own.iter().filter(|press| press.text == w::walk::BACK);
                     let back = back.map(|press| press.of.to_string());
@@ -294,11 +305,22 @@ mod tests {
                 } else {
                     assert!(scene.presses == own, "{step:?}");
                 }
-                // The app itself was replaced. That waits just as long.
+                // The app itself was replaced. That waits just as long, and the page keeps its own buttons.
                 desk.updated = true;
-                assert_eq!(show(&desk).text == w::UPDATED, is_said, "{step:?}");
+                let scene = show(&desk);
+                let updated = ("Weave was updated", "Close this window and open it again.");
+                assert_eq!(
+                    (&*scene.title, &*scene.text) == updated,
+                    is_said,
+                    "{step:?}"
+                );
+                assert!(
+                    scene.presses == own && scene.field == page.field,
+                    "{step:?}"
+                );
                 desk.bar = Some(bar(w::NOT_COPIED.into(), "", ""));
-                assert_eq!(show(&desk).text, w::NOT_COPIED, "{step:?}");
+                let scene = show(&desk);
+                assert_eq!((scene.title, &*scene.text), (page.title, w::NOT_COPIED));
                 (desk.updated, desk.bar) = (false, None);
             };
             for step in [
@@ -326,6 +348,22 @@ mod tests {
             ] {
                 check(step, false);
             }
+        }
+    }
+
+    /// Without its button the line would have a title that nobody can follow: so the page keeps its own.
+    #[test]
+    fn while_files_arrive_the_page_keeps_its_title() {
+        for status in [
+            json!({ "version": "0.0.9" }),
+            json!({ "settings_unread": "/a" }),
+        ] {
+            let mut desk = desk(Step::Open, json!({ "id": "c", "paired": true }));
+            desk.all["status"] = status;
+            desk.all["files"] = json!({ "transfers": [{ "direction": "in", "state": "running" }] });
+            let scene = view(&desk.known(), &desk.open).scene;
+            assert_eq!(scene.title, w::walk::OPEN_THERE);
+            assert!(scene.text.ends_with(w::FILES_FIRST), "{}", scene.text);
         }
     }
 

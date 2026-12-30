@@ -2092,7 +2092,9 @@ fn every_page_of_connecting_has_the_words_of_the_design() {
         let Some((known, Open::Pair(step))) = made_up::walk::page(page, it) else {
             panic!("no page {name}");
         };
-        let scene = deskweave_ui::walk::scene(&known, step);
+        let scene = view(&known, &Open::Pair(step)).scene;
+        // Where it is off, nothing else is asked.
+        assert!(!known.paused || scene.arrow < 0 && scene.field.is_none());
         let star = |press: &Press| if press.main { "*" } else { "" };
         // Those that only have their room are not seen yet.
         let marks = scene.marks.iter().map(|it| &**it);
@@ -2116,7 +2118,8 @@ fn every_page_of_connecting_has_the_words_of_the_design() {
         let says = [name, &scene.title, text.trim(), &buttons, &names.join(", ")].join(" | ");
         let says = says
             .replace(['\u{2068}', '\u{2069}'], "")
-            .replace('\u{a0}', " ");
+            .replace('\u{a0}', " ")
+            .replace('\n', " / ");
         if says.trim_end() != line {
             others.push(format!("{}\n{line}", says.trim_end()));
         }
@@ -2132,7 +2135,7 @@ fn no_word_stands_alone_in_the_last_line() {
     for name in made_up::NAMES {
         let c = open(name, Theme::Light, (380, 680));
         // The path of a file is one long word.
-        if c.view.page != Page::Pair || name.ends_with("-unread") {
+        if c.view.page != Page::Pair || name.contains("-unread") {
             continue;
         }
         let picture = c.app.window().take_snapshot().unwrap();
@@ -2195,6 +2198,78 @@ fn the_line_stays_when_the_arrows_come() {
         let ways = ways.expect("the arrows");
         assert!(ways.y - after.bottom >= 20.0, "{size:?}: {ways:?}");
     }
+}
+
+/// It may come while the hand is on one of the sides. Before it does, its room is no gap: the line is right below the title.
+#[test]
+fn the_sentence_about_the_sides_moves_nothing() {
+    for size in [(1060, 640), (380, 680), (380, 480)] {
+        for (it, side) in [
+            ("MacBook", Place::Nowhere),
+            ("The computer below the stairs", Place::Left),
+        ] {
+            let (mut known, open) = made_up::situation_with("stands-more-1-here", it).unwrap();
+            known.walk.side = side;
+            let mut places = |taken: &[Place]| {
+                known.walk.taken = taken.to_vec();
+                let c = open_this("stands", &known, &open, Theme::Light, size);
+                let [title, text, art] = ["title", "text", "picture"]
+                    .map(|id| Rect::of(&c.by_id(&format!("Walk::{id}"))[0]));
+                let line = Rect::of(&c.by_id("Walk::shared")[0]);
+                assert!(near(line.y, title.bottom + 7.0), "{size:?}: {line:?}");
+                assert!(near(text.y, line.bottom + 7.0), "{size:?}: {text:?}");
+                let stay = ["Meaning", "Stand", "Button"].map(|kind| {
+                    let all = c.any(kind);
+                    all.iter().map(|e| format!("{:?}", Rect::of(e))).collect()
+                });
+                let stay: Vec<Vec<String>> = stay.into();
+                (
+                    text.bottom - text.y,
+                    format!("{title:?} {line:?} {art:?} {stay:?}"),
+                )
+            };
+            let (room, before) = places(&[]);
+            let (sentence, after) = places(&[Place::Above]);
+            assert!(near(room, 26.0) && sentence > 20.0);
+            assert_eq!(before, after, "{size:?} {it}");
+        }
+        // With no side at all another one stands there, which belongs to the title.
+        let c = open("stands-none-here", Theme::Light, size);
+        let [text, line] =
+            ["text", "shared"].map(|id| Rect::of(&c.by_id(&format!("Walk::{id}"))[0]));
+        assert!(near(line.y, text.bottom + 7.0), "{size:?}: {line:?}");
+    }
+}
+
+/// It stands on lines of its own, and the button where it always is. One that is too long ends before it.
+#[test]
+fn a_long_path_does_not_reach_the_button() {
+    for size in [(1060, 640), (380, 680), (380, 480)] {
+        let places = |name| {
+            let c = open(name, Theme::Light, size);
+            let text = &c.by_id("Walk::text")[0];
+            let says = text.accessible_label().unwrap();
+            let is_cut = text.accessible_description().unwrap().contains("low");
+            let button = c.any("Button").iter().map(Rect::of).next().unwrap();
+            assert!(says.contains("start\u{a0}again:\n/home/ann/"), "{says}");
+            let r = Rect::of(text);
+            assert!(
+                r.bottom + 14.0 <= button.y + 0.1 && r.right <= f64::from(size.0) as f32 - 23.0
+            );
+            assert!(near((r.bottom - r.y) % 26.0, 0.0), "whole lines: {r:?}");
+            let picture = Rect::of(&c.by_id("Walk::picture")[0]);
+            assert!(picture.bottom - picture.y >= 35.9);
+            (format!("{button:?}"), is_cut)
+        };
+        let (at, is_cut) = places("open-unread");
+        assert!(!is_cut);
+        assert_eq!(places("open-unread-long"), (at.clone(), false), "{size:?}");
+        assert_eq!(places("open-unread-wide"), (at, size.1 == 480), "{size:?}");
+    }
+    // One of Windows breaks between its folders, too: else it had a line more.
+    let c = open("open-unread-windows", Theme::Light, (380, 480));
+    let r = Rect::of(&c.by_id("Walk::text")[0]);
+    assert!(near(r.bottom - r.y, 4.0 * 26.0), "{r:?}");
 }
 
 /// Several computers with one name: what tells them apart is never cut, however long the name is, and the way on is there.

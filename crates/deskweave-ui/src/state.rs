@@ -397,7 +397,7 @@ fn bottom(note: &Note) -> (String, Vec<Press>) {
     (text.into(), presses)
 }
 
-/// A page of connecting. Nothing lies over it: a line about all of it takes the place of its second sentence.
+/// A page of connecting. Nothing lies over it: a line about all of it takes the place of its words.
 fn over(known: &Known, step: Step) -> Scene {
     let mut scene = scene(known, step);
     let is_off = known.paused && known.bar.is_none();
@@ -406,12 +406,24 @@ fn over(known: &Known, step: Step) -> Scene {
         return scene;
     }
     let line = known.bar();
-    scene.text = match (line.title.is_empty(), line.text.is_empty()) {
-        (true, _) => line.text.into(),
-        (_, true) => line.title.into(),
+    let is_main = !line.press.text.is_empty();
+    // While files move, the button is not there, and the page stays as it is. UPDATED never has one.
+    let is_whole = is_main || line.text == w::UPDATED;
+    let own = is_whole.then(|| w::on_a_page(&line.text)).flatten();
+    scene.text = match (own, line.title.is_empty(), line.text.is_empty()) {
+        (Some((title, text)), ..) => {
+            scene.title = title.into();
+            text
+        }
+        (_, true, _) => line.text.into(),
+        (_, _, true) => line.title.into(),
         _ => format!("{}. {}", line.title, line.text),
     };
-    if !line.press.text.is_empty() {
+    if is_main {
+        // What was asked for waits.
+        (scene.field, scene.arrow) = (None, -1);
+        scene.shared.clear();
+        scene.signs.clear();
         // The only coloured one. Of the others only the way back stays.
         let is_back = |press: &Press| press.text == w::walk::BACK && !scene.waits;
         scene.presses.retain(is_back);
