@@ -3,7 +3,7 @@
 # home at the right height, and it comes home when KDE locks, when a part of it ends, and with its
 # keys.
 # Plasma 5.27 has no portal for this, so there strips along the edges do it: IMAGE=ubuntu:24.04.
-# With `look` in the folder, an example of deskweave-media, the picture of the screen comes after that.
+# With `capture` in the folder, an example of deskweave-media, the picture of the screen comes after that.
 # Usage: kde-desktop-test.sh <folder of the programs> [rounds]. Needs Docker, and `modprobe vgem`: a graphics card without a
 # picture, or KWin finds nothing to draw with.
 set -euo pipefail
@@ -21,7 +21,7 @@ if command -v apt-get > /dev/null; then
 else
   export KDE_SESSION_VERSION=6
   # With the parts that its question for the screen is made of.
-  if [[ -e /weave/look ]]; then tests+=(kde-screen-test.py) more=(wireplumber pipewire-utils kpipewire plasma-workspace libkscreen); fi
+  if [[ -e /weave/capture ]]; then tests+=(kde-screen-test.py) more=(wireplumber pipewire-utils kpipewire plasma-workspace libkscreen); fi
   install dbus-daemon dbus-tools procps-ng python3 xorg-x11-server-Xvfb libX11 libXtst xorg-x11-server-Xwayland kwin libglvnd-gles libglvnd-egl mesa-libEGL mesa-libgbm mesa-dri-drivers \
     qt6-qtwayland xdg-desktop-portal xdg-desktop-portal-kde pipewire dejavu-sans-fonts gtk4 python3-gobject gobject-introspection xkeyboard-config "${more[@]}"
   rpm -q kwin xdg-desktop-portal xdg-desktop-portal-kde

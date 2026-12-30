@@ -7,8 +7,11 @@ import json
 import mmap
 import os
 import re
+import signal
 import socket
 import time
+
+from gi.repository import Gio, GLib
 
 from desktop_test import DIR, Daemon, check, comes, lines, log, pair, start, wait
 from screen_test import draws
@@ -64,14 +67,12 @@ class Computer(Daemon):
 
     def media(self):
         """Its process with the picture, in `/proc`."""
-        for path in glob.glob("/proc/[0-9]*/stat"):
-            try:
-                name, _, rest = open(path).read().partition(") ")
-            except OSError:
-                continue
-            if "(deskweave-media" in name and int(rest.split()[1]) == self.process.pid and rest[0] != "Z":
-                return os.path.dirname(path)
-        return None
+        return next((path for path, parent in medias() if parent == self.process.pid), None)
+
+    def asks(self):
+        """The process beside that, which has the line to the desktop."""
+        media = self.media()
+        return next((path for path, parent in medias() if media == f"/proc/{parent}"), None)
 
     def fences(self):
         """How many fences are around each of its threads, but those that a container has around all."""
@@ -79,6 +80,35 @@ class Computer(Daemon):
             return int(re.search(r"Seccomp_filters:\t(\d+)", open(path + "/status").read())[1])
         threads = glob.glob(self.media() + "/task/*")
         return min(filters(path) for path in threads) - filters(f"/proc/{self.process.pid}")
+
+
+def medias():
+    """All that run, and who has started each."""
+    for path in glob.glob("/proc/[0-9]*/stat"):
+        try:
+            name, _, rest = open(path).read().partition(") ")
+        except OSError:
+            continue
+        if "(deskweave-media" in name and rest[0] != "Z":
+            yield os.path.dirname(path), int(rest.split()[1])
+
+
+def on_a_bus():
+    """The processes that have a line to the desktop's bus or to that of the system."""
+    for kind in Gio.BusType.SESSION, Gio.BusType.SYSTEM:
+        try:
+            bus = Gio.bus_get_sync(kind)
+        except GLib.Error:  # not every container has that of the system
+            check("the desktop has a bus", kind == Gio.BusType.SYSTEM)
+            continue
+        def ask(what, args, gives):
+            return bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", what, args,
+                                 GLib.VariantType(gives), 0, 2000).unpack()[0]
+        for name in ask("ListNames", None, "(as)"):
+            try:
+                yield f"/proc/{ask('GetConnectionUnixProcessID', GLib.Variant('(s)', (name,)), '(u)')}"
+            except GLib.Error:  # it has gone meanwhile
+                pass
 
 
 class Pair:
@@ -127,10 +157,15 @@ class Pair:
         if desktop:
             # The service holds the mouse of the other computers for so long.
             wait("the word that the desktop asks", lambda: self.was_asked() == before + 1)
-            check("no other program can come of it while the desktop asks", self.shown.fences() == 1)
+            check("the whole fence is there while the desktop asks", self.shown.fences() == 1)
+            self.is_the_line_elsewhere()
             desktop()
             since = time.monotonic()
         return since
+
+    def is_the_line_elsewhere(self):
+        on = set(on_a_bus())
+        check("only the part that asks has a line to a bus", self.shown.asks() in on and self.shown.media() not in on, on)
 
     def was_asked(self):
         return lines("Shown", "screen: the desktop asks: true")
@@ -149,7 +184,7 @@ class Pair:
         self.is_gone(sign)
 
     def is_gone(self, sign):
-        check("both programs are gone", comes(lambda: not (self.shown.media() or self.view.media()), 1.5))
+        check("all programs are gone", comes(lambda: not list(medias()), 1.5), list(medias()))
         # GNOME shows it for five seconds at least, also if somebody has looked for less.
         check("the sign is gone", comes(lambda: not sign(), 6))
 
@@ -205,7 +240,8 @@ def look(answer, rectangle, sign, stop, lock, hide=None):
         check("the picture is there", both.shows(area), (both.a.stage(), both.b.stage(), both.pink()))
         log(f"      {time.monotonic() - since:.2f} s after the last answer")
         check("the desktop has its sign", comes(sign, 2))
-        check("both ends are fenced", both.shown.fences() == both.view.fences() == 2)
+        check("both ends are fenced", (both.shown.fences(), both.view.fences()) == (1, 2))
+        both.is_the_line_elsewhere()
 
     def closes():
         both.b.screen(do="close", id=both.at_view, number=both.b.screen()["now"]["number"])
@@ -245,14 +281,33 @@ def look(answer, rectangle, sign, stop, lock, hide=None):
     rectangle(30, 30, 80, 50)
     closes()
     tokens = {first, both.token()}
-    if lock:
+
+    def unseen():
+        """What the desktop says is heard, too, while nobody can see the view."""
+        uncover = both.cover()
+        # It takes a change to notice that nobody fetches the pictures.
+        rectangle(30, 30, 120, 50)
+        wait("rest at the desktop", lambda: not draws("deskweave-media"))
+        return lambda: (uncover(), rectangle(30, 30, 80, 50))
+    for sees in (None, unseen) if lock else ():
         begins(None, False)
+        uncover = sees and sees()
         lock(True)
         both.over("locked", sign)
+        if uncover:
+            uncover()
         lock(False)
         # Nothing begins sooner after a lock.
         time.sleep(2)
         check("after a lock nobody has to answer again", bool(both.token()))
+    # Neither of the two stays without the other.
+    for one, sees in (both.shown.asks, None), (both.shown.media, None), (both.shown.asks, unseen):
+        begins(None, False)
+        uncover = sees and sees()
+        os.kill(int(one().rpartition("/")[2]), signal.SIGKILL)
+        both.over("broken", sign)
+        if uncover:
+            uncover()
     begins(None, False)
     again()
     tokens.add(both.token())

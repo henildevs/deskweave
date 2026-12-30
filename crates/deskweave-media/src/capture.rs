@@ -155,6 +155,11 @@ impl Screen {
         }
     }
 
+    /// GNOME and KDE: they give their picture only after a question.
+    pub fn has_to_ask() -> bool {
+        matches!(Self::open_unasked(), Err(NotThere(why)) if why == wayland::LETS_NOBODY)
+    }
+
     /// Only where the desktop asks nobody.
     pub fn open_unasked() -> Result<Self, NotThere> {
         // On Wayland there is mostly an X11 as well, for old programs. It shows nothing else.

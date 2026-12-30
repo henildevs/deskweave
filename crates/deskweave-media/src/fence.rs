@@ -5,15 +5,15 @@
 //!
 //! It is put up twice. The first time before the call, when the libraries and the desktop still have to be opened: then only
 //! against other programs, and against waiting for connections. The second time against all of it, once everything is open.
+//! For the end that is seen on GNOME and KDE that is before the call, and it is all of it at once.
 //!
 //! It is seccomp alone and not Landlock with it: Landlock counts only for the thread that asks for it, unless the kernel is
 //! very new, and the threads of PipeWire are there before. This one counts for all of them at once, also for those that
 //! come later. Nothing in here can take it away again.
 //!
 //! What it does not do: it is only for what this program does itself. Whatever is open stays open, so it can still send
-//! through its own socket, also elsewhere, and talk to the desktop. On GNOME and KDE the end that is seen keeps its line to
-//! the desktop for the whole session, and what the desktop does when it is asked over that is outside of the fence. It can
-//! ask whether a file is there, and how large it is.
+//! through its own socket, also elsewhere, and talk to the display. It can ask whether a file is there, and how large it is.
+//! On GNOME and KDE the line to the desktop lies in another process: `capture/portal/ask.rs`.
 
 use std::io;
 

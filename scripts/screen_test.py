@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""What the tests of the picture on a real GNOME and a real KDE share. `look`, an example of deskweave-media, is the one who
+"""What the tests of the picture on a real GNOME and a real KDE share. `capture`, an example of deskweave-media, is the one who
 looks. It prints what comes, and with each picture how many pixels have a colour that only the rectangle of this test has. That
 is the area of the rectangle, unless a piece of it is old."""
 import json
@@ -12,7 +12,7 @@ from desktop_test import BIN, check, comes, log
 
 class Look:
     def __init__(self, *args):
-        self.process = subprocess.Popen([f"{BIN}/look", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.process = subprocess.Popen([f"{BIN}/capture", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.lines, self.since = [], time.monotonic()
         threading.Thread(target=self.read, daemon=True).start()
 
@@ -44,7 +44,7 @@ class Look:
         self.process.wait()
 
 
-def draws(program="look"):
+def draws(program="capture"):
     """The desktop draws for the program now."""
     things = json.loads(subprocess.run(["pw-dump"], capture_output=True, text=True, check=True).stdout)
     nodes = [thing["info"] for thing in things if thing["type"].endswith(":Node")]
@@ -93,7 +93,7 @@ def screen(answer, rectangle, sign, lock, rounds, beside=True):
     # One is the clock of the desktop.
     check("the desktop draws for it", draws())
     check("no picture while nothing changes", look.pictures() <= before + 1, look.lines[-3:])
-    # `look` sleeps until something comes. The first picture has all of the screen, and so has one after a pause.
+    # `capture` sleeps until something comes. The first picture has all of the screen, and so has one after a pause.
     for i in range(4):
         # Twice, as it may be switched off and on when a picture is missing.
         check("a rest is no pause", not comes(lambda: not (draws() or draws()), 1.5))

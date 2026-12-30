@@ -2,7 +2,60 @@
 
 //! What holds for the whole process.
 
+use std::io;
+use std::pin::Pin;
+
 use crate::end::End;
+
+/// Runs all that waits, in this thread. Without the kind of the future, or the program would have a copy of this for each.
+pub fn block_on(work: Pin<&mut dyn Future<Output = ()>>) -> io::Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(work);
+    Ok(())
+}
+
+/// Starts this program once more, with this word and this file as its input. By hand, as `Command` needs 12 KB. Nobody waits
+/// for its end: it goes with the thread that has started it.
+#[cfg(target_os = "linux")]
+pub fn start_again(word: &std::ffi::CStr, input: &std::os::fd::OwnedFd) -> io::Result<()> {
+    use std::os::fd::AsRawFd as _;
+    use std::os::unix::ffi::OsStringExt as _;
+    use std::ptr::{null, null_mut};
+    unsafe extern "C" {
+        static environ: *const *mut libc::c_char;
+    }
+    let program = std::env::current_exe()?.into_os_string().into_vec();
+    let program = std::ffi::CString::new(program)?;
+    let words = [
+        program.as_ptr().cast_mut(),
+        word.as_ptr().cast_mut(),
+        null_mut(),
+    ];
+    let mut files = std::mem::MaybeUninit::uninit();
+    let files = files.as_mut_ptr();
+    let mut number = 0;
+    // SAFETY: all texts and lists end with a zero and live until the call is over, and nothing in here changes the environment.
+    // `files` is made before it is used, and taken away once. What we have open closes in the other one by itself.
+    let error = unsafe {
+        let mut error = libc::posix_spawn_file_actions_init(files);
+        if error == 0 {
+            error = libc::posix_spawn_file_actions_adddup2(files, input.as_raw_fd(), 0);
+            if error == 0 {
+                let (words, all) = (words.as_ptr(), environ);
+                error =
+                    libc::posix_spawn(&raw mut number, program.as_ptr(), files, null(), words, all);
+            }
+            libc::posix_spawn_file_actions_destroy(files);
+        }
+        error
+    };
+    match error {
+        0 => Ok(()),
+        error => Err(io::Error::from_raw_os_error(error)),
+    }
+}
 
 /// Before it does anything else. Ends us with the service, and leaves nothing of the screen in a file if we crash.
 #[cfg(target_os = "linux")]

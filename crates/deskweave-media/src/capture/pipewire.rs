@@ -10,6 +10,7 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::io;
 use std::ops::Range;
 use std::os::fd::{BorrowedFd, IntoRawFd as _, OwnedFd, RawFd};
+use std::os::unix::net::UnixStream;
 use std::ptr::null_mut;
 use std::sync::Arc;
 
@@ -183,6 +184,7 @@ library! {
     pw_init: fn(Any, Any);
     pw_loop_new: fn(Any) -> *mut Loop;
     pw_loop_destroy: fn(*mut Loop);
+    pw_properties_new_string: fn(*const c_char) -> Any;
     pw_context_new: fn(*mut Loop, Any, usize) -> Any;
     pw_context_destroy: fn(Any);
     pw_context_connect_fd: fn(Any, c_int, Any, usize) -> Any;
@@ -551,22 +553,45 @@ fn shape_in(bitmap: &[u8], hot: (u16, u16)) -> Option<Shape> {
     Some(small(size, hot, &pixels))
 }
 
-/// The library, before anybody is asked for a picture.
-pub struct PipeWire(Library);
+/// The library with all that it loads itself, before anybody is asked for a picture.
+pub struct PipeWire {
+    new: Stream,
+    /// Newer versions load a part only with the first stream, and let go of it with the last one. So this is one for
+    /// practice, to nobody. It goes when there is the real one.
+    _tried: Stream,
+}
 
 impl PipeWire {
     pub fn find() -> Result<Self, String> {
-        Library::open().map(Self)
+        let (nobody, _) = UnixStream::pair().map_err(|e| format!("PipeWire: {e}"))?;
+        Ok(Self {
+            new: Stream::none()?,
+            _tried: Stream::none()?.to(nobody.into(), 0)?,
+        })
     }
 
-    /// The pictures of this node. `file` is the way to PipeWire that the portal has given.
+    /// The pictures of this node. `file` is the way to PipeWire that the portal has given. Opens nothing any more.
     pub fn stream(self, file: OwnedFd, node: u32) -> Result<Stream, String> {
+        self.new.to(file, node)
+    }
+}
+
+pub struct Stream {
+    heard: Box<Heard>,
+    /// Where the library keeps its listener.
+    hook: Box<[u64; 6]>,
+    inner: *mut Loop,
+    context: Any,
+}
+
+impl Stream {
+    fn none() -> Result<Self, String> {
         let heard = Box::new(Heard {
             known: RefCell::default(),
-            library: self.0,
+            library: Library::open()?,
             stream: Cell::new(null_mut()),
         });
-        let mut new = Stream {
+        let mut new = Self {
             heard,
             hook: Box::new([0; 6]),
             inner: null_mut(),
@@ -584,13 +609,24 @@ impl PipeWire {
             }
             let control = &*(*new.inner).control;
             ((*control.functions).enter)(control.this);
-            new.context = (library.pw_context_new)(new.inner, null_mut(), 0);
+            // Newer versions would ask for a higher priority, which nobody needs here. The context takes the settings.
+            let settings = (library.pw_properties_new_string)(c"module.rt = false".as_ptr());
+            new.context = (library.pw_context_new)(new.inner, settings, 0);
             if new.context.is_null() {
                 return here("context");
             }
+        }
+        Ok(new)
+    }
+
+    fn to(mut self, file: OwnedFd, node: u32) -> Result<Self, String> {
+        let here = |what: &str| Err(format!("PipeWire: no {what}"));
+        let library = &self.heard.library;
+        // SAFETY: as in `none`, which has made what is needed here.
+        unsafe {
             // It takes the file, also when it fails.
             let core =
-                (library.pw_context_connect_fd)(new.context, file.into_raw_fd(), null_mut(), 0);
+                (library.pw_context_connect_fd)(self.context, file.into_raw_fd(), null_mut(), 0);
             if core.is_null() {
                 return here("connection");
             }
@@ -598,31 +634,24 @@ impl PipeWire {
             if stream.is_null() {
                 return here("stream");
             }
-            new.heard.stream.set(stream);
-            let hook = new.hook.as_mut_ptr().cast();
+            self.heard.stream.set(stream);
+            let hook = self.hook.as_mut_ptr().cast();
             (library.pw_stream_add_listener)(
                 stream,
                 hook,
                 &raw const EVENTS,
-                &raw const *new.heard,
+                &raw const *self.heard,
             );
             let wanted = what_pictures();
             let connected =
                 (library.pw_stream_connect)(stream, 0, node, FLAGS, &wanted.as_ptr(), 1);
             if connected < 0 {
-                return here("way to the pictures");
+                let why = std::io::Error::from_raw_os_error(-connected);
+                return here(&format!("way to the pictures: {why}"));
             }
         }
-        Ok(new)
+        Ok(self)
     }
-}
-
-pub struct Stream {
-    heard: Box<Heard>,
-    /// Where the library keeps its listener.
-    hook: Box<[u64; 6]>,
-    inner: *mut Loop,
-    context: Any,
 }
 
 impl Stream {
@@ -948,6 +977,51 @@ mod tests {
             (BGRX, 65536 + 1920, 1080),
         ] {
             assert_eq!(format(pixels, width, height), None);
+        }
+    }
+
+    /// Everything that the library loads has to be there before. In a process of its own, as nobody can take the fence away
+    /// again, and only where the library is.
+    #[test]
+    fn the_pictures_are_opened_behind_the_whole_fence() {
+        const INSIDE: &str = "DESKWEAVE_TEST_PIPEWIRE";
+        if std::env::var_os(INSIDE).is_some() {
+            let sockets = || {
+                let open = std::fs::read_dir("/proc/self/fd").expect("our files");
+                let to = open.filter_map(|file| std::fs::read_link(file.ok()?.path()).ok());
+                to.filter(|to| to.to_string_lossy().starts_with("socket:"))
+                    .count()
+            };
+            let before = sockets();
+            let Ok(found) = PipeWire::find() else {
+                return println!("no PipeWire here");
+            };
+            // The one for practice.
+            assert_eq!(
+                sockets(),
+                before + 1,
+                "it has a line of its own, as to a bus"
+            );
+            let (here, _there) = UnixStream::pair().expect("a pair");
+            crate::process::fence(false).expect("a fence");
+            found.stream(here.into(), 1).map(drop).expect("a stream");
+            return println!("opened");
+        }
+        let name = "capture::pipewire::tests::the_pictures_are_opened_behind_the_whole_fence";
+        let done = std::process::Command::new(std::env::current_exe().expect("this program"))
+            .args(["--exact", name, "--nocapture"])
+            .env(INSIDE, "1")
+            .output()
+            .expect("it runs");
+        let said = String::from_utf8_lossy(&done.stdout);
+        let is_missing = said.contains("no PipeWire here");
+        assert!(
+            done.status.success() && (is_missing || said.contains("opened")),
+            "{said}{}",
+            String::from_utf8_lossy(&done.stderr)
+        );
+        if is_missing {
+            println!("not tried: no PipeWire here");
         }
     }
 }

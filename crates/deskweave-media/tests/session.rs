@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 use deskweave::screen::start::{Line, Process, Role, start};
 use deskweave_core::screen_line::{FromMedia, ToMedia, VERSION, WORDS, Word, Words, base64};
+#[cfg(target_os = "macos")]
+use deskweave_media::show;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf, split};
 use tokio::time::timeout;
@@ -814,13 +816,13 @@ async fn a_still_screen_stays_until_the_program_of_macos_dies() {
 
 /// With the permission. On macOS there is nothing to say of the question yet.
 #[cfg(target_os = "macos")]
-fn wish(ends: deskweave_media::show::Ends) -> deskweave_media::show::Begin {
-    deskweave_media::show::Begin {
+fn capture(ends: show::Ends) -> Result<Box<dyn show::Source>, deskweave_media::End> {
+    (deskweave_media::prepare(true, None).open)(show::Begin {
         always: true,
         token: None,
         ends,
         says: Box::new(|_| {}),
-    }
+    })
 }
 
 /// This Mac itself, alone and as the last one, with `DESKWEAVE_TEST_LOCK=macos`: nothing unlocks it again.
@@ -847,7 +849,7 @@ async fn when_macos_locks_everybody_hears_it() {
     let ends = Box::new(move |end| {
         let _ = tell.send(end);
     });
-    let mut screen = deskweave_media::open(wish(ends)).expect("a capture");
+    let mut screen = capture(ends).expect("a capture");
     assert_eq!(screen.is_hidden(), Ok(false));
 
     let login = "/System/Library/PrivateFrameworks/login.framework/Versions/Current/login";
@@ -882,7 +884,7 @@ async fn when_macos_locks_everybody_hears_it() {
     }
 
     // It is still locked, so nobody begins.
-    let again = deskweave_media::open(wish(Box::new(|_| ())));
+    let again = capture(Box::new(|_| ()));
     assert_eq!(again.err(), Some(Why::Locked));
     let folder = tempfile::tempdir().expect("a folder");
     let mut show = End::new(Role::Show, "", &folder).await;
