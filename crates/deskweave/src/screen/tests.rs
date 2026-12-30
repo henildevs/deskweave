@@ -38,6 +38,8 @@ struct Room {
     held: Cell<bool>,
     /// The program for the picture does not start.
     has_no_program: Cell<bool>,
+    /// Its process is gone before what it said is read.
+    is_quick: Cell<bool>,
     /// So long it takes until no other computer uses this one.
     holds_after: Cell<Duration>,
     /// Wakes who waits for it: a test that lets an hour pass has no time to look.
@@ -160,13 +162,20 @@ impl Table {
             if here.has_no_program.get() {
                 return Err(NotThere);
             }
+            let mut process = sleeper();
+            if here.is_quick.get() {
+                process
+                    .kill()
+                    .and_then(|()| process.wait())
+                    .expect("it ends");
+            }
             let (ours, theirs) = tokio::io::duplex(1 << 20);
             let line = BufReader::new(theirs);
             made.borrow_mut().push(Program { role, line });
             Ok(Started {
                 line: Box::new(ours),
                 socket: json!("the socket"),
-                process: super::start::from_std(sleeper()),
+                process: super::start::from_std(process),
             })
         };
         let screen = Screen::new(&registry, Box::new(start));
@@ -224,6 +233,10 @@ impl Table {
 
     async fn shows(&self, body: Value) {
         self.gets(LAPTOP, TYPE_SCREEN_SHOW, body).await;
+    }
+
+    fn may_always(&self, id: &str) {
+        drop(self.registry.borrow_mut().trust.set_always(id, true));
     }
 
     async fn is_asked(&self, number: u64) {
@@ -550,7 +563,8 @@ on_the_clock! {
                 program.says(r#"{"say":"ended","why":"stopped"}"#).await;
                 assert_eq!((t.sent(), saved(&t)), (vec![r#"end "stopped" 60"#.to_owned()], None));
             }
-            sleep(s(2)).await;
+            // One start with "Always" every 20 s is always possible.
+            sleep(s(20)).await;
         }
     }
 }
@@ -641,7 +655,8 @@ on_the_clock! {
         t.screen.sign_changed();
         sleep(ms(1)).await;
         assert_eq!(t.sent(), [r#"end "no_sign""#]);
-        sleep(s(2)).await;
+        // Three starts at once are enough.
+        sleep(s(20)).await;
 
         // It does not come.
         t.is_asked(4).await;
@@ -673,15 +688,166 @@ on_the_clock! {
 }
 
 on_the_clock! {
+    /// The word of our own program counts, whoever was first. That of the other computer holds nobody up.
     async fn a_lock_counts_whoever_says_it_first(t) {
+        let locked = r#"{"say":"ended","why":"locked"}"#;
+        let ends = |why| json!({ "do": "end", "number": 1, "why": why });
+        t.may_always(LAPTOP);
+        t.may_always(OTHER);
+        // What the other computer says before our program does, and how that goes on.
+        for (first, then, nobody_begins) in [
+            (None, None, true),
+            (Some("locked"), None, true),
+            (Some("closed"), None, true),
+            (Some("closed"), Some("last word"), true),
+            (Some("locked"), Some("nothing"), false),
+        ] {
+            t.comes(LAPTOP, &[TYPE_SCREEN_LOOK, TYPE_SCREEN_SHOW]);
+            t.room.is_quick.set(then == Some("last word"));
+            t.is_asked(1).await;
+            let mut program = t.program();
+            match (first, then) {
+                (Some(why), Some("last word")) => {
+                    let line = format!("{locked}\n");
+                    tokio::join!(t.looks(ends(why)), program.line.write_all(line.as_bytes())).1.expect("write");
+                }
+                (Some(why), then) => {
+                    t.looks(ends(why)).await;
+                    assert_eq!(t.stage(), "ends");
+                    if then.is_none() {
+                        program.says(locked).await;
+                    }
+                }
+                (None, _) => {
+                    program.says(locked).await;
+                    t.looks(ends("locked")).await;
+                }
+            }
+            // Within the 2 s, and after the program is gone: here time does not wait for its process.
+            sleep(ms(1800)).await;
+            assert_eq!(t.stage(), "none");
+            t.comes(OTHER, &[TYPE_SCREEN_LOOK, TYPE_SCREEN_SHOW]);
+            t.gets(OTHER, TYPE_SCREEN_LOOK, json!({ "do": "ask", "number": 1, "version": 1 })).await;
+            let sent = if nobody_begins { r#"no "locked""# } else { "asking" };
+            assert_eq!((t.sent(), t.stage() == "none"), (vec![sent.to_owned()], nobody_begins), "{first:?} {then:?}");
+            t.goes(OTHER);
+            sleep(s(100)).await;
+            t.programs.borrow_mut().clear();
+        }
+        // Our own view tells of the lock of the other computer, and not of this one.
+        t.comes(LAPTOP, &[TYPE_SCREEN_LOOK, TYPE_SCREEN_SHOW]);
+        t.screen.ask(LAPTOP, view()).expect("asks");
+        let number = t.screen.status().now.expect("a session").number;
+        t.shows(json!({ "do": "asking", "number": number, "version": 1 })).await;
+        t.shows(json!({ "do": "yes", "number": number, "port": 1741, "key": KEY })).await;
+        t.program().says(locked).await;
+        assert_eq!(t.why(), "locked");
+        sleep(ms(1800)).await;
         t.is_asked(1).await;
-        t.reads(1).await;
-        let answer = t.screen.answer(LAPTOP, 1, &Answer::Always);
-        answer.expect("a question").expect("something new").wait().expect("saved");
-        t.looks(json!({ "do": "end", "number": 1, "why": "locked" })).await;
-        t.sent();
-        t.is_asked(2).await;
-        assert_eq!(t.sent(), [r#"no "locked""#]);
+        assert_eq!(t.stage(), "starts");
+    }
+}
+
+on_the_clock! {
+    /// However a look ends, and whoever ends it: three at once, then one every 20 s.
+    async fn always_does_not_begin_again_and_again(t) {
+        t.may_always(LAPTOP);
+        t.may_always(OTHER);
+        let mut begun = Vec::new();
+        let mut number = 0;
+        for time in (0..=100).step_by(2) {
+            number += 1;
+            t.is_asked(number).await;
+            let Some(mut program) = t.programs.borrow_mut().pop() else {
+                let wait = 20 - time % 20;
+                assert_eq!((t.sent(), t.stage().as_str()), (vec![format!("no \"closed\" {wait}")], "none"));
+                sleep(s(2) - ms(1)).await;
+                continue;
+            };
+            begun.push(time);
+            let end = |why| json!({ "do": "end", "number": number, "why": why });
+            match begun.len() {
+                1 => t.looks(end("closed")).await,
+                2 => t.looks(end("locked")).await,
+                3 => program.says(r#"{"say":"ended","why":"hidden"}"#).await,
+                4 => t.looks(end("dance")).await,
+                5 => {
+                    // On a new link the numbers begin anew, and this does not.
+                    t.comes(LAPTOP, &[TYPE_SCREEN_LOOK, TYPE_SCREEN_SHOW]);
+                    number = 0;
+                    sleep(ms(1)).await;
+                }
+                6 => {
+                    drop(program);
+                    sleep(ms(1)).await;
+                }
+                _ => t.looks(json!({ "do": "what", "number": number })).await,
+            }
+            t.sent();
+            sleep(s(2) - ms(2)).await;
+        }
+        assert_eq!(begun, [0, 2, 4, 20, 40, 60, 80, 100]);
+
+        // A flood of questions gets one answer each, and nothing else happens here.
+        let calls = t.room.calls.get();
+        for _ in 0..500 {
+            number += 1;
+            let body = json!({ "do": "ask", "number": number, "version": 1 });
+            t.gets(LAPTOP, TYPE_SCREEN_LOOK, body).await;
+        }
+        let sent = t.sent();
+        assert!(sent.len() == 500 && sent.iter().all(|no| no.starts_with("no \"closed\" ")));
+        assert_eq!((t.programs.borrow().len(), t.room.calls.get(), t.stage().as_str()), (0, calls, "none"));
+
+        // Another computer does not wait for that.
+        t.comes(OTHER, &[TYPE_SCREEN_LOOK, TYPE_SCREEN_SHOW]);
+        t.gets(OTHER, TYPE_SCREEN_LOOK, json!({ "do": "ask", "number": 1, "version": 1 })).await;
+        assert_eq!(t.stage(), "starts");
+        t.goes(OTHER);
+        assert_eq!(t.screen.state.borrow().starts.len(), 2);
+
+        // Who has looked for a minute can begin three times at once again. What is long ago is not kept.
+        sleep(s(20)).await;
+        for (time, stage) in [(60, "starts"), (2, "starts"), (2, "starts"), (2, "starts"), (2, "none")] {
+            number += 1;
+            t.comes(LAPTOP, &[TYPE_SCREEN_LOOK, TYPE_SCREEN_SHOW]);
+            sleep(s(2)).await;
+            t.is_asked(number).await;
+            assert_eq!(t.stage(), stage, "{number}");
+            sleep(s(time)).await;
+        }
+        assert_eq!(t.screen.state.borrow().starts.len(), 1);
+        let effect = vec![crate::pairing::PairEffect::RemoveTrust];
+        drop(t.registry.borrow_mut().apply_effects(LAPTOP, effect));
+        sleep(ms(1)).await;
+        assert_eq!(t.screen.state.borrow().starts.len(), 0);
+    }
+}
+
+on_the_clock! {
+    async fn once_is_no_start_with_always(t) {
+        for number in 1..=5 {
+            let program = t.is_seen(number).await;
+            t.looks(json!({ "do": "end", "number": number, "why": "closed" })).await;
+            drop(program);
+            sleep(s(2)).await;
+        }
+        assert_eq!(t.screen.state.borrow().starts.len(), 0);
+        // The answer "Always" is the first one.
+        t.is_asked(6).await;
+        t.reads(6).await;
+        drop(t.screen.answer(LAPTOP, 6, &Answer::Always).expect("a question"));
+        for (number, sent) in [(7, "asking"), (8, "asking"), (9, r#"no "closed" 14"#)] {
+            t.looks(json!({ "do": "end", "number": number - 1, "why": "closed" })).await;
+            sleep(s(2)).await;
+            t.sent();
+            t.is_asked(number).await;
+            assert_eq!(t.sent(), [sent]);
+        }
+        // Without "Always" it is a question again.
+        drop(t.registry.borrow_mut().trust.set_always(LAPTOP, false));
+        t.is_asked(10).await;
+        assert_eq!(t.stage(), "question");
     }
 }
 
@@ -1243,6 +1409,33 @@ async fn stop_works_within_a_second() {
         );
     };
     LocalSet::new().run_until(test).await;
+}
+
+/// On the real clock, as this never rests.
+#[tokio::test]
+async fn a_program_that_talks_without_end_is_ended_too() {
+    let test = async {
+        let mut t = Table::new();
+        sleep(ms(1)).await;
+        let mut program = t.is_seen(1).await;
+        let talks = task::spawn(async move {
+            let lines = "{\"say\":\"drawing\"}\n".repeat(1000);
+            while program.line.write_all(lines.as_bytes()).await.is_ok() {}
+        });
+        sleep(ms(50)).await;
+        let since = std::time::Instant::now();
+        t.looks(json!({ "do": "end", "number": 1, "why": "closed" }))
+            .await;
+        while t.stage() != "none" {
+            sleep(ms(5)).await;
+        }
+        // A slow Mac needs more than a second only to read all of it.
+        assert!(since.elapsed() < s(5), "{:?}", since.elapsed());
+        talks.await.expect("its line is closed");
+    };
+    let here = LocalSet::new();
+    let ended = timeout(s(20), here.run_until(test)).await;
+    ended.expect("it never ends");
 }
 
 #[test]
