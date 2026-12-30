@@ -438,7 +438,7 @@ Control command `notifications`, with no argument or exactly one of: `{"receive"
 
 | Crate | Version | Features | Target |
 |---|---|---|---|
-| `zbus` | `=5.19.0`, optional | `default-features = false`, `tokio` | Linux |
+| `zbus` | `=5.19.2`, optional | `default-features = false`, `tokio` | Linux |
 
 No new crate in `Cargo.lock`, and nothing new on macOS. `zbus` is added to `tests/deps.rs`. When
 `input-emulation` moves to another zbus version, ours moves with it; a test checks that
