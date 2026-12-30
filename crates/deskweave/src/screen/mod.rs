@@ -321,7 +321,9 @@ impl State {
     fn count_start(&mut self, device: String) {
         let now = Instant::now();
         self.starts.retain(|_, until| *until > now);
-        *self.starts.get_or_insert_with(device, || now) += A_START;
+        let until = self.starts.get_or_insert_with(device, || now);
+        // Also when an answer comes in between: nobody waits longer than one start costs.
+        *until = (*until + A_START).min(now + OPEN_STARTS + A_START);
     }
 
     fn rest(&mut self, device: &str, why: &str) {
