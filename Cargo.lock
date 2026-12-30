@@ -1821,6 +1821,7 @@ dependencies = [
 [[package]]
 name = "i-slint-backend-winit"
 version = "1.19.1"
+source = "git+https://github.com/withweave/weave?rev=85b2787be331af12e1efa6b75c7226451bd7a4ad#85b2787be331af12e1efa6b75c7226451bd7a4ad"
 dependencies = [
  "arboard",
  "block2 0.6.2",

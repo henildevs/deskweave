@@ -7,6 +7,7 @@ use std::cell::Cell;
 use std::process::{Child, Command, Stdio};
 
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
+use tokio::sync::watch;
 use tokio::task::LocalSet;
 use tokio::time::{sleep, timeout};
 
@@ -39,7 +40,8 @@ struct Room {
     has_no_program: Cell<bool>,
     /// So long it takes until no other computer uses this one.
     holds_after: Cell<Duration>,
-    is_locked: Cell<bool>,
+    /// Wakes who waits for it: a test that lets an hour pass has no time to look.
+    is_locked: watch::Sender<bool>,
     /// How often somebody wanted to know of the lock.
     minds: Cell<u32>,
 }
@@ -67,9 +69,8 @@ impl Desk for Rc<Room> {
         self.minds.set(self.minds.get() + 1);
         let room = Rc::clone(self);
         task::boxed(async move {
-            while !room.is_locked.get() {
-                sleep(ms(10)).await;
-            }
+            let mut lock = room.is_locked.subscribe();
+            lock.wait_for(|is| *is).await.expect("the room is here");
         })
     }
 }
@@ -796,13 +797,13 @@ on_the_clock! {
             sleep(s(9)).await;
             assert_ne!(t.stage(), "none");
             t.sent();
-            t.room.is_locked.set(true);
+            t.room.is_locked.send_replace(true);
             sleep(ms(20)).await;
             assert_eq!((t.sent(), t.why().as_str()), (vec![r#"end "locked_home""#.to_owned()], "locked_home"));
             if let Some(mut view) = program {
                 while view.hears().await != json!({ "do": "stop" }) {}
             }
-            t.room.is_locked.set(false);
+            t.room.is_locked.send_replace(false);
             sleep(s(2)).await;
             assert_eq!((t.stage().as_str(), t.sent()), ("none", vec![]));
         }
@@ -813,7 +814,7 @@ on_the_clock! {
 on_the_clock! {
     async fn who_is_seen_does_not_ask_for_the_lock_here(t) {
         let _program = t.is_seen(1).await;
-        t.room.is_locked.set(true);
+        t.room.is_locked.send_replace(true);
         sleep(s(9)).await;
         assert_eq!((t.stage().as_str(), t.room.minds.get()), ("on", 0));
         t.sent();
