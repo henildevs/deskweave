@@ -57,7 +57,7 @@ pub fn page(name: &str, it: &str) -> Option<(Known, Open)> {
             known.walk.on_here = vec![("clipboard", Way::To), ("files", Way::From)];
         }
         // All of it is chosen on this page. That it may look without asking is not.
-        if name.starts_with("share-3") {
+        if name.starts_with("share-2") || name.starts_with("share-3") {
             known.walk.on_here = vec![("screen", Way::Both)];
             return Some((known, open));
         }

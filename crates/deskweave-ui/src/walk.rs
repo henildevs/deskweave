@@ -535,7 +535,7 @@ fn ropes(known: &Known, step: Step) -> Vec<Rope> {
     let walk = &known.walk;
     let is_woven = match step {
         Step::Go | Step::Over => true,
-        Step::Back => !walk.on.is_empty(),
+        Step::Back => !walk.on.is_empty() || !walk.on_here.is_empty(),
         _ => false,
     };
     // On the left one comes further than on the right one, so that they do not look the same.

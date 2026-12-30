@@ -2096,6 +2096,25 @@ fn every_page_of_connecting_has_the_words_of_the_design() {
     assert!(others.is_empty(), "\n{}", others.join("\n\n"));
 }
 
+/// On a narrow page the arrows come below the line as soon as something is chosen.
+#[test]
+fn the_line_stays_when_the_arrows_come() {
+    for size in [(1060, 640), (380, 680)] {
+        let line = |name| {
+            let c = open(name, Theme::Light, size);
+            (
+                Rect::of(&c.any("Meaning")[0]),
+                c.any("Ways").first().map(Rect::of),
+            )
+        };
+        let (before, none) = line("share-1-here");
+        let (after, ways) = line("share-2-here");
+        assert!(none.is_none() && near(before.y, after.y), "{size:?}");
+        let ways = ways.expect("the arrows");
+        assert!(ways.y - after.bottom >= 20.0, "{size:?}: {ways:?}");
+    }
+}
+
 #[test]
 fn what_is_typed_is_drawn() {
     for size in SIZES {
