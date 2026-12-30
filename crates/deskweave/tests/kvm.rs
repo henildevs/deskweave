@@ -286,12 +286,20 @@ impl PairedPeer {
     }
 
     fn enter_and_get_lane_port(&mut self, route: u32, edge: &str, position: f64) -> u16 {
+        self.asks_to_enter(route, edge, position);
+        self.is_let_in()
+    }
+
+    fn asks_to_enter(&mut self, route: u32, edge: &str, position: f64) {
         let mut body = Map::new();
         body.insert("route".to_owned(), json!(route));
         body.insert("edge".to_owned(), json!(edge));
         body.insert("position".to_owned(), json!(position));
         body.insert("lanePort".to_owned(), json!(self.udp_port()));
         self.send_packet(&Packet::new(packet::TYPE_KVM_ENTER, body));
+    }
+
+    fn is_let_in(&mut self) -> u16 {
         let reply = self.read_packet();
         assert_eq!(reply.packet_type, packet::TYPE_KVM_LANE);
         reply.body_u16("lanePort").expect("lanePort in reply")
