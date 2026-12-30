@@ -661,7 +661,7 @@ async fn what_the_network_takes_comes_from_the_connection() {
 /// Large pictures that nothing makes smaller.
 struct Large {
     hidden: &'static AtomicBool,
-    /// How often the desktop was not hidden when somebody asked. Each time one part may leave.
+    /// How often the desktop was not hidden when somebody asked. That is before each part, and once before each picture.
     allowed: &'static AtomicU32,
     most: u8,
     bytes: Vec<u8>,
@@ -735,6 +735,11 @@ impl Source for Large {
         self.allowed.fetch_add((!is).into(), Ordering::Relaxed);
         Ok(is)
     }
+
+    /// It would ask, too, and no part follows that.
+    fn heed(&mut self) -> Result<(), End> {
+        Ok(())
+    }
 }
 
 /// The desktop gets dark or locked in the middle of a picture. The rest of it waits, and the next one comes, too. On a slow
@@ -783,7 +788,8 @@ async fn nothing_leaves_while_the_desktop_is_hidden() {
                 continue;
             }
             let allowed = ALLOWED.load(Ordering::Relaxed);
-            assert!(came <= allowed, "{came} parts, and {allowed} were allowed");
+            // The first time it was asked before there was a picture.
+            assert!(came < allowed, "{came} parts, asked {allowed} times");
             IS_HIDDEN.store(false, Ordering::Relaxed);
             // Not from the beginning: it can be in the middle of a part.
             drawn.extend(one.await);

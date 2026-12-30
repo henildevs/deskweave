@@ -1896,7 +1896,8 @@ impl Hands {
                     hands.moved(at, (30, 0));
                 }
             });
-            let enter = peer.next_kvm();
+            // The pushes begin only now, and a slow machine needs a while for them.
+            let enter = peer.next_kvm_within(Duration::from_secs(10));
             is_asked.store(true, Ordering::Relaxed);
             // No lane, so everything comes over TLS.
             peer.say(
@@ -1924,12 +1925,14 @@ impl PairedPeer {
 
     /// The next packet about control. Answers what only asks whether we are there.
     fn next_kvm(&mut self) -> Packet {
+        self.next_kvm_within(Duration::from_secs(2))
+    }
+
+    fn next_kvm_within(&mut self, limit: Duration) -> Packet {
         let end = Instant::now() + Duration::from_secs(10);
         loop {
             assert!(Instant::now() < end, "only questions whether it is there");
-            // All of the time: what it waits for can begin only now.
-            let left = end.saturating_duration_since(Instant::now());
-            let packet = self.read_packet_within(left);
+            let packet = self.read_packet_within(limit);
             if packet.packet_type == packet::TYPE_KVM_PING {
                 let route = packet.body["route"].clone();
                 self.say(packet::TYPE_KVM_PONG, json!({ "route": route }));
