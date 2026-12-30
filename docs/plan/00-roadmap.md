@@ -7,9 +7,9 @@ contract.
 
 **The order now** (30 December 2026; it began with issue #67). The milestones keep their numbers.
 
-Done, and in the releases up to 0.3.1: mouse and keyboard (04), clipboard (03), files (07, 22), the app (06, 21), the first
-release for Mac and Linux (18a), and Windows (19) since 0.2.0, all but dragging files from there (19j). Done, but in no release yet:
-connecting with a number (23).
+Done, and in the releases up to 0.3.1: mouse and keyboard (04), clipboard (03), files (07, 22), the app (06, and 21 but for some
+small things of 21f), the first release for Mac and Linux (18a), and Windows (19) since 0.2.0, all but dragging files from there
+(19j). Done, but in no release yet: connecting with a number (23).
 
 1. **Screen sharing** (11). In work, and in no release yet. First only looking.
 2. **Three or more devices** (15): common on a desk.
