@@ -130,6 +130,9 @@ pub struct Portal {
     active: Option<(u32, Edge, (f64, f64))>,
     /// KDE names a place that is one motion too far, and then sends this motion. Until it has come, the place is not known.
     ahead: bool,
+    /// The next motion does not count. A move that GNOME made itself, as when we give the input back, comes as the first motion
+    /// of what the edge takes next. If it was the hand, the place has it already, except for what went beyond the edge.
+    skips: bool,
     given_back: u32,
     /// It was given back: until when GNOME must have stopped sending it. The answer to the call says
     /// nothing about that, as the portal does not wait for GNOME.
@@ -142,6 +145,18 @@ pub struct Portal {
     over: Option<Instant>,
     early: Vec<Input>,
     ready: VecDeque<Told>,
+}
+
+/// No hand gets so far at once, in pixels: more than three displays of 8K side by side. After a much larger step the other computer
+/// would refuse all that follows (`MAX_MOTION_TOTAL` in `receiver.rs`).
+const FAR: f32 = 1e5;
+
+/// Nothing that is no number may get further: a place would never be one again.
+fn number(value: f32) -> f64 {
+    match value.is_finite() {
+        true => value.clamp(-FAR, FAR).into(),
+        false => 0.0,
+    }
 }
 
 /// See [`Portal::scales`], from GNOME's answer: a number, what is plugged in, the screens, and more. GNOME 46 counts its
@@ -448,6 +463,7 @@ impl Portal {
             requests: 0,
             active: None,
             ahead: false,
+            skips: false,
             given_back: 0,
             release: None,
             sending: 0,
@@ -659,19 +675,26 @@ impl Portal {
     pub fn release(&mut self, inside: f64) {
         self.ready.extend(self.early.drain(..).map(Told::Input));
         self.ready.retain(Told::stays);
+        let stretch = self.stretch();
         let Some((id, edge, (x, y))) = self.active.take() else {
             return;
         };
         self.given_back = id;
-        let at = match edge {
-            Edge::Left => (x + inside, y),
-            Edge::Right => (x - inside, y),
-            Edge::Top => (x, y + inside),
-            Edge::Bottom => (x, y - inside),
-        };
+        // On the screen, whatever the desktop has said.
+        let at = stretch.map(|s| {
+            let (left, top) = (f64::from(s.x), f64::from(s.y));
+            let along =
+                |at: f64, start: f64, len: u32| at.max(start).min(start + f64::from(len) - 1.0);
+            match edge {
+                Edge::Left => (left + inside, along(y, top, s.height)),
+                Edge::Right => (left + 1.0 - inside, along(y, top, s.height)),
+                Edge::Top => (along(x, left, s.width), top + inside),
+                Edge::Bottom => (along(x, left, s.width), top + 1.0 - inside),
+            }
+        });
         let mut options = Options::from([("activation_id", id.into())]);
         // Else the pointer stays where it is.
-        if !self.ahead || inside > 1.0 {
+        if let Some(at) = at.filter(|_| !self.ahead || inside > 1.0) {
             options.insert("cursor_position", at.into());
         }
         self.call("Release", &(self.session.clone(), options));
@@ -931,6 +954,8 @@ impl Portal {
             };
             let (x, y) = (beyond(x, s.x, s.width), beyond(y, s.y, s.height));
             match edge {
+                // Not known yet: it can be too far in both directions.
+                _ if self.ahead => (x.max(y), 0),
                 Edge::Left | Edge::Right => (y, x),
                 Edge::Top | Edge::Bottom => (x, y),
             }
@@ -941,6 +966,13 @@ impl Portal {
     /// The hand moves on while the desktop holds the pointer at the edge. Without us the pointer would slide along it, so there it
     /// crosses, or is given back.
     pub fn slides(&mut self, dx: f64, dy: f64) {
+        // Back first: only then the stretch is known.
+        if std::mem::take(&mut self.ahead)
+            && let Some((_, _, (x, y))) = &mut self.active
+        {
+            (*x, *y) = (*x - dx, *y - dy);
+            return self.slides(0.0, 0.0);
+        }
         let Some(s) = self.stretch() else { return };
         let Some((_, edge, (x, y))) = &mut self.active else {
             return;
@@ -948,11 +980,6 @@ impl Portal {
         let (along, step, start, len) = match edge {
             Edge::Left | Edge::Right => (y, dy, s.y, s.height),
             Edge::Top | Edge::Bottom => (x, dx, s.x, s.width),
-        };
-        let step = if std::mem::take(&mut self.ahead) {
-            -step
-        } else {
-            step
         };
         let start = f64::from(start);
         *along = (*along + step).clamp(start, start + f64::from(len) - 1.0);
@@ -1001,6 +1028,9 @@ impl Portal {
                 return self.context.flush().map_err(|e| e.to_string());
             }
             EiEvent::DeviceStartEmulating(e) => {
+                if e.sequence != self.sending {
+                    self.skips = self.own == GNOME;
+                }
                 self.sending = e.sequence;
                 if self.is_early() {
                     self.silent = Some(Instant::now() + RELEASE);
@@ -1025,12 +1055,15 @@ impl Portal {
                 }
                 return Ok(());
             }
+            EiEvent::PointerMotion(_) if std::mem::take(&mut self.skips) => return Ok(()),
             EiEvent::PointerMotion(e) => {
-                let (dx, dy) = (e.dx.into(), e.dy.into());
+                let (dx, dy) = (number(e.dx), number(e.dy));
                 [Some(Input::Motion { dx, dy }), None]
             }
             EiEvent::Button(e) => [Input::button(e.button, e.state == ButtonState::Press), None],
-            EiEvent::ScrollDelta(e) => [axis(Vertical, e.dy.into()), axis(Horizontal, e.dx.into())],
+            EiEvent::ScrollDelta(e) => {
+                [axis(Vertical, number(e.dy)), axis(Horizontal, number(e.dx))]
+            }
             EiEvent::ScrollDiscrete(e) => [
                 wheel(Vertical, e.discrete_dy),
                 wheel(Horizontal, e.discrete_dx),
@@ -1194,6 +1227,8 @@ pub(super) mod tests {
         barriers: Vec<(u32, Line)>,
         given_back: Vec<(u32, (f64, f64))>,
         pointer: Option<(eis::Context, request::Device)>,
+        /// The last capture whose input it sent.
+        sent: std::cell::Cell<u32>,
         seat: Option<request::Seat>,
         /// The other end of the input has been closed.
         let_go: bool,
@@ -1666,6 +1701,12 @@ pub(super) mod tests {
             let (context, device) = world.pointer.as_ref().expect("a pointer");
             if let Some(id) = id {
                 device.start_emulating(id);
+                // GNOME begins with one that does not count, and it can be any number.
+                if world.sent.replace(id) != id && world.version != PLASMA {
+                    let pointer = device.interface::<eis::Pointer>().expect("pointer");
+                    pointer.motion_relative(-250.0, -250.0);
+                    device.frame(0);
+                }
             }
             for event in events {
                 match *event {
@@ -1804,6 +1845,7 @@ pub(super) mod tests {
             barriers: Vec::new(),
             given_back: Vec::new(),
             pointer: None,
+            sent: 0.into(),
             seat: None,
             let_go: false,
             says_end: false,
@@ -2335,6 +2377,126 @@ pub(super) mod tests {
         soon(given).await
     }
 
+    /// A move that GNOME made itself comes as the first motion, see [`Desk::sends`].
+    #[test]
+    fn only_the_first_motion_of_gnome_does_not_count() {
+        try_all(async {
+            let real = Input::Motion { dx: 4.0, dy: 7.0 };
+            for (version, home) in [("51.2", (1919.0, 321.0)), (PLASMA, (1919.0, 307.0))] {
+                let (desk, mut portal) = ready(version).await;
+                for id in 1..4 {
+                    desk.says("Activated", id, (1920.0, 300.0)).await;
+                    desk.sends(Some(id), &[real, real]);
+                    // The same one starts again.
+                    desk.sends(Some(id), &[real]);
+                    assert_eq!(soon(portal.next()).await, Ok(Told::Begin(Edge::Right)));
+                    for _ in 0..3 {
+                        assert_eq!(soon(portal.next()).await, Ok(Told::Input(real)));
+                        portal.slides(4.0, 7.0);
+                    }
+                    portal.release(1.0);
+                    assert_eq!(given(&desk, &mut portal, id).await, home);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn whatever_the_desktop_says_the_pointer_comes_home_on_the_screen() {
+        try_all(async {
+            for edge in [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom] {
+                let (desk, portal) = desk("51.2", |_| ()).await;
+                let mut portal = portal.expect("a session").expect("GNOME");
+                portal.watch(vec![edge]);
+                desk.settles(&mut portal).await;
+                for (id, at, (x, y)) in [
+                    (1, (f64::NAN, f64::NAN), (0.0, 0.0)),
+                    (2, (f64::INFINITY, -1e300), (1919.0, 0.0)),
+                    (3, (-1e300, f64::INFINITY), (0.0, 1079.0)),
+                    (4, (300.0, 500.0), (300.0, 500.0)),
+                ] {
+                    desk.says("Activated", id, at).await;
+                    assert_eq!(soon(portal.next()).await, Ok(Told::Begin(edge)));
+                    portal.release(1.0);
+                    let home = match edge {
+                        Edge::Left => (1.0, y),
+                        Edge::Right => (1919.0, y),
+                        Edge::Top => (x, 1.0),
+                        Edge::Bottom => (x, 1079.0),
+                    };
+                    let given = given(&desk, &mut portal, id).await;
+                    assert_eq!(given, home, "{edge:?} {at:?}");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn no_step_is_further_than_a_hand_gets() {
+        try_all(async {
+            let (desk, mut portal) = ready("51.2").await;
+            let motion = |dx, dy| Input::Motion { dx, dy };
+            let axis = ScrollAxis::Vertical;
+            let scroll = |value| Input::Event(EventKind::ScrollSmooth { axis, value });
+            desk.says("Activated", 1, (1920.0, 300.0)).await;
+            assert_eq!(soon(portal.next()).await, Ok(Told::Begin(Edge::Right)));
+            for (sent, told) in [
+                (motion(f64::NAN, 7.0), motion(0.0, 7.0)),
+                (motion(3e38, -3e38), motion(1e5, -1e5)),
+                (scroll(-3e38), scroll(-1e5)),
+                (scroll(3.0), scroll(3.0)),
+            ] {
+                desk.sends(Some(1), &[sent]);
+                assert_eq!(soon(portal.next()).await, Ok(Told::Input(told)));
+            }
+        });
+    }
+
+    /// Up to a motion beyond the edge, and beyond the end of its stretch.
+    #[test]
+    fn kde_names_a_place_beyond_a_screen_and_it_comes_home_on_this_one() {
+        try_all(async {
+            let staggered = [(1280, 720, 0, 0), (1280, 720, 1280, 400)];
+            let below = [(1280, 720, 0, 0), (1360, 720, 0, 720)];
+            for (zones, at, by, inside, home) in [
+                (
+                    staggered,
+                    (2661.0, 395.0),
+                    Some(-10.0),
+                    1.0,
+                    (2559.0, 405.0),
+                ),
+                (staggered, (1283.0, 412.0), Some(20.0), 1.0, (1279.0, 392.0)),
+                (staggered, (2661.0, 395.0), None, 200.0, (2360.0, 400.0)),
+                (below, (1379.0, 725.0), Some(10.0), 1.0, (1279.0, 715.0)),
+                (below, (1379.0, 715.0), Some(-10.0), 1.0, (1359.0, 725.0)),
+            ] {
+                for edge in [Edge::Right, Edge::Bottom] {
+                    // The same on its side.
+                    let turned = |(a, b)| if edge == Edge::Right { (a, b) } else { (b, a) };
+                    let zones = zones.map(|(width, height, x, y)| {
+                        let ((width, height), (x, y)) = (turned((width, height)), turned((x, y)));
+                        (width as u32, height as u32, x, y)
+                    });
+                    let (desk, portal) = desk(PLASMA, |w| w.zones = zones.into()).await;
+                    let mut portal = portal.expect("a session").expect("KDE");
+                    portal.watch(vec![edge]);
+                    desk.settles(&mut portal).await;
+                    let flip = |(a, b)| if edge == Edge::Right { (a, b) } else { (b, a) };
+                    desk.says("Activated", 1, flip(at)).await;
+                    let begins = async { while portal.next().await != Ok(Told::Begin(edge)) {} };
+                    soon(begins).await;
+                    if let Some(by) = by {
+                        let (dx, dy) = flip((90.0, by));
+                        portal.slides(dx, dy);
+                    }
+                    portal.release(inside);
+                    assert_eq!(given(&desk, &mut portal, 1).await, flip(home), "{at:?}");
+                }
+            }
+        });
+    }
+
     #[test]
     fn kde_names_a_place_beyond_the_edge() {
         try_all(async {
@@ -2359,17 +2521,18 @@ pub(super) mod tests {
                 portal.slides(0.0, -22.0);
                 assert_eq!(portal.in_corner(), corner || slid, "{at:?}");
                 portal.release(1.0);
-                let (x, y) = (
-                    at.0 - 1.0,
-                    f64::max(at.1 - 11.0, if at.0 > 2000.0 { 400.0 } else { 0.0 }),
-                );
+                let (last, top) = match at.0 > 2000.0 {
+                    true => (2559.0, 400.0),
+                    false => (1279.0, 0.0),
+                };
+                let (x, y) = (last, f64::max(at.1 - 11.0, top));
                 assert_eq!(given(&desk, &mut portal, id).await, (x, y));
             }
             // Without a motion. What was dragged has to be let go inside, and who comes home does so at a height of its own.
             for (id, inside, home, place) in [
                 (5, 1.0, None, STAYS),
-                (6, 200.0, None, (1178.0, 100.0)),
-                (7, 1.0, Some(0.0), (1278.0, 0.0)),
+                (6, 200.0, None, (1080.0, 100.0)),
+                (7, 1.0, Some(0.0), (1279.0, 0.0)),
             ] {
                 desk.says("Activated", id, (1378.0, 100.0)).await;
                 let begins = async { while portal.next().await != Ok(Told::Begin(Edge::Right)) {} };
@@ -2984,7 +3147,7 @@ pub(super) mod tests {
             portal.come_home_at(Edge::Right, 0.5);
             portal.release(1.0);
             desk.settles(&mut portal).await;
-            assert_eq!(desk.given_back(), Some((3198.0, 540.0)));
+            assert_eq!(desk.given_back(), Some((3199.0, 540.0)));
         };
         try_all(async {
             test("50.1", "CreateSession").await;
@@ -3137,7 +3300,7 @@ pub(super) mod tests {
                     (1000.3, 100.0),
                     100. / 1249.,
                     1.0,
-                    (1998., 1249.),
+                    (1999., 1249.),
                 ),
                 (
                     4,
@@ -3145,7 +3308,7 @@ pub(super) mod tests {
                     (2000.7, 250.0),
                     250. / 1249.,
                     0.0,
-                    (998., 0.),
+                    (999., 0.),
                 ),
                 (
                     5,
@@ -3155,7 +3318,7 @@ pub(super) mod tests {
                     1.0,
                     (1999., 251.),
                 ),
-                (7, Edge::Bottom, (0.0, 500.0), 0.0, 0.25, (500., 498.)),
+                (7, Edge::Bottom, (0.0, 500.0), 0.0, 0.25, (500., 499.)),
             ] {
                 desk.world.borrow_mut().barrier = id;
                 desk.says("Activated", id, at).await;

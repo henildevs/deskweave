@@ -551,6 +551,8 @@ holds changed copies of other people's packages, each with its licence and the r
     closes a program stays here. Not on the way home, and not for files. On sway and its like the strip tells where the pointer is.
     GNOME and KDE tell where it touched the edge and hold it there; what the hand moves along the edge meanwhile is added (`slides` in `edge_portal.rs`), and there it is
     given back. KDE names a place that is one motion too far, sends this motion then, and can name one beyond the screen (seen with 6.8).
+    On GNOME a move that GNOME made itself, as when the pointer is given back, comes as the first motion of what the edge takes next, and is
+    not counted. What the hand did up to there is in the place that GNOME names, except for what went beyond the edge.
   - Who has to stay out after a hand here ended the control, and how long, is decided in one place for all systems (`Sending::refuses`, for each
     computer on its own). It goes only by how soon the hand has to do it again, and by how short the
     visit was, as Wayland does not tell whether the hand still moves. A wait is a

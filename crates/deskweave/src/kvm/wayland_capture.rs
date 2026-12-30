@@ -1984,7 +1984,7 @@ mod tests {
             assert_eq!(c.start(), Ok(()));
             c.stop(1.0);
             assert_eq!(soon(c.next()).await, Captured::Home);
-            assert_eq!(desk.given_back(), Some((1918.0, 1079.0)));
+            assert_eq!(desk.given_back(), Some((1919.0, 1079.0)));
 
             c.watch.driven = true;
             c.watch.back = Some(Edge::Right);
@@ -1992,7 +1992,7 @@ mod tests {
             desk.sends(Some(2), &[]);
             assert_eq!(soon(c.next()).await, Captured::AtBackEdge(Some(1.0)));
             assert_eq!(soon(c.next()).await, Captured::Home);
-            assert_eq!(desk.given_back(), Some((1919.0, 1079.9)));
+            assert_eq!(desk.given_back(), Some((1919.0, 1079.0)));
 
             // GNOME stopped it at another edge while it came in.
             c.comes_in(Edge::Left, 0.5);
