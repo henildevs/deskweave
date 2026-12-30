@@ -198,11 +198,8 @@ fn change(name: &str, known: &mut Known, walk: &mut Walk) -> Option<Step> {
             Step::Stands
         }
         "stands-2" | "stands-waits" => Step::Stands,
-        "stands-more-waits" => {
-            walk.moved = true;
-            Step::Stands
-        }
-        "stands-more-1" | "stands-more-2" | "stands-full" => {
+        "stands-more-1" | "stands-more-2" | "stands-full" | "stands-taken-1" | "stands-taken-2"
+        | "stands-none" => {
             several(name, known, walk);
             Step::Stands
         }
@@ -332,6 +329,13 @@ fn several(name: &str, known: &mut Known, walk: &mut Walk) {
     walk.side = match name {
         "stands-more-2" => Place::Left,
         _ => Place::Nowhere,
+    };
+    walk.taken = match name {
+        "stands-taken-1" => vec![Place::Above],
+        // Behind the one that stands here it is not said.
+        "stands-taken-2" => vec![Place::Left, Place::Right, Place::Below],
+        "stands-none" => vec![Place::Left, Place::Above, Place::Below],
+        _ => vec![],
     };
     if name == "stands-full" {
         known.devices.extend([

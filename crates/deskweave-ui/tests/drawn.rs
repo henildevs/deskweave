@@ -358,7 +358,6 @@ fn everything_stands_on_the_margin() {
                 "allow-waits",
                 "linux-waits-light",
                 "linux-waits-here",
-                "stands-more-waits",
             ];
             let waits = waits.iter().any(|it| c.what.starts_with(it));
             let least = if waits { 1 } else { 2 };

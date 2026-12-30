@@ -257,6 +257,13 @@ pub fn place(all: &Value, id: &str) -> Place {
     places.into_iter().find(is_there).unwrap_or(Place::Nowhere)
 }
 
+/// Where a device cannot stand here, as it has a third computer there at its own end.
+pub fn taken_there(all: &Value, id: &str) -> Vec<Place> {
+    let taken = &all["kvm"]["takenThere"][id];
+    let is_taken = |place: &Place| edge(*place).is_some_and(|e| list(taken).any(|it| it == e));
+    PLACES.into_iter().filter(is_taken).collect()
+}
+
 /// The one thing to say about a device, the most important first.
 fn problem(all: &Value, device: &Value, now: u64) -> Option<Problem> {
     let id = &device["id"];
