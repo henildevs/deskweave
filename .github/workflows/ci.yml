@@ -225,6 +225,8 @@ jobs:
       # The service with the screens, in a debug build: only that one takes a made-up program for the picture.
       - run: cargo build -p deskweave --features screen --profile drawn --locked
         if: runner.os == 'Linux'
+      - run: cargo build -p deskweave --profile drawn --locked
+        if: runner.os == 'macOS'
       # The pictures are the same on both systems, to the last byte. So only one writes them.
       - run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
@@ -233,7 +235,7 @@ jobs:
           fi
           cargo test -p deskweave-ui -p deskweave-cloth --profile drawn --locked
         env:
-          # On Linux two windows with a daemon each connect, and use everything.
+          # On Linux two windows with a daemon each connect, and use everything. On a Mac one does, with a second daemon.
           DESKWEAVED: ${{ github.workspace }}/target/drawn/deskweaved
       - name: Upload the pictures of every situation
         if: runner.os == 'Linux' && (success() || failure())

@@ -6,7 +6,7 @@
 #![cfg_attr(not(test), warn(clippy::too_many_lines))]
 mod answering;
 mod answers;
-#[cfg(all(test, any(target_os = "linux", windows)))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos", windows)))]
 mod by_hand;
 mod chooser;
 mod connecting;
@@ -14,6 +14,10 @@ mod daemon;
 mod drag;
 mod dropping;
 mod known;
+#[cfg(all(test, target_os = "macos"))]
+mod mac_real;
+#[cfg(all(test, any(target_os = "macos", windows)))]
+mod one_real;
 #[cfg(all(test, unix))]
 #[path = "../../deskweave/tests/common/put_program.rs"]
 mod put_program;
