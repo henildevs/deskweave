@@ -844,18 +844,21 @@ scale, so that it is never longer for the hand than with undivided steps.
 
 ### Place packet (`deskweave.kvm.place`)
 
-`{"edge": "left", "chosen": true}`: "I stand at the left edge of your screen". So two computers stand opposite each other after one answer.
+`{"edge": "left", "chosen": true, "taken": ["top"]}`: "I stand at the left edge of your screen, and at the top of mine is another one". So two computers stand opposite each other after one answer.
 
 | Body field | Type | Notes |
 |---|---|---|
 | `edge` | string | `left`, `right`, `top`, `bottom`, or `none`: I stand nowhere. The sender turns its own edge round. The packet is ignored if it is anything else. |
 | `chosen` | boolean | Whether somebody chose it at the sender since both agreed last. Missing or anything else: `false` |
+| `taken` | list of strings | The edges of the sender where a third computer stands: `left`, `right`, `top`, `bottom`. Only that, never which one. Anything else in it is ignored. Missing: none |
 
 - **It is about the sender and the receiver only.** It names nobody, and no third computer ever moves. If another one stands at that
-  edge, nothing happens until the edge is free.
+  edge, nothing happens, and the choice is forgotten: it would come hours later, when the edge gets free and nobody thinks of it.
+- **Taken there is taken here, at the edge across:** where the other one has a third computer at its right, it cannot stand at the
+  left of this one. The app gets those edges in `takenThere` of the command `kvm`, seen from here.
 - **It gives no right.** It is sent and taken only while the other one may use `kvm-send` or `kvm-receive`. Without that, and with a
   lock of the administrator on both features, it is not listed and is dropped. An older version does not list it: it is told nothing.
-- **When:** at the start of a link, and when the place of the receiver changes at the sender, in the same step. There is no answer to it as such.
+- **When:** at the start of a link, and when the place of the receiver or the taken edges change at the sender, in the same step. There is no answer to it as such.
 - **Who follows whom:** each side keeps one mark for the other one, `placeFollows` in its trust file. Only a packet with
   `chosen` moves anybody, and only at a side that follows.
 
@@ -865,7 +868,8 @@ scale, so that it is never longer for the hand than with undivided steps.
   | Somebody chooses a place here, or takes it away | chosen, and it is told with `"chosen": true`, also if it fits what the other side told last: that may be old by now | follows: it takes the opposite, and tells that with `"chosen": false` |
   | A side hears the edge where the other one stands already, or chooses it | follows | follows, as it hears the same |
   | Both choose at the same moment, and it does not fit | chosen: nothing moves | chosen: nothing moves |
-  | Right after the number, while this one chooses for both (`deskweave.setup.take`), somebody chooses a place here | chosen, and told with `"chosen": true` as always. Each press on "Choose the side" tells the place here once more if the two differ, also without a new place | follows, also if somebody chose there before. Not by the first word of a link, not by `none`, and not to an edge where another device stands: that does not wait, either |
+  | Somebody chooses a place here that `taken` of the other side excludes, or `taken` comes to exclude it | follows: the next choice counts on whichever side it is made. If somebody has chosen another place there, this one takes that | its mark stays, and nothing moves |
+  | Right after the number, while this one chooses for both (`deskweave.setup.take`), somebody chooses a place here | chosen, and told with `"chosen": true` as always. Each press on "Choose the side" tells the place here once more if the two differ, also without a new place | follows, also if somebody chose there before. Not by the first word of a link, not by `none`, and not to an edge where another device stands. The same choice with other `taken` edges is no new one |
   | Then somebody chooses here what was told | follows | follows, as it hears that it fits |
   | Both choose what the other one had told, at the same moment | follows, and it does not fit: nothing moves | the same |
   | One takes the other away, and that one places it at the same moment, or both do so without a link | chosen, no place | chosen, and its place stays |
