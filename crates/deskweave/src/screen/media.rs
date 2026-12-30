@@ -61,10 +61,14 @@ pub fn tie(screen: &Rc<Screen>, number: u64, started: Started) -> (Media, JoinHa
     let task = crate::task::spawn(async move {
         let mut program = Program(started.process);
         let (read, mut write) = tokio::io::split(started.line);
+        // The session is over with it, and that wakes `end`.
+        let mut hears = std::pin::pin!(async {
+            let why = hear(&screen, number, read).await;
+            screen.on_media(number, FromMedia::Ended { why });
+            std::future::pending::<()>().await;
+        });
         tokio::select! {
-            why = hear(&screen, number, read) => {
-                screen.on_media(number, FromMedia::Ended { why });
-            }
+            () = &mut hears => {}
             () = tell(told, &mut write) => {}
             _ = end => {}
         }
@@ -78,6 +82,8 @@ pub fn tie(screen: &Rc<Screen>, number: u64, started: Started) -> (Media, JoinHa
             let _ = program.0.kill();
             let _ = timeout(TIME_TO_DIE, program.is_gone()).await;
         }
+        // Its last word can still be on the line. Until here nobody begins anyway.
+        let _ = timeout(LOOKS, hears).await;
         screen.program_gone(number);
     });
     (Media { to, _ends: ends }, task)
