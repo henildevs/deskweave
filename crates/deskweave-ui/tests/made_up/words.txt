@@ -79,3 +79,12 @@ unheard-here | Home PC does not answer | It goes on by itself as soon as it is b
 back-one-way-here-long | Connected | Shared with the other one: (Clipboard, only to the other one) (Files, only to this computer) | [Done*] [Change] |
 unheard-here-long | The other one does not answer | It goes on by itself as soon as it is back. Shared with the other one: (Mouse and keyboard) (Clipboard) (Files) (Screen) | [Close*] |
 go-clash-long | Which side is the other one on? | Home PC says left. The other one says right. | [Choose the side*] [Later] |
+open-old | Start Weave again | Another version still runs. | [Start again*] |
+open-unread | The settings cannot be read | No change is saved. Repair or delete this file, then start again: / /home/ann/.config/deskweave/config.json | [Start again*] |
+offline-unread | The settings cannot be read | No change is saved. Repair or delete this file, then start again: / /home/ann/.config/deskweave/config.json | [Start again*] |
+address-1-old | Start Weave again | Another version still runs. | [Start again*] [Back] |
+open-updated | Weave was updated | Close this window and open it again. |  |
+open-off | Weave is off | Nothing is shared. | [Turn on again*] |
+stands-1-here-off | Weave is off | Nothing is shared. | [Turn on again*] | Above, Left, Right, Below
+address-1-off | Weave is off | Nothing is shared. | [Turn on again*] [Back] |
+share-2-off | Weave is off | Nothing is shared. | [Turn on again*] | Mouse and keyboard, Screen, Clipboard, Files

@@ -337,14 +337,21 @@ export component Walk inherits Rectangle {
         c := Even { text: root.scene.title; font-size: parent.letters; line: parent.line; width: 0.6 * one.preferred-width; }
         d := Even { text: root.scene.title; font-size: parent.letters; line: parent.line; width: 0.63 * one.preferred-width; }
         e := Even { text: root.scene.title; font-size: parent.letters; line: parent.line; width: 0.7 * one.preferred-width; }
+        // The line stands then where it stood before the arrows came.
+        property <bool> is-only-line: root.scene.text == "" && root.scene.shared != "";
+        property <length> under: title.y + title.height + (below.beside || self.is-only-line ? 7px : 25px);
+        // Among the sides the sentence comes and goes. So it is the last one, and its room is no gap.
+        property <bool> is-text-last: root.scene.tiles.length > 0 && root.scene.shared != "" && root.scene.presses[0].of != "without";
         text := Words {
-            // The line stands then where it stood before the arrows came.
-            property <bool> is-only-line: root.scene.text == "" && root.scene.shared != "";
             x: 0;
-            y: title.y + title.height + (below.beside || self.is-only-line ? 7px : 25px);
+            y: parent.under + (parent.is-text-last ? shared.height + 7px : 0px);
             width: parent.width;
             // A sentence about the sides may come while the hand is on one of them. Then nothing moves.
-            height: root.scene.text != "" ? self.preferred-height : root.scene.tiles.length > 0 ? 26px : 0px;
+            // The path of a file can be so long that it would reach the buttons.
+            property <length> most: root.height - 36px - self.y - (row.height + 14px) - root.foot;
+            property <length> whole: Math.floor(self.most / 26px) * 26px;
+            low: self.preferred-height > self.whole + 1px;
+            height: root.scene.text != "" ? Math.min(self.preferred-height, self.whole) : root.scene.tiles.length > 0 ? 26px : 0px;
             text: root.scene.text;
             ink: Look.plain.second;
             font-size: 18px;
@@ -357,7 +364,7 @@ export component Walk inherits Rectangle {
             changed many => { Tip.text = ""; }
             visible: root.scene.shared != "";
             x: 0;
-            y: text.y + text.height + (self.visible && text.height > 0px ? 7px : 0px);
+            y: parent.under + (parent.is-text-last ? 0px : text.height + (self.visible && text.height > 0px ? 7px : 0px));
             width: parent.width;
             height: self.visible ? self.preferred-height : 0px;
             // So that the line of a long name still fits into a narrow app.
@@ -372,7 +379,7 @@ export component Walk inherits Rectangle {
         }
         below := Rectangle {
             property <bool> beside: root.scene.arrow < 0 || !root.narrow;
-            y: shared.y + shared.height + (beside ? 0px : root.scene.text == "" && root.scene.shared == "" ? 4px
+            y: (parent.is-text-last ? text.y + text.height : shared.y + shared.height) + (beside ? 0px : root.scene.text == "" && root.scene.shared == "" ? 4px
                 : root.scene.shared != "" ? 40px : 28px);
             height: beside ? 0px : 42px;
         }
