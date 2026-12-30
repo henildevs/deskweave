@@ -1,5 +1,8 @@
 # 03b: Clipboard images, and payload transfers
 
+> **Built.** Since [05c](05c-choice-per-device.md) images come with `deskweave allow <device> clipboard`, and
+> `deskweave deny <device> clipboard-images` leaves the text. There is no `deskweave clipboard images on|off` any more.
+
 ## Goal
 
 Copy a picture on one computer, paste it on another, between Deskweave computers and with KDE
