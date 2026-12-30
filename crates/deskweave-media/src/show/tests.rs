@@ -507,6 +507,15 @@ fn noise(seed: u8) -> Vec<u8> {
     };
     (0..usize::from(SIDE).pow(2) * 4).map(|_| next()).collect()
 }
+
+/// Whether each dot is as `Large` had it in this picture. The fourth byte says nothing.
+fn is_noise(decoder: &Decoder, seed: u8) -> bool {
+    let picture = decoder.picture().expect("a picture");
+    let drawn = noise(seed);
+    let drawn = (drawn.as_chunks().0.iter()).map(|dot| u32::from_le_bytes(*dot) << 8);
+    drawn.eq(picture.pixels.iter().map(|dot| dot << 8))
+}
+
 impl Source for Large {
     fn wait(&mut self, limit: Option<Duration>) -> Result<Option<New>, End> {
         let begin = Instant::now();
@@ -544,7 +553,8 @@ impl Source for Large {
     }
 }
 
-/// The desktop gets dark or locked in the middle of a picture. The rest of it waits, and the next one comes whole.
+/// The desktop gets dark or locked in the middle of a picture. The rest of it waits, and the next one comes, too. On a slow
+/// machine both can be at half size at first, but in the end each dot is right.
 #[tokio::test]
 async fn nothing_leaves_while_the_desktop_is_hidden() {
     static IS_HIDDEN: AtomicBool = AtomicBool::new(false);
@@ -560,7 +570,7 @@ async fn nothing_leaves_while_the_desktop_is_hidden() {
     let view = async |mut say: SendStream, connection: Connection| {
         let mut decoder = Decoder::new();
         let mut lasting = Vec::new();
-        // The number of the picture that is whole with it.
+        // The number of the picture that is whole with it, and whether it is the last one with each dot.
         let mut next = async || loop {
             let mut stream = connection.accept_uni().await.expect("a stream");
             let mut head = [0; HEAD];
@@ -577,13 +587,7 @@ async fn nothing_leaves_while_the_desktop_is_hidden() {
             for said in said {
                 say.write_all(&said.write()).await.expect("it listens");
             }
-            let is = |seed| {
-                let picture = decoder.picture().expect("a picture");
-                let drawn = noise(seed);
-                let drawn = (drawn.as_chunks().0.iter()).map(|dot| u32::from_le_bytes(*dot) << 8);
-                drawn.eq(picture.pixels.iter().map(|dot| dot << 8))
-            };
-            break drawn.map(|drawn| is(drawn.picture as u8 - 1));
+            break drawn.map(|drawn| (drawn.picture, is_noise(&decoder, 1)));
         };
         assert_eq!(next().await, None, "it has more than one part");
         IS_HIDDEN.store(true, Ordering::Relaxed);
@@ -596,12 +600,11 @@ async fn nothing_leaves_while_the_desktop_is_hidden() {
         }
         assert!(late <= 6, "{late} parts");
         IS_HIDDEN.store(false, Ordering::Relaxed);
-        for _ in 0..2 {
-            while next().await.is_none_or(|is_right| {
-                assert!(is_right, "not as it was drawn");
-                false
-            }) {}
+        let mut drawn = Vec::new();
+        while drawn.last().is_none_or(|(_, is_right)| !is_right) {
+            drawn.extend(next().await);
         }
+        assert_eq!(drawn[0], (1, false), "the rest of the first one");
         // The head of the first one is read already.
         let mut notes = [0; HEAD + 2];
         let [stream] = &mut lasting[..] else {
@@ -616,17 +619,53 @@ async fn nothing_leaves_while_the_desktop_is_hidden() {
     assert_eq!(end.expect("both come"), End::Closed);
 }
 
+/// The desktop is hidden for longer than a slow way may hold up a picture. That is not the way, so the rest is exact, too.
+#[test]
+fn a_hidden_desktop_is_no_slow_way() {
+    static IS_HIDDEN: AtomicBool = AtomicBool::new(false);
+    let source = Large {
+        hidden: &IS_HIDDEN,
+        most: 1,
+        bytes: Vec::new(),
+        pictures: 0,
+        said: false,
+    };
+    // So much never waits for room, however slow the machine is.
+    let mut taking = Taking::with(10_000_000, source);
+    let mut decoder = Decoder::new();
+    let mut take = |ms| {
+        let part = taking.part(ms)?;
+        taking.drawn(&part);
+        let drawn = decoder.take(Instant::now(), part.bytes);
+        Some(drawn.expect("it is right").is_some())
+    };
+    assert_eq!(take(5_000), Some(false), "it has more than one part");
+    IS_HIDDEN.store(true, Ordering::Relaxed);
+    while let Some(is_whole) = take(3 * GOOD_TIME.as_millis() as u64) {
+        assert!(!is_whole, "the rest waits");
+    }
+    IS_HIDDEN.store(false, Ordering::Relaxed);
+    while !take(5_000).expect("the rest") {}
+    assert!(is_noise(&decoder, 0), "not as it was drawn");
+}
+
 /// `take_pictures` with a way and a view that do only what the test says.
 struct Taking {
     shared: &'static Shared,
+    /// So many bytes the way takes at once.
+    takes: usize,
     out: Receiver<Out>,
 }
 
 impl Taking {
     fn new(source: impl Source + Send + 'static) -> Self {
+        Self::with(100_000, source)
+    }
+
+    fn with(most: usize, source: impl Source + Send + 'static) -> Self {
         let shared: &'static Shared = Box::leak(Box::new(Shared {
             now: Mutex::new(Now {
-                pace: Pace::new(Instant::now(), takes(100_000)),
+                pace: Pace::new(Instant::now(), takes(most)),
                 seen: true,
                 first: None,
             }),
@@ -634,7 +673,11 @@ impl Taking {
         }));
         let (parts, out) = channel(1);
         thread::spawn(move || take_pictures(Box::new(source), shared, &parts));
-        Self { shared, out }
+        Self {
+            shared,
+            takes: most,
+            out,
+        }
     }
 
     fn next(&mut self, ms: u64) -> Option<Out> {
@@ -658,7 +701,7 @@ impl Taking {
     }
 
     fn hear(&self, said: FromView) {
-        assert!(self.shared.hear(said, takes(100_000)).is_ok());
+        assert!(self.shared.hear(said, takes(self.takes)).is_ok());
     }
 
     fn drawn(&self, part: &Part) {
