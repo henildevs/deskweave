@@ -2477,6 +2477,10 @@ mod tests {
             h.rig.packet(packet::TYPE_KVM_ENTER, enter).await;
             let driven = h.rig.mgr.sending.driven.as_ref().expect("driven");
             assert_eq!(driven.hand.to_bits(), f64::to_bits(want), "{scale}");
+            // Who says nothing has none, whatever was said before.
+            h.rig.enter_and_press(2).await;
+            let driven = h.rig.mgr.sending.driven.as_ref().expect("driven");
+            assert_eq!(driven.hand.to_bits(), f64::to_bits(1.0));
         }
     }
 
