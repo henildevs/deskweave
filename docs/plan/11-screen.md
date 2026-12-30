@@ -272,8 +272,8 @@ somebody has hidden it (GNOME 46 and 51, 48 times); one that stands still and is
 2. In every other case the answers decide: a desktop answers a drawing when it shows it. Without an answer for 3 s the view is hidden, and at rest one dot is shown again every
 10 s to ask. It ends after 33 to 44 s (KDE Plasma 6.8, sway 1.9). A desktop that names no display at all is treated like this, too. KDE answers also for a view that is covered.
 
-Until then no picture is fetched, but once a second `show` reads what its desktop tells. An X server keeps each move of the mouse until it is read, and so it also shows that a display
-is gone. With the portal of GNOME and KDE `show` only looks whether it is over: to ask for news would have them draw for nobody.
+Until then no picture leaves, but once a second `show` reads what its desktop tells. On Windows this copies what is new into its own memory. An X server keeps each move of the mouse
+until it is read, and so it also shows that a display is gone. With the portal of GNOME and KDE `show` only looks whether it is over: to ask for news would have them draw for nobody.
 
 What cannot be prevented stands in the wiki: a photo of the screen, and that on X11 no window can keep itself out of the picture.
 

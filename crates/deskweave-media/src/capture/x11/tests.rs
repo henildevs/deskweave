@@ -17,6 +17,7 @@ use x11rb::protocol::xtest;
 use x11rb::wrapper::ConnectionExt as _;
 
 use super::*;
+use crate::capture::Screen;
 use crate::tiles::{Coder, Decoder, Offer};
 
 const WIDTH: u16 = 640;
@@ -783,6 +784,7 @@ fn a_display_that_ends_is_an_answer() {
     assert!(is_readable(&x11, ms(5000)));
     assert_eq!(x11.grab().map(drop), Err(End::Gone));
     assert_eq!(x11.news().map(drop), Err(End::Gone));
+    assert_eq!(Screen::X11(x11).heed(), Err(End::Gone));
     assert!(look(&desk.display).is_err());
 }
 

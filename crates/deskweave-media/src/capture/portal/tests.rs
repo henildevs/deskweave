@@ -11,6 +11,7 @@ use zbus::zvariant::DynamicType;
 
 use super::super::pipewire::PointerNow;
 use super::*;
+use crate::capture::Screen;
 
 const THEM: &str = ":1.7";
 const SESSION: &str = "/session/ours";
@@ -640,12 +641,12 @@ fn who_sleeps_until_the_bell_rings_is_not_nobody() {
 #[test]
 fn to_heed_is_not_to_look() {
     let shared = Arc::new(Shared::new().expect("a bell"));
-    let portal = looks(&shared);
+    let mut screen = Screen::Portal(looks(&shared));
     shared.lock().take(New::black(0, SMALL, None));
     let later = Instant::now() + NOBODY;
     shared.lock().switch.turn(&unfetched(later));
-    assert!(portal.heed().is_ok());
+    assert!(screen.heed().is_ok());
     assert!(!shared.lock().switch.is_wanted());
     shared.lock().end = Some(End::Locked);
-    assert!(matches!(portal.heed(), Err(End::Locked)));
+    assert_eq!(screen.heed(), Err(End::Locked));
 }

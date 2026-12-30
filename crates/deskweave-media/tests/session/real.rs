@@ -160,6 +160,31 @@ async fn after_a_logout_both_know_why_it_is_over() {
     }
 }
 
+/// While nobody can see the view, no picture is fetched, but the desktop is still heard. Otherwise an X server would keep all
+/// that it tells, and this would end with `hidden` after half a minute.
+#[tokio::test]
+async fn a_logout_is_heard_while_the_view_is_covered() {
+    if !has("x11", "a_logout_is_heard_while_the_view_is_covered") {
+        return;
+    }
+    let (mut shown, desk) = (Desk::new(), Desk::new());
+    furnish(&shown);
+    let (mut show, mut view) = seen_from(&shown.name, &desk).await;
+    desk.shows("a picture", 10 * SECOND, |look| look.has_no_card())
+        .await;
+    desk.cover();
+    // As something is new, the program waits for the view, and not for the desktop.
+    for place in [50, 60] {
+        shown.point(place, place);
+        tokio::time::sleep(SECOND).await;
+    }
+    shown.log_out();
+    let begin = Instant::now();
+    assert_eq!(show.ends().await, "display_gone");
+    assert_eq!(view.ends().await, "display_gone");
+    assert!(begin.elapsed() < 10 * SECOND, "{:?}", begin.elapsed());
+}
+
 struct Sway {
     process: Child,
     folder: tempfile::TempDir,

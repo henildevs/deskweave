@@ -242,23 +242,27 @@ async fn the_reason_of_the_screen_goes_to_both() {
 /// The view was let in, and that it can be seen is still on its way.
 #[tokio::test]
 async fn a_stop_before_the_first_word_of_the_view_is_told() {
-    let free = || UdpSocket::bind("127.0.0.1:0").expect("a socket");
-    let (socket, theirs) = (free(), free());
+    let socket = UdpSocket::bind("127.0.0.1:0").expect("a socket");
     let (mine, other) = (Mine::new().expect("a key"), Mine::new().expect("a key"));
-    let peer = |socket: &UdpSocket, key: &Mine| Peer {
-        address: socket.local_addr().expect("an address"),
-        key: key.public().to_vec(),
+    // It lets the call in, but never says a word. So the stop comes before that, however slow the machine is.
+    let crypto = other.to_answer(mine.public().to_vec()).expect("a config");
+    let config = quinn::ServerConfig::with_crypto(Arc::new(crypto));
+    let at = ([127, 0, 0, 1], 0).into();
+    let endpoint = quinn::Endpoint::server(config, at).expect("a socket");
+    let peer = Peer {
+        address: endpoint.local_addr().expect("an address"),
+        key: other.public().to_vec(),
     };
     let (order, orders) = unbounded_channel();
-    order.send(Ok(peer(&theirs, &other))).expect("it listens");
-    let to_show = peer(&socket, &mine);
+    order.send(Ok(peer)).expect("it listens");
     let line = tempfile::tempfile().expect("a file");
     let mouth = Box::leak(Box::new(Mouth::to(line)));
     let session = session(socket, mine, orders, mouth, |_, _| Err(End::Broken));
     let view = async {
-        let (way, _stream) = (answer(theirs, &other, to_show, true).await).expect("the right key");
+        let incoming = endpoint.accept().await.expect("a call");
+        let connection = incoming.await.expect("the right key");
         order.send(Err(End::Stopped)).expect("it listens");
-        timeout(Duration::from_secs(1), way.connection.closed()).await
+        timeout(Duration::from_secs(2), connection.closed()).await
     };
     let (end, heard) = tokio::join!(session, view);
     assert_eq!(end, End::Stopped);
@@ -571,7 +575,8 @@ fn the_time_of_the_desktop_does_not_hold_up() {
 
         fn heed(&mut self) -> Result<(), End> {
             thread::sleep(LONG);
-            self.0.lock().pace.network = takes(11_000);
+            // Now the way is empty, so there is room, however late it is.
+            assert!(self.0.lock().pace.got(Instant::now(), 1).is_ok());
             Ok(())
         }
     }

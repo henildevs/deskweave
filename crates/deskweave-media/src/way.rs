@@ -81,6 +81,8 @@ pub async fn call(
                 Ok(Err(e)) if is_another_key(&e) => why = End::Refused,
                 Ok(Err(_)) | Err(_) => {}
             }
+            // The view hears at once that this call is over, and can end, too.
+            drop(met.take());
             sleep(BEFORE_THE_NEXT_CALL).await;
         }
     };

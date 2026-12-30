@@ -147,6 +147,30 @@ async fn a_goodbye_in_place_of_the_first_word_counts() {
     }
 }
 
+/// If the first word gets lost, the call is over for both at the same time. The view does not have to wait for its own limit.
+#[tokio::test]
+async fn a_call_without_a_first_word_is_over_for_the_view_too() {
+    let (seen, looks) = (Mine::new().expect("a key"), Mine::new().expect("a key"));
+    let (one, other) = (at("127.0.0.1"), at("127.0.0.1"));
+    let to_looks = peer(&other, &looks);
+    let crypto = looks.to_answer(seen.public().to_vec()).expect("a config");
+    let config = ServerConfig::with_crypto(Arc::new(crypto));
+    let endpoint = open(other, Some(config)).expect("a socket");
+    let view = async {
+        let incoming = endpoint.accept().await.expect("a call");
+        let connection = incoming.await.expect("the right key");
+        // It lets in no other one.
+        timeout(ONE_CALL * 2, connection.closed()).await
+    };
+    tokio::select! {
+        _ = call(one, &seen, to_looks, pending()) => panic!("it goes on calling"),
+        heard = view => {
+            let heard = heard.expect("it hears the end");
+            assert!(matches!(heard, ConnectionError::ApplicationClosed(_)), "{heard:?}");
+        }
+    }
+}
+
 /// QUIC tells of a marked packet as of a loss of 0 bytes.
 #[test]
 fn a_marked_packet_counts_as_a_lost_one() {

@@ -384,7 +384,7 @@ impl Desk {
     }
 
     /// Something of another program lies over all of it.
-    fn cover(&self) -> Window {
+    pub fn cover(&self) -> Window {
         let window = self.conn.generate_id().expect("id");
         let aux = CreateWindowAux::new()
             .background_pixel(0)

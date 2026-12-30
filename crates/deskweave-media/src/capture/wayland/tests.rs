@@ -30,6 +30,7 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_man
 use wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1;
 
 use super::*;
+use crate::capture::Screen;
 use crate::tiles::{Coder, Decoder, Offer};
 
 const WIDTH: usize = 640;
@@ -871,6 +872,7 @@ fn a_desktop_that_ends_is_an_answer() {
         }
     };
     assert_eq!(over, End::Gone);
+    assert_eq!(Screen::Wayland(wayland).heed(), Err(End::Gone));
 }
 
 /// The desktop itself covers everything, also when the lock screen dies. With `DESKWEAVE_TEST_LOCKER` another one is tried,
