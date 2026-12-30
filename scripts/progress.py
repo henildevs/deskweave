@@ -22,7 +22,11 @@ from urllib.parse import quote
 
 REPO = "withweave/weave"
 AT_ONCE = 3
-STEP = re.compile(r"^(\d\d[a-z]?\d*):")
+KEPT = timedelta(days=80)  # GitHub deletes logs after 90 days; what was saved stays
+LATELY = 10
+# "19f3: ...", "22a and 22b: ...", "19h1, 19h2: ...", "21d steps 2 and 3: ...", "04e, part 3: ...", and all that with "Plan " before it.
+PART = r"\d\d[a-z]?\d*"
+TITLE = re.compile(rf"(Plan )?({PART}(?:(?:, | and ){PART})*)(?:,? (?:step|part)s? \d+(?:(?:, | and )\d+)*)?:")
 # The CI jobs that measure each system. The job of the app was called "window" once.
 JOBS = {
     "Linux": {"linux": "", "linux-tests": "service", "(window|app) \\(ubuntu.*": "app"},
@@ -69,6 +73,12 @@ def when(text):
 def clean(text):
     """Plain words: no markup, no links."""
     return re.sub(r"://|www\.", " ", re.sub(r"[^\w .,:()+/-]", "", text))[:90]
+
+
+def built(title):
+    """The parts of the roadmap that this change has built, by its title. A plan alone builds nothing."""
+    match = TITLE.match(title)
+    return re.findall(PART, match[2]) if match and not match[1] else []
 
 
 def code_at(commit):
@@ -123,17 +133,29 @@ def measured_for(commit, branch, age):
 
 
 def merged_steps(saved, now):
-    """The steps, and (when, title, lines) of each change of any kind that was merged."""
+    """The steps, and (when, title, lines) of each change of any kind that was merged.
+
+    A step builds a part of the roadmap. Any other change is asked for its measurements, too, while it is one of the newest.
+    """
     fields = "number,title,createdAt,mergedAt,mergeCommit,isCrossRepository,headRefName"
     prs = json.loads(run("gh", "pr", "list", "-R", REPO, "--state", "merged", "--base", "main",
                          "-L", "9999", "--json", fields))
-    ours = {pr["number"]: pr for pr in sorted(prs, key=lambda p: p["mergedAt"])
-            if not pr["isCrossRepository"] and STEP.match(pr["title"])}
+    own = {pr["number"]: pr for pr in sorted(prs, key=lambda p: p["mergedAt"]) if not pr["isCrossRepository"]}
+    ours = {n: pr for n, pr in own.items() if built(pr["title"]) or str(n) in saved or n in list(own)[-LATELY:]}
     if lost := set(saved) - {str(n) for n in ours}:
         sys.exit(f"saved steps that GitHub does not name any more: {sorted(lost)}")  # rather an old page than a wrong one
     # A step costs about 50 questions, and GitHub allows 1000 an hour. If the saved numbers are ever lost,
     # each run asks for the newest steps that are missing, until all are there again.
-    waiting = [n for n in reversed(ours) if not saved.get(str(n), {}).get("asked")][:AT_ONCE]
+    news, left = {}, AT_ONCE
+    for number, pr in reversed(ours.items()):
+        age = now - when(pr["mergedAt"])
+        if not left or saved.get(str(number), {}).get("asked") or age > KEPT:
+            continue
+        try:
+            news[number] = measured_for(pr["mergeCommit"]["oid"], pr["headRefName"], age)
+        except subprocess.CalledProcessError as error:
+            print(f"step {number} has to wait: {error.stderr or error}", file=sys.stderr)
+        left -= news.get(number, {}) is not None  # one that has to wait for its checks takes no place
     steps = []
     for number, pr in ours.items():
         step, commit = saved.get(str(number), {}), pr["mergeCommit"]["oid"]
@@ -141,22 +163,14 @@ def merged_steps(saved, now):
             rows = {name: [*old[key], unit] for key, name, unit in OLD if key in old}
             step["systems"] = {"Linux": {"rows": rows, "tests": {}, "log": ""}}
         step.setdefault("systems", {})
-        age = now - when(pr["mergedAt"])
-        if age > timedelta(days=80):  # GitHub deletes logs after 90 days; what was saved stays
+        new = news.get(number)
+        for system, one in (new or {}).items():
+            old = step["systems"].get(system, {"rows": {}, "tests": {}, "log": ""})
+            step["systems"][system] = {"rows": old["rows"] | one["rows"], "tests": old["tests"] | one["tests"], "log": one["log"] or old["log"]}
+        if new is not None or now - when(pr["mergedAt"]) > KEPT:
             step["asked"] = True
-        elif number in waiting:
-            try:
-                new = measured_for(commit, pr["headRefName"], age)
-            except subprocess.CalledProcessError as error:
-                print(f"step {number} has to wait: {error.stderr or error}", file=sys.stderr)
-                new = None
-            for system, one in (new or {}).items():
-                old = step["systems"].get(system, {"rows": {}, "tests": {}, "log": ""})
-                step["systems"][system] = {"rows": old["rows"] | one["rows"], "tests": old["tests"] | one["tests"], "log": one["log"] or old["log"]}
-            if new is not None:
-                step["asked"] = True
         hours = (when(pr["mergedAt"]) - when(pr["createdAt"])).total_seconds() / 3600
-        step.update(number=number, id=STEP.match(pr["title"])[1], merged=pr["mergedAt"], hours=round(hours, 1), **code_at(commit))
+        step.update(number=number, id=" ".join(built(pr["title"])), merged=pr["mergedAt"], hours=round(hours, 1), **code_at(commit))
         for old in ("title", "opened", "tests", "main", "libraries"):
             step.pop(old, None)
         steps.append(step)
@@ -205,8 +219,8 @@ def road(entries, merged, now, mode):
     own, numbers = {i for i, _, state, *_ in entries if state != "done"}, {i[:2] for i, *_ in entries}
     cells = {}
     for t, title, lines in merged:
-        match = re.match(r"(?:Plan )?((\d\d)[a-z]?)\d*:", title)
-        row = "" if not match else match[1] if match[1] in own else match[2] if match[2] in numbers else ""
+        match = TITLE.match(title) and re.search(r"(\d\d)[a-z]?", title)  # the first part that the title names
+        row = "" if not match else match[0] if match[0] in own else match[1] if match[1] in numbers else ""
         cells[row, t.date()] = cells.get((row, t.date()), 0) + lines
     rows = []
     for i, title, state, ready, parts in entries:
@@ -413,12 +427,13 @@ def fold(title, *inside):
 
 
 def page(steps, merged, entries, releases, now):
+    steps = [s for s in steps if s["id"] or s["systems"]]  # a change of words measured nothing
     site, start = f"https://github.com/{REPO}", when(steps[0]["merged"])
     done = sum(state == "done" for _, _, state, *_ in entries)
     here = " and ".join(f"{title}, {ready} of {parts} parts" for _, title, state, ready, parts in entries if state == "started")
 
     def recent(system, field):  # what has not been measured for 10 steps is no number of today
-        return {name: value for s in steps[-10:] for name, value in s["systems"].get(system, {}).get(field, {}).items()}
+        return {name: value for s in steps[-LATELY:] for name, value in s["systems"].get(system, {}).get(field, {}).items()}
 
     base, app, rest = "Size, background part", "Size, app", "Memory, at rest"
 
@@ -434,7 +449,8 @@ def page(steps, merged, entries, releases, now):
               ("Memory, app closed", "what stays all day", "KiB", three(rest))]
     tests = [("Tests that ran and passed", "a change goes in only if all of them pass", "", three("service", "app", field="tests"))]
     times = [when(s["merged"]) for s in steps]
-    hours = [(t, median(s["hours"] for s in steps[max(0, n - 9):n + 1])) for n, (t, s) in enumerate(zip(times, steps))]
+    parts = [s for s in steps if s["id"]]
+    hours = [(when(s["merged"]), median(p["hours"] for p in parts[max(0, n - 9):n + 1])) for n, s in enumerate(parts)]
     grows = [("Lines of code", f"{steps[-1]['lines']:,}", "with tests", [(t, s["lines"]) for t, s in zip(times, steps)]),
              ("Changes", str(len(merged)), "since the start", [(t, n + 1) for n, (t, *_) in enumerate(merged)]),
              ("Time to merge", f"{hours[-1][1]:.1f} h", "usual time lately", hours)]
@@ -456,7 +472,7 @@ def page(steps, merged, entries, releases, now):
     every, logs = [], []
     for system in JOBS:
         names = recent(system, "rows")
-        log = next((s["systems"][system]["log"] for s in reversed(steps[-10:]) if s["systems"].get(system, {}).get("log")), "")
+        log = next((s["systems"][system]["log"] for s in reversed(steps[-LATELY:]) if s["systems"].get(system, {}).get("log")), "")
         if not names:
             continue
         rows = [(name, history(steps, system, [name]), limit, unit) for name, (_, limit, unit) in sorted(names.items())]
@@ -493,7 +509,7 @@ def page(steps, merged, entries, releases, now):
               "- **On your computer they can differ.** We measure on fresh computers at GitHub. The Mac there has an Intel chip.",
               "- **On a Mac the installed app takes about twice as much.** It holds two versions, for Intel and for Apple chips. We measure one.",
               "- **Do not compare the memory of two systems.** Each counts it in its own way. With the app open, two measurements are added, and what both parts share counts twice.",
-              "- **Small print of the measurements.** 0 ms means less than one step of the clock, on Linux 10 ms. \"Own memory\" leaves out the program file and what is shared with others. On Windows, \"Files on\" and \"Clipboard on\" are measured without the icon. In the charts each change takes the same width; under \"Every measurement\" it is real time.",
+              "- **Small print of the measurements.** 0 ms means less than one step of the clock, on Linux 10 ms. \"Own memory\" leaves out the program file and what is shared with others. On Windows, all that is measured with a device that is away is measured without the icon. In the charts each change takes the same width; under \"Every measurement\" it is real time.",
               "- **Tests cannot replace people.** Real mice, screens and networks are tried by hand.",
               *([f"- **Downloads of {clean(out['tag_name']).removeprefix('v')}:** {count}, our own trials included."] if out else [])), "",
         f"<sub>Written by itself on {now:%-d %B %Y, %H:%M} UTC, after every run of the checks. "
@@ -508,7 +524,9 @@ def self_test():
     assert [e[2] for e in entries] == ["done", "started", "open"]
     assert roadmap(text, {"01", "04a", "04b"})[1] == ("04", "Mouse (KVM)", "done", 2, 2)
     assert roadmap("### 19 W\nParts: 19a, 19f1, 19f2\n", {"19a1", "19a2", "19f1"})[0][2:] == ("started", 2, 3)
-    assert STEP.match("19f3: Files")[1] == "19f3" and STEP.match("02b: x")[1] == "02b" and not STEP.match("Plan 19: x")
+    for title, parts in {"19f3: Files": "19f3", "02b: x": "02b", "22a and 22b: x": "22a 22b", "19h1, 19h2: x (y)": "19h1 19h2", "21d step 1: x": "21d",
+                         "21d steps 2 and 3: x": "21d", "04e, part 3: From 51.2 on": "04e", "Plan 19: x": "", "04-ci: x": "", "22 files: x": "", "3 of 4: x": ""}.items():
+        assert built(title) == parts.split(), (title, built(title))
     assert "<" not in clean("01: <img src=x> [a](http://b) | c") and "|" not in clean("a | b") and "www." not in clean("ww<w.a.b")
 
     log = ("| `deskweaved` RSS after 10 s idle | 5912 KiB | <= 7168 KiB | ok |\n| `deskweaved` file size | 5 bytes | <= 9 bytes | ok |\n"
@@ -585,7 +603,7 @@ def self_test():
 
     # From GitHub's answers to the saved steps, with a made-up GitHub.
     def pull(n, title, fork=False):
-        return dict(number=n, title=title, createdAt=f"2026-01-0{n}T00:00:00Z", mergedAt=f"2026-01-0{n}T06:00:00Z", headRefName="b",
+        return dict(number=n, title=title, createdAt=f"2026-01-{n:02}T00:00:00Z", mergedAt=f"2026-01-{n:02}T06:00:00Z", headRefName="b",
                     isCrossRepository=fork, mergeCommit={"oid": f"c{n}"})
 
     def ran(number, name, repo=REPO):
@@ -638,23 +656,27 @@ def self_test():
         few, _ = merged_steps({}, when("2026-01-07T09:00:00Z"))
         later, _ = merged_steps({str(s["number"]): dict(s) for s in few}, when("2026-01-20T00:00:00Z"))
         early, _ = merged_steps({"6": {"asked": True}, "7": {"asked": True}}, when("2026-01-05T09:00:00Z"))
+        answers[0] = ("pr list", [pull(n, "Repair") for n in range(1, 13)])
+        newest, _ = merged_steps({"1": {"asked": True}}, when("2026-01-13T09:00:00Z"))
         logs.pop("10")
         broken, _ = merged_steps({}, when("2026-01-07T09:00:00Z"))
     finally:
         run = real
     assert [[s["number"] for s in some if s.get("asked")] for some in (few, later, early, broken)] == [
-        [5, 6, 7], [2, 3, 4, 5, 6, 7], [3, 4, 6, 7], []]
+        [5, 6, 7], [2, 3, 4, 5, 6, 7], [2, 3, 4, 6, 7], []]
+    # A change that builds no part is there while it is new, or if its measurements were saved.
+    assert [s["number"] for s in newest] == [1, *range(3, 13)] and newest[-1]["systems"]["Linux"]["rows"]
     one = joined[0]["systems"]
     assert one["Mac"] == half and one["Linux"]["tests"] == {"service": 9, "app": 2} and len(one["Linux"]["rows"]) == 5
-    assert [s["id"] for s in steps] == ["01", "03", "05"] and [m[2] for m in merged] == [2, 0, 0, 5, 0]
-    first, third, last = steps
+    assert [s["id"] for s in steps] == ["01", "03", "", "05"] and [m[2] for m in merged] == [2, 0, 0, 5, 0]
+    first, third, _, last = steps
     assert (first["hours"], first["lines"], first["asked"]) == (6, 10, True)
     assert first["systems"]["Linux"]["rows"] == measurements(log) and first["systems"]["Linux"]["tests"] == {"app": 2}
     assert first["systems"]["Windows"]["rows"] == measurements(windows) and first["systems"]["Windows"]["tests"] == {"service": 2}
     assert "Mac" not in first["systems"] and "/runs/1/job/10" in first["systems"]["Linux"]["log"]
     assert not {"title", "main", "budget", "libraries"} & set(third) and "asked" not in last  # its checks still run
     assert again[0]["systems"] == {}  # what is there is not asked for again
-    assert [s["systems"] for s in forgotten] == [{}, {"Linux": {"rows": {"Memory, at rest": [1, 2, "KiB"]}, "tests": {}, "log": ""}}, {}]
+    assert [s["systems"] for s in forgotten] == [{}, {"Linux": {"rows": {"Memory, at rest": [1, 2, "KiB"]}, "tests": {}, "log": ""}}, {}, {}]
 
     # A value that a step did not measure is still the one before.
     size = ["Size, background part", "Size, app"]
@@ -705,6 +727,11 @@ def self_test():
             'Memory, app open: Linux 17.4 MB, Mac 44.0 MB; Memory, app closed: Linux 12.3 MB, Mac 36.9 MB"') in text, text
     assert 'alt="Tests that ran and passed: Linux 114, Mac 65"' in text and "Lines of code: 1,200, Changes: 4, Time to merge: 56.5 h" in text
     assert "[Linux](https://x/runs/1), [Mac](https://x/runs/3) (needs" in text and "1<b>" not in text and "Size, background part: 22.0 MB of 488.0 MB" in text
+    # A change that builds no part counts for what it measured, and one that measured nothing leaves all as it is.
+    smaller = dict(both(13), id="", hours=999, systems={"Linux": {"rows": {"Size, app": [19 * 10**6, 99 * 10**6, "bytes"]}, "tests": {}, "log": ""}})
+    repaired, _ = page([*(both(n) for n in range(1, 13)), smaller, dict(both(14), id="", lines=1, systems={})], merged, entries, [], now)
+    assert "Size, everything: Linux 42.0 MB, Mac 164.0 MB; Size, background: Linux 22.0 MB" in repaired, repaired
+    assert "Lines of code: 1,300" in repaired and "Time to merge: 56.5 h" in repaired
     said = {name: re.sub(r"<title>.*?</title>|<[^>]*>", "|", svg) for name, svg in charts.items()}
     said = {name: [word.strip() for word in svg.split("|") if word.strip()] for name, svg in said.items()}
     assert said["weight-dark"][:11] == ["Size, everything", "app, background part and command", "1 January", "today", "164.0 MB", "Mac", "+6 % since 2 Jan",
@@ -724,6 +751,7 @@ def self_test():
 
     later = [("18a", "First, x", "done", 1, 1), ("18b", "A <b> title that is far too long for its row", "open", 0, 1)]
     work = [(when("2025-12-01T00:00:00Z"), "18a: long ago", 9999), (now, "18a1: x", 100), (now, "Plan 18b: y", 25), (now, "77: z", 0)]
+    assert road(later, [*work[:2], (now, "18b and 18c: y", 25), work[3]], now, "dark") == road(later, work, now, "dark")
     drawn = road(later, work, now, "dark")
     assert re.findall(r' r="([\d.]+)"', drawn) == ["17.0", "8.5", "3.0"]
     assert ">First</text>" in drawn and "A &lt;b&gt; title that is far too..." in drawn and drawn.count(" Jan</text>") == 7
@@ -738,7 +766,8 @@ def main():
     saved = json.loads(data.read_text()) if data.exists() else {}
     now = datetime.now(timezone.utc)
     steps, merged = merged_steps(saved, now)
-    entries = roadmap(Path("docs/plan/00-roadmap.md").read_text(), {s["id"] for s in steps})
+    done = {part for s in steps if s["number"] != 261 for part in s["id"].split()}  # 261 says "11h", but is a part of S8 in plan 11
+    entries = roadmap(Path("docs/plan/00-roadmap.md").read_text(), done)
     releases = json.loads(run("gh", "api", f"repos/{REPO}/releases"))
     text, charts = page(steps, merged, entries, releases, now)
     (wiki / "Progress.md").write_text(text)

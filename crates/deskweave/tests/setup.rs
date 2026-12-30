@@ -5,8 +5,6 @@
 
 mod common;
 
-use std::path::PathBuf;
-
 use common::peer::RawLinkPeer;
 use common::{DaemonGuard, DaemonOptions, Gate, pair_by_number, wait_until};
 use deskweave::packet::Packet;
@@ -310,10 +308,8 @@ fn what_is_still_being_saved_at_the_end_does_not_come_on() {
 
 fn locks(what: &str) -> (tempfile::TempDir, DaemonOptions) {
     let tmp = DaemonGuard::new_temp();
-    let policy: PathBuf = tmp.path().join("policy.json");
-    std::fs::write(&policy, format!(r#"{{"off": ["{what}"]}}"#)).expect("write");
     let options = DaemonOptions {
-        policy: Some(policy),
+        policy: Some(common::policy(&tmp, &[what])),
         ..DaemonOptions::default()
     };
     (tmp, options)
@@ -385,6 +381,126 @@ fn who_takes_it_while_the_other_one_chooses_counts() {
     assert_eq!(rights[0], rights[1]);
     let is_on = setups[0]["on"] == json!(["control", "files"]);
     assert_eq!(rights[0].is_empty(), !is_on, "{setups:?}");
+}
+
+/// The side that somebody chose is taken by a third computer on the other side. Whoever chooses then, it is so on both.
+#[test]
+fn a_side_that_is_taken_there_is_chosen_anew_from_either_side() {
+    let two = Two::new(DaemonOptions::default(), DaemonOptions::default());
+    let ids = [&two.0, &two.1].map(|d| d.device_id.clone());
+    let kvm = |i: usize, args| {
+        let answer = [&two.0, &two.1][i].ipc_call("kvm", args);
+        answer.result.expect("the places")
+    };
+    let place = |i, id: &str, edge| {
+        kvm(i, json!({ "place": { "device": id, "edge": edge } }));
+    };
+    // Where the other one stands, and where it says that it stands.
+    let places = |i: usize| {
+        let (all, it) = (kvm(i, json!({})), &ids[1 - i]);
+        let edge = ["left", "right", "top", "bottom"].map(Value::from);
+        let mut edge = edge
+            .into_iter()
+            .filter(|edge| all["neighbours"][edge.as_str().expect("a word")] == json!(it));
+        (edge.next().unwrap_or_default(), all["told"][it].clone())
+    };
+    let takes = |i: usize| {
+        does([&two.0, &two.1][i], &ids[1 - i], "take", json!({})).expect("taken");
+        two.until("it has moved", || {
+            let asks = two.setups().map(|setup| setup["asks_here"] == true);
+            asks[i] && !asks[1 - i]
+        });
+    };
+    let agree = |here: &str, there: &str| {
+        two.until("both agree", || {
+            let is = |edge: &str| (json!(edge), json!(edge));
+            places(0) == is(here) && places(1) == is(there)
+        });
+    };
+    two.choose(&["control"], "both");
+    two.until_on(&["control"]);
+    let _third = [0, 1].map(|i| {
+        let peer = RawLinkPeer::connect_and_pair([&two.0, &two.1][i], ID, "Laptop");
+        place(i, ID, "right");
+        peer
+    });
+
+    // The second one chooses, and there the right side is taken.
+    takes(1);
+    place(1, &ids[0], "left");
+    two.until("the first one says that they differ", || {
+        places(0) == (json!(null), json!("right"))
+    });
+    takes(0);
+    assert_eq!(places(1).0, "left", "the button alone moves nothing");
+    place(0, &ids[1], "top");
+    agree("top", "bottom");
+
+    // Now the other way round: the first one chooses the left side, and on the second one the right side is taken. However
+    // often it is pressed, that uses up no move.
+    place(0, &ids[1], "left");
+    let differ = || places(0).0 == "left" && places(1) == (json!("bottom"), json!("right"));
+    two.until("the second one says that they differ", differ);
+    for _ in 0..10 {
+        takes(0);
+    }
+    assert!(differ());
+    takes(1);
+    agree("top", "bottom");
+    place(1, &ids[0], "top");
+    agree("bottom", "top");
+
+    // Both choose a side that is taken there. It does not come later either, when all is over and the third one goes.
+    kvm(0, json!({ "unplace": ids[1] }));
+    two.until("it stands nowhere", || {
+        [0, 1].iter().all(|i| places(*i).0.is_null())
+    });
+    takes(1);
+    place(1, &ids[0], "left");
+    takes(0);
+    place(0, &ids[1], "left");
+    let differ = || places(1) == (json!("left"), json!("right"));
+    two.until("the second one says that they differ", differ);
+    does(&two.0, &ids[1], "done", json!({})).expect("done");
+    kvm(1, json!({ "unplace": ID }));
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(differ(), "{:?}", places(1));
+}
+
+/// Both have chosen a side while there was no link. Whoever presses "Choose the side" ends that, also without another side, and
+/// also the one that chooses for both already.
+#[test]
+fn both_chose_before_the_link_and_the_button_ends_it() {
+    for i in [0, 1] {
+        let two = Two::new(DaemonOptions::default(), DaemonOptions::default());
+        let both = [&two.0, &two.1];
+        let it = [1, 0].map(|other: usize| both[other].device_id.clone());
+        let kvm = |i: usize, args| both[i].ipc_call("kvm", args).result.expect("the places");
+        let differs = |i: usize, edge: &str| kvm(i, json!({}))["told"][&it[i]] == json!(edge);
+        two.choose(&["control"], "both");
+        two.until_on(&["control"]);
+        // A right that changes ends the link.
+        two.choose(&["control", "files"], "both");
+        wait_until("the link has ended", || {
+            both.iter()
+                .zip(&it)
+                .all(|(d, id)| d.find_device(id).is_some_and(|d| d["connected"] == false))
+        });
+        for (i, edge) in ["top", "left"].into_iter().enumerate() {
+            kvm(i, json!({ "place": { "device": it[i], "edge": edge } }));
+        }
+        two.until_on(&["control", "files"]);
+        two.until("both say that they differ", || {
+            differs(0, "right") && differs(1, "bottom")
+        });
+        assert_eq!(two.setups()[0]["asks_here"], true);
+        does(both[i], &it[i], "take", json!({})).expect("taken");
+        let [here, there] = [["top", "bottom"], ["right", "left"]][i];
+        two.until("both agree", || {
+            let is = |i: usize, edge: &str| kvm(i, json!({}))["neighbours"][edge] == json!(it[i]);
+            is(0, here) && is(1, there) && differs(0, here) && differs(1, there)
+        });
+    }
 }
 
 #[test]

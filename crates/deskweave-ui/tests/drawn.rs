@@ -127,6 +127,15 @@ impl Case {
                 assert!(!meet(r, o), "{}: “{text}” lies on “{other}”", c.what);
             }
         }
+        // The pictures of what is shared are no texts.
+        let signs: Vec<_> = c.any("Meaning").iter().map(Rect::of).collect();
+        let presses: Vec<_> = c.any("Pressable").iter().map(Rect::of).collect();
+        for (i, r) in signs.iter().enumerate() {
+            let others = signs[i + 1..].iter().chain(&presses);
+            for o in others.chain(texts.iter().map(|text| &text.2)) {
+                assert!(!meet(r, o), "{}: {r:?} lies on {o:?}", c.what);
+            }
+        }
     }
     /// What the app says from now on.
     fn heard(&self) -> Rc<RefCell<Vec<String>>> {
@@ -2071,7 +2080,14 @@ fn every_page_of_connecting_has_the_words_of_the_design() {
             names.extend(scene.number.chars().map(String::from));
         }
         let buttons = buttons.collect::<Vec<_>>().join(" ");
-        let says = [name, &scene.title, &scene.text, &buttons, &names.join(", ")].join(" | ");
+        let signs = scene.signs.iter().map(|it| format!(" ({})", it.text));
+        let text = format!(
+            "{} {}{}",
+            scene.text,
+            scene.shared,
+            String::from_iter(signs)
+        );
+        let says = [name, &scene.title, text.trim(), &buttons, &names.join(", ")].join(" | ");
         let says = says.replace(['\u{2068}', '\u{2069}'], "");
         if says.trim_end() != line {
             others.push(format!("{}\n{line}", says.trim_end()));
