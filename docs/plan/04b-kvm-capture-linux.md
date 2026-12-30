@@ -1,5 +1,8 @@
 # 04b: Mouse and keyboard, capturing on Linux
 
+> **Built.** Since [04e](04e-own-capture.md) and [04g](04g-own-capture-everywhere.md) the capture on Wayland is our own code
+> (`edge_portal.rs`, `edge_strips.rs`), and nothing of Lan Mouse is left. The switch is `deskweave allow <device> control` (05c).
+
 Revision 3. Rewritten after the gate 0 plan review and its re-check (see `docs/review.md`).
 
 ## Goal
@@ -120,7 +123,7 @@ plus button and modifier state. These are TwinDesk's rules (`capture.c`):
 - **Cross modifier** (`crossModifier`, `none` by default): cross only while that key is held.
 - **Position:** the point along the edge is a fraction from 0 to 1. On X11 it is sent in
   `enter` and used on return. On Wayland the position comes back as "1 px inside, where the
-  capture began"; this is a documented limitation.
+  capture began"; this was a documented limitation until 04e and 04g.
 - **Cursor lock:** TwinDesk's is a key (Scroll Lock) that blocks automatic crossing. Port it as
   is: while Scroll Lock is on, do not cross. While driving, tell the driven side with
   `deskweave.kvm.lock` `{route, on}`, right after `enter` if it is on and at every change; it then
@@ -185,9 +188,10 @@ a file or a selection crossed as a bare pointer, and hung on it until the next c
 3. This needs what injects input, so a device that may control this computer. Without it the input is only given back:
    what is let go while the hand still pushes hangs until the next click.
 
-Elsewhere than on GNOME (`XDG_CURRENT_DESKTOP`) nothing of this happens. Measured on GNOME 46 with the branch
-`try/gnome-drag`: seven kinds of drags, with XWayland and without. There is no job for it in CI. **Run that branch by hand when
-these two files, `input-capture` or the version of GNOME change.**
+Elsewhere than on GNOME (`XDG_CURRENT_DESKTOP`) nothing of this happened; since 0.2.3 the pointer comes home on KDE Plasma 6, too. Measured on GNOME 46 with the branch
+`try/gnome-drag`: seven kinds of drags, with XWayland and without. Since 04e the job `gnome` in CI tries a window,
+marked text, a scroll bar and files (`scripts/gnome-desktop-test.py`). **Run that branch by hand when
+these two files or the version of GNOME change.**
 
 ### Driving
 
@@ -309,8 +313,8 @@ Added later (issue 119). While driven, `Begin` gave the input back at once, so t
   computer still held while its pointer went back through the edge hung in 12 of 12 tries, now 0. A key later than that is from
   a hand here, which gets the input back with its first key, as at home.
 - **What remains:** motion of that moment is lost, a few pixels. If a hand here pushes without a pause while somebody types over there, and the computer is fully busy,
-  letters can get lost or come twice (7 to 15 places in 90 letters; when it is calm, about 1 letter in 300 comes twice). With the library (KDE, sway) nothing says when the input is home, so
-  there the first motion or key can still get lost, and a key can hang until it is pressed again.
+  letters can get lost or come twice (7 to 15 places in 90 letters; when it is calm, about 1 letter in 300 comes twice). With the library (KDE, sway, until 04g) nothing said when the input was home, so
+  there the first motion or key could still get lost, and a key could hang until it was pressed again.
 - When it crosses, the session ends first (`return`), and only then `enter` goes out, if the edge leads to a computer that may be
   controlled. Both packets are old, so the other computer needs no new version. For a second it cannot come in again.
 - A window or a file in the hand stays here, as the desktop is asked the same as at home. Files do not cross then.

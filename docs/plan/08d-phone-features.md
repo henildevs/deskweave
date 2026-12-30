@@ -3,6 +3,9 @@
 Revision 3: the findings of gate 0 and of the second look are applied. Nothing here is built or tried yet; what was
 only read is marked at the end. Fits 08b with the second round of its review fixes.
 
+> Written before [05c](05c-choice-per-device.md) and before [Windows](19-windows.md). Since 05c a feature is allowed for each device
+> with a word (`WORDS` in `features.rs`), not with `deskweave feature on`, and a phone hears only of what it may use.
+
 ## Goal
 
 A few small things between a phone and a computer, each worth its cost. The phone runs the normal KDE Connect app.
@@ -16,9 +19,8 @@ Four PRs, each useful alone:
 | **08d4** | the phone as touchpad and presenter | yes | yes | nothing open |
 
 The order is use against risk: the first two give the phone little or no control. 08d3 and 08d4 do not need them, so
-they can be built beside them. The first of the four lets `scripts/progress.py` know the form `08d1`
-(`\d\d(?:[a-z]\d?)?`, in `STEP` and in `roadmap`, with a line in its self-test) and names the four parts in the
-roadmap. Until then no title may start with `08d:`, or 08d looks done.
+they can be built beside them. `scripts/progress.py` knows the form `08d1` already. The first of the four names the four parts
+in the roadmap. Until then no title may start with `08d:`, or 08d looks done.
 
 ### Left out
 
@@ -62,11 +64,9 @@ roadmap. Until then no title may start with `08d:`, or 08d looks done.
 
 - **No new thread, no new crate, no polling.** Nothing runs while nothing happens. Timers exist only after an event:
   500 ms and 3 s in 08d2, 20 ms and 30 s in 08d4.
-- Packets count only from paired devices, and any of them may use a feature that is on (switches for each device are
-  plan 15). A field of the wrong type counts as missing. Text goes through `notify/clean.rs` before it is shown.
-- A feature that is off drops its packets unread. **Every phone will show the pages for touchpad, presenter,
-  commands and media, although all are off**, because it learns the lists only when it connects (plan 05).
-  `features.md` says so.
+- Packets count only from paired devices that may use the feature (05c). A field of the wrong type counts as
+  missing. Text goes through `notify/clean.rs` before it is shown.
+- A feature that is off drops its packets unread, and a phone that may not use it does not find it in our lists (05c).
 - Never logged: ping texts, what plays, command names, programs and keys, pointer moves, battery levels. Logs may
   hold the device ID, numbers and counts.
 
@@ -77,10 +77,10 @@ roadmap. Until then no title may start with `08d:`, or 08d looks done.
 | `commands` | `commands = ["tokio/process"]` | off | | `kdeconnect.runcommand.request` | `kdeconnect.runcommand` |
 | `kvm-phone` | `kvm` | off | | `kdeconnect.mousepad.request` | `kdeconnect.mousepad.keyboardstate` |
 
-- Switches in `config.json`: `phone.on`, `media.receive`, `commands.on`, `kvm.phone`.
+- Switches: a word for each in `WORDS`, with `allow` and `deny` (05c).
 - `phone` cannot be built without `notifications`, whose pop-ups and text cleaning it uses. `commands` can be left
   out alone. All are in `full`; the minimal build stays.
-- `media-receive` is `not built in` on macOS, as `kvm-send` is, and its types are not advertised there.
+- `media-receive` is `not built in` on macOS, and its types are not advertised there.
 
 ## 08d1: `phone`
 
@@ -117,7 +117,7 @@ roadmap. Until then no title may start with `08d:`, or 08d looks done.
   receiving was turned off meanwhile; here the feature's own switch counts. 08b's limit (5, then one a second) is
   for notifications; here the two above count. No session bus, or macOS: no pop-up, everything else works, and
   `features.md` says so.
-- **Errors:** `feature 'phone' is off; turn it on with: deskweave feature on phone`; `"My phone" is not connected`;
+- **Errors:** `feature 'phone' is off`, with the `allow` that turns it on; `"My phone" is not connected`;
   `"My phone" does not offer to ring`.
 
 **Done when**
@@ -158,8 +158,7 @@ The phone shows what plays on this computer, in its app and in its media notific
 
 **How it listens.** One task and one D-Bus connection, open only while the feature is on **and** a connected paired
 device lists `kdeconnect.mpris` as incoming.
-- Socket, connect, send and next message move from `notify/linux.rs` to `src/bus.rs`, in a first commit without a
-  change in behaviour. `call`, which waits for one answer, stays with the pop-ups.
+- The connection to the bus is there: `crates/deskweave-core/src/dbus.rs`.
 - First two rules, so that no player is missed, then `ListNames` and `GetNameOwner` once. The rules:
   `NameOwnerChanged` with `arg0namespace='org.mpris.MediaPlayer2'`, which brings each new owner, and signals from
   the path `/org/mpris/MediaPlayer2` (`PropertiesChanged` of the player, `Seeked`). We send to the owner's unique
@@ -183,7 +182,7 @@ device lists `kdeconnect.mpris` as incoming.
   that wakes the phone's radio, also if nobody looks. And a `GetAll` can be large for a moment, because some players
   put a whole cover into it.
 - **CLI:** `deskweave media` prints the players that phones see, and the reason if it does not work: `there is no
-  session bus` or `nothing plays`. Turning on and off is `deskweave feature on media-receive`.
+  session bus` or `nothing plays`. Turning on and off is `allow` and `deny`.
 - **macOS:** players of other apps are only visible through a private framework (`MediaRemote`), or app by app with
   an Automation permission. We use neither.
 
@@ -253,7 +252,7 @@ deskweave commands remove <number>
 - `deskweave.kvm.*` counts only with `kvm-receive`;
   `kdeconnect.mousepad.request` counts only with `kvm-phone`. So with `kvm-phone` alone no paired device can press a
   letter, also not with a changed app.
-- The user page says that `kvm-receive` lets **every** paired device use mouse and keyboard.
+- `kvm-receive` is allowed for each device (`be-controlled`, 05c).
 - `kvm-phone` alone needs the same permission: on GNOME and KDE with Wayland the desktop asks when it is turned on,
   on a Mac it is Accessibility. With `kvm-receive` on already, nothing is asked again.
 
@@ -368,10 +367,10 @@ Existing limits stay. The sizes are guesses. If 08d2 goes over its memory row or
 
 ## Files
 
-New: `phone.rs` (d1), `bus.rs`, `media.rs` (d2), `commands.rs` (d3), `kvm/phone.rs` (d4), and a file in `tests/` for
+New: `phone.rs` (d1), `media.rs` (d2), `commands.rs` (d3), `kvm/phone.rs` (d4), and a file in `tests/` for
 each of the first three. Changed by one of them: `notify/linux.rs`, `kvm/service.rs` (d1, d2), `limits.rs`,
 `docs/architecture.md` section 5 (d3: only `commands` may start a program), `kvm/mod.rs`, `kvm/sending.rs`,
-`tests/kvm.rs` (d4), `scripts/progress.py`, the roadmap (the first). Changed by all: `features.rs`, `devices.rs`,
+`tests/kvm.rs` (d4), the roadmap (the first). Changed by all: `features.rs`, `devices.rs`,
 `packet.rs`, `identity.rs`, `daemon.rs`, `lib.rs`, `bin/deskweave.rs`, `Cargo.toml`, the budget and interop scripts,
 `docs/features.md`, `docs/protocol.md`.
 

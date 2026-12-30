@@ -1,5 +1,8 @@
 # 01: Workspace, daemon skeleton, control socket, CI and budgets
 
+> **Built.** Versions, limits and the control commands are those of the first days. Today's: `Cargo.toml`, `rust-toolchain.toml`,
+> `scripts/budget.sh` and `docs/architecture.md`.
+
 ## Goal
 
 A Cargo workspace whose daemon `deskweaved` starts, keeps exactly one control socket per user,
@@ -323,7 +326,7 @@ Bash, `set -euo pipefail`, runs on Linux and macOS. Usage:
 `scripts/budget.sh <target-dir>`, for example `scripts/budget.sh target/release`. It expects
 release binaries there.
 
-Budgets for this task (the only place these numbers live):
+Budgets for this task (today's stand in `scripts/budget.sh`):
 
 | Check | Linux | macOS Intel |
 |---|---|---|

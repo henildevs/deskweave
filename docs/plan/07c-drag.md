@@ -2,6 +2,7 @@
 
 Revision 2, after a review. Folders are now a plan of their own, `07d-folders.md`, and are built first. Two tries came
 before any code, see "Step 0". Both have answered: drags from a Mac and from GNOME are possible.
+**Built:** all three parts, from a Mac and from GNOME 46, 48, 49 and 50.
 
 ## Goal
 
@@ -181,11 +182,11 @@ So the order is:
    there**. Else the list is forgotten: Mutter refuses after an ordinary drop, too, and the old list would cross with whatever is
    dragged next.
 
-Never `Disable` and `Enable`. The library always gives back 1 pixel inside, so this needs our own capture (#59).
+Never `Disable` and `Enable`. The library always gives back 1 pixel inside, so this needed our own capture (04e has it).
 
 **A held button without files.** 04b has repaired most of it: a file, a text and drags of X11 programs stay at home. A window,
-marked text and a scroll bar of a Wayland program still cross with the button held, and the pointer comes home when it is let go. Part 1
-of `04e-own-capture.md` repairs that, and part 2 of it gives this plan the 200 pixels.
+marked text and a scroll bar of a Wayland program still crossed with the button held, and the pointer came home when it was let go. Part 1
+of `04e-own-capture.md` has repaired that, and part 2 of it gives this plan the 200 pixels.
 
 **Still open, for a try by hand:** a real mouse and a touchpad, as the input was simulated; how the jump of 200 pixels looks; the button let go
 in the 3 ms before Escape; newer versions of GNOME; programs with Qt, and browsers.
@@ -202,8 +203,8 @@ also control this computer** (`kvm-receive`). Else the window says so (`drag_nee
 
 ## Other systems
 
-**To** any computer it works from part 1 on: for the receiver these are ordinary files. **From** KDE and sway: after our own
-capture (#59). **From** X11: later, when somebody asks.
+**To** any computer it works from part 1 on: for the receiver these are ordinary files. **From** KDE and sway: not built. Our own
+capture is there since 04g. **From** Windows: 19j, open. **From** X11: later, when somebody asks.
 
 ## Step 0: two tries, before any code
 
@@ -296,8 +297,8 @@ window opened, and the window looked the same afterwards.
 **Part 3: the other computer says what happens (built, before part 2, about 700 lines without tests; 200 were planned).** Linux: one pop-up
 when files come in; the same one changes when
 they have arrived, or says why not. "Show in folder" asks `org.freedesktop.FileManager1`. It needs `icon`, which has the code
-for pop-ups. A Mac shows it only in the window until
-plan 18; Finder does not come up by itself, it could take the keys that somebody is typing.
+for pop-ups. A Mac shows it only in the app;
+Finder does not come up by itself, it could take the keys that somebody is typing.
 - `kvm/news.rs` (new) notes the newest drag, `dropped.rs` (new) makes the text out of that and of the list of `files`, and
   `icon.rs` shows it. A change after the start goes at once, another drag only after 10 s.
 - For the first second after the button is let go the text stays, so that small files change it once and not twice: GNOME shows

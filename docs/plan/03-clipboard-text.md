@@ -1,5 +1,8 @@
 # 03: Clipboard, text
 
+> **Built.** Since [05c](05c-choice-per-device.md) each device has its own choice: `deskweave allow <device> clipboard` is in the
+> place of `deskweave clipboard on`, and a device hears only of the packets that it may use. Since 23e it can be one way only.
+
 ## Goal
 
 Copy text on one device, paste it on another: between Deskweave computers and to and from the
@@ -59,7 +62,7 @@ under XWayland sees every copy.
 | Linux X11 | `x11rb` with `xfixes`, connection fd in `AsyncFd`; we serve our own selection, with INCR for large transfers |
 | Linux Wayland | `wayland-client` + `ext-data-control-v1` (from `wayland-protocols`, `staging`), falling back to `zwlr_data_control_manager_v1` v2 (`wayland-protocols-wlr`); display fd and data pipes in `AsyncFd` |
 | GNOME | no data-control global → use the X11 backend on `DISPLAY` |
-| macOS | `objc2-app-kit` `NSPasteboard`; 500 ms `changeCount` check, only while sync is on and a clipboard peer is connected |
+| macOS | `objc2-app-kit` `NSPasteboard`; 500 ms `changeCount` check (100 ms while another computer drives this Mac, 04c), only while sync is on and a clipboard peer is connected |
 | Threads | none added; `arboard` and `wl-clipboard-rs` are not used because they start threads |
 | Default | sync off; concealed items skipped |
 | `unsafe` | allowed only in `clipboard/x11.rs`, `clipboard/wayland.rs` and `clipboard/macos.rs`, each block with `// SAFETY:` |
