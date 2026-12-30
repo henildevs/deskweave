@@ -87,6 +87,9 @@ pub struct ScreenStatus {
     pub now: Option<ScreenNow>,
     /// How the last one ended. Until the next one begins.
     pub last: Option<ScreenEnd>,
+    /// Who has seen a picture of this screen in the last seconds, also if it is over. As in `now`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign: Option<ScreenNow>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,6 +104,9 @@ pub struct ScreenNow {
     pub stage: String,
     /// The sign stands: it was allowed here.
     pub seen: bool,
+    /// Its name then. It stays, also if that one is not paired any more, or comes back under another name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// Since when, on the clock here, such as "10:38". Not if the time zone cannot be read.
     pub since: Option<String>,
     /// Only the app says that somebody looks, so it has to stay.

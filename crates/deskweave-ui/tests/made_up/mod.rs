@@ -114,6 +114,7 @@ fn looks(known: &mut Known, name: &str, it: &str) -> Open {
             device: "mac".into(),
             shows,
             stage,
+            name: String::new(),
             since: "10:38".into(),
             leave_open: ["screen-sign", "screen-leaves"].contains(&name),
         })

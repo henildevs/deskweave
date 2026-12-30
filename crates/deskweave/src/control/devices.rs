@@ -85,6 +85,12 @@ pub fn pair_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal
 /// The commands `accept` and `reject`, which answer the pairing request of a device, and `unpair`.
 pub async fn pairing_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal> {
     let (state, saving) = change_pairing(req, &mut app.link_ctx.registry.borrow_mut())?;
+    #[cfg(feature = "screen")]
+    if req.cmd == "unpair"
+        && let Some(id) = req.args.get("id").and_then(Value::as_str)
+    {
+        app.screen.forget_sign(id);
+    }
     let mut warning = None;
     if let Some(saving) = saving
         && let Err(e) = saving.await

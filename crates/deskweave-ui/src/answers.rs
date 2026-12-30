@@ -497,7 +497,11 @@ fn interrupted(all: &Value, device: &Value, now: u64) -> Option<Problem> {
 
 /// Who looks at a screen, or wants to. What only begins or ends here is said by nobody.
 pub fn sight(status: &Value) -> Option<Sight> {
-    let now = &status["now"];
+    // Who has just looked is said for some seconds more, unless there is something newer.
+    one_sight(&status["now"]).or_else(|| one_sight(&status["sign"]))
+}
+
+fn one_sight(now: &Value) -> Option<Sight> {
     let shows = now["shows"] == true;
     let stage = match now["stage"].as_str()? {
         "question" if shows => Stage::Asks,
@@ -513,6 +517,7 @@ pub fn sight(status: &Value) -> Option<Sight> {
         device: text(&now["device"]),
         shows,
         stage,
+        name: text(&now["name"]),
         since: text(&now["since"]),
         leave_open: now["leaveOpen"] == true,
     })

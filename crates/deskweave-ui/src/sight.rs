@@ -82,11 +82,13 @@ impl Desk {
     /// Something new was said of the screens. `was`: what was said before.
     pub(super) fn see_end(&mut self, was: &Value) {
         let screen = &self.all["screen"];
-        if screen["now"].is_object() {
+        // As long as the sign stands, this waits.
+        let is_said = |it: &Value| it["now"].is_object() || it["sign"].is_object();
+        if is_said(screen) {
             self.ended = None;
         } else if screen["last"].is_object()
             // The reason comes first, while the programs still end. A short one is not seen before.
-            && (was["now"].is_object() || was.is_object() && screen["last"] != was["last"])
+            && (is_said(was) || was.is_object() && screen["last"] != was["last"])
         {
             let last = screen["last"].clone();
             // Until somebody can ask again, or has read it.
@@ -238,6 +240,54 @@ mod tests {
             (sign.title, sign.text),
             (w::sees("laptop").into(), w::leave_open("laptop").into())
         );
+        // Just over: the same sign, until the service says no more of it. Older ones never do.
+        let sign = json!({ "number": 7, "device": "b", "shows": true, "stage": "ends", "seen": true, "since": "10:38", "leaveOpen": false });
+        let ended = json!({ "number": 7, "device": "b", "shows": true, "why": "closed" });
+        let asks = |stage| json!({ "number": 8, "device": "b", "shows": true, "stage": stage, "seen": false, "leaveOpen": false });
+        desk.hears(
+            "screen",
+            json!({ "now": null, "last": ended, "sign": sign }),
+        );
+        let said = shown(&desk).sight;
+        assert_eq!(
+            (&*said.title, &*said.text, &*said.press.of),
+            (&*w::sees("laptop"), &*w::since("10:38"), "stop 7 b")
+        );
+        assert!(!desk.asks_to_stay(), "nobody looks any more");
+        // Its name stays, also if it is not in the list any more, or has another name there.
+        let named = |device: &str| {
+            let mut sign = sign.clone();
+            (sign["name"], sign["device"]) = (json!("Desk"), json!(device));
+            json!({ "now": null, "last": null, "sign": sign })
+        };
+        for device in ["b", "gone"] {
+            desk.hears("screen", named(device));
+            assert_eq!(shown(&desk).sight.title, w::sees("Desk"), "{device}");
+        }
+        // It looks again: no gap before that begins. A question comes first.
+        desk.hears(
+            "screen",
+            json!({ "now": asks("starts"), "last": null, "sign": sign }),
+        );
+        assert_eq!(shown(&desk).sight.title, w::sees("laptop"));
+        desk.hears(
+            "screen",
+            json!({ "now": asks("question"), "last": null, "sign": sign }),
+        );
+        let view = shown(&desk);
+        assert_eq!(
+            (&*view.sight.title, &*view.question.title),
+            ("", &*w::wants_to_see("laptop"))
+        );
+        // That it failed is said when the sign is over.
+        let broken = json!({ "number": 7, "device": "b", "shows": true, "why": "broken" });
+        desk.hears(
+            "screen",
+            json!({ "now": null, "last": broken, "sign": sign }),
+        );
+        assert!(desk.known().ended.is_none());
+        desk.hears("screen", json!({ "now": null, "last": broken }));
+        assert!(desk.known().ended.is_some() && shown(&desk).sight.title.is_empty());
         // It has not begun, so nothing says that it has.
         let desk = with("starts", json!({ "shows": true }));
         assert_eq!(shown(&desk).sight.title, "");
