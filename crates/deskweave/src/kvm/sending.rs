@@ -2153,12 +2153,15 @@ mod tests {
             }
 
             let (mut buf, mut packets, wait) = ([0; 400], 0, Duration::from_millis(50));
+            let mut last = 0;
             while let Ok(came) =
                 tokio::time::timeout(wait, h.rig.peer_sock.recv_from(&mut buf)).await
             {
                 let (n, _) = came.expect("recv");
                 let body = LaneKey::new(&tx).open_body(&buf[..n]);
-                let (_, body) = body.expect("for this computer");
+                let (seq, body) = body.expect("for this computer");
+                assert!(seq > last, "{seq} after {last}: it would be refused");
+                last = seq;
                 if let LaneBody::Events { events, .. } = body {
                     packets += 1;
                     assert!(events.len() <= 2, "{events:?}");

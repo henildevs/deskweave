@@ -507,7 +507,8 @@ mod tests {
         /// The packets of events on the lane: when, and which numbers.
         fn lane_events(&self) -> Vec<(u64, Vec<u32>)> {
             let pick = |(ms, out): &(u64, Out)| match out {
-                Out::Lane(LaneBody::Events { events, .. }) => {
+                Out::Lane(LaneBody::Events { route, events }) => {
+                    assert_eq!(*route, self.drive.route);
                     Some((*ms, events.iter().map(|e| e.seq).collect()))
                 }
                 _ => None,
@@ -561,6 +562,7 @@ mod tests {
     #[test]
     fn the_last_events_are_sent_again_with_those_before() {
         let mut r = Rig::driving();
+        r.drive.route = 2;
         r.key(A, true);
         r.until(10);
         r.key(A, false);
@@ -575,6 +577,9 @@ mod tests {
         ];
         assert_eq!(r.lane_events(), expected, "and then nothing more");
         assert_eq!(r.tls(packet::TYPE_KVM_EVENTS).len(), 2, "each once");
+        r.click(true);
+        let last = r.lane_events().pop();
+        assert_eq!(last, Some((3600, vec![1, 2, 3])), "TLS may still wait");
     }
 
     /// Else a click that was lost holds the pointer there until TLS brings it.
@@ -610,6 +615,8 @@ mod tests {
             let times = packets.iter().filter(|p| p.1.contains(&seq)).count();
             assert!((3..=10).contains(&times), "{seq}: {times}");
         }
+
+        assert_eq!(packets[19].1.len(), MAX_EVENTS_PER_PACKET);
 
         // The lane alone brings them all, each once and in order.
         r.log.retain(|(_, out)| matches!(out, Out::Lane(_)));
@@ -950,6 +957,11 @@ mod tests {
             let (events, end) = story(&r.log, lose);
             assert_eq!(events, expected, "1 in {lose} lost");
             assert_eq!(end, (35.0, 16.0), "1 in {lose} lost");
+        }
+        // Nor may a copy on the lane tell a newer place.
+        r.log.retain(|(_, out)| matches!(out, Out::Lane(_)));
+        for lose in [2, 3] {
+            assert_eq!(story(&r.log, lose).0, expected, "1 in {lose} lost");
         }
     }
 
