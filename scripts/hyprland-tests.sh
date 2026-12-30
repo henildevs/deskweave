@@ -5,6 +5,7 @@ set -euo pipefail
 # shellcheck source=scripts/fedora.sh
 . "$(dirname "$0")/fedora.sh"
 if [[ $1 != inside ]]; then
+  [[ -n ${CI:-} ]] || { echo "This loads drivers into the kernel, so only a machine of GitHub does it." >&2; exit 1; }
   # Hyprland starts only on a display with a driver in the kernel. `vkms` pretends one, and `vgem` lets it draw without a card.
   # That is why the container has all rights: it uses their devices. The machine is thrown away afterwards.
   if ! sudo modprobe -a vkms vgem; then
@@ -16,6 +17,7 @@ if [[ $1 != inside ]]; then
   REPO="$(cd "$(dirname "$0")/.." && pwd)"
   IMAGE=archlinux@sha256:2ae190ae22928877ca9c8c3b6f4843db3462597fea2c376958402e05715f731c
   DEVICES=/run/udev  # there it finds them
+  LIMIT=480  # it takes about 345
   in_fedora "$1" "$REPO"
 fi
 
@@ -62,8 +64,10 @@ set -o pipefail
 unset DISPLAY WAYLAND_DISPLAY
 failed=0
 # run <at least so many> <test> <arguments>: the rest is set up in a way that only sway knows, or is not steady here yet.
+# What good ones say is only looked at: one that does nothing says that it is skipped, and passes.
 run() {
-  "/weave/$2" "${@:3}" --test-threads=1 | tee /tmp/said || failed=1
+  "/weave/$2" "${@:3}" --test-threads=1 --show-output | tee /tmp/said | sed '/^successes:$/,/^successes:$/d' || failed=1
+  ! grep -m 3 ': skipped (' /tmp/said || failed=1
   (($(sed -n 's/^test result.* \([0-9]*\) passed.*/\1/p' /tmp/said) >= $1)) || { echo "$2: too few tests"; failed=1; }
 }
 export DESKWEAVE_TEST_KVM=wayland DESKWEAVE_TEST_SCREEN=wayland

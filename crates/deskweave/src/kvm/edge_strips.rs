@@ -57,6 +57,8 @@ const LIMIT: Duration = Duration::from_secs(1);
 const LOCK: Duration = Duration::from_millis(30);
 /// So long after a click or the wheel at the edge the strip lets the pointer through to the program under it.
 const OPEN: Duration = Duration::from_millis(500);
+/// So much of what the buttons do is kept while one is held. What is pressed after that is dropped, and its release with it.
+const KEPT: usize = 40;
 /// So many seconds this program may stand still while the input is ours. The desktop has no keys that end that, as with a
 /// portal, so then the system ends us, and home has everything again.
 const HANGS: libc::c_uint = 30;
@@ -911,6 +913,8 @@ impl Desk {
         self.is_given = false;
         let strip = self.inside.as_ref().and_then(|i| self.strip(i.strip));
         if !self.is_resting() || strip.is_none_or(|s| s.is_hidden) {
+            // Else the next answer would give this old click.
+            self.kept.clear();
             return;
         }
         log::debug!("kvm: the desktop does not look again, so the strips go for each click");
@@ -937,10 +941,11 @@ impl Desk {
             if !is_down {
                 self.down.push(button);
             }
-            self.is_resting()
+            self.is_resting() && self.kept.len() < KEPT
         } else {
             self.down.retain(|down| *down != button);
-            is_down && self.kept.iter().any(|(kept, _)| *kept == button)
+            let last = self.kept.iter().rfind(|(kept, _)| *kept == button);
+            is_down && last.is_some_and(|(_, state)| *state == ButtonState::Pressed)
         };
         if is_kept && !self.looks_again {
             if self.kept.is_empty() {
@@ -1772,5 +1777,68 @@ pub(super) mod tests {
         desk.on_pointer(button(200, 273, ButtonState::Pressed));
         desk.on_pointer(button(300, 273, ButtonState::Released));
         assert_eq!(given_on(desk, &asked), [(273, 1), (273, 0)]);
+    }
+
+    /// Who holds one button and goes on clicking with another gets whole clicks, but not without end.
+    #[tokio::test]
+    async fn only_so_many_clicks_are_kept() {
+        let (mut strips, asked) = at_an_edge().await;
+        let desk = &mut strips.desk;
+        desk.is_sticky = true;
+        desk.on_pointer(button(100, 272, ButtonState::Pressed));
+        for _ in 0..KEPT {
+            desk.on_pointer(button(200, 273, ButtonState::Pressed));
+            desk.on_pointer(button(200, 273, ButtonState::Released));
+        }
+        desk.on_pointer(button(300, 272, ButtonState::Released));
+        let all = given_on(desk, &asked);
+        assert_eq!(all.len(), KEPT + 2);
+        assert_eq!((all[0], all[KEPT + 1]), ((272, 1), (272, 0)));
+        let mut clicks = all[1..=KEPT].chunks(2);
+        assert!(clicks.all(|click| click == [(273, 1), (273, 0)]));
+    }
+
+    /// Nothing could be given while the strip was hidden. The wheel after it must not bring that click.
+    #[tokio::test]
+    async fn an_old_click_does_not_come_with_the_wheel() {
+        let (mut strips, asked) = that_gave_a_press().await;
+        let desk = &mut strips.desk;
+        desk.on_pointer(button(180, 272, ButtonState::Released));
+        desk.strips[0].is_hidden = true;
+        desk.answered();
+        desk.strips[0].is_hidden = false;
+        desk.give_wheel(TURN);
+        desk.answered();
+        assert!(desk.is_sticky);
+        // Only the release of the first try.
+        assert_eq!(given_on(desk, &asked), [(272, 0)]);
+    }
+
+    /// Only the last answer tells: the first is from before both buttons were given on.
+    #[tokio::test]
+    async fn two_answers_on_their_way() {
+        let (mut strips, _asked) = that_gave_a_press().await;
+        let desk = &mut strips.desk;
+        desk.on_pointer(button(101, 273, ButtonState::Pressed));
+        desk.on_pointer(button(99, 272, ButtonState::Pressed));
+        desk.give_pressed();
+        assert_eq!(desk.asked, 2);
+        desk.answered();
+        assert!(!desk.is_sticky);
+        desk.answered();
+        assert!(desk.is_sticky);
+    }
+
+    /// Where nothing can be given on, the desktop is never known. A click that is still kept there must not stop a push.
+    #[tokio::test]
+    async fn a_push_after_a_click_without_a_virtual_pointer() {
+        let (mut strips, _asked) = at_an_edge().await;
+        let desk = &mut strips.desk;
+        desk.hands = None;
+        desk.on_pointer(button(100, 272, ButtonState::Pressed));
+        desk.on_pointer(button(150, 272, ButtonState::Released));
+        assert!(!desk.is_sticky && desk.asked == 0);
+        desk.moved(5.0, 0.0);
+        assert!(desk.is_pushing);
     }
 }
