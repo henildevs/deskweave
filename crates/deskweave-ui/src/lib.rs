@@ -270,10 +270,11 @@ pub fn show(app: &App, mut view: state::View) {
     }
 }
 
-/// So that its last word never stands alone in a line.
+/// So that its last word never stands alone in a line. A path on its own line stays as it is.
 fn joined(text: &str) -> slint::SharedString {
-    match text.rsplit_once(' ') {
-        Some((start, last)) => slint::format!("{start}\u{a0}{last}"),
+    let (said, file) = text.split_at(text.find('\n').unwrap_or(text.len()));
+    match said.rsplit_once(' ') {
+        Some((start, last)) => slint::format!("{start}\u{a0}{last}{file}"),
         None => text.into(),
     }
 }
