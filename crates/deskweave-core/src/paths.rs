@@ -16,13 +16,11 @@ impl fmt::Display for PathError {
             #[cfg(windows)]
             _ => f.write_str("no folder for the data of programs: LOCALAPPDATA is not set"),
             #[cfg(not(windows))]
-            PathError::NoRuntimeDir => f.write_str(
-                "no runtime folder: set XDG_RUNTIME_DIR (Linux) or TMPDIR (macOS), or DESKWEAVE_RUNTIME_DIR",
-            ),
+            PathError::NoRuntimeDir => {
+                f.write_str("no runtime folder: set XDG_RUNTIME_DIR (Linux) or TMPDIR (macOS)")
+            }
             #[cfg(not(windows))]
-            PathError::NoHome => f.write_str(
-                "no home folder: set HOME, or DESKWEAVE_CONFIG_DIR and DESKWEAVE_DATA_DIR",
-            ),
+            PathError::NoHome => f.write_str("no home folder: set HOME"),
         }
     }
 }
@@ -37,6 +35,13 @@ fn non_empty_env(name: &str) -> Option<PathBuf> {
     Some(PathBuf::from(val))
 }
 
+/// Each test has folders of its own.
+#[inline(always)]
+fn of_a_test(name: &str) -> Option<PathBuf> {
+    let folder = crate::test_env::var(name)?;
+    (!folder.is_empty()).then(|| folder.into())
+}
+
 /// The one folder on Windows, for keys and settings.
 #[cfg(windows)]
 fn local_folder() -> Option<PathBuf> {
@@ -44,7 +49,7 @@ fn local_folder() -> Option<PathBuf> {
 }
 
 pub fn runtime_dir() -> Result<PathBuf, PathError> {
-    if let Some(dir) = non_empty_env("DESKWEAVE_RUNTIME_DIR") {
+    if let Some(dir) = of_a_test("DESKWEAVE_RUNTIME_DIR") {
         return Ok(dir);
     }
 
@@ -80,8 +85,9 @@ pub fn data_dir() -> Result<PathBuf, PathError> {
     not(target_os = "linux"),
     expect(unused_variables, reason = "only Linux tells the two apart")
 )]
+#[inline(always)]
 fn own_folder(ours: &str, xdg: &str, in_home: &str) -> Result<PathBuf, PathError> {
-    if let Some(dir) = non_empty_env(ours) {
+    if let Some(dir) = of_a_test(ours) {
         return Ok(dir);
     }
 
@@ -123,9 +129,8 @@ pub fn socket_in(runtime_dir: &Path) -> PathBuf {
 /// No file: the pipes have a place of their own.
 #[cfg(windows)]
 pub fn socket_in(runtime_dir: &Path) -> PathBuf {
-    let usual = local_folder();
     // A program always may ask who runs it. Without an answer there is no pipe with this name.
-    crate::pipe::path(runtime_dir, usual.as_deref()).unwrap_or_default()
+    crate::pipe::path(runtime_dir).unwrap_or_default()
 }
 
 /// On a Mac: a disk image or another disk, which may be missing at the next login, or the place where macOS
@@ -161,7 +166,10 @@ mod tests {
             let folder = Ok(PathBuf::from(r"C:\Local\deskweave"));
             assert_eq!(runtime_dir(), folder);
             assert_eq!((config_dir(), data_dir()), (folder.clone(), folder));
-            assert_eq!(socket_path(), Ok(PathBuf::from(&pipe)));
+            assert_eq!(
+                socket_path(),
+                Ok(PathBuf::from(format!("{pipe}-C__Local_deskweave")))
+            );
 
             std::env::set_var(names[0], r"C:\one test");
             let own = PathBuf::from(format!("{pipe}-C__one_test"));
@@ -262,10 +270,7 @@ mod tests {
             std::env::remove_var("HOME");
             assert_eq!(config_dir(), Err(PathError::NoHome));
             assert_eq!(data_dir(), Err(PathError::NoHome));
-            assert_eq!(
-                PathError::NoHome.to_string(),
-                "no home folder: set HOME, or DESKWEAVE_CONFIG_DIR and DESKWEAVE_DATA_DIR"
-            );
+            assert_eq!(PathError::NoHome.to_string(), "no home folder: set HOME");
         }
 
         restore_env("DESKWEAVE_RUNTIME_DIR", orig_dw);

@@ -22,6 +22,7 @@ use crate::link::{self, CONNECT_TIMEOUT, HANDSHAKE_TIMEOUT};
 use crate::netif;
 use crate::packet::{PAYLOAD_PORT_MAX, PAYLOAD_PORT_MIN, Packet};
 use crate::tls;
+use deskweave_core::test_env;
 
 pub const MAX_OPEN_OFFERS: usize = 4;
 pub const DEFAULT_PAYLOAD_TIMEOUT: Duration = Duration::from_secs(30);
@@ -48,33 +49,18 @@ impl PayloadLimits {
         if !test_mode {
             return Ok(Self::default());
         }
-        let port_min = match std::env::var("DESKWEAVE_PAYLOAD_PORT_MIN") {
-            Ok(val) if !val.is_empty() => val
-                .parse::<u16>()
-                .map_err(|_| format!("invalid DESKWEAVE_PAYLOAD_PORT_MIN: {val}"))?,
-            _ => PAYLOAD_PORT_MIN,
-        };
-        let port_max = match std::env::var("DESKWEAVE_PAYLOAD_PORT_MAX") {
-            Ok(val) if !val.is_empty() => val
-                .parse::<u16>()
-                .map_err(|_| format!("invalid DESKWEAVE_PAYLOAD_PORT_MAX: {val}"))?,
-            _ => PAYLOAD_PORT_MAX,
-        };
+        let port_min = test_env::number("DESKWEAVE_PAYLOAD_PORT_MIN")?.unwrap_or(PAYLOAD_PORT_MIN);
+        let port_max = test_env::number("DESKWEAVE_PAYLOAD_PORT_MAX")?.unwrap_or(PAYLOAD_PORT_MAX);
         if port_min > port_max {
             return Err(format!(
                 "DESKWEAVE_PAYLOAD_PORT_MIN ({port_min}) > DESKWEAVE_PAYLOAD_PORT_MAX ({port_max})"
             ));
         }
-        let timeout_ms = match std::env::var("DESKWEAVE_PAYLOAD_TIMEOUT_MS") {
-            Ok(val) if !val.is_empty() => val
-                .parse::<u64>()
-                .map_err(|_| format!("invalid DESKWEAVE_PAYLOAD_TIMEOUT_MS: {val}"))?,
-            _ => DEFAULT_PAYLOAD_TIMEOUT.as_millis() as u64,
-        };
+        let timeout = test_env::number("DESKWEAVE_PAYLOAD_TIMEOUT_MS")?;
         Ok(Self {
             port_min,
             port_max,
-            timeout: Duration::from_millis(timeout_ms),
+            timeout: timeout.map_or(DEFAULT_PAYLOAD_TIMEOUT, Duration::from_millis),
         })
     }
 }

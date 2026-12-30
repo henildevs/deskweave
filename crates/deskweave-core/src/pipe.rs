@@ -194,17 +194,17 @@ unsafe fn sid_text(sid: PSID) -> io::Result<String> {
     }
 }
 
-/// The pipe of this user. Another folder than the usual one gets a pipe of its own, for tests.
-pub fn path(runtime_dir: &Path, usual: Option<&Path>) -> io::Result<PathBuf> {
+/// The pipe of this user: one, so nobody starts two services on the same settings. Each test has one of its own.
+pub fn path(runtime_dir: &Path) -> io::Result<PathBuf> {
     let mut name = format!(r"\\.\pipe\deskweave-{}", user()?);
-    if usual != Some(runtime_dir) {
-        // What differs between two folders stands at their end.
-        let folder: Vec<char> = runtime_dir.to_string_lossy().chars().collect();
-        let end = folder.iter().skip(folder.len().saturating_sub(100));
-        let end = end.map(|c| if c.is_alphanumeric() { *c } else { '_' });
-        name.push('-');
-        name.extend(end);
+    if !crate::test_env::HERE {
+        return Ok(name.into());
     }
+    // What differs between two folders stands at their end.
+    let folder: Vec<char> = runtime_dir.to_string_lossy().chars().collect();
+    let end = folder.iter().skip(folder.len().saturating_sub(100));
+    name.push('-');
+    name.extend(end.map(|c| if c.is_alphanumeric() { *c } else { '_' }));
     Ok(name.into())
 }
 

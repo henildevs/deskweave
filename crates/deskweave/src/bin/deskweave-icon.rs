@@ -9,6 +9,7 @@ use deskweave::mac_panel::run;
 fn run() {}
 
 fn main() {
+    deskweave_core::starts();
     // After an update the old daemon still runs, and must not talk to a new icon.
     if std::env::args().nth(1).as_deref() == Some(deskweave_core::VERSION) {
         run();
