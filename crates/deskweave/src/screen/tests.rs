@@ -350,8 +350,8 @@ on_the_clock! {
         t.screen.answer(LAPTOP, 7, &Answer::Once).expect("a question");
 
         // The sign stands, and the other side has heard nothing yet.
-        let (device, since) = t.screen.seen_by().expect("a sign");
-        assert_eq!((&*device, since.is_some()), (LAPTOP, clock::now().is_some()));
+        let sign = t.screen.seen_by().expect("a sign");
+        assert_eq!((&*sign.device, sign.since.is_some()), (LAPTOP, clock::now().is_some()));
         let mut program = t.program();
         assert_eq!(program.role, Role::Show);
         let first = r#"{"always":false,"do":"show","socket":"the socket"}"#;
@@ -825,6 +825,274 @@ on_the_clock! {
 }
 
 on_the_clock! {
+    async fn a_short_look_keeps_its_sign_for_five_seconds(t) {
+        let drawing = r#"{"say":"drawing"}"#;
+        let ends = |number| json!({ "do": "end", "number": number, "why": "closed" });
+        let signs = |t: &Table| t.screen.seen_by().map(|it| it.device);
+        let mut number = 0;
+        for (looks, stands) in [(500, true), (4500, true), (10_000, false)] {
+            number += 1;
+            let mut program = t.is_seen(number).await;
+            program.says(drawing).await;
+            sleep(ms(looks)).await;
+            assert_eq!(signs(&t).as_deref(), Some(LAPTOP));
+            let status = t.screen.status();
+            let now = status.now.expect("a session");
+            let sign = status.sign.map(|sign| ScreenNow { stage: now.stage.clone(), ..sign });
+            assert!(sign.is_none_or(|sign| sign == now), "the app reads it in the same way");
+            t.looks(ends(number)).await;
+            assert_eq!(t.screen.status().sign.is_some(), stands, "{looks}");
+            // Until the program is gone it stands in any case.
+            assert_eq!(signs(&t).as_deref(), Some(LAPTOP));
+            if looks == 500 {
+                sleep(ms(4400)).await;
+                assert_eq!((signs(&t).as_deref(), t.stage().as_str()), (Some(LAPTOP), "none"));
+            }
+            let marks = t.screen.changes.subscribe();
+            sleep(s(2)).await;
+            assert_eq!((signs(&t), t.screen.status().sign), (None, None), "{looks}");
+            assert!(marks.has_changed().expect("it runs"), "the icon and the app hear of it");
+        }
+        // The end is read before our program has said that there was a picture.
+        number += 1;
+        let mut program = t.is_seen(number).await;
+        t.looks(ends(number)).await;
+        program.says(drawing).await;
+        sleep(ms(4900)).await;
+        assert_eq!((signs(&t).as_deref(), t.stage().as_str()), (Some(LAPTOP), "none"));
+        sleep(s(2)).await;
+        assert_eq!(signs(&t), None);
+        // The same if the other computer says another word for it.
+        number += 1;
+        let mut program = t.is_seen(number).await;
+        t.looks(json!({ "do": "end", "number": number, "why": "stopped" })).await;
+        program.says(drawing).await;
+        sleep(s(2)).await;
+        assert_eq!((signs(&t).as_deref(), t.stage().as_str()), (Some(LAPTOP), "none"));
+        // Stopped here before that word is read, also if the look was over by then: the sign does not come back.
+        for is_over in [false, true] {
+            sleep(s(4000)).await;
+            number += 1;
+            let mut program = t.is_seen(number).await;
+            if is_over {
+                t.looks(ends(number)).await;
+            }
+            drop(t.screen.stop_device(LAPTOP));
+            program.says(drawing).await;
+            // It is read when the program is gone.
+            sleep(s(2)).await;
+            assert_eq!((signs(&t), t.stage().as_str()), (None, "none"), "{is_over}");
+        }
+        sleep(s(4000)).await;
+        // Nobody has seen a picture: it only asked, or the program ended before.
+        number += 1;
+        t.is_asked(number).await;
+        t.reads(number).await;
+        assert_eq!(signs(&t), None);
+        t.screen.answer(LAPTOP, number, &Answer::No).expect("a question");
+        assert_eq!(signs(&t), None);
+        sleep(s(61)).await;
+        for says in [r#"{"say":"ended","why":"locked"}"#, r#"{"say":"ended","why":"nothing_to_show"}"#] {
+            number += 1;
+            let mut program = t.is_seen(number).await;
+            program.says(r#"{"say":"desktop","asks":true}"#).await;
+            program.says(says).await;
+            assert_eq!(t.screen.status().sign, None);
+            sleep(s(2)).await;
+            assert_eq!(signs(&t), None);
+        }
+    }
+}
+
+on_the_clock! {
+    async fn in_the_five_seconds_all_else_goes_on(t) {
+        let signs = |t: &Table| t.screen.seen_by().map(|it| it.device);
+        let sees = |t: &Table| {
+            let registry = t.registry.borrow();
+            registry.trust.get(LAPTOP).is_some_and(|d| d.always_sees.is_some())
+        };
+        /// One picture for `LAPTOP`, and it is over. The program is gone.
+        async fn a_picture(t: &mut Table, number: u64) {
+            let mut program = t.is_seen(number).await;
+            program.says(r#"{"say":"drawing"}"#).await;
+            t.looks(json!({ "do": "end", "number": number, "why": "closed" })).await;
+            sleep(s(2)).await;
+            assert_eq!(t.stage(), "none");
+        }
+        async fn a_picture_with_always(t: &mut Table, number: u64) {
+            t.is_asked(number).await;
+            let mut program = t.program();
+            program.names_its_key().await;
+            t.looks(json!({ "do": "key", "number": number, "port": 1740, "key": KEY })).await;
+            program.says(r#"{"say":"connected"}"#).await;
+            program.says(r#"{"say":"drawing"}"#).await;
+            t.looks(json!({ "do": "end", "number": number, "why": "closed" })).await;
+            sleep(s(2)).await;
+        }
+
+        // The same computer looks again: its name stands there all the time, also before that begins.
+        a_picture(&mut t, 1).await;
+        t.may_always(LAPTOP);
+        t.room.holds_after.set(s(1));
+        t.is_asked(2).await;
+        for _ in 0..200 {
+            assert_eq!(signs(&t).as_deref(), Some(LAPTOP));
+            sleep(ms(10)).await;
+        }
+        let mut program = t.program();
+        assert_eq!(t.screen.status().now.expect("a session").number, 2);
+        t.room.holds_after.set(ms(0));
+        // Without a picture this one leaves the older sign as it is.
+        t.looks(json!({ "do": "end", "number": 2, "why": "closed" })).await;
+        program.names_its_key().await;
+        sleep(s(2)).await;
+        assert_eq!((signs(&t), t.stage().as_str()), (None, "none"));
+
+        // Stopped then: "Always" is over, and the sign goes at once. Pressed twice it is no mistake.
+        a_picture_with_always(&mut t, 3).await;
+        assert!(sees(&t) && signs(&t).is_some());
+        let marks = t.screen.changes.subscribe();
+        let before = marks.borrow()[changes::SCREEN];
+        drop(t.screen.stop_device(OTHER));
+        assert!(signs(&t).is_some(), "that was another one");
+        drop(t.screen.stop_device(LAPTOP));
+        assert!(!sees(&t) && signs(&t).is_none() && marks.borrow()[changes::SCREEN] > before);
+        assert!(t.screen.stop_device(LAPTOP).is_none());
+        t.sent();
+        t.is_asked(4).await;
+        assert_eq!(t.sent(), [r#"no "stopped" 60"#]);
+        sleep(s(4000)).await;
+
+        // This computer looks itself: the sign does not go for that.
+        a_picture(&mut t, 5).await;
+        t.screen.ask(LAPTOP, view()).expect("asks");
+        assert_eq!(signs(&t).as_deref(), Some(LAPTOP));
+        let own = t.screen.status().now.expect("a session").number;
+        t.screen.close(LAPTOP, own);
+    }
+}
+
+on_the_clock! {
+    async fn another_computer_waits_until_the_sign_is_over(t) {
+        let drawing = r#"{"say":"drawing"}"#;
+        let asks = |number| json!({ "do": "ask", "number": number, "version": 1 });
+        let mut program = t.is_seen(1).await;
+        program.says(drawing).await;
+        t.looks(json!({ "do": "end", "number": 1, "why": "closed" })).await;
+        sleep(s(2)).await;
+        assert_eq!(t.stage(), "none");
+        t.comes(OTHER, &[TYPE_SCREEN_LOOK, TYPE_SCREEN_SHOW]);
+        let calls = t.room.calls.get();
+        // Whether it would be a question or not.
+        for (number, always) in [(1, false), (2, true)] {
+            drop(t.registry.borrow_mut().trust.set_always(OTHER, always));
+            t.gets(OTHER, TYPE_SCREEN_LOOK, asks(number)).await;
+            assert_eq!((t.sent(), t.stage().as_str()), (vec![r#"no "busy""#.to_owned()], "none"));
+        }
+        assert_eq!(t.room.calls.get(), calls, "nobody is asked");
+        let sign = t.screen.seen_by().expect("a sign");
+        assert_eq!(sign.device, LAPTOP);
+        sleep(ms(3100)).await;
+        assert!(t.screen.seen_by().is_none());
+        t.gets(OTHER, TYPE_SCREEN_LOOK, asks(3)).await;
+        assert_eq!(t.sent(), ["asking"]);
+        assert_eq!(t.screen.seen_by().expect("a sign").device, OTHER);
+    }
+}
+
+on_the_clock! {
+    async fn only_somebody_here_ends_the_sign_early(t) {
+        let drawing = r#"{"say":"drawing"}"#;
+        let signs = |t: &Table| t.screen.seen_by().and_then(|it| it.name);
+        // Each case has a table of its own.
+        drop(t);
+        // `is_late`: that there was a picture is read only when all is over.
+        for (is_here, is_late) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut t = Table::new();
+            let desk = crate::trust::TrustedDevice {
+                device_name: "Desk".to_owned(),
+                ..device(LAPTOP, &BOTH)
+            };
+            drop(t.registry.borrow_mut().trust.keep(desk));
+            sleep(ms(1)).await;
+            let mut program = t.is_seen(1).await;
+            if !is_late {
+                program.says(drawing).await;
+            }
+            if is_here {
+                // As the command `unpair` does.
+                let effect = vec![crate::pairing::PairEffect::RemoveTrust];
+                drop(t.registry.borrow_mut().apply_effects(LAPTOP, effect));
+                t.screen.forget_sign(LAPTOP);
+            } else {
+                t.gets(LAPTOP, "kdeconnect.pair", json!({ "pair": false })).await;
+            }
+            sleep(ms(1)).await;
+            assert!(t.registry.borrow().trust.get(LAPTOP).is_none(), "not paired any more");
+            if is_late {
+                program.says(drawing).await;
+            }
+            assert_eq!(t.why(), "unpaired");
+            // It comes back under another name.
+            t.comes(LAPTOP, &[TYPE_SCREEN_LOOK, TYPE_SCREEN_SHOW]);
+            assert_eq!(t.registry.borrow().shown_name(LAPTOP), Some("Laptop"));
+            assert_eq!(signs(&t).as_deref(), Some("Desk"), "until the program is gone");
+            sleep(s(2)).await;
+            let name = (!is_here).then_some("Desk");
+            assert_eq!((signs(&t).as_deref(), t.stage().as_str()), (name, "none"), "{is_late}");
+            if !is_late {
+                // "Stop" goes by the device, also now.
+                assert!(t.screen.stop_device(LAPTOP).is_none());
+                assert_eq!(signs(&t), None);
+            }
+            sleep(s(4000)).await;
+            assert_eq!(signs(&t), None);
+        }
+        // The desktop asked anew, and somebody said no to that: this look is over, and the one before keeps its time.
+        let mut t = Table::new();
+        sleep(ms(1)).await;
+        let mut program = t.is_seen(2).await;
+        program.says(drawing).await;
+        t.looks(json!({ "do": "end", "number": 2, "why": "closed" })).await;
+        sleep(s(2)).await;
+        let mut program = t.is_seen(3).await;
+        program.says(r#"{"say":"desktop","asks":true}"#).await;
+        program.says(r#"{"say":"ended","why":"permission"}"#).await;
+        assert_eq!(t.why(), "permission");
+        assert!(t.screen.status().sign.is_some());
+    }
+}
+
+on_the_clock! {
+    async fn turned_off_only_the_sign_ends_its_time(t) {
+        t.may_always(LAPTOP);
+        t.is_asked(1).await;
+        let mut program = t.program();
+        program.hears().await;
+        program.names_its_key().await;
+        t.looks(json!({ "do": "key", "number": 1, "port": 1740, "key": KEY })).await;
+        program.hears().await;
+        program.says(r#"{"say":"connected"}"#).await;
+        program.says(r#"{"say":"drawing"}"#).await;
+        {
+            let registry = &mut *t.registry.borrow_mut();
+            pause(registry, true);
+            registry.close_outdated_link(LAPTOP).expect("other lists");
+        }
+        sleep(ms(1)).await;
+        assert_eq!((t.why().as_str(), program.hears().await), ("paused", json!({ "do": "stop" })));
+        sleep(s(2)).await;
+        // No program runs that could take a picture, and none starts. The other one comes, and may ask nothing.
+        assert_eq!((t.stage().as_str(), t.screen.seen_by().is_some()), ("none", true));
+        t.comes(LAPTOP, &[TYPE_SCREEN_LOOK, TYPE_SCREEN_SHOW]);
+        t.is_asked(2).await;
+        assert_eq!((t.stage().as_str(), t.programs.borrow().len()), ("none", 0));
+        sleep(s(3)).await;
+        assert!(t.screen.seen_by().is_none());
+    }
+}
+
+on_the_clock! {
     async fn once_is_no_start_with_always(t) {
         for number in 1..=5 {
             let program = t.is_seen(number).await;
@@ -941,6 +1209,7 @@ on_the_clock! {
         for line in [r#"{"say":"connected"}"#, r#"{"say":"drawing"}"#] {
             program.says(line).await;
         }
+        assert!(t.screen.seen_by().is_none() && t.screen.status().sign.is_none());
         sleep(s(3600)).await;
         assert_eq!(t.stage(), "on");
         assert!(t.screen.seen_by().is_none(), "nobody sees this one");
@@ -1417,6 +1686,7 @@ on_the_clock! {
             let _ = timeout(s(1), program.says(line)).await;
             sleep(s(3)).await;
             assert_eq!((t.why().as_str(), t.stage().as_str()), ("broken", "none"), "{number}");
+            assert!(t.screen.seen_by().is_none(), "there was no picture");
             assert_eq!(t.sent(), ["asking", r#"no "broken""#]);
         }
     }

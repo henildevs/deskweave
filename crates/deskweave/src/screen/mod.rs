@@ -70,6 +70,8 @@ const AFTER_LOCK: Duration = Duration::from_secs(2);
 const A_START: Duration = Duration::from_secs(20);
 /// So much of it may be open when the next one begins. So three can begin at once.
 const OPEN_STARTS: Duration = Duration::from_secs(40);
+/// The sign stands at least so long, from the first picture on.
+const SIGN: Duration = Duration::from_secs(5);
 /// Both a key of P-256 with its frame and one for the curves of tomorrow fit.
 const MAX_KEY: usize = 200;
 /// The program for `Role::Show` or `Role::View` does not start.
@@ -148,6 +150,10 @@ struct Session {
     was_asked: bool,
     /// The time on the clock then.
     since: Option<String>,
+    /// Its name, from then on.
+    name: Option<String>,
+    /// Stopped or removed by somebody here: a late word of the program does not bring the sign back.
+    is_known: bool,
     view: Option<View>,
     /// The port and the key of the other program.
     other: Option<(u16, String)>,
@@ -167,6 +173,8 @@ struct Rest {
 struct State {
     now: Option<Session>,
     last: Option<ScreenEnd>,
+    /// Who has just seen this screen, and until when that is said. Apart from `now`, so that it can look again.
+    sign: Option<(ScreenNow, Instant)>,
     /// The number of our newest attempt.
     number: u64,
     /// The newest [`Session::own`].
@@ -255,6 +263,8 @@ impl Session {
             seen: false,
             was_asked: false,
             since: None,
+            name: None,
+            is_known: false,
             view: None,
             other: None,
             port: 0,
@@ -379,9 +389,13 @@ impl Screen {
         task::spawn(async move {
             let mut lock = None;
             loop {
-                let (limit, looks) = match &screen.state.borrow().now {
-                    Some(s) => (s.limit, !s.shows && s.stage != Stage::Ends),
-                    None => (None, false),
+                let (limit, looks) = {
+                    let state = screen.state.borrow();
+                    let now = state.now.as_ref();
+                    let sign = state.sign.as_ref().map(|(_, until)| *until);
+                    let limits = now.and_then(|s| s.limit).into_iter().chain(sign);
+                    let looks = now.is_some_and(|s| !s.shows && s.stage != Stage::Ends);
+                    (limits.min(), looks)
                 };
                 // Nobody sees the picture behind a lock.
                 lock = looks.then(|| lock.take().unwrap_or_else(|| screen.desk().locked()));
@@ -436,18 +450,19 @@ impl Screen {
             }
             .to_owned(),
             seen: s.seen,
+            name: s.name.clone(),
             since: s.since.clone(),
             leave_open: s.shows && !self.desk().icon_is_shown(),
         });
         let last = state.last.clone();
-        ScreenStatus { now, last }
+        let sign = state.sign.as_ref().map(|(sign, _)| sign.clone());
+        ScreenStatus { now, last, sign }
     }
 
-    /// Who sees this screen, and since when.
-    pub fn seen_by(&self) -> Option<(String, Option<String>)> {
-        let state = self.state.borrow();
-        let now = state.now.as_ref().filter(|s| s.seen)?;
-        Some((now.device.clone(), now.since.clone()))
+    /// Who sees this screen.
+    pub fn seen_by(&self) -> Option<ScreenNow> {
+        let status = self.status();
+        status.now.filter(|now| now.seen).or(status.sign)
     }
 
     fn send(&self, session: &Session, body: Value) -> bool {
@@ -600,6 +615,10 @@ impl Screen {
             self.end("busy", false);
             state = self.state.borrow_mut();
         }
+        // One place for the sign: the name that stands there keeps its time.
+        if (state.sign.as_ref()).is_some_and(|(sign, _)| sign.device != device) {
+            return no("busy", None);
+        }
         if let Some(again) = state.rests(device) {
             let why = state.rests.get(device).map_or("no", |rest| rest.why);
             return no(why, Some(again));
@@ -709,6 +728,8 @@ impl Screen {
                 return;
             };
             if role == Role::Show {
+                let registry = self.registry.borrow();
+                session.name = registry.shown_name(&session.device).map(str::to_owned);
                 (session.seen, session.since) = (true, clock::now());
             }
             session.go(Stage::Starts, Some(STARTS));
@@ -776,11 +797,31 @@ impl Screen {
     /// A word of the program of session `own`.
     fn on_media(self: &Rc<Self>, own: u64, message: FromMedia) {
         let mut state = self.state.borrow_mut();
-        // Also when the other computer has just ended it. Its own word holds nobody else up.
-        if matches!(&message, FromMedia::Ended { why } if why == "locked")
-            && (state.now.as_ref()).is_some_and(|s| s.own == own && s.shows)
-        {
-            state.locked = Some(Instant::now());
+        // Also when the other computer has just ended it.
+        match (&message, &state.now) {
+            // Its own word holds nobody else up.
+            (FromMedia::Ended { why }, Some(s)) if s.own == own && s.shows && why == "locked" => {
+                state.locked = Some(Instant::now());
+            }
+            (FromMedia::Drawing, Some(s))
+                if s.own == own
+                    && s.shows
+                    && !s.is_known
+                    && matches!(s.stage, Stage::On { .. } | Stage::Ends) =>
+            {
+                let sign = ScreenNow {
+                    number: s.number,
+                    device: s.device.clone(),
+                    shows: true,
+                    stage: "ends".to_owned(),
+                    seen: true,
+                    name: s.name.clone(),
+                    since: s.since.clone(),
+                    leave_open: false,
+                };
+                state.sign = Some((sign, Instant::now() + SIGN));
+            }
+            _ => {}
         }
         let session = state.now.as_mut();
         let Some(session) = session.filter(|s| s.own == own && s.stage != Stage::Ends) else {
@@ -870,7 +911,11 @@ impl Screen {
     }
 
     fn on_limit(&self) {
-        let state = self.state.borrow();
+        let mut state = self.state.borrow_mut();
+        let is_over = |(_, until): &mut (ScreenNow, Instant)| *until <= Instant::now();
+        if state.sign.take_if(is_over).is_some() {
+            self.changed();
+        }
         // It may be another session than the one that was waited for.
         let now = state.now.as_ref();
         let now = now.filter(|s| s.limit.is_some_and(|limit| limit <= Instant::now()));
@@ -928,6 +973,9 @@ impl Screen {
     fn not_now(&self, device: &str, why: &str) -> Option<Saving> {
         let saving = self.registry.borrow_mut().trust.set_always(device, false);
         self.changes.mark(changes::DEVICES);
+        if why == "stopped" {
+            self.forget_sign(device);
+        }
         let mut state = self.state.borrow_mut();
         let now = state.now.as_ref();
         let now = now.filter(|s| s.shows && s.device == device && s.stage != Stage::Ends);
@@ -946,6 +994,21 @@ impl Screen {
             }
         }
         saving
+    }
+
+    /// Only for what somebody does here: "Stop", or `device` is removed. Nothing that comes from the network ends the sign early.
+    pub fn forget_sign(&self, device: &str) {
+        let state = &mut *self.state.borrow_mut();
+        if let Some(now) = state.now.as_mut().filter(|s| s.device == device) {
+            now.is_known = true;
+        }
+        if state
+            .sign
+            .take_if(|(sign, _)| sign.device == device)
+            .is_some()
+        {
+            self.changed();
+        }
     }
 
     /// The one way in which a session ends. `tell`: the other computer does not know it yet.

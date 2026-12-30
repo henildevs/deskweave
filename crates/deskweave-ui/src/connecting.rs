@@ -574,7 +574,17 @@ impl Desk {
         };
         Walk {
             system: System::here(),
-            other: sees.map_or_else(|| going.other.clone(), |sight| other(&sight.device)),
+            other: sees.map_or_else(
+                || going.other.clone(),
+                |sight| {
+                    let known = other(&sight.device);
+                    let name = Some(sight.name).filter(|name| !name.is_empty());
+                    Other {
+                        name: name.unwrap_or(known.name),
+                        ..known
+                    }
+                },
+            ),
             more: known.devices.iter().any(|d| d.id != *id),
             taken: answers::taken_there(&self.all, id),
             late: self.turned.elapsed() >= time,
@@ -1524,6 +1534,18 @@ mod tests {
             assert!(page_of(&desk) == Step::Open && desk.held.len() == 1);
         } else {
             panic!("the screen is seen");
+        }
+        for id in ["c", "gone"] {
+            let mut desk = types();
+            desk.all["screen"] = json!({ "now": null, "last": null, "sign": { "number": 7, "device": id, "stage": "ends",
+                "name": "Desk", "shows": true, "seen": true, "leaveOpen": false } });
+            desk.follow();
+            assert!(page_of(&desk) == Step::Seen);
+            assert_eq!(desk.walk(&desk.known()).other.name, "Desk", "{id}");
+            assert_eq!(
+                shown(&desk).title.replace(['\u{2068}', '\u{2069}'], ""),
+                "Desk sees this screen"
+            );
         }
         let mut desk = types();
         desk.lose(Away::Stopped);

@@ -131,10 +131,10 @@ fn view(app: &AppState) -> Option<icon::View> {
     #[cfg(feature = "screen")]
     {
         let seen_by = app.screen.seen_by();
-        view.seen_by = seen_by.map(|(device, since)| icon::Looker {
-            name: name(&device),
-            device,
-            since,
+        view.seen_by = seen_by.map(|it| icon::Looker {
+            name: it.name.unwrap_or_default(),
+            device: it.device,
+            since: it.since,
         });
     }
     #[cfg(feature = "files")]
@@ -278,6 +278,8 @@ fn pressed(app: &Rc<AppState>, shutdown: &Notify, press: icon::Press) {
         icon::Press::StopShowing(number) => {
             let registry = app.link_ctx.registry.borrow();
             let devices = registry.trust.iter().map(|d| d.device_id.clone());
+            // It may not be paired any more.
+            let devices = devices.chain(app.screen.seen_by().map(|it| it.device));
             let devices: Vec<_> = devices
                 .filter(|id| icon::stop_showing(id) == number)
                 .collect();

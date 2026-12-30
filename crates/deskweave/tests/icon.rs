@@ -2077,4 +2077,38 @@ fn the_menu_says_who_sees_this_screen_and_stops_it() {
     panel.event(stop, "clicked");
     asks(&peer, 2);
     hears(&peer, "no stopped");
+
+    // Who ends the pair itself is still named, and "Stop" is for it, too. Removed here it goes at once.
+    for (letter, is_here) in [("e", false), ("f", true)] {
+        let id = letter.repeat(32);
+        let peer = RawLinkPeer::connect_and_pair(&daemon, &id, "Third");
+        asks(&peer, 1);
+        answers(&daemon, &id, 1, "once");
+        is_seen(&daemon, &peer, 1);
+        wait_until("a picture", || status(&daemon)["sign"].is_object());
+        let begun = Instant::now();
+        let stop = panel.wait_for_item("Stop showing it");
+        if is_here {
+            assert!(daemon.run_cli(&["unpair", &id]).status.success());
+        } else {
+            peer.send(&Packet::pair_reject());
+            wait_until("its end", || status(&daemon)["now"].is_null());
+            drop(peer);
+            wait_until("it is in no list", || daemon.find_device(&id).is_none());
+            assert_eq!(status(&daemon)["sign"]["name"], "Third");
+            // The menu has been drawn anew by then.
+            thread::sleep(Duration::from_millis(500));
+            assert!(
+                panel
+                    .labels()
+                    .contains(&"Third sees this screen".to_owned())
+            );
+            panel.event(stop, "clicked");
+        }
+        wait_until("no sign", || status(&daemon)["sign"].is_null());
+        assert!(
+            begun.elapsed() < Duration::from_millis(4900),
+            "not by itself"
+        );
+    }
 }

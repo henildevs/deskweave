@@ -115,6 +115,8 @@ pub struct Sight {
     /// It sees this screen. Else this computer looks at that one.
     pub shows: bool,
     pub stage: Stage,
+    /// Its name when somebody here said yes. Empty: it is not known.
+    pub name: String,
     /// The time on the clock when somebody here said yes. Empty: it is not known.
     pub since: String,
     /// No icon says that this screen is seen, so the app has to stay.
@@ -615,6 +617,7 @@ impl Known {
         };
         // Who is not in the list any more is still said.
         let name = self.device(&it.device).map_or("", |device| &device.name);
+        let name = if it.name.is_empty() { name } else { &it.name };
         let (title, text, button) = match (it.shows, it.stage) {
             // The question stands over everything.
             (true, Stage::Asks | Stage::Begins) => return Problem::default(),

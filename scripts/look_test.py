@@ -264,9 +264,15 @@ def look(answer, rectangle, sign, stop, lock, hide=None):
         check("the whole fence is around all three", [of.has_both(path) for of, path in ends] == [True] * 3)
         both.is_the_line_elsewhere()
 
-    def closes():
+    def closes(is_short=False):
         both.b.screen(do="close", id=both.at_view, number=both.b.screen()["now"]["number"])
+        ours = lambda: both.a.screen().get("sign")
+        if is_short:
+            is_there = comes(lambda: both.a.stage() == "closed", 3) and (ours() or {}).get("device") == both.at_shown
+            check("our own sign stays for a moment", is_there, both.a.screen())
         both.over("closed", sign)
+        if is_short:
+            check("and goes by itself", comes(lambda: not ours(), 6))
 
     def again():
         """The service is killed, and comes back."""
@@ -278,7 +284,7 @@ def look(answer, rectangle, sign, stop, lock, hide=None):
         wait("link", both.linked)
 
     begins("once", True)
-    closes()
+    closes(is_short=True)
     check('"Once" leaves nothing', both.token() is None)
     if lock:
         # The question goes with it: nobody can say yes to it after that.
