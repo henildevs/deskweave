@@ -260,6 +260,37 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "stands-taken-1",
+        &[
+            ("Above", ""),
+            ("Left", "Walk side 0"),
+            ("Home PC", ""),
+            ("MacBook", ""),
+            ("Below", "Walk side 3"),
+        ],
+    ),
+    (
+        "stands-taken-2",
+        &[
+            ("Above", "Walk side 2"),
+            ("Left", ""),
+            ("Home PC", ""),
+            ("MacBook", ""),
+            ("Below", ""),
+        ],
+    ),
+    (
+        "stands-none",
+        &[
+            ("Above", ""),
+            ("Left", ""),
+            ("Home PC", ""),
+            ("MacBook", ""),
+            ("Below", ""),
+            ("Go on", "Walk without"),
+        ],
+    ),
+    (
         "linux-gnome",
         &[("Go on", "Walk system"), ("Back", "Walk back")],
     ),
@@ -386,7 +417,6 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ("unheard", &[("Close", "Walk done")]),
     ("unfinished", &[("Choose again", "Walk change")]),
     ("seen", &[("Stop it", "Walk unseen"), ("Back", "Walk back")]),
-    ("stands-more-waits", &[]),
     ("desk-1", &[("Yes", "Login yes"), ("No", "Login no")]),
     ("desk-nothing", &[("Choose", "Open mac")]),
     ("desk-waits", &[("Go on", "Allow mac")]),
@@ -1010,6 +1040,46 @@ fn a_held_key_does_one_thing() {
         c.send(WindowEvent::KeyPressed { text: key.into() });
         goes_on(&c, key, "share-2");
         assert_eq!(c.heard.take(), ["Walk thing control"], "{key:?}");
+    }
+}
+
+/// A side that is taken on the other computer is grey, its word too. And nothing moves when the page begins to say so.
+#[test]
+fn a_side_that_is_taken_there_is_grey_and_nothing_moves() {
+    // In the last one there is so little room that the picture gets smaller for a line more.
+    let sizes = SIZES.iter().copied().chain([(380, 380)]);
+    for theme in [Theme::Light, Theme::Dark] {
+        for size in sizes.clone() {
+            let [free, taken] = [vec![], vec![Place::Above]].map(|taken| {
+                let (mut known, page) = made_up::situation("stands-more-2").expect("a page");
+                known.walk.taken = taken;
+                open_this("stands-more-2", &known, &page, theme, size)
+            });
+            let stands = |c: &Case| {
+                let titles = c.any("Heading").iter().map(Rect::of).collect::<Vec<_>>();
+                (c.buttons(), titles)
+            };
+            assert_eq!(stands(&free), stands(&taken), "{}", taken.what);
+
+            let picture = taken.draw();
+            let light = |x: f32, y: f32| picture.at(x, y).map(u32::from).iter().sum::<u32>();
+            let looks = |name: &str| {
+                let sides = taken.buttons();
+                let (_, r) = sides.iter().find(|(it, _)| it == name).expect("a side");
+                let across = (r.x as u32 + 4)..(r.right as u32 - 4);
+                let word = across.flat_map(|x| {
+                    let down = (r.y as u32 + 4)..(r.bottom as u32 - 4);
+                    down.map(move |y| light(x as f32, y as f32))
+                });
+                (light(r.x + 5.0, r.middle().y), word.max().expect("a word"))
+            };
+            let (grey, free) = (looks("Above"), looks("Below"));
+            assert!(
+                grey.0 < free.0 && grey.1 < free.1,
+                "{}: {grey:?} {free:?}",
+                taken.what
+            );
+        }
     }
 }
 

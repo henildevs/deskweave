@@ -1143,7 +1143,8 @@ async fn answer(
     request.try_into().expect("a path")
 }
 
-/// One of three: "a" and "b" are connected, and then "c" comes, twice. Only "a" knows which side is taken.
+/// One of three: "a" and "b" are connected, and then "c" comes, twice. The side of
+/// "a" where "b" stands is taken for "c", too.
 #[test]
 #[ignore = "started by three_computers"]
 fn of_three() {
@@ -1207,7 +1208,7 @@ fn has_others() {
     let b = stands(Place::Right).expect("it is there").id;
     for (round, side, place) in [
         ("1", "side 0", Place::Left),
-        ("2", "side 2", Place::Above),
+        ("2", "", Place::Above),
         ("3", "side 3", Place::Below),
     ] {
         if round != "1" {
@@ -1216,36 +1217,29 @@ fn has_others() {
         press(Act::Add, "");
         tell(&format!("open {round}"), "");
         connects(&format!("a and c {round}"), round != "2");
-        until("the side is asked here", |d| {
-            step(d) == Some(Step::Stands) && asks_here(d)
-        });
-        wait_for(&format!("c waits {round}"));
-        if round == "3" {
-            // "c" has taken it over, and chosen the side where "b" stands. What is chosen here now counts there, too.
-            until("they do not agree", differs);
-            go("stands");
-            until("the side is asked here again", asks_here);
+        if round == "2" {
+            until("the side is asked there", |d| {
+                step(d) == Some(Step::Stands) && !asks_here(d)
+            });
+        } else {
+            until("the side is asked here", |d| {
+                step(d) == Some(Step::Stands) && asks_here(d)
+            });
+            // In the third round "c" has chosen the side where "b" stands. What is chosen here now counts there, too.
+            wait_for(&format!("c waits {round}"));
+            is_free(["side 2", "side 0", "side 3"]);
+            go(side);
+            go("side");
         }
-        let free = look(|d| {
-            let tiles = page(d).tiles.into_iter();
-            Vec::from_iter(
-                tiles
-                    .map(|it| it.word.to_string())
-                    .filter(|it| !it.is_empty()),
-            )
-        });
-        assert_eq!(
-            free,
-            ["side 2", "side 0", "side 3"],
-            "\"b\" stands on the right"
-        );
-        go(side);
-        go("side");
         until("the mouse can be tried", |d| {
             step(d) == Some(Step::Go) && !differs(d)
         });
         wait_for(&format!("c stands {round}"));
-        ends();
+        // Whoever is asked ends it.
+        match round {
+            "2" => is_over(),
+            _ => ends(),
+        }
         assert_eq!(stands(Place::Right).expect("it stays").id, b);
         // A place is kept for whoever comes back, and then nobody is asked for it.
         let c = stands(place).expect("it is there").id;
@@ -1258,6 +1252,14 @@ fn has_others() {
         press(Act::Map, "");
     }
     tell("all is done", "");
+}
+
+/// All sides that can be pressed on this page.
+fn is_free(sides: [&'static str; 3]) {
+    until("which sides are free", move |d| {
+        let tiles = page(d).tiles.into_iter().map(|it| it.word);
+        tiles.filter(|word| !word.is_empty()).eq(sides)
+    });
 }
 
 fn stays() {
@@ -1280,27 +1282,39 @@ fn comes() {
             tell(&format!("open {round} there"), "");
         }
         connects(&format!("a and c {round}"), round == "2");
-        until("the side is asked there", |d| {
-            step(d) == Some(Step::Stands) && !asks_here(d)
-        });
-        press(Act::Walk, "side 1");
-        sleep(Duration::from_secs(1));
-        assert!(look(|d| {
-            step(d) == Some(Step::Stands)
-                && !asks_here(d)
-                && d.it().is_some_and(|it| it.place == Place::Nowhere)
-        }));
-        if round == "3" {
-            go("take");
-            go("side 0");
+        if round == "2" {
+            until("the side is asked here", |d| {
+                step(d) == Some(Step::Stands) && asks_here(d)
+            });
+            // On the right of "a" stands "b".
+            is_free(["side 2", "side 1", "side 3"]);
+            go("side 3");
             go("side");
+        } else {
+            until("the side is asked there", |d| {
+                step(d) == Some(Step::Stands) && !asks_here(d)
+            });
+            press(Act::Walk, "side 1");
+            sleep(Duration::from_secs(1));
+            assert!(look(|d| {
+                step(d) == Some(Step::Stands)
+                    && !asks_here(d)
+                    && d.it().is_some_and(|it| it.place == Place::Nowhere)
+            }));
+            if round == "3" {
+                let a = look(|d| d.it().expect("it is there").id);
+                assert!(cli(&["kvm", "place", &a, "left"]));
+            }
+            tell(&format!("c waits {round}"), "");
         }
-        tell(&format!("c waits {round}"), "");
         until("it stands", move |d| {
             step(d) == Some(Step::Go) && d.it().is_some_and(|it| it.place == place)
         });
         tell(&format!("c stands {round}"), "");
-        is_over();
+        match round {
+            "2" => ends(),
+            _ => is_over(),
+        }
         until("it stands nowhere", |d| {
             d.it().is_some_and(|it| it.place == Place::Nowhere)
         });

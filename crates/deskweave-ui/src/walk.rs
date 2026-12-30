@@ -87,8 +87,8 @@ pub struct Walk {
     pub other: Other,
     /// Another computer is connected already: there is a desk to go back to.
     pub more: bool,
-    /// The question came from here to the other one.
-    pub moved: bool,
+    /// Beside the other one a third computer stands there, seen from here.
+    pub taken: Vec<Place>,
     /// It takes longer than it should.
     pub late: bool,
     /// Those that show a number, or wait for one.
@@ -449,14 +449,8 @@ fn stands(known: &Known) -> Scene {
     let walk = &known.walk;
     let other = &walk.other.name;
     if !walk.asks_here {
-        return match walk.moved {
-            // Only there the sides that are taken are known.
-            true => meanwhile(walk, w::go_on_at(other), w::ASKS_THERE.into()),
-            false => {
-                let here = vec![press(w::CHOOSE_HERE, "take")];
-                say(w::CONNECTED, w::choose_side_there(other), here)
-            }
-        };
+        let here = vec![press(w::CHOOSE_HERE, "take")];
+        return say(w::CONNECTED, w::choose_side_there(other), here);
     }
     let is_there = |place| {
         let mut others = known.devices.iter().filter(|d| d.id != walk.other.id);
@@ -472,15 +466,16 @@ fn stands(known: &Known) -> Scene {
     for i in [2, 0, 1, 3] {
         let place = &PLACES[i];
         let taken = is_there(*place);
-        let chosen = taken.is_none() && walk.side == *place;
+        let is_free = taken.is_none() && !walk.taken.contains(place);
+        let chosen = is_free && walk.side == *place;
         let (name, tone) = match taken {
             Some(device) => (w::shown(&device.name), device.tone),
             None if chosen => (w::shown(other), walk.other.tone),
             None => (w::SIDES[i].into(), Tone::None),
         };
-        let word = match taken {
-            Some(_) => String::new(),
-            None => format!("side {i}"),
+        let word = match is_free {
+            true => format!("side {i}"),
+            false => String::new(),
         };
         tiles.push(Tile {
             place: *place,
@@ -490,12 +485,21 @@ fn stands(known: &Known) -> Scene {
             word: word.into(),
         });
     }
-    let is_full = tiles[1..].iter().all(|t| t.word.is_empty());
+    let grey = |t: &&Tile| t.word.is_empty() && t.tone == Tone::None;
+    let grey = tiles[1..].iter().filter(grey).count();
+    let text = match grey {
+        0 => String::new(),
+        _ => w::taken_there(grey, other),
+    };
     let go_on = |of| vec![main(w::GO_ON, of)];
-    let scene = match (is_full, walk.side) {
-        (true, _) => say(w::ALL_TAKEN, w::MAKE_ROOM, go_on("without")),
-        (_, Place::Nowhere) => say(w::where_stands(other), "", vec![]),
-        _ => say(w::where_stands(other), "", go_on("side")),
+    let scene = if tiles[1..].iter().any(|t| t.chosen) {
+        say(w::where_stands(other), text, go_on("side"))
+    } else if tiles[1..].iter().any(|t| !t.word.is_empty()) {
+        say(w::where_stands(other), text, vec![])
+    } else if grey == 0 {
+        say(w::ALL_TAKEN, w::MAKE_ROOM, go_on("without"))
+    } else {
+        say(w::NONE_FREE, w::make_room(other), go_on("without"))
     };
     Scene { tiles, ..scene }
 }

@@ -59,8 +59,6 @@ pub(super) struct Going {
     told: &'static str,
     /// The mouse has gone over, and to this computer.
     is_over: bool,
-    /// This computer has asked for the side once in this setup. So the question moves by itself only once.
-    has_asked: bool,
     came: bool,
     /// Nothing is left to do.
     is_done: bool,
@@ -379,12 +377,6 @@ impl Desk {
             if is_page("share") || is_page("place") {
                 (self.going.is_over, self.going.is_done) = (false, false);
             }
-            // Only who has the others already knows which sides are taken.
-            if is_page("place") && !self.going.has_asked && self.has_more(id) {
-                self.going.has_asked = true;
-                self.setup(json!({ "do": "take" }));
-                return None;
-            }
             return Some(match setup["page"].as_str() {
                 Some("system") => here.or(there).map_or(Step::Desktop, system),
                 Some("place") => Step::Stands,
@@ -393,7 +385,6 @@ impl Desk {
                 _ => Step::Share,
             });
         }
-        self.going.has_asked |= is_page("place");
         if is_page("share") && !self.going.has_chosen {
             return Some(Step::Share);
         }
@@ -411,7 +402,13 @@ impl Desk {
         if here == Some(Asks::Accessibility) {
             return Some(Step::Allow);
         }
-        let is_known = answers::place(&self.all, id) != Place::Nowhere;
+        // A side that is taken over there is none, also if it was chosen before that was heard.
+        let taken = answers::taken_there(&self.all, id);
+        let is_free = |place| place != Place::Nowhere && !taken.contains(&place);
+        if !is_free(self.going.side) {
+            self.going.side = Place::Nowhere;
+        }
+        let is_known = is_free(answers::place(&self.all, id));
         if self.going.asks_side || !is_known && !has("locked", "place") {
             return Some(Step::Stands);
         }
@@ -424,11 +421,6 @@ impl Desk {
         } else {
             Step::Back
         })
-    }
-
-    /// Another one than this is connected with this computer.
-    fn has_more(&self, id: &str) -> bool {
-        entries(&self.all).any(|d| d["paired"] == true && d["id"] != id)
     }
 
     /// The mouse goes over, and back.
@@ -574,7 +566,7 @@ impl Desk {
             system: System::here(),
             other: sees.map_or_else(|| going.other.clone(), |sight| other(&sight.device)),
             more: known.devices.iter().any(|d| d.id != *id),
-            moved: going.has_asked,
+            taken: answers::taken_there(&self.all, id),
             late: self.turned.elapsed() >= time,
             many: going.many.iter().take(MOST).map(marked).collect(),
             number: Number {
@@ -2034,46 +2026,84 @@ mod tests {
         says(devices, json!(null), json!([mac, set_up(more)]));
     }
 
+    /// Whoever is asked for the side sees which ones are taken on both. So the question stays where it is.
     #[test]
-    fn who_has_the_others_is_asked_for_the_side() {
+    fn a_side_that_is_taken_on_the_other_one_is_grey() {
         let place = |mine| json!({ "asks_here": mine, "page": "place", "on": ["control"] });
         let mut desk = desk(Step::Open, json!({}));
         one_more(&mut desk, place(false));
-        let take = |id| json!(["setup", { "do": "take", "id": id }]);
-        assert_eq!(sent(&mut desk), [take("b")]);
-        one_more(&mut desk, place(true));
-        let scene = shown(&desk);
-        let free = scene.tiles.iter().filter(|it| !it.word.is_empty());
-        assert_eq!(
-            free.map(|it| &*it.name).collect::<Vec<_>>(),
-            ["Above", "Left", "Below"]
-        );
-        // The other one took it back: it does not go to and fro.
-        sent(&mut desk);
-        one_more(&mut desk, place(false));
-        assert!(sent(&mut desk).is_empty());
-        assert_eq!(shown(&desk).title, w::walk::go_on_at("Laptop"));
-
-        // What to share was asked here first, and then the other one took that by hand.
-        let mut desk = self::desk(Step::Open, json!({}));
-        for mine in [true, false] {
-            one_more(&mut desk, json!({ "asks_here": mine, "page": "share" }));
-            assert!(sent(&mut desk).is_empty());
-        }
-        one_more(&mut desk, place(false));
-        assert_eq!(sent(&mut desk), [take("b")]);
-
-        // Both have others, also after "Choose here" on the other one: it leaves here once and is never taken back.
-        let mut desk = self::desk(Step::Open, json!({}));
-        one_more(&mut desk, place(true));
-        sent(&mut desk);
-        one_more(&mut desk, place(false));
-        assert!(sent(&mut desk).is_empty());
-
-        // The first two are asked where the number was typed.
-        let mut desk = after_the_number(place(false));
         assert!(sent(&mut desk).is_empty());
         assert_eq!(shown(&desk).title, w::walk::CONNECTED);
+        press(&mut desk, "take");
+        assert_eq!(
+            sent(&mut desk),
+            [json!(["setup", { "do": "take", "id": "b" }])]
+        );
+
+        // The MacBook stands on the right here.
+        let mut desk = self::desk(Step::Open, json!({}));
+        let hears = |desk: &mut Desk, taken: &[&str]| {
+            let mut kvm = desk.all["kvm"].clone();
+            kvm["neighbours"] = json!({ "right": "m" });
+            kvm["takenThere"] = json!({ "b": taken, "m": ["left"] });
+            desk.all["kvm"] = kvm;
+            let mac = json!({ "id": "m", "name": "MacBook", "type": "laptop", "paired": true, "connected": true });
+            says(desk, json!(null), json!([mac, set_up(place(true))]));
+        };
+        let can_press = |desk: &Desk| {
+            let mut tiles = shown(desk).tiles;
+            tiles.retain(|tile| !tile.word.is_empty());
+            tiles.into_iter().map(|tile| tile.name).collect::<Vec<_>>()
+        };
+        for (edge, left) in [
+            ("left", ["Above", "Below"].as_slice()),
+            ("top", &["Left", "Below"]),
+            ("bottom", &["Above", "Left"]),
+            // There stands the MacBook, so its name is shown.
+            ("right", &["Above", "Left", "Below"]),
+        ] {
+            hears(&mut desk, &[edge]);
+            assert_eq!(can_press(&desk), left, "{edge}");
+            let text = match edge {
+                "right" => String::new(),
+                _ => w::walk::taken_there(1, "Laptop"),
+            };
+            assert_eq!(shown(&desk).text, text, "{edge}");
+            assert_eq!(shown(&desk).title, w::walk::where_stands("Laptop"));
+        }
+        hears(&mut desk, &["bottom"]);
+        press(&mut desk, "side 0");
+        assert!(shown(&desk).tiles.iter().any(|tile| tile.chosen));
+        assert_eq!(
+            shown(&desk).text,
+            w::walk::taken_there(1, "Laptop"),
+            "all the time"
+        );
+
+        // It is taken in the moment in which somebody chooses it.
+        hears(&mut desk, &[]);
+        sent(&mut desk);
+        press(&mut desk, "side 0");
+        assert!(shown(&desk).tiles.iter().any(|tile| tile.chosen));
+        hears(&mut desk, &["left"]);
+        assert!(!shown(&desk).tiles.iter().any(|tile| tile.chosen));
+        assert!(shown(&desk).presses.is_empty());
+        press(&mut desk, "side");
+        assert!(sent(&mut desk).is_empty(), "nothing is chosen");
+        hears(&mut desk, &[]);
+        assert!(!shown(&desk).tiles.iter().any(|tile| tile.chosen));
+
+        // Nor does one count that was told already.
+        desk.all["kvm"]["neighbours"]["left"] = json!("b");
+        desk.all["kvm"]["takenThere"]["b"] = json!(["left"]);
+        let all = desk.all["devices"]["devices"].clone();
+        says(&mut desk, json!(null), all);
+        assert_eq!(page_of(&desk), Step::Stands);
+
+        hears(&mut desk, &["left", "top", "bottom"]);
+        let scene = shown(&desk);
+        assert_eq!(scene.title, w::walk::NONE_FREE);
+        assert_eq!(scene.presses[0].of, "without");
     }
 
     #[test]

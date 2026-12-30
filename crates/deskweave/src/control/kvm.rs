@@ -98,6 +98,7 @@ pub async fn kvm_command(req: &ipc::Request, app: &AppState) -> Result<Value, Re
     status["ready"] = json!(ready(app));
     let asks = crate::kvm::desktop_asks();
     status["told"] = app.link_ctx.registry.borrow().told(asks);
+    status["takenThere"] = app.link_ctx.registry.borrow().taken_there();
     // The app says so before it turns something on.
     status["asks"] = json!(asks);
     Ok(with_warning(status, warning))
