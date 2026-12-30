@@ -18,7 +18,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use common::peer::RawLinkPeer;
-use common::{DaemonGuard, DaemonOptions, wait_until};
+use common::{DaemonGuard, DaemonOptions, done, spawn, wait_until};
 use deskweave::kvm::receiver::Edge;
 use deskweave::kvm::wayland_held::{self, Home};
 use deskweave::packet::{self, Packet};
@@ -79,14 +79,14 @@ impl Screen {
             let display = format!(":{number}");
             let size = format!("{WIDTH}x{HEIGHT}x24");
             // It ends with the test, however that ends.
-            let mut server = Command::new("setpriv")
+            let mut server = Command::new("setpriv");
+            server
                 .args(["--pdeathsig", "KILL", "Xvfb"])
                 .args([&display, "-displayfd", "1", "-screen", "0", &size])
                 .args(["-noreset", "-nolisten", "tcp"])
                 .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-                .expect("start Xvfb");
+                .stderr(Stdio::null());
+            let mut server = spawn(&mut server);
             let mut line = String::new();
             let stdout = server.stdout.take().expect("stdout");
             let _ = BufReader::new(stdout).read_line(&mut line);
@@ -131,9 +131,7 @@ impl Screen {
 
     /// Lets the X server stand still, or go on.
     fn signal(&self, signal: &str) {
-        let server = self.server.id().to_string();
-        let sent = Command::new("kill").args([signal, &server]).status();
-        assert!(sent.expect("kill runs").success());
+        common::signal(self.server.id(), signal);
     }
 
     fn put_pointer(&self, x: i32, y: i32) {
@@ -226,7 +224,7 @@ impl Screen {
     fn layout(&self, layout: &[&str]) {
         let mut set = Command::new("setxkbmap");
         set.args(["-display", &self.display]).args(layout);
-        assert!(set.status().expect("setxkbmap").success());
+        done(&mut set);
     }
 
     /// The keys that were pressed in the window since the last call, each with whether Shift or AltGr was held.
@@ -1195,11 +1193,8 @@ fn a_real_lock_screen_gets_the_input() {
     let desk = Desk::with(vec![("DBUS_SESSION_BUS_ADDRESS", bus)]);
     let a = &desk.a;
     desk.drive();
-    let mut locker_program = Command::new("sh")
-        .args(["-c", &locker])
-        .env("DISPLAY", &a.display)
-        .spawn()
-        .expect("sh");
+    let mut sh = Command::new("sh");
+    let mut locker_program = spawn(sh.args(["-c", &locker]).env("DISPLAY", &a.display));
     // Somebody moves the mouse all the time. Some need seconds to start, and try again only after a while.
     let start = Instant::now();
     while desk.state() != "home" {
@@ -2697,7 +2692,7 @@ fn a_smaller_screen() {
         && xrandr --addmode screen m && xrandr --output screen --mode m";
     let mut sh = Command::new("sh");
     sh.args(["-c", resize]).env("DISPLAY", &desk.a.display);
-    assert!(sh.status().expect("xrandr").success());
+    done(&mut sh);
     sleep(ms(300));
     let size = desk
         .a

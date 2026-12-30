@@ -630,10 +630,22 @@ jobs:
           sudo cp "/$list" "$RUNNER_TEMP/all.db"
           sudo cp "$HOME/$list" "$RUNNER_TEMP/own.db"
           DESKWEAVE_TEST_PERMISSION=macos cargo test -p deskweave-media --lib --locked when_the_permission -- --nocapture
-          sudo cp "$RUNNER_TEMP/all.db" "/$list"
-          sudo cp "$RUNNER_TEMP/own.db" "$HOME/$list"
-          sudo killall tccd
-          sleep 2
+          for _ in 1 2 3 4 5; do
+            sudo cp "$RUNNER_TEMP/all.db" "/$list"
+            sudo cp "$RUNNER_TEMP/own.db" "$HOME/$list"
+            sudo killall tccd || echo "tccd did not run"
+            # A new program each time: a running one may keep an old answer. This asks no person.
+            if python3 -c 'import ctypes
+          ask = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics").CGPreflightScreenCaptureAccess
+          ask.restype = ctypes.c_bool
+          raise SystemExit(not ask())'; then
+              echo "macOS allows it again"
+              exit 0
+            fi
+            echo "macOS does not allow it yet"
+            sleep 2
+          done
+          exit 1
       # It locks this Mac, and nothing unlocks it again.
       - run: DESKWEAVE_TEST_LOCK=macos cargo test -p deskweave-media --test session --locked when_macos_locks -- --nocapture
       - name: Build what a release would have, for both kinds of Mac, and look at the size

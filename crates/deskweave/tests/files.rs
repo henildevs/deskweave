@@ -3163,11 +3163,8 @@ fn a_folder_arrives_complete_or_not_at_all() {
         #[cfg(target_os = "macos")]
         for deep in ["a_b/long", "a_b", ""] {
             let deep = path.join(deep);
-            let mark = Command::new("xattr")
-                .args(["-p", "com.apple.quarantine"])
-                .arg(&deep)
-                .output();
-            assert!(mark.expect("xattr").status.success());
+            let mark = ["-p", "com.apple.quarantine"];
+            common::done(Command::new("xattr").args(mark).arg(&deep));
         }
     }
 
