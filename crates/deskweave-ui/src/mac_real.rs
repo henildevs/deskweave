@@ -23,6 +23,7 @@ fn an_app_on_a_mac() {
     // Only on a computer that is thrown away afterwards: it writes to the list of macOS.
     if std::env::var_os("GITHUB_ACTIONS").is_some() {
         connects_where("deskweave-ui-asks", Allowed::AfterTheButton);
+        // The last one: what we write to the list before macOS has asked for the first time, it may take back.
         connects_where("deskweave-ui-by-itself", Allowed::WithoutIt);
     }
 }
@@ -96,7 +97,7 @@ extern "C" fn on_main(_: c_int) {
         let presses = std::env::var_os("NO_BUTTON").is_none();
         connects(|chosen| match (ids.split_once(' '), chosen) {
             (Some((app, _)), "share") if !presses => {
-                until("Weave has to be allowed", |d| {
+                until("ours has to be allowed", |d| {
                     step(d) == Some(Step::Allow) && !page(d).waits
                 });
                 allow(app);
@@ -112,7 +113,7 @@ extern "C" fn on_main(_: c_int) {
                 drop(app);
             }
             (Some((app, _)), "share") => {
-                until("Weave has to be allowed", |d| step(d) == Some(Step::Allow));
+                until("ours has to be allowed", |d| step(d) == Some(Step::Allow));
                 // Weave looks each second now. That is no question: macOS would note its own "no". Only here it can be
                 // seen, as nothing is noted any more while a question is open.
                 sleep(Duration::from_secs(3));
@@ -184,10 +185,13 @@ fn tells_there(mut what: Value) -> BufReader<UnixStream> {
     line
 }
 
+/// macOS writes to its list, too.
+const WAITS: &str = ".timeout 5000";
+
 /// Whether the app stands in the list of macOS.
 fn notes(app: &str) -> Option<()> {
     let row = format!("SELECT 1 FROM access WHERE client = '{app}'");
-    let rows = does("sudo", &["-n", "sqlite3", ALLOWED, &row]);
+    let rows = does("sudo", &["-n", "sqlite3", "-cmd", WAITS, ALLOWED, &row]);
     (!rows.is_empty()).then_some(())
 }
 
@@ -198,7 +202,7 @@ fn allow(app: &str) {
          indirect_object_identifier, flags) \
          VALUES ('kTCCServiceAccessibility', '{app}', 0, 2, 4, 1, 'UNUSED', 0)"
     );
-    does("sudo", &["-n", "sqlite3", ALLOWED, &row]);
+    does("sudo", &["-n", "sqlite3", "-cmd", WAITS, ALLOWED, &row]);
 }
 
 /// Returns what it writes.
