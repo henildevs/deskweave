@@ -34,6 +34,7 @@ JOBS = {
     "gnome": [""],
     "gnome-newest": [""],
     "sway-newest": [""],
+    "hyprland-newest": [""],
     "x11-lockers": [""],
     "interop": [""],
     "android": [""],
@@ -42,7 +43,7 @@ JOBS = {
     "windows-app": [""],
 }
 # They use what another job builds. A pull request has them only when their own scripts or the code for just these desktops have changed.
-NEWEST = {"gnome-newest": "gnome", "sway-newest": "linux-tests", "x11-lockers": "linux-tests"}
+NEWEST = {"gnome-newest": "gnome", "sway-newest": "linux-tests", "hyprland-newest": "linux-tests", "x11-lockers": "linux-tests"}
 ALL = set(JOBS) - set(NEWEST)
 WINDOWS = {"windows", "windows-tests", "windows-app"}
 SERVICE = ALL - {"mac-media"}  # what else changes there cannot break the program that films
@@ -73,7 +74,8 @@ RULES = [
     (r"scripts/interop-common\.sh$", {"interop", "android"}),
     (r"scripts/kde-(desktop|screen)-test\.(sh|py)$", {"gnome"}),  # this job tries KDE, too
     (r"scripts/(gnome-(desktop|screen)-test\.(sh|py)|(desktop|screen|look)_test\.py)$", {"gnome", "gnome-newest"}),
-    (r"scripts/fedora\.sh$", {"gnome", "gnome-newest", "sway-newest"}),
+    (r"scripts/fedora\.sh$", {"gnome", "gnome-newest", "sway-newest", "hyprland-newest"}),
+    (r"scripts/hyprland-tests\.sh$", {"hyprland-newest"}),
     (r"scripts/newest-desktops\.sh$", {"gnome-newest", "sway-newest"}),
     (r"scripts/x11-lockers\.sh$", {"x11-lockers"}),
     (r"scripts/budget\.ps1$", {"windows", "windows-app"}),
@@ -90,18 +92,18 @@ RULES = [
     (r"crates/deskweave/tests/(common/)?mac_\w+\.rs$", {"lint", "features", "macos-tests"}),
     # The tests of the window use this helper, too.
     (r"crates/deskweave/tests/common/put_program\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests", "app"} | WINDOWS),
-    (r"crates/deskweave/tests/(kvm|common)/sway\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests", "sway-newest"} | WINDOWS - {"windows-app"}),
+    (r"crates/deskweave/tests/(kvm|common)/sway\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests", "sway-newest", "hyprland-newest"} | WINDOWS - {"windows-app"}),
     (r"crates/deskweave/tests/.*\.rs$", {"lint", "features", "minimal", "linux-tests", "macos-tests"} | WINDOWS - {"windows-app"}),
     (r"crates/deskweave/src/(clipboard|kvm)/macos\.rs$", {"lint", "features", "macos-intel", "macos-tests"}),
     (r"crates/deskweave/src/kvm/(x11|wayland)\.rs$", SERVICE - {"macos-intel", "mac-image", "macos-tests"} - WINDOWS),
     (r"crates/deskweave-core/src/(dbus|portal)\.rs$", SERVICE - {"macos-intel", "mac-image", "macos-tests"} - WINDOWS | {"gnome-newest"}),
     (r"crates/deskweave/src/(clipboard/(x11|wayland)|notify/linux|icon)\.rs$", SERVICE - {"macos-intel", "mac-image", "macos-tests", "gnome"} - WINDOWS),
     (r"crates/deskweave-media/src/capture/x11", {"lint", "linux-tests", "minimal", "x11-lockers"}),
-    (r"crates/deskweave-media/src/capture/wayland", {"lint", "linux-tests", "minimal", "sway-newest"}),
+    (r"crates/deskweave-media/src/capture/wayland", {"lint", "linux-tests", "minimal", "sway-newest", "hyprland-newest"}),
     (r"crates/deskweave-media/src/capture/(portal|pipewire|pod|ring)", {"lint", "linux-tests", "minimal", "gnome", "gnome-newest"}),
     # What all of them share.
-    (r"crates/deskweave-media/src/capture/memory\.rs$", {"lint", "linux-tests", "minimal", "x11-lockers", "gnome", "gnome-newest", "sway-newest"}),
-    (r"crates/deskweave-media/src/capture\.rs$", {"lint", "linux-tests", "features", "minimal", "mac-media", "windows", "x11-lockers", "gnome", "gnome-newest", "sway-newest"}),
+    (r"crates/deskweave-media/src/capture/memory\.rs$", {"lint", "linux-tests", "minimal", "x11-lockers", "gnome", "gnome-newest", "sway-newest", "hyprland-newest"}),
+    (r"crates/deskweave-media/src/capture\.rs$", {"lint", "linux-tests", "features", "minimal", "mac-media", "windows", "x11-lockers", "gnome", "gnome-newest", "sway-newest", "hyprland-newest"}),
     (r"crates/deskweave-media/examples/capture\.rs$", {"lint", "linux-tests", "gnome", "gnome-newest"}),
     # `windows` looks at their format, too.
     (r"crates/deskweave-media/src/capture/windows", {"windows"}),
@@ -112,7 +114,7 @@ RULES = [
     (r"crates/deskweave/src/(bin/|login\.rs$)", SERVICE),
     # What else changes in the daemon cannot break the image: the full run after the merge tries it.
     # Only sway, labwc and their like use these. A newer one can behave otherwise than the one of `linux-tests`.
-    (r"crates/deskweave/src/kvm/(edge_strips|virtual_input|wire)\.rs$", SERVICE - {"mac-image"} | {"sway-newest"}),
+    (r"crates/deskweave/src/kvm/(edge_strips|virtual_input|wire)\.rs$", SERVICE - {"mac-image"} | {"sway-newest", "hyprland-newest"}),
     (r"crates/deskweave/src/kvm/(edge_portal|macos|mac_drag|wayland|x)", SERVICE - {"mac-image"} - WINDOWS),
     (r"crates/deskweave/src/kvm/", SERVICE - {"mac-image"}),
     # `look_test.py` tries it there with two real services.
@@ -204,7 +206,8 @@ def self_test():
         "scripts/interop-common.sh": {"interop", "android"},
         "scripts/gnome-desktop-test.sh": {"gnome", "gnome-newest"}, "scripts/gnome-desktop-test.py": {"gnome", "gnome-newest"},
         "scripts/kde-desktop-test.sh": {"gnome"}, "scripts/kde-desktop-test.py": {"gnome"}, "scripts/desktop_test.py": {"gnome", "gnome-newest"},
-        "scripts/fedora.sh": {"gnome", "gnome-newest", "linux-tests", "sway-newest"},
+        "scripts/fedora.sh": {"gnome", "gnome-newest", "linux-tests", "sway-newest", "hyprland-newest"},
+        "scripts/hyprland-tests.sh": {"linux-tests", "hyprland-newest"},
         "scripts/newest-desktops.sh": {"gnome", "gnome-newest", "linux-tests", "sway-newest"},
         "scripts/x11-lockers.sh": {"linux-tests", "x11-lockers"},
         "scripts/budget.ps1": {"windows", "windows-app"}, "scripts/windows-tests.ps1": {"windows-tests"},
@@ -214,9 +217,9 @@ def self_test():
         "crates/deskweave-ui/src/windows_shell.rs": {"windows-app"}, "packaging/windows.rs": WINDOWS, "packaging/windows.ico": WINDOWS,
         "crates/deskweave/src/kvm/wayland_held.rs": other_ends | {"gnome"}, "crates/deskweave/src/kvm/crossing.rs": SERVICE - {"mac-image"},
         "crates/deskweave/src/kvm/mac_core.rs": SERVICE - {"mac-image"}, "crates/deskweave/src/kvm/mac_drag.rs": other_ends | {"gnome"},
-        "crates/deskweave/src/kvm/edge_strips.rs": SERVICE - {"mac-image"} | {"sway-newest"}, "crates/deskweave/src/kvm/virtual_input.rs": SERVICE - {"mac-image"} | {"sway-newest"},
-        "crates/deskweave/src/kvm/wire.rs": SERVICE - {"mac-image"} | {"sway-newest"},
-        "crates/deskweave/tests/kvm/sway.rs": tests | {"windows", "windows-tests", "sway-newest"}, "crates/deskweave/tests/common/sway.rs": tests | {"windows", "windows-tests", "sway-newest"},
+        "crates/deskweave/src/kvm/edge_strips.rs": SERVICE - {"mac-image"} | {"sway-newest", "hyprland-newest"}, "crates/deskweave/src/kvm/virtual_input.rs": SERVICE - {"mac-image"} | {"sway-newest", "hyprland-newest"},
+        "crates/deskweave/src/kvm/wire.rs": SERVICE - {"mac-image"} | {"sway-newest", "hyprland-newest"},
+        "crates/deskweave/tests/kvm/sway.rs": tests | {"windows", "windows-tests", "sway-newest", "hyprland-newest"}, "crates/deskweave/tests/common/sway.rs": tests | {"windows", "windows-tests", "sway-newest", "hyprland-newest"},
         "crates/deskweave/src/kvm/windows_keys.rs": WINDOWS, "crates/deskweave/tests/kvm/windows.rs": {"windows", "windows-tests"},
         "crates/deskweave/src/files/mod.rs": SERVICE - {"mac-image", "gnome"}, "crates/deskweave/src/files/windows.rs": WINDOWS, "crates/deskweave/src/clipboard/mod.rs": SERVICE - {"mac-image", "gnome"},
         "crates/deskweave/src/clipboard/windows.rs": WINDOWS, "crates/deskweave/src/clipboard/dib.rs": WINDOWS | {"linux-tests"},
@@ -235,13 +238,13 @@ def self_test():
         "crates/deskweave/tests/mac_icon.rs": {"lint", "features", "macos-tests"}, "crates/deskweave/tests/common/mac_bar.rs": {"lint", "features", "macos-tests"},
         "crates/deskweave/src/icon.rs": on_linux | {"app"}, "crates/deskweave-core/src/dbus.rs": on_linux | {"app", "gnome", "gnome-newest"},
         "crates/deskweave-core/src/portal.rs": on_linux | {"app", "gnome", "gnome-newest"},
-        "crates/deskweave-media/src/capture.rs": {"lint", "linux-tests", "features", "minimal", "mac-media", "windows", "x11-lockers", "gnome", "gnome-newest", "sway-newest"},
-        "crates/deskweave-media/src/capture/memory.rs": {"lint", "linux-tests", "minimal", "x11-lockers", "gnome", "gnome-newest", "sway-newest"},
+        "crates/deskweave-media/src/capture.rs": {"lint", "linux-tests", "features", "minimal", "mac-media", "windows", "x11-lockers", "gnome", "gnome-newest", "sway-newest", "hyprland-newest"},
+        "crates/deskweave-media/src/capture/memory.rs": {"lint", "linux-tests", "minimal", "x11-lockers", "gnome", "gnome-newest", "sway-newest", "hyprland-newest"},
         "crates/deskweave-media/examples/capture.rs": {"lint", "linux-tests", "gnome", "gnome-newest"},
         "crates/deskweave/tests/fixtures/tiny.png": daemon,  # the desktop and interop scripts use it
         "crates/deskweave/src/daemon.rs": SERVICE - {"mac-image", "gnome"}, "crates/deskweave/src/login.rs": SERVICE, "crates/deskweave/src/bin/macos.rs": SERVICE,
         "crates/deskweave-media/src/capture/x11/tests.rs": {"lint", "linux-tests", "minimal", "x11-lockers"},
-        "crates/deskweave-media/src/capture/wayland.rs": {"lint", "linux-tests", "minimal", "sway-newest"},
+        "crates/deskweave-media/src/capture/wayland.rs": {"lint", "linux-tests", "minimal", "sway-newest", "hyprland-newest"},
         "crates/deskweave/src/screen/start.rs": ALL - {"mac-image"},
         "crates/deskweave-media/src/capture/macos.rs": {"lint", "features", "mac-media"},
         "crates/deskweave-media/src/capture/macos/canvas.m": {"lint", "features", "mac-media"},
