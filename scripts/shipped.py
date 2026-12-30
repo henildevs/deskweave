@@ -108,15 +108,20 @@ def builders_folders():
     return {way for folder in folders if len(folder) > 5 for way in (folder, folder.replace("\\", "/"))}
 
 
+def without_tests(source):
+    """Our sources are formatted: what begins at the start of a line ends there, with "}" or ";"."""
+    return re.sub(r"(?m)^#\[(?:test\]|cfg\((?:test\)|all\(test\b))[\s\S]*?^(?:\}|\S.*;)$", "", source)
+
+
 def read_arguments():
     """The files that read arguments, and all with a dash that they know."""
     crates = Path(__file__).resolve().parent.parent / "crates"
     found, words = set(), set()
     for path in crates.glob("*/src/**/*.rs"):
-        text = re.split(r"#\[(?:cfg\()?test\b", path.read_text("utf-8"))[0]
+        text = without_tests(path.read_text("utf-8"))
         if re.search("env::args|GetCommandLine", text):
             found.add(path.relative_to(crates).as_posix())
-            words.update(re.findall(r'"(--?[a-z][a-z-]*)"', text))
+            words.update(re.findall(r'"(--?\w[^"\s]*)"', text))
     return found, words
 
 
@@ -124,7 +129,9 @@ def self_test():
     # The last one is the part of deskweave-media that asks the desktop, a process of its own.
     files = {f"deskweave/src/bin/{name}.rs" for name in ("deskweave", "deskweaved", "deskweave-icon")}
     files.add("deskweave-media/src/capture/portal/ask.rs")
-    assert read_arguments() == (files, {"-h", "--help", "--json", "--no-wait", "--version"}), read_arguments()
+    assert read_arguments() == (files, {"-h", "-V", "--help", "--json", "--no-wait", "--version"}), read_arguments()
+    test = '#[cfg(test)]\nmod a_test;\nA\n#[cfg(test)]\n#[path = "x.rs"]\nmod tests {\n    fn b() {\n    }\n}\nB\n#[test]\nfn c() {\n    d;\n}\nC'
+    assert without_tests(test).split() == ["A", "B", "C"]
     folders = ["/home/somebody"]
     good = b"\0DESKWEAVE_LOGXDG_DATA_HOME\0DESKWEAVE_CLIP_HINT /home/else--no-waitTLS13_AES_128_CCM_8_SHA256LC_ALLx"
     good += b"\0RUST_BACH\0\0NUMBER_7 A_WORD--------"  # half of a name inside of the code, and what is none

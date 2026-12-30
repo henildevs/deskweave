@@ -190,9 +190,9 @@ function Invoke-Here { & "$place\deskweave.exe" @args 2>&1 | Out-String }
 # The other computer: always the older programs, for another user of this one, as each user has one service.
 $other = "$folder\other"
 $password = 'aA1!' + [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(5))
-Write-Output "::add-mask::$password"
-net user other $password /add
-$login = [pscredential]::new('other', (ConvertTo-SecureString $password -AsPlainText -Force))
+$password = ConvertTo-SecureString $password -AsPlainText -Force
+$null = New-LocalUser other -Password $password
+$login = [pscredential]::new('other', $password)
 function Invoke-There($program, $arguments) {
     $ours, $env:LOCALAPPDATA = $env:LOCALAPPDATA, "$other\local"
     try {

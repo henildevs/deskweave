@@ -89,9 +89,9 @@ function Start-Others($names) {
     Set-Content "$folder\id" $id
     foreach ($name in $names) {
         $password = 'aA1!' + [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(5))
-        Write-Output "::add-mask::$password"
-        net user "weave-$name" $password /add
-        $login = [pscredential]::new("weave-$name", (ConvertTo-SecureString $password -AsPlainText -Force))
+        $password = ConvertTo-SecureString $password -AsPlainText -Force
+        $null = New-LocalUser "weave-$name" -Password $password
+        $login = [pscredential]::new("weave-$name", $password)
         $do = '-NoProfile', '-Command', "try { & '$folder\budget.ps1' '$folder' -Only $name *> '$folder\$name.said' } catch { `$_ >> '$folder\$name.said'; exit 1 }"
         # Without a profile, which PowerShell wants by itself and Windows makes in 14 s: Use-Daemon gives what a service needs of it.
         $others[$name] = Start-Process pwsh $do -Credential $login -LoadUserProfile:$false -WorkingDirectory $folder -PassThru -WindowStyle Hidden
@@ -201,6 +201,7 @@ try {
         $rows += Get-Content -Raw "$folder\$name.json" | ConvertFrom-Json -NoEnumerate
     }
 } catch {
+    if ($Only) { throw } # all that it says is in one of these files already
     Get-Content "$folder\*.said", "$folder\*\deskweave\deskweaved.log" -ErrorAction Ignore
     throw
 } finally {
