@@ -118,6 +118,8 @@ export component App inherits Window {
             reject
         }
         key-pressed(event) => {
+            // Held down it goes back once, not through one page after the other.
+            if (event.text == Key.Escape && event.repeat) { return accept; }
             // The last answer is the careful one.
             if (event.text == Key.Escape && root.question != "") {
                 if (!Do.wait) { Do.act(root.answers[root.answers.length - 1].act, root.answers[root.answers.length - 1].of); }

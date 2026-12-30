@@ -10,7 +10,7 @@ use deskweave_ui::{Act, App, Do, Drag, Look, Loom, Page, Place, Press, Switch, s
 use i_slint_backend_testing::{ElementHandle, mock_elapsed_time};
 use measure::{Case, Rect, SIZES, contrast, near, open, open_this, words_in};
 use slint::platform::{Key, WindowEvent};
-use slint::{ComponentHandle, LogicalPosition, PhysicalSize};
+use slint::{ComponentHandle, LogicalPosition, Model, PhysicalSize};
 use std::{cell::RefCell, collections::HashSet, rc::Rc, time::Duration};
 
 /// A line of text is higher than its letters, so one pixel does not count.
@@ -1144,7 +1144,7 @@ fn a_press_answers_only_what_was_asked() {
                 "stands-1",
                 "Open System Settings",
                 "Walk system",
-                "Walk side 0",
+                "Walk side 2",
             ),
             ("back-1", "map-5", "Done", "Walk done", "Add "),
             (
@@ -2053,6 +2053,31 @@ fn the_sentences_of_the_view_are_whole_pictures() {
     }
 }
 
+/// Three things stand as far from each other as four, and in the middle.
+#[test]
+fn without_the_screen_three_rows_stand_in_the_middle() {
+    for size in [(1060, 640), (380, 680), (380, 480)] {
+        let rows = |cannot: &[&'static str]| {
+            let (mut known, open) = made_up::situation("share-1").expect("a page");
+            known.walk.cannot = cannot.to_vec();
+            let c = open_this("share-1", &known, &open, Theme::Light, size);
+            let rows: Vec<_> = c.any("Named").iter().map(Rect::of).collect();
+            assert_eq!(rows.len(), 4 - cannot.len());
+            let middle = (rows[0].y + rows[rows.len() - 1].bottom) / 2.0;
+            assert!(
+                rows.windows(3)
+                    .all(|r| near(r[1].y - r[0].y, r[2].y - r[1].y))
+            );
+            (rows[1].y - rows[0].y, middle)
+        };
+        let (four, three) = (rows(&[]), rows(&["screen"]));
+        assert!(
+            near(four.0, three.0) && near(four.1, three.1),
+            "{size:?}: {four:?} {three:?}"
+        );
+    }
+}
+
 /// `words.txt` has the pages as they were approved, and what was agreed since: the heading, the text, the buttons with a star at the main one, and
 /// the names in the picture.
 #[test]
@@ -2071,8 +2096,10 @@ fn every_page_of_connecting_has_the_words_of_the_design() {
         let scene = deskweave_ui::walk::scene(&known, step);
         let star = |press: &Press| if press.main { "*" } else { "" };
         // Those that only have their room are not seen yet.
-        let buttons = scene.presses.iter().filter(|_| !scene.waits);
-        let buttons = buttons.map(|it| format!("[{}{}]", it.text, star(it)));
+        let marks = scene.marks.iter().map(|it| &**it);
+        let buttons = scene.presses.iter().zip(marks.chain(std::iter::repeat("")));
+        let buttons = buttons.filter(|_| !scene.waits);
+        let buttons = buttons.map(|(it, mark)| format!("[{}{mark}{}]", it.text, star(it)));
         let mut names: Vec<_> = scene.ties.iter().map(|it| it.text.to_string()).collect();
         let tiles = scene.tiles.iter().filter(|it| it.place != Place::Middle);
         names.extend(tiles.map(|it| it.name.to_string()));
@@ -2088,12 +2115,67 @@ fn every_page_of_connecting_has_the_words_of_the_design() {
             String::from_iter(signs)
         );
         let says = [name, &scene.title, text.trim(), &buttons, &names.join(", ")].join(" | ");
-        let says = says.replace(['\u{2068}', '\u{2069}'], "");
+        let says = says
+            .replace(['\u{2068}', '\u{2069}'], "")
+            .replace('\u{a0}', " ");
         if says.trim_end() != line {
             others.push(format!("{}\n{line}", says.trim_end()));
         }
     }
     assert!(others.is_empty(), "\n{}", others.join("\n\n"));
+}
+
+/// In the smallest app the last line of a title and of a sentence has more than one word: there is a gap in its ink that is
+/// wider than one between two letters.
+#[test]
+fn no_word_stands_alone_in_the_last_line() {
+    let mut counted = 0;
+    for name in made_up::NAMES {
+        let c = open(name, Theme::Light, (380, 680));
+        if c.view.page != Page::Pair {
+            continue;
+        }
+        let picture = c.app.window().take_snapshot().unwrap();
+        let (wide, all) = (picture.width() as usize, picture.as_slice());
+        for (id, line) in [("Walk::text", 26.0), ("Walk::title", 34.0)] {
+            let r = Rect::of(&c.by_id(id)[0]);
+            if ((r.bottom - r.y) / line).round() < 2.0 {
+                continue;
+            }
+            counted += 1;
+            let rows = (r.bottom - line) as usize + 2..r.bottom as usize;
+            let ground = all[rows.start * wide + 3];
+            let has_ink = |x: &usize| rows.clone().any(|y| all[y * wide + x] != ground);
+            let ink: Vec<_> = (r.x as usize..r.right as usize).filter(has_ink).collect();
+            let gap = ink.windows(2).map(|two| two[1] - two[0] - 1).max();
+            assert!(gap >= Some(3), "{name} {id}: {gap:?}");
+            // And it stays in its box.
+            let beside = (2..r.x as usize - 4).chain(r.right as usize + 4..wide - 2);
+            assert_eq!(beside.filter(has_ink).count(), 0, "{name} {id}");
+        }
+    }
+    assert!(counted > 20, "{counted}");
+}
+
+/// The hint of a small picture stands between the line and the arrows, also in the smallest app.
+#[test]
+fn a_hint_does_not_touch_the_arrows() {
+    for (page, size) in [
+        ("share-2-here", (380, 680)),
+        ("share-3-here", (380, 680)),
+        ("share-3-here", (380, 480)),
+    ] {
+        let c = open(page, Theme::Light, size);
+        let ways = Rect::of(&c.any("Ways")[0]);
+        for picture in c.any("Meaning") {
+            c.point(Rect::of(&picture).middle());
+            mock_elapsed_time(Duration::from_secs(3));
+            let words = c.any("Hint")[0].query_descendants().match_inherits("Words");
+            // Its ground is 4 px larger than its words.
+            let bottom = Rect::of(&words.find_first().expect("a hint")).bottom + 4.0;
+            assert!(ways.y - bottom >= 4.0, "{page} {size:?}: {bottom} {ways:?}");
+        }
+    }
 }
 
 /// On a narrow page the arrows come below the line as soon as something is chosen.
@@ -2115,6 +2197,40 @@ fn the_line_stays_when_the_arrows_come() {
     }
 }
 
+/// Several computers with one name: what tells them apart is never cut, however long the name is, and the way on is there.
+#[test]
+fn equal_names_are_told_apart_in_the_smallest_app() {
+    let widest = "W".repeat(32);
+    for name in ["MacBook", "The computer below the stairs", &widest] {
+        let (known, open) = made_up::walk::page("many-same", name).expect("a page");
+        let c = open_this("many-same", &known, &open, Theme::Light, (380, 480));
+        let (buttons, marks) = (c.any("Button"), c.by_id("Walk::mark"));
+        assert_eq!(buttons.len(), 6, "{name}");
+        for (i, button) in buttons.iter().enumerate() {
+            let r = Rect::of(button);
+            let is_in = r.x >= 23.0 && r.right <= 357.0 && r.bottom <= 457.0;
+            assert!(is_in, "{name} {i}: {r:?}");
+            let words = button.query_descendants().match_inherits("Words");
+            let words = Rect::of(&words.find_first().expect("a name"));
+            assert!(near(words.x, r.x + 20.0), "{name} {i}: {words:?}");
+            if !(1..5).contains(&i) {
+                assert!(near(words.right, r.right - 20.0), "{name} {i}: {words:?}");
+                continue;
+            }
+            let says = format!("({})", i + 1);
+            let is_it = |e: &&ElementHandle| e.accessible_label().is_some_and(|it| it == says);
+            let mark = Rect::of(marks.iter().find(is_it).expect("its mark"));
+            // Beside the name, in the same button, and as wide as it has to be.
+            assert!(near(mark.right, r.right - 20.0) && mark.right - mark.x > 20.0);
+            assert!(
+                mark.x - words.right >= 4.0 && near(mark.middle().y, r.middle().y),
+                "{name} {i}: {mark:?}"
+            );
+        }
+        assert_eq!(words_in(&buttons[5]).as_deref(), Some("Show it here"));
+    }
+}
+
 #[test]
 fn what_is_typed_is_drawn() {
     for size in SIZES {
@@ -2126,6 +2242,110 @@ fn what_is_typed_is_drawn() {
         assert_eq!(digits(&c), "", "{}", c.what);
         c.turn("code-types-2");
         assert_eq!(digits(&c), "48", "{}", c.what);
+    }
+}
+
+/// How much of the ribbons is seen, from the left and from the right, up to the last pixel that is not bare ground.
+fn seen(app: &App) -> [f32; 2] {
+    let wide = app.window().size().width as usize;
+    let mut ends = [0, wide];
+    for (i, piece) in app.global::<Loom>().get_pieces().iter().enumerate() {
+        let Some(picture) = piece.picture.to_rgb8() else {
+            continue;
+        };
+        let across = picture.width() as usize;
+        for (at, pixel) in picture.as_slice().iter().enumerate() {
+            if [pixel.r, pixel.g, pixel.b] == [28, 33, 38] {
+                continue;
+            }
+            let x = i * wide.div_ceil(20) + at % across;
+            match x < wide / 2 {
+                true => ends[0] = ends[0].max(x + 1),
+                false => ends[1] = ends[1].min(x),
+            }
+        }
+    }
+    [ends[0] as f32, (wide - ends[1]) as f32]
+}
+
+/// Both ribbons are seen beside every number, never less than in the smallest app, and none touches it. While the app is
+/// made wider they slide and never jump.
+#[test]
+fn both_ribbons_stand_beside_the_number_at_every_width() {
+    let pages = [
+        "code-shows",
+        "code-types",
+        "code-types-2",
+        "code-wrong",
+        "code-wrong-3-shows",
+        "code-wrong-3-types",
+    ];
+    for page in pages {
+        for (long, high) in [(false, 480), (false, 680), (true, 680), (false, 1000)] {
+            let it = if long {
+                "The computer below the stairs"
+            } else {
+                "MacBook"
+            };
+            let (known, open) = made_up::walk::page(page, it).expect("a page");
+            let c = open_this(page, &known, &open, Theme::Light, (380, high));
+            let shows = match &c.view.scene {
+                scene if scene.places => Some("Places"),
+                scene if scene.number.is_empty() => None,
+                _ => Some("Number"),
+            };
+            let mut before: Option<[f32; 2]> = None;
+            for wide in (380..=1060).step_by(5) {
+                c.app
+                    .window()
+                    .set_size(slint::PhysicalSize::new(wide, high));
+                (0..3).for_each(|_| mock_elapsed_time(Duration::from_millis(16)));
+                let what = format!("{page} {long} {wide}x{high}");
+                let now = seen(&c.app);
+                assert!(now.iter().all(|it| *it >= 77.0), "{what}: {now:?}");
+                // In the smallest app they do not come further in than drawn.
+                assert!(
+                    wide > 380 || now.iter().all(|it| *it <= 83.0),
+                    "{what}: {now:?}"
+                );
+                if let Some(number) = shows {
+                    let at = Rect::of(&c.any(number)[0]);
+                    let gaps = [at.x - now[0], wide as f32 - now[1] - at.right];
+                    assert!(gaps.iter().all(|gap| *gap > 4.0), "{what}: {gaps:?}");
+                    // Nothing of it is cut off.
+                    let room = c.app.global::<Loom>();
+                    let is_whole = room.get_begins() < at.x && room.get_ends() > at.right;
+                    assert!(is_whole, "{what}");
+                }
+                if let Some(before) = before {
+                    // One pixel, because they are counted in whole ones.
+                    let is_soft = |side: usize| (now[side] - before[side]).abs() <= 5.0 + 1.0;
+                    assert!(is_soft(0) && is_soft(1), "{what}: {before:?} {now:?}");
+                }
+                before = Some(now);
+            }
+        }
+    }
+}
+
+/// On a screen with more pixels the same is seen, only finer.
+#[test]
+fn the_ribbons_are_as_wide_on_every_screen() {
+    for scale_factor in [1.25, 1.5, 2.0, 3.0] {
+        let c = open("code-shows", Theme::Light, (380, 680));
+        let window = c.app.window();
+        window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
+        let size = [380.0, 680.0].map(|it| (it * scale_factor) as u32);
+        window.set_size(PhysicalSize::new(size[0], size[1]));
+        // Without a display the app does not hear by itself how large that is in its own units.
+        let size = slint::LogicalSize::new(380.0, 680.0);
+        window.dispatch_event(WindowEvent::Resized { size });
+        (0..3).for_each(|_| mock_elapsed_time(Duration::from_millis(16)));
+        let now = seen(&c.app).map(|it| it / scale_factor);
+        assert!(
+            now.iter().all(|it| (76.5..=83.5).contains(it)),
+            "{scale_factor}: {now:?}"
+        );
     }
 }
 

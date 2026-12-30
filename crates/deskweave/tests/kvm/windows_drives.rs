@@ -231,12 +231,13 @@ impl There {
         let (width, height) = size();
         let before = self.got().enters.len();
         let deadline = Instant::now() + common::WAIT_TIMEOUT;
-        for pushes in 0.. {
-            if pushes % 10 == 0 {
+        for pushes in 1.. {
+            if pushes % 20 == 1 {
                 put_pointer(width - 10, height / 4);
             }
             step(30, 0);
-            sleep(ms(20));
+            // It may cross just now. So a longer look comes first, else the next line above moves a pointer that is away.
+            sleep(ms(if pushes % 20 == 0 { 300 } else { 20 }));
             if self.got().enters.len() > before {
                 break;
             }
@@ -652,6 +653,17 @@ fn a_box_around_the_pointer_does_not_shorten_its_steps() {
     let small = Boxed::new(10, 10, 50, 50);
     goes("the box came later");
     drop(small);
+
+    println!("the border is near the middle");
+    let near = Boxed::new(width / 2 + 30, 0, width, height);
+    let before = there.stands_at();
+    // Until the service has looked at least once where the pointer is.
+    for _ in 0..350 {
+        step(-25, 0);
+        sleep(ms(2));
+    }
+    there.goes(before, (-8750.0, 0.0));
+    drop(near);
     there.gives_back(0.5);
     assert_eq!(daemon.stop().code(), Some(0));
 }

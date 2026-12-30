@@ -82,13 +82,14 @@ fn first_of(values: [&Value; 2]) -> String {
 }
 
 /// One of our own words would say something else on the map, as in "Used by nobody".
+/// Without what nobody sees, else one such sign would make it another name that looks the same.
+pub fn seen(name: &str) -> String {
+    let name = name.chars().filter(|c| !w::draws_nothing(*c));
+    name.collect::<String>().to_lowercase()
+}
+
 fn name(device: &Value) -> String {
     let name = first_of([&device["label"], &device["name"]]);
-    // Without what nobody sees, else one such sign would make it another name that looks the same.
-    let seen = |name: &str| {
-        let name = name.chars().filter(|c| !w::draws_nothing(*c));
-        name.collect::<String>().to_lowercase()
-    };
     let shown = seen(&w::shown(&name));
     let is_ours = |ours: &str| shown == seen(ours);
     match ["nobody", w::THIS_COMPUTER, w::PROGRAM]
@@ -147,6 +148,7 @@ pub fn other(all: &Value, id: &str) -> Other {
         id: id.into(),
         name: name(entry(all, id)),
         tone: tones(&paired, ours(all))[at.unwrap_or(paired.len())],
+        ..Other::default()
     }
 }
 
@@ -394,12 +396,13 @@ fn other_place(all: &Value, device: &Value) -> Option<(Option<&'static str>, &'s
 }
 
 /// Somebody chose a side over there that does not fit: here it stands at another one, or somebody else has it already.
-pub fn clash(all: &Value, id: &str) -> Option<String> {
+/// `me`: the name of this computer.
+pub fn clash(all: &Value, id: &str, me: &str) -> Option<String> {
     let device = entry(all, id);
     let (here, there, _) = other_place(all, device)?;
     let taken = &all["kvm"]["neighbours"][edge(told(all, device))?];
     let differs = here.is_some() || taken.is_string();
-    differs.then(|| w::walk::says_it_is(&name(device), there, here))
+    differs.then(|| w::walk::sides_say(me, here, &name(device), there))
 }
 
 /// Where somebody chose on the other side that it stands, seen from here.
@@ -914,6 +917,52 @@ mod tests {
             assert_eq!(super::place(&all, "mac"), place);
             assert_eq!(super::place(&all, "pc"), Place::Nowhere);
         }
+    }
+
+    /// Each computer was put on a side of the other one, and both have chosen the same side. Both pages speak of the
+    /// computer in their title, and each begins with the one at which somebody sits.
+    #[test]
+    fn two_sides_that_do_not_fit_are_said_the_right_way_round() {
+        let sides = ["left", "right", "above", "below"];
+        let of = |word| sides.iter().position(|s| *s == word).unwrap();
+        for chosen in sides {
+            // Here "it is on the left" means there "you are on the right", and the other way round.
+            let opposite = sides[of(chosen) ^ 1];
+            let place_of = |word| edge(PLACES[of(word)]).unwrap();
+            for (me, it, long) in [
+                ("Home PC", "MacBook", false),
+                ("MacBook", "Home PC", false),
+                (
+                    "The computer below the stairs",
+                    "The computer in the attic",
+                    true,
+                ),
+            ] {
+                let all = json!({
+                    "devices": { "devices": [{ "id": "it", "name": it, "type": "desktop" }] },
+                    "kvm": { "neighbours": { place_of(chosen): "it" }, "told": { "it": place_of(opposite) } },
+                });
+                let [me_said, it_said] = match long {
+                    true => ["This computer", "The other one"],
+                    false => [me, it],
+                };
+                let says = clash(&all, "it", me)
+                    .unwrap()
+                    .replace(['\u{2068}', '\u{2069}'], "");
+                assert_eq!(
+                    says,
+                    format!("{me_said} says {chosen}. {it_said} says {opposite}.")
+                );
+            }
+        }
+        // It has no side here, but the one it says is taken.
+        let mut taken = all();
+        taken["kvm"]["told"] = json!({ "away": "right" });
+        let says = clash(&taken, "away", "desk").unwrap();
+        assert!(
+            says.contains("attic") && says.ends_with("says right."),
+            "{says}"
+        );
     }
 
     /// A laptop on the right with everything on, a phone, and a computer that is away.

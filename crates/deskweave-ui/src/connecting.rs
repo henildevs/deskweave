@@ -30,6 +30,9 @@ pub(super) struct Going {
     looks: u8,
     /// Those that show a number. Who comes later stands behind the others, so that nobody moves away under the hand.
     many: Vec<String>,
+    /// All that were there since that page came: who, its name as it is seen, and what stands behind it, "(2)" at the second
+    /// one with this name. So nobody is called otherwise when another one goes.
+    called: Vec<[String; 3]>,
     /// Several show a number, and this one was chosen.
     chosen: Option<String>,
     typed: String,
@@ -65,6 +68,34 @@ pub(super) struct Going {
     silence: Option<Instant>,
     /// Since when the last page waits for its answer to the choice.
     unanswered: Option<Instant>,
+}
+
+impl Going {
+    /// Tells those with the same name apart.
+    fn tell_apart(&mut self, all: &Value) {
+        let Going { many, called, .. } = self;
+        // Somebody could come under one name after the other.
+        if called.len() > 99 {
+            called.retain(|it| many.contains(&it[0]));
+        }
+        for id in many {
+            let name = answers::seen(&answers::other(all, id).name);
+            if called.iter().any(|it| it[0] == *id && it[1] == name) {
+                continue;
+            }
+            called.retain(|it| it[0] != *id);
+            let marks = (2..).map(|n| format!("({n})"));
+            // One could also be called "MacBook (2)" by its owner.
+            let is_free = |mark: &String| {
+                let whole = answers::seen(&format!("{name}{mark}"));
+                called
+                    .iter()
+                    .all(|[_, name, mark]| format!("{name}{mark}") != whole)
+            };
+            let mark = std::iter::once(String::new()).chain(marks).find(is_free);
+            called.push([id.clone(), name, mark.unwrap_or_default()]);
+        }
+    }
 }
 
 /// Only those of the four that this app knows, too.
@@ -225,6 +256,7 @@ impl Desk {
             .cloned()
             .collect();
         many.extend(new);
+        self.going.tell_apart(&self.all);
         // After "Show it here" the service goes on showing it, also when nobody is there any more to type it.
         let shows = number["shows"].is_string() && self.ready().next().is_some();
         // Nor does it matter what has stopped here while nobody is there.
@@ -240,6 +272,7 @@ impl Desk {
             (_, None, [_, ..]) => return Step::Many,
             _ => None,
         };
+        self.going.called.clear();
         let has_number = shows || stopped.is_some() || it.is_some();
         if shows {
             self.going.shown = number["shows"].as_str().map(str::to_owned);
@@ -506,10 +539,25 @@ impl Desk {
         let number = &self.all["devices"]["number"];
         let sees = answers::sight(&self.all["screen"]).filter(|_| step == Step::Seen);
         let other = |id: &str| answers::other(&self.all, id);
+        let marked = |id: &String| {
+            let is_it = |it: &&[String; 3]| it[0] == *id;
+            let mark = going.called.iter().find(is_it).map(|it| it[2].clone());
+            Other {
+                mark: mark.unwrap_or_default(),
+                ..other(id)
+            }
+        };
         let (mut on, way) = match step {
             Step::Back => self.shared(id),
             _ => self.wish(setup, step == Step::Share),
         };
+        // What one of the two cannot do is neither offered nor called locked. But what is on here is always said.
+        let cannot = things(&setup["cannot"]);
+        let mut locked = things(&setup["locked"]);
+        locked.retain(|thing| !cannot.contains(thing));
+        if step == Step::Share {
+            on.retain(|thing| !cannot.contains(thing));
+        }
         let on_here = self.on_here(step, &on, way);
         // The eye says more than that it may ask.
         if step == Step::Back && way != Way::To && on_here.iter().any(|on| on.0 == "screen") {
@@ -528,7 +576,7 @@ impl Desk {
             more: known.devices.iter().any(|d| d.id != *id),
             moved: going.has_asked,
             late: self.turned.elapsed() >= time,
-            many: going.many.iter().take(MOST).map(|id| other(id)).collect(),
+            many: going.many.iter().take(MOST).map(marked).collect(),
             number: Number {
                 shows: match going.is_saved_now && going.typed.is_empty() {
                     true => going.shown.clone(),
@@ -549,8 +597,8 @@ impl Desk {
             on_here,
             on,
             way,
-            locked: things(&setup["locked"]),
-            cannot: things(&setup["cannot"]),
+            locked,
+            cannot,
             asks: match (step, setup) {
                 (Step::Allow, Value::Null) => Some(Asks::Accessibility),
                 _ => asks(&setup["here"]),
@@ -563,7 +611,7 @@ impl Desk {
             },
             told: opposite(place),
             why: problem.map(sentence).unwrap_or_default(),
-            clash: answers::clash(&self.all, id).unwrap_or_default(),
+            clash: answers::clash(&self.all, id, &known.name).unwrap_or_default(),
             came: going.came,
             // It is the keyboard of the other one.
             mac_keys: known.device(id).is_some_and(|d| d.other_system) != cfg!(target_os = "macos"),
@@ -589,7 +637,9 @@ impl Desk {
         );
         // What was chosen here needs no other word, whatever the other one makes of it.
         let mine = self.going.wish.as_ref();
-        let mine = mine.filter(|_| self.its_setup()["asks_here"] == true);
+        let setup = &device["setup"];
+        let mine = mine.filter(|_| setup["asks_here"] == true);
+        let has = |list: &str, thing: &str| answers::list(&setup[list]).any(|it| *it == *thing);
         let on_here = |thing: &&'static str| {
             // Only what lets the other one do something here: "from" is that it acts on this one.
             let ways = match *thing {
@@ -606,8 +656,9 @@ impl Desk {
                 _ if *thing == "screen" => false,
                 (Step::Allow, _) if *thing == "control" => true,
                 (Step::Back, _) => is_in(on, way, by),
-                (Step::Share, Some(_)) => true,
-                (Step::Share, None) => self.its_setup()["asks_here"] == true && is_in(on, way, by),
+                // Its name is there, and can be pressed.
+                (Step::Share, Some(_)) => !has("cannot", thing) && !has("locked", thing),
+                (Step::Share, None) => setup["asks_here"] == true && is_in(on, way, by),
                 (_, Some((things, way))) => is_in(things, *way, by),
                 _ => false,
             };
@@ -972,6 +1023,9 @@ impl Desk {
 mod tests {
     use super::*;
     use crate::tests::*;
+    use deskweave_ui::{App, Do};
+    use slint::{ComponentHandle, platform::Key};
+    use std::{cell::Cell, cell::RefCell, rc::Rc};
 
     /// "b" has its first page open. `more`: what else the service says of it.
     fn one(more: Value) -> Value {
@@ -1992,7 +2046,7 @@ mod tests {
         let free = scene.tiles.iter().filter(|it| !it.word.is_empty());
         assert_eq!(
             free.map(|it| &*it.name).collect::<Vec<_>>(),
-            ["Left", "Above", "Below"]
+            ["Above", "Left", "Below"]
         );
         // The other one took it back: it does not go to and fro.
         sent(&mut desk);
@@ -2069,11 +2123,11 @@ mod tests {
             assert_eq!(shown(&desk).title, title, "{told}");
         }
         let text = |desk: &Desk| shown(desk).text.replace(['\u{2068}', '\u{2069}'], "");
-        assert_eq!(text(&desk), "Laptop says it is on the right.");
+        assert_eq!(text(&desk), "Laptop says right.");
         desk.all["kvm"]["neighbours"]["left"] = json!("b");
-        for (edge, there) in [("right", "on the right"), ("top", "above")] {
+        for (edge, there) in [("right", "right"), ("top", "above")] {
             desk.all["kvm"]["told"] = json!({ "b": edge });
-            let both = format!("Here it is on the left. Laptop says it is {there}.");
+            let both = format!("This computer says left. Laptop says {there}.");
             assert_eq!(text(&desk), both);
         }
 
@@ -2409,6 +2463,122 @@ mod tests {
         }
     }
 
+    /// Neither where this service has no screens, nor where only the other one has none, or has locked them. Only that the
+    /// other one may always see this screen is said, as long as it is on.
+    #[test]
+    fn a_screen_that_one_of_the_two_cannot_show_is_named_only_while_it_is_on() {
+        let mut pages = Vec::new();
+        let ends = [json!(null), json!("done"), json!("changed")];
+        for page in ["share", "system", "place", "go", "over", "back"] {
+            for (asks_here, has_it, answers) in [
+                (true, true, true),
+                (true, false, true),
+                (false, true, true),
+                (false, false, true),
+                (true, true, false),
+                (true, false, false),
+            ] {
+                for (way, ended) in ["both", "to", "from"]
+                    .iter()
+                    .flat_map(|way| ends.iter().map(move |end| (way, end)))
+                {
+                    for (on, question) in [
+                        (&[][..], json!(null)),
+                        (&THINGS, json!(null)),
+                        (&["screen"], json!(null)),
+                        (&THINGS, json!("controlled")),
+                        (&THINGS, json!("controls")),
+                        (&THINGS, json!("accessibility")),
+                    ] {
+                        let locked: &[_] = if has_it { &["screen"] } else { &[] };
+                        // The service never calls something on that one of the two cannot do. A wish may be older.
+                        let is_wish = page == "share" && ended.is_null();
+                        let on = on.iter().filter(|it| is_wish || **it != "screen");
+                        let on: Vec<_> = on.collect();
+                        let here =
+                            json!({ "asks": question, "desktop": "gnome", "refused": false });
+                        let more = json!({ "asks_here": asks_here, "page": page, "on": on, "way": way,
+                            "ended": ended, "here": here, "cannot": ["screen"], "locked": locked });
+                        let mut desk = after_the_number(more.clone());
+                        let device = &mut desk.all["devices"]["devices"][0];
+                        device["screenAlways"] = json!(has_it);
+                        device["connected"] = json!(answers);
+                        if !has_it {
+                            let features = device["features"].as_object_mut().expect("rights");
+                            features.retain(|id, _| !id.starts_with("screen"));
+                        }
+                        let mut hears = |desk: &mut Desk| {
+                            let scene = shown(desk);
+                            let ties = scene
+                                .ties
+                                .iter()
+                                .map(|it| format!("{} {}", it.word, it.text));
+                            let (screen, signs): (Vec<_>, Vec<_>) =
+                                scene.signs.iter().partition(|it| it.word == "screen");
+                            assert_eq!(screen.len(), usize::from(has_it), "{more}");
+                            let signs = signs.iter().map(|it| format!("{} {}", it.word, it.text));
+                            let presses = scene.presses.iter().map(|it| it.text.to_string());
+                            let all: Vec<_> = ties.chain(signs).chain(presses).collect();
+                            let all = format!(
+                                "{} {} {} {}",
+                                scene.title,
+                                scene.text,
+                                scene.shared,
+                                all.join(" ")
+                            );
+                            let is_about = ["screen", "ask to see"].iter().any(|it| {
+                                let all = all.to_lowercase();
+                                all.contains(it)
+                            });
+                            assert!(!is_about, "{:?}: {all} {more}", page_of(desk));
+                            if page_of(desk) == Step::Share && asks_here {
+                                assert_eq!(scene.ties.len(), 3);
+                            }
+                            pages.push(page_of(desk));
+                        };
+                        hears(&mut desk);
+                        // All at once does not bring it either.
+                        if page_of(&desk) == Step::Share && asks_here {
+                            press(&mut desk, "all");
+                            hears(&mut desk);
+                        }
+                        for step in [Step::Over, Step::Unheard] {
+                            desk.open = Open::Pair(step);
+                            hears(&mut desk);
+                        }
+                    }
+                }
+            }
+        }
+        for step in [
+            Step::Share,
+            Step::Allow,
+            Step::Desktop,
+            Step::Stands,
+            Step::Go,
+            Step::Over,
+            Step::Back,
+            Step::Unheard,
+        ] {
+            assert!(pages.contains(&step), "{step:?}");
+        }
+    }
+
+    /// The clipboard is on here, but the other computer has none, or an administrator there has locked it. So nothing on the
+    /// page can be pressed for it, and the line says it, also when something else is pressed.
+    #[test]
+    fn what_is_on_and_cannot_be_chosen_is_still_said() {
+        for list in ["cannot", "locked"] {
+            let mut desk = after_the_number(json!({ list: ["clipboard"] }));
+            let is_said = |desk: &Desk| shown(desk).signs.iter().any(|it| it.word == "clipboard");
+            assert!(is_said(&desk), "{list}");
+            for of in ["thing files", "all", "thing files"] {
+                press(&mut desk, of);
+                assert!(is_said(&desk), "{list}: {of}");
+            }
+        }
+    }
+
     /// Chosen here for both, and then the walk goes on: nobody hears of their own choice.
     #[test]
     fn what_was_chosen_here_needs_no_other_word() {
@@ -2451,6 +2621,74 @@ mod tests {
         assert_eq!(all, ["one z", "one a", "one b", "one c", "one d", "show"]);
         press(&mut desk, "show");
         assert_eq!(sent(&mut desk), [json!(["number", { "do": "show" }])]);
+    }
+
+    /// The second one with a name says so, as long as this page is open, also when the first one is gone.
+    #[test]
+    fn those_with_one_name_are_told_apart() {
+        let says = |desk: &mut Desk, all: &[(&str, &str)]| {
+            let ids: Vec<_> = all.iter().map(|it| it.0).collect();
+            let all = all
+                .iter()
+                .map(|(id, name)| one(json!({ "id": id, "name": name })));
+            let all = json!(all.collect::<Vec<_>>());
+            says(desk, number(json!(null), json!(null), json!(ids)), all);
+            let scene = shown(desk);
+            let marks = scene.marks.iter().map(|it| &**it).chain([""]);
+            let presses = scene.presses.iter().zip(marks);
+            let of = presses.map(|(it, mark)| format!("{} {}{mark}", it.of, it.text));
+            of.collect::<Vec<_>>()
+        };
+        let mac = |id| (id, "MacBook");
+        let mut desk = desk(Step::Open, json!({}));
+        says(&mut desk, &[mac("a")]);
+        assert_eq!(page_of(&desk), Step::Code);
+        let five = says(&mut desk, &["a", "b", "c", "d", "e"].map(mac));
+        let marked = [
+            "one a MacBook",
+            "one b MacBook(2)",
+            "one c MacBook(3)",
+            "one d MacBook(4)",
+            "one e MacBook(5)",
+            "show Show it here",
+        ];
+        assert_eq!(five, marked);
+        assert_eq!(says(&mut desk, &["b", "c", "d", "e"].map(mac)), marked[1..]);
+        // Nobody gets the place of one that has gone, but that one itself. The same with a sign that nobody sees.
+        let again = says(
+            &mut desk,
+            &[mac("b"), mac("c"), ("f", "Mac\u{200B}Book"), mac("a")],
+        );
+        assert_eq!(
+            again,
+            [
+                "one b MacBook(2)",
+                "one c MacBook(3)",
+                "one f Mac\u{200B}Book(6)",
+                "one a MacBook",
+                "show Show it here"
+            ]
+        );
+        // Its owner may have called it so, or calls it otherwise now.
+        let all = says(
+            &mut desk,
+            &[mac("b"), ("c", "Studio"), ("g", "MacBook (2)")],
+        );
+        assert_eq!(
+            all[..3],
+            ["one b MacBook(2)", "one c Studio", "one g MacBook (2)(2)"]
+        );
+        // The mark is all that is new: each has the colour that it has everywhere.
+        let many = desk.known().walk.many;
+        let has_its_own = |it: &Other| it.tone == answers::other(&desk.all, &it.id).tone;
+        assert!(many.len() == 3 && many.iter().all(has_its_own));
+        // The page went away. When it comes back, it begins anew.
+        says(&mut desk, &[mac("c")]);
+        assert_eq!(page_of(&desk), Step::Code);
+        let all = says(&mut desk, &[mac("c"), mac("b")]);
+        assert_eq!(all[..2], ["one c MacBook", "one b MacBook(2)"]);
+        press(&mut desk, "one b");
+        assert_eq!(shown(&desk).title, w::walk::what_shows("MacBook"));
     }
 
     /// Each page that says something else after a while is drawn again then, and changes nothing else.
@@ -2617,6 +2855,198 @@ mod tests {
             desk.act(Act::Cancel, "");
             assert_eq!(desk.open == Open::Map, more && step != Step::First);
         }
+    }
+
+    /// What was agreed stays, and the way goes on from where it was, however often Escape is pressed.
+    #[test]
+    fn escape_ends_no_setup() {
+        let question = json!({ "asks": "controlled", "desktop": "gnome", "refused": false });
+        for (more, page) in [
+            (json!({}), Step::Share),
+            (
+                json!({ "on": ["control", "files"], "page": "place" }),
+                Step::Stands,
+            ),
+            (
+                json!({ "on": ["control"], "page": "system", "here": question }),
+                Step::Desktop,
+            ),
+            (json!({ "on": ["control"], "page": "go" }), Step::Go),
+        ] {
+            let mut desk = after_the_number(json!({}));
+            if page != Step::Share {
+                press(&mut desk, "thing control");
+                press(&mut desk, "share");
+                sent(&mut desk);
+            }
+            if [Step::Desktop, Step::Go].contains(&page) {
+                stands_right(&mut desk);
+            }
+            then(&mut desk, more);
+            assert_eq!(page_of(&desk), page);
+            sent(&mut desk);
+            for _ in 0..3 {
+                desk.act(Act::Cancel, "");
+                let sent = sent(&mut desk);
+                // Only where it stands now, and who asks.
+                let is_kept = |it: &Value| {
+                    it[0] == "setup" && ["page", "take"].iter().any(|what| it[1]["do"] == *what)
+                };
+                assert!(sent.iter().all(is_kept), "{page:?}: {sent:?}");
+            }
+            assert!(desk.open == Open::Map, "{page:?}");
+            desk.act(Act::Open, "b");
+            let goes_on = [Step::Share, Step::Stands, Step::Desktop, Step::Go];
+            assert!(goes_on.contains(&page_of(&desk)), "{page:?}");
+        }
+    }
+
+    /// The app without a mouse: what a key does goes to the desk of this test, and its page is shown after that.
+    struct Keys {
+        app: App,
+        heard: Rc<RefCell<String>>,
+        /// Only listens what a press would do.
+        tries: Rc<Cell<bool>>,
+    }
+    impl Keys {
+        fn new(desk: Desk) -> Self {
+            on_the_clock(desk);
+            let app = deskweave_ui::window().expect("a window");
+            let (heard, tries) = (
+                Rc::<RefCell<String>>::default(),
+                Rc::<Cell<bool>>::default(),
+            );
+            let (hears, only) = (heard.clone(), tries.clone());
+            app.global::<Do>().on_act(move |act, of| {
+                *hears.borrow_mut() = of.to_string();
+                if !only.get() {
+                    with(|desk| {
+                        desk.turned -= SEEN;
+                        desk.act(act, &of);
+                    });
+                }
+            });
+            app.global::<Do>()
+                .on_key(|text| with(|desk| desk.type_digit(&text)));
+            let keys = Self { app, heard, tries };
+            keys.look();
+            keys
+        }
+        /// The page is shown, and has been read.
+        fn look(&self) {
+            deskweave_ui::show(&self.app, ask(|desk| view(&desk.known(), &desk.open)));
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1100));
+        }
+        fn key(&self, key: impl Into<slint::SharedString>) {
+            use slint::platform::WindowEvent::{KeyPressed, KeyReleased};
+            let text = key.into();
+            let window = self.app.window();
+            window.dispatch_event(KeyPressed { text: text.clone() });
+            window.dispatch_event(KeyReleased { text });
+            self.look();
+        }
+        /// The service says something new.
+        fn hears(&self, change: impl FnOnce(&mut Desk)) {
+            with(change);
+            self.look();
+        }
+        /// Tab until this one has the keyboard, and then the key.
+        fn press(&self, of: &str, key: Key) {
+            for _ in 0..30 {
+                self.key(Key::Tab);
+                self.heard.take();
+                self.tries.set(true);
+                self.key(key);
+                self.tries.set(false);
+                if self.heard.take() == of {
+                    return self.key(key);
+                }
+            }
+            panic!("no key reaches {of}: {:?}", ask(|desk| shown(desk).title));
+        }
+        fn is_at(&self, step: Step) {
+            assert_eq!(ask(page_of), step);
+        }
+    }
+
+    /// From the number to the last page, and never a mouse.
+    #[test]
+    fn the_whole_way_goes_with_keys_alone() {
+        use Key::{Return, Space};
+        let took = || {
+            let mut all = Vec::new();
+            with(|desk| all = sent(desk));
+            all
+        };
+        let on = |page| json!({ "on": ["control"], "way": "to", "page": page });
+        let keys = Keys::new(types());
+        // The number at once, without going anywhere first.
+        for key in ["4", "9", "x"] {
+            keys.key(key);
+        }
+        assert_eq!(ask(|desk| shown(desk).number), "49");
+        keys.key(Key::Backspace);
+        // Also when a button has the keyboard.
+        keys.key(Key::Tab);
+        for key in ["8", "2", "7"] {
+            keys.key(key);
+        }
+        let typed = json!(["number", { "do": "type", "id": "b", "number": "4827" }]);
+        assert_eq!(took(), [typed]);
+
+        keys.hears(|desk| then(desk, json!({})));
+        keys.is_at(Step::Share);
+        keys.press("thing clipboard", Space);
+        keys.press("thing control", Return);
+        assert_eq!(ask(|desk| shown(desk).arrow), 1);
+        keys.press("way 2", Space);
+        keys.press("thing clipboard", Return);
+        keys.press("share", Return);
+        let args = json!({ "do": "choose", "id": "b", "things": ["control"], "way": "to" });
+        assert_eq!(took(), [json!(["setup", args])]);
+
+        keys.hears(|desk| then(desk, on("share")));
+        keys.is_at(Step::Stands);
+        keys.press("side 2", Return);
+        keys.press("side 1", Space);
+        keys.press("side", Return);
+        let places = json!(["kvm", { "places": { "right": "b" } }]);
+        assert!(took().contains(&places));
+
+        let question = json!({ "asks": "controls", "desktop": "gnome", "refused": false });
+        keys.hears(|desk| {
+            stands_right(desk);
+            let mut more = on("place");
+            more["here"] = question;
+            then(desk, more);
+        });
+        keys.is_at(Step::Desktop);
+        took();
+        keys.press("system", Space);
+        assert_eq!(took(), [json!(["setup", { "do": "ask", "id": "b" }])]);
+
+        keys.hears(|desk| then(desk, on("system")));
+        keys.is_at(Step::Go);
+        // Back once more, and here again.
+        keys.key(Key::Escape);
+        keys.is_at(Step::Stands);
+        keys.press("side", Return);
+        took();
+        keys.hears(|desk| then(desk, on("place")));
+        keys.is_at(Step::Go);
+        for (state, page) in [("driving", Step::Over), ("local", Step::Back)] {
+            keys.hears(|desk| {
+                desk.all["kvm"]["state"] = json!(state);
+                desk.all["kvm"]["device"] = json!("b");
+                desk.follow();
+            });
+            keys.is_at(page);
+            took();
+        }
+        keys.press("done", Return);
+        assert!(ask(|desk| desk.open == Open::Map));
+        let done = json!(["setup", { "do": "done", "id": "b" }]);
+        assert_eq!(took().first(), Some(&done));
     }
 
     #[test]

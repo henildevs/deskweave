@@ -212,6 +212,7 @@ fn open() -> Result<Mac, NotOpen> {
         tell,
     })?;
     {
+        // Unless it is there already.
         let state = screen.shared.lock();
         assert_eq!(state.awaited.is_some(), state.came == (0, 0));
     }
@@ -568,6 +569,8 @@ fn changes_wait_until_somebody_fetches() {
 fn only_without_a_first_picture_it_begins_again() {
     let (mut state, begin) = (State::default(), Instant::now());
     let late = begin + NO_FIRST;
+    // A good one took up to 2.9 s, and after 15 s the service gives up.
+    assert!(NO_FIRST > ms(3000) && NO_FIRST < ms(7000));
     assert!(!state.begins_again(late));
     state.awaits(begin);
     assert!(!state.begins_again(late - ms(1)) && state.begins_again(late));
@@ -616,6 +619,16 @@ fn without_a_first_picture_it_begins_again() {
     // SAFETY: a plain call, and macOS copies the block.
     unsafe { old.stopCaptureWithCompletionHandler(Some(&done)) };
     assert_eq!(told.recv_timeout(ANSWER), Ok(false));
+    // After it was hidden the first picture is awaited, too. It is often there at once, so here none arrives before `go`.
+    let (go, wait) = channel::<()>();
+    screen.queue.exec_async(move || {
+        let _ = wait.recv();
+    });
+    screen.shared.lock().again = true;
+    screen.news().expect("news");
+    assert!(screen.shared.lock().awaited.is_some());
+    drop(go);
+    first(&mut screen);
 }
 
 /// What macOS says about changes is cut to the picture.

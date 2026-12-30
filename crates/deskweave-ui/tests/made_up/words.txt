@@ -15,12 +15,12 @@ share-locked | Choose what to share | An administrator has locked files. | [Go o
 share-waits | Connected | Choose on MacBook what to share. | [Choose here] |
 allow | Turn on Weave under “Accessibility” | The mouse and keyboard need it. | [Open System Settings*] [Back] |
 allow-waits | Connected | The mouse and keyboard still wait for MacBook. |  |
-stands-1 | Where does Home PC stand? |  |  | Left, Right, Above, Below
-stands-2 | Where does Home PC stand? |  | [Go on*] | Home PC, Right, Above, Below
+stands-1 | Where does Home PC stand? |  |  | Above, Left, Right, Below
+stands-2 | Where does Home PC stand? |  | [Go on*] | Above, Home PC, Right, Below
 stands-waits | Connected | Choose on MacBook where this one stands. | [Choose here] |
-stands-more-1 | Where does Laptop stand? |  |  | Left, MacBook, Above, Below
-stands-more-2 | Where does Laptop stand? |  | [Go on*] | Laptop, MacBook, Above, Below
-stands-full | All four sides are taken | Make room on “Your desk”, then the mouse can go there. | [Go on*] | Studio PC, MacBook, Media PC, Old laptop
+stands-more-1 | Where does Laptop stand? |  |  | Above, Left, MacBook, Below
+stands-more-2 | Where does Laptop stand? |  | [Go on*] | Above, Laptop, MacBook, Below
+stands-full | All four sides are taken | Make room on “Your desk”, then the mouse can go there. | [Go on*] | Media PC, Studio PC, MacBook, Old laptop
 linux-gnome | Turn on the switch, then press “Share” | GNOME asks now. It may not name Weave. | [Go on*] [Back] |
 linux-kde | Press “Allow” next | KDE asks now. It may not name Weave. | [Go on*] [Back] |
 linux-more-gnome | Turn on the switch, then press “Share” | GNOME asks once more. It may not name Weave. | [Go on*] [Back] |
@@ -36,8 +36,9 @@ address-1 | Type this on your other computer |  | [Connect*] [Back] |
 address-2 | Nobody answers there | Check the address. A firewall there can stop Weave, too. | [Connect*] [Back] |
 offline | This computer is offline | Connect it to the same Wi-Fi or router as the other one. |  |
 many | Where do you see the number? |  | [Home PC] [Studio PC] [Show it here] |
+many-same | Where do you see the number? |  | [Home PC] [Home PC(2)] [Home PC(3)] [Home PC(4)] [Home PC(5)] [Show it here] |
 gone | MacBook is not there any more | Open Weave there again. | [Back] |
-unheard | Home PC does not answer | It goes on by itself as soon as it is back. | [Done*] |
+unheard | Home PC does not answer | It goes on by itself as soon as it is back. | [Close*] |
 unfinished | Not finished | Nothing is shared yet. | [Choose again*] |
 without-1 | Connected | Both share clipboard and files. | [Done*] [Change] |
 without-2 | Connected | Nothing is shared yet. | [Done*] [Change] |
@@ -45,7 +46,7 @@ go-1 | Now go over to Home PC | Push the mouse past the left edge. | [Back] |
 go-one-way | Now go over to MacBook | Push the mouse of Home PC past the right edge. | [Back] |
 go-late | Does it not go over? | Maybe Home PC stands on another side. | [Choose the side again*] [Later] |
 go-late-why | Does it not go over? | An administrator’s program is in front. Bring another one to the front. | [Back] [Later] |
-go-clash | Which side is MacBook on? | Here it is on the left. MacBook says it is on the right. | [Choose the side*] [Later] |
+go-clash | Which side is MacBook on? | Home PC says left. MacBook says right. | [Choose the side*] [Later] |
 done-1 | It works | Push the mouse back past the right edge, or press Right Option twice. |  |
 done-2 | Your mouse is on Home PC |  |  |
 back-1 | Connected | Both share mouse, keyboard, clipboard and files, the screen after asking. | [Done*] [Change] |
@@ -55,7 +56,7 @@ code-types-long | What does the other one show? |  | [Show it here] [Not this on
 code-wrong-3-types-long | Too many tries | Press “New number” on the other one. | [Not this one] |
 share-waits-long | Connected | Choose on the other one what to share. | [Choose here] |
 allow-waits-long | Connected | The mouse and keyboard still wait for the other one. |  |
-stands-1-long | Where does the other one stand? |  |  | Left, Right, Above, Below
+stands-1-long | Where does the other one stand? |  |  | Above, Left, Right, Below
 stands-waits-long | Connected | Choose on the other one where this one stands. | [Choose here] |
 gone-long | The other one is not there any more | Open Weave there again. | [Back] |
 go-1-long | Now go over to the other one | Push the mouse past the left edge. | [Back] |
@@ -65,13 +66,13 @@ back-one-way-long | Connected | Only Home PC controls the other one and may ask 
 share-2-here | Choose what to share | Shared with Home PC: (Screen) | [Go on*] | Mouse and keyboard, Screen, Clipboard, Files
 share-3-here | Choose what to share | Only Home PC controls MacBook and may ask to see it. Shared with Home PC: (Screen) | [Go on*] | Mouse and keyboard, Screen, Clipboard, Files
 share-waits-here | Connected | Choose on MacBook what to share. Shared with MacBook: (Mouse and keyboard) (Clipboard) (Files) (Screen) | [Choose here] |
-stands-1-here | Where does Home PC stand? | Shared with Home PC: (Mouse and keyboard) (Clipboard) (Files) (Screen) |  | Left, Right, Above, Below
+stands-1-here | Where does Home PC stand? | Shared with Home PC: (Mouse and keyboard) (Clipboard) (Files) (Screen) |  | Above, Left, Right, Below
 stands-waits-here | Connected | Choose on MacBook where this one stands. Shared with MacBook: (Mouse and keyboard) (Clipboard) (Files) (Screen) | [Choose here] |
 go-1-here | Now go over to Home PC | Push the mouse past the left edge. Shared with Home PC: (Mouse and keyboard) (Clipboard) (Files) (Screen) | [Back] |
 go-late-here | Does it not go over? | Maybe Home PC stands on another side. Shared with Home PC: (Mouse and keyboard) (Clipboard) (Files) (Screen) | [Choose the side again*] [Later] |
 back-1-here | Connected | Shared with MacBook: (Mouse and keyboard) (Clipboard) (Files) (Screen) | [Done*] [Change] |
 back-one-way-here | Connected | Shared with MacBook: (Clipboard, only to MacBook) (Files, only to this computer) | [Done*] [Change] |
-unheard-here | Home PC does not answer | It goes on by itself as soon as it is back. Shared with Home PC: (Mouse and keyboard) (Clipboard) (Files) (Screen) | [Done*] |
+unheard-here | Home PC does not answer | It goes on by itself as soon as it is back. Shared with Home PC: (Mouse and keyboard) (Clipboard) (Files) (Screen) | [Close*] |
 back-one-way-here-long | Connected | Shared with the other one: (Clipboard, only to the other one) (Files, only to this computer) | [Done*] [Change] |
-unheard-here-long | The other one does not answer | It goes on by itself as soon as it is back. Shared with the other one: (Mouse and keyboard) (Clipboard) (Files) (Screen) | [Done*] |
-go-clash-long | Which side is the other one on? | Here it is on the left. The other one says it is on the right. | [Choose the side*] [Later] |
+unheard-here-long | The other one does not answer | It goes on by itself as soon as it is back. Shared with the other one: (Mouse and keyboard) (Clipboard) (Files) (Screen) | [Close*] |
+go-clash-long | Which side is the other one on? | Home PC says left. The other one says right. | [Choose the side*] [Later] |
