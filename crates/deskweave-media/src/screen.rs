@@ -50,20 +50,11 @@ pub fn open(Begin { ends, .. }: Begin) -> Result<Box<dyn Source>, End> {
         }
     });
     // With the permission. The chooser for "Once" comes with 11f2, which hands over what was allowed.
-    let screen = Screen::open(Ask {
+    real(Screen::open(Ask {
         always: true,
         token: None,
         tell,
-    })
-    .map_err(|why| match why {
-        NotOpen::SaidNo => End::Permission,
-        NotOpen::Locked => End::Locked,
-        NotOpen::NotThere(why) => {
-            log(&why);
-            End::NothingToShow
-        }
-    })?;
-    Ok(Real::of(screen))
+    }))
 }
 
 /// A lock ends it at once, also while nothing changes on the screen.
@@ -74,11 +65,10 @@ pub fn open(Begin { ends, says, .. }: Begin) -> Result<Box<dyn Source>, End> {
     real(Screen::open(ended, steady))
 }
 
-#[cfg(any(target_os = "linux", windows))]
 fn real(screen: Result<Screen, NotOpen>) -> Result<Box<dyn Source>, End> {
     screen.map(Real::of).map_err(|why| match why {
         NotOpen::Locked => End::Locked,
-        // A no to the desktop's question.
+        // The person said no, or a Mac has no permission.
         NotOpen::SaidNo => End::Permission,
         NotOpen::NotThere(why) => {
             log(&why);
