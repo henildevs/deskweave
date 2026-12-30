@@ -54,6 +54,11 @@
 - Keys, clicks and the wheel on another computer come late far less often when the Wi-Fi loses something. Before, a lost key could take
   a quarter of a second and more. Only when the Wi-Fi is gone for a moment do they still wait.
 
+**Smaller**
+
+- The app is about a tenth smaller: on Linux 9.0 MB instead of 9.9, on Windows 5.3 instead of 6.2, on a Mac 5.4 instead of 6.2. A part that reads
+  picture files, and that it never used, is gone. Nothing looks different.
+
 **On sway, labwc and the like**
 
 - What you drag quickly from an edge that leads to another computer is taken where you pressed the button, also when Weave hears of it late because this computer is busy.

@@ -176,7 +176,7 @@ crates/deskweave-ui/
 
 - Dependencies: `deskweave-core`; `serde_json` as in the workspace; `slint = "=1.19.1"` and `slint-build = "=1.19.1"`,
   `default-features = false`, features `std`, `compat-1-2`, `backend-winit-x11`, `backend-winit-wayland`,
-  `renderer-software`, `software-renderer-path`; on Linux `zbus = "=5.19.0"`, `default-features = false`, `async-io`
+  `renderer-software`, `software-renderer-path`; on Linux `zbus = "=5.19.2"`, `default-features = false`, `async-io`
   (06c, for the file chooser; Slint brings the same one along but does not hand it on); on macOS `objc2`,
   `objc2-foundation` and `objc2-app-kit` in the versions that `crates/deskweave` has, `=0.6.5` and `=0.3.2`, for
   `NSOpenPanel` and `NSWorkspace`. For tests `i-slint-backend-testing` with `renderer-software` and `i-slint-core`,
@@ -398,9 +398,9 @@ Everything can be reached with Tab in the order of reading; Escape goes back; th
 
 | | Limit | Today, measured with a test window of this design on X11 |
 |---|---|---|
-| Size of `deskweave-ui` | 9.5 MiB, on a Mac 6.25 MiB | 10.3 MB |
-| Memory (PSS) with the map open | 16 MiB | 12.7 MB |
-| The same on GitHub's Mac at twice the scale (footprint) | 18 MiB | 15.8 MiB; 24.3 before the memory of old frames was given back. A Retina display needs more: not measured yet |
+| Size of `deskweave-ui` | 8.7 MiB, on a Mac 5.25 MiB | 10.3 MB |
+| Memory (PSS) with the map open | 15 MiB | 12.7 MB |
+| The same on GitHub's Mac at twice the scale (footprint) | 17 MiB | 15.8 MiB; 24.3 before the memory of old frames was given back. A Retina display needs more: not measured yet |
 | Time until it is drawn first | 700 ms, of which up to 500 ms are the desktop's answer about light or dark | 100 ms of CPU |
 | CPU at rest, 10 s | 20 ms | 0 ms |
 | CPU while a transfer runs, 10 s | 200 ms | 100 ms at four steps a second |
@@ -433,6 +433,27 @@ The limits stay.
 
 **Lower since 0.2.1**, each about 10 % above what CI measures: 6.25 MiB for the size on a Mac (measured: 5,951,592 bytes) and 16 MiB of memory on
 Linux (measured: 14,404 to 14,551 KiB). The size on Linux is 9,595,448 bytes, so its limit stays.
+
+**Without what reads pictures for Slint.** Slint always brings what reads PNG, JPEG and SVG files, and the app never asks for it
+(`vendor/i-slint-backend-winit/README.md`). That it needs none of it is shown by the build of the app alone: Slint then has no function that
+reads a picture, so a use of one would not compile. The pictures of `tests/drawn.rs` cannot show that: the library for tests brings the readers
+back. Measured in CI, and the limits are close above it, so that it stays so:
+
+| | Before | After | Limit before | Limit now |
+|---|---|---|---|---|
+| The app on Linux | 9,958,192 bytes | 9,010,736 | 9,961,472 | 9,113,600 |
+| On Windows | 6,275,072 | 5,347,840 | 6,291,456 | 5,427,200 |
+| On a Mac | 6,289,232 | 5,418,352 | 6,553,600 | 5,505,024 |
+| `.deb` | 4,622,148 | 4,392,128 | 5,500,000 | 4,500,000 |
+| `.rpm` | 4,629,497 | 4,400,065 | 5,500,000 | 4,500,000 |
+| Installer for Windows | 3,713,208 | 3,394,295 | 4,194,304 | 3,500,000 |
+| Image for a Mac, one kind of processor | 4,205,683 | 3,863,481 | 4,560,000 | 4,020,000 |
+| Image for both kinds of Mac (before: 0.3.1) | 8,369,824 | 7,926,320 | 9,120,000 | 8,040,000 |
+| Memory on Linux (PSS), the mean of four each on one machine | 14,447 KiB | 14,074 | 16,384 | 15,360 |
+| On Windows, own / all | 6,520 / 24,716 KiB | 6,704 / 24,596 | 7,680 / 27,648 | 7,424 / 26,624 |
+| On a Mac (footprint) | 16,048 KiB | 15,828 | 18,432 | 17,408 |
+
+The memory on Windows and on a Mac was measured once each, so a difference that small says nothing.
 
 **CI.** One new job, `app`, on Linux and on the Intel Mac: format, clippy, tests, size. It runs when
 `crates/deskweave-ui`, `vendor`, `crates/deskweave-core`, `crates/deskweave/src` or `Cargo.lock` changes, because it

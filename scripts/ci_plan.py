@@ -250,6 +250,7 @@ def self_test():
         "crates/deskweave-ui/src/lib.rs": {"app", "windows-app", "mac-image"},
         "crates/deskweave-ui/ui/app.slint": {"app", "windows-app", "mac-image"},
         "vendor/icu_segmenter_data/Cargo.toml": {"app", "windows-app", "mac-image"},
+        "vendor/i-slint-backend-winit/lib.rs": {"app", "windows-app", "mac-image"},
         "crates/deskweave/src/screen/mod.rs": ALL - {"mac-image"},
         "crates/deskweave/src/README.md": SERVICE - {"mac-image", "gnome"}, "docs/x.rs": ALL, "something/new": ALL,
         "crates/deskweave/src/bin/x11.rs": SERVICE, "crates/deskweave-core/src/lib.rs": ALL,

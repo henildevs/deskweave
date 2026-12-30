@@ -223,7 +223,7 @@ pub async fn next(connection: &mut Connection) -> Result<Message, Problem> {
             *has = 0;
             let mut message = Whole(std::mem::take(part), std::mem::take(handles));
             let message = match is_too_much {
-                // `zbus` would make room for all of it.
+                // Its head alone is longer than anything we wait for.
                 true if head > LONGEST => None,
                 true => {
                     message.0.truncate(head);
@@ -460,8 +460,8 @@ pub mod tests {
     async fn one_that_cannot_be_read_is_left_out() {
         let (mut connection, mut bus) = greeted().await;
         let good = signal("good");
-        // The kind, the flags, and the first field: its code and its value (RUSTSEC-2026-0724).
-        for at in [1, 2, 16, 20] {
+        // The kind, and the value of the first field.
+        for at in [1, 20] {
             // One that can be read after all says so.
             let mut bad = signal("bad").data().to_vec();
             bad[at] = 0xff;
@@ -469,6 +469,13 @@ pub mod tests {
         }
         bus.write_all(good.data()).await.expect("write");
         assert_eq!(said(soon(&mut connection).await), Ok("good".to_owned()));
+        // Unknown flags, and a first field with an unknown code: they do not count (RUSTSEC-2026-0724).
+        for at in [2, 16] {
+            let mut odd = signal("odd").data().to_vec();
+            odd[at] = 0xff;
+            bus.write_all(&odd).await.expect("write");
+            assert_eq!(said(soon(&mut connection).await), Ok("odd".to_owned()));
+        }
     }
 
     #[tokio::test]

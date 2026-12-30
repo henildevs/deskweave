@@ -50,6 +50,8 @@ unsafe extern "system" fn on_message(
     let units = (wparam >> 16) as i16;
     let key = |what| format!("{what} {wparam:02X}");
     let seen = match message {
+        // Windows joins presses of a key that nobody has read yet, and says how many they were.
+        WM_KEYDOWN | WM_SYSKEYDOWN if lparam & 0xFFFF > 1 => key("several at once"),
         WM_KEYDOWN | WM_SYSKEYDOWN if lparam & (1 << 30) != 0 => key("again"),
         WM_KEYDOWN | WM_SYSKEYDOWN => key("down"),
         WM_KEYUP | WM_SYSKEYUP => key("up"),
