@@ -65,7 +65,8 @@ pub fn until(what: &str, is_so: impl Fn(&Desk) -> bool + Send + Sync + Copy + 's
         if Instant::now() > end {
             let how = look(|desk| {
                 let step = desk.view_text();
-                format!("{step}\n{:#}\n{:#}", desk.all["devices"], desk.all["kvm"])
+                let [devices, kvm, screen] = ["devices", "kvm", "screen"].map(|of| &desk.all[of]);
+                format!("{step}\n{devices:#}\n{kvm:#}\n{screen:#}")
             });
             panic!("never seen: {what}. Instead: {how}");
         }
@@ -95,7 +96,11 @@ pub fn page(d: &Desk) -> Scene {
 
 /// Presses this on a page of connecting, as soon as it stands there and could be read.
 pub fn go(of: &'static str) {
-    until(of, move |d| {
+    until(of, can_go(of));
+    press(Act::Walk, of);
+}
+pub fn can_go(of: &'static str) -> impl Fn(&Desk) -> bool + Send + Sync + Copy + 'static {
+    move |d| {
         let page = page(d);
         let mut words =
             (page.presses.iter().map(|it| &*it.of)).chain(page.tiles.iter().map(|it| &*it.word));
@@ -106,8 +111,7 @@ pub fn go(of: &'static str) {
             .strip_prefix("thing ")
             .is_some_and(|it| page.ties.iter().any(|tie| tie.word == it));
         is_there && !page.waits && d.turned.elapsed() >= SEEN
-    });
-    press(Act::Walk, of);
+    }
 }
 
 /// The number that this window shows.
