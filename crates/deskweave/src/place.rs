@@ -89,9 +89,19 @@ impl Side {
         self.follows |= self.told.is_some_and(|told| told.edge == self.edge);
     }
 
-    fn hears(&mut self, told: Told) {
+    /// `they_ask`: the person there chooses for both, right after the number. That counts more than an earlier choice here. The
+    /// first word of a link is no choice yet, it only says how things stand there.
+    fn hears(&mut self, told: Told, they_ask: bool) {
+        self.follows |= they_ask && told.chosen && told.edge.is_some() && self.told.is_some();
         self.told = Some(told);
         self.agree();
+    }
+
+    /// Somebody here chooses for both. Whether the other one has to hear once more where it stands here: it says something else.
+    fn insists(&mut self) -> bool {
+        let differs = self.told.is_some_and(|told| told.edge != self.edge) && self.edge.is_some();
+        self.follows &= !differs;
+        differs
     }
 
     /// Somebody here has moved it, and it stood at this edge before.
@@ -160,25 +170,39 @@ impl Registry {
         self.send_to_peer_if_capable(device, &told.packet());
     }
 
+    /// Somebody here begins to choose the side for both. Without this, two that had both chosen before would stay as they are.
+    pub(crate) fn insist(&mut self, device: &str) {
+        if let Some(mut side) = self.side(device)
+            && side.insists()
+        {
+            self.keep_side(device, side);
+            self.tell(device, side, true);
+        }
+    }
+
     pub(crate) fn on_place(&mut self, device: &str, pkt: &Packet) {
         let Some(told) = Told::read(&pkt.body) else {
             debug!("ignoring a place from {device} that we do not know");
             return;
         };
+        let Some(before) = self.side(device) else {
+            return;
+        };
+        let mut side = before;
+        // Where a third one stands it does not wait: it would come later, over what was chosen here.
+        let is_free = told.edge.is_some_and(|edge| self.is_free(edge, device));
+        side.hears(told, is_free && self.they_ask(device));
+        if side == before {
+            return;
+        }
         let Some(entry) = self.devices.get_mut(device) else {
             return;
         };
-        if entry.told == Some(told) {
-            return;
-        }
         if !counts(&mut entry.places) {
             debug!("ignoring a place from {device}: too many");
             return;
         }
-        if let Some(mut side) = self.side(device) {
-            side.hears(told);
-            self.keep_side(device, side);
-        }
+        self.keep_side(device, side);
         self.changes.mark(crate::changes::KVM);
         self.placed.notify_one();
     }
@@ -210,10 +234,16 @@ impl Registry {
         self.placed.notify_one();
     }
 
+    /// This device may stand there, and no other one does.
+    fn is_free(&self, edge: &str, device: &str) -> bool {
+        let places = self.features.stored().kvm.neighbours;
+        let there = places.get(edge).filter(|there| *there != device);
+        self.features.check(features::KVM_SEND).is_ok()
+            && there.is_none_or(|there| self.trust.get(there).is_none())
+    }
+
     /// The next device whose place has to follow what it told, or when to look again.
     pub fn next_move(&self, asks: bool, now: Instant) -> Result<Move, Option<Instant>> {
-        let places = self.features.stored().kvm.neighbours;
-        let may_place = self.features.check(features::KVM_SEND).is_ok();
         let mut later: Option<Instant> = None;
         for device in self.trust.iter() {
             let id = &device.device_id;
@@ -223,10 +253,7 @@ impl Registry {
             let Some(to) = self.side(id).and_then(Side::has_to_go) else {
                 continue;
             };
-            let is_free = to.is_none_or(|edge| {
-                let there = places.get(edge).filter(|there| *there != id);
-                may_place && there.is_none_or(|there| self.trust.get(there).is_none())
-            });
+            let is_free = to.is_none_or(|edge| self.is_free(edge, id));
             // The gate may have closed since it came.
             let may = [features::KVM_SEND, features::KVM_RECEIVE];
             let may = may
@@ -289,11 +316,23 @@ mod tests {
 
     use super::*;
 
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+    enum Word {
+        Place(Told),
+        Take(u8),
+    }
+
     /// Two computers and the words on their way.
     #[derive(Clone, PartialEq, Eq, Hash)]
     struct Two {
         sides: [Side; 2],
-        on_way: [Vec<Told>; 2],
+        on_way: [Vec<Word>; 2],
+        /// Who chooses for both (`setup.rs`), how often that has moved, and how often somebody still presses the button for it.
+        asks: [bool; 2],
+        turns: [u8; 2],
+        presses: [u8; 2],
+        /// A third computer stands there.
+        taken: [Option<&'static str>; 2],
         /// How often somebody still chooses on each side, and how often the link still ends.
         choices: [u8; 2],
         ends: u8,
@@ -310,6 +349,10 @@ mod tests {
             Self {
                 sides: [side(edge), side(None)],
                 on_way: [vec![], vec![]],
+                asks: [true, false],
+                turns: [0; 2],
+                presses: [0; 2],
+                taken: [None; 2],
                 choices: [choices; 2],
                 ends,
                 linked: false,
@@ -318,8 +361,59 @@ mod tests {
 
         fn tell(&mut self, from: usize, says: Told) {
             if self.linked {
-                self.on_way[1 - from].push(says);
+                self.on_way[1 - from].push(Word::Place(says));
             }
+        }
+
+        fn take(&mut self, i: usize) {
+            if self.linked && self.turns[i] > 0 {
+                self.on_way[1 - i].push(Word::Take(self.turns[i]));
+            }
+        }
+
+        /// The first one has the greater ID.
+        fn hears(&mut self, i: usize, word: Word) {
+            match word {
+                Word::Place(told) => {
+                    let is_free = told.edge != self.taken[i];
+                    self.sides[i].hears(told, is_free && !self.asks[i]);
+                }
+                Word::Take(turn) => {
+                    self.asks[i] &= turn < self.turns[i] || turn == self.turns[i] && i == 0;
+                    self.turns[i] = self.turns[i].max(turn);
+                }
+            }
+        }
+
+        /// "Choose the side", or "Choose here".
+        fn press(&self, i: usize) -> Self {
+            let mut next = self.clone();
+            if !next.asks[i] {
+                next.asks[i] = true;
+                next.turns[i] += 1;
+                next.take(i);
+            }
+            if next.sides[i].insists() {
+                next.tell(i, next.sides[i].says());
+            }
+            next
+        }
+
+        /// The places that are free on both sides.
+        fn free(&self, i: usize) -> impl Iterator<Item = &'static str> {
+            let taken = [self.taken[i], self.taken[1 - i].and_then(edge).map(|e| e.1)];
+            let all = EDGES.into_iter().flatten();
+            all.filter(move |edge| !taken.contains(&Some(edge)))
+        }
+
+        fn ends(&self) -> Vec<Self> {
+            let mut all = Vec::new();
+            all_ends(self, &mut HashSet::new(), 0, &mut |two, is_end| {
+                if is_end {
+                    all.push(two.clone());
+                }
+            });
+            all
         }
 
         /// All that can happen next by itself.
@@ -328,11 +422,12 @@ mod tests {
             for i in [0, 1] {
                 if !self.on_way[i].is_empty() {
                     let mut next = self.clone();
-                    let told = next.on_way[i].remove(0);
-                    next.sides[i].hears(told);
+                    let word = next.on_way[i].remove(0);
+                    next.hears(i, word);
                     all.push(next);
                 }
-                if let Some(to) = self.sides[i].has_to_go().filter(|_| self.linked) {
+                let to = self.sides[i].has_to_go().filter(|_| self.linked);
+                if let Some(to) = to.filter(|to| to.is_none() || *to != self.taken[i]) {
                     let mut next = self.clone();
                     next.sides[i].edge = to;
                     next.tell(i, next.sides[i].says());
@@ -344,6 +439,9 @@ mod tests {
                 next.linked = true;
                 for i in [0, 1] {
                     next.tell(i, next.sides[i].says());
+                    if next.asks[i] {
+                        next.take(i);
+                    }
                 }
                 all.push(next);
             }
@@ -366,7 +464,13 @@ mod tests {
         fn is_changed(&self) -> Vec<Self> {
             let mut all = Vec::new();
             for i in [0, 1] {
-                for edge in EDGES.into_iter().filter(|e| *e != self.sides[i].edge) {
+                if self.presses[i] > 0 {
+                    let mut next = self.press(i);
+                    next.presses[i] -= 1;
+                    all.push(next);
+                }
+                let edges = EDGES.into_iter().filter(|e| *e != self.sides[i].edge);
+                for edge in edges.filter(|e| e.is_none() || *e != self.taken[i]) {
                     if self.choices[i] > 0 {
                         let mut next = self.choose(i, edge);
                         next.choices[i] -= 1;
@@ -455,6 +559,108 @@ mod tests {
             }
         }
         assert!(count > 10_000, "{count}");
+    }
+
+    #[test]
+    fn only_a_new_choice_of_who_chooses_for_both_counts_more() {
+        let told = |edge, chosen| Told { edge, chosen };
+        let (right, none) = (Some("right"), None);
+        for (before, now, they_ask, follows) in [
+            (Some(told(none, false)), told(right, true), true, true),
+            // The same word once more, as before a choice here.
+            (Some(told(right, true)), told(right, true), true, true),
+            (Some(told(none, false)), told(right, true), false, false),
+            (Some(told(none, false)), told(right, false), true, false),
+            // It takes nothing away.
+            (Some(told(right, false)), told(none, true), true, false),
+            // The first word of a link.
+            (None, told(right, true), true, false),
+        ] {
+            let mut side = Side {
+                edge: Some("left"),
+                follows: false,
+                told: before,
+            };
+            side.hears(now, they_ask);
+            assert_eq!(side.follows, follows, "{before:?}, {now:?}, {they_ask}");
+        }
+    }
+
+    /// After any two choices, also where a third computer stands in the way, and with a break of the link in between: who presses
+    /// "Choose the side" and chooses one that is free gets it on both. Both press at once: one of the two counts.
+    #[test]
+    fn who_chooses_for_both_ends_what_differs() {
+        let (mut count, mut checked) = ([0; 2], HashSet::new());
+        for (taken, choices, presses, ends) in [
+            ([None, None], [1, 1], [1, 1], 0),
+            ([Some("right"), None], [1, 1], [1, 1], 0),
+            ([Some("right"), Some("right")], [1, 1], [1, 0], 0),
+            ([Some("right"), None], [1, 1], [0, 1], 1),
+        ] {
+            let mut start = Two::new(None, true, 0, ends);
+            (start.taken, start.choices, start.presses) = (taken, choices, presses);
+            let (mut seen, mut rest) = (HashSet::from([start.clone()]), vec![start]);
+            while let Some(two) = rest.pop() {
+                let next = two.goes_on();
+                if next.is_empty() {
+                    count[0] += 1;
+                    assert_ne!(two.asks[0], two.asks[1]);
+                    count[1] += usize::from(!two.fits());
+                    for i in [0, 1] {
+                        chooses_for_both(&two, i);
+                    }
+                    both_choose_at_once(&two, &mut checked);
+                    let both = two.press(0).press(1).ends();
+                    assert!(both.iter().all(|end| end.asks[0] != end.asks[1]));
+                    assert!(
+                        both.iter().all(|end| end.sides == both[0].sides),
+                        "{:?}",
+                        two.sides
+                    );
+                }
+                for next in next.into_iter().chain(two.is_changed()) {
+                    if seen.insert(next.clone()) {
+                        rest.push(next);
+                    }
+                }
+            }
+        }
+        assert!(count[0] > 400 && count[1] > 200, "{count:?}");
+    }
+
+    fn chooses_for_both(two: &Two, i: usize) {
+        for pressed in two.press(i).ends() {
+            assert!(pressed.asks[i] && !pressed.asks[1 - i]);
+            for edge in two.free(i) {
+                // It says nothing if it stands there already.
+                let chosen = match pressed.sides[i].edge == Some(edge) {
+                    true => pressed.clone(),
+                    false => pressed.choose(i, Some(edge)),
+                };
+                for end in chosen.ends() {
+                    let is = end.sides[i].edge == Some(edge) && end.fits();
+                    assert!(is, "{i} {edge}: {:?}, {:?}", two.sides, end.sides);
+                }
+            }
+        }
+    }
+
+    /// Before a word of the other one arrives. Then they may still differ, but it can be seen, and the next one who presses
+    /// ends that.
+    fn both_choose_at_once(two: &Two, checked: &mut HashSet<Two>) {
+        let new = |i: usize| two.free(i).filter(move |e| Some(*e) != two.sides[i].edge);
+        for (here, there) in new(0).flat_map(|here| new(1).map(move |there| (here, there))) {
+            let [a, b] = [(0, here), (1, there)].map(|(i, edge)| (i, Some(edge)));
+            let now = two.press(a.0).choose(a.0, a.1).press(b.0).choose(b.0, b.1);
+            for end in now.ends() {
+                assert!(end.fits() || end.is_said(), "{:?}", end.sides);
+                if checked.insert(end.clone()) {
+                    for i in [0, 1] {
+                        chooses_for_both(&end, i);
+                    }
+                }
+            }
+        }
     }
 
     /// If only one person chooses, it is so on both, and until then nobody hears that the two differ.

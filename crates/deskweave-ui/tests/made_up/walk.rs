@@ -50,7 +50,17 @@ pub fn page(name: &str, it: &str) -> Option<(Known, Open)> {
     // Everything is on here, and the other one says nothing of it.
     if let Some(name) = name.strip_suffix("-here") {
         let (mut known, open) = page(name, it)?;
-        known.walk.on_here = vec!["control", "screen", "clipboard", "files"];
+        known.walk.on_here = ["control", "clipboard", "files", "screen"]
+            .map(|thing| (thing, Way::Both))
+            .into();
+        if name.ends_with("one-way") {
+            known.walk.on_here = vec![("clipboard", Way::To), ("files", Way::From)];
+        }
+        // All of it is chosen on this page. That it may look without asking is not.
+        if name.starts_with("share-3") {
+            known.walk.on_here = vec![("screen", Way::Both)];
+            return Some((known, open));
+        }
         known.walk.on.clear();
         return Some((known, open));
     }

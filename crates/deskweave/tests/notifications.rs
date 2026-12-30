@@ -6,7 +6,7 @@
 
 mod common;
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpListener;
@@ -294,8 +294,7 @@ fn nothing_is_taken_until_it_is_allowed_and_deny_forgets_all() {
 #[test]
 fn the_administrator_can_lock_it_off() {
     let tmp = DaemonGuard::new_temp();
-    let policy = tmp.path().join("policy.json");
-    fs::write(&policy, r#"{ "off": ["notifications-receive"] }"#).expect("write policy");
+    let policy = common::policy(&tmp, &["notifications-receive"]);
     let options = DaemonOptions {
         policy: Some(policy),
         ..Default::default()
@@ -309,6 +308,9 @@ fn the_administrator_can_lock_it_off() {
     phone.send(json!({ "id": KEY }));
     phone.sync();
     assert_eq!(phone.received(), []);
+    // Only this one, and not everything because of a policy that cannot be trusted.
+    let other = daemon.run_cli(&["allow", &phone.peer.id, "clipboard"]);
+    assert!(other.status.success(), "{other:?}");
 }
 
 #[test]

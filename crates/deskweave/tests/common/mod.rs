@@ -23,7 +23,10 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, UdpSocket};
 #[cfg(unix)]
-use std::os::unix::{fs::FileExt, net::UnixStream};
+use std::os::unix::{
+    fs::{FileExt, PermissionsExt as _},
+    net::UnixStream,
+};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -146,10 +149,14 @@ pub struct DaemonGuard {
 
 impl DaemonGuard {
     pub fn new_temp() -> TempDir {
-        tempfile::Builder::new()
+        let tmp = tempfile::Builder::new()
             .prefix("dw")
             .tempdir_in(TMP.as_path())
-            .expect("create temp dir")
+            .expect("create temp dir");
+        // Many Linux desktops let the group change it. Then a policy in it turns everything off.
+        #[cfg(unix)]
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o755)).expect("chmod");
+        tmp
     }
 
     pub fn start(opts: DaemonOptions) -> Self {
@@ -723,6 +730,15 @@ pub fn capabilities() -> Capabilities {
         list.retain(|kind| *kind != number::CAPABILITY);
     }
     lists
+}
+
+/// Turns these features off as an administrator does. Of a file that somebody else can change, all is turned off.
+#[cfg(unix)]
+pub fn policy(tmp: &TempDir, off: &[&str]) -> PathBuf {
+    let policy = tmp.path().join("policy.json");
+    fs::write(&policy, serde_json::json!({ "off": off }).to_string()).expect("write policy");
+    fs::set_permissions(&policy, fs::Permissions::from_mode(0o644)).expect("chmod");
+    policy
 }
 
 /// The page for the number, open for as long as this lives.

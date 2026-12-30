@@ -4,7 +4,7 @@ import "./font.ttf";
 // can set neither. Made with fontTools.
 import "./headings.ttf";
 import { Now, Page, Tone, Act, Press, Look, Part, Device, Do, Say, Drag, Problem, Scene, Loom } from "tokens.slint";
-import { Words, IconButton, Icons, Button, Pictures, SightView, QuestionView } from "parts.slint";
+import { Words, IconButton, Icons, Button, Pictures, SightView, QuestionView, Hint } from "parts.slint";
 import { Side } from "side.slint";
 import { Map } from "map.slint";
 import { Walk } from "walk.slint";
@@ -230,6 +230,7 @@ export component App inherits Window {
 
         // The window has no frame of the system, so it draws its own edge.
         Rectangle { border-width: 1px; border-color: Look.dark ? #ffffff1f : #0000001f; }
+        Hint { }
     }
 }
 

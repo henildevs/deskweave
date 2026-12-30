@@ -85,6 +85,7 @@ pub const ALL_TAKEN: &str = "All four sides are taken";
 pub const MAKE_ROOM: &str = "Make room on “Your desk”, then the mouse can go there.";
 pub const NOT_OVER: &str = "Does it not go over?";
 pub const SIDE_AGAIN: &str = "Choose the side again";
+pub const CHOOSE_SIDE: &str = "Choose the side";
 pub const IT_WORKS: &str = "It works";
 
 // It is finished, or not
@@ -146,6 +147,9 @@ pub fn go_on_at(it: &str) -> String {
 }
 pub fn where_stands(it: &str) -> String {
     format!("Where does {} stand?", them(it))
+}
+pub fn which_side(it: &str) -> String {
+    format!("Which side is {} on?", them(it))
 }
 pub fn another_side(it: &str) -> String {
     format!("Maybe {} stands on another side.", them(it))
@@ -244,26 +248,20 @@ pub fn one_way(walk: &Walk, me: &str) -> String {
 }
 /// Two sides that do not fit. `here`: where it stands on this side, if it does.
 pub fn says_it_is(it: &str, there: &str, here: Option<&str>) -> String {
-    let says = format!("{} says it is {there}.", start(&them(it)));
-    here.map_or(says.clone(), |here| format!("{says} Here it is {here}."))
+    let here = here.map_or(String::new(), |here| format!("Here it is {here}. "));
+    format!("{here}{} says it is {there}.", start(&them(it)))
 }
-/// What the other one may use here, whatever it says itself.
-pub fn may_use(things: &[&str], it: &str, already: bool) -> String {
-    let it = start(&them(it));
-    let is_on = |word| things.contains(&word);
-    let rest = ["mouse", "keyboard", "clipboard", "files"];
-    let rest = rest.into_iter().filter(|word| match *word {
-        "mouse" | "keyboard" => is_on("control"),
-        word => is_on(word),
-    });
-    let rest = match &Vec::from_iter(rest)[..] {
-        [] => return format!("{it} may ask to see this screen."),
-        ["clipboard"] => "the clipboard".into(),
-        rest => list(rest),
-    };
-    let already = if already { " already" } else { "" };
-    let screen = if is_on("screen") { ASKING } else { "" };
-    format!("{it} may{already} use {rest} here{screen}.")
+/// Before the signs of what the other one may use here, whatever it says itself.
+pub fn shared_with(it: &str) -> String {
+    format!("Shared with {}:", them(it))
+}
+/// What such a sign means. Only the clipboard and files can go one way.
+pub fn sign(thing: &str, way: Way, it: &str) -> String {
+    match way {
+        Way::Both => thing.into(),
+        Way::To => format!("{thing}, only to {}", them(it)),
+        Way::From => format!("{thing}, only to this computer"),
+    }
 }
 /// What is shared now.
 pub fn result(walk: &Walk, me: &str) -> String {
