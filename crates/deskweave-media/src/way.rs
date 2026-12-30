@@ -402,4 +402,4 @@ impl Controller for Asks {
 }
 
 #[cfg(test)]
-mod tests;
+pub mod tests;
