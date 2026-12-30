@@ -877,7 +877,8 @@ impl Desk {
     }
 
     fn asks_side(&mut self) {
-        self.takes();
+        // Also if this one chooses already: if the two differ, the place here is told once more, and counts there.
+        self.setup(json!({ "do": "take" }));
         self.going.side = answers::place(&self.all, &self.going.other.id);
         (self.going.asks_side, self.going.has_chosen) = (true, true);
         self.open = Open::Pair(Step::Stands);
@@ -2076,10 +2077,15 @@ mod tests {
             assert_eq!(text(&desk), both);
         }
 
-        press(&mut desk, "stands");
-        assert_eq!(page_of(&desk), Step::Stands);
-        let take = json!(["setup", { "do": "take", "id": "b" }]);
-        assert_eq!(sent(&mut desk), [take]);
+        // Whoever chooses for both now: only that ends it if the side stays the same.
+        for mine in [false, true] {
+            desk.all["devices"]["devices"][1]["setup"]["asks_here"] = json!(mine);
+            desk.open = Open::Pair(Step::Go);
+            press(&mut desk, "stands");
+            assert_eq!(page_of(&desk), Step::Stands);
+            let take = json!(["setup", { "do": "take", "id": "b" }]);
+            assert_eq!(sent(&mut desk)[0], take, "{mine}");
+        }
         desk.open = Open::Pair(Step::Go);
         press(&mut desk, "later");
         assert_eq!(page_of(&desk), Step::Back);

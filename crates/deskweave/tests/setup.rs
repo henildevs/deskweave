@@ -456,6 +456,42 @@ fn a_side_that_is_taken_there_is_chosen_anew_from_either_side() {
     assert!(differ(), "{:?}", places(1));
 }
 
+/// Both have chosen a side while there was no link. Whoever presses "Choose the side" ends that, also without another side, and
+/// also the one that chooses for both already.
+#[test]
+fn both_chose_before_the_link_and_the_button_ends_it() {
+    for i in [0, 1] {
+        let two = Two::new(DaemonOptions::default(), DaemonOptions::default());
+        let both = [&two.0, &two.1];
+        let it = [1, 0].map(|other: usize| both[other].device_id.clone());
+        let kvm = |i: usize, args| both[i].ipc_call("kvm", args).result.expect("the places");
+        let differs = |i: usize, edge: &str| kvm(i, json!({}))["told"][&it[i]] == json!(edge);
+        two.choose(&["control"], "both");
+        two.until_on(&["control"]);
+        // A right that changes ends the link.
+        two.choose(&["control", "files"], "both");
+        wait_until("the link has ended", || {
+            both.iter()
+                .zip(&it)
+                .all(|(d, id)| d.find_device(id).is_some_and(|d| d["connected"] == false))
+        });
+        for (i, edge) in ["top", "left"].into_iter().enumerate() {
+            kvm(i, json!({ "place": { "device": it[i], "edge": edge } }));
+        }
+        two.until_on(&["control", "files"]);
+        two.until("both say that they differ", || {
+            differs(0, "right") && differs(1, "bottom")
+        });
+        assert_eq!(two.setups()[0]["asks_here"], true);
+        does(both[i], &it[i], "take", json!({})).expect("taken");
+        let [here, there] = [["top", "bottom"], ["right", "left"]][i];
+        two.until("both agree", || {
+            let is = |i: usize, edge: &str| kvm(i, json!({}))["neighbours"][edge] == json!(it[i]);
+            is(0, here) && is(1, there) && differs(0, here) && differs(1, there)
+        });
+    }
+}
+
 #[test]
 fn done_right_after_the_choice_is_no_loss() {
     let two = Two::new(DaemonOptions::default(), DaemonOptions::default());

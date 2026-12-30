@@ -1626,6 +1626,22 @@ mod tests {
         assert!(!two.setup(0).asks_here && two.setup(1).asks_here);
     }
 
+    /// Its place counts here, also after an earlier choice here, only for so long.
+    #[test]
+    fn the_other_one_chooses_the_side_only_while_it_chooses_for_both() {
+        let asks = |two: &Two, i: usize| two.0[i].registry.they_ask(IDS[1 - i]);
+        let new = || Two::new([QUIET; 2], [&[]; 2]);
+        let mut two = new();
+        assert!(!asks(&two, 0) && asks(&two, 1));
+        assert!(!two.0[1].registry.they_ask("another one"));
+        two.is_over_for_time(1);
+        assert!(!asks(&two, 1), "the time is over");
+        let mut two = new();
+        // "Done" here, while the last choice is still being saved.
+        two.change(1, |setup| setup.is_seen = true);
+        assert!(!asks(&two, 1), "a person here has seen the end");
+    }
+
     #[test]
     fn a_choice_that_was_lost_with_the_link_comes_again() {
         let mut two = Two::new([QUIET; 2], [&[]; 2]);
