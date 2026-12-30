@@ -5,7 +5,6 @@
 mod common;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt as _;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -365,12 +364,9 @@ fn a_flood_of_places_moves_it_a_few_times() {
 #[test]
 fn without_the_right_or_with_a_lock_a_word_changes_nothing() {
     let tmp = DaemonGuard::new_temp();
-    let policy = tmp.path().join("policy.json");
     for off in [vec![], vec!["kvm-send"], vec!["kvm-send", "kvm-receive"]] {
-        fs::write(&policy, json!({ "off": off }).to_string()).expect("write policy");
-        fs::set_permissions(&policy, fs::Permissions::from_mode(0o644)).expect("chmod");
         let d = DaemonGuard::start(DaemonOptions {
-            policy: Some(policy.clone()),
+            policy: Some(common::policy(&tmp, &off)),
             ..DaemonOptions::default()
         });
         let mut peer = RawLinkPeer::connect_and_pair(&d, ID, "Laptop");

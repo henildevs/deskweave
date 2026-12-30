@@ -2,7 +2,7 @@
 //! Connecting two computers, page by page: what stands on each of them, and how far the ribbons have come.
 use crate::state::{Known, PLACES, Tone, edge};
 use crate::words::walk as w;
-use crate::{Act, Place, Press, Rope, Tie, Tile};
+use crate::{Act, Place, Press, Rope, Sign, Tie, Tile};
 
 /// The pages of the walk, in its order, and then those for what may go wrong.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -104,7 +104,7 @@ pub struct Walk {
     pub way: Way,
     /// What the other one may use here, by the settings of this computer alone, and the page does not name otherwise.
     /// Before the two are connected there is nothing.
-    pub on_here: Vec<&'static str>,
+    pub on_here: Vec<(&'static str, Way)>,
     /// What an administrator has locked, and what one of the two cannot do.
     pub locked: Vec<&'static str>,
     pub cannot: Vec<&'static str>,
@@ -162,6 +162,9 @@ pub struct Scene {
     pub title: String,
     pub text: String,
     pub presses: Vec<Press>,
+    /// With whom, and what, below the text.
+    pub shared: String,
+    pub signs: Vec<Sign>,
     /// They have their room already, but are neither seen nor pressed yet.
     pub waits: bool,
     /// The large number, or the address of this computer.
@@ -248,17 +251,17 @@ pub fn scene(known: &Known, step: Step) -> Scene {
         }
     };
     if !walk.on_here.is_empty() {
-        let ends = matches!(step, Step::Back | Step::Unfinished);
-        let here = w::may_use(&walk.on_here, &walk.other.name, !ends);
-        let says_more = match step {
-            Step::Share => walk.asks_here,
-            _ => scene.text != w::NOTHING_YET,
-        };
-        match step {
-            _ if scene.text.is_empty() || !says_more => scene.text = here,
-            // So that the one thing to do stays clear.
-            Step::Go | Step::Over | Step::Unheard => scene.text = format!("{}\n{here}", scene.text),
-            _ => scene.text = format!("{} {here}", scene.text),
+        let other = &walk.other.name;
+        let signs = walk.on_here.iter().map(|(word, way)| {
+            let at = THINGS.iter().position(|thing| thing == word);
+            Sign {
+                word: (*word).into(),
+                text: w::sign(w::THINGS[at.unwrap_or_default()], *way, other).into(),
+            }
+        });
+        (scene.shared, scene.signs) = (w::shared_with(other), signs.collect());
+        if scene.text == w::NOTHING_YET {
+            scene.text.clear();
         }
     }
     scene.ropes = ropes(known, step);
@@ -494,8 +497,8 @@ fn go(known: &Known) -> Scene {
     // Whose mouse goes over.
     let from_here = walk.way != Way::From;
     if !walk.clash.is_empty() {
-        let presses = vec![main(w::SIDE_AGAIN, "stands"), press(w::LATER, "later")];
-        return say(crate::words::BOTH_DIFFER, walk.clash.as_str(), presses);
+        let presses = vec![main(w::CHOOSE_SIDE, "stands"), press(w::LATER, "later")];
+        return say(w::which_side(other), walk.clash.as_str(), presses);
     }
     if walk.late && from_here && (walk.asks_here || walk.way == Way::To) {
         let later = press(w::LATER, "later");

@@ -866,6 +866,7 @@ scale, so that it is never longer for the hand than with undivided steps.
   | Somebody chooses a place here, or takes it away | chosen, and it is told with `"chosen": true`, also if it fits what the other side told last: that may be old by now | follows: it takes the opposite, and tells that with `"chosen": false` |
   | A side hears the edge where the other one stands already, or chooses it | follows | follows, as it hears the same |
   | Both choose at the same moment, and it does not fit | chosen: nothing moves | chosen: nothing moves |
+  | Right after the number, while this one chooses for both (`deskweave.setup.take`), somebody chooses a place here | chosen, and told with `"chosen": true` as always. Each press on "Choose the side" tells the place here once more if the two differ, also without a new place | follows, also if somebody chose there before. Not by the first word of a link, not by `none`, and not to an edge where another device stands: that does not wait, either |
   | Then somebody chooses here what was told | follows | follows, as it hears that it fits |
   | Both choose what the other one had told, at the same moment | follows, and it does not fit: nothing moves | the same |
   | One takes the other away, and that one places it at the same moment, or both do so without a link | chosen, no place | chosen, and its place stays |
