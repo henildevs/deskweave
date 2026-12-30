@@ -4,6 +4,9 @@ Revision 3, after gate 0. Builds on 05c and 05d. The design was chosen by the ow
 The sketches are not in this repository; this page has their rules and numbers. What was only read and not tried is
 marked at the end.
 
+> **Built**, all four parts. The pages for connecting two computers are those of [23](23-connect.md) now: what stands here about
+> them is their first version. What the map, the pop-ups and the app say has grown with [21](21-the-app-tells.md).
+
 ## Goal
 
 Somebody who never opens a terminal can install Deskweave on two computers, connect them, choose what works between
@@ -25,11 +28,11 @@ Four PRs, each useful alone:
 
 | Candidate | Why |
 |---|---|
-| The icon in the menu bar of a Mac | It has to live on the main thread of a program with an AppKit loop, and macOS shows it reliably only for an `.app`. It comes with the `.app` (18). Until then: the window. |
+| The icon in the menu bar of a Mac | It has to live on the main thread of a program with an AppKit loop, and macOS shows it reliably only for an `.app`. It came after the `.app`, in 0.2.1: [18b](18b-mac-icon.md). |
 | Slint's own tray icon (`system-tray`) | The icon must be there while the window is closed, so it belongs to the daemon, and Slint is never linked there. |
 | Pages for features that do not exist yet | The window draws rows from the table of the daemon, so a later feature adds a row and, if it runs, one line on top. |
 | Support for screen readers | The owner does not want it now. It is one feature of Slint (`accessibility`, about 0.8 MB) and a name for each part, and can be added later. |
-| Pop-ups for files that arrived or failed, and for a lost connection | They need a design against too many pop-ups. The window and the icon show both. |
+| Pop-ups for files that arrived or failed, and for a lost connection | They needed a design against too many pop-ups. They came later, with 21d and [18c](18c-comes-and-goes.md). |
 | Other languages | Not planned now. All texts are in one file, so that it stays possible. |
 
 ## References
@@ -65,7 +68,8 @@ GNOME shows it only with an extension, which Ubuntu brings along.
 
 `{"id": 1, "cmd": "watch"}` is answered with `{"id": 1, "ok": true, "result": {"topics": [...]}}`. After that the
 connection belongs to the watcher: it gets lines `{"changed": ["devices", "files"]}`, and what it sends is only read
-to notice its end. Topics: `devices`, `files`, `clipboard`, `kvm`, `notifications`, `settings`.
+to notice its end. Topics: `devices`, `files`, `clipboard`, `kvm`, `notifications`, `settings`, and `screen` in a build
+that has it (11).
 
 - One `tokio::sync::watch` channel with a counter for each topic, in `AppState`. A module calls `changes.mark(FILES)`
   where its state changes. With nobody listening that is one addition.
@@ -135,7 +139,8 @@ there would make the whole answer unreadable for an older CLI. The words: `no_an
 `paused`, `disk_full`, `folder_missing`, `cannot_write`, `is_folder`, `folder_too_big`, `cannot_read`, `left_out`, `incomplete`, `peer_refused`, `not_taken`, `broken_off`,
 `timeout`, `image_failed`, `not_saved`, `window_open`, `bad_name`, `bad_place`, `too_many`, `drag_keys`, `drag_cross_key`,
 `drag_no_file`, `drag_no_end`, `drag_slow`, `drag_needs_control`, `drag_off`, and of the command `screen`: `not_allowed`, `not_connected`,
-`not_there`, `busy`, `over`, `too_early`, `asks_again`. An unknown one is shown with the text of the daemon. A test
+`not_there`, `busy`, `over`, `too_early`, `asks_again`. Later plans added more: all stand with their sentences in `why`, `crates/deskweave-ui/src/words.rs`.
+An unknown one is shown with the text of the daemon. A test
 goes through all.
 
 ### Security of 06a
@@ -168,13 +173,14 @@ crates/deskweave-ui/
   src/daemon.rs      one connection that listens, a short one for each command
   src/state.rs       answers of the daemon -> what a view shows (no Slint, plain data)
   src/words.rs       every sentence
-  ui/*.slint         parts.slint, map.slint, side.slint, pair.slint, app.slint, tokens.slint
+  ui/*.slint         parts.slint, map.slint, side.slint, walk.slint, app.slint, tokens.slint
   src/lib.rs         what main, the example and the tests share
   examples/look.rs   the window with made-up devices
   ui/font.ttf, ui/headings.ttf, ui/font-license.txt
 ```
 
-- Dependencies: `deskweave-core`; `serde_json` as in the workspace; `slint = "=1.19.1"` and `slint-build = "=1.19.1"`,
+- Dependencies at the start (today's stand in `crates/deskweave-ui/Cargo.toml`): `deskweave-core`;
+  `serde_json` as in the workspace; `slint = "=1.19.1"` and `slint-build = "=1.19.1"`,
   `default-features = false`, features `std`, `compat-1-2`, `backend-winit-x11`, `backend-winit-wayland`,
   `renderer-software`, `software-renderer-path`; on Linux `zbus = "=5.19.2"`, `default-features = false`, `async-io`
   (06c, for the file chooser; Slint brings the same one along but does not hand it on); on macOS `objc2`,
@@ -363,7 +369,7 @@ Everything can be reached with Tab in the order of reading; Escape goes back; th
 
 - **Icon** (Linux): `org.kde.StatusNotifierItem` and `com.canonical.dbusmenu` in the daemon, on a D-Bus connection of
   its own: that of the messages exists only while they are allowed, and throws calls to us away. No new crate, no
-  thread. Drawn as two small computers. Six states: nobody here; connected; the pointer is on the other one; the other
+  thread. Drawn as a W, at first as two small computers. Six states: nobody here; connected; the pointer is on the other one; the other
   one uses this computer; something moves; turned off. The pixels are made in the program (ARGB, network byte order),
   for light and dark panels, at 22 and 44. Without a panel that shows icons nothing is registered, and the daemon
   hears when one appears. It is drawn again only when the state changes, not for each percent of a transfer.
@@ -388,7 +394,8 @@ Everything can be reached with Tab in the order of reading; Escape goes back; th
     (`/Volumes/`, `AppTranslocation`) writes nothing and says why.
   - The switch shows what is there: it is on only if the file starts this copy. If the system or an administrator
     refuses, the window says so and tries nothing else.
-- **Somebody wants to connect** (part of `icon`, on its connection): "A computer that calls itself … wants to
+- **Somebody wants to connect** (gone since plan 23, no pop-up asks this any more; part of `icon`, on its
+  connection): "A computer that calls itself … wants to
   connect", with "Look", which opens the window with the code. There is no "Yes" in the pop-up: a yes without having
   seen the code would be worth nothing. At most one pop-up at a time and one in 10 s, on top of the limits of
   `docs/architecture.md` 4.4, so that nobody in the network can fill the screen. On a Mac the request waits in the
@@ -508,7 +515,7 @@ other jobs never build Slint, so they stay as fast as they are.
 - **06a:** `daemon.rs`, new `changes.rs`, `devices.rs`, `link.rs` (outgoing list), `trust.rs`, `identity.rs`,
   `features.rs`, `pairing.rs`, `clipboard/` (`controller.rs`, `mod.rs`, `x11.rs`, `wayland.rs`, `macos.rs`),
   `kvm/service.rs`, `files/mod.rs`, `notify/mod.rs`, `bin/deskweave.rs`, `deskweave-core/src/ipc.rs`;
-  `tests/watch.rs`, `tests/settings.rs`. Documents: `docs/architecture.md` sections 5 (the 250 ms) and 6,
+  `tests/watch.rs`. Documents: `docs/architecture.md` sections 5 (the 250 ms) and 6,
   `docs/features.md`.
 - **06b, 06c:** `crates/deskweave-ui/`, `Cargo.toml` (`default-members`), `ci.yml`, `ci_plan.py`, `budget.sh`,
   `deny.toml` if a licence of Slint's tree is missing there; `AGENTS.md` and `docs/review.md` (commands without
@@ -537,7 +544,7 @@ other jobs never build Slint, so they stay as fast as they are.
 - When the other side changes its choice, the window shows "Not here" for one to two seconds.
 - A text of another device is hidden after 20 s. The time in which this computer sleeps does not count.
 - "Forget" waits 6 s for "Undo". If the window is killed in this time, the device is not forgotten.
-- Before the `.app` (18) a Mac has no icon and no pop-ups, and Deskweave is started from its folder.
+- A Mac has no pop-ups.
 - The window shows at most five computers on the map, as one computer stands at each edge. More in a row comes with
   15.
 
@@ -545,12 +552,11 @@ other jobs never build Slint, so they stay as fast as they are.
 
 1. "Turn off for now" stays off after a restart of the computer, until somebody turns it on again. Opening the window
    does not turn it on; the window and the icon say that it is off.
-2. A Mac has no icon in its menu bar until the `.app` exists (18).
+2. A Mac has no icon in its menu bar until the `.app` exists (18). It is there since 0.2.1.
 3. If Deskweave does not run, opening the window starts it, without asking.
 
 ## Read, not tried
 
 - That Plasma and the GNOME extension take an icon as pixels at 22 and 44, and a menu without submenus.
-- That a window with this design starts and draws on the Intel Mac: only Linux was measured.
 - That the licences of Slint's tree on macOS are all in `deny.toml`. For Linux they were compared by hand.
 - That the font may be in the program with its licence file beside it (OFL 1.1).

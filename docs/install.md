@@ -31,10 +31,10 @@ What nobody has tried by hand yet says so: *(not tried)*. If something is differ
   openSUSE asks "Abort, retry, ignore?": "i" goes on. [How to check a file yourself](#is-the-file-the-right-one)
 - On Ubuntu some programs open a `.deb` as an archive, or do not replace or remove it. Then use the command.
 
-**Start:** "Weave" is in your list of programs. For a start with the computer, say yes when Weave asks for it, or turn on "Start by
-itself, when you log in" in its settings.
+**Start:** "Weave" is in your list of programs. For a start with the computer, turn on "Start by itself, when you log in" in its
+settings.
 
-**Update:** close the window, and install the new file over the old one. The part without a window goes on meanwhile, so that
+**Update:** close the app, and install the new file over the old one. The part that runs without the app goes on meanwhile, so that
 nothing on its way breaks off. When you open Weave again, it says "Another version of Weave still runs." Press "Start again".
 
 **Remove:** first the two steps under [Before you remove it](#before-you-remove-it). Then remove it where you see what is
@@ -87,20 +87,21 @@ them. We know no other way, and advise against any that turns a protection of yo
 
 | It asks for | When | Why |
 |---|---|---|
-| **Local Network** *(not tried)* | on macOS 15 and newer, when you press "Go on" on the first page | to find your other devices. Without "Allow" it finds nobody. Later: System Settings, "Privacy & Security", "Local Network" |
+| **Local Network** *(not tried)* | on macOS 15 and newer, at the first start | to find your other devices. Without "Allow" it finds nobody. Later: System Settings, "Privacy & Security", "Local Network" |
 | **Accessibility** | when you turn on sharing the mouse and keyboard | to move the pointer and to type. Nothing else needs it. System Settings, "Privacy & Security", "Accessibility", turn on Weave |
 
-If the firewall of your Mac is on, it asks about `deskweaved`, the part of Weave without a window: "Allow".
+If the firewall of your Mac is on, it asks about `deskweaved`, the part of Weave that runs without the app: "Allow".
 
 ### Updating and removing
 
 **Update:** in Weave, open the settings and press "Quit Weave". Then drag the new one to Applications and choose "Replace". macOS stops
 it once more, as at the first start. *(not tried)*
 
-An update should keep the permission "Accessibility". *(not tried by hand)* Coming from 0.3.1 or older it does not: macOS has to allow Weave once more,
-and there is a step before the update. Both are in the [CHANGELOG](../CHANGELOG.md).
+An update should keep the permission "Accessibility". *(not tried by hand)* It does not when you go from 0.3.1 or older to a version after 0.3.1: macOS has
+to allow Weave once more, and there is a step before that update. Both are in the [CHANGELOG](../CHANGELOG.md). Who comes from 0.1.0 has to allow it
+once more, too.
 
-**From an external disk** Weave works too, but not "When you log in". It goes on when its window is closed, so press "Quit Weave" before
+**From an external disk** Weave works too, but not "When you log in". It goes on when the app is closed, so press "Quit Weave" before
 you eject the disk. *(not tried)*
 
 **Remove:** first the two steps below. Then press "Quit Weave" in the settings, and move Weave from Applications to the Trash.
@@ -109,9 +110,10 @@ you eject the disk. *(not tried)*
 
 1. Open the file. Windows warns the first time: see below.
 2. Press "Install". It is only for you and needs no administrator. Weave opens when it is ready. After that it is in the start menu.
-3. Press "Go on" on the first page. Windows asks whether Weave may be reached over the network. Allow it for **private** networks.
+3. Windows asks whether Weave may be reached over the network. Allow it for **private** networks. If a page of Weave tells you about that first, press
+   "Go on" there.
 
-For a start with the computer, say yes when Weave asks for it, or turn on "Start by itself, when you log in" in its settings.
+For a start with the computer, turn on "Start by itself, when you log in" in its settings.
 
 GitHub's machines have tried installing, updating and removing, on Intel, and once on ARM. What Windows itself warns of and asks has not been
 seen there. Windows 10 has no tests of its own, as GitHub has no such machine: Weave is used on one computer with 22H2, and parts were tried on

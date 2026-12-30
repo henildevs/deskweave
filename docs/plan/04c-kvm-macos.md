@@ -75,7 +75,7 @@ not depend on that one: it looks where the pointer really is. The owner's try by
   warping, hiding, showing, connecting. No request between threads, so no late start and no answer to
   wait for.
 - **The callback** takes one mutex and asks the pure part (`mac_core.rs`, and for *driving* and *leaving*
-  `hold_core.rs`, which Windows will share; no system call, tested on Linux) what to do with the event. It wakes the daemon if something was put into the queue, and when
+  `hold_core.rs`, which Windows shares; no system call, tested on Linux) what to do with the event. It wakes the daemon if something was put into the queue, and when
   *leaving* has ended, so that the swallowing tap goes at once. Nobody
   holds the mutex across a system call.
 - **The taps are called by us, not through `core-graphics`.** Its tap frees the closure while a callback

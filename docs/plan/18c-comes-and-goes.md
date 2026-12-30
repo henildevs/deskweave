@@ -44,9 +44,8 @@ calm: who only lost the network for a moment, or uses a phone, hears nothing.
 - **No pop-up for a new pair.** Both people have the code in front of them at that moment.
 - **Who comes late is told, too,** also when it was never here since Weave started: the computer that is turned on an hour after this one.
 - **It comes with the icon,** over the connection that this has to the desktop. So it costs no second one, and works on GNOME without the extension for
-  icons. Who turns the icon off gets none of it, as today with "wants to connect".
-- **Windows has room for one pop-up.** So each stays for 10 seconds. A message about who went waits so long for one that asks to connect, and goes before the
-  next one that asks: else a stranger who asks again and again could hold it back. What is not true any more by then is not shown.
+  icons. Who turns the icon off gets none of it.
+- **Windows has room for one pop-up.** So each stays for 10 seconds, and the next one waits so long. What is not true any more by then is not shown.
 
 ## Feature switch
 
@@ -69,8 +68,7 @@ It remembers a few numbers for each paired computer.
 ## Mac
 
 There are no pop-ups on a Mac yet, so the switch is not offered there. What it would take: the program of the icon (18b) asks macOS for the permission
-to show notifications (`UNUserNotificationCenter`), which asks the user once; it needs a bundle with an identifier, which that program has not by itself, and
-a signature. The daemon would send it title and text over the pipe that is there. Nothing of that is tried.
+to show notifications (`UNUserNotificationCenter`), which asks the user once; it needs a bundle with an identifier and a signature, and in `Weave.app` it has both. The daemon would send it title and text over the pipe that is there. Nothing of that is tried.
 
 ## Parts
 

@@ -1,5 +1,7 @@
 # 02b: Every network, network changes, mDNS, and downloadable builds
 
+> **Built.** The limits are those of that time: today's stand in `scripts/budget.sh`.
+
 ## Goal
 
 Plan 02 announces on `255.255.255.255` once at start. Real machines have several networks, change
@@ -43,10 +45,10 @@ networks, and sit on Wi-Fi that drops broadcasts. After this task `deskweaved`:
 | Which adapters count | TwinDesk's rule (below), by hand, no regex crate |
 | Announce targets | `255.255.255.255:1716`, plus each counted adapter's directed broadcast, plus `announceTo` from the config, without duplicates |
 | Network changes | Linux: a `NETLINK_ROUTE` socket; macOS: a `PF_ROUTE` socket. Both read through `tokio::io::unix::AsyncFd`. No polling. |
-| Bursts of changes | Wait until 2 s pass with no new event, then act once |
+| Bursts of changes | Wait until 1 s passes with no new event (2 s at first), then act once; at least 3 s from one time to the next |
 | mDNS | Our own small responder and browser on the daemon's thread, records encoded with `simple-dns`. No `mdns-sd` (it starts its own thread). |
 | mDNS on/off | Config `mdns`, default `true` |
-| `unsafe` | Allowed only in `netwatch.rs`, for the two OS sockets, each block with a `// SAFETY:` comment |
+| `unsafe` | In this task only in `netwatch.rs`, for the two OS sockets, each block with a `// SAFETY:` comment |
 
 ## Files
 
@@ -136,8 +138,8 @@ One task that waits for operating-system events and tells the rest when the netw
 - Wrap the file descriptor in `tokio::io::unix::AsyncFd`. When readable, read and discard
   everything waiting (buffer 8192 bytes). Contents are not parsed: any message means "something
   may have changed".
-- Debounce: after an event, wait until 2 s pass with no further event (each event restarts the
-  2 s). Then call `netif::adapters()`. If the set of `(ip, broadcast)` pairs differs from the last
+- Debounce: after an event, wait until 1 s passes with no further event (each event restarts it; 2 s at
+  first). Then call `netif::adapters()`. If the set of `(ip, broadcast)` pairs differs from the last
   one, log `info!("network changed: {n} adapter(s)")`, announce again on UDP, and re-run mDNS
   start-up (below). If it did not change, log at `debug` only.
 - If the socket cannot be created, log a warning once and carry on without change detection.

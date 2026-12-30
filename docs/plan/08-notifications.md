@@ -3,6 +3,10 @@
 Revision 4, with 08b: no pop-ups on macOS for now, and what 08b found out.
 Revision 3 passed gate 0 after two rounds.
 
+> **Built:** 08a and 08b. 08c is not, it comes at the end of the [roadmap](00-roadmap.md). Since [05c](05c-choice-per-device.md)
+> the switch for receiving belongs to each device: `deskweave allow <device> notifications`. Our pop-ups carry the name Weave
+> now, and `Deskweave` counts as ours, too.
+
 ## Goal
 
 - See a phone's notifications on the computer, with their icon. Dismiss them, press their buttons
@@ -112,8 +116,8 @@ Rules, so that the D-Bus stack stays thin:
 - `/usr/bin/osascript`: no dependency, no thread, but see below.
 
 **No pop-ups on macOS for now.** This is the default we chose; the owner can still change it. The
-Mac has the list in the terminal. The backend is `none`, and `status` says so in plain words. No
-icon is fetched there. Pop-ups come with the `.app` (plan 18).
+Mac has the list in the terminal and in the app. The backend is `none`, and `status` says so in plain words. No
+icon is fetched there. The `.app` is there since 0.1.0 (plan 18a), and has none yet.
 
 Why not `osascript`:
 - The pop-up belongs to **Script Editor**: its name and icon, and its permission. Until the user
@@ -122,9 +126,9 @@ Why not `osascript`:
 - No icon, no buttons, no reply. We are not told when the user dismisses it, and we cannot remove
   or replace it. All of this works from `deskweave notifications` instead.
 
-An `.app` (plan 18) does not solve this by itself. Reports on Apple's forum say that a launch
+The `.app` does not solve this by itself. Reports on Apple's forum say that a launch
 agent gets "notifications not allowed" even from inside a bundle, and that the bundle must be
-signed. Plan 18 must try this before it chooses how the daemon starts.
+signed. That must be tried before a Mac gets pop-ups.
 
 ## Packets
 
@@ -292,8 +296,8 @@ Signals are matched with sender `org.freedesktop.Notifications`, the path and th
 - `NameOwnerChanged` for the server: forget all desktop IDs. A new server may give the same number
   to another app.
 
-**Closing a pop-up does not dismiss on the phone.** `deskweave notifications dismiss` does, and the
-settings window will. Neither KDE Connect's pop-up nor TwinDesk's Linux one does it, and GNOME's
+**Closing a pop-up does not dismiss on the phone.** `deskweave notifications dismiss` does, and
+so does the app. Neither KDE Connect's pop-up nor TwinDesk's Linux one does it, and GNOME's
 "Clear" button or a stray click would otherwise delete unread messages on the phone.
 
 - An ID that is not ours is ignored.
@@ -388,7 +392,7 @@ only while an update waits.
 
 ```
 deskweave notifications                      settings, backend, and the list with numbers
-deskweave notifications receive on|off
+deskweave allow|deny <device> notifications  since 05c, before: notifications receive on|off
 deskweave notifications dismiss <n>
 deskweave notifications action <n> <button>  1, 2 or 3
 deskweave notifications reply <n>            from stdin, up to 5,000 characters, without its last newline
@@ -440,8 +444,7 @@ Control command `notifications`, with no argument or exactly one of: `{"receive"
 |---|---|---|---|
 | `zbus` | `=5.19.2`, optional | `default-features = false`, `tokio` | Linux |
 
-No new crate in `Cargo.lock`, and nothing new on macOS. `zbus` is added to `tests/deps.rs`. When
-`input-emulation` moves to another zbus version, ours moves with it; a test checks that
+No new crate in `Cargo.lock`, and nothing new on macOS. `zbus` is added to `tests/deps.rs`. A test checks that
 `Cargo.lock` holds exactly one `zbus`.
 
 ## Files
@@ -476,7 +479,7 @@ phone features); a user page with the phone's plugin and the privacy notes.
     of the sending device.
 - n/a: partial mesh, ring, legacy peer, and "relayed from a device not taken". Relaying between
   computers is plan 15.
-- n/a: each pair its own switches. Per-device switches are plan 15.
+- n/a: each pair its own switches. Per-device switches came with 05c.
 
 Others in `shared/test/`:
 - `imgsize.js`: the PNG cases for the icon limit **ported**. Other formats n/a: KDE Connect icons
@@ -601,15 +604,10 @@ plugin for 08c.
 - [ ] A device that did not ask gets nothing. The monitor runs only while a connected device accepts.
 - [ ] The user page says what is sent, and how to allow it on the phone.
 
-## Question for the owner
-
-**macOS until the `.app` exists:** no pop-ups, only the list, unless the owner prefers pop-ups under
-the name of Script Editor.
-
 ## Known limits
 
-- GNOME and most small desktops have no reply field in notifications. There, replying needs the CLI
-  until the settings window (06) can offer it.
+- GNOME and most small desktops have no reply field in notifications. There, reply in the app
+  or with the command.
 - Icons can be missing for what the phone showed before receiving was turned on.
 - A reply typed into a pop-up while the phone has no link is lost; the log says so.
 - On GNOME a pop-up can show an old text or name, if the phone changed it silently. Its buttons then
