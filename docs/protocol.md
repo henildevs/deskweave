@@ -512,7 +512,7 @@ After an answer without "go on" the sender closes the connection. The receiver w
 
 - **Nothing more comes:** if the job ends at the sender for another reason, it sends an empty packet `deskweave.files.rest`. Then the last job is over for the receiver, as
   if it was stopped there.
-- Weave asks for 24 hours after a break, at most once in 2 s, and more and more rarely, up to once a minute, while the link is there but nobody answers. It gives up after 10 breaks in a row without one more file that arrived. A file whose size or time has changed since
+- Weave asks for 24 hours after a break, at most once in 2 s, and more and more rarely, up to once a minute, while the link is there but nobody answers. It goes on after 10 breaks in a row without one more file that arrived, and gives up at the eleventh. A file whose size or time has changed since
   it was chosen, or a folder with other sums, is not sent any more.
 - Later files for the same device wait behind such a job: the receiver remembers only the last one, so a later one would take its place.
 - **What the receiver remembers** is one job for each device: the last one of which a file came. What a packet gets depends on that:
