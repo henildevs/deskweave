@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! The sentences of connecting, page by page as in the design.
+pub use super::{CLOSE, shown, unquoted};
 use super::{apart, start};
-pub use super::{shown, unquoted};
 use crate::walk::{Walk, Way};
 use deskweave_core::name;
 
@@ -73,7 +73,8 @@ pub const THINGS: [&str; 4] = ["Mouse and keyboard", "Screen", "Clipboard", "Fil
 pub const SHARE_ALL: &str = "Share all";
 pub const NOT_NOW: &str = "Not now";
 pub const CHOOSE_HERE: &str = "Choose here";
-pub const TURN_ON_ACCESS: &str = concat!("Turn on ", name!(), " under “Accessibility”");
+/// The last two words stay in one line.
+pub const TURN_ON_ACCESS: &str = concat!("Turn on ", name!(), " under\u{a0}“Accessibility”");
 pub const MOUSE_NEEDS_IT: &str = "The mouse and keyboard need it.";
 pub const ASKS_THERE: &str = "It asks you there.";
 pub const NOT_ALLOWED: &str = "Not allowed yet";
@@ -246,10 +247,17 @@ pub fn one_way(walk: &Walk, me: &str) -> String {
     let ends = ends(walk, me);
     rules(walk, &ends).unwrap_or_else(|| format!("Only from {} to {}.", ends.0, ends.1))
 }
-/// Two sides that do not fit. `here`: where it stands on this side, if it does.
-pub fn says_it_is(it: &str, there: &str, here: Option<&str>) -> String {
-    let here = here.map_or(String::new(), |here| format!("Here it is {here}. "));
-    format!("{here}{} says it is {there}.", start(&them(it)))
+/// Two sides that do not fit, both of the computer in the title. First what this one says, if it says something.
+pub fn sides_say(me: &str, here: Option<&str>, it: &str, there: &str) -> String {
+    let says = |who: &str, place: &str| {
+        let side = place.trim_start_matches("on the ");
+        format!("{} says {side}.", start(who))
+    };
+    let there = says(&them(it), there);
+    match here {
+        Some(here) => format!("{} {there}", says(&named(me, "this computer"), here)),
+        None => there,
+    }
 }
 /// Before the signs of what the other one may use here, whatever it says itself.
 pub fn shared_with(it: &str) -> String {
