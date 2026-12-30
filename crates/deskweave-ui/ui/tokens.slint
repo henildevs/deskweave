@@ -195,6 +195,25 @@ export global Do {
     callback key(text: string);
 }
 
+// What `Hint` says, and where: a few pixels below the picture that the mouse is on.
+export global Tip {
+    in-out property <string> text;
+    in-out property <bool> shows;
+    out property <length> x;
+    out property <length> y;
+    public function over(on: bool, says: string, at: Point, high: length) {
+        // The next picture may have told already that the mouse is there.
+        if (on) {
+            text = says;
+            shows = false;
+            x = at.x;
+            y = at.y + high + 4px;
+        } else if (x == at.x && y == at.y + high + 4px) {
+            text = "";
+        }
+    }
+}
+
 export global Look {
     in-out property <Theme> theme;
     out property <bool> dark: theme == Theme.dark || (theme == Theme.system && Palette.color-scheme == ColorScheme.dark);

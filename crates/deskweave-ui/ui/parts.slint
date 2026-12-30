@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // What the screens are put together from.
-import { Look, Drag, Course, Ink, Press, Act, Line, LineKind, File, Problem, Place, Shades, Switch, Tone, Do, Say } from "tokens.slint";
+import { Look, Tip, Drag, Course, Ink, Press, Act, Line, LineKind, File, Problem, Place, Shades, Switch, Tone, Do, Say } from "tokens.slint";
 
 // Every text. The description is for the tests: the colour, and whether something is missing.
 export component Words inherits Text {
@@ -113,15 +113,23 @@ export component Ribbon inherits Image {
     source: Pictures.ribbon(shades, Math.round(self.width / 1phx), Math.round(self.height / 1phx), middle-x - wide / 2, middle-y - high / 2, wide, high, runs);
 }
 
-component Hint inherits Rectangle {
-    in property <string> text;
-    background: Look.dark ? #f0f0ee : #1e2022;
-    border-radius: 7px;
-    HorizontalLayout {
-        padding: 9px;
-        padding-top: 4px;
-        padding-bottom: 4px;
-        Words { ink: Look.dark ? #1e2022 : #f4f4f2; font-size: 13px; text: root.text; }
+// The word of the picture below the mouse, once for the whole app. It covers nothing beside the picture, and does not follow the
+// mouse as the one of Slint does.
+export component Hint inherits Rectangle {
+    property <bool> comes: Tip.text != "";
+    property <int> turns: Do.turns;
+    property <int> downs: Do.downs;
+    changed turns => { Tip.text = ""; }
+    changed downs => { Tip.text = ""; }
+    Timer { interval: 500ms; running: root.comes && !Tip.shows; triggered => { Tip.shows = true; } }
+    if root.comes && Tip.shows: Rectangle {
+        x: max(8px, min(Tip.x, root.width - self.width - 8px));
+        y: Tip.y;
+        width: said.preferred-width + 18px;
+        height: said.preferred-height + 8px;
+        background: Look.dark ? #f0f0ee : #1e2022;
+        border-radius: 7px;
+        said := Words { x: 9px; y: 4px; ink: Look.dark ? #1e2022 : #f4f4f2; font-size: 13px; text: Tip.text; }
     }
 }
 
@@ -134,7 +142,8 @@ export component Meaning inherits TouchArea {
     accessible-role: image;
     accessible-label: root.text;
     Icon { size: 22px; icon: root.icon; ink: Look.plain.second; }
-    Tooltip { Hint { text: root.text; } }
+    changed has-hover => { Tip.over(root.has-hover, root.text, root.absolute-position, root.height); }
+    changed text => { Tip.text = ""; }
 }
 
 // Anything that can be pressed, by mouse and by keyboard. The ring appears only for the keyboard.
@@ -142,7 +151,6 @@ export component Pressable inherits Rectangle {
     in property <color> ring: Look.plain.main;
     in property <length> ring-gap: 4px;
     in property <length> larger;
-    in property <string> hint;
     in property <Press> press;
     // What it was when the finger came down. If it became another button meanwhile, nothing is pressed.
     property <Press> began;
@@ -176,7 +184,6 @@ export component Pressable inherits Rectangle {
             }
         }
         clicked => { if (root.turn == Do.turns && root.began == root.press) { root.clicked(); } }
-        if root.hint != "": Tooltip { Hint { text: root.hint; } }
     }
     // As large as the ring, so that all of it is seen after scrolling.
     focus := FocusScope {
@@ -211,6 +218,8 @@ export component Pressable inherits Rectangle {
 }
 
 export component IconButton inherits Pressable {
+    in property <string> hint;
+    changed hover => { Tip.over(root.hover, root.hint, root.absolute-position, root.height); }
     in property <string> icon;
     in property <Ink> ink: Look.plain;
     in property <Act> act;

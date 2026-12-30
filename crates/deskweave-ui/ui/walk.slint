@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Connecting: a dark picture on top, in which the ribbons of the computers come closer, and one thing to do below it.
-import { Look, Ink, Tone, Place, Act, Do, Say, Scene, Loom, Tie, Tile } from "tokens.slint";
+import { Look, Ink, Tone, Place, Act, Do, Say, Scene, Loom, Tie, Tile, Tip } from "tokens.slint";
 import { Words, Icon, Icons, IconButton, Button, Meaning, Pressable } from "parts.slint";
 
 // The picture is dark in both looks.
@@ -347,6 +347,9 @@ export component Walk inherits Rectangle {
             wrap: word-wrap;
         }
         shared := FlexboxLayout {
+            // A picture that is gone cannot tell that the mouse has left it.
+            property <int> many: root.scene.signs.length;
+            changed many => { Tip.text = ""; }
             visible: root.scene.shared != "";
             x: 0;
             y: text.y + text.height + (self.visible && text.height > 0px ? 7px : 0px);
