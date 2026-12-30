@@ -1459,6 +1459,33 @@ fn every_picture_of_the_line_says_what_it_is() {
     }
 }
 
+/// The mouse leaves, a press, another page: nothing of a hint stays.
+#[test]
+fn no_hint_stays() {
+    type Then = fn(&Case, LogicalPosition);
+    let all: [(&str, &str, &str, Then); 3] = [
+        ("left", "back-1-here", "Meaning", |c, _| {
+            c.point(LogicalPosition::new(530.0, 300.0))
+        }),
+        ("pressed", "map-1", "IconButton", |c, at| c.down(at)),
+        ("turned", "back-1-here", "Meaning", |c, _| {
+            let (known, open) = made_up::situation("go-1-here").expect("a page");
+            show(&c.app, view(&known, &open));
+        }),
+    ];
+    for (what, page, kind, then) in all {
+        let c = open(page, Theme::Light, (1060, 640));
+        let says = || c.any("Hint").iter().find_map(words_in);
+        let at = Rect::of(&c.any(kind)[0]).middle();
+        c.point(at);
+        mock_elapsed_time(Duration::from_secs(3));
+        assert!(says().is_some(), "{what}: no hint");
+        then(&c, at);
+        mock_elapsed_time(Duration::from_millis(50));
+        assert_eq!(says(), None, "{what}");
+    }
+}
+
 /// The picture below the mouse goes, or means something else. It cannot say itself that the mouse has left it.
 #[test]
 fn a_hint_goes_with_its_icon() {

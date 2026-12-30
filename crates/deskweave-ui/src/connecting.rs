@@ -2319,6 +2319,8 @@ mod tests {
                     assert_eq!(is_there, is_on && always, "{what}");
                     let is_less = page == "back" && way != Way::To && scene.text.contains("ask");
                     assert!(!is_there || !is_less, "{what}: {}", scene.text);
+                    let is_apart = scene.ropes.iter().any(|rope| rope.reach < 100.0);
+                    assert!(page != "back" || !is_there || !is_apart, "{what}");
                 }
             }
         }
