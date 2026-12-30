@@ -359,7 +359,7 @@ def self_test():
 
     # What would let a job count that never passed. The one `|| true` starts a service that may run already.
     assert "SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}\n" in jobs["plan"]
-    actions = "".join(path.read_text() for path in (root / ".github/actions").rglob("*.yml"))
+    actions = "".join(path.read_text() for path in [*(root / ".github/actions").rglob("*.yml"), root / "scripts/apt-cached.sh"])
     assert "continue-on-error" not in workflow + actions and "always()" not in actions and "|| true" not in actions
     assert workflow.count("|| true") == 1 == workflow.count("always()")
     assert "    if: always()\n" in jobs["all-checks"]
