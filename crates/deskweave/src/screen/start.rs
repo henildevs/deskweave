@@ -57,9 +57,8 @@ pub fn start(role: Role, socket: UdpSocket) -> Result<Started, NotThere> {
 /// On a Mac it has a bundle of its own, as the icon does (`mac_icon.rs`). Otherwise it lies beside us.
 fn program() -> Option<PathBuf> {
     // No test takes a real screen unless it says so.
-    if std::env::var_os("DESKWEAVE_TEST_MODE").is_some_and(|on| on == "1") {
-        let named = cfg!(debug_assertions).then(|| std::env::var_os("DESKWEAVE_MEDIA_PROGRAM"))?;
-        return named.map(PathBuf::from);
+    if deskweave_core::test_env::is_on() {
+        return deskweave_core::test_env::var("DESKWEAVE_MEDIA_PROGRAM").map(PathBuf::from);
     }
     let here = std::env::current_exe().ok()?;
     #[cfg(target_os = "macos")]
@@ -401,7 +400,7 @@ mod system {
     fn environment() -> Vec<u16> {
         const WINDOWS: [&str; 5] = ["LOCALAPPDATA", "SYSTEMROOT", "TEMP", "TMP", "USERPROFILE"];
         // The made-up screen of the tests.
-        const TESTS: &[&str] = if cfg!(debug_assertions) {
+        const TESTS: &[&str] = if deskweave_core::test_env::HERE {
             &["MADE_UP", "MADE_UP_SIZE", "MADE_UP_VIEW"]
         } else {
             &[]

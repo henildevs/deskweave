@@ -733,7 +733,7 @@ impl Backend {
         // On Linux the tests take away the display. A Mac and Windows have only one clipboard, and it belongs
         // to whoever runs them.
         #[cfg(not(target_os = "linux"))]
-        if std::env::var_os("DESKWEAVE_TEST_NO_CLIPBOARD").is_some() {
+        if deskweave_core::test_env::var("DESKWEAVE_TEST_NO_CLIPBOARD").is_some() {
             return Self::none("in a test");
         }
 

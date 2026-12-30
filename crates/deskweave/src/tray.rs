@@ -21,6 +21,7 @@ use crate::app::{AppState, set_paused};
 use crate::arrivals::{self, Arrivals};
 use crate::devices::DeviceEntry;
 use crate::{changes, features, icon_view as icon};
+use deskweave_core::test_env;
 
 #[derive(Default)]
 pub struct Tray {
@@ -52,7 +53,7 @@ pub fn start(app: &Rc<AppState>, shutdown: &Rc<Notify>, is_test: bool) -> Option
         let press = |press| pressed(&app, &shutdown, press);
         let stops = || app.tray.ends.get();
         let time = |name| {
-            let ms = std::env::var(name).ok().filter(|_| is_test)?;
+            let ms = test_env::var(name).filter(|_| is_test)?;
             ms.parse().ok().map(Duration::from_millis)
         };
         let wait = time("DESKWEAVE_ICON_WAIT_MS");

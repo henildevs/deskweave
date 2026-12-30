@@ -63,6 +63,7 @@
 
 - The app is about a tenth smaller: on Linux 9.0 MB instead of 9.9, on Windows 5.3 instead of 6.2, on a Mac 5.4 instead of 6.2. A part that reads
   picture files, and that it never used, is gone. Nothing looks different.
+- The programs contain nothing any more that only tests need.
 
 **After a lock on GNOME or KDE**
 

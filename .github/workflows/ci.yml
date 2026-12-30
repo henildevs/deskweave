@@ -46,6 +46,7 @@ jobs:
       - run: python3 scripts/ci_plan.py --self-test
       - run: python3 scripts/release.py --self-test
       - run: python3 scripts/stored_builds.py --self-test
+      - run: python3 scripts/shipped.py --self-test
       - run: python3 scripts/names.py
       - id: plan
         run: python3 scripts/ci_plan.py | tee -a "$GITHUB_OUTPUT"
@@ -224,6 +225,8 @@ jobs:
         if: runner.os == 'Linux'
       # The service with the screens, in a debug build: only that one takes a made-up program for the picture.
       - run: cargo build -p deskweave --features screen --profile drawn --locked
+        if: runner.os == 'Linux'
+      - run: python3 scripts/shipped.py --for-tests target/drawn/deskweave{,d}
         if: runner.os == 'Linux'
       # The pictures are the same on both systems, to the last byte. So only one writes them.
       - run: |
@@ -639,6 +642,7 @@ jobs:
             echo "deskweave-media for $kind: $size bytes, at most 1700000"
             [ "$size" -le 1700000 ]
           done
+          python3 scripts/shipped.py target/*-apple-darwin/release/deskweave-media
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: rust-toolchain.toml
@@ -674,6 +678,8 @@ jobs:
       - run: cargo test --lib --locked -- --nocapture --test-threads=1 kvm::macos_capture
         env:
           DESKWEAVE_TEST_KVM: "macos"
+      # The program for ARM has other texts of the libraries. No other job builds it before a release.
+      - run: cargo build --release --locked && python3 scripts/shipped.py target/release/deskweave{,d,-icon}
       # The tests before have looked for others in the network. Here macOS asks whether they may, and that would lie over the pictures.
       - run: |
           osascript <<'E'
@@ -814,9 +820,12 @@ jobs:
       - run: cargo fmt -p deskweave-ui --check
       - run: cargo clippy -p deskweave-ui --all-targets --profile drawn --locked -- -D warnings
       - run: cargo build -p deskweave --release --locked --no-default-features --features $env:WINDOWS_FEATURES
+      # A debug build for the test: a finished one takes no test mode, and saves into the real Downloads.
+      - run: cargo build -p deskweave --profile drawn --locked --no-default-features --features $env:WINDOWS_FEATURES
+      - run: python scripts/shipped.py --for-tests target/drawn/deskweave.exe target/drawn/deskweaved.exe
       - run: cargo test -p deskweave-ui --profile drawn --locked
         env:
-          DESKWEAVED: ${{ github.workspace }}\target\release\deskweaved.exe
+          DESKWEAVED: ${{ github.workspace }}\target\drawn\deskweaved.exe
       - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cargo-about@0.9.3

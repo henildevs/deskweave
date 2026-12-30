@@ -122,7 +122,7 @@ mod tests {
     #[tokio::test]
     async fn a_failure_ends_nothing_and_loses_nobody() {
         let folder = format!("again-{}", std::process::id());
-        let path = deskweave_core::pipe::path(Path::new(&folder), None).expect("a name");
+        let path = deskweave_core::pipe::path(Path::new(&folder)).expect("a name");
         log::set_logger(&Count).expect("the only one");
         log::set_max_level(log::LevelFilter::Error);
         let mut listener = UnixListener::bind(&path).expect("bind");

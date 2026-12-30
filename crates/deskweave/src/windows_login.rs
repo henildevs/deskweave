@@ -37,8 +37,8 @@ impl Login {
         let program = std::env::current_exe().unwrap_or_default();
         let mut root = String::new();
         if is_test {
-            let key = std::env::var("DESKWEAVE_TEST_REGISTRY");
-            root = key.unwrap_or_else(|_| r"Software\deskweave-test".to_owned()) + r"\";
+            let key = deskweave_core::test_env::var("DESKWEAVE_TEST_REGISTRY");
+            root = key.unwrap_or_else(|| r"Software\deskweave-test".to_owned()) + r"\";
         }
         Self {
             root,

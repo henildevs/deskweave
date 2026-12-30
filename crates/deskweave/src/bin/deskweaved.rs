@@ -6,11 +6,19 @@
 
 use std::process::ExitCode;
 
-const USAGE: &str = concat!("\
+const USAGE: &str = concat!(
+    "\
 Usage: deskweaved [--version] [--help]
-Runs the ", deskweave_core::name!(), " background service. Control it with `deskweave`.
+Runs the ",
+    deskweave_core::name!(),
+    " background service. Control it with `deskweave`.
 Environment:
-  DESKWEAVE_LOG                Log filter (default: info)
+  DESKWEAVE_LOG                Log filter (default: info)"
+);
+
+/// The tests have more.
+const TESTS: &str = if deskweave_core::test_env::HERE {
+    "\
   DESKWEAVE_RUNTIME_DIR        Override runtime directory (control socket)
   DESKWEAVE_CONFIG_DIR         Override config directory (config.json)
   DESKWEAVE_DATA_DIR           Override data directory (identity, trusted devices)
@@ -19,11 +27,13 @@ Environment:
   DESKWEAVE_DISCOVERY_TARGETS  Comma-separated ip:port list overriding all announce targets
   DESKWEAVE_MDNS_PORT          mDNS UDP port, or 0 for a free port (default: 5353)
   DESKWEAVE_TEST_MODE          1 = allow loopback UDP, non-1716-1764 TCP ports, and login from /tmp (tests only)
-  DESKWEAVE_PAIR_TIMEOUT_MS    Pairing timeout in ms (default: 30000; test mode only)");
+  DESKWEAVE_PAIR_TIMEOUT_MS    Pairing timeout in ms (default: 30000; test mode only)"
+} else {
+    ""
+};
 
 fn main() -> ExitCode {
-    #[cfg(windows)]
-    deskweave_core::load_only_from_windows();
+    deskweave_core::starts();
     let mut args = std::env::args().skip(1);
     if let Some(arg) = args.next() {
         match arg.as_str() {
@@ -32,7 +42,7 @@ fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             "--help" | "-h" if args.next().is_none() => {
-                println!("{USAGE}");
+                println!("{USAGE}{TESTS}");
                 return ExitCode::SUCCESS;
             }
             other => {

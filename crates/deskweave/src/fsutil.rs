@@ -10,6 +10,8 @@ use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use deskweave_core::test_env;
+
 /// Creates `dir` (and parents). Only the user, the system and administrators can open it and what is
 /// made in it: the last two could take what they want anyway. Programs with "low integrity", such as a
 /// part of a browser that reads foreign pages, cannot, though they belong to the user.
@@ -111,7 +113,6 @@ pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
         #[cfg(unix)]
         file.set_permissions(Permissions::from_mode(0o600))?;
         file.write_all(bytes)?;
-        #[cfg(debug_assertions)]
         slow_disk();
         file.sync_all()?;
         Ok(())
@@ -138,7 +139,6 @@ pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     };
     #[cfg(unix)]
     {
-        #[cfg(debug_assertions)]
         slow_disk();
         File::open(dir_path)?.sync_all()?;
     }
@@ -154,14 +154,14 @@ pub fn wait_at(gate: &Path) {
     }
 }
 
-/// For tests: a disk that needs so long for each sync, or waits at a gate. Never in the released program.
-#[cfg(debug_assertions)]
+/// For tests: a disk that needs so long for each sync, or waits at a gate.
+#[inline(always)]
 fn slow_disk() {
-    if let Some(gate) = std::env::var_os("DESKWEAVE_TEST_SYNC_GATE") {
+    if let Some(gate) = test_env::var("DESKWEAVE_TEST_SYNC_GATE") {
         wait_at(Path::new(&gate));
     }
-    let ms = std::env::var("DESKWEAVE_TEST_SYNC_MS");
-    if let Some(ms) = ms.ok().and_then(|ms| ms.parse().ok()) {
+    let ms = test_env::var("DESKWEAVE_TEST_SYNC_MS");
+    if let Some(ms) = ms.and_then(|ms| ms.parse().ok()) {
         std::thread::sleep(std::time::Duration::from_millis(ms));
     }
 }
