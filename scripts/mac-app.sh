@@ -11,6 +11,7 @@ set -euo pipefail
 unset CDPATH
 
 MAX_BYTES=4020000 # of the image, for each kind of processor. Raised only in a plan, like those of budget.sh
+MAX_SCREEN=800000 # more, with deskweave-media in it (docs/plan/11-screen.md)
 
 no() { echo "error: $*" >&2; exit 1; }
 to="" folders=()
@@ -89,28 +90,48 @@ sign() {
   fi
 }
 
+# with_screen <folder>...: whether deskweave-media is there, for all kinds of Mac or for none.
+with_screen() {
+  local folder there=0
+  for folder in "$@"; do [ ! -f "$folder/deskweave-media" ] || there=$((there + 1)); done
+  [ "$there" = 0 ] || [ "$there" = $# ] || no "deskweave-media is there for only $there of $# kinds of Mac"
+  [ "$there" != 0 ]
+}
+
 # make_app <Weave.app> <folder with the four programs>...: signed, with the icon and the licences.
+# With a fifth one, deskweave-media, the app can also show the screen (docs/plan/11-screen.md, step 11f2). No release has it.
 make_app() {
-  local app="$1" inner="$1/Contents/Helpers/$name Icon.app" program folder those to
+  local app="$1" inner="$1/Contents/Helpers/$name Icon.app" screen="$1/Contents/Helpers/$name Screen.app"
+  local programs=(deskweave deskweaved deskweave-ui deskweave-icon) program folder those to
   shift
   bundle "$app" "$name" "$id" deskweave-ui 512 "<key>NSHighResolutionCapable</key><true/>
 <key>NSLocalNetworkUsageDescription</key><string>$name finds and connects your other computers in your network.</string>"
   # The icon in the menu bar. Beside the others macOS would take it for the whole app, and called like the app
   # `open -a` would find it first (docs/plan/18b-mac-icon.md).
   bundle "$inner" "$name Icon" "$id.icon" deskweave-icon 32 "<key>LSUIElement</key><true/>"
-  for program in deskweave deskweaved deskweave-ui deskweave-icon; do
+  # The view is an app of its own in the Dock. The other end, which films, never shows itself, and is
+  # started through the link: from inside of its bundle macOS would take it for an app, too. From macOS 15 on macOS asks for the
+  # local network a second time, with this name and these words. One question for Weave alone is not enough for it (tried).
+  if with_screen "$@"; then
+    programs+=(deskweave-media)
+    bundle "$screen" "$name Screen" "$id.screen" deskweave-media 128 "<key>NSHighResolutionCapable</key><true/>
+<key>NSLocalNetworkUsageDescription</key><string>For the picture of a screen, from one of your computers to another.</string>"
+  fi
+  for program in "${programs[@]}"; do
     to="$app"
-    if [ $program = deskweave-icon ]; then to="$inner"; fi
+    case $program in deskweave-icon) to="$inner" ;; deskweave-media) to="$screen" ;; esac
     those=()
     for folder in "$@"; do those+=("$folder/$program"); done
     lipo -create "${those[@]}" -output "$to/Contents/MacOS/$program"
     chmod 755 "$to/Contents/MacOS/$program"
   done
+  if [ -d "$screen" ]; then ln -s "$name Screen.app/Contents/MacOS/deskweave-media" "$app/Contents/Helpers/deskweave-media"; fi
   { sed "s/@NAME@/$name/g" packaging/copyright; cat LICENSE; } > "$app/Contents/Resources/copyright.txt"
   cp crates/deskweave-ui/ui/font-license.txt "$app/Contents/Resources/"
   if [ -f "$1/licences.txt" ]; then cp "$1/licences.txt" "$app/Contents/Resources/"; fi
   # From the inside to the outside: each one covers what lies in it.
   sign "$inner"
+  if [ -d "$screen" ]; then sign "$screen"; fi
   sign "$app/Contents/MacOS/deskweave"
   sign "$app/Contents/MacOS/deskweaved"
   sign "$app"
@@ -136,9 +157,11 @@ if [ -n "$to" ]; then
     sleep 3
   done
   bytes=$(stat -f %z "$tmp/new.dmg")
+  screen="without the screen"
+  if with_screen "${folders[@]}"; then MAX_BYTES=$((MAX_BYTES + MAX_SCREEN)) screen="with the screen"; fi
   max=$((MAX_BYTES * $(wc -w <<< "$kinds")))
-  echo "$name $version for $kinds: $bytes bytes, limit $max"
-  [ "$bytes" -le "$max" ] || no "the image is over its limit"
+  [ "$bytes" -le "$max" ] || no "the image is over its limit: $bytes bytes, limit $max"
+  echo "$name $version for $kinds, $screen: $bytes bytes, limit $max"
   file=deskweave-mac-universal.dmg
   if [ ${#folders[@]} = 1 ]; then file="deskweave-mac-$kinds.dmg"; fi
   mv "$tmp/new.dmg" "$to/$file"

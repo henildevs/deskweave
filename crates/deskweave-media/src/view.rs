@@ -7,6 +7,8 @@
 mod answers;
 mod face;
 mod fit;
+#[cfg(target_os = "macos")]
+mod mac;
 #[cfg(target_os = "linux")]
 mod pointers;
 
@@ -27,7 +29,9 @@ use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
-use winit::window::{CursorIcon, Fullscreen, ResizeDirection, Theme, Window, WindowId};
+#[cfg(not(target_os = "macos"))]
+use winit::window::Fullscreen;
+use winit::window::{CursorIcon, ResizeDirection, Theme, Window, WindowId};
 
 use crate::capture::Shape;
 use crate::end::End;
@@ -85,8 +89,21 @@ pub fn view(mut view: View) {
 fn run(view: &mut View) -> Result<(), End> {
     let face = Face::new(&view.colour, view.scale, &view.words)?;
     let gone = |_| End::DisplayGone;
-    let events = EventLoop::with_user_event().build().map_err(gone)?;
+    let mut events = EventLoop::with_user_event();
+    #[cfg(target_os = "macos")]
+    winit::platform::macos::EventLoopBuilderExtMacOS::with_default_menu(&mut events, false);
+    let events = events.build().map_err(gone)?;
+    #[cfg(target_os = "macos")]
+    {
+        process::leave_the_dock()?;
+        mac::has_a_menu();
+    }
     let proxy = events.create_proxy();
+    #[cfg(target_os = "macos")]
+    debug_assert!(
+        crate::fence::has_left_the_dock(),
+        "first the Dock, then the network"
+    );
     view.begin(move |new| drop(proxy.send_event(new)));
     // A line end in a title does strange things on some desktops.
     let name: String = view.name.chars().filter(|c| !c.is_control()).collect();
@@ -176,6 +193,8 @@ struct App {
     /// The desktop gives none, so our bar moves and closes the view, and its edges change the size.
     is_title_bar: bool,
     is_x11: bool,
+    #[cfg(target_os = "macos")]
+    green: objc2::rc::Retained<mac::Green>,
     /// Read before the fence, where the desktop does not draw them itself.
     #[cfg(target_os = "linux")]
     pointers: Vec<(CursorIcon, winit::window::CustomCursor)>,
@@ -299,6 +318,8 @@ impl App {
             is_seen: true,
             is_title_bar: false,
             is_x11: false,
+            #[cfg(target_os = "macos")]
+            green: mac::Green::new(),
             #[cfg(target_os = "linux")]
             pointers: Vec::new(),
             icon: CursorIcon::Default,
@@ -328,6 +349,9 @@ impl App {
             let icon = || winit::window::Icon::from_resource(1, None).ok();
             wanted.with_window_icon(icon()).with_taskbar_icon(icon())
         };
+        // The yellow one needs the Dock itself, which the fence keeps away. Command and H hides the app.
+        #[cfg(target_os = "macos")]
+        let wanted = wanted.with_enabled_buttons(!winit::window::WindowButtons::MINIMIZE);
         let window = Rc::new(events.create_window(wanted)?);
         // Around ours there would be a frame of `winit` itself. The system's own title bar does not count as ours.
         #[cfg(target_os = "linux")]
@@ -358,6 +382,11 @@ impl App {
             }
             window.set_cursor(CursorIcon::Pointer);
             window.set_cursor(CursorIcon::Default);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            mac::takes_no_text(&window);
+            self.green.takes(&window);
         }
         let size = window.inner_size();
         self.face.set_scale(window.scale_factor());
@@ -392,6 +421,10 @@ impl App {
             self.scene.is_full = is_full;
             self.scene.focus = None;
             self.bar_until = is_full.then(|| Instant::now() + STAYS);
+            #[cfg(target_os = "macos")]
+            if let Some(window) = self.window().filter(|_| !is_full) {
+                self.green.takes(window);
+            }
         }
         self.find_out();
         self.redraw();
@@ -657,16 +690,15 @@ impl App {
         };
         // At once, and where the view is. Otherwise macOS would move it to a desktop of its own first.
         #[cfg(target_os = "macos")]
-        if window.fullscreen().is_none() {
-            use winit::platform::macos::WindowExtMacOS;
-            window.set_simple_fullscreen(is);
-            return;
+        winit::platform::macos::WindowExtMacOS::set_simple_fullscreen(window, is);
+        #[cfg(not(target_os = "macos"))]
+        {
+            // The desktop may have begun or ended it. Then `winit` believes something else, and would do nothing.
+            if is && self.is_x11 {
+                window.set_fullscreen(None);
+            }
+            window.set_fullscreen(is.then_some(Fullscreen::Borderless(None)));
         }
-        // The desktop may have begun or ended it. Then `winit` believes something else, and would do nothing.
-        if is && self.is_x11 {
-            window.set_fullscreen(None);
-        }
-        window.set_fullscreen(is.then_some(Fullscreen::Borderless(None)));
     }
 
     fn key(&mut self, key: &Key, repeats: bool) {
@@ -861,12 +893,10 @@ fn edge((x, y): (i32, i32), (width, height): (i32, i32), near: i32) -> Option<Re
     })
 }
 
-/// On macOS the green button has a full screen of its own.
 fn is_full(window: &Window) -> bool {
     #[cfg(target_os = "macos")]
-    if winit::platform::macos::WindowExtMacOS::simple_fullscreen(window) {
-        return true;
-    }
+    return winit::platform::macos::WindowExtMacOS::simple_fullscreen(window);
+    #[cfg(not(target_os = "macos"))]
     window.fullscreen().is_some()
 }
 
@@ -987,7 +1017,17 @@ impl ApplicationHandler<News> for App {
         self.wake(Instant::now());
     }
 
+    /// "Quit", and the end of the session: after this macOS ends the program without going back to `run`.
+    #[cfg(target_os = "macos")]
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        leave(&self.says, self.mouth, self.failed.unwrap_or(End::Closed))
+    }
+
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        #[cfg(target_os = "macos")]
+        if mac::was_pressed() {
+            self.full_screen(!self.scene.is_full);
+        }
         let next = self.next();
         events.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
@@ -1013,6 +1053,8 @@ impl ApplicationHandler<News> for App {
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => self.end(End::Closed),
+            // On macOS only "Quit" does that.
+            WindowEvent::Destroyed if cfg!(target_os = "macos") => self.end(End::Closed),
             WindowEvent::Destroyed => self.end(End::DisplayGone),
             WindowEvent::RedrawRequested => {
                 if self.draw().is_err() {

@@ -1018,7 +1018,16 @@ pub fn ended(
         ),
         "silent" => (
             format!("{it} does not answer"),
-            "Look whether it is awake and in the same network.",
+            if is_mac || cfg!(target_os = "macos") {
+                // From macOS 15 on it asks when the first picture is to come, and the time may be over before the answer.
+                concat!(
+                    "Look whether it is awake. If macOS asked about ",
+                    name!(),
+                    " Screen, allow it, then try again."
+                )
+            } else {
+                "Look whether it is awake and in the same network."
+            },
         ),
         "version" => (
             "The versions do not fit".into(),

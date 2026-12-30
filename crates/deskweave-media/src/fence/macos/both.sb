@@ -1,0 +1,19 @@
+; What `deskweave-media` can do on macOS once it runs: nothing but what is named here (docs/plan/11-screen.md, S14).
+; `show.sb` or `view.sb` comes after it, and then where the program itself lies.
+(version 1)
+(deny default)
+; What each program needs, in the version of this macOS: its libraries, the log, settings of the system.
+(import "system.sb")
+; It lets each program talk to every helper that lies in an app or a library of macOS.
+(deny mach-lookup (xpc-service-name-prefix ""))
+; And to see the other programs of the person and what they were started with, and to leave a file where memory is written after a crash.
+(deny process-info*)
+(allow process-info* (target self))
+(deny sysctl-read (sysctl-name-prefix "kern.procargs"))
+(deny file-write-create (prefix "/cores/"))
+; For the socket that the service gave us. Here macOS can tell UDP from the rest, but not one address from another.
+(allow network-inbound (local udp "*:*"))
+(allow network-outbound (remote udp "*:*"))
+; The desktop, and pictures in memory that it shares with us.
+(allow mach-lookup (global-name "com.apple.windowserver.active"))
+(allow iokit-open-user-client (iokit-user-client-class "IOSurfaceRootUserClient"))

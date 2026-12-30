@@ -7,8 +7,11 @@
 //! for each picture
 //! that is taken.
 
+#[cfg(target_os = "macos")]
+mod inside;
+
 use std::fs::File;
-use std::io::Write;
+use std::io::{self, Seek as _, SeekFrom, Write};
 use std::sync::{LazyLock, mpsc};
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -38,7 +41,33 @@ const ENDED: u64 = 1024 * 1024;
 /// For so long the desktop of `asks` asks.
 const ASKS: Duration = Duration::from_millis(1500);
 
+/// Opened before the fence is up.
+static TO: LazyLock<Option<File>> = LazyLock::new(|| {
+    std::env::var_os("MADE_UP_VIEW").map(|file| File::create(file).expect("a file"))
+});
+
+/// With `MADE_UP=inside ...` each end writes what it can do behind its fence.
+#[cfg(target_os = "macos")]
+fn numbers() -> Option<String> {
+    let all = std::env::var("MADE_UP").ok()?;
+    all.strip_prefix("inside ").map(str::to_owned)
+}
+
+#[cfg(target_os = "macos")]
+fn try_all(numbers: &str) {
+    let mut to = to().expect("a file");
+    inside::tries(numbers, |what, worked| {
+        writeln!(to, "{what}: {worked}").expect("room on the disk");
+    });
+    writeln!(to, "tried").expect("room on the disk");
+}
+
+fn to() -> Option<File> {
+    TO.as_ref().map(|file| file.try_clone().expect("a file"))
+}
+
 pub fn main() {
+    LazyLock::force(&TO);
     run(|_, _| Ready::later(open), view);
 }
 
@@ -51,6 +80,10 @@ fn open(begin: Begin) -> Result<Box<dyn Source>, End> {
             let token = begin.token.unwrap_or_default() + "+";
             (begin.says)(FromMedia::Token { token });
         }
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(numbers) = numbers() {
+        try_all(&numbers);
     }
     Ok(Box::new(MadeUp::new()))
 }
@@ -115,7 +148,7 @@ impl MadeUp {
             pixels: page[..SIZE.0 * SIZE.1 * 4].to_vec(),
             page,
             changed: vec![rect(0, 0, SIZE.0, SIZE.1)],
-            taken: std::env::var_os("MADE_UP_VIEW").map(|file| File::create(file).expect("a file")),
+            taken: to(),
         }
     }
 
@@ -179,8 +212,15 @@ fn clock() -> u32 {
 impl MadeUp {
     /// Whether the test has ended the film.
     fn is_ended(&self) -> bool {
+        // Not `metadata`: the fence of macOS refuses it, also for an open file.
+        let long = |mut file: &File| -> io::Result<u64> {
+            let at = file.stream_position()?;
+            let long = file.seek(SeekFrom::End(0))?;
+            file.seek(SeekFrom::Start(at))?;
+            Ok(long)
+        };
         let file = self.taken.as_ref();
-        file.is_some_and(|file| file.metadata().is_ok_and(|is| is.len() >= ENDED))
+        file.is_some_and(|file| long(file).is_ok_and(|long| long >= ENDED))
     }
 }
 
@@ -284,10 +324,73 @@ impl Source for MadeUp {
 }
 
 fn view(view: View) {
-    match std::env::var_os("MADE_UP_VIEW") {
-        Some(file) => see_nothing(view, File::create(file).expect("a file")),
+    // The real one: what it has loaded and opened until it draws may still be of use. The test says when, with a line there.
+    #[cfg(target_os = "macos")]
+    if let Some(numbers) = numbers() {
+        std::thread::spawn(move || {
+            let mut to = to().expect("a file");
+            while to.seek(SeekFrom::End(0)).expect("a file") == 0 {
+                sleep(Duration::from_millis(50));
+            }
+            let (menu, yellow) = menu();
+            writeln!(to, "{menu}: true\nthe yellow button: {yellow}").expect("room on the disk");
+            let (heard, left) = dock();
+            writeln!(
+                to,
+                "the Dock has heard of it: {heard}\nit has left the Dock: {left}"
+            )
+            .expect("room on the disk");
+            try_all(&numbers);
+        });
+        return deskweave_media::view(view);
+    }
+    match to() {
+        Some(file) => see_nothing(view, file),
         None => deskweave_media::view(view),
     }
+}
+
+/// The words of the menu of this app, and whether it has a yellow button that does something.
+#[cfg(target_os = "macos")]
+fn menu() -> (String, bool) {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use objc2_foundation::NSString;
+    // SAFETY: plain calls of AppKit. They only read, and nothing changes the menu.
+    unsafe {
+        let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+        let bar: Retained<AnyObject> = msg_send![&*app, mainMenu];
+        let first: Retained<AnyObject> = msg_send![&*bar, itemAtIndex: 0_isize];
+        let menu: Retained<AnyObject> = msg_send![&*first, submenu];
+        let count: isize = msg_send![&*menu, numberOfItems];
+        let words = (0..count).map(|at| {
+            let entry: Retained<AnyObject> = msg_send![&*menu, itemAtIndex: at];
+            let words: Retained<NSString> = msg_send![&*entry, title];
+            words.to_string()
+        });
+        let words = words.collect::<Vec<_>>().join(", ");
+        let all: Retained<AnyObject> = msg_send![&*app, windows];
+        let ours: Retained<AnyObject> = msg_send![&*all, objectAtIndex: 0_usize];
+        (words, msg_send![&*ours, isMiniaturizable])
+    }
+}
+
+/// Whether AppKit had a line to the Dock, and whether nothing of it is there but its number, held by us.
+#[cfg(target_os = "macos")]
+fn dock() -> (bool, bool) {
+    unsafe extern "C" {
+        static mach_task_self_: u32;
+        fn mach_port_get_refs(task: u32, line: u32, kind: u32, many: *mut u32) -> i32;
+    }
+    let line = deskweave_media::LINE.load(std::sync::atomic::Ordering::Relaxed);
+    let has = |kind| {
+        let mut many = 0;
+        // SAFETY: a plain call with numbers, and `many` lives until it returns.
+        unsafe { mach_port_get_refs(mach_task_self_, line, kind, &raw mut many) == 0 && many > 0 }
+    };
+    // Sending, and receiving.
+    (line != 0, !has(0) && has(1))
 }
 
 fn see_nothing(mut view: View, mut file: File) {

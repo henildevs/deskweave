@@ -1,0 +1,4 @@
+; The program of macOS that films, and the one that knows the permissions.
+(allow mach-lookup
+  (global-name "com.apple.replayd")
+  (global-name "com.apple.tccd.system"))

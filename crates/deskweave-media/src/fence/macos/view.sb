@@ -1,0 +1,11 @@
+; What draws, what puts it on the desktop, and where an app says that it runs: that makes the view the app in front, which gets
+; the keys. And where it hears "Quit" of the Dock and of the end of the session: with that alone it can tell other apps nothing.
+(allow mach-lookup
+  (global-name "com.apple.coreservices.appleevents")
+  (global-name "com.apple.CARenderServer")
+  (global-name "com.apple.windowmanager.server")
+  (global-name "com.apple.coreservices.launchservicesd"))
+; Which keyboard is chosen: what a key means depends on it. No test is red without this line.
+(allow user-preference-read (preference-domain "com.apple.hitoolbox"))
+; The Dock, only until the app has told it once that it is there (`leave_the_dock`): then its menu has "Quit".
+(allow mach-lookup (require-all (extension "deskweave.begins") (global-name "com.apple.dock.server")))

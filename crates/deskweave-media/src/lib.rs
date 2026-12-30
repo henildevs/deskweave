@@ -7,6 +7,9 @@ pub mod capture;
 mod end;
 #[cfg(target_os = "linux")]
 mod fence;
+#[cfg(target_os = "macos")]
+#[path = "fence/macos.rs"]
+mod fence;
 mod keys;
 mod line;
 pub mod look;
@@ -27,6 +30,8 @@ use deskweave_core::screen_line::{FromMedia, ToMedia, Words, base64};
 #[cfg(target_os = "linux")]
 pub use capture::portal::ask::asks;
 pub use end::End;
+#[cfg(all(target_os = "macos", debug_assertions))]
+pub use fence::LINE;
 use keys::Mine;
 pub use line::Mouth;
 use look::{News, Say};
@@ -71,6 +76,8 @@ pub fn run(prepare: show::Prepare, view: fn(View)) {
         };
         let socket = line::socket(socket).map_err(|_| End::Broken)?;
         let mine = Mine::new().map_err(|_| End::Broken)?;
+        #[cfg(target_os = "macos")]
+        process::whole_fence(matches!(first, ToMedia::View { .. }))?;
         Ok((first, socket, mine))
     };
     let (first, socket, mine) = match begin() {
