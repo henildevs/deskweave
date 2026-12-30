@@ -20,7 +20,7 @@ const REGISTERS: &str = "/System/Library/Frameworks/CoreServices.framework/Frame
 fn an_app_on_a_mac() {
     connects_where("deskweave-ui", true);
     // Only on a computer that is thrown away afterwards: it writes to the list of macOS.
-    if std::env::var_os("CI").is_some() {
+    if std::env::var_os("GITHUB_ACTIONS").is_some() {
         connects_where("deskweave-ui-asks", false);
     }
 }
@@ -82,6 +82,8 @@ extern "C" fn on_main(_: c_int) {
         connects(|chosen| match (ids.split_once(' '), chosen) {
             (Some((app, _)), "share") => {
                 go("system");
+                // Whoever says yes before that loses it. And without the question nobody finds Weave in the settings.
+                at_last("macOS has asked, and noted its own \"no\"", || notes(app));
                 allow(app);
             }
             // It goes on where the other one has to be allowed.
@@ -90,6 +92,13 @@ extern "C" fn on_main(_: c_int) {
                     step(d) == Some(Step::Allow) && page(d).waits
                 });
                 presses_there();
+                // Nothing is noted while the first question of macOS is open. So this does not have to come.
+                for _ in 0..25 {
+                    if notes(other).is_some() {
+                        break;
+                    }
+                    sleep(Duration::from_millis(200));
+                }
                 allow(other);
             }
             _ => {}
@@ -132,17 +141,15 @@ fn presses_there() {
     assert!(read.is_ok() && answer.contains("\"ok\":true"), "{answer}");
 }
 
+/// Whether the app stands in the list of macOS.
+fn notes(app: &str) -> Option<()> {
+    let row = format!("SELECT 1 FROM access WHERE client = '{app}'");
+    let rows = does("sudo", &["-n", "sqlite3", ALLOWED, &row]);
+    (!rows.is_empty()).then_some(())
+}
+
 /// As a person does it with the switch in the System Settings: this app may control the computer.
 fn allow(app: &str) {
-    // First macOS asks, and notes its own "no". Whoever is faster than that loses the yes. But nothing is noted while
-    // another question of macOS is open, so this does not wait for ever.
-    let has = format!("SELECT 1 FROM access WHERE client = '{app}'");
-    for _ in 0..25 {
-        if !does("sudo", &["-n", "sqlite3", ALLOWED, &has]).is_empty() {
-            break;
-        }
-        sleep(Duration::from_millis(200));
-    }
     let row = format!(
         "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, \
          indirect_object_identifier, flags) \

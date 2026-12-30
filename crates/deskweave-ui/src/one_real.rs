@@ -156,8 +156,9 @@ pub fn a_file_goes() {
     let size = file.metadata().expect("it is there").len();
     let other = PathBuf::from(std::env::var_os("OTHER").expect("set"));
     let arrived = (other.join("Downloads")).join(file.file_name().expect("a name"));
+    let sent = fs::read(&file).expect("read");
     in_window(move |d| d.give(id, vec![(file, Some(size))], 0));
-    at_last("the file is there", || {
-        arrived.metadata().ok().filter(|file| file.len() == size)
+    at_last("the file is there, byte for byte", || {
+        fs::read(&arrived).ok().filter(|came| *came == sent)
     });
 }

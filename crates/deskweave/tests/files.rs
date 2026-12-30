@@ -4324,7 +4324,8 @@ fn a_sent_file_without_an_answer_has_not_arrived() {
 /// the next job goes on.
 #[test]
 fn a_lost_link_shortens_the_wait_for_the_answer() {
-    let computer = Computer::sending(&[SHORT_LIMIT]);
+    // The way back takes half a second alone, and it has half of this time.
+    let computer = Computer::sending(&[(SHORT_LIMIT.0, "5000")]);
     let mut other = computer.device(0);
     let file = computer.file("a", b"1");
     let sent = |other: &Device| {

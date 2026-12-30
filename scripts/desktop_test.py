@@ -109,7 +109,7 @@ class Daemon:
         self.name, self.port, self.starts = name, port, 0
         self.env = dict(DESKWEAVE_RUNTIME_DIR=home + "/run", DESKWEAVE_CONFIG_DIR=home + "/config",
                         DESKWEAVE_DATA_DIR=home + "/data", DESKWEAVE_TCP_PORT=str(port), DESKWEAVE_UDP_PORT=str(port),
-                        DESKWEAVE_LOG="debug", DESKWEAVE_DISCOVERY_TARGETS="", DESKWEAVE_TEST_MODE="1",
+                        DESKWEAVE_LOG="debug", DESKWEAVE_DISCOVERY_TARGETS="", DESKWEAVE_TEST_MODE="1", DESKWEAVE_TEST_NETWORK="1",
                         DESKWEAVE_TEST_NO_CLIPBOARD="1", DESKWEAVE_POLICY_FILE=home + "/no-policy.json", **env)
         self.start()
 

@@ -31,7 +31,7 @@ const SHORT: Duration = Duration::from_millis(300);
 
 fn name(test: &str) -> PathBuf {
     let folder = format!("{test}-{}", std::process::id());
-    pipe::path(Path::new(&folder), None).expect("a name")
+    pipe::path(Path::new(&folder)).expect("a name")
 }
 
 fn runtime() -> tokio::runtime::Runtime {

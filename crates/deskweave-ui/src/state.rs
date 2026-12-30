@@ -412,11 +412,15 @@ fn over(known: &Known, step: Step) -> Scene {
         _ => format!("{}. {}", line.title, line.text),
     };
     if !line.press.text.is_empty() {
-        // The only coloured one.
-        scene.presses = vec![Press {
+        // The only coloured one. Of the others only the way back stays.
+        let is_back = |press: &Press| press.text == w::walk::BACK && !scene.waits;
+        scene.presses.retain(is_back);
+        let press = Press {
             main: true,
             ..line.press
-        }];
+        };
+        scene.presses.insert(0, press);
+        scene.waits = false;
     }
     scene
 }

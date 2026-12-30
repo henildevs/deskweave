@@ -21,6 +21,9 @@ stands-waits | Connected | Choose on MacBook where this one stands. | [Choose he
 stands-more-1 | Where does Laptop stand? |  |  | Above, Left, MacBook, Below
 stands-more-2 | Where does Laptop stand? |  | [Go on*] | Above, Laptop, MacBook, Below
 stands-full | All four sides are taken | Make room on “Your desk”, then the mouse can go there. | [Go on*] | Media PC, Studio PC, MacBook, Old laptop
+stands-taken-1 | Where does Laptop stand? | The grey side is taken on Laptop. |  | Above, Left, MacBook, Below
+stands-taken-2 | Where does Laptop stand? | Grey sides are taken on Laptop. |  | Above, Left, MacBook, Below
+stands-none | No side is free on both | Make room on “Your desk”, here or on Laptop. | [Go on*] | Above, Left, MacBook, Below
 linux-gnome | Turn on the switch, then press “Share” | GNOME asks now. It may not name Weave. | [Go on*] [Back] |
 linux-kde | Press “Allow” next | KDE asks now. It may not name Weave. | [Go on*] [Back] |
 linux-more-gnome | Turn on the switch, then press “Share” | GNOME asks once more. It may not name Weave. | [Go on*] [Back] |

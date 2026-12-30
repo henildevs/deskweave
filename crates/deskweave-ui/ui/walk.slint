@@ -105,11 +105,13 @@ component Stand inherits Pressable {
     property <bool> is-there: tile.tone != Tone.none;
     property <float> left: tile.chosen ? 1 - Loom.put : 0;
     enabled: tile.word != "";
+    // At the other end a third computer stands there.
+    property <bool> is-taken: !is-there && tile.word == "";
     quick: true;
     border-radius: 9 * unit;
     ring: Dark.text;
     ring-gap: 2px;
-    background: is-there ? transparent : self.hover ? #424748 : #33383b;
+    background: is-there ? transparent : is-taken ? #272b2d : self.hover ? #424748 : #33383b;
     clicked => { Do.act(Act.walk, self.tile.word); }
     // The name belongs to the picture, and comes with it.
     Rectangle {
@@ -128,7 +130,7 @@ component Stand inherits Pressable {
             y: root.is-there ? (root.narrow ? 8px : 10.5 * root.unit) : (parent.height - self.height) / 2;
             width: Math.min(self.preferred-width, parent.width * 0.85);
             text: root.tile.name;
-            ink: Dark.text;
+            ink: root.is-taken ? #a0a3a1 : Dark.text;
             font-size: root.letters;
             font-weight: root.is-there ? 700 : 600;
         }
@@ -341,7 +343,8 @@ export component Walk inherits Rectangle {
             x: 0;
             y: title.y + title.height + (below.beside || self.is-only-line ? 7px : 25px);
             width: parent.width;
-            height: root.scene.text == "" ? 0px : self.preferred-height;
+            // A sentence about the sides may come while the hand is on one of them. Then nothing moves.
+            height: root.scene.text != "" ? self.preferred-height : root.scene.tiles.length > 0 ? 26px : 0px;
             text: root.scene.text;
             ink: Look.plain.second;
             font-size: 18px;

@@ -50,6 +50,7 @@ use crate::packet::{self, Packet};
 use crate::payload::{self, PayloadError, PayloadLimits};
 #[cfg(target_os = "linux")]
 use crate::trust::TrustedDevice;
+use deskweave_core::test_env;
 use disk::{Partial, Tree};
 use folder::is_too_big;
 use rest::{LastJob, Place};
@@ -970,7 +971,7 @@ impl Files {
     pub fn start(cfg: FilesConfig, limits: PayloadLimits, ctx: &Rc<LinkContext>) -> Rc<Self> {
         let (mut batch_gap, mut folder_wait) = (BATCH_GAP, FOLDER_WAIT);
         let (mut link_wait, mut rest_wait, mut pause) = (LINK_WAIT, REST_WAIT, PAUSE);
-        if ctx.test_mode {
+        if ctx.is_test() {
             disk::Fake::install_from_env();
             for (name, time) in [
                 ("DESKWEAVE_FILES_BATCH_GAP_MS", &mut batch_gap),
@@ -979,7 +980,7 @@ impl Files {
                 ("DESKWEAVE_FILES_REST_WAIT_MS", &mut rest_wait),
                 ("DESKWEAVE_FILES_REST_PAUSE_MS", &mut pause),
             ] {
-                let ms = std::env::var(name).ok().and_then(|ms| ms.parse().ok());
+                let ms = test_env::var(name).and_then(|ms| ms.parse().ok());
                 *time = ms.map_or(*time, Duration::from_millis);
             }
         }

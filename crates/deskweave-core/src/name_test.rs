@@ -12,6 +12,26 @@ const STAYS: &[&str] = &[
     "\"Deskweave Headings\"",
 ];
 
+/// Only so the check of what we give away finds a program that was built for the tests.
+#[test]
+fn each_program_starts_with_our_first_call() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut all = Vec::new();
+    sources(&crates, &mut all);
+    let is_program = |path: &&PathBuf| {
+        path.ends_with("src/main.rs") || path.parent().is_some_and(|at| at.ends_with("src/bin"))
+    };
+    let programs: Vec<_> = all.iter().filter(is_program).collect();
+    assert_eq!(programs.len(), 5, "{programs:?}");
+    for path in programs {
+        let text = fs::read_to_string(path).expect("read");
+        assert!(
+            text.contains("\n    deskweave_core::starts();\n"),
+            "{path:?}"
+        );
+    }
+}
+
 fn sources(folder: &Path, all: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(folder).expect("read").flatten() {
         let path = entry.path();

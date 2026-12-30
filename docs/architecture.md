@@ -387,9 +387,8 @@ in says so; `front` and `screen` are unknown then. Where something is changed bu
 | Data (keys, trust) | `$XDG_DATA_HOME/deskweave`, else `~/.local/share/deskweave` | `~/Library/Application Support/deskweave` | `%LOCALAPPDATA%\deskweave` |
 | Runtime (socket) | `$XDG_RUNTIME_DIR/deskweave` (must be set) | `$TMPDIR/deskweave` | the pipe `\\.\pipe\deskweave-<SID of the user>` |
 
-`DESKWEAVE_CONFIG_DIR`, `DESKWEAVE_DATA_DIR` and `DESKWEAVE_RUNTIME_DIR` override each folder.
-Tests always set all three. Paths are worked out by hand in `deskweave-core::paths`; no `dirs`
-crate.
+Builds for tests can be told another folder for each of the three, and tests always do that. Paths are worked out by
+hand in `deskweave-core::paths`; no `dirs` crate.
 
 ## 8. Chosen libraries by area
 
@@ -418,6 +417,9 @@ The milestone that first needs a library pins its exact version. These are the d
 `scripts/budget.sh` measures every build on Linux and on Intel macOS and fails CI when a number
 goes over. `scripts/budget.ps1` does it on Windows. The numbers live only in these two scripts, those of the packages in `scripts/package-linux.sh`, `scripts/mac-app.sh` and `scripts/windows-installer.ps1`, and the one of `deskweave-media` for a Mac in `ci.yml`. Each plan says whether it changes them. A
 budget is raised only by the architect, in the plan, with the reason.
+
+What only the development and the tests need is never in a program that people get: it exists only with
+`debug_assertions`, and `scripts/shipped.py` looks into each finished program for it.
 
 What it measures: stripped binary size, memory (RSS) after 10 s idle, CPU time used over 30 s
 idle, and on Linux the thread count and the memory the daemon allocated itself (`RssAnon`). That
@@ -504,6 +506,9 @@ holds changed copies of other people's packages, each with its licence and the r
   **If Weave hangs meanwhile, the system ends it after 30 s** (`alarm`), as these desktops have no keys that end this. It writes no line about it, and nothing starts it again but the person or the next login. One that somebody has stopped (`SIGSTOP`) is ended only when it goes on.
   - Where another program has the keyboard for itself, such as an open menu, sway from 1.10 on does not give it to us. The pointer comes back after a second, and the app says why.
   - sway 1.9 does not let a strip hold the pointer. So the strip grows over its screen, and the pointer moves on it, unseen: it comes home where it has got to meanwhile. It is home as soon as it gets to a second screen, or to a strip at another edge.
+  - What is done at the edge without a push is for the program under the strip. The strip lets the pointer through for a moment, and we give the click or the wheel on. Hyprland does not look again under a
+    pointer that rests, so there it would come back to the strip. Weave asks after the first one whether the pointer has left, and from then on takes the strips away for it. As a held button would be lost with its
+    strip, all of it is given on when the last button is up. If the screen locks meanwhile, the lock screen gets that click.
   - At a lock sway takes back everything itself. labwc 0.7 and 0.8 first say that the strip is not shown any more, and that counts. labwc 0.20 says nothing until the lock screen has its first picture,
     some milliseconds later.
   - Where a key has to be held to cross, a push without it takes the keyboard for some hundredths of a second. A key typed just then gets lost.

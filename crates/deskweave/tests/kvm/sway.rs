@@ -797,6 +797,9 @@ impl Desk {
 
     /// These buttons are pressed in the program, before anybody lets them go.
     fn are_there(&self, buttons: &[u32], what: &str) {
+        if gives_late() {
+            return;
+        }
         let log = self.log.lock().expect("log");
         for button in buttons {
             let button = format!("button {button} ");
@@ -1114,6 +1117,11 @@ fn sway_that_stands_still_gets_all_of_it_later() {
 fn rounds() -> usize {
     let rounds = std::env::var("ROUNDS").ok();
     rounds.map_or(3, |n| n.parse().expect("a number"))
+}
+
+/// On Hyprland the program under a strip hears of the mouse only when its last button is up. See `Desk::is_sticky`.
+fn gives_late() -> bool {
+    version().contains("Hyprland")
 }
 
 fn version() -> String {
@@ -1635,6 +1643,20 @@ fn sway_a_held_button_stays_here() {
     assert_eq!(desk.status()["state"], "home");
     desk.click(false);
     desk.until("button 272 Released");
+    // On Hyprland the pointer stays in the strip while a button that was pressed there is held.
+    for round in 0..if gives_late() { rounds() } else { 0 } {
+        std::thread::sleep(Duration::from_millis(1200));
+        desk.log.lock().expect("log").clear();
+        desk.click(true);
+        for _ in 0..40 {
+            desk.move_by(12.0, 0.0);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        desk.click(false);
+        let want = ["button 272 Pressed", "button 272 Released"];
+        assert_eq!(desk.used(&want), want, "round {round}");
+        assert_eq!(desk.status()["state"], "home", "round {round}");
+    }
     desk.cross(200);
 }
 
@@ -1746,18 +1768,34 @@ fn sway_an_edge_that_leads_somewhere_can_be_used() {
                             desk.click(true);
                             drag(3);
                             desk.daemon.signal("-CONT");
-                            wait_until("the drag has begun", || {
-                                desk.log.lock().expect("log").iter().any(|l| l == down) && is_at(3)
-                            });
-                            let log = desk.log.lock().expect("log").clone();
-                            let at = log.iter().position(|l| l == down).expect("pressed");
-                            assert_eq!(log[..at].last(), Some(&place(0)), "{log:?}");
+                            if !gives_late() {
+                                wait_until("the drag has begun", || {
+                                    is_at(3)
+                                        && desk.log.lock().expect("log").iter().any(|l| l == down)
+                                });
+                            }
                             drag(9);
                         }
-                        wait_until("the program knows where the pointer is", || is_at(12));
+                        if !gives_late() {
+                            wait_until("the program knows where the pointer is", || is_at(12));
+                        }
                         // Longer than the strip is open.
                         std::thread::sleep(Duration::from_millis(700));
                         desk.click(false);
+                        wait_until("the drag has ended", || {
+                            desk.log.lock().expect("log").iter().any(|l| l == up)
+                        });
+                        let log = desk.log.lock().expect("log").clone();
+                        let at = |button| log.iter().position(|l| l == button).expect("used");
+                        assert_eq!(log[..at(down)].last(), Some(&place(0)), "{log:?}");
+                        let last = log[..at(up)].iter().rfind(|l| l.starts_with("at "));
+                        // Hyprland rounds another way. There the first thing the program hears is where the pointer is now.
+                        let end = if gives_late() {
+                            log[0].clone()
+                        } else {
+                            place(12)
+                        };
+                        assert_eq!(last, Some(&end), "{log:?}");
                     }
                     // The button is up again before Weave hears of it.
                     "at once" => {
@@ -1782,7 +1820,12 @@ fn sway_an_edge_that_leads_somewhere_can_be_used() {
                     "twice" => vec![down, up, down, up],
                     _ => vec![down, up],
                 };
-                assert_eq!(desk.used(&want), want, "{edge}, {what}, round {round}");
+                let mut got = desk.used(&want);
+                if gives_late() && what == "wheel" {
+                    // The same in another order, which means nothing within one turn.
+                    got.chunks_mut(3).for_each(|turn| turn.rotate_left(1));
+                }
+                assert_eq!(got, want, "{edge}, {what}, round {round}");
                 assert_eq!(desk.status()["state"], "home", "{edge}, {what}");
                 std::thread::sleep(Duration::from_millis(600));
             }
@@ -1950,7 +1993,10 @@ fn sway_a_button_that_is_up_again_does_not_stay_pressed() {
             let there = desk.log.lock().expect("log").clone();
             for button in [left, RIGHT] {
                 let pressed = format!("button {button} Pressed");
-                assert!(there.contains(&pressed), "{what}: {there:?}");
+                assert!(
+                    gives_late() || there.contains(&pressed),
+                    "{what}: {there:?}"
+                );
             }
             send(after);
             desk.are_both_clicked(&what);

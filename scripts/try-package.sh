@@ -174,8 +174,11 @@ if [ "$newer" != "$says" ]; then
   start 1000 "$(entry Exec)"
   wait_for "new window" window
   answers_as "$says" || no "it is not the old daemon that runs before the press"
-  # The button is there because the window lies in the corner of this display, which has no window manager.
-  press() { as 1000 xdotool mousemove 0 0 mousemove 966 86 click 1; sleep 1; answers_as "$newer"; }
+  # With keys, wherever it stands: it is the first button of the page. This display has no window manager that gives the
+  # keyboard to a window. Tab only once: the button after this one closes the app.
+  keyboard() { as 1000 xdotool search --onlyvisible --name "^$name\$" windowfocus --sync key Tab; }
+  wait_for "window that takes the keyboard" keyboard
+  press() { as 1000 xdotool key Return; sleep 1; answers_as "$newer"; }
   wait_for "daemon of the new version" press
 fi
 

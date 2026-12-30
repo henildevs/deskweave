@@ -8,6 +8,7 @@ use std::io::{ErrorKind, Read};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
+use deskweave_core::test_env;
 use log::error;
 use serde::Deserialize;
 
@@ -35,8 +36,7 @@ pub fn load() -> Policy {
 /// The policy file, and the user who must own it.
 fn location() -> (PathBuf, u32) {
     // Any user can set a variable, so this is not in the released program.
-    #[cfg(debug_assertions)]
-    if let Some(path) = std::env::var_os("DESKWEAVE_POLICY_FILE") {
+    if let Some(path) = test_env::var("DESKWEAVE_POLICY_FILE") {
         // SAFETY: `geteuid` has no arguments and cannot fail.
         return (PathBuf::from(path), unsafe { libc::geteuid() });
     }

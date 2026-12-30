@@ -35,6 +35,7 @@ use crate::fsutil::wait_at;
 #[cfg(windows)]
 use crate::fsutil::when_free;
 use crate::memory::release_memory;
+use deskweave_core::test_env;
 
 /// This much of the disk stays free, whatever another device sends.
 const RESERVE_BYTES: u64 = 100 * 1024 * 1024;
@@ -81,16 +82,20 @@ pub struct Fake {
 
 static FAKE: OnceLock<Fake> = OnceLock::new();
 
+fn fake() -> Option<&'static Fake> {
+    if test_env::HERE { FAKE.get() } else { None }
+}
+
 impl Fake {
     /// Only for test mode.
     pub fn install_from_env() {
-        let number = |name| std::env::var(name).ok()?.parse::<u64>().ok();
+        let number = |name| test_env::var(name)?.parse::<u64>().ok();
         let _ = FAKE.set(Self {
             delay: Duration::from_millis(number("DESKWEAVE_DISK_DELAY_MS").unwrap_or(0)),
             free_bytes: number("DESKWEAVE_DISK_FREE_BYTES").map(AtomicU64::new),
             free_files: number("DESKWEAVE_DISK_FREE_FILES").map(AtomicU64::new),
             fetching: Duration::from_millis(number("DESKWEAVE_DISK_CLOUD_MS").unwrap_or(0)),
-            gate: std::env::var_os("DESKWEAVE_DISK_GATE").map(PathBuf::from),
+            gate: test_env::var("DESKWEAVE_DISK_GATE").map(PathBuf::from),
         });
     }
 }
@@ -102,7 +107,7 @@ fn on_daemon_thread() -> bool {
 /// Every function here that uses the disk starts with this, and so does each entry of a folder.
 pub(super) fn enter() {
     debug_assert!(!on_daemon_thread(), "disk work on the daemon's thread");
-    if let Some(fake) = FAKE.get() {
+    if let Some(fake) = fake() {
         if let Some(gate) = &fake.gate {
             wait_at(gate);
         }
@@ -112,7 +117,7 @@ pub(super) fn enter() {
 
 /// Before a file is read that a test calls so.
 fn fetch(path: &Path) {
-    if let Some(fake) = FAKE.get()
+    if let Some(fake) = fake()
         && path.to_string_lossy().contains("cloud")
     {
         std::thread::sleep(fake.fetching);
@@ -157,7 +162,7 @@ pub fn folder(chosen: &str) -> io::Result<PathBuf> {
         return Ok(path.to_owned());
     }
     #[cfg(windows)]
-    if FAKE.get().is_none() {
+    if fake().is_none() {
         return windows::downloads();
     }
     let home = std::env::var_os("HOME").filter(|home| !home.is_empty());
@@ -238,7 +243,7 @@ fn check_space(folder: &Path, size: u64, more_files: u64) -> io::Result<()> {
     let (free, free_files) = (windows::free_bytes(folder)?, None);
     #[cfg(unix)]
     let (free, free_files) = free_space(folder)?;
-    let fake = FAKE.get();
+    let fake = fake();
     let fake_bytes = fake.and_then(|f| f.free_bytes.as_ref());
     let free = fake_bytes.map_or(free, |bytes| bytes.load(Ordering::Relaxed));
     let fake_files = fake.and_then(|f| f.free_files.as_ref());
@@ -264,7 +269,7 @@ fn has_room(free: u64, free_files: Option<u64>, size: u64, more_files: u64) -> b
 fn count_bytes(written: &mut u64, len: usize, folder: &Path) -> io::Result<()> {
     let checks = *written / CHECK_EVERY;
     *written += len as u64;
-    if let Some(free) = FAKE.get().and_then(|f| f.free_bytes.as_ref()) {
+    if let Some(free) = fake().and_then(|f| f.free_bytes.as_ref()) {
         free.fetch_sub(len as u64, Ordering::Relaxed);
     }
     if *written / CHECK_EVERY == checks {
@@ -916,7 +921,7 @@ impl Tree {
         if self.entries > MAX_ENTRIES {
             return Err(too_big());
         }
-        if let Some(free) = FAKE.get().and_then(|f| f.free_files.as_ref()) {
+        if let Some(free) = fake().and_then(|f| f.free_files.as_ref()) {
             free.fetch_sub(1, Ordering::Relaxed);
         }
         if self.entries.is_multiple_of(CHECK_EVERY_ENTRIES) {

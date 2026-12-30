@@ -46,9 +46,11 @@ deskweave-cloth.opt-level = 3
 deskweave-media.opt-level = 1
 deskweave-cloth.opt-level = 3
 
-# For CI jobs that check behaviour, not size or speed: builds in a fraction of the time.
+# For CI jobs that check behaviour, not size or speed: builds in a fraction of the time. With what only tests need,
+# which a release does not have (`scripts/shipped.py`).
 [profile.interop]
 inherits = "release"
+debug-assertions = true
 lto = false
 codegen-units = 16
 opt-level = 1

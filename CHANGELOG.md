@@ -19,6 +19,9 @@
 - On a Mac and on Windows the app starts the service only after a page that says what the system is about to ask.
 - "Your desk" says at the bottom what is still missing, one thing at a time, and offers a computer that looks for this one.
 - If the two say something else about the side where the other one stands, "Choose the side" ends that, on whichever of the two you press it. Only where a third computer stands already you have to choose another side.
+- Where the page asks for the side, a side that a third computer has on the other one is grey, and a line says so. So the question
+  stays on the computer where it came first. A choice that the other one cannot take counts no more: the next one counts, on whichever
+  of the two you make it. And nothing moves by itself later, when a side gets free.
 - The pages say with small pictures what is shared with the other computer already. A picture says its word when the mouse is on it.
 - The word of a small picture stands below it, stays there when the mouse moves, and covers nothing beside it. So it is for all pictures of the app.
 - Where your system is set to show no animations, the new pages show everything at once.
@@ -63,6 +66,7 @@
 
 - The app is about a tenth smaller: on Linux 9.0 MB instead of 9.9, on Windows 5.3 instead of 6.2, on a Mac 5.4 instead of 6.2. A part that reads
   picture files, and that it never used, is gone. Nothing looks different.
+- The programs contain nothing any more that only tests need.
 
 **After a lock on GNOME or KDE**
 
@@ -72,6 +76,7 @@
 **On sway, labwc and the like**
 
 - What you drag quickly from an edge that leads to another computer is taken where you pressed the button, also when Weave hears of it late because this computer is busy.
+- On Hyprland, clicks and the wheel at an edge that leads to another computer reach the program there. It gets a click when you let go, and what you drag from there comes in one jump.
 
 **On GNOME**
 

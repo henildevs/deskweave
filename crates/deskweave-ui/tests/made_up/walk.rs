@@ -123,6 +123,29 @@ fn change(name: &str, known: &mut Known, walk: &mut Walk) -> Option<Step> {
             (walk.late, walk.more) = (name == "open-2", name == "open-3");
             Step::Open
         }
+        // They come by themselves while nobody is connected. The line takes the place of the second sentence.
+        "open-old" | "open-unread" | "offline-unread" => {
+            let text = match name {
+                "open-old" => w::OTHER_VERSION.into(),
+                _ => {
+                    let file = "/home/ann/.config/deskweave/config.json";
+                    format!("{} {file}", w::SETTINGS_UNREAD)
+                }
+            };
+            known.bar = Some(Problem {
+                text: text.into(),
+                press: Press {
+                    text: w::START_AGAIN.into(),
+                    act: Act::Resume,
+                    ..Press::default()
+                },
+                ..Problem::default()
+            });
+            match name {
+                "offline-unread" => Step::Offline,
+                _ => Step::Open,
+            }
+        }
         "code-shows" => {
             walk.number.shows = Some("4827".into());
             Step::Code
@@ -175,11 +198,8 @@ fn change(name: &str, known: &mut Known, walk: &mut Walk) -> Option<Step> {
             Step::Stands
         }
         "stands-2" | "stands-waits" => Step::Stands,
-        "stands-more-waits" => {
-            walk.moved = true;
-            Step::Stands
-        }
-        "stands-more-1" | "stands-more-2" | "stands-full" => {
+        "stands-more-1" | "stands-more-2" | "stands-full" | "stands-taken-1" | "stands-taken-2"
+        | "stands-none" => {
             several(name, known, walk);
             Step::Stands
         }
@@ -309,6 +329,13 @@ fn several(name: &str, known: &mut Known, walk: &mut Walk) {
     walk.side = match name {
         "stands-more-2" => Place::Left,
         _ => Place::Nowhere,
+    };
+    walk.taken = match name {
+        "stands-taken-1" => vec![Place::Above],
+        // Behind the one that stands here it is not said.
+        "stands-taken-2" => vec![Place::Left, Place::Right, Place::Below],
+        "stands-none" => vec![Place::Left, Place::Above, Place::Below],
+        _ => vec![],
     };
     if name == "stands-full" {
         known.devices.extend([
