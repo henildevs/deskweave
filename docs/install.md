@@ -34,7 +34,7 @@ What nobody has tried by hand yet says so: *(not tried)*. If something is differ
 **Start:** "Weave" is in your list of programs. For a start with the computer, turn on "Start by itself, when you log in" in its
 settings.
 
-**Update:** close the window, and install the new file over the old one. The part without a window goes on meanwhile, so that
+**Update:** close the app, and install the new file over the old one. The part that runs without the app goes on meanwhile, so that
 nothing on its way breaks off. When you open Weave again, it says "Another version of Weave still runs." Press "Start again".
 
 **Remove:** first the two steps under [Before you remove it](#before-you-remove-it). Then remove it where you see what is
@@ -90,7 +90,7 @@ them. We know no other way, and advise against any that turns a protection of yo
 | **Local Network** *(not tried)* | on macOS 15 and newer, at the first start | to find your other devices. Without "Allow" it finds nobody. Later: System Settings, "Privacy & Security", "Local Network" |
 | **Accessibility** | when you turn on sharing the mouse and keyboard | to move the pointer and to type. Nothing else needs it. System Settings, "Privacy & Security", "Accessibility", turn on Weave |
 
-If the firewall of your Mac is on, it asks about `deskweaved`, the part of Weave without a window: "Allow".
+If the firewall of your Mac is on, it asks about `deskweaved`, the part of Weave that runs without the app: "Allow".
 
 ### Updating and removing
 
@@ -101,7 +101,7 @@ An update should keep the permission "Accessibility". *(not tried by hand)* It d
 to allow Weave once more, and there is a step before that update. Both are in the [CHANGELOG](../CHANGELOG.md). Who comes from 0.1.0 has to allow it
 once more, too.
 
-**From an external disk** Weave works too, but not "When you log in". It goes on when its window is closed, so press "Quit Weave" before
+**From an external disk** Weave works too, but not "When you log in". It goes on when the app is closed, so press "Quit Weave" before
 you eject the disk. *(not tried)*
 
 **Remove:** first the two steps below. Then press "Quit Weave" in the settings, and move Weave from Applications to the Trash.

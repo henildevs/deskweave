@@ -193,7 +193,7 @@ It is a W, and what is below it tells how things are: nothing (nobody is here), 
 arrow to the right (the pointer is on another computer), an arrow to the left (another computer uses this
 one), or a box on a line (something is on its way). Two bars without a W: turned off for now. The menu
 says the same in words. There you can bring the pointer back, stop what is being sent or received, turn
-everything off for now and on again, open the window, and quit. After you quit, no device can reach
+everything off for now and on again, open the app, and quit. After you quit, no device can reach
 this computer until Weave starts again.
 
 Nobody can bring a question onto your screen from outside. In the app, "+" can become "Connect <name>" while a computer
@@ -203,11 +203,11 @@ one of them shows. A phone is connected with the command only: `deskweave device
 
 KDE Plasma and most other desktops show such icons. GNOME needs the extension "AppIndicator and
 KStatusNotifierItem Support", which Ubuntu has already. Without it there is no icon, but the pop-ups
-still come. The settings in the window say so: "This desktop shows no such icons". You can leave the
+still come. The app's settings say so: "This desktop shows no such icons". You can leave the
 switch on: the icon comes as soon as there is a panel for it.
 
 Windows puts new icons behind the small arrow beside the clock. To see it always, drag it from there to the
-clock. A click opens the window, the other mouse button the menu. A click on the pop-up opens the window, too.
+clock. A click opens the app, the other mouse button the menu. A click on the pop-up opens the app, too.
 
 On a Mac the W is in the menu bar, and a click opens the menu. If the bar is full, macOS hides what does not fit.
 On macOS 26 you can also choose it yourself: System Settings, Menu Bar, "Allow in the Menu Bar". When macOS does
@@ -285,13 +285,13 @@ deskweave send "My phone" photo.jpg notes.pdf https://example.org/
 - "... did not fetch the file": a firewall on this computer may block `deskweaved`, or the
   other device does not allow it.
 
-In the window, open the device and press "Send files" or "Send a folder", or drop files and folders on the device.
+In the app, open the device and press "Send files" or "Send a folder", or drop files and folders on the device.
 
 ### Whole folders
 
 `deskweave send "My laptop" Photos` sends the folder with all that is in it. That works between computers
 that both have Weave, in a version that knows folders. KDE Connect cannot take folders, so for a phone
-the command says so, and nothing is sent. The window has no "Send a folder" there. Choose the files in it instead.
+the command says so, and nothing is sent. The app has no "Send a folder" there. Choose the files in it instead.
 
 - It arrives complete or not at all. If something breaks off, nothing of it is left on the other side.
 - **Not sent:** links (on Windows also junctions), pipes and devices in the folder, and what goes away meanwhile. At the end you see
@@ -326,10 +326,10 @@ on all systems:
   If it has changed since you listed it, nothing is sent: list it again.
 - `deskweave notifications reply <number>` sends the text that you type as a reply.
 
-The window shows the last one on the page of the phone, if you allow it. "Open" shows all of it, with
+The app shows the last one on the page of the phone, if you allow it. "Open" shows all of it, with
 its buttons (in quotes) and a field for your answer. The line at the top says which app on which phone
 it came from. Only Return and "Send" send the answer. If the phone is not connected, or if the
-notification has changed or gone meanwhile, nothing is sent, the window says so, and what you typed stays.
+notification has changed or gone meanwhile, nothing is sent, the app says so, and what you typed stays.
 
 Good to know:
 
@@ -408,11 +408,11 @@ is the first one in the list below. The list of all is in the app and in `deskwe
 - Let go before the pointer is over there: that is an ordinary drop at home, or nothing happens.
 - Esc on the other computer, or coming back with the button held: nothing is sent.
 - With Shift, Control, Option or Command held on a Mac, or Alt on GNOME, files stay at home. So they never cross if you
-  have set `"crossModifier"`, and the window says so. With Control or Shift on GNOME they cross, always as a copy.
+  have set `"crossModifier"`, and the app says so. With Control or Shift on GNOME they cross, always as a copy.
 - Only files cross. A text, a window, or a picture out of a web page stays.
 - If macOS asks whether Weave may read a folder, answer it and push once more.
 - At most 10 000 files at once. A folder counts as one.
-- Why something did not cross stands in the window for ten minutes. On Linux a pop-up says it, too.
+- Why something did not cross stands in the app for ten minutes. On Linux a pop-up says it, too.
 
 ## Using one mouse and keyboard for two computers
 
