@@ -100,6 +100,35 @@ const SLOW_STEP: Duration = Duration::from_millis(100);
 /// What waits longer, waits for a desktop that hangs. Who sees that stops typing, and what was typed
 /// before could go to another program when the desktop wakes up.
 const LONGEST: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
+#[cfg(unix)]
+fn clock(clock: libc::clockid_t) -> Duration {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: it only writes to `time`. It cannot fail with the clocks that we ask.
+    unsafe { libc::clock_gettime(clock, &raw mut time) };
+    Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+}
+
+/// How long this computer has slept since it was started: [`Instant`] stands still meanwhile, except on Windows.
+fn slept() -> Duration {
+    #[cfg(unix)]
+    let slept = slept_by(clock);
+    #[cfg(windows)]
+    let slept = Duration::ZERO;
+    slept
+}
+
+#[cfg(unix)]
+fn slept_by(clock: impl Fn(libc::clockid_t) -> Duration) -> Duration {
+    #[cfg(target_os = "linux")]
+    let (all, awake) = (libc::CLOCK_BOOTTIME, libc::CLOCK_MONOTONIC);
+    #[cfg(target_os = "macos")]
+    let (all, awake) = (libc::CLOCK_MONOTONIC_RAW, libc::CLOCK_UPTIME_RAW);
+    clock(all).saturating_sub(clock(awake))
+}
+
 /// How long a backend may take to close. The portal is asked over D-Bus and may never answer.
 const SHUTDOWN_WAIT: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 2000 });
 
@@ -448,6 +477,10 @@ impl Backend {
         #[cfg(target_os = "linux")]
         if let Self::Wayland(b) = self {
             b.forget_waiting();
+        }
+        #[cfg(test)]
+        if let Self::Recording(r) = self {
+            r.forgot.set(true);
         }
     }
 
@@ -1061,7 +1094,11 @@ impl KvmManager {
             return;
         };
         let now = Instant::now();
-        peer.receiver.heard(now);
+        if peer.receiver.heard(now, slept()) {
+            self.end_late(device_id).await;
+            // The desktop may have gone with that, so all is asked anew. Now nobody drives, so it cannot be late again.
+            return Box::pin(self.handle_packet(device_id, pkt, at)).await;
+        }
         let ops = match pkt.packet_type.as_str() {
             packet::TYPE_KVM_ENTER => {
                 let Some(edge) = pkt.body_str("edge").and_then(parse_edge) else {
@@ -1171,6 +1208,16 @@ impl KvmManager {
         self.inject(ops, now).await;
     }
 
+    /// What `device` did last came too late: its pointer is at home by now, and something else may be in front here.
+    async fn end_late(&mut self, device: &str) {
+        debug!("kvm: {device} was not heard for too long, its session is over");
+        self.backend.forget_waiting();
+        self.sending.forget_waiting();
+        let ops = self.end_session(device, json!({}));
+        self.apply_ops(&ops).await;
+        self.check_driven().await;
+    }
+
     pub async fn handle_datagram(&mut self, data: &[u8], from: SocketAddr) {
         if data.len() > MAX_DATAGRAM_LEN {
             return;
@@ -1194,7 +1241,11 @@ impl KvmManager {
         if !lane.replay.check_and_mark(seq) {
             return;
         }
-        receiver.heard(now);
+        if receiver.heard(now, slept()) {
+            // Nothing in a datagram begins a new one.
+            let device = device.clone();
+            return self.end_late(&device).await;
+        }
 
         let ops = match body {
             LaneBody::Move {
@@ -1298,11 +1349,7 @@ impl KvmManager {
             }
             #[cfg(target_os = "linux")]
             if let Backend::X11(b) = &self.backend {
-                let since = Instant::now();
                 b.is_ready_for(op).await;
-                for peer in self.peers.values_mut() {
-                    peer.receiver.did_not_listen(since.elapsed());
-                }
                 // Meanwhile somebody may have taken the right away. Then only what is down is let go.
                 let is_driving = |peer: &&PeerState| peer.receiver.active_route().is_some();
                 let mut drivers = self.peers.values().filter(is_driving);
@@ -1433,6 +1480,7 @@ pub(crate) mod tests {
         pub hindrance: Rc<RefCell<Option<Reason>>>,
         pub no_mouse: Rc<Cell<bool>>,
         pub listens: Rc<Cell<bool>>,
+        pub forgot: Rc<Cell<bool>>,
         pub is_scaled: Rc<Cell<bool>>,
         /// That of its screen, for what counts scaled pixels.
         pub scale: Rc<Cell<f64>>,
@@ -1561,6 +1609,22 @@ pub(crate) mod tests {
             };
             let pkt = Packet::new(packet_type, body);
             self.mgr.handle_packet(PEER, pkt, Instant::now()).await;
+        }
+
+        /// The last packet came so much earlier.
+        fn was_silent(&mut self, millis: u64) {
+            let peer = self.mgr.peers.get_mut(PEER).expect("the peer");
+            peer.receiver
+                .was_heard_earlier(Duration::from_millis(millis));
+        }
+
+        /// Presses or lets go the key 31 over TLS; what is done here then.
+        async fn types(&mut self, route: u32, seq: u32, pressed: bool) -> Vec<InjectOp> {
+            let event = json!({"seq": seq, "moveSeq": 0, "fence": [0, 0],
+                "key": {"code": 31, "pressed": pressed}});
+            let events = json!({"route": route, "events": [event]});
+            self.packet(packet::TYPE_KVM_EVENTS, events).await;
+            self.rec.take()
         }
 
         pub async fn hold_key(&mut self, route: u32) {
@@ -2034,6 +2098,116 @@ pub(crate) mod tests {
         assert!(deadline > pressed_at + silence);
         rig.mgr.tick(Instant::now() + silence).await;
         assert_eq!(rig.rec.take(), [key(false)]);
+    }
+
+    #[tokio::test]
+    async fn what_comes_after_the_sender_went_home_is_not_typed() {
+        let returned = ("return".to_owned(), json!({ "route": 1 }));
+        let press = InjectOp::Key {
+            code: 31,
+            pressed: true,
+        };
+        let event = InputEvent {
+            seq: 2,
+            fence_move: 0,
+            fence_dx: 0.0,
+            fence_dy: 0.0,
+            kind: EventKind::Key {
+                code: 31,
+                pressed: true,
+            },
+        };
+        let lane = LaneBody::Events {
+            route: 1,
+            events: vec![event],
+        };
+        for by_lane in [false, true] {
+            let mut rig = Rig::new().await;
+            rig.hold_key(1).await;
+            rig.sent();
+            rig.was_silent(2000);
+            // What waits here for its turn came from there, too.
+            rig.mgr.sending.waiting.extend([press]);
+            if by_lane {
+                rig.lane(1, &lane).await;
+                assert_eq!(rig.rec.take(), [key(false)]);
+            } else {
+                assert_eq!(rig.types(1, 2, true).await, [key(false)]);
+            }
+            assert!(rig.rec.forgot.take());
+            assert_eq!(rig.mgr.pointer().0, "home");
+            // The rest of that session, too, and it is told once.
+            assert_eq!(rig.types(1, 3, true).await, []);
+            assert_eq!(rig.sent(), std::slice::from_ref(&returned));
+            // It comes in again right behind that.
+            rig.hold_key(2).await;
+            assert_eq!(rig.types(2, 2, true).await, [press]);
+        }
+
+        // The first word after the silence can be a new session, too. What was held is let go before it.
+        let mut rig = Rig::new().await;
+        rig.hold_key(1).await;
+        rig.sent();
+        rig.was_silent(2000);
+        rig.enter_and_press(2).await;
+        let ops = rig.rec.take();
+        assert!(
+            matches!(ops[..], [up, InjectOp::Warp { .. }, down] if (up, down) == (key(false), key(true))),
+            "{ops:?}"
+        );
+        assert_eq!(rig.sent()[0], returned);
+        assert_eq!(rig.mgr.pointer().0, "driven");
+    }
+
+    #[tokio::test]
+    async fn nobody_comes_in_when_the_desktop_goes_with_the_late_end() {
+        let mut rig = Rig::new().await;
+        rig.hold_key(1).await;
+        rig.sent();
+        rig.was_silent(2000);
+        rig.rec.broken.set(true);
+        rig.enter_and_press(2).await;
+        assert_eq!((rig.mgr.pointer().0, rig.mgr.is_active()), ("home", false));
+        assert!(!rig.sent().iter().any(|(name, _)| name == "lane"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sleep_is_what_one_clock_has_more_than_the_other() {
+        #[cfg(target_os = "linux")]
+        let clocks = [(libc::CLOCK_BOOTTIME, 100), (libc::CLOCK_MONOTONIC, 90)];
+        #[cfg(target_os = "macos")]
+        let clocks = [
+            (libc::CLOCK_MONOTONIC_RAW, 100),
+            (libc::CLOCK_UPTIME_RAW, 90),
+        ];
+        let slept = slept_by(|asked| {
+            let one = clocks.iter().find(|(clock, _)| *clock == asked);
+            Duration::from_secs(one.expect("one of the two").1)
+        });
+        assert_eq!(slept, Duration::from_secs(10));
+    }
+
+    #[tokio::test]
+    async fn a_short_silence_loses_nothing() {
+        let mut rig = Rig::new().await;
+        rig.hold_key(1).await;
+        rig.sent();
+        let press = |pressed| InjectOp::Key { code: 31, pressed };
+        for (seq, pressed) in [(2, true), (3, false)] {
+            rig.was_silent(1500);
+            assert_eq!(rig.types(1, seq, pressed).await, [press(pressed)]);
+        }
+        // Each way counts for the other one, but not what came a second time.
+        rig.was_silent(1200);
+        assert_eq!(rig.ping(5).await, Some(1));
+        rig.was_silent(1200);
+        assert_eq!(rig.types(1, 4, true).await, [press(true)]);
+        rig.was_silent(1200);
+        assert_eq!(rig.ping(5).await, None);
+        rig.was_silent(800);
+        let up = rig.types(1, 5, false).await;
+        assert!(up.len() == 2 && up.contains(&key(false)) && up.contains(&press(false)));
     }
 
     #[tokio::test]

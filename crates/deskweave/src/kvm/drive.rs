@@ -28,7 +28,8 @@ const PINGS_LOST: u32 = 3;
 /// How often to ask over TLS while the lane is down.
 const TLS_PING_EVERY: Duration = Duration::from_millis(500);
 const ACCEPT_WAIT: Duration = Duration::from_secs(1);
-const SILENCE: Duration = Duration::from_secs(2);
+/// The receiver takes the same time: from then on the pointer is at home here, so there nothing may be typed any more.
+pub(super) const SILENCE: Duration = Duration::from_secs(2);
 /// X's own defaults. Raw events carry no repeats.
 const REPEAT_DELAY: Duration = Duration::from_millis(500);
 const REPEAT_EVERY: Duration = Duration::from_millis(33);

@@ -938,6 +938,10 @@ Pressed keys and buttons are released on `leave`, a new `enter`, link loss, unpa
 turned off, daemon shutdown, or after `3 s` in which the sender sent nothing at all. Any
 authenticated lane datagram (PING included, a replay not) and any `deskweave.kvm.*` packet counts.
 
+If nothing came for `2 s` or longer, the next packet ends the session before it is looked at: what is held is let go,
+and `return` goes out. After that time without an answer the sender has given up, too, so both must use the same time. The
+time in which the receiver itself slept or was stopped counts. A new `enter` right behind it begins a new session.
+
 ### Input lane (UDP)
 
 One UDP socket per daemon, bound to `0.0.0.0:0` only while receiving is active or the daemon

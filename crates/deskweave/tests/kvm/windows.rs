@@ -410,6 +410,24 @@ impl Driver {
     /// From the middle of the left edge into the window.
     fn enter_window(&mut self) {
         self.enter("left", 0.5);
+        self.goes_to_the_window();
+    }
+
+    /// The same after more than 2 s of silence: first the visit before is ended, and only then it is let in.
+    fn enter_window_after_silence(&mut self) {
+        let before = self.route;
+        self.route += 1;
+        (self.seq, self.moves, self.way) = (0, 0, (0.0, 0.0));
+        self.peer.asks_to_enter(self.route, "left", 0.5);
+        let ended = self.peer.read_packet();
+        assert_eq!(ended.packet_type, packet::TYPE_KVM_RETURN);
+        assert_eq!(ended.body["route"], before);
+        self.peer.is_let_in();
+        self.done();
+        self.goes_to_the_window();
+    }
+
+    fn goes_to_the_window(&mut self) {
         self.step(299.0, f64::from(300 - pointer().1));
         self.done();
         assert_eq!(pointer(), (300, 300));
@@ -906,8 +924,15 @@ fn everything_pressed_from_there_is_let_go() {
     });
     let mut driver = Driver::new(&daemon);
     let _screen = Screen::open();
-    // Somebody here holds the other Shift all the time.
+    // Somebody here holds the other Shift all the time. It goes up also if the test fails.
+    struct Held;
+    impl Drop for Held {
+        fn drop(&mut self) {
+            by_hand(VK_RSHIFT, KEYEVENTF_KEYUP);
+        }
+    }
     by_hand(VK_RSHIFT, 0);
+    let _held = Held;
     let is_free = || HELD.iter().all(|key| !is_down(*key));
 
     driver.enter_window();
@@ -923,7 +948,7 @@ fn everything_pressed_from_there_is_let_go() {
     assert!(since.elapsed() > Duration::from_secs(2), "too soon");
 
     // Its link is gone. A new one starts at route 1.
-    driver.enter_window();
+    driver.enter_window_after_silence();
     driver.holds(&HELD);
     driver.connect_again(&daemon);
     wait_until("released by the end of the link", is_free);
@@ -957,7 +982,6 @@ fn everything_pressed_from_there_is_let_go() {
     assert!(is_free(), "released by stopping");
 
     assert!(is_down(VK_RSHIFT), "the key of the person here");
-    by_hand(VK_RSHIFT, KEYEVENTF_KEYUP);
 }
 
 /// A program that listens to every step of the mouse, as some do, and takes this many ms for each. Windows waits up to

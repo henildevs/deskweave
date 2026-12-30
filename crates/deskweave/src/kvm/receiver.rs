@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use super::drive::SILENCE;
 use super::lane::{EventKind, InputEvent, ScrollAxis};
 use crate::few::FewMap;
 
@@ -229,6 +230,8 @@ pub struct Receiver {
     pressed_buttons: FewMap<u16, ()>,
     pressed_keys: FewMap<u16, ()>,
     last_heard: Option<Instant>,
+    /// How long this computer had slept in all by then.
+    slept: Duration,
     /// Control and Command change places in what this computer types here. What is held was pressed as another key, so
     /// all is let go before this changes.
     pub swaps: bool,
@@ -258,6 +261,7 @@ impl Receiver {
             pressed_buttons: FewMap::default(),
             pressed_keys: FewMap::default(),
             last_heard: None,
+            slept: Duration::ZERO,
             swaps: false,
         }
     }
@@ -296,15 +300,20 @@ impl Receiver {
 
     /// Records that the sender is alive. Any authenticated packet counts, PING included: a key
     /// held down, or a drag held still, sends nothing else.
-    pub fn heard(&mut self, now: Instant) {
-        if self.route.is_some() {
-            self.last_heard = Some(now);
+    /// Returns whether it came too late for this session: the sender got no answer for so long that it has gone home.
+    #[must_use]
+    pub fn heard(&mut self, now: Instant, slept: Duration) -> bool {
+        let slept_since = slept.saturating_sub(std::mem::replace(&mut self.slept, slept));
+        if self.route.is_none() {
+            return false;
         }
+        let last = self.last_heard.replace(now);
+        last.is_some_and(|at| now.saturating_duration_since(at) + slept_since >= SILENCE)
     }
 
-    /// So long nobody listened here, so the sender was not silent.
-    pub fn did_not_listen(&mut self, time: Duration) {
-        self.last_heard = self.last_heard.map(|at| at + time);
+    #[cfg(test)]
+    pub fn was_heard_earlier(&mut self, by: Duration) {
+        self.last_heard = self.last_heard.map(|at| at - by);
     }
 
     /// Starts a new route for this sender, releasing any previously pressed keys and buttons first.
@@ -790,13 +799,35 @@ mod tests {
         r.on_events(1, &[key_ev(1, NO_MOTION, 42, true)], Via::Lane);
         for s in 1..=10 {
             let now = t0 + Duration::from_secs(s);
-            r.heard(now);
+            assert!(!r.heard(now, Duration::ZERO));
             assert!(r.on_tick(now).is_empty(), "released after {s} s");
         }
         assert_eq!(
             r.on_tick(t0 + Duration::from_secs(13)),
             vec![key(42, false)]
         );
+    }
+
+    #[test]
+    fn after_the_silence_of_the_sender_it_is_too_late() {
+        let (t0, ms) = (Instant::now(), Duration::from_millis);
+        let slept = ms(9_000_000);
+        // How long nothing came, and how long of it the clock stood still because this computer slept.
+        for (awake, asleep, is_late) in [
+            (1999, 0, false),
+            (2000, 0, true),
+            (0, 1999, false),
+            (0, 2000, true),
+            (1000, 1000, true),
+        ] {
+            let mut r = Receiver::new();
+            assert!(!r.heard(t0, slept), "nobody drives");
+            enter(&mut r, 1, t0);
+            let (now, slept) = (t0 + ms(awake), slept + ms(asleep));
+            assert_eq!(r.heard(now, slept), is_late, "{awake} {asleep}");
+            // Each one counts from the one before.
+            assert!(!r.heard(now + ms(1999), slept));
+        }
     }
 
     #[test]

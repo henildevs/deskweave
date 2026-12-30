@@ -1500,12 +1500,18 @@ fn what_waited_for_a_display_ends_with_the_right() {
     }
 }
 
-/// Shift is held while the display stands still for longer than Weave waits for a sign of life.
+/// Shift is held while the display stands still. After 2 s without an answer the one who drives has gone home.
 #[test]
 fn a_key_that_is_held_stays_down_while_the_display_stands_still() {
     if !mode_is("stays down", "x11") {
         return;
     }
+    for (millis, stays) in [(900, true), (1_700, false)] {
+        holds_shift_while_it_stands_still(ms(millis), stays);
+    }
+}
+
+fn holds_shift_while_it_stands_still(time: Duration, stays: bool) {
     let it = Rightless::new();
     it.drives();
     it.sends(&[(0.0, "key", KEY_SHIFT, true)]);
@@ -1513,10 +1519,16 @@ fn a_key_that_is_held_stays_down_while_the_display_stands_still() {
     has_asked_for_the_device(&it.daemon);
     it.screen.signal("-STOP");
     it.sends(&tap(KEY_A).repeat(60));
-    sleep(ms(3_200));
+    sleep(time);
     it.screen.signal("-CONT");
     sleep(ms(300));
     it.sends(&tap(KEY_A + 1));
+    if !stays {
+        wait_until("Shift is let go", || it.screen.keys_held().is_empty());
+        let next = it.screen.typed().iter().any(|(key, _)| *key == KEY_A + 1);
+        assert!(!next, "it is typed after the end");
+        return;
+    }
     let mut typed = Vec::new();
     wait_until("all is typed", || {
         typed.extend(it.screen.typed());

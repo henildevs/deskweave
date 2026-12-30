@@ -2202,6 +2202,34 @@ mod tests {
         }
     }
 
+    /// The other computer ends the visit before first, when it was silent for too long, and then lets us in.
+    #[tokio::test]
+    async fn the_late_end_of_the_visit_before_does_not_end_the_new_one() {
+        let mut h = Home::driving().await;
+        h.rig.mgr.go_home("test", None).await;
+        h.push(Edge::Right).await;
+        assert_eq!(h.rig.mgr.status_json()["route"], 2);
+        // Typed before the answer.
+        h.key(30, true).await;
+        h.rig.sent();
+        let old = json!({ "route": 1 });
+        h.rig.packet(packet::TYPE_KVM_RETURN, old).await;
+        assert_eq!(h.state(), "driving");
+        let lane = json!({"route": 2, "lanePort": 0, "mouse": false});
+        h.rig.packet(packet::TYPE_KVM_LANE, lane).await;
+        let driving = h.rig.mgr.sending.driving.as_ref().expect("still there");
+        assert!(driving.no_mouse, "its answer is read");
+        // The key is still held there.
+        h.rig.sent();
+        h.key(30, false).await;
+        let sent = h.rig.sent();
+        let [(name, body)] = &sent[..] else {
+            panic!("{sent:?}")
+        };
+        assert_eq!((name.as_str(), &body["route"]), ("events", &json!(2)));
+        assert_eq!(body["events"][0]["key"]["pressed"], false);
+    }
+
     #[tokio::test]
     async fn an_enter_while_driving_is_not_accepted() {
         let mut h = Home::driving().await;

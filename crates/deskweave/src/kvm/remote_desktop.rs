@@ -183,13 +183,7 @@ pub struct RemoteDesktop {
 
 /// The clock of the desktop, in microseconds.
 fn now() -> u64 {
-    let mut now = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: it only writes to `now`. It cannot fail with this clock.
-    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut now) };
-    now.tv_sec as u64 * 1_000_000 + now.tv_nsec as u64 / 1000
+    super::clock(libc::CLOCK_MONOTONIC).as_micros() as u64
 }
 
 fn screens(device: &Device) -> impl Iterator<Item = ScreenRect> {
