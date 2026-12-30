@@ -29,7 +29,7 @@ use crate::notify::Notifications;
 use crate::number::{self, Number};
 use crate::packet::{self, Capabilities, Packet};
 use crate::pairing::{PairEffect, PairState, PairingMachine};
-use crate::place::Told;
+use crate::place::{Taken, Told};
 use crate::saving::{self, Saving};
 use crate::tls;
 use crate::trust::{TrustStore, TrustedDevice, der_to_cert_pem};
@@ -208,6 +208,8 @@ pub struct DeviceEntry {
     pub(crate) places: Option<(Instant, u8)>,
     /// Where it stands beside this computer, as it told on this link.
     pub told: Option<Told>,
+    /// Which edges here are taken by others, as it was told last.
+    pub(crate) taken_told: Taken,
     /// Since when it is counted how often its place here followed that, and how often.
     pub followed: Option<(Instant, u8)>,
     /// What the pop-ups about who goes and is back have told.
@@ -252,6 +254,7 @@ impl DeviceEntry {
             colours: None,
             places: None,
             told: None,
+            taken_told: Taken::default(),
             followed: None,
             #[cfg(all(feature = "icon", not(target_os = "macos")))]
             arrival: None,
@@ -1008,6 +1011,7 @@ impl Registry {
         }
         let mut saving = None;
         let is_new = effects.contains(&PairEffect::SaveTrust);
+        let is_changed = is_new || effects.contains(&PairEffect::RemoveTrust);
         let mut our_yes = None;
         for effect in effects {
             match effect {
@@ -1143,6 +1147,9 @@ impl Registry {
                 PairEffect::LogInfo(msg) => info!("{msg}"),
                 PairEffect::LogDebug(msg) => debug!("{msg}"),
             }
+        }
+        if is_changed {
+            self.taken_changed(); // one that is not paired holds no edge
         }
         saving
     }
@@ -1914,6 +1921,7 @@ mod tests {
             let told = Told {
                 edge: Some("left"),
                 chosen: true,
+                taken: Taken::default(),
             };
             probe.registry.devices.get_mut(ID).expect("listed").told = Some(told);
             for _ in 0..most {

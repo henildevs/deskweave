@@ -44,11 +44,25 @@ fn says(edge: impl Into<Value>, chosen: bool) -> Packet {
     Packet::new(TYPE_KVM_PLACE, body.as_object().expect("an object").clone())
 }
 
-/// What this peer was told since its link began.
+/// What this peer was told since its link began, without the edges that are taken.
 fn heard(peer: &RawLinkPeer) -> Vec<Value> {
+    split(peer).0
+}
+
+/// Each list of taken edges that it was told.
+fn lists(peer: &RawLinkPeer) -> Vec<Value> {
+    split(peer).1
+}
+
+fn split(peer: &RawLinkPeer) -> (Vec<Value>, Vec<Value>) {
     let packets = peer.packets.lock().expect("lock");
     let ours = packets.iter().filter(|p| p.packet_type == TYPE_KVM_PLACE);
-    ours.map(|p| p.body.clone().into()).collect()
+    ours.map(|p| {
+        let mut body = p.body.clone();
+        let taken = body.remove("taken").expect("the edges");
+        (body.into(), taken)
+    })
+    .unzip()
 }
 
 /// Everything that the peer has sent was read.
@@ -313,6 +327,26 @@ fn a_new_link_forgets_what_was_told() {
     assert_eq!(told(), json!(null));
 }
 
+/// Nor does it count for a choice in between: its edge may be free by now, and it has to hear that this is a choice.
+#[test]
+fn a_choice_while_the_other_one_is_away_is_told_as_one() {
+    let d = start();
+    let mut peer = RawLinkPeer::connect_and_pair(&d, ID, "Laptop");
+    let taken = json!({ "edge": "none", "taken": ["left"] });
+    let taken = taken.as_object().expect("an object").clone();
+    peer.send(&Packet::new(TYPE_KVM_PLACE, taken));
+    let there = || kvm(&d, json!({}))["takenThere"][ID].clone();
+    wait_until("its edge is taken", || there() == json!(["right"]));
+    peer.hang_up();
+    wait_until("it is away", || {
+        d.find_device(ID).is_some_and(|it| it["connected"] != true)
+    });
+    place(&d, ID, "right");
+    peer.connect_again(&d);
+    is_read(&d, &peer);
+    assert_eq!(heard(&peer), [json!({ "edge": "left", "chosen": true })]);
+}
+
 #[test]
 fn a_follower_is_not_followed_and_a_third_one_never_moves() {
     let d = start();
@@ -326,6 +360,12 @@ fn a_follower_is_not_followed_and_a_third_one_never_moves() {
     peer.send(&says("left", true));
     is_read(&d, &peer);
     assert_eq!(places(&d), json!({ "left": THIRD }));
+    // It hears that, once, and not who stands there. The third one hears nothing of it.
+    place(&d, THIRD, "left");
+    is_read(&d, &peer);
+    is_read(&d, &third);
+    assert_eq!(lists(&peer), [json!([]), json!(["left"])]);
+    assert_eq!(lists(&third), [json!([]), json!([])]);
     drop(third);
 
     // What is no edge says nothing, and the link lives.
@@ -336,9 +376,45 @@ fn a_follower_is_not_followed_and_a_third_one_never_moves() {
     assert_eq!(kvm(&d, json!({}))["told"][ID], "left");
     assert!(!d.stderr_text().contains("Secret"));
 
-    // Its edge is free again.
+    // Its edge is free again. Nobody thinks of the old choice any more, so only a new one counts.
     kvm(&d, json!({ "unplace": THIRD }));
+    is_read(&d, &peer);
+    is_read(&d, &peer);
+    assert_eq!(places(&d), json!({}));
+    assert_eq!(lists(&peer).last(), Some(&json!([])));
+    peer.send(&says("left", true));
     wait_until("it follows", || places(&d) == json!({ "left": ID }));
+}
+
+/// The one that chose an edge which is taken over there does not hold on to that: the next choice counts on both.
+#[test]
+fn a_choice_that_is_refused_does_not_stand_in_the_way_of_the_next_one() {
+    let (a, b) = two();
+    let third = RawLinkPeer::connect_and_pair(&b, THIRD, "Studio");
+    let there = || kvm(&a, json!({}))["takenThere"][&b.device_id].clone();
+    assert_eq!(there(), json!([]));
+    place(&b, THIRD, "right");
+    wait_until("the edge is taken there", || there() == json!(["left"]));
+
+    place(&a, &b.device_id, "left");
+    let told = || kvm(&b, json!({}))["told"][&a.device_id].clone();
+    wait_until("the word is there", || told() == "right");
+    assert_eq!(places(&b), json!({ "right": THIRD }));
+    assert_eq!(follows(&a, &b.device_id), true);
+
+    kvm(
+        &b,
+        json!({ "places": { "right": THIRD, "top": a.device_id } }),
+    );
+    wait_until("it follows", || {
+        places(&a) == json!({ "bottom": b.device_id })
+    });
+
+    // It is unpaired: nobody moves, and the edge is free.
+    b.run_cli(&["unpair", THIRD]);
+    wait_until("the edge is free", || there() == json!([]));
+    assert_eq!(places(&a), json!({ "bottom": b.device_id }));
+    drop(third);
 }
 
 #[test]
@@ -403,7 +479,9 @@ fn an_older_one_is_told_nothing_and_the_app_knows_that() {
     assert_eq!(heard(&old), Vec::<Value>::new());
     is_read(&d, &new);
     let nowhere = json!({ "edge": "none", "chosen": false });
-    assert_eq!(heard(&new), [nowhere], "nobody is told of another one");
+    assert_eq!(heard(&new), [nowhere.clone(), nowhere]);
+    let last = lists(&new).pop();
+    assert_eq!(last, Some(json!(["right"])), "only the edge, not who");
 }
 
 #[test]
@@ -424,6 +502,45 @@ fn a_new_pairing_starts_anew_and_an_old_record_counts_as_chosen() {
     assert_eq!(follows(&d, ID), true);
     peer.send(&says("left", true));
     wait_until("it follows", || places(&d) == json!({ "left": ID }));
+}
+
+/// Its place was kept. So it is taken again from that moment on, and the others hear that.
+#[test]
+fn one_that_is_paired_again_takes_its_edge_again() {
+    let d = start();
+    let peer = RawLinkPeer::connect_and_pair(&d, ID, "Laptop");
+    let third = RawLinkPeer::connect_and_pair(&d, THIRD, "Studio");
+    let hears = |count: usize, edges: Value| {
+        wait_until("the edges", || lists(&peer).len() == count);
+        assert_eq!(lists(&peer)[count - 1], edges);
+    };
+    place(&d, THIRD, "right");
+    hears(2, json!(["right"]));
+    assert!(d.run_cli(&["unpair", THIRD]).status.success());
+    hears(3, json!([]));
+    drop(third);
+    let _third = RawLinkPeer::connect_and_pair(&d, THIRD, "Studio");
+    hears(4, json!(["right"]));
+}
+
+/// Both have chosen, and a third one comes to the edge that the other one wants: its choice is forgotten at once, and stays so.
+#[test]
+fn a_choice_is_forgotten_when_a_third_one_comes_there() {
+    let d = start();
+    let peer = RawLinkPeer::connect_and_pair(&d, ID, "Laptop");
+    let _third = RawLinkPeer::connect_and_pair(&d, THIRD, "Studio");
+    peer.send(&says("top", false));
+    is_read(&d, &peer);
+    place(&d, ID, "right");
+    peer.send(&says("left", true));
+    is_read(&d, &peer);
+    let told = || kvm(&d, json!({}))["told"][ID].clone();
+    assert_eq!(told(), "left");
+    place(&d, THIRD, "left");
+    assert_eq!(told(), "none");
+    kvm(&d, json!({ "unplace": THIRD }));
+    assert_eq!(told(), "none");
+    assert_eq!(places(&d), json!({ "right": ID }));
 }
 
 /// Each step here has its answer while the disk stands still: the only thread does not wait for it.
