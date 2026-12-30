@@ -103,13 +103,9 @@ fn is_agreed(sides: &[(&DaemonGuard, &str, &str)]) -> Result<(), String> {
 
 fn connect(a: &DaemonGuard, b: &DaemonGuard) {
     let address = format!("127.0.0.1:{}", b.tcp_port);
-    let here = |x: &DaemonGuard, y: &DaemonGuard| {
-        let device = x.find_device(&y.device_id);
-        device.is_some_and(|d| d["connected"] == true)
-    };
     wait_until("a link", || {
         a.run_cli(&["connect", &address]);
-        here(a, b) && here(b, a)
+        common::are_connected(a, b)
     });
 }
 

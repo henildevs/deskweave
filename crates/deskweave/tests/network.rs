@@ -100,11 +100,7 @@ fn mdns_discovery_connects_two_daemons() {
     // A busy Mac of GitHub once took a little over 5 s.
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        if a.find_device(&b.device_id)
-            .is_some_and(|d| d["connected"] == true)
-            && b.find_device(&a.device_id)
-                .is_some_and(|d| d["connected"] == true)
-        {
+        if common::are_connected(&a, &b) {
             break;
         }
         if Instant::now() >= deadline {
@@ -197,10 +193,7 @@ fn network_change_linux_announces_on_new_dummy_interface() {
     let other = DaemonGuard::start(DaemonOptions::default());
     let out = d.run_cli(&["connect", &format!("10.77.0.1:{}", other.tcp_port)]);
     assert!(out.status.success(), "{out:?}");
-    let is_connected = || {
-        let device = d.find_device(&other.device_id);
-        device.is_some_and(|device| device["connected"] == true)
-    };
+    let is_connected = || d.is_connected(&other.device_id);
     let logged = |text: &str| d.stderr_text().matches(text).count();
     let address = |what: &str, address: &str| {
         let args = ["ip", "addr", what, address, "dev", "dw0"];

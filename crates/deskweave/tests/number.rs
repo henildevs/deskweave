@@ -572,10 +572,7 @@ fn after_an_unpairing_the_number_pairs_again_and_it_holds() {
     let address = format!("127.0.0.1:{}", b.tcp_port);
     wait_until("the next link", || {
         a.run_cli(&["connect", &address]);
-        [(&a, &b), (&b, &a)].iter().all(|(x, y)| {
-            x.find_device(&y.device_id)
-                .is_some_and(|d| d["connected"] == true)
-        })
+        common::are_connected(&a, &b)
     });
     // The old no would come at once with the link.
     std::thread::sleep(Duration::from_secs(1));

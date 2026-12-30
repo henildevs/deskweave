@@ -309,18 +309,14 @@ fn goes_on(daemon: &DaemonGuard, done: impl FnOnce()) {
 
 /// Connects them again after a change of what they may do.
 fn connect_again(a: &DaemonGuard, b: &DaemonGuard) {
-    let connected = |x: &DaemonGuard, y: &DaemonGuard| {
-        let device = x.find_device(&y.device_id);
-        device.is_some_and(|device| device["connected"] == true)
-    };
     wait_until("the old link is gone", || {
-        !connected(a, b) && !connected(b, a)
+        !a.is_connected(&b.device_id) && !b.is_connected(&a.device_id)
     });
     let address = format!("127.0.0.1:{}", b.tcp_port);
     common::until_some("a new link", || {
         a.run_cli(&["connect", &address]);
         sleep(ms(500)); // B takes one call in this time
-        (connected(a, b) && connected(b, a)).then_some(())
+        common::are_connected(a, b).then_some(())
     });
 }
 

@@ -85,11 +85,7 @@ fn setup_paired() -> (DaemonGuard, String, CertificateDer<'static>) {
 
     let addr = format!("127.0.0.1:{}", b.tcp_port);
     assert!(a.run_cli(&["connect", &addr]).status.success());
-    wait_until("connected", || {
-        a.find_device(&b_id).is_some_and(|d| d["connected"] == true)
-            && b.find_device(&a.device_id)
-                .is_some_and(|d| d["connected"] == true)
-    });
+    wait_until("connected", || common::are_connected(&a, &b));
     common::pair_by_number(&a, &b);
 
     let _ = b.stop();
