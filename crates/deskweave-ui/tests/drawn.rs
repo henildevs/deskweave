@@ -2218,6 +2218,9 @@ fn the_sentence_about_the_sides_moves_nothing() {
                 let line = Rect::of(&c.by_id("Walk::shared")[0]);
                 assert!(near(line.y, title.bottom + 7.0), "{size:?}: {line:?}");
                 assert!(near(text.y, line.bottom + 7.0), "{size:?}: {text:?}");
+                // What comes next begins below it.
+                let below = Rect::of(&c.by_id("Walk::below")[0]);
+                assert!(near(below.y, text.bottom), "{size:?}: {below:?}");
                 let stay = ["Meaning", "Stand", "Button"].map(|kind| {
                     let all = c.any(kind);
                     all.iter().map(|e| format!("{:?}", Rect::of(e))).collect()

@@ -3111,6 +3111,32 @@ mod tests {
         assert!(scene.shared.is_empty() && scene.signs.is_empty());
     }
 
+    /// "Sent" and the like have an "OK", and come while somebody types or chooses.
+    #[test]
+    fn a_short_message_takes_nothing_of_the_page_away() {
+        let mut types = at(json!(null), json!([]));
+        types.open = Open::Pair(Step::Address);
+        let chooses = after_the_number(json!({ "on": ["clipboard"] }));
+        for (mut desk, step) in [(types, Step::Address), (chooses, Step::Share)] {
+            assert_eq!(page_of(&desk), step);
+            let show = |desk: &Desk| {
+                let scene = view(&desk.known(), &desk.open).scene;
+                let signs: Vec<_> = scene.signs.iter().map(|it| it.text.clone()).collect();
+                let stay = (scene.title, scene.field, scene.arrow, scene.shared, signs);
+                (stay, scene.text)
+            };
+            let (before, _) = show(&desk);
+            let (_, field, arrow, shared, signs) = &before;
+            match step {
+                Step::Address => assert!(field.is_some()),
+                _ => assert!(*arrow >= 0 && !shared.is_empty() && !signs.is_empty()),
+            }
+            desk.say(w::CHANGED.into());
+            assert!(!desk.known().bar.expect("a line").press.text.is_empty());
+            assert_eq!(show(&desk), (before, w::CHANGED.into()));
+        }
+    }
+
     /// After an update the service of before still runs. Nobody is connected, so the app opens the page that looks for others,
     /// and with one connected "Your desk". On both the first button is the one that starts it again.
     #[test]

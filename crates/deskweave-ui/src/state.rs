@@ -410,20 +410,23 @@ fn over(known: &Known, step: Step) -> Scene {
     // While files move, the button is not there, and the page stays as it is. UPDATED never has one.
     let is_whole = is_main || line.text == w::UPDATED;
     let own = is_whole.then(|| w::on_a_page(&line.text)).flatten();
-    scene.text = match (own, line.title.is_empty(), line.text.is_empty()) {
-        (Some((title, text)), ..) => {
-            scene.title = title.into();
-            text
+    if let Some((title, text)) = own {
+        (scene.title, scene.text) = (title.into(), text);
+        if is_main {
+            // They belong to the title of before. An address that was half typed is lost.
+            (scene.field, scene.arrow) = (None, -1);
+            scene.shared.clear();
+            scene.signs.clear();
         }
-        (_, true, _) => line.text.into(),
-        (_, _, true) => line.title.into(),
-        _ => format!("{}. {}", line.title, line.text),
-    };
+    } else {
+        // A short message with "OK", too: beside it the page can be used.
+        scene.text = match (line.title.is_empty(), line.text.is_empty()) {
+            (true, _) => line.text.into(),
+            (_, true) => line.title.into(),
+            _ => format!("{}. {}", line.title, line.text),
+        };
+    }
     if is_main {
-        // What was asked for waits.
-        (scene.field, scene.arrow) = (None, -1);
-        scene.shared.clear();
-        scene.signs.clear();
         // The only coloured one. Of the others only the way back stays.
         let is_back = |press: &Press| press.text == w::walk::BACK && !scene.waits;
         scene.presses.retain(is_back);
