@@ -996,12 +996,7 @@ mod tests {
             let Ok(found) = PipeWire::find() else {
                 return println!("no PipeWire here");
             };
-            // The one for practice.
-            assert_eq!(
-                sockets(),
-                before + 1,
-                "it has a line of its own, as to a bus"
-            );
+            assert_eq!(sockets(), before + 1, "only the one for practice");
             let (here, _there) = UnixStream::pair().expect("a pair");
             crate::process::fence(false).expect("a fence");
             found.stream(here.into(), 1).map(drop).expect("a stream");

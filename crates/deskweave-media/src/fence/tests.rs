@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::fs::{self, File};
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Write as _};
 use std::net::{TcpListener, UdpSocket};
 use std::os::unix::net::UnixStream;
 use std::process::Command;
@@ -48,14 +48,31 @@ fn inside() {
         nothing_goes(&path);
     });
     // The first one: files and connections, but no other programs.
+    let halves = || {
+        let all = fs::read_to_string("/proc/self/status").expect("who we are");
+        let said = all.lines().find_map(|l| l.strip_prefix("Seccomp_filters:"));
+        said.expect("since Linux 5.9")
+            .trim()
+            .parse::<u32>()
+            .expect("a number")
+    };
+    let before = halves();
     super::close(true).expect("a fence");
+    super::close(true).expect("it is there");
+    assert_eq!(halves(), before + 1, "the first half, once");
     File::open(folder.path().join("open")).expect("it still opens");
     UdpSocket::bind("127.0.0.1:0").expect_err("nobody can come in");
     let new = UnixStream::pair().expect("a pair");
     drop(new);
     no_other_program();
 
+    // Reading a file is over after the second one.
+    let mut status = File::open("/proc/self/status").expect("who we are");
     super::close(false).expect("a fence");
+    let mut said = String::new();
+    status.read_to_string(&mut said).expect("it is open");
+    let both = format!("Seccomp_filters:\t{}\n", before + 2);
+    assert!(said.contains(&both), "both halves");
     nothing_goes(folder.path());
     order.send(()).expect("it waits");
     older.join().expect("nothing goes there, too");

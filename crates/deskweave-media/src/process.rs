@@ -16,8 +16,8 @@ pub fn block_on(work: Pin<&mut dyn Future<Output = ()>>) -> io::Result<()> {
     Ok(())
 }
 
-/// Starts this program once more, with this word and this file as its input. By hand, as `Command` needs 12 KB. Nobody waits
-/// for its end: it goes with the thread that has started it.
+/// Starts this program once more, with this word and this file as its input. By hand, as `Command` needs 31 KB more. Nobody
+/// waits for its end: it goes with the thread that has started it.
 #[cfg(target_os = "linux")]
 pub fn start_again(word: &std::ffi::CStr, input: &std::os::fd::OwnedFd) -> io::Result<()> {
     use std::os::fd::AsRawFd as _;
@@ -37,11 +37,16 @@ pub fn start_again(word: &std::ffi::CStr, input: &std::os::fd::OwnedFd) -> io::R
     let files = files.as_mut_ptr();
     let mut number = 0;
     // SAFETY: all texts and lists end with a zero and live until the call is over, and nothing in here changes the environment.
-    // `files` is made before it is used, and taken away once. What we have open closes in the other one by itself.
+    // `files` is made before it is used, and taken away once. What we have open closes in the other one by itself, but
+    // the first three files do not: it gets this input, no output, as ours is the socket of the call, and the same log.
     let error = unsafe {
         let mut error = libc::posix_spawn_file_actions_init(files);
         if error == 0 {
             error = libc::posix_spawn_file_actions_adddup2(files, input.as_raw_fd(), 0);
+            if error == 0 {
+                let nobody = c"/dev/null".as_ptr();
+                error = libc::posix_spawn_file_actions_addopen(files, 1, nobody, libc::O_WRONLY, 0);
+            }
             if error == 0 {
                 let (words, all) = (words.as_ptr(), environ);
                 error =
@@ -92,6 +97,33 @@ fn it_ends_with_the_service_and_shows_nobody_its_memory() {
         libc::prctl(libc::PR_GET_DUMPABLE)
     };
     assert_eq!((signal, is_dumpable), (libc::SIGKILL, 0));
+}
+
+/// What is started again here is this program of tests, and the word chooses this test.
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn what_is_started_again_has_no_other_file_of_ours() {
+    use std::io::{Read as _, Write as _};
+    use std::os::fd::{AsFd as _, AsRawFd as _, OwnedFd, RawFd};
+    use std::os::unix::net::UnixStream;
+    const WORD: &std::ffi::CStr = c"what_is_started_again_has";
+    let is = |file: RawFd| std::fs::read_link(format!("/proc/self/fd/{file}")).expect("a file");
+    if std::env::args().nth(1).as_deref() == WORD.to_str().ok() {
+        let input = io::stdin().as_fd().try_clone_to_owned().expect("a file");
+        let mut to = UnixStream::from(input);
+        return write!(to, "{:?}", (is(0), is(1))).expect("written");
+    }
+    let (mut ours, its) = UnixStream::pair().expect("a pair");
+    let limit = std::time::Duration::from_secs(20);
+    ours.set_read_timeout(Some(limit)).expect("a limit");
+    let its = OwnedFd::from(its);
+    let input = is(its.as_raw_fd());
+    start_again(WORD, &its).expect("started");
+    drop(its);
+    let mut said = String::new();
+    ours.read_to_string(&mut said).expect("it says so");
+    let nobody = std::path::PathBuf::from("/dev/null");
+    assert_eq!(said, format!("{:?}", (input, nobody)));
 }
 
 /// The service has us in a job that ends with it.

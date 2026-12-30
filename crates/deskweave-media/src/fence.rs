@@ -3,9 +3,12 @@
 //! A fence around the whole process, for the time in which it reads what the other computer sends. If somebody takes over
 //! this program with a hostile picture, they find no files, no other programs and no new connections. Linux only so far.
 //!
-//! It is put up twice. The first time before the call, when the libraries and the desktop still have to be opened: then only
-//! against other programs, and against waiting for connections. The second time against all of it, once everything is open.
-//! For the end that is seen on GNOME and KDE that is before the call, and it is all of it at once.
+//! It has two halves. The first one comes before the call, when the libraries and the desktop still have to be opened: it is
+//! against other programs, and against waiting for connections. The second one is against opening anything, once everything is
+//! open. For the end that is seen on GNOME and KDE that is before the call, so both come at once.
+//!
+//! Each half is a filter of its own, and none comes twice. So the system tells how much of the fence is there
+//! (`Seccomp_filters` in `/proc`), and the tests look there.
 //!
 //! It is seccomp alone and not Landlock with it: Landlock counts only for the thread that asks for it, unless the kernel is
 //! very new, and the threads of PipeWire are there before. This one counts for all of them at once, also for those that
@@ -16,6 +19,7 @@
 //! On GNOME and KDE the line to the desktop lies in another process: `capture/portal/ask.rs`.
 
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use libc::{c_long, seccomp_data, sock_filter};
 
@@ -141,9 +145,17 @@ const NEW_AND_ALLOWED: &[c_long] = &[
     libc::SYS_futex_waitv,
 ];
 
-/// Holds for all threads, and for ever. `may_open`: the first time, when not everything is open.
+/// Holds for all threads, and for ever. `may_open`: only the first half, as not everything is open.
 pub fn close(may_open: bool) -> io::Result<()> {
-    let mut rules = rules(std::process::id(), may_open);
+    static HAS_FIRST: AtomicBool = AtomicBool::new(false);
+    if !HAS_FIRST.load(Ordering::Relaxed) {
+        add(rules(Some(std::process::id())))?;
+        HAS_FIRST.store(true, Ordering::Relaxed);
+    }
+    if may_open { Ok(()) } else { add(rules(None)) }
+}
+
+fn add(mut rules: Vec<sock_filter>) -> io::Result<()> {
     let program = libc::sock_fprog {
         len: rules.len() as u16,
         filter: rules.as_mut_ptr(),
@@ -165,7 +177,8 @@ pub fn close(may_open: bool) -> io::Result<()> {
     }
 }
 
-fn rules(own: u32, may_open: bool) -> Vec<sock_filter> {
+/// `own`: the number of this process, for the first half. `None`: the second one.
+fn rules(own: Option<u32>) -> Vec<sock_filter> {
     let rule = |code, jt, jf, k| sock_filter { code, jt, jf, k };
     let load = |from| {
         rule(
@@ -189,6 +202,17 @@ fn rules(own: u32, may_open: bool) -> Vec<sock_filter> {
         forbid,
         load(NUMBER),
     ];
+    let lists = match own {
+        Some(_) => [OLD_PROGRAMS, PROGRAMS],
+        None => [OLD, FORBIDDEN],
+    };
+    for &number in lists.into_iter().flatten() {
+        all.extend([is(number as u32), forbid]);
+    }
+    let Some(own) = own else {
+        all.push(allow);
+        return all;
+    };
     // Numbers of x32 are above all others, too.
     let unknown = NEW_AND_ALLOWED.iter().flat_map(|&n| [is(n as u32), allow]);
     let mut unknown: Vec<_> = unknown.collect();
@@ -201,11 +225,6 @@ fn rules(own: u32, may_open: bool) -> Vec<sock_filter> {
         NEW as u32,
     ));
     all.extend(unknown);
-    let opens: &[&[c_long]] = if may_open { &[] } else { &[OLD, FORBIDDEN] };
-    let programs = [OLD_PROGRAMS, PROGRAMS];
-    for &number in programs.iter().chain(opens).copied().flatten() {
-        all.extend([is(number as u32), forbid]);
-    }
     // A thread is fine, another process is not.
     let is_clone = is(libc::SYS_clone as u32);
     all.extend([rule(is_clone.code, 0, 4, is_clone.k), load(FIRST)]);

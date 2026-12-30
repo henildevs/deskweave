@@ -109,6 +109,8 @@ async fn work(mut wish: Ask, says: &File, to: &mut OwnedWriteHalf, gone: impl Fu
     let mut displays = Displays::here();
     let begun = async {
         let bus = dbus::connect(&dbus::bus_path()?).await?;
+        // The bus and the displays are open, and there is nothing else to open.
+        process::fence(false).map_err(|_| "no fence")?;
         begin(bus, &mut wish).await
     };
     let begun = tokio::select! {

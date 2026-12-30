@@ -74,12 +74,14 @@ class Computer(Daemon):
         media = self.media()
         return next((path for path, parent in medias() if media == f"/proc/{parent}"), None)
 
-    def fences(self):
-        """How many fences are around each of its threads, but those that a container has around all."""
+    def has_both(self, path):
+        """Whether both halves of the fence are around each thread of the process, and no other program can look into it."""
         def filters(path):
             return int(re.search(r"Seccomp_filters:\t(\d+)", open(path + "/status").read())[1])
-        threads = glob.glob(self.media() + "/task/*")
-        return min(filters(path) for path in threads) - filters(f"/proc/{self.process.pid}")
+        # Without those that a container has around all.
+        halves = min(map(filters, glob.glob(path + "/task/*"))) - filters(f"/proc/{self.process.pid}")
+        # Its files belong to root then. Where the test is root itself, there is no difference.
+        return halves == 2 and os.stat(path + "/status").st_uid == 0
 
 
 def medias():
@@ -157,7 +159,8 @@ class Pair:
         if desktop:
             # The service holds the mouse of the other computers for so long.
             wait("the word that the desktop asks", lambda: self.was_asked() == before + 1)
-            check("the whole fence is there while the desktop asks", self.shown.fences() == 1)
+            both = [self.shown.has_both(path) for path in (self.shown.media(), self.shown.asks())]
+            check("the whole fence is there while the desktop asks", both == [True] * 2, both)
             self.is_the_line_elsewhere()
             desktop()
             since = time.monotonic()
@@ -240,7 +243,8 @@ def look(answer, rectangle, sign, stop, lock, hide=None):
         check("the picture is there", both.shows(area), (both.a.stage(), both.b.stage(), both.pink()))
         log(f"      {time.monotonic() - since:.2f} s after the last answer")
         check("the desktop has its sign", comes(sign, 2))
-        check("both ends are fenced", (both.shown.fences(), both.view.fences()) == (1, 2))
+        ends = (both.shown, both.shown.media()), (both.shown, both.shown.asks()), (both.view, both.view.media())
+        check("the whole fence is around all three", [of.has_both(path) for of, path in ends] == [True] * 3)
         both.is_the_line_elsewhere()
 
     def closes():
