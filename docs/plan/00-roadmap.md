@@ -127,7 +127,7 @@ Parts: 22a, 22b, 22c, 22d
 "Arrived" is said only when the other computer has the file (22a, 22b), and between two Weaves files go on by themselves after a break (22c, 22d).
 Plan: `22-files-arrive.md`. It has no reference in TwinDesk.
 
-### 23 Connecting, the new walk
+### 23 Connecting with a number
 Two computers connect with a number of four digits, and one of them sets up both. Phones pair by command only. Plan:
 [`23-connect.md`](23-connect.md). It has no reference in TwinDesk.
 
