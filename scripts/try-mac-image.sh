@@ -27,14 +27,14 @@ cleanup() {
 }
 trap cleanup EXIT
 
-export DESKWEAVE_RUNTIME_DIR="$tmp/run" DESKWEAVE_CONFIG_DIR="$tmp/config" DESKWEAVE_DATA_DIR="$tmp/data" \
-  DESKWEAVE_DISCOVERY_TARGETS="" DESKWEAVE_UDP_PORT=17190 DESKWEAVE_MDNS_PORT=15390
+folders=(HOME="$tmp/home" TMPDIR="$tmp/run")
+settings="$tmp/home/Library/Application Support/deskweave"
+mkdir -p "$tmp/home" "$tmp/run"
+python3 "$(dirname "$0")/no-search.py" check # it uses the ports that people have
 # opens <Weave.app> [-n]: like a double click, but with our folders. -n: also if macOS thinks that it runs.
 opens() {
   local name args=("${@:2}")
-  for name in RUNTIME_DIR CONFIG_DIR DATA_DIR DISCOVERY_TARGETS UDP_PORT MDNS_PORT; do
-    args+=(--env "DESKWEAVE_$name=$(printenv "DESKWEAVE_$name")")
-  done
+  for name in "${folders[@]}"; do args+=(--env "$name"); done
   limit 60 open "${args[@]}" "$1" || no "macOS does not open $1"
 }
 # within <seconds> <what> <command>...
@@ -84,7 +84,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
   gone d || no "a daemon runs from the image"
   gone -icon || no "an icon runs from the image"
 done
-[ ! -e "$tmp/run/ctl.sock" ] || no "a daemon was started from the image"
+[ ! -e "$tmp/run/deskweave/ctl.sock" ] || no "a daemon was started from the image"
 runs -ui || no "the window from the image did not stay"
 ends -ui
 
@@ -112,8 +112,7 @@ for program in deskweave deskweaved deskweave-ui deskweave-icon; do
     if [ -z "$oldest" ] || ! printf '%s\n' "$oldest" 13.0 | sort -V -C; then no "$program for $kind needs macOS \"$oldest\""; fi
   done
 done
-# In tests this names what the daemon starts, and macOS gives that the permissions of the app.
-if LC_ALL=C grep -q DESKWEAVE_ICON_PROGRAM "$app/Contents/MacOS/deskweaved"; then no "the daemon would start a program that somebody names"; fi
+python3 "$(dirname "$0")/shipped.py" "$app/Contents/MacOS"/* "$inner/Contents/MacOS/deskweave-icon"
 has() { # <Info.plist> <key> <value>
   local its
   its=$(plutil -extract "$2" raw "$1")
@@ -125,7 +124,7 @@ for file in icon.icns copyright.txt licences.txt font-license.txt; do
 done
 
 echo "Started for the first time: a window, and no daemon before somebody presses \"Go on\"."
-cli() { limit 20 "$app/Contents/MacOS/deskweave" "$@"; }
+cli() { limit 20 env "${folders[@]}" "$app/Contents/MacOS/deskweave" "$@"; }
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$(dirname "$0")/../Cargo.toml" "$(dirname "$0")/../crates/deskweave/Cargo.toml" | head -1)
 for program in deskweave deskweaved; do # the half for this Mac says it; the other one is from the same build
   its=$(limit 20 "$app/Contents/MacOS/$program" --version)
@@ -146,7 +145,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
   sleep 0.5
   gone d || no "a daemon runs before somebody wanted it"
 done
-if [ -e "$tmp/config" ] || [ -e "$tmp/data" ]; then no "there are settings before somebody wanted any"; fi
+if [ -e "$settings" ]; then no "there are settings before somebody wanted any"; fi
 runs -ui || no "the window did not stay"
 window=$(pgrep -f "$(ours -ui)")
 events "$window" "set frontmost to true"

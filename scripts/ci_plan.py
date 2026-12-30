@@ -62,7 +62,8 @@ RULES = [
     (r"scripts/(names|release)\.py$|\.github/workflows/release\.yml$", set()),  # `plan` always runs them
     (r"\.github/workflows/ci\.yml$|scripts/ci_plan\.py$", set(JOBS)),
     (r"deny\.toml$", set()),  # `deny` always runs: new advisories appear without a change here
-    (r"scripts/budget\.sh$", {"minimal", "linux", "macos-intel", "mac-image", "app"}),
+    (r"scripts/(budget\.sh|no-search\.py)$", {"minimal", "linux", "macos-intel", "mac-image", "app"}),
+    (r"scripts/shipped\.py$", {"minimal", "linux", "macos-intel", "mac-image", "mac-media", "app", "windows", "windows-app"}),
     (r"scripts/clipboard-desktop-test\.sh$", {"linux"}),
     (r"scripts/desktop-tests\.sh$", {"linux-tests", "sway-newest"}),
     (r"scripts/run-tests\.sh$", {"linux-tests", "macos-tests"}),
@@ -194,7 +195,8 @@ def self_test():
         "scripts/mac-app.sh": {"mac-image"}, "scripts/try-mac-image.sh": {"mac-image"},
         "scripts/package-linux.sh": {"app"}, "scripts/try-package.sh": {"app"},
         "scripts/budget.sh": {"minimal", "linux", "macos-intel", "mac-image", "app"},
-        "scripts/clipboard-desktop-test.sh": {"linux"},
+        "scripts/clipboard-desktop-test.sh": {"linux"}, "scripts/no-search.py": {"minimal", "linux", "macos-intel", "mac-image", "app"},
+        "scripts/shipped.py": {"minimal", "linux", "macos-intel", "mac-image", "mac-media", "app", "windows", "windows-app"},
         "scripts/desktop-tests.sh": {"linux-tests", "sway-newest"},
         "scripts/run-tests.sh": {"linux-tests", "macos-tests"},
         "scripts/interop-kdeconnect.sh": {"interop"},

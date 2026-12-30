@@ -107,6 +107,8 @@ function Get-Settings {
 function Assert-Installed($version) {
     $files = (Get-ChildItem $place).Name -join ' '
     if ($files -ne 'deskweave-ui.exe deskweave.exe deskweaved.exe font-license.txt licence.txt licences.txt uninstall.exe') { throw "in the folder: $files" }
+    python "$PSScriptRoot/shipped.py" (Get-ChildItem "$place\*.exe").FullName
+    if ($LASTEXITCODE) { throw 'an installed program has what no released one may have' }
     Assert-Listed $version
 }
 function Assert-Listed($version) {
@@ -181,27 +183,31 @@ $link = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\$name.lnk"
 $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\deskweave'
 $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $themes = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
-# Nothing is seen outside: each side calls only the other one.
-$address = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127.*' -and $_.AddressState -eq 'Preferred' })[0].IPAddress
-$env:DESKWEAVE_DISCOVERY_TARGETS, $env:DESKWEAVE_UDP_PORT, $env:DESKWEAVE_MDNS_PORT = "${address}:17162", '17161', '17163'
+# Both use the ports that people have, so no other one may run here.
+if (Get-NetUDPEndpoint -LocalPort 1716 -ErrorAction Ignore) { throw 'a Weave runs here already' }
 
 function Invoke-Here { & "$place\deskweave.exe" @args 2>&1 | Out-String }
-# The other computer: always the older programs, in a folder of their own.
+# The other computer: always the older programs, for another user of this one, as each user has one service.
 $other = "$folder\other"
+$password = 'aA1!' + [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(5))
+Write-Output "::add-mask::$password"
+net user other $password /add
+$login = [pscredential]::new('other', (ConvertTo-SecureString $password -AsPlainText -Force))
 function Invoke-There($program, $arguments) {
-    $before = $env:DESKWEAVE_DISCOVERY_TARGETS
-    $env:DESKWEAVE_RUNTIME_DIR, $env:DESKWEAVE_CONFIG_DIR, $env:DESKWEAVE_DATA_DIR = "$other\run", "$other\config", "$other\data"
-    $env:DESKWEAVE_DISCOVERY_TARGETS, $env:DESKWEAVE_UDP_PORT, $env:DESKWEAVE_MDNS_PORT = "${address}:17161", '17162', '17164'
+    $ours, $env:LOCALAPPDATA = $env:LOCALAPPDATA, "$other\local"
     try {
-        if ($program -eq 'deskweaved') { return Start-Process "$other\deskweaved.exe" -PassThru }
+        $how = @{ Credential = $login; LoadUserProfile = $false; WorkingDirectory = $other; PassThru = $true }
+        if ($program -eq 'deskweaved') { return Start-Process "$other\deskweaved.exe" @how }
         # It shows the number while it runs, and ends by itself when it was typed.
-        if ($arguments -contains 'show') {
-            return Start-Process "$other\deskweave.exe" $arguments -PassThru -WindowStyle Hidden -RedirectStandardOutput "$folder\number"
-        }
-        & "$other\deskweave.exe" @arguments 2>&1 | Out-String
+        $says = $arguments -contains 'show' ? "$folder\number" : "$folder\said"
+        $process = Start-Process "$other\deskweave.exe" $arguments @how -WindowStyle Hidden -RedirectStandardOutput $says
+        if ($arguments -contains 'show') { return $process }
+        $null = $process.Handle # else Windows forgets the exit code
+        $process.WaitForExit()
+        $global:LASTEXITCODE = $process.ExitCode
+        Get-Content -Raw $says
     } finally {
-        Remove-Item Env:DESKWEAVE_RUNTIME_DIR, Env:DESKWEAVE_CONFIG_DIR, Env:DESKWEAVE_DATA_DIR
-        $env:DESKWEAVE_DISCOVERY_TARGETS, $env:DESKWEAVE_UDP_PORT, $env:DESKWEAVE_MDNS_PORT = $before, '17161', '17163'
+        $env:LOCALAPPDATA = $ours
     }
 }
 function Start-Weave {
@@ -284,7 +290,8 @@ try {
 
     Step 'starting it for the first time, and connecting it with another computer'
     Start-First
-    $null = New-Item -ItemType Directory $other
+    $null = New-Item -ItemType Directory "$other\local"
+    icacls $other /grant 'other:(OI)(CI)F'
     Copy-Item "$place\deskweave*.exe" $other
     $service = Invoke-There deskweaved
     $null = Wait-Until 'the other one' { $null = Invoke-There deskweave @('status'); !$LASTEXITCODE }
@@ -299,6 +306,11 @@ try {
     Invoke-Here number $theirs $number | Out-Host
     if (!$shows.WaitForExit(10000)) { throw 'it still shows the number' }
     Assert-Connected
+    # A user has one service, however the folder of its settings is written.
+    $usual, $env:LOCALAPPDATA = $env:LOCALAPPDATA, "$at\AppData\..\AppData\Local"
+    $second = Start-Process "$place\deskweaved.exe" -PassThru
+    $env:LOCALAPPDATA = $usual
+    if (!$second.WaitForExit(10000)) { $second.Kill(); throw 'a second service runs' }
     Invoke-Here login on | Out-Host
     if ((Get-ItemProperty $run -ErrorAction Ignore).$name -ne "`"$place\deskweaved.exe`"") { throw 'the start at login is not there' }
 

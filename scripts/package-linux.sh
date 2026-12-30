@@ -92,4 +92,9 @@ for kind in deb rpm; do
   echo ".$kind $version: $bytes bytes, limit $MAX_BYTES"
   [ "$bytes" -le "$MAX_BYTES" ] || no "the .$kind is over its limit"
 done
+# What people get, out of the packages again.
+dpkg-deb -x "$tmp/deskweave.deb" "$tmp/in-deb"
+mkdir "$tmp/in-rpm"
+rpm2cpio "$tmp/deskweave.rpm" | (cd "$tmp/in-rpm" && cpio -id --quiet)
+python3 "$(dirname "$0")/shipped.py" "$tmp"/in-*/usr/bin/*
 for kind in deb rpm; do mv "$tmp/deskweave.$kind" "$to/deskweave-linux-x86_64.$kind"; done

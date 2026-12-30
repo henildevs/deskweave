@@ -387,9 +387,8 @@ in says so; `front` and `screen` are unknown then. Where something is changed bu
 | Data (keys, trust) | `$XDG_DATA_HOME/deskweave`, else `~/.local/share/deskweave` | `~/Library/Application Support/deskweave` | `%LOCALAPPDATA%\deskweave` |
 | Runtime (socket) | `$XDG_RUNTIME_DIR/deskweave` (must be set) | `$TMPDIR/deskweave` | the pipe `\\.\pipe\deskweave-<SID of the user>` |
 
-`DESKWEAVE_CONFIG_DIR`, `DESKWEAVE_DATA_DIR` and `DESKWEAVE_RUNTIME_DIR` override each folder.
-Tests always set all three. Paths are worked out by hand in `deskweave-core::paths`; no `dirs`
-crate.
+Builds for tests can be told another folder for each of the three, and tests always do that. Paths are worked out by
+hand in `deskweave-core::paths`; no `dirs` crate.
 
 ## 8. Chosen libraries by area
 
@@ -418,6 +417,9 @@ The milestone that first needs a library pins its exact version. These are the d
 `scripts/budget.sh` measures every build on Linux and on Intel macOS and fails CI when a number
 goes over. `scripts/budget.ps1` does it on Windows. The numbers live only in these two scripts, those of the packages in `scripts/package-linux.sh`, `scripts/mac-app.sh` and `scripts/windows-installer.ps1`, and the one of `deskweave-media` for a Mac in `ci.yml`. Each plan says whether it changes them. A
 budget is raised only by the architect, in the plan, with the reason.
+
+What only the development and the tests need is never in a program that people get: it exists only with
+`debug_assertions`, and `scripts/shipped.py` looks into each finished program for it.
 
 What it measures: stripped binary size, memory (RSS) after 10 s idle, CPU time used over 30 s
 idle, and on Linux the thread count and the memory the daemon allocated itself (`RssAnon`). That

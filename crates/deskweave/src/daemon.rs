@@ -59,6 +59,7 @@ use crate::tls;
 use crate::trust::TrustStore;
 #[cfg(windows)]
 use crate::windows_pipe::{UnixListener, clear_existing_socket};
+use deskweave_core::test_env;
 
 #[cfg(unix)]
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
@@ -81,31 +82,13 @@ struct DaemonConfig {
 }
 
 fn parse_env_config() -> Result<DaemonConfig, String> {
-    let tcp_port = match std::env::var("DESKWEAVE_TCP_PORT") {
-        Ok(val) if !val.is_empty() => Some(
-            val.parse::<u16>()
-                .map_err(|_| format!("invalid DESKWEAVE_TCP_PORT: {val}"))?,
-        ),
-        _ => None,
-    };
-
-    let udp_port = match std::env::var("DESKWEAVE_UDP_PORT") {
-        Ok(val) if !val.is_empty() => val
-            .parse::<u16>()
-            .map_err(|_| format!("invalid DESKWEAVE_UDP_PORT: {val}"))?,
-        _ => packet::UDP_PORT,
-    };
-
+    let tcp_port = test_env::number("DESKWEAVE_TCP_PORT")?;
+    let udp_port = test_env::number("DESKWEAVE_UDP_PORT")?.unwrap_or(packet::UDP_PORT);
     #[cfg(feature = "mdns")]
-    let mdns_port = match std::env::var("DESKWEAVE_MDNS_PORT") {
-        Ok(val) if !val.is_empty() => val
-            .parse::<u16>()
-            .map_err(|_| format!("invalid DESKWEAVE_MDNS_PORT: {val}"))?,
-        _ => mdns::MDNS_PORT,
-    };
+    let mdns_port = test_env::number("DESKWEAVE_MDNS_PORT")?.unwrap_or(mdns::MDNS_PORT);
 
-    let discovery_targets_override = match std::env::var("DESKWEAVE_DISCOVERY_TARGETS") {
-        Ok(raw) => {
+    let discovery_targets_override = match test_env::var("DESKWEAVE_DISCOVERY_TARGETS") {
+        Some(raw) => {
             let mut targets = Vec::new();
             for part in raw.split(',') {
                 let trimmed = part.trim();
@@ -119,21 +102,17 @@ fn parse_env_config() -> Result<DaemonConfig, String> {
             }
             Some(targets)
         }
-        Err(_) => None,
+        None => None,
     };
 
-    let test_mode = matches!(std::env::var("DESKWEAVE_TEST_MODE").as_deref(), Ok("1"));
+    let test_mode = test_env::is_on();
 
     let pair_timeout_ms = if test_mode {
-        match std::env::var("DESKWEAVE_PAIR_TIMEOUT_MS") {
-            Ok(val) if !val.is_empty() => val
-                .parse::<u64>()
-                .map_err(|_| format!("invalid DESKWEAVE_PAIR_TIMEOUT_MS: {val}"))?,
-            _ => DEFAULT_PAIR_TIMEOUT_MS,
-        }
+        test_env::number("DESKWEAVE_PAIR_TIMEOUT_MS")?
     } else {
-        DEFAULT_PAIR_TIMEOUT_MS
+        None
     };
+    let pair_timeout_ms = pair_timeout_ms.unwrap_or(DEFAULT_PAIR_TIMEOUT_MS);
 
     #[cfg(any(feature = "clipboard", feature = "files", feature = "notifications"))]
     let payload_limits = PayloadLimits::from_env(test_mode)?;
@@ -478,7 +457,7 @@ async fn serve(
     let app = Rc::new(AppState {
         started: Instant::now(),
         config_dir,
-        login: Login::new(cfg.test_mode),
+        login: Login::new(link_ctx.is_test()),
         #[cfg(feature = "icon")]
         tray: crate::tray::Tray::default(),
         features,
@@ -529,10 +508,8 @@ async fn serve(
         ));
     }
 
-    // The network of a computer that runs the tests changes at any time. Not in the released program.
-    let is_deaf = cfg!(debug_assertions)
-        && cfg.test_mode
-        && std::env::var_os("DESKWEAVE_TEST_NETWORK").is_none();
+    // The network of a computer that runs the tests changes at any time.
+    let is_deaf = link_ctx.is_test() && test_env::var("DESKWEAVE_TEST_NETWORK").is_none();
     if !is_deaf {
         let app_watch = Rc::clone(&app);
         let looks = Rc::new(RefCell::new(None::<tokio::task::JoinHandle<()>>));
@@ -597,7 +574,7 @@ async fn serve(
 
     let shutdown = Rc::<Notify>::default();
     #[cfg(feature = "icon")]
-    let tray = crate::tray::start(&app, &shutdown, cfg.test_mode);
+    let tray = crate::tray::start(&app, &shutdown, link_ctx.is_test());
 
     info!(
         "ready socket={} pid={} device={} tcp={} udp={}",

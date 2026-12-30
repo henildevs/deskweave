@@ -765,7 +765,7 @@ Weave discovers peers over UDP broadcast and mDNS on the daemon's single thread.
 
 ### UDP announce targets
 
-When `DESKWEAVE_DISCOVERY_TARGETS` is not set, announcements are sent to the following
+Announcements are sent to the following
 deduplicated list in order:
 
 1. `255.255.255.255:1716`.
@@ -781,7 +781,6 @@ deduplicated list in order:
    adapters. A phone whose screen is off does not hear broadcasts. The address is `lastAddress` in
    the device's file under `trusted/`. Only a private or link-local address is saved.
 
-When `DESKWEAVE_DISCOVERY_TARGETS` is set (even empty), it replaces this entire list.
 Announcements are sent at startup, on `deskweave refresh`, and after a network change.
 
 If the system refuses UDP port `1716`, because another program holds it for itself, the daemon announces from any free port
@@ -792,7 +791,7 @@ A paired device without a link is also called alone, see "Who calls whom" in `do
 ### mDNS (`_kdeconnect._udp.local`)
 
 Enabled by default (`"mdns": true` in `config.json`). Uses a single UDP socket bound to
-`0.0.0.0:5353` (overridden by `DESKWEAVE_MDNS_PORT`) with `SO_REUSEADDR`, `SO_REUSEPORT`,
+`0.0.0.0:5353` with `SO_REUSEADDR`, `SO_REUSEPORT`,
 multicast TTL `255`, multicast loopback enabled, joined to `224.0.0.251` on each counted adapter.
 
 Published records (TTL `120` s; cache-flush bit set on SRV, TXT, and A):
