@@ -70,6 +70,7 @@ RULES = [
     (r"scripts/clipboard-desktop-test\.sh$", {"linux"}),
     (r"scripts/desktop-tests\.sh$", {"linux-tests", "sway-newest"}),
     (r"scripts/run-tests\.sh$", {"linux-tests", "macos-tests"}),
+    (r"scripts/apt-cached\.sh$", {"linux", "linux-tests", "interop", "app"}),
     (r"scripts/fetch\.sh$", {"macos-intel", "mac-image", "macos-tests", "mac-media", "app"}),
     (r"scripts/interop-kdeconnect\.sh$", {"interop"}),
     (r"scripts/interop-android\.sh$", {"android"}),
@@ -148,7 +149,7 @@ def plan(files, passed):
 
 
 # The names of the stored builds depend on these. Pull requests can load only what main has stored.
-STORED = r"(.*/)?Cargo\.(toml|lock)$|\.cargo/|rust-toolchain\.toml$|\.github/workflows/ci\.yml$|scripts/ci_plan\.py$"
+STORED = r"(.*/)?Cargo\.(toml|lock)$|\.cargo/|rust-toolchain\.toml$|\.github/(workflows/ci\.yml$|actions/)|scripts/ci_plan\.py$"
 
 
 def stored(files):
@@ -207,7 +208,7 @@ def self_test():
         "scripts/desktop-tests.sh": {"linux-tests", "sway-newest"},
         "scripts/run-tests.sh": {"linux-tests", "macos-tests"},
         "scripts/interop-kdeconnect.sh": {"interop"},
-        "scripts/interop-android.sh": {"android"},
+        "scripts/interop-android.sh": {"android"}, "scripts/apt-cached.sh": {"linux", "linux-tests", "interop", "app"},
         "scripts/interop-common.sh": {"interop", "android"},
         "scripts/gnome-desktop-test.sh": {"gnome", "gnome-newest"}, "scripts/gnome-desktop-test.py": {"gnome", "gnome-newest"},
         "scripts/kde-desktop-test.sh": {"gnome"}, "scripts/kde-desktop-test.py": {"gnome"}, "scripts/desktop_test.py": {"gnome", "gnome-newest"},
@@ -265,7 +266,7 @@ def self_test():
         "crates/deskweave/src/screen/mod.rs": ALL - {"mac-image"},
         "crates/deskweave/src/README.md": SERVICE - {"mac-image", "gnome"}, "docs/x.rs": ALL, "something/new": ALL,
         "crates/deskweave/src/bin/x11.rs": SERVICE, "crates/deskweave-core/src/lib.rs": ALL,
-        "rust-toolchain.toml": ALL, "Cargo.lock": ALL, "crates/deskweave/Cargo.toml": ALL, "crates/deskweave/build.rs": ALL, ".github/workflows/ci.yml": set(JOBS), "scripts/ci_plan.py": set(JOBS),
+        "rust-toolchain.toml": ALL, "Cargo.lock": ALL, "crates/deskweave/Cargo.toml": ALL, "crates/deskweave/build.rs": ALL, ".github/actions/rust/action.yml": ALL, ".github/workflows/ci.yml": set(JOBS), "scripts/ci_plan.py": set(JOBS),
     }
 
     expected = {path: jobs | {"app-mac"} if "app" in jobs and "deskweave-media" not in path else jobs for path, jobs in expected.items()}
@@ -321,7 +322,7 @@ def self_test():
         github(stored=caches([("refs/heads/main", stored(tree()))]))
         assert passed_before(push, tree()) == ["a", "b"] == passed_before(push, tree("crates/deskweave/src/daemon.rs"))
         assert passed_before(push | {"GITHUB_RUN_ATTEMPT": "2"}, tree()) == []
-        for changed in ["Cargo.lock", "crates/deskweave/Cargo.toml", "rust-toolchain.toml", ".github/workflows/ci.yml", "scripts/ci_plan.py"]:
+        for changed in ["Cargo.lock", "crates/deskweave/Cargo.toml", "rust-toolchain.toml", ".github/workflows/ci.yml", ".github/actions/rust/action.yml", "scripts/ci_plan.py"]:
             assert passed_before(push, tree(changed)) == [], changed
         pathlib.Path(folder, "gh.fails").touch()
         assert passed_before(pull, tree()) == []
@@ -358,7 +359,9 @@ def self_test():
 
     # What would let a job count that never passed. The one `|| true` starts a service that may run already.
     assert "SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}\n" in jobs["plan"]
-    assert "continue-on-error" not in workflow and workflow.count("|| true") == 1 == workflow.count("always()")
+    actions = "".join(path.read_text() for path in (root / ".github/actions").rglob("*.yml"))
+    assert "continue-on-error" not in workflow + actions and "always()" not in actions and "|| true" not in actions
+    assert workflow.count("|| true") == 1 == workflow.count("always()")
     assert "    if: always()\n" in jobs["all-checks"]
     assert all("    if: github.event_name == 'workflow_dispatch'\n" in jobs[job] for job in ("macos-arm-tests", "macos-15-icon", "windows-arm-tests"))
     assert all(f'wait "${name}" || failed=1\n' in jobs["mac-image"] for name in ["daemon", "licences"])
