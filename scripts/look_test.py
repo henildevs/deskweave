@@ -309,6 +309,12 @@ def look(answer, rectangle, sign, stop, lock, hide=None):
     closes()
     tokens = {first, both.token()}
     begins(None, False)
+    closes()
+    # Three looks at once with "Always". The fourth has to wait.
+    both.b.screen(do="ask", id=both.at_view, scale=1.0, words=words())
+    check("the fourth is refused", comes(lambda: both.b.screen()["now"] is None, 3) and both.b.stage() == "closed", both.b.screen())
+    left = both.b.screen()["last"]["again"]
+    check("for 20 s at most, and no program runs", left is not None and 0 < left <= 20 and not list(medias()), left)
     again()
     tokens.add(both.token())
 
