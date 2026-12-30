@@ -335,7 +335,7 @@ impl KvmManager {
         };
         let mut packet = packet.clone();
         // What `handle_packet` reads of it. The rest can be long.
-        let read = ["route", "edge", "position", "files", "capsLock"];
+        let read = ["route", "edge", "position", "files", "capsLock", "scale"];
         packet.body.retain(|key, _| read.contains(&key.as_str()));
         let knock = Knock {
             device: device.to_owned(),
@@ -1846,7 +1846,19 @@ mod tests {
             let mut home = Home::new(|_| ()).await;
             home.ends(true, PORTAL_GONE).await;
             let mut body = enter(1);
-            (body["files"], body["capsLock"]) = (json!(2), json!(true));
+            // Whatever `handle_packet` asks an `enter` for.
+            let (_, asks) = include_str!("mod.rs")
+                .split_once("TYPE_KVM_ENTER => {")
+                .expect("its arm");
+            let (asks, _) = asks.split_once("TYPE_KVM_LEAVE => {").expect("the next");
+            let parts: Vec<&str> = asks.split('"').collect();
+            for part in parts.windows(2) {
+                let before = part[0].lines().last().unwrap_or_default();
+                if before.ends_with("get(") || before.contains("body_") {
+                    body[part[1]] = json!(1);
+                }
+            }
+            assert_eq!(body["scale"], 1, "they are found");
             let kept = body.clone();
             body["other"] = json!("long");
             home.rig.packet(ENTER, body).await;

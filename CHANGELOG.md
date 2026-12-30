@@ -59,6 +59,11 @@
 - The app is about a tenth smaller: on Linux 9.0 MB instead of 9.9, on Windows 5.3 instead of 6.2, on a Mac 5.4 instead of 6.2. A part that reads
   picture files, and that it never used, is gone. Nothing looks different.
 
+**After a lock on GNOME or KDE**
+
+- When a computer with a scaled screen comes in again right after a lock, the push at the edge that brings its pointer home is as short as always. Before,
+  it was longer, for example twice as long with a screen at 200 %.
+
 **On sway, labwc and the like**
 
 - What you drag quickly from an edge that leads to another computer is taken where you pressed the button, also when Weave hears of it late because this computer is busy.
