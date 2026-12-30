@@ -3,9 +3,9 @@
 //! It needs a desktop, and the programs that were built before: `DESKWEAVED=C:\path\to\deskweaved.exe`.
 use super::*;
 use crate::by_hand::*;
+use crate::one_real::*;
 use std::fs;
-use std::io::{BufRead as _, BufReader};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::thread::sleep;
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -53,45 +53,15 @@ fn ends_well(mut window: Child, what: &str) {
     }
 }
 
-/// Tries until it is there, but not longer than 30 s.
-fn at_last<T>(what: &str, look: impl Fn() -> Option<T>) -> T {
-    let end = Instant::now() + Duration::from_secs(30);
-    loop {
-        match look() {
-            Some(found) => return found,
-            None if Instant::now() < end => sleep(Duration::from_millis(50)),
-            None => panic!("never seen: {what}"),
-        }
-    }
-}
-
-fn runs(d: &Desk) -> bool {
-    d.away.is_none() && d.all["status"].is_object()
-}
-
 fn bar_text(d: &Desk) -> String {
     d.known().bar.unwrap_or_default().text.into()
-}
-
-/// The other computer. Its folder is not that of this one.
-fn there_too(args: &[&str]) -> Command {
-    let home = PathBuf::from(std::env::var_os("OTHER").expect("set"));
-    let program = std::env::var_os("DESKWEAVED").expect("set");
-    let mut cli = Command::new(Path::new(&program).with_file_name("deskweave.exe"));
-    cli.args(args)
-        .env("DESKWEAVE_RUNTIME_DIR", home.join("run"));
-    cli
 }
 
 #[test]
 #[ignore = "started by a_window_on_windows"]
 fn first() {
     window_that(|| {
-        // The firewall asks when the service starts, so nothing starts before.
-        until("the first page", |d| step(d) == Some(Step::First));
-        assert!(look(|d| d.away.is_some()));
-        go("start");
-        until("the daemon runs, and the window started it", runs);
+        begins();
         // It is there, but only those of Windows count.
         let name = windows::core::w!("beside.dll");
         // SAFETY: The name ends with a zero, and the library is one of Windows.
@@ -101,41 +71,8 @@ fn first() {
         the_dialog();
         explorer();
 
-        // Another computer.
-        let mut number = there_too(&["number", "show"]);
-        number.stdout(Stdio::piped());
-        let mut number = Program(number.spawn().expect("the command runs"));
-        let said = BufReader::new(number.0.stdout.take().expect("piped"));
-        let shown = said.lines().map_while(Result::ok);
-        let shown = shown.filter_map(|line| line.strip_prefix("number ").map(str::to_owned));
-        let shown = shown.into_iter().next().expect("a number");
-        until("a number there", |d| {
-            step(d) == Some(Step::Code) && shows(d).is_none()
-        });
-        types(&shown);
-        go("all");
-        go("share");
-        go("side 1");
-        go("side");
-        until("the mouse can be tried", |d| step(d) == Some(Step::Go));
-        go("later");
-        go("done");
-        until("the map", |d| d.open == Open::Map && d.pending == 0);
-        let id = look(|d| d.known().devices.remove(0).id);
-        press(Act::Open, &id);
-
-        // A file that is dropped there.
-        until("files can be sent", |d| {
-            d.known().device(&opened(&d.open)).is_some_and(|d| d.gets())
-        });
-        let file = std::env::current_exe().expect("a path");
-        let size = file.metadata().expect("it is there").len();
-        in_window(move |d| d.give(id, vec![(file, Some(size))], 0));
-        let home = PathBuf::from(std::env::var_os("OTHER").expect("set"));
-        let arrived = home.join("Downloads").join("window.exe");
-        at_last("the file is there", || {
-            arrived.metadata().ok().filter(|file| file.len() == size)
-        });
+        connects(|_| {});
+        a_file_goes();
 
         press(Act::Settings, "");
         press(Act::Name, "Another name");
@@ -431,63 +368,31 @@ fn set_screen(width: i32, height: i32, step: i32) -> RECT {
     })
 }
 
-/// The daemon that the windows start. If it lived on after a test that failed, it would hold the output of
-/// the test open, and CI would wait for that.
-struct Stop(Command);
-impl Drop for Stop {
-    fn drop(&mut self) {
-        let _ = self.0.output();
-    }
-}
-
 #[test]
 fn a_window_on_windows() {
-    let Some(program) = std::env::var_os("DESKWEAVED") else {
-        assert!(std::env::var_os("CI").is_none(), "DESKWEAVED is not set");
-        return println!("skipped: DESKWEAVED is not set");
+    let Some(both) = Both::new("deskweave-ui") else {
+        return;
     };
-    let folder = std::env::temp_dir().join(format!("deskweave-ui-{}", std::process::id()));
-    let (home, other) = (folder.join("a window"), folder.join("other"));
-    fs::create_dir_all(&home).expect("a folder");
-    let me = std::env::current_exe().expect("a path");
-    fs::copy(&program, home.join("deskweaved.exe")).expect("copied");
-    fs::copy(me, home.join("window.exe")).expect("copied");
+    let (folder, home) = (&both.folder, &both.home);
     let system = PathBuf::from(std::env::var_os("SystemRoot").expect("set")).join("System32");
     fs::copy(system.join("version.dll"), home.join("beside.dll")).expect("copied");
-    let for_one = |command: &mut Command, home: &Path, port: &str, theirs: &str| {
-        for (name, value) in [
-            ("RUNTIME_DIR", "run"),
-            ("CONFIG_DIR", "config"),
-            ("DATA_DIR", "data"),
-        ] {
-            command.env(format!("DESKWEAVE_{name}"), home.join(value));
-        }
-        on_port(command, port, theirs)
-            .env("HOME", home) // there is its Downloads
-            .env("OTHER", &other)
-            .env("DESKWEAVED", &program);
-    };
-    let mut daemon = Command::new(&program);
-    for_one(&mut daemon, &other, "17162", "17161");
-    let _other = Program(daemon.spawn().expect("a daemon"));
+    let mut daemon = Command::new(&both.program);
+    let _other = Program(both.of(&both.other, &mut daemon).spawn().expect("a daemon"));
 
     let start = |role: &str, data: Option<&Path>| {
-        let mut window = window_for(&home.join("window.exe"), role);
-        for_one(&mut window, &home, "17161", "17162");
+        let mut window = window_for(&both.app(), role);
+        both.of(home, &mut window);
         if let Some(data) = data {
             window.env("DESKWEAVE_DATA_DIR", data);
         }
         window.spawn().expect("a window")
     };
-    let mut stop = Stop(Command::new(
-        Path::new(&program).with_file_name("deskweave.exe"),
-    ));
-    for_one(stop.0.arg("stop"), &home, "0", "0");
+    let mut stop = both.stop(&both.home);
     let mut first = start("windows_real::first", None);
     let first = first.wait().expect("a child");
 
     let mut window = window_for(&home.join("window.exe"), "windows_real::raised");
-    for_one(&mut window, &home, "17161", "17162");
+    both.of(home, &mut window);
     window.env("DESKWEAVE_TEST_RAISED", "1");
     ends_well(window.spawn().expect("a window"), "raised");
 
@@ -502,7 +407,7 @@ fn a_window_on_windows() {
         ];
         for (screens, scale) in alone.map(|screens| (screens, "")).chain(double) {
             let mut window = window_for(&home.join("window.exe"), "windows_real::placed");
-            for_one(&mut window, &home, "17161", "17162");
+            both.of(home, &mut window);
             window.env("SCREENS", screens);
             if !scale.is_empty() {
                 window.env("SLINT_SCALE_FACTOR", scale);
@@ -521,5 +426,5 @@ fn a_window_on_windows() {
     let no_folder = folder.join("a file");
     fs::write(&no_folder, "").expect("written");
     ends_well(start("windows_real::refused", Some(&no_folder)), "refused");
-    let _ = fs::remove_dir_all(&folder); // not while an Explorer looks at it
+    let _ = fs::remove_dir_all(folder); // not while an Explorer looks at it
 }

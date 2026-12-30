@@ -68,6 +68,8 @@ debug = "line-tables-only"
 
 [profile.drawn.package]
 "*".debug = false
+# The service that the real apps start. It is built each time, and draws nothing.
+deskweave.opt-level = 0
 deskweave-cloth.opt-level = 3
 i-slint-core.opt-level = 2
 i-slint-renderer-software.opt-level = 2
