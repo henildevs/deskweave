@@ -661,6 +661,8 @@ async fn what_the_network_takes_comes_from_the_connection() {
 /// Large pictures that nothing makes smaller.
 struct Large {
     hidden: &'static AtomicBool,
+    /// How often the desktop was not hidden when somebody asked. That is before each part, and once before each picture.
+    allowed: &'static AtomicU32,
     most: u8,
     bytes: Vec<u8>,
     pictures: u8,
@@ -683,11 +685,24 @@ fn is_noise(decoder: &Decoder, seed: u8) -> bool {
     drawn.eq(picture.pixels.iter().map(|dot| dot << 8))
 }
 
+impl Large {
+    fn new(hidden: &'static AtomicBool, most: u8) -> Self {
+        Self {
+            hidden,
+            allowed: Box::leak(Box::default()),
+            most,
+            bytes: Vec::new(),
+            pictures: 0,
+            said: false,
+        }
+    }
+}
+
 impl Source for Large {
     fn wait(&mut self, limit: Option<Duration>) -> Result<Option<New>, End> {
         let begin = Instant::now();
         loop {
-            let is = self.is_hidden()?;
+            let is = self.hidden.load(Ordering::Relaxed);
             if is != self.said {
                 self.said = is;
                 return Ok(Some(New::ScreenOff(is)));
@@ -716,7 +731,14 @@ impl Source for Large {
     }
 
     fn is_hidden(&mut self) -> Result<bool, End> {
-        Ok(self.hidden.load(Ordering::Relaxed))
+        let is = self.hidden.load(Ordering::Relaxed);
+        self.allowed.fetch_add((!is).into(), Ordering::Relaxed);
+        Ok(is)
+    }
+
+    /// It would ask, too, and no part follows that.
+    fn heed(&mut self) -> Result<(), End> {
+        Ok(())
     }
 }
 
@@ -725,13 +747,11 @@ impl Source for Large {
 #[tokio::test]
 async fn nothing_leaves_while_the_desktop_is_hidden() {
     static IS_HIDDEN: AtomicBool = AtomicBool::new(false);
+    static ALLOWED: AtomicU32 = AtomicU32::new(0);
     let open = |_| {
         Ok(Box::new(Large {
-            hidden: &IS_HIDDEN,
-            most: 2,
-            bytes: Vec::new(),
-            pictures: 0,
-            said: false,
+            allowed: &ALLOWED,
+            ..Large::new(&IS_HIDDEN, 2)
         }) as Box<dyn Source>)
     };
     let view = async |mut say: SendStream, connection: Connection| {
@@ -758,16 +778,23 @@ async fn nothing_leaves_while_the_desktop_is_hidden() {
         };
         assert_eq!(next().await, None, "it has more than one part");
         IS_HIDDEN.store(true, Ordering::Relaxed);
-        // One can wait to go out, one behind it, and one was begun just before. On a busy machine more can be under way
-        // already. The picture has 13, and all of them would come if nothing held them back.
-        let mut late = 0;
-        while let Ok(whole) = timeout(Duration::from_millis(700), next()).await {
-            assert_eq!(whole, None);
-            late += 1;
+        // What was allowed to go before that still comes, on a busy machine quite a lot. Nothing else does.
+        let (mut came, mut drawn) = (1, Vec::new());
+        loop {
+            let mut one = pin!(next());
+            if let Ok(whole) = timeout(Duration::from_millis(700), one.as_mut()).await {
+                assert_eq!(whole, None, "the rest waits");
+                came += 1;
+                continue;
+            }
+            let allowed = ALLOWED.load(Ordering::Relaxed);
+            // The first time it was asked before there was a picture.
+            assert!(came < allowed, "{came} parts, asked {allowed} times");
+            IS_HIDDEN.store(false, Ordering::Relaxed);
+            // Not from the beginning: it can be in the middle of a part.
+            drawn.extend(one.await);
+            break;
         }
-        assert!(late <= 6, "{late} parts");
-        IS_HIDDEN.store(false, Ordering::Relaxed);
-        let mut drawn = Vec::new();
         while drawn.last().is_none_or(|(_, is_right)| !is_right) {
             drawn.extend(next().await);
         }
@@ -782,7 +809,8 @@ async fn nothing_leaves_while_the_desktop_is_hidden() {
         assert_eq!(notes, right[HEAD..]);
         connection.close(End::Closed.number().into(), b"");
     };
-    let end = timeout(Duration::from_secs(20), against(open, view)).await;
+    // Mostly 3 s, but 16 on a Mac with 24 of these at once. Nothing here has to be fast: only a mistake never ends.
+    let end = timeout(Duration::from_secs(60), against(open, view)).await;
     assert_eq!(end.expect("both come"), End::Closed);
 }
 
@@ -790,14 +818,8 @@ async fn nothing_leaves_while_the_desktop_is_hidden() {
 #[test]
 fn a_hidden_desktop_is_no_slow_way() {
     static IS_HIDDEN: AtomicBool = AtomicBool::new(false);
-    let source = Large {
-        hidden: &IS_HIDDEN,
-        most: 1,
-        bytes: Vec::new(),
-        pictures: 0,
-        said: false,
-    };
-    // So much never waits for room, however slow the machine is.
+    let source = Large::new(&IS_HIDDEN, 1);
+    // So much finds room at once. Only a part that stays on its way for 2 s would have the next one wait.
     let mut taking = Taking::with(10_000_000, source);
     let mut decoder = Decoder::new();
     let mut take = |ms| {
@@ -909,13 +931,7 @@ impl Taking {
 #[test]
 fn nothing_gets_sharp_for_nobody() {
     static IS_HIDDEN: AtomicBool = AtomicBool::new(false);
-    let mut taking = Taking::new(Large {
-        hidden: &IS_HIDDEN,
-        most: 1,
-        bytes: Vec::new(),
-        pictures: 0,
-        said: false,
-    });
+    let mut taking = Taking::new(Large::new(&IS_HIDDEN, 1));
     let last = taking.soft_picture();
     taking.hear(FromView::Seen(false));
     taking.drawn(&last);

@@ -1882,19 +1882,35 @@ impl Hands {
     fn cross(&self, peer: &mut PairedPeer, (width, height): (f64, f64)) -> u64 {
         let at = (width - 1.0, height / 4.0);
         self.moved((width - 40.0, at.1), (-1, 0));
-        // Long enough to cross, and not much longer: the peer has one second to answer.
-        for _ in 0..12 {
-            self.moved(at, (30, 0));
-        }
-        let enter = peer.next_kvm();
+        // The peer has one second to answer. So it listens while we push, and answers at once, however slow the machine is.
+        let is_asked = std::sync::atomic::AtomicBool::new(false);
+        let enter = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                // The events of one source stay in one thread.
+                let hands = Self::new();
+                // Long enough to cross.
+                for _ in 0..12 {
+                    if is_asked.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    hands.moved(at, (30, 0));
+                }
+            });
+            // The pushes begin only now, and a slow machine needs a while for them.
+            let enter = peer.next_kvm_within(Duration::from_secs(10));
+            is_asked.store(true, Ordering::Relaxed);
+            // No lane, so everything comes over TLS.
+            peer.say(
+                packet::TYPE_KVM_LANE,
+                json!({ "route": enter.body["route"] }),
+            );
+            enter
+        });
         assert_eq!(enter.packet_type, packet::TYPE_KVM_ENTER, "{enter:?}");
         assert_eq!(enter.body["edge"], "left");
         let position = enter.body["position"].as_f64().expect("position");
         assert!((position - 0.25).abs() < 0.01, "{position}");
-        let route = enter.body["route"].as_u64().expect("route");
-        // No lane, so everything comes over TLS.
-        peer.say(packet::TYPE_KVM_LANE, json!({ "route": route }));
-        route
+        enter.body["route"].as_u64().expect("route")
     }
 }
 
@@ -1909,10 +1925,14 @@ impl PairedPeer {
 
     /// The next packet about control. Answers what only asks whether we are there.
     fn next_kvm(&mut self) -> Packet {
+        self.next_kvm_within(Duration::from_secs(2))
+    }
+
+    fn next_kvm_within(&mut self, limit: Duration) -> Packet {
         let end = Instant::now() + Duration::from_secs(10);
         loop {
             assert!(Instant::now() < end, "only questions whether it is there");
-            let packet = self.read_packet();
+            let packet = self.read_packet_within(limit);
             if packet.packet_type == packet::TYPE_KVM_PING {
                 let route = packet.body["route"].clone();
                 self.say(packet::TYPE_KVM_PONG, json!({ "route": route }));

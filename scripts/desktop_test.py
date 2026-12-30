@@ -189,8 +189,15 @@ def edge_program():
     title = Gtk.Box()
     title.append(close)
     window.set_titlebar(title)
+
+    def told(it, _):
+        event = it.get_current_event()
+        if event.get_event_type() == Gdk.EventType.BUTTON_PRESS:
+            print("height", round(event.get_position()[2]), flush=True)
+        say(names.get(event.get_event_type()))
+        return False
     all_events = Gtk.EventControllerLegacy(propagation_phase=Gtk.PropagationPhase.CAPTURE)
-    all_events.connect("event", lambda it, _: say(names.get(it.get_current_event().get_event_type())) and False)
+    all_events.connect("event", told)
     window.add_controller(all_events)
     window.connect("close-request", lambda _: say("closed") or True)
     window.maximize()
@@ -256,7 +263,9 @@ def used_at_the_edge(hand, width, title, **env):
         time.sleep(0.02)
         click()
 
-    got = lambda: [line[4:] for line in open(f"{DIR}/edge.log", errors="replace").read().splitlines() if line.startswith("got ")]
+    def got(word="got "):
+        said = open(f"{DIR}/edge.log", errors="replace").read().splitlines()
+        return [line[len(word):] for line in said if line.startswith(word)]
     program = start("edge", [sys.executable, os.path.abspath(__file__), BIN], **env)
     wait("program", lambda: lines("edge", "shown"))
     time.sleep(2)
@@ -277,8 +286,12 @@ def used_at_the_edge(hand, width, title, **env):
         bad = []
         for _ in range(3):
             hand.to(width - 301, y)
-            time.sleep(0.7)
             before = len(got())
+            click()  # so high is this place for the program, which may begin below a panel
+            wait("click away from the edge", lambda: got()[before:] == ["press", "release"])
+            time.sleep(0.7)  # the time after which a new push begins
+            before, height = len(got()), int(got("height ")[-1])
+            presses = len(got("height "))
             for _ in range(34):  # 40 pixels against the edge, which is no push yet
                 hand.by(10, 0)
                 time.sleep(0.004)
@@ -287,8 +300,10 @@ def used_at_the_edge(hand, width, title, **env):
             now = lambda: " ".join(got()[before:])
             comes(lambda: is_right(now()), 1)
             time.sleep(0.05)
-            if not is_right(now()) or driving():
-                bad.append(now())
+            # The hand never moves up or down.
+            heights = [int(at) for at in got("height ")[presses:]]
+            if not is_right(now()) or driving() or any(abs(at - height) > 2 for at in heights):
+                bad.append((now(), height, heights))
         check(f"{what} at the edge reaches the program", not bad, bad or "")
     program.kill()
     program.wait()

@@ -66,6 +66,11 @@
 
 - What you drag quickly from an edge that leads to another computer is taken where you pressed the button, also when Weave hears of it late because this computer is busy.
 
+**On GNOME**
+
+- A click right after the pointer touched an edge that leads to another computer could land at the top of the screen instead, and open the menu there. It
+  happened mostly when the computer was busy, and was seen with GNOME 51. Now the pointer stays where you have it.
+
 ## 0.3.1
 
 **When a computer comes back**
