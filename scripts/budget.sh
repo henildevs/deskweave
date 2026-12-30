@@ -6,8 +6,8 @@ set -euo pipefail
 
 # minimal: a build without any feature: only the idle daemon, and tighter limits.
 # window: only the window with the daemon beside it, from the profile `window`. On Linux for the sending also
-# the one with made-up devices (crates/deskweave-ui/examples/look.rs). Its limit for the size also finds the 3 MB
-# of word lists, if an update brings them back (vendor/icu_segmenter_data/README.md).
+# the one with made-up devices (crates/deskweave-ui/examples/look.rs). Its limit for the size also finds what
+# an update can bring back: 3 MB of word lists, and 0.9 MB that read pictures (the two README.md in vendor/).
 KIND="${2:-}"
 if [[ $# -lt 1 || $# -gt 2 || ! "${KIND:-minimal}" =~ ^(minimal|window)$ ]]; then
   echo "Usage: $0 <target-dir> [minimal|window]" >&2
@@ -200,8 +200,9 @@ if [[ "$OS" == "Linux" && "$KIND" != "minimal" ]]; then
 fi
 
 if [[ "$KIND" == "window" ]]; then
-  # Measured: 5.95 MB on a Mac, 9.6 MB on Linux.
-  case "$OS" in Darwin) max=6553600 ;; *) max=9961472 ;; esac
+  # Measured: 5.42 MB on a Mac, 9.01 MB on Linux. With what reads pictures for Slint it would be 0.9 MB more
+  # (vendor/i-slint-backend-winit/README.md).
+  case "$OS" in Darwin) max=5505024 ;; *) max=9113600 ;; esac
   check "Window: file size" "$(wc -c < "$WINDOW_BIN" | tr -d '[:space:]')" "<=" "$max" bytes
   start idle
   wait_for "daemon 'idle'" ready idle
@@ -221,10 +222,10 @@ if [[ "$KIND" == "window" ]]; then
     sleep 23
     for _ in $(seq 10); do
       look || true
-      if (( ${bytes:-0} <= 18432 * 1024 )); then break; fi
+      if (( ${bytes:-0} <= 17408 * 1024 )); then break; fi
       sleep 1
     done
-    check "Window: memory (footprint)" "$((${bytes:-0} / 1024))" "<=" 18432 KiB
+    check "Window: memory (footprint)" "$((${bytes:-0} / 1024))" "<=" 17408 KiB
     if (( ${bytes:-0} < 10485760 )); then echo "error: the window is gone" >&2; exit 1; fi
     report
   fi
@@ -250,7 +251,7 @@ if [[ "$KIND" == "window" ]]; then
   check "Window: CPU time to start" "$(read_cpu_ms "$pid")" "<=" 200 ms
   # 10 s after it was opened it says once that it has found nothing. Only then it rests, with that line in its memory.
   sleep 10
-  check "Window: memory (PSS)" "$(awk '$1 == "Pss:" {print $2}' "/proc/${pid}/smaps_rollup")" "<=" 16384 KiB
+  check "Window: memory (PSS)" "$(awk '$1 == "Pss:" {print $2}' "/proc/${pid}/smaps_rollup")" "<=" 15360 KiB
   before="$(read_cpu_ms "$pid")"
   woken="$(wakeups "$pid")"
   sleep 10

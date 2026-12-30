@@ -20,8 +20,8 @@ Three downloads. Their names are the same in every release, so a link to the new
 
 | File | For | Size |
 |---|---|---|
-| `deskweave-linux-x86_64.deb` | Ubuntu 22.04 and newer, Debian 12 and newer, and what builds on them | 4.8 MB (measured) |
-| `deskweave-linux-x86_64.rpm` | Fedora; the same file works on openSUSE Leap 16 and Tumbleweed | 4.8 MB (measured) |
+| `deskweave-linux-x86_64.deb` | Ubuntu 22.04 and newer, Debian 12 and newer, and what builds on them | 4.4 MB (measured) |
+| `deskweave-linux-x86_64.rpm` | Fedora; the same file works on openSUSE Leap 16 and Tumbleweed | 4.4 MB (measured) |
 | `deskweave-mac-universal.dmg` | macOS 13 and newer, Intel and Apple silicon in one file | 7.9 MB (measured) |
 
 | | Linux | Mac |
@@ -242,8 +242,8 @@ that belongs to the owner of the computer. The window already names the firewall
 
 | | Now | Limit, checked in the workflow |
 |---|---|---|
-| `.deb`, `.rpm` | 4.8 MB each | 5.5 MB each, checked in `package-linux.sh` |
-| `.dmg` for both kinds of Mac | 7.9 MB (for Intel only: 3.8 MB) | 4.56 MB for each kind of processor, so 9.12 MB; checked in `mac-app.sh` |
+| `.deb`, `.rpm` | 4.4 MB each | 4.5 MB each, checked in `package-linux.sh` |
+| `.dmg` for both kinds of Mac | 7.93 MB (8.37 MB in 0.3.1); for Intel only: 3.86 MB | 4.02 MB for each kind of processor, so 8.04 MB; checked in `mac-app.sh` |
 | On the disk | Linux 16.1 MB, Mac about 18 MB | by the limits of `budget.sh` for each program |
 
 ## Tests
