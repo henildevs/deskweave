@@ -17,7 +17,9 @@ use std::time::{Duration, Instant};
 use log::{debug, error, warn};
 use tokio::sync::{Notify, oneshot};
 use tokio::time::timeout;
-use windows_sys::Win32::Foundation::{ERROR_INVALID_HOOK_HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{
+    ERROR_INVALID_HOOK_HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
@@ -28,12 +30,12 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::Input::{MOUSE_MOVE_ABSOLUTE, RAWINPUT, RIM_TYPEMOUSE};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, CreateWindowExW, DestroyWindow, HC_ACTION, HHOOK, HOOKPROC, HWND_TOPMOST,
-    KBDLLHOOKSTRUCT, KillTimer, LWA_ALPHA, MSLLHOOKSTRUCT, PostMessageW, SM_CXSCREEN, SM_CYSCREEN,
-    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SetCursorPos, SetLayeredWindowAttributes,
-    SetTimer, SetWindowPos, SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx, WH_KEYBOARD_LL,
-    WH_MOUSE_LL, WM_APP, WM_TIMER, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    CallNextHookEx, CreateWindowExW, DestroyWindow, GetClipCursor, HC_ACTION, HHOOK, HOOKPROC,
+    HWND_TOPMOST, KBDLLHOOKSTRUCT, KillTimer, LWA_ALPHA, MSLLHOOKSTRUCT, PostMessageW, SM_CXSCREEN,
+    SM_CYSCREEN, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SetCursorPos,
+    SetLayeredWindowAttributes, SetTimer, SetWindowPos, SetWindowsHookExW, ShowWindow,
+    UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_TIMER, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use super::capture::{Captured, Watch};
@@ -634,16 +636,15 @@ impl Here {
 
     /// Without its hook the mouse has moved the pointer, or the screens are others now.
     fn keep_in_the_middle(&self) {
-        let was = pointer();
-        if was != Some(middle()) {
-            put_pointer(middle());
+        let (was, to) = (pointer(), resting_place());
+        if was != Some(to) {
+            put_pointer(to);
+            if let Some(was) = was {
+                self.shared.core().moved(was, to, ticks());
+            }
         }
-        let at = pointer();
-        if at != was {
-            // The step that waits for us now began at the place before.
-            self.shared.core().moved(ticks());
-        }
-        let (x, y) = at.unwrap_or_default();
+        // Not where Windows says it is: for a moment that may still be the place before.
+        let (x, y) = to;
         // SAFETY: the window belongs to this thread.
         unsafe {
             let how = SWP_NOSIZE | SWP_NOACTIVATE;
@@ -748,6 +749,19 @@ fn middle() -> (i32, i32) {
     (metric(SM_CXSCREEN) / 2, metric(SM_CYSCREEN) / 2)
 }
 
+/// The middle, or what is nearest to it in the box that another program, such as a game, has put around the pointer.
+fn resting_place() -> (i32, i32) {
+    let ((x, y), mut of) = (middle(), RECT::default());
+    // SAFETY: the place is ours to write.
+    match unsafe { GetClipCursor(&raw mut of) } {
+        0 => (x, y),
+        _ => (
+            x.min(of.right - 1).max(of.left),
+            y.min(of.bottom - 1).max(of.top),
+        ),
+    }
+}
+
 /// Windows has made the steps so much larger: the pointer stands on that screen.
 pub fn scale() -> f64 {
     match super::windows::knows_scales() {
@@ -840,6 +854,7 @@ unsafe extern "system" fn on_mouse(code: i32, message: WPARAM, event: LPARAM) ->
             message: message as u32,
             data: event.mouseData,
             step: step.unwrap_or_default(),
+            to,
             time: event.time,
         };
         if !passes(Input::Mouse(mouse), event.dwExtraInfo) {
@@ -852,7 +867,7 @@ unsafe extern "system" fn on_mouse(code: i32, message: WPARAM, event: LPARAM) ->
 
 #[cfg(test)]
 mod tests {
-    use windows_sys::Win32::Foundation::{GENERIC_ALL, RECT};
+    use windows_sys::Win32::Foundation::GENERIC_ALL;
     use windows_sys::Win32::System::StationsAndDesktops::{
         CloseDesktop, CreateDesktopW, DESKTOP_SWITCHDESKTOP, OpenInputDesktop, SwitchDesktop,
     };
@@ -860,7 +875,7 @@ mod tests {
         INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_MOVE,
         MOUSEINPUT, SendInput, VK_F24,
     };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, PBT_APMSUSPEND};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ClipCursor, GetWindowRect, PBT_APMSUSPEND};
 
     use super::*;
 
@@ -1100,25 +1115,63 @@ mod tests {
         let old = ticks();
         here.keep_in_the_middle();
         assert_eq!(pointer(), Some(middle()));
-        let mut at = RECT::default();
-        // SAFETY: the window is there, and the place is ours to write.
-        assert_ne!(
-            unsafe { GetWindowRect(here.shade.get() as HWND, &raw mut at) },
-            0
-        );
-        let (x, y) = middle();
-        assert!((at.left..at.right).contains(&x) && (at.top..at.bottom).contains(&y));
+        let is_under_it = |(x, y): (i32, i32)| {
+            let mut at = RECT::default();
+            // SAFETY: the window is there, and the place is ours to write.
+            let is_there = unsafe { GetWindowRect(here.shade.get() as HWND, &raw mut at) };
+            assert_ne!(is_there, 0);
+            (at.left..at.right).contains(&x) && (at.top..at.bottom).contains(&y)
+        };
+        assert!(is_under_it(middle()));
         // A step from before began at the old place.
-        for (time, is_told) in [(old, false), (old.wrapping_add(5000), true)] {
+        for (time, told) in [(old, (5.0, 3.0)), (old.wrapping_add(5000), (500.0, 300.0))] {
             let step = Mouse {
                 message: MOVED,
                 step: (500, 300),
+                to: (25, 23),
                 time,
                 ..Mouse::default()
             };
             let mut core = shared.core();
             core.event(Input::Mouse(step), 0, Instant::now());
-            assert_eq!(core.pop().is_some(), is_told);
+            let (dx, dy) = told;
+            assert_eq!(core.pop(), Some(Captured::Motion { dx, dy }));
+        }
+        // Windows may say another place than the one we chose. The window goes to ours.
+        let is_over = Arc::new(AtomicBool::new(false));
+        let ends = Arc::clone(&is_over);
+        let other = std::thread::spawn(move || {
+            while !ends.load(SeqCst) {
+                put_pointer((20, 20));
+            }
+        });
+        let is_right = (0..200).all(|_| {
+            here.keep_in_the_middle();
+            is_under_it(middle())
+        });
+        is_over.store(true, SeqCst);
+        other.join().expect("it only moves the pointer");
+        assert!(is_right);
+        // The nearest place in a box, on each side of the middle.
+        let (x, y) = middle();
+        for (left, top, right, bottom, place) in [
+            (10, 10, 50, 60, (49, 59)),
+            (x + 20, y + 30, x + 90, y + 90, (x + 20, y + 30)),
+            (0, y + 30, 2 * x, y + 90, (x, y + 30)),
+        ] {
+            let of = RECT {
+                left,
+                top,
+                right,
+                bottom,
+            };
+            // SAFETY: the box lives as long as the call.
+            unsafe { ClipCursor(&raw const of) };
+            here.keep_in_the_middle();
+            let is_there = is_under_it(place) && resting_place() == place;
+            // SAFETY: nothing means no box.
+            unsafe { ClipCursor(null()) };
+            assert!(is_there, "{place:?}");
         }
     }
 

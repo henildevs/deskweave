@@ -163,6 +163,112 @@ fn a_very_fast_mouse_loses_no_step() {
     assert_eq!(daemon.stop().code(), Some(0));
 }
 
+/// The service puts it back within 500 ms. Here the pointer is moved between two steps, and then each step and each click
+/// counts once. [`another_process_that_moves_the_pointer`] is harder.
+#[test]
+fn another_program_that_moves_the_pointer_costs_no_step() {
+    let Some(_guard) = on_windows("windows_home_moved") else {
+        return;
+    };
+    let mut daemon = start();
+    let _plain = Plain::new();
+    let there = There::new(&daemon);
+    let middle = (size().0 / 2, size().1 / 2);
+    there.enter();
+    // Before, 9 of 10 rounds were wrong.
+    for round in 0..15 {
+        let before = there.stands_at();
+        put_pointer(size().0 - 10, size().1 / 4);
+        let (since, mut count) = (Instant::now(), 0);
+        while since.elapsed() < ms(700) {
+            steps(1, 1, 0);
+            if count % 10 == 0 {
+                click_here(MOUSEEVENTF_LEFTDOWN, 0);
+                click_here(MOUSEEVENTF_LEFTUP, 0);
+            }
+            count += 1;
+            sleep(ms(1));
+        }
+        there.goes(before, (f64::from(count), 0.0));
+        let clicks = there.takes();
+        let is_right =
+            |(at, event): (usize, &String)| *event == ["button 272 down", "button 272 up"][at % 2];
+        println!("{round}: {count} steps, {} clicks", clicks.len() / 2);
+        assert_eq!(clicks.len(), 2 * (count as usize).div_ceil(10));
+        assert!(clicks.iter().enumerate().all(is_right));
+        assert_eq!(pointer(), middle, "it was put back");
+    }
+    there.gives_back(0.5);
+    is_free();
+    assert_eq!(daemon.stop().code(), Some(0));
+}
+
+/// Set for the program that moves the pointer.
+const MOVES: &str = "DESKWEAVE_TEST_MOVES";
+
+/// Where it puts the pointer.
+fn far_place() -> (i32, i32) {
+    (size().0 * 7 / 8, size().1 / 4)
+}
+
+/// Not a test: with [`MOVES`] this is the other program of the next one.
+#[test]
+fn moves_the_pointer() {
+    while std::env::var_os(MOVES).is_some() {
+        put_pointer(far_place().0, far_place().1);
+        sleep(ms(900));
+    }
+}
+
+/// Only another process shows it: Windows then counts the next step from the old place, and already tells the new one.
+#[test]
+fn another_process_that_moves_the_pointer() {
+    let Some(_guard) = on_windows("windows_home_process") else {
+        return;
+    };
+    let mut daemon = start();
+    let _plain = Plain::new();
+    let there = There::new(&daemon);
+    there.enter();
+    let before = there.stands_at();
+    let mut other = Command::new(std::env::current_exe().expect("this program"))
+        .args(["--exact", "by_windows::drives::home::moves_the_pointer"])
+        .env(MOVES, "1")
+        // Its lines would get between those of the tests, which CI counts.
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("start");
+    let (since, mut count, mut moved) = (Instant::now(), 0, 0);
+    let mut was_far = false;
+    while since.elapsed() < ms(18_000) {
+        steps(1, 1, 0);
+        count += 1;
+        let is_far = pointer() == far_place();
+        moved += i32::from(is_far && !was_far);
+        was_far = is_far;
+        sleep(ms(1));
+    }
+    other.kill().expect("it runs");
+    other.wait().expect("it ends");
+    let now = there.stands_at();
+    let wrong = (now.0 - before.0 - f64::from(count), now.1 - before.1);
+    println!("moved {moved} times, {count} steps, wrong by {wrong:?}");
+    assert!(moved >= 10, "moved {moved} times");
+    // What stays: Windows may count from the new place and tell nobody of it yet. Then the pointer over there goes as far as
+    // this one was moved. Seen in 0 to 11 of 100 moves, most when the computer is busy. Nothing else may be wrong.
+    let far = (far_place().0 - size().0 / 2, far_place().1 - size().1 / 2);
+    let times = (wrong.0 / f64::from(far.0)).round();
+    assert_eq!(wrong, (times * f64::from(far.0), times * f64::from(far.1)));
+    assert!(
+        (0.0..=f64::from(moved) / 2.0).contains(&times),
+        "{times} times"
+    );
+    sleep(ms(600));
+    there.gives_back(0.5);
+    is_free();
+    assert_eq!(daemon.stop().code(), Some(0));
+}
+
 /// They tell places here, which mean nothing over there.
 #[test]
 fn fingers_and_mice_that_tell_places() {
