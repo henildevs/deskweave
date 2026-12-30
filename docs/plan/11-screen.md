@@ -323,6 +323,8 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
   0.15 s, and then the capture begins again without a new question. What is still locked after 2 s ends. Without a dark display a lock counts after 0.3 s. Nobody can begin in the dark.
 - Two things follow from that. A Mac that is locked in the dark keeps the session, without a picture, until it is light. And who unlocks it within these 2 s, with a finger or a watch, goes on being seen without a new
   question: the person is there, and the sign of macOS stands in the menu bar.
+- **On a Mac one start of a capture in some thousand goes wrong** (13 of 54,993 on macOS 26, Intel). macOS says from the beginning on that nothing has changed, and makes the first picture only after 14 to 17 s, or not within 23 s. After 5 s
+  without a first picture Weave begins again, which takes 0.1 s, but only once: a Mac that is only slow has to get there, too. Without any picture the service ends it after 15 s.
 - macOS tells the end of its own program for this only to the main thread of ours, and only while that listens. So the session has a thread of its own there.
 - To try on the first real Mac: whether each change comes when nothing moved for 10 s before it, as with slides. On the display of a rented Mac, a virtual one, macOS sometimes reported only every second change; on
   displays that a test makes it never missed one. The remedy would be a whole picture each second while nothing comes. It is not built, as it would cost every Mac power: it is needed only if a real Mac misses a
