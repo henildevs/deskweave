@@ -17,7 +17,7 @@ use deskweave_core::screen_line::FromMedia;
 use deskweave_media::capture::Shape;
 use deskweave_media::look::{News, Say};
 use deskweave_media::message::{FromView, Pointer};
-use deskweave_media::show::{Begin, New, Source};
+use deskweave_media::show::{Begin, New, Ready, Source};
 use deskweave_media::tiles::{Decoder, Frame, Picture, Rect};
 use deskweave_media::{End, View, run};
 
@@ -39,7 +39,7 @@ const ENDED: u64 = 1024 * 1024;
 const ASKS: Duration = Duration::from_millis(1500);
 
 pub fn main() {
-    run(open, view);
+    run(|_, _| Ready::later(open), view);
 }
 
 fn open(begin: Begin) -> Result<Box<dyn Source>, End> {

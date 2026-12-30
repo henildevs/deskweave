@@ -101,7 +101,7 @@ RULES = [
     # What all of them share.
     (r"crates/deskweave-media/src/capture/memory\.rs$", {"lint", "linux-tests", "minimal", "x11-lockers", "gnome", "gnome-newest", "sway-newest"}),
     (r"crates/deskweave-media/src/capture\.rs$", {"lint", "linux-tests", "features", "minimal", "mac-media", "windows", "x11-lockers", "gnome", "gnome-newest", "sway-newest"}),
-    (r"crates/deskweave-media/examples/look\.rs$", {"lint", "linux-tests", "gnome", "gnome-newest"}),
+    (r"crates/deskweave-media/examples/capture\.rs$", {"lint", "linux-tests", "gnome", "gnome-newest"}),
     # `windows` looks at their format, too.
     (r"crates/deskweave-media/src/capture/windows", {"windows"}),
     (r"crates/deskweave-media/src/capture/macos", {"lint", "features", "mac-media"}),
@@ -235,7 +235,7 @@ def self_test():
         "crates/deskweave-core/src/portal.rs": on_linux | {"app", "gnome", "gnome-newest"},
         "crates/deskweave-media/src/capture.rs": {"lint", "linux-tests", "features", "minimal", "mac-media", "windows", "x11-lockers", "gnome", "gnome-newest", "sway-newest"},
         "crates/deskweave-media/src/capture/memory.rs": {"lint", "linux-tests", "minimal", "x11-lockers", "gnome", "gnome-newest", "sway-newest"},
-        "crates/deskweave-media/examples/look.rs": {"lint", "linux-tests", "gnome", "gnome-newest"},
+        "crates/deskweave-media/examples/capture.rs": {"lint", "linux-tests", "gnome", "gnome-newest"},
         "crates/deskweave/tests/fixtures/tiny.png": daemon,  # the desktop and interop scripts use it
         "crates/deskweave/src/daemon.rs": SERVICE - {"mac-image", "gnome"}, "crates/deskweave/src/login.rs": SERVICE, "crates/deskweave/src/bin/macos.rs": SERVICE,
         "crates/deskweave-media/src/capture/x11/tests.rs": {"lint", "linux-tests", "minimal", "x11-lockers"},

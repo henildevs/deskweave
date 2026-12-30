@@ -19,15 +19,18 @@ pub mod tiles;
 mod view;
 mod way;
 
+use std::pin::pin;
 use std::thread;
 
 use deskweave_core::screen_line::{FromMedia, ToMedia, Words, base64};
 
+#[cfg(target_os = "linux")]
+pub use capture::portal::ask::asks;
 pub use end::End;
 use keys::Mine;
 pub use line::Mouth;
 use look::{News, Say};
-pub use screen::open;
+pub use screen::prepare;
 pub use view::view;
 
 /// What the view needs, and the way to the network.
@@ -52,8 +55,8 @@ impl View {
     }
 }
 
-/// `open` is what takes the pictures, `view` what shows them.
-pub fn run(open: show::Open, view: fn(View)) {
+/// `prepare` gives what takes the pictures, `view` what shows them.
+pub fn run(prepare: show::Prepare, view: fn(View)) {
     process::protect();
     // Without a line nobody started us as they should.
     let Ok((mut ears, mouth)) = line::open() else {
@@ -70,8 +73,7 @@ pub fn run(open: show::Open, view: fn(View)) {
         let mine = Mine::new().map_err(|_| End::Broken)?;
         Ok((first, socket, mine))
     };
-    let begun = begin().and_then(|all| process::fence(true).map(|()| all));
-    let (first, socket, mine) = match begun {
+    let (first, socket, mine) = match begin() {
         Ok(all) => all,
         Err(end) => return mouth.say_end(end),
     };
@@ -88,6 +90,10 @@ pub fn run(open: show::Open, view: fn(View)) {
             ..
         } => (name, colour, scale, dark, words),
         ToMedia::Show { always, token, .. } => {
+            let show::Ready { is_all_open, open } = prepare(always, token.as_deref());
+            if let Err(end) = process::fence(!is_all_open) {
+                return mouth.say_end(end);
+            }
             let open = move |ends, says| {
                 let source = open(show::Begin {
                     always,
@@ -95,7 +101,9 @@ pub fn run(open: show::Open, view: fn(View)) {
                     ends,
                     says,
                 })?;
-                process::fence(false)?;
+                if !is_all_open {
+                    process::fence(false)?;
+                }
                 Ok(source)
             };
             return beside_main(move || {
@@ -104,6 +112,9 @@ pub fn run(open: show::Open, view: fn(View)) {
         }
         ToMedia::Peer { .. } | ToMedia::Stop => return mouth.say_end(End::Broken),
     };
+    if let Err(end) = process::fence(true) {
+        return mouth.say_end(end);
+    }
     // The service has not looked at them.
     let Ok(words) = serde_json::from_value::<Words>(words) else {
         return mouth.say_end(End::NoView);
@@ -147,8 +158,7 @@ fn beside_main(session: impl FnOnce() + Send + 'static) {
 
 /// Everything of the network in this thread.
 fn block_on(session: impl Future<Output = End>) -> End {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build();
-    runtime.map_or(End::Broken, |runtime| runtime.block_on(session))
+    let mut end = End::Broken;
+    let _ = process::block_on(pin!(async { end = session.await }));
+    end
 }

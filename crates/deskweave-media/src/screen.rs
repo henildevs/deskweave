@@ -3,36 +3,42 @@
 //! The real screen as what takes the pictures.
 
 use crate::End;
-use crate::show::{Begin, Source};
+use crate::show::{Begin, Ready, Source};
+
+/// GNOME and KDE ask, and all for that is there before the call.
+#[cfg(target_os = "linux")]
+pub fn prepare(always: bool, token: Option<&str>) -> Ready {
+    if !Screen::has_to_ask() {
+        return Ready::later(open);
+    }
+    let prepared = Prepared::new(always, token);
+    Ready {
+        is_all_open: true,
+        open: Box::new(|begin| {
+            real(prepared.and_then(|all| all.open(teller(begin)).map(Screen::Portal)))
+        }),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn prepare(_: bool, _: Option<&str>) -> Ready {
+    Ready::later(open)
+}
 
 #[cfg(target_os = "linux")]
-pub fn open(begin: Begin) -> Result<Box<dyn Source>, End> {
-    let Begin {
-        always,
-        token,
-        ends,
-        says,
-    } = begin;
-    let ask = Ask {
-        always,
-        token,
-        tell: Box::new(move |told| match told {
-            Told::Asks(asks) => says(FromMedia::Desktop { asks }),
-            Told::Token(token) => says(FromMedia::Token { token }),
-            // Whoever takes the pictures may wait for the view just now.
-            Told::Ended(end) => ends(over(end)),
-        }),
-    };
-    let screen = Screen::open(ask).map_err(|why| match why {
-        // A no to the desktop's question.
-        NotOpen::SaidNo => End::Permission,
-        NotOpen::Locked => End::Locked,
-        NotOpen::NotThere(why) => {
-            log(&why);
-            End::NothingToShow
-        }
-    })?;
-    Ok(Real::of(screen))
+fn open(_: Begin) -> Result<Box<dyn Source>, End> {
+    real(Screen::open_unasked().map_err(|NotThere(why)| why.into()))
+}
+
+/// To whom the news of the desktop goes.
+#[cfg(target_os = "linux")]
+fn teller(Begin { ends, says, .. }: Begin) -> Box<dyn FnMut(Told) + Send> {
+    Box::new(move |told| match told {
+        Told::Asks(asks) => says(FromMedia::Desktop { asks }),
+        Told::Token(token) => says(FromMedia::Token { token }),
+        // Whoever takes the pictures may wait for the view just now.
+        Told::Ended(end) => ends(over(end)),
+    })
 }
 
 /// A lock or a Stop in the sign of macOS ends it at once, also while nothing changes on the screen.
@@ -65,22 +71,28 @@ pub fn open(Begin { ends, .. }: Begin) -> Result<Box<dyn Source>, End> {
 pub fn open(Begin { ends, says, .. }: Begin) -> Result<Box<dyn Source>, End> {
     let ended = Box::new(move || ends(over(Over::Locked)));
     let steady = Box::new(move || says(deskweave_core::screen_line::FromMedia::Steady));
-    let screen = Screen::open(ended, steady).map_err(|why| match why {
+    real(Screen::open(ended, steady))
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn real(screen: Result<Screen, NotOpen>) -> Result<Box<dyn Source>, End> {
+    screen.map(Real::of).map_err(|why| match why {
         NotOpen::Locked => End::Locked,
+        // A no to the desktop's question.
         NotOpen::SaidNo => End::Permission,
         NotOpen::NotThere(why) => {
             log(&why);
             End::NothingToShow
         }
-    })?;
-    Ok(Real::of(screen))
+    })
 }
 
 #[cfg(target_os = "macos")]
 use crate::capture::{Ask, Told};
 #[cfg(target_os = "linux")]
 use {
-    crate::capture::{Ask, Told},
+    crate::capture::portal::Prepared,
+    crate::capture::{NotThere, Told},
     deskweave_core::screen_line::FromMedia,
     std::os::fd::{AsFd, AsRawFd},
 };
