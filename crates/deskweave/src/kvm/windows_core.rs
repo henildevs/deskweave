@@ -45,8 +45,9 @@ const ALT_GR_CTRL: u32 = MADE_UP | 0x1D;
 /// So long after the pointer was put back, in milliseconds, Windows may still give its old place. Seen in the trials: up to
 /// 35 ms, and the time of a step may be 16 ms old. The rest is room for a slow computer.
 const UNSURE: i32 = 80;
-/// Shorter steps, in pixels, are always as Windows says: hardly a hand makes longer ones. Else a quick hand between two
-/// places near each other would be wrong at each step of that time.
+/// Shorter steps, in pixels, are always as Windows says. Else a quick hand between two places near each other would be wrong
+/// at each step of that time. A hand makes longer ones only if it crosses a screen in about an eighth of a second. Towards
+/// the other place each of them then loses the distance of the two.
 const LONG: i64 = 128;
 
 const LEFT_CTRL: u16 = 29;
