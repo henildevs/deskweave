@@ -273,6 +273,8 @@ fn scene(old: Scene, new: walk::Scene) -> Scene {
         title: new.title.into(),
         text: new.text.into(),
         presses: filled(old.presses, new.presses),
+        shared: new.shared.into(),
+        signs: filled(old.signs, new.signs),
         waits: new.waits,
         number: new.number.into(),
         is_address: new.is_address,

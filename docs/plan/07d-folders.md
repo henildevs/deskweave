@@ -1,6 +1,6 @@
 # 07d: Sending a whole folder
 
-Revision 3, after two reviews. Built before 07c, which later sends dragged folders with it. It needs 07a, 07b and the
+Revision 3, after two reviews. **Built,** before 07c, which sends dragged folders with it. It needs 07a, 07b and the
 window (06).
 
 ## Goal
@@ -247,7 +247,7 @@ folder twice; a folder from the menu of the file manager.
 ## Left out, and why
 
 - **Merging into a folder that is there, or going on after a break.** Both need rules for files that differ. That
-  would be synchronising, not sending.
+  would be synchronising, not sending. (Going on after a break came with [22d](22-files-arrive.md), between two computers with Weave.)
 - **Compressing.** Photos and videos gain nothing, and it costs a dependency and processor time.
 - **Links as links.** They may point out of the folder; a link from somebody else is a way out of the receive folder.
 - **The execute bit.** Scripts in a project folder lose it, as every received file does.

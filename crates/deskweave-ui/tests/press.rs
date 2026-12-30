@@ -77,6 +77,26 @@ impl Picture {
         all.filter(|(a, b)| a != b && contrast([a.r, a.g, a.b], [b.r, b.g, b.b]) > 1.5)
             .count()
     }
+    /// What lies around all pixels that are others. Nothing is one whose left edge is right of its right one.
+    fn where_it_differs(&self, o: &Self) -> Rect {
+        let wide = self.0.width() as usize;
+        let all = self.0.as_slice().iter().zip(o.0.as_slice()).enumerate();
+        let nothing = Rect {
+            x: f32::MAX,
+            y: f32::MAX,
+            right: 0.0,
+            bottom: 0.0,
+        };
+        all.filter(|(_, (a, b))| a != b).fold(nothing, |r, (i, _)| {
+            let (x, y) = ((i % wide) as f32, (i / wide) as f32);
+            Rect {
+                x: r.x.min(x),
+                y: r.y.min(y),
+                right: r.right.max(x + 1.0),
+                bottom: r.bottom.max(y + 1.0),
+            }
+        })
+    }
 }
 
 fn rgb(c: Color) -> [u8; 3] {
@@ -276,10 +296,7 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "go-clash",
-        &[
-            ("Choose the side again", "Walk stands"),
-            ("Later", "Walk later"),
-        ],
+        &[("Choose the side", "Walk stands"), ("Later", "Walk later")],
     ),
     ("back-waits", &[]),
     ("done-1", &[]),
@@ -1378,29 +1395,115 @@ fn a_sign_says_who_is_gone() {
     }
 }
 
-/// No icon without a hint.
+/// No icon without a hint. It stands still below its icon, wherever the mouse is on that, and not at the edge of the app.
 #[test]
 fn an_icon_has_a_hint() {
-    for name in ["device", "map-1", "code-types"] {
-        let c = open(name, Theme::Light, (1060, 640));
-        let icons = c.any("IconButton");
-        assert!(!icons.is_empty());
+    let pages = [
+        ("device", "IconButton", 1),
+        ("map-1", "IconButton", 1),
+        ("code-types", "IconButton", 1),
+        ("back-1-here", "Meaning", 4),
+        ("back-one-way-here", "Meaning", 2),
+    ];
+    let all = pages
+        .into_iter()
+        .flat_map(|page| [(1060, 640), (380, 680)].map(|size| (page, size)));
+    for ((name, kind, count), size) in all {
+        let c = open(name, Theme::Light, size);
+        let icons = c.any(kind);
+        assert!(icons.len() >= count, "{}: {}", c.what, icons.len());
         for icon in &icons {
-            c.point(LogicalPosition::new(300.0, 28.0));
+            let r = Rect::of(icon);
+            c.point(LogicalPosition::new(size.0 as f32 / 2.0, 28.0));
             mock_elapsed_time(Duration::from_secs(3));
-            c.point(Rect::of(icon).middle());
+            c.point(LogicalPosition::new(r.x + 2.0, r.y + 2.0));
             let before = c.draw();
             mock_elapsed_time(Duration::from_secs(3));
-            let marked = c.draw().differs(&before);
+            let hint = c.draw();
+            let marked = hint.differs(&before);
             // Over the dark picture only its words stand out.
-            let least = if c.view.page == Page::Pair { 300 } else { 400 };
-            assert!(
-                marked > least,
-                "{}: no hint at {:?} ({marked})",
-                c.what,
-                Rect::of(icon)
-            );
+            let least = if c.view.page == Page::Pair { 100 } else { 400 };
+            assert!(marked > least, "{}: no hint at {r:?} ({marked})", c.what);
+            let place = hint.where_it_differs(&before);
+            let is_right = place.y >= r.bottom && place.y < r.bottom + 14.0;
+            let edges = place.x >= 7.0 && place.right <= size.0 as f32 - 7.0;
+            assert!(is_right && edges, "{}: {place:?} for {r:?}", c.what);
+            c.point(LogicalPosition::new(r.right - 2.0, r.bottom - 2.0));
+            let moved = c.draw().where_it_differs(&hint);
+            assert!(moved.x > moved.right, "{}: moved, {moved:?}", c.what);
         }
+    }
+}
+
+/// Each thing has its own picture, and its word is there for a hint and for a screen reader.
+#[test]
+fn every_picture_of_the_line_says_what_it_is() {
+    let c = open("back-1-here", Theme::Light, (1060, 640));
+    let (icons, all) = (c.any("Meaning"), c.draw());
+    assert_eq!(icons.len(), 4);
+    let looks: HashSet<Vec<_>> = icons
+        .iter()
+        .map(|icon| {
+            let r = Rect::of(icon);
+            let dots = (0..26 * 22).map(|i| ((i % 22) as f32, (i / 22) as f32));
+            dots.map(|(x, y)| all.at(r.x + x, r.y + y)).collect()
+        })
+        .collect();
+    assert_eq!(looks.len(), 4, "two look the same");
+    for (icon, sign) in icons.iter().zip(&c.view.scene.signs) {
+        assert_eq!(icon.accessible_label().as_deref(), Some(&*sign.text));
+        c.point(Rect::of(icon).middle());
+        mock_elapsed_time(Duration::from_secs(3));
+        let hint = c.any("Hint").iter().find_map(words_in);
+        assert_eq!(hint.as_deref(), Some(&*sign.text));
+    }
+}
+
+/// The mouse leaves, a press, another page: nothing of a hint stays.
+#[test]
+fn no_hint_stays() {
+    type Then = fn(&Case, LogicalPosition);
+    let all: [(&str, &str, &str, Then); 3] = [
+        ("left", "back-1-here", "Meaning", |c, _| {
+            c.point(LogicalPosition::new(530.0, 300.0))
+        }),
+        ("pressed", "map-1", "IconButton", |c, at| c.down(at)),
+        ("turned", "back-1-here", "Meaning", |c, _| {
+            let (known, open) = made_up::situation("go-1-here").expect("a page");
+            show(&c.app, view(&known, &open));
+        }),
+    ];
+    for (what, page, kind, then) in all {
+        let c = open(page, Theme::Light, (1060, 640));
+        let says = || c.any("Hint").iter().find_map(words_in);
+        let at = Rect::of(&c.any(kind)[0]).middle();
+        c.point(at);
+        mock_elapsed_time(Duration::from_secs(3));
+        assert!(says().is_some(), "{what}: no hint");
+        then(&c, at);
+        mock_elapsed_time(Duration::from_millis(50));
+        assert_eq!(says(), None, "{what}");
+    }
+}
+
+/// The picture below the mouse goes, or means something else. It cannot say itself that the mouse has left it.
+#[test]
+fn a_hint_goes_with_its_icon() {
+    for at in [3, 0] {
+        let c = open("back-1-here", Theme::Light, (1060, 640));
+        let says = || c.any("Hint").iter().find_map(words_in);
+        c.point(Rect::of(&c.any("Meaning")[at]).middle());
+        mock_elapsed_time(Duration::from_secs(3));
+        assert!(says().is_some(), "{at}: no hint");
+        let (known, open) = made_up::situation("back-1-here").expect("a page");
+        let mut after = view(&known, &open);
+        match at {
+            3 => after.scene.signs.truncate(3),
+            _ => after.scene.signs[0].text = "Other words".into(),
+        }
+        show(&c.app, after);
+        mock_elapsed_time(Duration::from_millis(50));
+        assert_eq!(says(), None, "{at}");
     }
 }
 

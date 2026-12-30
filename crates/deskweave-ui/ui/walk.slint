@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Connecting: a dark picture on top, in which the ribbons of the computers come closer, and one thing to do below it.
-import { Look, Ink, Tone, Place, Act, Do, Say, Scene, Loom, Tie, Tile } from "tokens.slint";
-import { Words, Icon, Icons, IconButton, Button, Pressable } from "parts.slint";
+import { Look, Ink, Tone, Place, Act, Do, Say, Scene, Loom, Tie, Tile, Tip } from "tokens.slint";
+import { Words, Icon, Icons, IconButton, Button, Meaning, Pressable } from "parts.slint";
 
 // The picture is dark in both looks.
 global Dark {
@@ -336,8 +336,10 @@ export component Walk inherits Rectangle {
         d := Even { text: root.scene.title; font-size: parent.letters; line: parent.line; width: 0.63 * one.preferred-width; }
         e := Even { text: root.scene.title; font-size: parent.letters; line: parent.line; width: 0.7 * one.preferred-width; }
         text := Words {
+            // The line stands then where it stood before the arrows came.
+            property <bool> is-only-line: root.scene.text == "" && root.scene.shared != "";
             x: 0;
-            y: title.y + title.height + (below.beside ? 7px : 25px);
+            y: title.y + title.height + (below.beside || self.is-only-line ? 7px : 25px);
             width: parent.width;
             height: root.scene.text == "" ? 0px : self.preferred-height;
             text: root.scene.text;
@@ -346,9 +348,28 @@ export component Walk inherits Rectangle {
             line-height-factor: 26px / (self.font-metrics.ascent - self.font-metrics.descent);
             wrap: word-wrap;
         }
+        shared := FlexboxLayout {
+            // A picture that is gone cannot tell that the mouse has left it.
+            property <int> many: root.scene.signs.length;
+            changed many => { Tip.text = ""; }
+            visible: root.scene.shared != "";
+            x: 0;
+            y: text.y + text.height + (self.visible && text.height > 0px ? 7px : 0px);
+            width: parent.width;
+            height: self.visible ? self.preferred-height : 0px;
+            // So that the line of a long name still fits into a narrow app.
+            spacing: root.narrow ? 8px : 11px;
+            alignment: start;
+            Words { text: root.scene.shared; ink: Look.plain.second; font-size: 17px; font-weight: 500; }
+            HorizontalLayout {
+                alignment: start;
+                spacing: shared.spacing;
+                for sign in root.scene.signs: Meaning { icon: Icons.of(sign.word); text: sign.text; }
+            }
+        }
         below := Rectangle {
             property <bool> beside: root.scene.arrow < 0 || !root.narrow;
-            y: text.y + text.height + (beside ? 0px : root.scene.text == "" ? 4px : 28px);
+            y: shared.y + shared.height + (beside ? 0px : root.scene.text == "" && root.scene.shared == "" ? 4px : 28px);
             height: beside ? 0px : 42px;
         }
         if root.scene.arrow >= 0: Ways {

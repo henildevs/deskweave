@@ -1,8 +1,12 @@
 # 04a: Mouse and keyboard, receiving side and the wire
 
+> **Built.** Nothing of Lan Mouse is in Weave any more: 04c, [04f](04f-own-driven.md) and [04g](04g-own-capture-everywhere.md)
+> put our own code in its place (`virtual_input.rs`, `remote_desktop.rs`, `macos.rs`). The place where the pointer comes in counts
+> on Wayland and on a Mac, too. The switch is `deskweave allow <device> be-controlled` (05c).
+
 ## Goal
 
-Milestone 04 (one mouse and keyboard across computers) is split in three:
+Milestone 04 (one mouse and keyboard across computers) is split into 04a to 04g. The first three:
 - **04a (this plan):** the wire between computers and the **receiving** side: a paired computer
   sends pointer motion, buttons, keys and scrolling; this computer injects them. Release
   everything when a session ends or a link drops.

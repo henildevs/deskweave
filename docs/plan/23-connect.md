@@ -4,6 +4,8 @@ A person opens Weave on two computers, types one number of four digits, chooses 
 
 Phones have no page in the new walk. What the service can do with a phone stays as it is.
 
+All five parts are in `main` since 29 December 2026 (#278), and in no version yet.
+
 | Part | What | Where |
 |---|---|---|
 | 23a | the number | service: `number.rs` |
@@ -98,7 +100,7 @@ After the number both know that a person sits at both. For the next **10 minutes
 |---|---|
 | `deskweave.setup.take` | `turn`: number, the first is 1 |
 | `deskweave.setup.choice` | `things`: list, `way` |
-| `deskweave.setup.is` | `on`: list, `way`, `locked`: list, `cannot`: list, `asks`: `accessibility`, `controlled`, `controls`, or empty |
+| `deskweave.setup.is` | `on`: list, `way`, `locked`: list, `cannot`: list, `asks`: `accessibility`, `controlled`, `controls`, or empty; `refused`: boolean; `desktop`: `gnome`, `kde` or `other` |
 | `deskweave.setup.page` | `page`: `share`, `system`, `place`, `go`, `over`, `back`; from the one that asks, so that the other one shows the page that belongs to it |
 | `deskweave.setup.end` | `why`: `done`, `over`, `changed` |
 
@@ -141,6 +143,8 @@ Both ribbons are worked out from tables and one piece of 52 x 52 in grey, cut in
 - The words and the order are those of the design. What is not drawn yet uses the nearest page that is.
 - Trying it: after 15 seconds, only on the computer whose mouse should go over, it says what stands in the way if the service knows it, and else offers the side again, or later.
 - A name of 16 letters or more is "the other one" in a sentence, and ends in "..." on a picture.
+- What is shared is one line of small pictures, "Shared with ...:": mouse and keyboard as one, clipboard, files, and the eye only where "Always" was chosen for the screen. The word comes below a picture when the mouse is on it. Clipboard and files say "only to ..." there if they go one way. Mouse and eye never do: they always mean what the other one may do here. The line leaves out what the page says already, but never the eye: every other word for the screen means that it asks first.
+- If the two differ about the side, the page asks which side it is, and says what each of them has. Whoever presses "Choose the side", on either of the two, chooses for both from then on, and that side counts on both, also after an earlier choice and also if it stays the same. This is so while the two are being set up. No place is taken from a third computer: then the page comes again, and another side ends it. Such a side is forgotten where somebody had chosen, and moves nothing later.
 - What goes away: the pages for the code, for clocks and for the yes of the other computer, between two computers.
 
 ## Is it done?

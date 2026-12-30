@@ -1,5 +1,9 @@
 # 02: Identity, connection and pairing (KDE Connect protocol 8)
 
+> **Built.** Two computers with Weave pair with a number of four digits now, see [23](23-connect.md); the 8-character code is for
+> phones and other KDE Connect devices. Versions and limits are those of that time: today's stand in `Cargo.toml` and
+> `scripts/budget.sh`.
+
 ## Goal
 
 `deskweaved` gets its own device identity and talks the KDE Connect protocol, version 8:
@@ -270,7 +274,7 @@ socket bound to `0.0.0.0:0` with `SO_BROADCAST`.
 
 **Announcing.** Once the TCP listener is up, send one UDP announcement (our `tcpPort` is the
 real listening port) to every address in `DESKWEAVE_DISCOVERY_TARGETS`. Again on the `refresh`
-command. Never on a timer.
+command. Never on a timer. Since plan 21c, computers that got lost are called every few minutes (`missing.rs`).
 
 **Listening.** For each datagram (read up to 8192 bytes; ignore longer ones):
 1. Ignore it if the sender is loopback, unless test mode is on.
@@ -510,7 +514,7 @@ ends.
 
 ## CLI (`deskweave`)
 
-New commands. `<id>` is a full device ID; no name matching yet.
+New commands. `<id>` is a full device ID; later a name or the start of an ID does, too.
 
 | Command | Output on success |
 |---|---|

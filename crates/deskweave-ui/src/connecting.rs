@@ -506,10 +506,15 @@ impl Desk {
         let number = &self.all["devices"]["number"];
         let sees = answers::sight(&self.all["screen"]).filter(|_| step == Step::Seen);
         let other = |id: &str| answers::other(&self.all, id);
-        let (on, way) = match step {
+        let (mut on, way) = match step {
             Step::Back => self.shared(id),
             _ => self.wish(setup, step == Step::Share),
         };
+        let on_here = self.on_here(step, &on, way);
+        // The eye says more than that it may ask.
+        if step == Step::Back && way != Way::To && on_here.iter().any(|on| on.0 == "screen") {
+            on.retain(|thing| *thing != "screen");
+        }
         let place = answers::place(&self.all, id);
         let problem = known.device(id).and_then(|d| d.problem.as_ref());
         let problem = problem.filter(|_| step == Step::Go);
@@ -541,7 +546,7 @@ impl Desk {
             silent: going.silent.clone(),
             asks_here: setup["asks_here"] == true,
             waits: setup["waits"] == true && setup["ended"].is_null(),
-            on_here: self.on_here(step, &on, way),
+            on_here,
             on,
             way,
             locked: things(&setup["locked"]),
@@ -567,7 +572,7 @@ impl Desk {
     }
 
     /// What the other one may use here, and this page does not name: it says that `on` is shared this `way`.
-    fn on_here(&self, step: Step, on: &[&str], way: Way) -> Vec<&'static str> {
+    fn on_here(&self, step: Step, on: &[&str], way: Way) -> Vec<(&'static str, Way)> {
         let id = &self.going.other.id;
         let device = entry(&self.all, id);
         let is_set_up = matches!(
@@ -585,28 +590,40 @@ impl Desk {
         // What was chosen here needs no other word, whatever the other one makes of it.
         let mine = self.going.wish.as_ref();
         let mine = mine.filter(|_| self.its_setup()["asks_here"] == true);
-        let is_on_here = |thing: &&&str| {
+        let on_here = |thing: &&'static str| {
             // Only what lets the other one do something here: "from" is that it acts on this one.
-            let ways = match **thing {
+            let ways = match *thing {
+                // Without "Always" it asks each time.
+                "screen" if device["screenAlways"] != true => return None,
                 "control" | "screen" => &[Way::From][..],
                 _ => &[Way::To, Way::From],
             };
             let is_in = |things: &[&str], way: Way, by| {
-                things.contains(*thing) && [Way::Both, by].contains(&way)
+                things.contains(thing) && [Way::Both, by].contains(&way)
             };
             let is_named = |by| match (step, mine) {
-                (Step::Allow, _) if **thing == "control" => true,
+                // Every other word for it means that it asks first.
+                _ if *thing == "screen" => false,
+                (Step::Allow, _) if *thing == "control" => true,
                 (Step::Back, _) => is_in(on, way, by),
                 (Step::Share, Some(_)) => true,
                 (Step::Share, None) => self.its_setup()["asks_here"] == true && is_in(on, way, by),
                 (_, Some((things, way))) => is_in(things, *way, by),
                 _ => false,
             };
-            let mut ways = ways.iter();
-            ways.any(|by| answers::is_shared(device, thing, *by) && !is_named(*by))
+            let is_on = |by: &&Way| answers::is_shared(device, thing, **by);
+            let mut on = ways.iter().filter(is_on);
+            on.clone().any(|by| !is_named(*by)).then_some(())?;
+            // One of two ways is said, too.
+            let way = match (on.next(), on.next(), ways) {
+                (Some(way), None, [_, _]) => *way,
+                _ => Way::Both,
+            };
+            Some((*thing, way))
         };
-        let all = THINGS.iter().filter(|_| is_set_up);
-        all.filter(is_on_here).copied().collect()
+        let things = ["control", "clipboard", "files", "screen"];
+        let things = things.iter().filter(|_| is_set_up);
+        things.filter_map(on_here).collect()
     }
 
     /// What is shared in the end: `on` is what both agreed, and since then somebody may have changed it here.
@@ -860,7 +877,8 @@ impl Desk {
     }
 
     fn asks_side(&mut self) {
-        self.takes();
+        // Also if this one chooses already: if the two differ, the place here is told once more, and counts there.
+        self.setup(json!({ "do": "take" }));
         self.going.side = answers::place(&self.all, &self.going.other.id);
         (self.going.asks_side, self.going.has_chosen) = (true, true);
         self.open = Open::Pair(Step::Stands);
@@ -1021,6 +1039,12 @@ mod tests {
     }
     fn shown(desk: &Desk) -> deskweave_ui::walk::Scene {
         scene(&desk.known(), page_of(desk))
+    }
+    /// The line of what the other one may use here, with the words of its signs.
+    fn line(scene: &deskweave_ui::walk::Scene) -> String {
+        let signs: Vec<_> = scene.signs.iter().map(|it| it.text.as_str()).collect();
+        let line = format!("{} {}", scene.shared, signs.join(" + "));
+        line.replace(['\u{2068}', '\u{2069}'], "")
     }
     /// A press after the page could be read. The service takes it.
     fn press(desk: &mut Desk, of: &str) {
@@ -1756,23 +1780,20 @@ mod tests {
             }
             let desk = at(json!(null), json!([device]));
             assert!(page_of(&desk) == Step::Back);
-            shown(&desk).text
+            let scene = shown(&desk);
+            format!("{} {}", scene.text, line(&scene)).trim().to_owned()
         };
         let says = |text: &str| format!("Both share {text}.");
         assert_eq!(
             end(&all, "both", &[]),
             says("mouse, keyboard, clipboard and files")
         );
-        let here = |things: &str| format!("\u{2068}Laptop\u{2069} may use {things} here.");
+        let mouse = "Shared with Laptop: Mouse and keyboard";
         assert_eq!(
             end(&all, "both", &["kvm-receive"]),
             says("clipboard and files")
         );
-        let text = format!(
-            "{} {}",
-            says("clipboard and files"),
-            here("mouse and keyboard")
-        );
+        let text = format!("{} {mouse}", says("clipboard and files"));
         assert_eq!(end(&all, "both", &["kvm-send"]), text);
         assert_eq!(end(&json!(["clipboard", "files"]), "both", &[]), text);
         let rest = [
@@ -1782,9 +1803,9 @@ mod tests {
             "files-receive",
         ];
         let to = |off| end(&json!(["control"]), "to", &[&[off][..], &rest].concat());
-        assert!(!to("kvm-receive").contains("may use"));
-        assert!(to("").ends_with(&here("mouse and keyboard")));
-        assert_eq!(to("kvm-send"), here("mouse and keyboard"));
+        assert!(!to("kvm-receive").contains("Shared with"));
+        assert!(to("").ends_with(mouse));
+        assert_eq!(to("kvm-send"), mouse);
 
         // "Turn everything off" ends it, too.
         let mut device = set_up(
@@ -2042,24 +2063,32 @@ mod tests {
             (json!("none"), w::walk::go_over("Laptop")),
             // Free: it only has not followed yet.
             (json!("left"), w::walk::go_over("Laptop")),
-            (json!("right"), w::BOTH_DIFFER.into()),
+            (json!("right"), w::walk::which_side("Laptop")),
         ] {
             desk.all["kvm"]["told"] = json!({ "b": told });
             assert_eq!(shown(&desk).title, title, "{told}");
         }
         let text = |desk: &Desk| shown(desk).text.replace(['\u{2068}', '\u{2069}'], "");
-        assert!(text(&desk).starts_with("Laptop says it is on the right.\n"));
+        assert_eq!(text(&desk), "Laptop says it is on the right.");
         desk.all["kvm"]["neighbours"]["left"] = json!("b");
         for (edge, there) in [("right", "on the right"), ("top", "above")] {
             desk.all["kvm"]["told"] = json!({ "b": edge });
-            let both = format!("Laptop says it is {there}. Here it is on the left.\n");
-            assert!(text(&desk).starts_with(&both), "{edge}");
+            let both = format!("Here it is on the left. Laptop says it is {there}.");
+            assert_eq!(text(&desk), both);
         }
 
-        press(&mut desk, "stands");
-        assert_eq!(page_of(&desk), Step::Stands);
-        let take = json!(["setup", { "do": "take", "id": "b" }]);
-        assert_eq!(sent(&mut desk), [take]);
+        // Whoever chooses for both now: only that ends it if the side stays the same.
+        for mine in [false, true] {
+            desk.all["devices"]["devices"][1]["setup"]["asks_here"] = json!(mine);
+            desk.open = Open::Pair(Step::Go);
+            press(&mut desk, "stands");
+            assert_eq!(page_of(&desk), Step::Stands);
+            let take = json!(["setup", { "do": "take", "id": "b" }]);
+            assert_eq!(sent(&mut desk)[0], take, "{mine}");
+        }
+        desk.open = Open::Pair(Step::Go);
+        press(&mut desk, "later");
+        assert_eq!(page_of(&desk), Step::Back);
     }
 
     /// The other one has not answered yet, and says what was shared before.
@@ -2134,53 +2163,166 @@ mod tests {
     fn what_is_on_here_is_said_here() {
         let page = |mine: bool, page, on: &[&str], ended: Value| {
             let more = json!({ "asks_here": mine, "page": page, "on": on, "ended": ended });
-            let text = shown(&after_the_number(more)).text;
-            text.replace(['\u{2068}', '\u{2069}'], "")
+            let scene = shown(&after_the_number(more));
+            (scene.text.clone(), line(&scene))
         };
-        let here = "use mouse, keyboard, clipboard and files here, the screen after asking.";
-        let already = format!("Laptop may already {here}");
-        assert_eq!(page(false, "share", &[], json!(null)), already);
-        let place = page(false, "place", &[], json!(null));
-        assert!(
-            place.len() > already.len() && place.ends_with(&already),
-            "{place}"
+        let here = "Shared with Laptop: Mouse and keyboard + Clipboard + Files";
+        let there = w::walk::choose_there("Laptop");
+        assert_eq!(
+            page(false, "share", &[], json!(null)),
+            (there.clone(), here.into())
         );
+        assert_eq!(page(false, "place", &[], json!(null)).1, here);
         for ended in ["done", "changed"] {
+            // Not "Nothing is shared yet."
             let back = page(false, "back", &[], json!(ended));
-            assert_eq!(back, format!("Laptop may {here}"));
+            assert_eq!(back, (String::new(), here.into()));
         }
         // Where it is chosen here, or named already, it is not said twice.
-        assert!(!page(true, "share", &THINGS, json!(null)).contains(" may "));
-        assert!(!page(false, "back", &THINGS, json!("done")).contains(" may "));
-        assert_eq!(
-            page(true, "share", &["control"], json!(null)),
-            already.replace("mouse, keyboard, ", "")
-        );
+        assert_eq!(page(true, "share", &THINGS, json!(null)).1, " ");
+        assert_eq!(page(false, "back", &THINGS, json!("done")).1, " ");
+        let rest = here.replace("Mouse and keyboard + ", "");
+        assert_eq!(page(true, "share", &["control"], json!(null)).1, rest);
 
         // As soon as the switch is on, also while the other one says nothing new.
         let mut device = set_up(json!({ "asks_here": false, "page": "share" }));
-        for state in device["features"]
-            .as_object_mut()
-            .expect("a map")
-            .values_mut()
-        {
-            *state = json!("off");
-        }
+        let features = device["features"].as_object_mut().expect("a map");
+        features.values_mut().for_each(|it| *it = json!("off"));
         let mut desk = at(json!(null), json!([device]));
-        assert_eq!(shown(&desk).text, w::walk::choose_there("Laptop"));
-        for (id, says) in [
+        let mut is_said = String::new();
+        for (id, more) in [
             // This one may control the other: nothing that it could do here.
-            ("kvm-send", w::walk::choose_there("Laptop")),
-            ("screen-show", w::walk::choose_there("Laptop")),
-            ("screen-look", "\u{2068}Laptop\u{2069} may ask to see this screen.".into()),
-            (
-                "clipboard-receive",
-                "\u{2068}Laptop\u{2069} may already use the clipboard here, the screen after asking.".into(),
-            ),
+            ("kvm-send", ""),
+            ("screen-show", ""),
+            // It asks each time.
+            ("screen-look", ""),
+            ("clipboard-receive", "Clipboard, only to this computer"),
+            ("files-send", " + Files, only to Laptop"),
+            ("files-receive", " + Files"),
         ] {
+            is_said = is_said.replace(" + Files, only to Laptop", "") + more;
             desk.all["devices"]["devices"][0]["features"][id] = json!("on");
             desk.follow();
-            assert_eq!(shown(&desk).text, says);
+            let all = if is_said.is_empty() {
+                " "
+            } else {
+                "Shared with Laptop: "
+            };
+            assert_eq!(line(&shown(&desk)), format!("{all}{is_said}"), "{id}");
+            assert_eq!(shown(&desk).text, there);
+        }
+        desk.all["devices"]["devices"][0]["screenAlways"] = json!(true);
+        let all = format!("Shared with Laptop: {is_said} + Screen");
+        assert_eq!(line(&shown(&desk)), all);
+        desk.all["devices"]["devices"][0]["features"]["screen-look"] = json!("off");
+        assert!(!line(&shown(&desk)).contains("Screen"));
+    }
+
+    /// Every set of rights, on every page: the line has just these. The other one tells of none, or only of
+    /// the mouse while that is over there.
+    #[test]
+    fn the_line_says_what_is_on_and_nothing_else() {
+        let ids = [
+            "kvm-receive",
+            "clipboard-send",
+            "clipboard-receive",
+            "files-send",
+            "files-receive",
+            "screen-look",
+            "kvm-send",
+            "screen-show",
+        ];
+        let mut pages = Vec::new();
+        for page in ["share", "system", "place", "go", "over", "back"] {
+            for (mine, silent) in [(false, false), (true, false), (false, true)] {
+                let over: &[_] = if page == "over" { &["control"] } else { &[] };
+                let more = json!({ "asks_here": mine, "page": page, "on": over });
+                let mut desk = after_the_number(more);
+                if silent {
+                    desk.all["devices"]["devices"][0]["connected"] = json!(false);
+                    desk.going.silence = Instant::now().checked_sub(LINK_BACK * 2);
+                    desk.follow();
+                } else if page == "over" {
+                    desk.all["kvm"]["state"] = json!("driving");
+                    desk.all["kvm"]["device"] = json!("b");
+                    desk.follow();
+                }
+                pages.push(page_of(&desk));
+                for set in 0..512 {
+                    let is_on = |at: usize| set >> at & 1 == 1;
+                    let device = &mut desk.all["devices"]["devices"][0];
+                    for (at, id) in ids.iter().enumerate() {
+                        device["features"][*id] = json!(if is_on(at) { "on" } else { "off" });
+                    }
+                    device["screenAlways"] = json!(is_on(8));
+                    let two = |name: &str, there, here| match (is_on(there), is_on(here)) {
+                        (true, true) => name.to_owned(),
+                        (true, false) => format!("{name}, only to Laptop"),
+                        (false, true) => format!("{name}, only to this computer"),
+                        (false, false) => String::new(),
+                    };
+                    let one = |name: &str, is_on| if is_on { name.into() } else { String::new() };
+                    let mut signs = vec![
+                        one("Mouse and keyboard", is_on(0)),
+                        two("Clipboard", 1, 2),
+                        two("Files", 3, 4),
+                        one("Screen", is_on(5) && is_on(8)),
+                    ];
+                    signs.retain(|sign| !sign.is_empty());
+                    let who = if signs.is_empty() {
+                        ""
+                    } else {
+                        "Shared with Laptop:"
+                    };
+                    let line_is = format!("{who} {}", signs.join(" + "));
+                    assert_eq!(line(&shown(&desk)), line_is, "{page} {mine} {silent}");
+                }
+            }
+        }
+        for step in [
+            Step::Share,
+            Step::Stands,
+            Step::Go,
+            Step::Over,
+            Step::Back,
+            Step::Unheard,
+        ] {
+            assert!(pages.contains(&step), "{step:?}");
+        }
+    }
+
+    /// Who may look without asking is said on every page, whatever was chosen, here or there. Nothing else says so, and the
+    /// last page does not say less beside it.
+    #[test]
+    fn the_eye_says_that_nobody_asks() {
+        let ways = [None, Some(Way::Both), Some(Way::To), Some(Way::From)];
+        let words = |way| match way {
+            Way::Both => "both",
+            Way::To => "to",
+            Way::From => "from",
+        };
+        for page in ["share", "system", "place", "go", "over", "back"] {
+            for (told, wish) in ways.iter().flat_map(|told| ways.map(|wish| (*told, wish))) {
+                for (mine, is_on, always) in (0..8).map(|n| (n & 1 > 0, n & 2 > 0, n & 4 > 0)) {
+                    let on: &[_] = if told.is_some() { &THINGS } else { &[] };
+                    let way = told.unwrap_or(Way::Both);
+                    let more =
+                        json!({ "asks_here": mine, "page": page, "on": on, "way": words(way) });
+                    let mut desk = after_the_number(more);
+                    desk.going.wish = wish.map(|way| (THINGS.to_vec(), way));
+                    let device = &mut desk.all["devices"]["devices"][0];
+                    device["features"]["screen-look"] = json!(if is_on { "on" } else { "off" });
+                    device["screenAlways"] = json!(always);
+                    let scene = shown(&desk);
+                    let what = format!("{page} {told:?} {wish:?} {mine} {is_on} {always}");
+                    let is_there = scene.signs.iter().any(|sign| sign.text == "Screen");
+                    assert_eq!(is_there, is_on && always, "{what}");
+                    let is_less = page == "back" && way != Way::To && scene.text.contains("ask");
+                    assert!(!is_there || !is_less, "{what}: {}", scene.text);
+                    let is_apart = scene.ropes.iter().any(|rope| rope.reach < 100.0);
+                    assert!(page != "back" || !is_there || !is_apart, "{what}");
+                }
+            }
         }
     }
 
@@ -2191,13 +2333,19 @@ mod tests {
             true => one_more(&mut desk, more.clone()),
             false => says(&mut desk, json!(null), json!([set_up(more.clone())])),
         }
+        for device in desk.all["devices"]["devices"]
+            .as_array_mut()
+            .expect("a list")
+        {
+            device["screenAlways"] = json!(true);
+        }
         let (step, scene) = (page_of(&desk), shown(&desk));
         if step == Step::Open {
             // It has just asked to be the one that asks for the side.
             assert!(third && more["page"] == "place");
             return step;
         }
-        let text = format!("{} {}", scene.title, scene.text).to_lowercase();
+        let text = format!("{} {} {}", scene.title, scene.text, line(&scene)).to_lowercase();
         // "Only Laptop controls this one and may ask to see it."
         let is_rule = more["way"] == "from" && text.contains("controls");
         for (thing, words) in [
@@ -2271,18 +2419,15 @@ mod tests {
         sent(&mut desk);
         for page in ["place", "go"] {
             then(&mut desk, here(page, &THINGS));
-            assert!(!shown(&desk).text.contains(" may "), "{page}");
+            assert_eq!(shown(&desk).shared, "", "{page}");
         }
         let mut desk = after_the_number(here("share", &[]));
         press(&mut desk, "thing files");
         press(&mut desk, "share");
         sent(&mut desk);
         then(&mut desk, here("place", &["files"]));
-        let text = shown(&desk).text.replace("Both share files.", "");
-        assert!(
-            text.contains("clipboard") && !text.contains("files"),
-            "{text}"
-        );
+        let here = "Shared with Laptop: Mouse and keyboard + Clipboard";
+        assert_eq!(line(&shown(&desk)), here);
     }
 
     #[test]
