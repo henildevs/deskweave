@@ -36,12 +36,20 @@ const AWAKE_EVERY: Duration = Duration::from_secs(1);
 /// it for a moment, and the next event would take the motion back.
 const PLACED: Duration = Duration::from_millis(100);
 
+/// A Mac that stands still tells the place before it for longer, until it has counted our event. Not longer than this: an
+/// event may get lost.
+const LATE: Duration = Duration::from_secs(1);
+
+/// Pressed, let go, moved and dragged, with each button. The numbers are those of `CGEventType`.
+const OF_THE_MOUSE: [u32; 10] = [1, 2, 3, 4, 5, 6, 7, 25, 26, 27];
+
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     static kAXTrustedCheckOptionPrompt: CFStringRef;
     fn CGPreflightPostEventAccess() -> u8;
     fn AXIsProcessTrustedWithOptions(options: CFDictionaryRef) -> u8;
     fn CGEventSourceSetLocalEventsSuppressionInterval(source: *mut c_void, seconds: f64);
+    fn CGEventSourceCounterForEventType(state: i32, kind: u32) -> u32;
 }
 
 #[link(name = "IOKit", kind = "framework")]
@@ -181,11 +189,34 @@ pub(super) fn pointer(source: &CGEventSource) -> Option<(f64, f64)> {
     Some((event.location().x, event.location().y))
 }
 
+/// So many events of a mouse macOS has worked off, ours and those of the mouse here. To put the pointer somewhere, as a
+/// program does it, is none. It is only read, so it does not wait for a Mac that stands still.
+fn worked_off() -> u32 {
+    // SAFETY: takes two numbers and only answers.
+    let count = |&kind| unsafe { CGEventSourceCounterForEventType(1, kind) }; // 1: of the hardware, where ours go in, too
+    OF_THE_MOUSE.iter().map(count).fold(0, u32::wrapping_add)
+}
+
+/// Our last event of the mouse.
+struct Placed {
+    at: (f64, f64),
+    when: Instant,
+    /// `worked_off` once macOS is done with it.
+    count: u32,
+}
+
+impl Placed {
+    /// macOS still tells the place before it.
+    fn is_late(&self, worked_off: u32, now: Instant) -> bool {
+        now.saturating_duration_since(self.when) < LATE
+            && worked_off.wrapping_sub(self.count).cast_signed() < 0
+    }
+}
+
 pub struct MacosBackend {
     source: CGEventSource,
     hand: Hand,
-    /// Where our last mouse event put the pointer.
-    placed: Option<((f64, f64), Instant)>,
+    placed: Option<Placed>,
     awake: Option<Instant>,
     awake_id: u32,
 }
@@ -212,10 +243,10 @@ impl MacosBackend {
     }
 
     fn pointer(&self) -> Option<(f64, f64)> {
-        if let Some((at, since)) = self.placed
-            && since.elapsed() < PLACED
+        if let Some(placed) = &self.placed
+            && (placed.when.elapsed() < PLACED || placed.is_late(worked_off(), Instant::now()))
         {
-            return Some(at);
+            return Some(placed.at);
         }
         pointer(&self.source)
     }
@@ -261,10 +292,14 @@ impl MacosBackend {
         };
         // One event that macOS does not create is lost. The next one counts again: it may be a release.
         if let Some(post) = post {
+            let before = worked_off();
             if self.post(&post).is_err() {
                 debug!("kvm: macOS did not create an event");
             } else if let Post::Mouse { at, .. } = post {
-                self.placed = Some((at, Instant::now()));
+                let when = Instant::now();
+                let last = self.placed.as_ref().filter(|it| it.is_late(before, when));
+                let count = last.map_or(before, |last| last.count).wrapping_add(1);
+                self.placed = Some(Placed { at, when, count });
             }
         }
         Ok(())
@@ -374,6 +409,88 @@ fn kind_of(what: Mouse, button: i64) -> (CGEventType, CGMouseButton) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_event_is_late_until_macos_has_counted_it() {
+        let when = Instant::now();
+        // The count starts again after the highest number.
+        for count in [100, 0, 3] {
+            let at = (0.0, 0.0);
+            let placed = Placed { at, when, count };
+            for (more, is_late) in [
+                (-300, true),
+                (-1, true),
+                (0, false),
+                (1, false),
+                (300, false),
+            ] {
+                let worked_off = count.wrapping_add_signed(more);
+                assert_eq!(placed.is_late(worked_off, when), is_late, "{count} {more}");
+                assert!(!placed.is_late(worked_off, when + LATE), "it got lost");
+            }
+        }
+    }
+
+    /// Here macOS seems to stand still, as the last event of ours says that one more has to be counted.
+    #[test]
+    fn a_mac_that_is_late_changes_no_click_no_edge_and_no_release() {
+        // Only the job that has the permission.
+        if std::env::var("DESKWEAVE_TEST_KVM").as_deref() != Ok("macos") {
+            return eprintln!("skipped (requires DESKWEAVE_TEST_KVM=macos)");
+        }
+        // As a program does it, that puts the pointer back after a drag. `more`: so many that never come.
+        let puts = |mac: &MacosBackend, more: u32, x: f64| {
+            let missing = |it: &Placed| it.count.wrapping_sub(worked_off().wrapping_add(more));
+            let missing = || mac.placed.as_ref().map_or(0, missing);
+            let end = Instant::now() + Duration::from_secs(10);
+            while missing() != 0 {
+                assert!(
+                    Instant::now() < end,
+                    "{} not counted",
+                    missing().cast_signed()
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            CGDisplay::warp_mouse_cursor_position(CGPoint::new(x, 200.0)).expect("warp");
+            std::thread::sleep(PLACED + Duration::from_millis(50));
+            assert_eq!(missing(), 0, "each of ours is counted, and nothing else");
+        };
+        let mut mac = MacosBackend::open().map_err(|e| e.text).expect("open");
+        let to = |dx| InjectOp::Move { dx, dy: 0.0 };
+        let press = |code, pressed| InjectOp::Button { code, pressed };
+        let button = |pressed| press(272, pressed);
+        let at = |mac: &MacosBackend| mac.placed.as_ref().map(|placed| placed.at);
+
+        puts(&mac, 0, 50.0);
+        for code in [274, 273, 272] {
+            for op in [press(code, true), to(80.0), press(code, false)] {
+                mac.apply(op).expect("a drag");
+            }
+            puts(&mac, 0, 50.0);
+        }
+        mac.apply(button(true)).expect("pressed");
+        assert_eq!(at(&mac), Some((50.0, 200.0)), "where the program put it");
+
+        mac.apply(to(50.0)).expect("away from the edge");
+        mac.placed.as_mut().expect("an event").count += 1;
+        puts(&mac, 1, 0.0);
+        assert_eq!(mac.at_edge(Edge::Left), Some(None));
+        mac.clear_scroll();
+        mac.apply(button(false)).expect("let go");
+        assert_eq!(at(&mac), Some((100.0, 200.0)), "at the end of the control");
+        // That one more still has to be counted, so it goes on from there.
+        puts(&mac, 1, 0.0);
+        mac.apply(to(-40.0)).expect("moved");
+        assert_eq!(at(&mac), Some((60.0, 200.0)));
+        mac.apply(to(-60.0)).expect("to the edge");
+        assert_eq!(at(&mac), Some((0.0, 200.0)));
+        puts(&mac, 1, 50.0);
+        assert!(matches!(mac.at_edge(Edge::Left), Some(Some(_))));
+
+        // An event that never comes does not hold it for ever.
+        std::thread::sleep(LATE);
+        assert_eq!(mac.pointer(), Some((50.0, 200.0)));
+    }
 
     /// Needs no permission, so it runs on every Mac.
     #[test]

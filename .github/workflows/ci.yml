@@ -456,7 +456,7 @@ jobs:
           DESKWEAVE_TEST_CLIPBOARD=macos cargo test --test clipboard --locked -- --nocapture --test-threads=1 || failed=1
           wait $! || failed=1
           DESKWEAVE_TEST_KVM=macos cargo test --test kvm --locked macos_text_copied -- --nocapture || failed=1
-          DESKWEAVE_TEST_KVM=macos cargo test --lib --locked -- --nocapture --test-threads=1 daemon::tests kvm::macos_capture || failed=1
+          DESKWEAVE_TEST_KVM=macos cargo test --lib --locked -- --nocapture --test-threads=1 daemon::tests kvm::macos || failed=1
           DESKWEAVE_TEST_KVM=macos cargo test --test files --locked finder -- --nocapture || failed=1
           DESKWEAVE_TEST_ICON=macos cargo test --test mac_icon --locked menu_bar -- --nocapture --test-threads=1 || failed=1
           exit "$failed"
