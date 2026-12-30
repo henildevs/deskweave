@@ -135,7 +135,7 @@ own and let CI pass there, in a new PR. Runs of a fork can leave prepared files 
 their own PR.
 
 **After the merge** `main` repeats nothing: its files have just passed in the pull request. Only when the
-stored builds became old (libraries, the version of Rust, `ci.yml`) do all jobs run there, because pull
+stored builds became old (libraries, the version of Rust, `ci.yml`, `.github/actions`) do all jobs run there, because pull
 requests load those builds from `main`. Meanwhile `stored-builds.yml` deletes the old ones, because GitHub keeps
 only 10 GB and else throws out some that are needed. The full run has everything that a pull request left out. Only it also has Apple silicon, Windows on ARM, the icon on macOS 15, the
 newest GNOME, sway and Hyprland (`gnome-newest`, `sway-newest` and `hyprland-newest`), and real lock screens: that of GNOME, and eight of X11 (`x11-lockers`). A pull
