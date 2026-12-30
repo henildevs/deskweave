@@ -127,6 +127,15 @@ impl Case {
                 assert!(!meet(r, o), "{}: “{text}” lies on “{other}”", c.what);
             }
         }
+        // The pictures of what is shared are no texts.
+        let signs: Vec<_> = c.any("Meaning").iter().map(Rect::of).collect();
+        let presses: Vec<_> = c.any("Pressable").iter().map(Rect::of).collect();
+        for (i, r) in signs.iter().enumerate() {
+            let others = signs[i + 1..].iter().chain(&presses);
+            for o in others.chain(texts.iter().map(|text| &text.2)) {
+                assert!(!meet(r, o), "{}: {r:?} lies on {o:?}", c.what);
+            }
+        }
     }
     /// What the app says from now on.
     fn heard(&self) -> Rc<RefCell<Vec<String>>> {

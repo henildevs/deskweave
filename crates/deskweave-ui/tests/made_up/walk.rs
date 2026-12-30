@@ -56,6 +56,11 @@ pub fn page(name: &str, it: &str) -> Option<(Known, Open)> {
         if name.ends_with("one-way") {
             known.walk.on_here = vec![("clipboard", Way::To), ("files", Way::From)];
         }
+        // All of it is chosen on this page. That it may look without asking is not.
+        if name.starts_with("share-3") {
+            known.walk.on_here = vec![("screen", Way::Both)];
+            return Some((known, open));
+        }
         known.walk.on.clear();
         return Some((known, open));
     }

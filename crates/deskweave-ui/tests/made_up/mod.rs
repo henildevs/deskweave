@@ -215,6 +215,7 @@ pub const NAMES: &[&str] = &[
     "many",
     "many-5",
     "share-1-here",
+    "share-3-here",
     "share-waits-here",
     "allow-here",
     "allow-waits-here",

@@ -1435,6 +1435,30 @@ fn an_icon_has_a_hint() {
     }
 }
 
+/// Each thing has its own picture, and its word is there for a hint and for a screen reader.
+#[test]
+fn every_picture_of_the_line_says_what_it_is() {
+    let c = open("back-1-here", Theme::Light, (1060, 640));
+    let (icons, all) = (c.any("Meaning"), c.draw());
+    assert_eq!(icons.len(), 4);
+    let looks: HashSet<Vec<_>> = icons
+        .iter()
+        .map(|icon| {
+            let r = Rect::of(icon);
+            let dots = (0..26 * 22).map(|i| ((i % 22) as f32, (i / 22) as f32));
+            dots.map(|(x, y)| all.at(r.x + x, r.y + y)).collect()
+        })
+        .collect();
+    assert_eq!(looks.len(), 4, "two look the same");
+    for (icon, sign) in icons.iter().zip(&c.view.scene.signs) {
+        assert_eq!(icon.accessible_label().as_deref(), Some(&*sign.text));
+        c.point(Rect::of(icon).middle());
+        mock_elapsed_time(Duration::from_secs(3));
+        let hint = c.any("Hint").iter().find_map(words_in);
+        assert_eq!(hint.as_deref(), Some(&*sign.text));
+    }
+}
+
 /// The picture below the mouse goes, or means something else. It cannot say itself that the mouse has left it.
 #[test]
 fn a_hint_goes_with_its_icon() {

@@ -62,6 +62,7 @@ go-1-long | Now go over to the other one | Push the mouse past the left edge. | 
 go-late-long | Does it not go over? | Maybe the other one stands on another side. | [Choose the side again*] [Later] |
 done-2-long | Your mouse is over there |  |  |
 back-one-way-long | Connected | Only Home PC controls the other one and may ask to see it. Clipboard and files only go to the other one. | [Done*] [Change] |
+share-3-here | Choose what to share | Only Home PC controls MacBook and may ask to see it. Shared with Home PC: (Screen) | [Go on*] | Mouse and keyboard, Screen, Clipboard, Files
 share-waits-here | Connected | Choose on MacBook what to share. Shared with MacBook: (Mouse and keyboard) (Clipboard) (Files) (Screen) | [Choose here] |
 stands-1-here | Where does Home PC stand? | Shared with Home PC: (Mouse and keyboard) (Clipboard) (Files) (Screen) |  | Left, Right, Above, Below
 stands-waits-here | Connected | Choose on MacBook where this one stands. Shared with MacBook: (Mouse and keyboard) (Clipboard) (Files) (Screen) | [Choose here] |
