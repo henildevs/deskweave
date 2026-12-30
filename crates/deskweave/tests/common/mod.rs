@@ -458,10 +458,12 @@ impl DaemonGuard {
             .find(|d| d.get("id").and_then(Value::as_str) == Some(id))
     }
 
+    pub fn is_connected(&self, id: &str) -> bool {
+        self.find_device(id).is_some_and(|d| d["connected"] == true)
+    }
+
     pub fn wait_for_link(&self, id: &str) {
-        wait_until("the device is connected", || {
-            self.find_device(id).is_some_and(|d| d["connected"] == true)
-        });
+        wait_until("the device is connected", || self.is_connected(id));
     }
 
     pub fn wait_for_the_end_of_the_link(&self, id: &str) {
@@ -602,6 +604,11 @@ pub fn whole_log(log: &fs::File) -> String {
     #[cfg(windows)]
     let _ = std::os::windows::fs::FileExt::seek_read(log, &mut text, 0).expect("read the log");
     String::from_utf8_lossy(&text).into_owned()
+}
+
+/// Each of them says that it is connected with the other one.
+pub fn are_connected(a: &DaemonGuard, b: &DaemonGuard) -> bool {
+    a.is_connected(&b.device_id) && b.is_connected(&a.device_id)
 }
 
 pub fn wait_until<F: FnMut() -> bool>(desc: &str, cond: F) {

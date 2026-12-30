@@ -50,20 +50,11 @@ pub fn open(Begin { ends, .. }: Begin) -> Result<Box<dyn Source>, End> {
         }
     });
     // With the permission. The chooser for "Once" comes with 11f2, which hands over what was allowed.
-    let screen = Screen::open(Ask {
+    real(Screen::open(Ask {
         always: true,
         token: None,
         tell,
-    })
-    .map_err(|why| match why {
-        NotOpen::SaidNo => End::Permission,
-        NotOpen::Locked => End::Locked,
-        NotOpen::NotThere(why) => {
-            log(&why);
-            End::NothingToShow
-        }
-    })?;
-    Ok(Real::of(screen))
+    }))
 }
 
 /// A lock ends it at once, also while nothing changes on the screen.
@@ -74,11 +65,10 @@ pub fn open(Begin { ends, says, .. }: Begin) -> Result<Box<dyn Source>, End> {
     real(Screen::open(ended, steady))
 }
 
-#[cfg(any(target_os = "linux", windows))]
 fn real(screen: Result<Screen, NotOpen>) -> Result<Box<dyn Source>, End> {
     screen.map(Real::of).map_err(|why| match why {
         NotOpen::Locked => End::Locked,
-        // A no to the desktop's question.
+        // The person said no, or a Mac has no permission.
         NotOpen::SaidNo => End::Permission,
         NotOpen::NotThere(why) => {
             log(&why);
@@ -94,7 +84,6 @@ use {
     crate::capture::portal::Prepared,
     crate::capture::{NotThere, Told},
     deskweave_core::screen_line::FromMedia,
-    std::os::fd::{AsFd, AsRawFd},
 };
 use {
     crate::capture::{End as Over, NotOpen, Screen},
@@ -153,19 +142,7 @@ impl Source for Real {
             }
             // Some desktops have to be asked whether the display is on again.
             let limit = news.again.into_iter().chain(left).min();
-            #[cfg(not(target_os = "linux"))]
             self.screen.wait(limit);
-            #[cfg(target_os = "linux")]
-            {
-                let limit = limit.map_or(-1, |time| time.as_millis() as i32 + 1);
-                let mut socket = libc::pollfd {
-                    fd: self.screen.as_fd().as_raw_fd(),
-                    events: libc::POLLIN,
-                    revents: 0,
-                };
-                // SAFETY: it is one entry, and it lives until the call is over. An error is only another turn.
-                unsafe { libc::poll(&raw mut socket, 1, limit) };
-            }
         }
     }
 

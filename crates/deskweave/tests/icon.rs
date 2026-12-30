@@ -1006,8 +1006,7 @@ fn what_the_other_computer_shares_is_told_and_change_opens_the_app() {
     });
     let address = format!("127.0.0.1:{}", daemon.tcp_port);
     let link = || {
-        let device = other.find_device(&daemon.device_id);
-        let is_linked = device.is_some_and(|d| d["connected"] == true);
+        let is_linked = other.is_connected(&daemon.device_id);
         if !is_linked {
             other.run_cli(&["connect", &address]);
         }

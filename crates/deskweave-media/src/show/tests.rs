@@ -15,6 +15,7 @@ use crate::line::Peer;
 use crate::message::{FromShow, HEAD};
 use crate::tiles::{Decoder, part_numbers};
 use crate::way::answer;
+use crate::way::tests::one_end;
 
 fn takes(takes: usize) -> Network {
     let way = Duration::ZERO;
@@ -63,16 +64,10 @@ async fn seen_by<F: Future<Output = ()>>(
     open: Open,
     view: impl FnOnce(SendStream, Connection) -> F,
 ) -> End {
-    let free = || UdpSocket::bind("127.0.0.1:0").expect("a socket");
-    let (socket, theirs) = (free(), free());
-    let (mine, other) = (Mine::new().expect("a key"), Mine::new().expect("a key"));
-    let peer = |socket: &UdpSocket, key: &Mine| Peer {
-        address: socket.local_addr().expect("an address"),
-        key: key.public().to_vec(),
-    };
+    let (socket, mine, to_show) = one_end();
+    let (theirs, other, to_view) = one_end();
     let (order, orders) = unbounded_channel();
-    order.send(Ok(peer(&theirs, &other))).expect("it listens");
-    let to_show = peer(&socket, &mine);
+    order.send(Ok(to_view)).expect("it listens");
     let mouth = Box::leak(Box::new(Mouth::to(line)));
     let open = move |ends, says| {
         open(Begin {
@@ -598,14 +593,8 @@ fn the_time_of_the_desktop_does_not_hold_up() {
 /// Not only what it takes in the beginning.
 #[tokio::test]
 async fn what_the_network_takes_comes_from_the_connection() {
-    let free = || UdpSocket::bind("127.0.0.1:0").expect("a socket");
-    let (socket, theirs) = (free(), free());
-    let (mine, other) = (Mine::new().expect("a key"), Mine::new().expect("a key"));
-    let peer = |socket: &UdpSocket, key: &Mine| Peer {
-        address: socket.local_addr().expect("an address"),
-        key: key.public().to_vec(),
-    };
-    let (to_view, to_show) = (peer(&theirs, &other), peer(&socket, &mine));
+    let (socket, mine, to_show) = one_end();
+    let (theirs, other, to_view) = one_end();
     let (called, answered) = tokio::join!(
         call(socket, &mine, to_view, std::future::pending()),
         answer(theirs, &other, to_show, true)

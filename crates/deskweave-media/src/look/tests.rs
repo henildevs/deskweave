@@ -15,6 +15,7 @@ use crate::line::Peer;
 use crate::message::part_head;
 use crate::show::{self, New, Source};
 use crate::tiles::{Decoder, Frame, LARGEST_PART, Rect};
+use crate::way::tests::one_end;
 use crate::way::{call, read_from_view};
 
 /// Runs a session, with `sender` at the other end. Gives why it ended, how many bytes of parts lay with the view at most
@@ -32,16 +33,10 @@ async fn against_and_count<F: Future<Output = ()>>(
     held: &Arc<AtomicUsize>,
     sender: impl FnOnce(Connection) -> F,
 ) -> (End, usize, usize) {
-    let (socket, theirs) = (free(), free());
-    let port = |socket: &UdpSocket| socket.local_addr().expect("an address");
-    let (mine, other) = (Mine::new().expect("a key"), Mine::new().expect("a key"));
+    let (socket, mine, to_view) = one_end();
+    let (theirs, other, to_show) = one_end();
     let (order, orders) = unbounded_channel();
-    let peer = |socket, key: &Mine| Peer {
-        address: port(socket),
-        key: key.public().to_vec(),
-    };
-    order.send(Ok(peer(&theirs, &other))).expect("it listens");
-    let to_view = peer(&socket, &mine);
+    order.send(Ok(to_show)).expect("it listens");
 
     let (says, said) = mailbox();
     let parts = Arc::new(AtomicUsize::new(0));
@@ -286,13 +281,8 @@ fn a_part_of_nothing_is_bad() {
 
 #[tokio::test]
 async fn who_hides_it_before_the_connection_has_hidden_it() {
-    let (socket, theirs) = (free(), free());
-    let (mine, other) = (Mine::new().expect("a key"), Mine::new().expect("a key"));
-    let peer = |socket: &UdpSocket, key: &Mine| Peer {
-        address: socket.local_addr().expect("an address"),
-        key: key.public().to_vec(),
-    };
-    let (to_show, to_view) = (peer(&theirs, &other), peer(&socket, &mine));
+    let (socket, mine, to_view) = one_end();
+    let (theirs, other, to_show) = one_end();
     let (order, orders) = unbounded_channel();
     let (says, said) = mailbox();
     let hides = says.try_send(Say::Tell(FromView::Seen(false)));
@@ -342,15 +332,10 @@ async fn pictures_that_do_not_wait_for_the_view_end_the_session() {
 /// Close counts, too, when the other computer takes no answers any more.
 #[tokio::test]
 async fn an_end_does_not_wait_until_the_answers_have_room() {
-    let (socket, theirs) = (free(), free());
-    let (mine, other) = (Mine::new().expect("a key"), Mine::new().expect("a key"));
-    let peer = |socket: &UdpSocket, key: &Mine| Peer {
-        address: socket.local_addr().expect("an address"),
-        key: key.public().to_vec(),
-    };
+    let (socket, mine, to_view) = one_end();
+    let (theirs, other, to_show) = one_end();
     let (order, orders) = unbounded_channel();
-    order.send(Ok(peer(&theirs, &other))).expect("it listens");
-    let to_view = peer(&socket, &mine);
+    order.send(Ok(to_show)).expect("it listens");
     let (says, said) = mailbox();
     let mouth = Box::leak(Box::new(Mouth::to(tempfile::tempfile().expect("a file"))));
     // What is said before that does not go out.

@@ -40,12 +40,7 @@ fn connect_and_wait(a: &DaemonGuard, b: &DaemonGuard) {
         "connect failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    wait_until("both connected", || {
-        a.find_device(&b.device_id)
-            .is_some_and(|d| d["connected"] == true)
-            && b.find_device(&a.device_id)
-                .is_some_and(|d| d["connected"] == true)
-    });
+    wait_until("both connected", || common::are_connected(a, b));
 }
 
 fn state(d: &DaemonGuard, id: &str) -> Value {
@@ -404,14 +399,8 @@ fn connect_to_already_linked_address_is_refused() {
     thread::sleep(Duration::from_millis(500));
     assert_eq!(a.stderr_text().matches("disconnected").count(), 0);
     assert_eq!(b.stderr_text().matches("disconnected").count(), 0);
-    assert!(
-        a.find_device(&b.device_id)
-            .is_some_and(|d| d["connected"] == true)
-    );
-    assert!(
-        b.find_device(&a.device_id)
-            .is_some_and(|d| d["connected"] == true)
-    );
+    assert!(a.is_connected(&b.device_id));
+    assert!(b.is_connected(&a.device_id));
 }
 
 #[test]
@@ -652,8 +641,7 @@ fn connect_again(a: &DaemonGuard, b: &DaemonGuard) {
     let addr = format!("127.0.0.1:{}", b.tcp_port);
     wait_until("the next link", || {
         a.run_cli(&["connect", &addr]); // not at once: B takes one call in 500 ms
-        b.find_device(&a.device_id)
-            .is_some_and(|d| d["connected"] == true)
+        b.is_connected(&a.device_id)
     });
 }
 

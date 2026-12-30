@@ -122,13 +122,7 @@ impl Shared {
 
     /// Until it rings, but only for so long.
     fn wait(&self, limit: Duration) {
-        let mut bell = libc::pollfd {
-            fd: self.bell.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: it is one entry, and it lives until the call is over.
-        unsafe { libc::poll(&raw mut bell, 1, limit.as_millis() as i32) };
+        super::wait(self.bell.as_fd(), Some(limit));
         self.silence();
     }
 
