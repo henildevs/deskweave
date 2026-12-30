@@ -46,6 +46,7 @@ use objc2_screen_capture_kit::{
     SCStreamFrameInfoStatus, SCStreamOutput, SCStreamOutputType,
 };
 
+use super::clock;
 pub use super::{Ask, End, News, NotOpen, Pointer, Told};
 use crate::tiles::{Frame, Rect, fits};
 
@@ -145,17 +146,8 @@ impl Hidden {
 
 /// How long this Mac has slept since it was started: one of the two clocks stands still meanwhile.
 fn slept() -> Duration {
-    let read = |clock| {
-        let mut time = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // SAFETY: it only writes into `time`.
-        unsafe { libc::clock_gettime(clock, &raw mut time) };
-        Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
-    };
-    let awake = read(libc::CLOCK_UPTIME_RAW);
-    read(libc::CLOCK_MONOTONIC_RAW).saturating_sub(awake)
+    let awake = clock(libc::CLOCK_UPTIME_RAW);
+    clock(libc::CLOCK_MONOTONIC_RAW).saturating_sub(awake)
 }
 
 /// A picture in memory that we share with macOS. As long as it is held, macOS draws into others.

@@ -22,6 +22,20 @@ use socket2::{Domain, Protocol, Socket, Type};
 /// Held by a test that changes this computer's addresses, and by those that depend on them.
 static ADDRESSES: Mutex<()> = Mutex::new(());
 
+/// With `output`, so that no program that starts holds a port that another test has just tried.
+#[cfg(unix)]
+fn sudo(line: &str) -> std::process::Output {
+    common::output(std::process::Command::new("sudo").args(line.split(' ')))
+}
+
+/// Gives what it said.
+#[cfg(unix)]
+fn done(line: &str) -> String {
+    let output = sudo(line);
+    assert!(output.status.success(), "{line}: {output:?}");
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
 #[cfg(target_os = "macos")]
 fn wait_until_timeout<F: FnMut() -> bool>(desc: &str, timeout: Duration, mut cond: F) {
     let deadline = Instant::now() + timeout;
@@ -100,11 +114,7 @@ fn mdns_discovery_connects_two_daemons() {
     // A busy Mac of GitHub once took a little over 5 s.
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        if a.find_device(&b.device_id)
-            .is_some_and(|d| d["connected"] == true)
-            && b.find_device(&a.device_id)
-                .is_some_and(|d| d["connected"] == true)
-        {
+        if common::are_connected(&a, &b) {
             break;
         }
         if Instant::now() >= deadline {
@@ -136,9 +146,7 @@ fn network_change_linux_announces_on_new_dummy_interface() {
     struct DummyGuard;
     impl Drop for DummyGuard {
         fn drop(&mut self) {
-            let _ = std::process::Command::new("sudo")
-                .args(["ip", "link", "del", "dw0"])
-                .status();
+            sudo("ip link del dw0");
         }
     }
 
@@ -161,16 +169,12 @@ fn network_change_linux_announces_on_new_dummy_interface() {
 
     let mut watcher = Watcher::start(&d, json!({})).expect("watch");
     let cleanup = DummyGuard;
-    for args in [
-        &["ip", "link", "add", "dw0", "type", "dummy"][..],
-        &["ip", "addr", "add", "10.77.0.1/24", "dev", "dw0"][..],
-        &["ip", "link", "set", "dw0", "up"][..],
+    for line in [
+        "ip link add dw0 type dummy",
+        "ip addr add 10.77.0.1/24 dev dw0",
+        "ip link set dw0 up",
     ] {
-        let status = std::process::Command::new("sudo")
-            .args(args)
-            .status()
-            .expect("run sudo ip");
-        assert!(status.success(), "command sudo {args:?} failed: {status}");
+        done(line);
     }
 
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -197,15 +201,10 @@ fn network_change_linux_announces_on_new_dummy_interface() {
     let other = DaemonGuard::start(DaemonOptions::default());
     let out = d.run_cli(&["connect", &format!("10.77.0.1:{}", other.tcp_port)]);
     assert!(out.status.success(), "{out:?}");
-    let is_connected = || {
-        let device = d.find_device(&other.device_id);
-        device.is_some_and(|device| device["connected"] == true)
-    };
+    let is_connected = || d.is_connected(&other.device_id);
     let logged = |text: &str| d.stderr_text().matches(text).count();
     let address = |what: &str, address: &str| {
-        let args = ["ip", "addr", what, address, "dev", "dw0"];
-        let status = std::process::Command::new("sudo").args(args).status();
-        assert!(status.expect("run sudo ip").success());
+        done(&format!("ip addr {what} {address} dev dw0"));
     };
     // The daemon waits up to 3 s and then 11 s.
     let limit = 3 * common::WAIT_TIMEOUT;
@@ -275,23 +274,14 @@ fn a_network_of_containers_sends_nothing_to_a_phone() {
         return;
     }
     let _addresses = ADDRESSES.lock().unwrap_or_else(PoisonError::into_inner);
-    let sudo = |line: &str| {
-        let output = std::process::Command::new("sudo")
-            .args(line.split(' '))
-            .output()
-            .expect("run sudo");
-        assert!(output.status.success(), "{line}");
-        String::from_utf8_lossy(&output.stdout).into_owned()
-    };
     const PHONE: &str = "00000000000000000000000000000078";
     // An adapter of ours, which is there from the start.
     let _cleanup = Cleanup(|| {
-        let args = ["ip", "link", "del", "dw4"];
-        drop(std::process::Command::new("sudo").args(args).status());
+        sudo("ip link del dw4");
     });
-    sudo("ip link add dw4 type dummy");
-    sudo("ip addr add 10.74.0.1/24 dev dw4");
-    sudo("ip link set dw4 up");
+    done("ip link add dw4 type dummy");
+    done("ip addr add 10.74.0.1/24 dev dw4");
+    done("ip link set dw4 up");
     let d = DaemonGuard::start(DaemonOptions {
         hears_network: true,
         ..DaemonOptions::default()
@@ -303,9 +293,9 @@ fn a_network_of_containers_sends_nothing_to_a_phone() {
     let port = address.as_socket().expect("an address").port();
     // It only counts.
     let rule = format!("INPUT -i lo -p tcp --dport {port}");
-    sudo(&format!("iptables -I {rule}"));
+    done(&format!("iptables -I {rule}"));
     let packets = || {
-        let rules = sudo("iptables -nvxL INPUT");
+        let rules = done("iptables -nvxL INPUT");
         let ours = rules
             .lines()
             .find(|line| line.contains(&format!("dpt:{port}")));
@@ -314,11 +304,11 @@ fn a_network_of_containers_sends_nothing_to_a_phone() {
     };
     let come_and_go = |name: &str, times| {
         for _ in 0..times {
-            sudo(&format!("ip link add {name} type dummy"));
-            sudo(&format!("ip addr add 10.75.0.1/24 dev {name}"));
-            sudo(&format!("ip link set {name} up"));
+            done(&format!("ip link add {name} type dummy"));
+            done(&format!("ip addr add 10.75.0.1/24 dev {name}"));
+            done(&format!("ip link set {name} up"));
             std::thread::sleep(Duration::from_secs(3));
-            sudo(&format!("ip link del {name}"));
+            done(&format!("ip link del {name}"));
             std::thread::sleep(Duration::from_secs(3));
         }
     };
@@ -331,7 +321,7 @@ fn a_network_of_containers_sends_nothing_to_a_phone() {
     let before = packets();
     come_and_go("docker7", 2);
     let seen = looks();
-    sudo("ip addr change 10.74.0.1/24 dev dw4 valid_lft 3600 preferred_lft 3600");
+    done("ip addr change 10.74.0.1/24 dev dw4 valid_lft 3600 preferred_lft 3600");
     common::wait_until("a look at the renewed address", || looks() > seen);
     std::thread::sleep(Duration::from_secs(2));
     let after = packets();
@@ -341,7 +331,7 @@ fn a_network_of_containers_sends_nothing_to_a_phone() {
     // It asks once, and then as rarely as always. With the short time still set it would ask every 10 s.
     std::thread::sleep(Duration::from_secs(22));
     let later = packets() - with_ours;
-    sudo(&format!("iptables -D {rule}"));
+    done(&format!("iptables -D {rule}"));
     assert!(seen >= 2, "{seen} looks");
     assert_eq!(after, before);
     assert!(with_ours > after);
@@ -359,12 +349,6 @@ fn a_change_of_the_network_ends_a_link_that_the_other_side_has_given_up() {
         return;
     }
     let _addresses = ADDRESSES.lock().unwrap_or_else(PoisonError::into_inner);
-    let sudo = |line: &str| {
-        let status = std::process::Command::new("sudo")
-            .args(line.split(' '))
-            .status();
-        status.expect("run sudo").success()
-    };
     const PHONE: &str = "00000000000000000000000000000077";
 
     let d = DaemonGuard::start(DaemonOptions {
@@ -384,7 +368,7 @@ fn a_change_of_the_network_ends_a_link_that_the_other_side_has_given_up() {
         sudo("ip link del dw1");
         sudo(&format!("iptables -D {rule}"));
     });
-    assert!(sudo(&format!("iptables -I {rule}")));
+    done(&format!("iptables -I {rule}"));
     // It says its end only once.
     phone
         .below
@@ -392,7 +376,7 @@ fn a_change_of_the_network_ends_a_link_that_the_other_side_has_given_up() {
         .expect("linger");
     phone.hang_up();
     drop(phone);
-    assert!(sudo(&format!("iptables -D {rule}")));
+    done(&format!("iptables -D {rule}"));
     let is_connected = || d.stderr_text().matches("disconnected").count() == 0;
     std::thread::sleep(Duration::from_secs(2));
     assert!(is_connected(), "it cannot know that yet");
@@ -403,7 +387,7 @@ fn a_change_of_the_network_ends_a_link_that_the_other_side_has_given_up() {
         "addr add 10.76.0.1/24 dev dw1",
         "link set dw1 up",
     ] {
-        assert!(sudo(&format!("ip {line}")), "{line}");
+        done(&format!("ip {line}"));
     }
     common::wait_for("the end of the link", Duration::from_secs(12), || {
         !is_connected()
@@ -425,9 +409,7 @@ fn network_change_macos_sees_loopback_alias_event() {
     struct AliasGuard;
     impl Drop for AliasGuard {
         fn drop(&mut self) {
-            let _ = std::process::Command::new("sudo")
-                .args(["ifconfig", "lo0", "-alias", "10.77.0.1"])
-                .status();
+            sudo("ifconfig lo0 -alias 10.77.0.1");
         }
     }
 
@@ -442,11 +424,7 @@ fn network_change_macos_sees_loopback_alias_event() {
     });
 
     let _cleanup = AliasGuard;
-    let status = std::process::Command::new("sudo")
-        .args(["ifconfig", "lo0", "alias", "10.77.0.1/32"])
-        .status()
-        .expect("run sudo ifconfig");
-    assert!(status.success(), "sudo ifconfig alias failed: {status}");
+    done("ifconfig lo0 alias 10.77.0.1/32");
 
     wait_until_timeout(
         "daemon sees network event on macOS",

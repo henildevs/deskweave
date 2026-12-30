@@ -238,23 +238,16 @@ impl ClientCertVerifier for Only {
 #[cfg(test)]
 mod tests {
     use std::future::pending;
-    use std::net::UdpSocket;
 
     use super::*;
     use crate::end::End;
-    use crate::line::Peer;
+    use crate::way::tests::{at, peer};
     use crate::way::{answer, call};
 
     /// Who is seen calls who looks. For each: the key that the other one expects, and the one that it really has.
     async fn meet(seen: [&Mine; 2], looks: [&Mine; 2]) -> [Option<End>; 2] {
-        let sockets = [(); 2].map(|()| UdpSocket::bind("127.0.0.1:0").expect("a socket"));
-        let peer = |socket: &UdpSocket, key: &Mine| Peer {
-            address: socket.local_addr().expect("an address"),
-            key: key.public().to_vec(),
-        };
-        let to_looks = peer(&sockets[1], looks[0]);
-        let to_seen = peer(&sockets[0], seen[0]);
-        let [one, other] = sockets;
+        let (one, other) = (at("127.0.0.1"), at("127.0.0.1"));
+        let (to_looks, to_seen) = (peer(&other, looks[0]), peer(&one, seen[0]));
         let (called, answered) = tokio::join!(
             call(one, seen[1], to_looks, pending()),
             answer(other, looks[1], to_seen, true)

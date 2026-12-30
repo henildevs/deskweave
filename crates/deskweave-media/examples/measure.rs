@@ -15,9 +15,6 @@ fn main() {
 
 #[cfg(target_os = "linux")]
 mod system {
-    use std::os::fd::{AsFd as _, AsRawFd as _};
-    use std::time::Duration;
-
     use deskweave_media::capture::{Ask, Screen};
 
     pub fn open() -> Screen {
@@ -27,17 +24,6 @@ mod system {
             tell: Box::new(|_| {}),
         };
         Screen::open(ask).expect("a display")
-    }
-
-    /// The processor time of this program so far.
-    pub fn used() -> Duration {
-        let mut time = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // SAFETY: it only writes into `time`.
-        unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &raw mut time) };
-        Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
     }
 
     pub fn memory() -> String {
@@ -55,23 +41,10 @@ mod system {
             of("VmHWM"),
         )
     }
-
-    pub fn wait(screen: &Screen, time: Duration) {
-        let mut socket = libc::pollfd {
-            fd: screen.as_fd().as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let time = time.as_nanos().div_ceil(1_000_000) as i32;
-        // SAFETY: it is one entry, and it lives until the call is over.
-        unsafe { libc::poll(&raw mut socket, 1, time) };
-    }
 }
 
 #[cfg(target_os = "macos")]
 mod system {
-    use std::time::Duration;
-
     use deskweave_media::capture::{Ask, Screen};
 
     pub fn open() -> Screen {
@@ -82,17 +55,6 @@ mod system {
             tell,
         })
         .expect("a display")
-    }
-
-    /// The processor time of this program so far.
-    pub fn used() -> Duration {
-        let mut time = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // SAFETY: it only writes into `time`.
-        unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &raw mut time) };
-        Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
     }
 
     pub fn memory() -> String {
@@ -111,10 +73,6 @@ mod system {
             mb(is.ri_phys_footprint),
             mb(is.ri_lifetime_max_phys_footprint),
         )
-    }
-
-    pub fn wait(screen: &Screen, time: Duration) {
-        screen.wait(Some(time));
     }
 }
 
@@ -161,10 +119,6 @@ mod system {
             mb(is.PeakWorkingSetSize),
         )
     }
-
-    pub fn wait(screen: &Screen, time: Duration) {
-        screen.wait(Some(time));
-    }
 }
 
 mod common {
@@ -172,7 +126,15 @@ mod common {
 
     use deskweave_media::tiles::{Coder, Decoder, Offer};
 
-    use super::system::{memory, open, used, wait};
+    #[cfg(windows)]
+    use super::system::used;
+    use super::system::{memory, open};
+
+    /// The processor time of this program so far.
+    #[cfg(unix)]
+    fn used() -> Duration {
+        deskweave_media::capture::clock(libc::CLOCK_PROCESS_CPUTIME_ID)
+    }
 
     fn ms(time: Duration) -> f64 {
         time.as_secs_f64() * 1000.0
@@ -200,7 +162,7 @@ mod common {
             }
             if !news.picture {
                 let left = Duration::from_secs(seconds.into()).saturating_sub(start.elapsed());
-                wait(&screen, left.min(news.again.unwrap_or(left)));
+                screen.wait(Some(left.min(news.again.unwrap_or(left))));
                 wakes += 1;
                 continue;
             }

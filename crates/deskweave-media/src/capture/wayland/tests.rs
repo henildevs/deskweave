@@ -307,13 +307,7 @@ fn connect(socket: &PathBuf) -> Connection {
 }
 
 fn is_readable(wayland: &Wayland, within: Duration) -> bool {
-    let mut socket = libc::pollfd {
-        fd: wayland.as_fd().as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    // SAFETY: it is one entry, and it lives until the call is over.
-    unsafe { libc::poll(&raw mut socket, 1, within.as_millis() as i32) == 1 }
+    crate::capture::wait(wayland.as_fd(), Some(within))
 }
 
 /// What the other computer sees.

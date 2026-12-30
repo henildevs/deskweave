@@ -4,15 +4,31 @@ use std::future::pending;
 
 use super::*;
 
-fn at(ip: &str) -> UdpSocket {
+pub fn at(ip: &str) -> UdpSocket {
     UdpSocket::bind((ip, 0)).expect("a socket")
 }
 
-fn peer(socket: &UdpSocket, key: &Mine) -> Peer {
+pub fn peer(socket: &UdpSocket, key: &Mine) -> Peer {
     Peer {
         address: socket.local_addr().expect("an address"),
         key: key.public().to_vec(),
     }
+}
+
+/// The socket and the key of one end, and how the other end knows it.
+pub fn one_end() -> (UdpSocket, Mine, Peer) {
+    let (socket, key) = (at("127.0.0.1"), Mine::new().expect("a key"));
+    let known = peer(&socket, &key);
+    (socket, key, known)
+}
+
+/// Whoever looks, up to where the test plays it.
+fn played(seen: &Mine) -> (Endpoint, Peer) {
+    let (socket, looks, to_looks) = one_end();
+    let crypto = looks.to_answer(seen.public().to_vec()).expect("a config");
+    let config = ServerConfig::with_crypto(Arc::new(crypto));
+    let endpoint = open(socket, Some(config)).expect("a socket");
+    (endpoint, to_looks)
 }
 
 /// Begins calls without end, and goes on with none of them. With `hears` it still says that the first answer has arrived.
@@ -47,9 +63,8 @@ async fn begin_calls(ip: &str, to: SocketAddr, hears: bool) {
 /// Each side has its own places, and a call only gets one when it has heard our answer.
 #[tokio::test]
 async fn calls_that_do_not_go_on_keep_nobody_out() {
-    let (seen, looks) = (Mine::new().expect("a key"), Mine::new().expect("a key"));
-    let (one, other) = (at("127.0.0.1"), at("127.0.0.1"));
-    let (to_looks, to_seen) = (peer(&other, &looks), peer(&one, &seen));
+    let (one, seen, to_seen) = one_end();
+    let (other, looks, to_looks) = one_end();
     let to = to_looks.address;
     let both = async {
         let right = async {
@@ -74,9 +89,8 @@ async fn calls_that_do_not_go_on_keep_nobody_out() {
 }
 
 async fn two() -> (Way, Way, Peer, Mine) {
-    let (seen, looks) = (Mine::new().expect("a key"), Mine::new().expect("a key"));
-    let (one, other) = (at("127.0.0.1"), at("127.0.0.1"));
-    let (to_looks, to_seen) = (peer(&other, &looks), peer(&one, &seen));
+    let (one, seen, to_seen) = one_end();
+    let (other, looks, to_looks) = one_end();
     let again = peer(&other, &looks);
     let (called, answered) = tokio::join!(
         call(one, &seen, to_looks, pending()),
@@ -126,12 +140,8 @@ async fn whoever_calls_knows_that_it_hears_a_view() {
 /// On a way that mixes the packets up the goodbye comes before the first word, if somebody closes the view at once.
 #[tokio::test]
 async fn a_goodbye_in_place_of_the_first_word_counts() {
-    let (seen, looks) = (Mine::new().expect("a key"), Mine::new().expect("a key"));
-    let (one, other) = (at("127.0.0.1"), at("127.0.0.1"));
-    let to_looks = peer(&other, &looks);
-    let crypto = looks.to_answer(seen.public().to_vec()).expect("a config");
-    let config = ServerConfig::with_crypto(Arc::new(crypto));
-    let endpoint = open(other, Some(config)).expect("a socket");
+    let (one, seen, _) = one_end();
+    let (endpoint, to_looks) = played(&seen);
     let view = async {
         let incoming = endpoint.accept().await.expect("a call");
         let connection = incoming.await.expect("the right key");
@@ -150,12 +160,8 @@ async fn a_goodbye_in_place_of_the_first_word_counts() {
 /// If the first word gets lost, the call is over for both at the same time. The view does not have to wait for its own limit.
 #[tokio::test]
 async fn a_call_without_a_first_word_is_over_for_the_view_too() {
-    let (seen, looks) = (Mine::new().expect("a key"), Mine::new().expect("a key"));
-    let (one, other) = (at("127.0.0.1"), at("127.0.0.1"));
-    let to_looks = peer(&other, &looks);
-    let crypto = looks.to_answer(seen.public().to_vec()).expect("a config");
-    let config = ServerConfig::with_crypto(Arc::new(crypto));
-    let endpoint = open(other, Some(config)).expect("a socket");
+    let (one, seen, _) = one_end();
+    let (endpoint, to_looks) = played(&seen);
     let view = async {
         let incoming = endpoint.accept().await.expect("a call");
         let connection = incoming.await.expect("the right key");

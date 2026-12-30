@@ -31,10 +31,7 @@ fn udp_announcement_discovers_and_connects() {
     });
 
     wait_until("A and B connected via UDP discovery", || {
-        a.find_device(&b.device_id)
-            .is_some_and(|d| d["connected"] == true)
-            && b.find_device(&a.device_id)
-                .is_some_and(|d| d["connected"] == true)
+        common::are_connected(&a, &b)
     });
 }
 
@@ -490,12 +487,7 @@ fn a_firewall_on_one_side_does_not_keep_two_daemons_apart() {
         udp.send_to(&announcement, ("127.0.0.1", to))
             .expect("announce");
     }
-    wait_until("both are connected", || {
-        [(&low, &high), (&high, &low)].iter().all(|(a, b)| {
-            a.find_device(&b.device_id)
-                .is_some_and(|d| d["connected"] == true)
-        })
-    });
+    wait_until("both are connected", || common::are_connected(&low, &high));
 }
 
 /// The end of an old call says nothing about the one that runs now.
