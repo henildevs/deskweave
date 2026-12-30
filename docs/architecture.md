@@ -451,7 +451,7 @@ settings window under 30 MB; no process at all for pictures while no session run
 |---|---|---|
 | Unit tests | next to the code | Linux, macOS Intel and Windows; Apple Silicon and Windows on ARM after a merge |
 | The window, drawn | `crates/deskweave-ui/tests/drawn.rs`: every situation in light and dark at each width, without a display; the pictures are an artifact of the pull request | Linux, macOS Intel and Windows |
-| The window with a real daemon | `crates/deskweave-ui/src/real.rs` (Linux) and `windows_real.rs`: starting, pairing, settings, and a daemon that ends or hangs | Linux and Windows |
+| The window with a real daemon | `crates/deskweave-ui/src/real.rs` (Linux) and `windows_real.rs`: starting, pairing, settings, and a daemon that ends or hangs. `mac_real.rs`: all pages from the start to a file that goes over, also where macOS has to allow the control first | Linux, macOS Intel and Windows |
 | Integration tests | `crates/*/tests/`, starting real binaries with separate temp folders and loopback ports | the same systems; on Windows with `scripts/windows-tests.ps1`, for what is built there so far |
 | Protocol fixtures | our own vectors of the input lane, and keys, a certificate and a picture for tests, under `crates/deskweave/tests/fixtures/` | yes |
 | Desktop input and clipboard | Xvfb, and sway with `WLR_BACKENDS=headless`; on Windows being driven and driving on the desktop of the machine (`tests/kvm/windows*.rs`) | Linux and Windows |

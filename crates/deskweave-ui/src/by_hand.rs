@@ -162,6 +162,7 @@ fn second() {
     assert!(!app.window().is_visible(), "it was never shown");
 }
 
+#[cfg(not(target_os = "macos"))]
 pub fn daemon_pid() -> u64 {
     look(|d| d.all["status"]["pid"].as_u64()).expect("a daemon")
 }
