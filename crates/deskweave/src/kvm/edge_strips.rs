@@ -1063,6 +1063,10 @@ impl Desk {
     }
 
     fn give_wheel(&mut self, turned: [(f64, i32); 2]) {
+        // As in `keep`: a click from before is over.
+        if self.asked == 0 && self.down.is_empty() {
+            self.kept.clear();
+        }
         let ours = self.turned_at.wrapping_sub(1);
         if turned != [(0.0, 0); 2]
             && self.is_resting()
@@ -1840,5 +1844,35 @@ pub(super) mod tests {
         assert!(!desk.is_sticky && desk.asked == 0);
         desk.moved(5.0, 0.0);
         assert!(desk.is_pushing);
+    }
+
+    /// Nothing could be given while it was hidden, or while a button from before was held. The wheel must not bring it later.
+    #[tokio::test]
+    async fn the_wheel_brings_no_click_that_is_over() {
+        for was_hidden in [true, false] {
+            let (mut strips, asked) = at_an_edge().await;
+            let desk = &mut strips.desk;
+            desk.strips[0].is_hidden = was_hidden;
+            if !was_hidden {
+                desk.back = Some(Instant::now() + LIMIT);
+                desk.on_pointer(button(50, 273, ButtonState::Pressed));
+                desk.back = None;
+            }
+            desk.on_pointer(button(100, 272, ButtonState::Pressed));
+            desk.give_pressed();
+            desk.on_pointer(button(180, 272, ButtonState::Released));
+            if !was_hidden {
+                desk.on_pointer(button(99, 272, ButtonState::Pressed));
+                desk.answered();
+                desk.on_pointer(button(200, 273, ButtonState::Released));
+                assert!(!desk.is_sticky);
+                assert_eq!(given_on(desk, &asked), [(272, 0), (272, 1), (272, 0)]);
+            }
+            desk.strips[0].is_hidden = false;
+            desk.give_wheel(TURN);
+            desk.answered();
+            assert!(desk.is_sticky);
+            assert!(given_on(desk, &asked).is_empty());
+        }
     }
 }
