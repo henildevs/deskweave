@@ -24,7 +24,8 @@ JOBS = {
     "lint": [""],
     "features": ["-x86_64-unknown-linux-gnu", "-x86_64-apple-darwin"],
     "minimal": [""],
-    "app": ["-ubuntu-24.04", "-macos-26-intel"],
+    "app": [""],
+    "app-mac": [""],  # the same job, on a Mac
     "linux": [""],
     "linux-tests": [""],
     "macos-intel": [""],
@@ -44,7 +45,8 @@ JOBS = {
 }
 # They use what another job builds. A pull request has them only when their own scripts or the code for just these desktops have changed.
 NEWEST = {"gnome-newest": "gnome", "sway-newest": "linux-tests", "hyprland-newest": "linux-tests", "x11-lockers": "linux-tests"}
-ALL = set(JOBS) - set(NEWEST)
+BRINGS = NEWEST | {"app-mac": "app"}
+ALL = set(JOBS) - set(BRINGS)
 WINDOWS = {"windows", "windows-tests", "windows-app"}
 SERVICE = ALL - {"mac-media"}  # what else changes there cannot break the program that films
 DAEMON = SERVICE - {"app", "windows-app", "mac-image", "gnome"}  # they need only the program itself
@@ -98,17 +100,19 @@ RULES = [
     (r"crates/deskweave/src/kvm/(x11|wayland)\.rs$", SERVICE - {"macos-intel", "mac-image", "macos-tests"} - WINDOWS),
     (r"crates/deskweave-core/src/(dbus|portal)\.rs$", SERVICE - {"macos-intel", "mac-image", "macos-tests"} - WINDOWS | {"gnome-newest"}),
     (r"crates/deskweave/src/(clipboard/(x11|wayland)|notify/linux|icon)\.rs$", SERVICE - {"macos-intel", "mac-image", "macos-tests", "gnome"} - WINDOWS),
+    (r"crates/deskweave-media/src/capture/x11\.rs$", {"lint", "app", "linux-tests", "minimal", "x11-lockers"}),  # `app` films with it
     (r"crates/deskweave-media/src/capture/x11", {"lint", "linux-tests", "minimal", "x11-lockers"}),
     (r"crates/deskweave-media/src/capture/wayland", {"lint", "linux-tests", "minimal", "sway-newest", "hyprland-newest"}),
     (r"crates/deskweave-media/src/capture/(portal|pipewire|pod|ring)", {"lint", "linux-tests", "minimal", "gnome", "gnome-newest"}),
     # What all of them share.
-    (r"crates/deskweave-media/src/capture/memory\.rs$", {"lint", "linux-tests", "minimal", "x11-lockers", "gnome", "gnome-newest", "sway-newest", "hyprland-newest"}),
-    (r"crates/deskweave-media/src/capture\.rs$", {"lint", "linux-tests", "features", "minimal", "mac-media", "windows", "x11-lockers", "gnome", "gnome-newest", "sway-newest", "hyprland-newest"}),
+    (r"crates/deskweave-media/src/capture/memory\.rs$", {"lint", "app", "linux-tests", "minimal", "x11-lockers", "gnome", "gnome-newest", "sway-newest", "hyprland-newest"}),
+    (r"crates/deskweave-media/src/capture\.rs$", {"lint", "app", "linux-tests", "features", "minimal", "mac-media", "windows", "x11-lockers", "gnome", "gnome-newest", "sway-newest", "hyprland-newest"}),
     (r"crates/deskweave-media/examples/capture\.rs$", {"lint", "linux-tests", "gnome", "gnome-newest"}),
     # `windows` looks at their format, too.
     (r"crates/deskweave-media/src/capture/windows", {"windows"}),
     (r"crates/deskweave-media/src/capture/macos", {"lint", "features", "mac-media"}),
-    (r"crates/deskweave-media/", {"lint", "linux-tests", "gnome", "features", "minimal", "mac-media", "windows"}),
+    # `app` starts it together with the real app, but only on Linux.
+    (r"crates/deskweave-media/", {"lint", "app", "linux-tests", "gnome", "features", "minimal", "mac-media", "windows"}),
     (r"crates/deskweave-(ui|cloth)/|vendor/", {"app", "windows-app", "mac-image"}),
     (r"crates/deskweave/(Cargo\.toml|build\.rs)$", ALL),
     (r"crates/deskweave/src/(bin/|login\.rs$)", SERVICE),
@@ -125,7 +129,8 @@ RULES = [
 
 
 def jobs_of(path):
-    return next((jobs for rule, jobs in RULES if re.match(rule, path)), ALL)
+    jobs = next((jobs for rule, jobs in RULES if re.match(rule, path)), ALL)
+    return jobs | {"app-mac"} if "app" in jobs and not path.startswith("crates/deskweave-media/") else jobs
 
 
 def plan(files, passed):
@@ -136,7 +141,7 @@ def plan(files, passed):
         name = names[job] = f"passed-{job}-{hashlib.sha256(chr(10).join(mine).encode()).hexdigest()}"
         if not all(name + end in passed for end in ends):
             todo[job] = name
-    for job, builder in NEWEST.items():
+    for job, builder in BRINGS.items():
         if job in todo:
             todo[builder] = names[builder]
     return todo
@@ -238,11 +243,12 @@ def self_test():
         "crates/deskweave/tests/mac_icon.rs": {"lint", "features", "macos-tests"}, "crates/deskweave/tests/common/mac_bar.rs": {"lint", "features", "macos-tests"},
         "crates/deskweave/src/icon.rs": on_linux | {"app"}, "crates/deskweave-core/src/dbus.rs": on_linux | {"app", "gnome", "gnome-newest"},
         "crates/deskweave-core/src/portal.rs": on_linux | {"app", "gnome", "gnome-newest"},
-        "crates/deskweave-media/src/capture.rs": {"lint", "linux-tests", "features", "minimal", "mac-media", "windows", "x11-lockers", "gnome", "gnome-newest", "sway-newest", "hyprland-newest"},
-        "crates/deskweave-media/src/capture/memory.rs": {"lint", "linux-tests", "minimal", "x11-lockers", "gnome", "gnome-newest", "sway-newest", "hyprland-newest"},
+        "crates/deskweave-media/src/capture.rs": {"lint", "app", "linux-tests", "features", "minimal", "mac-media", "windows", "x11-lockers", "gnome", "gnome-newest", "sway-newest", "hyprland-newest"},
+        "crates/deskweave-media/src/capture/memory.rs": {"lint", "app", "linux-tests", "minimal", "x11-lockers", "gnome", "gnome-newest", "sway-newest", "hyprland-newest"},
         "crates/deskweave-media/examples/capture.rs": {"lint", "linux-tests", "gnome", "gnome-newest"},
         "crates/deskweave/tests/fixtures/tiny.png": daemon,  # the desktop and interop scripts use it
         "crates/deskweave/src/daemon.rs": SERVICE - {"mac-image", "gnome"}, "crates/deskweave/src/login.rs": SERVICE, "crates/deskweave/src/bin/macos.rs": SERVICE,
+        "crates/deskweave-media/src/capture/x11.rs": {"lint", "app", "linux-tests", "minimal", "x11-lockers"},
         "crates/deskweave-media/src/capture/x11/tests.rs": {"lint", "linux-tests", "minimal", "x11-lockers"},
         "crates/deskweave-media/src/capture/wayland.rs": {"lint", "linux-tests", "minimal", "sway-newest", "hyprland-newest"},
         "crates/deskweave/src/screen/start.rs": ALL - {"mac-image"},
@@ -251,7 +257,7 @@ def self_test():
         "crates/deskweave-media/src/capture/portal/tests.rs": {"lint", "linux-tests", "minimal", "gnome", "gnome-newest"}, "scripts/kde-screen-test.py": {"gnome"}, "scripts/look_test.py": {"gnome", "gnome-newest"},
         "scripts/gnome-screen-test.py": {"gnome", "gnome-newest"}, "scripts/screen_test.py": {"gnome", "gnome-newest"},
         "crates/deskweave-media/src/capture/windows.rs": {"windows"}, "crates/deskweave-media/src/capture/windows/watch.rs": {"windows"},
-        "crates/deskweave-media/src/way.rs": {"lint", "linux-tests", "gnome", "features", "minimal", "mac-media", "windows"},
+        "crates/deskweave-media/src/way.rs": {"lint", "app", "linux-tests", "gnome", "features", "minimal", "mac-media", "windows"},
         "crates/deskweave-ui/src/lib.rs": {"app", "windows-app", "mac-image"},
         "crates/deskweave-ui/ui/app.slint": {"app", "windows-app", "mac-image"},
         "vendor/icu_segmenter_data/Cargo.toml": {"app", "windows-app", "mac-image"},
@@ -261,6 +267,8 @@ def self_test():
         "crates/deskweave/src/bin/x11.rs": SERVICE, "crates/deskweave-core/src/lib.rs": ALL,
         "rust-toolchain.toml": ALL, "Cargo.lock": ALL, "crates/deskweave/Cargo.toml": ALL, "crates/deskweave/build.rs": ALL, ".github/workflows/ci.yml": set(JOBS), "scripts/ci_plan.py": set(JOBS),
     }
+
+    expected = {path: jobs | {"app-mac"} if "app" in jobs and "deskweave-media" not in path else jobs for path, jobs in expected.items()}
 
     def tree(path=None, line="100644 blob 2"):
         return [f"{line if p == path else '100644 blob 1'}\t{p}" for p in expected]
@@ -276,11 +284,10 @@ def self_test():
         for change, files in changes.items():
             want = {"added": jobs_of(path + "2"), "renamed": jobs | jobs_of(path + "2")}.get(change, jobs)
             assert set(plan(files, passed)) == want, f"{path}: {change}"
-    for job in ("features", "app"):
-        for end in JOBS[job]:
-            half = [name for name in passed if not name.endswith(end)]
-            assert set(plan(tree(), half)) == {job}, "both systems must have passed"
-    for job, builder in NEWEST.items():
+    for end in JOBS["features"]:
+        half = [name for name in passed if not name.endswith(end)]
+        assert set(plan(tree(), half)) == {"features"}, "both systems must have passed"
+    for job, builder in BRINGS.items():
         assert set(plan(tree(), [name for name in passed if f"-{job}-" not in name])) == {job, builder}, "it needs what that job builds"
 
     # Whose entries count, with a made-up GitHub.
@@ -325,18 +332,22 @@ def self_test():
     workflow = (root / ".github/workflows/ci.yml").read_text()
     jobs = dict(re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", workflow.split("\njobs:\n")[1]))
     always = {"plan", "deny", "macos-arm-tests", "macos-15-icon", "windows-arm-tests", "all-checks"}
-    assert set(jobs) - always == set(JOBS), set(jobs) ^ always ^ set(JOBS)
-    for job, ends in JOBS.items():
+    of_ci = set(JOBS) - {"app-mac"}
+    assert set(jobs) - always == of_ci, set(jobs) ^ always ^ of_ci
+    # A Mac works on `app` only when the plan says so, and notes that by itself.
+    assert """os: ${{ fromJSON(fromJSON(needs.plan.outputs.todo)['app-mac'] && '["ubuntu-24.04", "macos-26-intel"]' || '["ubuntu-24.04"]') }}""" in jobs["app"]
+    names = {"app": "runner.os == 'Linux' && 'app' || 'app-mac'"}
+    for job, ends in ((job, JOBS[job]) for job in of_ci):
         uses = re.findall(r"^    if: fromJSON\(needs\.plan\.outputs\.todo\)\['([\w-]+)'\]$", jobs[job], re.M)
-        saves = re.findall(r"^          key: \$\{\{ fromJSON\(needs\.plan\.outputs\.todo\)\['([\w-]+)'\] \}\}", jobs[job], re.M)
-        assert uses == saves == [job], job
+        saves = re.findall(r"^          key: \$\{\{ fromJSON\(needs\.plan\.outputs\.todo\)\[(.+)\] \}\}", jobs[job], re.M)
+        assert uses == [job] and saves == [names.get(job, f"'{job}'")], job
         last = [line for line in jobs[job].splitlines() if line.strip() and not line.startswith("  #")][-1]
         assert last.startswith("          key: ${{ fromJSON("), f"{job}: a step after the one that notes the pass"
-        assert ("matrix:" in jobs[job]) == (len(ends) > 1), job
+        assert ("matrix:" in jobs[job]) == (len(ends) > 1 or job == "app"), job
         if len(ends) > 1:
             systems = re.search(r"^        (?:os|target): \[(.*)\]", jobs[job], re.M)[1].split(", ")
             assert ["-" + system for system in systems] == ends, job
-    assert set(re.search(r"needs: \[(.*)\]", jobs["all-checks"])[1].split(", ")) == set(JOBS) | {"plan", "deny"}
+    assert set(re.search(r"needs: \[(.*)\]", jobs["all-checks"])[1].split(", ")) == of_ci | {"plan", "deny"}
     # A feature that comes to Windows must also start the Windows jobs.
     on_windows = re.search(r"^  WINDOWS_FEATURES: (.*)$", workflow, re.M)[1].split(",")
     assert {"mdns", "notifications", "icon"} <= set(on_windows)
