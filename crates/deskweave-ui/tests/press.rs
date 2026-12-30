@@ -362,6 +362,17 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("gone", &[("Back", "Walk back")]),
     (
+        "many-same",
+        &[
+            ("Home PC", "Walk one 0"),
+            ("Home PC", "Walk one 1"),
+            ("Home PC", "Walk one 2"),
+            ("Home PC", "Walk one 3"),
+            ("Home PC", "Walk one 4"),
+            ("Show it here", "Walk show"),
+        ],
+    ),
+    (
         "many-5",
         &[
             ("Reading room PC", "Walk one 1"),
@@ -372,7 +383,7 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
             ("Show it here", "Walk show"),
         ],
     ),
-    ("unheard", &[("Done", "Walk done")]),
+    ("unheard", &[("Close", "Walk done")]),
     ("unfinished", &[("Choose again", "Walk change")]),
     ("seen", &[("Stop it", "Walk unseen"), ("Back", "Walk back")]),
     ("stands-more-waits", &[]),
@@ -963,6 +974,45 @@ fn escape_goes_back() {
     });
 }
 
+/// A held key repeats. That goes back once, and presses once, however many pages come meanwhile.
+#[test]
+fn a_held_key_does_one_thing() {
+    let goes_on = |c: &Case, key: Key, next: &str| {
+        for i in 0..30 {
+            if i == 1 {
+                let (known, at) = made_up::situation(next).unwrap();
+                show(&c.app, view(&known, &at));
+            }
+            mock_elapsed_time(Duration::from_millis(40));
+            c.send(WindowEvent::KeyPressRepeated { text: key.into() });
+        }
+    };
+    for (page, next, once) in [
+        ("stands-2", "share-2", "Cancel "),
+        ("back-1", "screen-question", "Cancel "),
+        ("screen-question", "back-1", "Sight no 7 mac"),
+        ("device", "device", "Map "),
+    ] {
+        let c = open(page, Theme::Light, (1060, 640));
+        c.send(WindowEvent::KeyPressed {
+            text: Key::Escape.into(),
+        });
+        goes_on(&c, Key::Escape, next);
+        assert_eq!(c.heard.take(), [once], "{page}");
+        // Let go and pressed again it counts.
+        c.key(Key::Escape);
+        assert_eq!(c.heard.take().len(), 1, "{next}");
+    }
+    // The name stays there and keeps the keyboard, so it could be turned on and off again.
+    for key in [Key::Return, Key::Space] {
+        let c = open("share-2", Theme::Light, (1060, 640));
+        c.key(Key::Tab);
+        c.send(WindowEvent::KeyPressed { text: key.into() });
+        goes_on(&c, key, "share-2");
+        assert_eq!(c.heard.take(), ["Walk thing control"], "{key:?}");
+    }
+}
+
 /// Goes round with Tab, until it is where it began, and gives a picture of each step.
 fn round(c: &Case) -> Vec<Picture> {
     let mut seen: Vec<Picture> = vec![];
@@ -981,13 +1031,6 @@ fn round(c: &Case) -> Vec<Picture> {
 /// One situation for each kind of thing that can be reached.
 fn the_keyboard_reaches_and_shows(theme: Theme) {
     let names = [
-        "open-1",
-        "code-types",
-        "share-3",
-        "stands-1",
-        "address-2",
-        "many",
-        "back-1",
         "desk-nothing",
         "desk-offer",
         "map-5",
@@ -1000,8 +1043,14 @@ fn the_keyboard_reaches_and_shows(theme: Theme) {
         "edit",
     ];
     let mut hidden = vec![];
-    for name in names {
-        let c = open(name, theme, HIGH);
+    let connecting = made_up::NAMES.iter().copied();
+    let connecting = connecting.filter(|name| {
+        let (known, open) = made_up::situation(name).expect("a page");
+        view(&known, &open).page == Page::Pair
+    });
+    let connecting = connecting.flat_map(|name| [(name, HIGH), (name, (380, 680))]);
+    for (name, size) in connecting.chain(names.map(|name| (name, HIGH))) {
+        let c = open(name, theme, size);
         let taken = c
             .view
             .scene
@@ -1013,10 +1062,28 @@ fn the_keyboard_reaches_and_shows(theme: Theme) {
             + c.any("Grab").len()
             + c.any("Field").len()
             + c.any("AddressField").len()
-            - taken;
+            - taken
+            - c.view.scene.ties.iter().filter(|tie| tie.locked).count();
         let without = c.draw();
         let round = round(&c);
         assert_eq!(round.len(), count, "{}", c.what);
+        // As one reads, from the top and from the left, and "Close" last. The arrows of one way stand beside "Go on", and
+        // are chosen before it.
+        if c.view.page == Page::Pair {
+            let at: Vec<_> = round
+                .iter()
+                .map(|p| p.where_it_differs(&without).middle())
+                .collect();
+            for (i, pair) in at[..at.len() - 1].windows(2).enumerate() {
+                let is_beside = (pair[1].y - pair[0].y).abs() < 12.0;
+                let is_next = if is_beside {
+                    pair[1].x > pair[0].x || c.view.scene.arrow >= 0
+                } else {
+                    pair[1].y > pair[0].y
+                };
+                assert!(is_next, "{}: {} {at:?}", c.what, i + 1);
+            }
+        }
         for (step, picture) in round.iter().enumerate() {
             let marked = picture.differs(&without);
             if marked < 100 {
@@ -1977,7 +2044,7 @@ fn every_part_is_found() {
             .any("Words")
             .iter()
             .filter_map(|e| {
-                let text = e.accessible_label()?.to_string();
+                let text = e.accessible_label()?.replace('\u{a0}', " ");
                 let about = e.accessible_description()?;
                 assert!(
                     // Of a copied text and of a message the first lines are enough.
@@ -1999,7 +2066,8 @@ fn every_part_is_found() {
             .chain(names)
             .filter(|t| !t.is_empty())
         {
-            assert!(texts.contains(text), "{}: “{text}” is not there", c.what);
+            let text = text.replace('\u{a0}', " ");
+            assert!(texts.contains(&text), "{}: “{text}” is not there", c.what);
         }
         for part in [&v.right] {
             let s = &part.said;

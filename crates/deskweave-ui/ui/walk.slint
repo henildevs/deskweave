@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Connecting: a dark picture on top, in which the ribbons of the computers come closer, and one thing to do below it.
-import { Look, Ink, Tone, Place, Act, Do, Say, Scene, Loom, Tie, Tile, Tip } from "tokens.slint";
+import { Look, Ink, Tone, Place, Act, Do, Say, Scene, Loom, Tie, Tile, Tip, Now } from "tokens.slint";
 import { Words, Icon, Icons, IconButton, Button, Meaning, Pressable } from "parts.slint";
 
 // The picture is dark in both looks.
@@ -369,7 +369,8 @@ export component Walk inherits Rectangle {
         }
         below := Rectangle {
             property <bool> beside: root.scene.arrow < 0 || !root.narrow;
-            y: shared.y + shared.height + (beside ? 0px : root.scene.text == "" && root.scene.shared == "" ? 4px : 28px);
+            y: shared.y + shared.height + (beside ? 0px : root.scene.text == "" && root.scene.shared == "" ? 4px
+                : root.scene.shared != "" ? 40px : 28px);
             height: beside ? 0px : 42px;
         }
         if root.scene.arrow >= 0: Ways {
@@ -396,11 +397,24 @@ export component Walk inherits Rectangle {
                 min-width: i > 1 && press.of == "show" ? body.width : 0px;
                 Button {
                     tall: 44px;
-                    pad: 20px;
+                    before: 20px;
+                    pad: mark.text == "" ? 20px : 24px + mark.width;
                     letters: 17px;
                     border-radius: 11px;
                     press: press;
                     ink: { main: Look.plain.main, on-main: Look.plain.on-main, text: Look.plain.text, button: Look.dark ? #45494c : #d8d9d5 };
+                }
+                // It takes no room, and lies on the button.
+                Rectangle {
+                    width: 0px;
+                    mark := Text {
+                        x: -20px - self.width;
+                        text: Now.marks[i];
+                        color: Look.plain.text;
+                        font-size: 17px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
                 }
             }
         }

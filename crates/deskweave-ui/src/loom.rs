@@ -24,6 +24,10 @@ const FROM_LEFT: [f32; 5] = [0.0, 28.0, 8.0, 37.0, 20.0];
 const FROM_RIGHT: [f32; 5] = [20.0, 0.0, 34.0, 8.0, 28.0];
 const TIP: [f32; 5] = [36.0, 18.0, 0.0, 18.0, 36.0];
 const NOTCH: [f32; 5] = [0.0, 18.0, 36.0, 18.0, 0.0];
+/// How much is seen of the ribbons beside a number, from the left and from the right: this share of the picture, and never
+/// less than so many units of the app.
+const BESIDE: [f32; 2] = [0.2004, 0.1731];
+const LEAST: f32 = 80.0;
 /// Outside of the picture.
 const OUT: f32 = -60.0;
 
@@ -103,15 +107,25 @@ fn quick(t: f32) -> f32 {
 struct Place {
     reach: f32,
     down: f32,
+    /// 1: on the pages of the number.
+    beside: f32,
     dye: Dye,
 }
 
 impl Place {
     fn of(rope: &Rope) -> Self {
         Self {
+            beside: f32::from(u8::from(rope.beside)),
             reach: rope.reach,
             down: rope.down,
             dye: lit(rope),
+        }
+    }
+    fn outside(self) -> Self {
+        Self {
+            reach: -9.0,
+            beside: 0.0,
+            ..self
         }
     }
     fn between(&self, to: &Self, share: f32) -> Self {
@@ -120,6 +134,7 @@ impl Place {
         Self {
             reach: mix(self.reach, to.reach),
             down: mix(self.down, to.down),
+            beside: mix(self.beside, to.beside),
             dye: std::array::from_fn(strip),
         }
     }
@@ -251,6 +266,8 @@ struct Page {
     /// How many of them one step of the ribbons has, and one unit of the strands.
     scale: f32,
     unit: f32,
+    /// And one unit of the app.
+    dot: f32,
     /// In units.
     wide: f32,
     stub: f32,
@@ -264,7 +281,9 @@ impl Page {
         self.pixels[0].div_ceil(PIECES)
     }
     /// How far a ribbon comes, in steps of its drawing. Where less of it is to be seen, all ends move to the middle.
-    fn end(&self, reach: f32) -> f32 {
+    /// On the pages of the number it is counted from its side, so that it only slides when the app becomes wider or narrower.
+    fn end(&self, cloth: &Cloth, right: bool, place: &Place) -> f32 {
+        let reach = place.reach;
         let seen = (self.pixels[0] as f32 / self.scale / cloth::WIDE).min(1.0);
         let slope = 1.0 - (1.0 - seen) * 0.6;
         let is_in = reach > 0.0 && reach < 100.0;
@@ -273,7 +292,13 @@ impl Page {
         } else {
             reach
         };
-        reach / 100.0 * cloth::WIDE
+        let end = reach / 100.0 * cloth::WIDE;
+        if place.beside == 0.0 {
+            return end;
+        }
+        let seen = self.pixels[0] as f32 * BESIDE[usize::from(right)];
+        let beside = cloth.end(!right, seen.max(LEAST * self.dot));
+        end + (beside - end) * place.beside
     }
 }
 
@@ -396,7 +421,7 @@ impl State {
                     self.ribbons.truncate(i);
                     let from = match is_new {
                         true => to,
-                        false => Place { reach: -9.0, ..to },
+                        false => to.outside(),
                     };
                     self.time = TIME;
                     let right = rope.right;
@@ -412,7 +437,7 @@ impl State {
         // One that nobody needs any more goes out the way it came.
         for ribbon in self.ribbons.iter_mut().skip(ropes.len()) {
             if ribbon.to.reach > 0.0 {
-                (ribbon.to.reach, self.began, self.time) = (-9.0, None, TIME);
+                (ribbon.to, self.began, self.time) = (ribbon.to.outside(), None, TIME);
             }
         }
         let far = |place: fn(&Ribbon) -> Place| {
@@ -501,6 +526,7 @@ impl State {
             pixels,
             scale,
             unit,
+            dot: app.window().scale_factor(),
             wide: wide as f32 / unit,
             stub: if narrow { 28.0 } else { 64.0 },
             narrow,
@@ -569,7 +595,7 @@ impl State {
                     let near = ribbon.from.reach + (51.0 - ribbon.from.reach) * meet;
                     ribbon.now.reach = near + (ribbon.to.reach - 51.0) * apart;
                 }
-                let ends = [was, ribbon.now].map(|place| page.end(place.reach));
+                let ends = [was, ribbon.now].map(|place| page.end(cloth, ribbon.right, &place));
                 if ribbon.now.dye != was.dye || ribbon.now.down != was.down {
                     changed.push(cloth.changed(!ribbon.right, OUT, ends[0].max(ends[1])));
                 } else if ends[0] != ends[1] {
@@ -645,7 +671,7 @@ impl State {
             .map(|(ribbon, shades)| cloth::Rope {
                 shades,
                 left: !ribbon.right,
-                end: page.end(ribbon.now.reach),
+                end: page.end(cloth, ribbon.right, &ribbon.now),
                 down: ribbon.now.down,
             })
             .collect();
@@ -664,6 +690,9 @@ impl State {
                 }
             })
             .collect();
+        // Between them the ground is bare, and nothing has to be worked out.
+        let covered = ropes.iter().map(|r| cloth.changed(r.left, OUT, r.end));
+        let covered: Vec<_> = covered.collect();
         let piece = page.piece();
         let mut all = vec![0; piece * high * 3];
         for (i, from) in (0..wide).step_by(piece).enumerate() {
@@ -672,10 +701,14 @@ impl State {
             if changed.is_some_and(|c| !c.iter().any(is_hit)) && i < self.pieces.row_count() {
                 continue;
             }
-            let row = (to - from) * 3;
-            let all = &mut all[..row * high];
-            cloth.paint(all, from, to, &ropes, &ties);
-            let picture = cut(all, row);
+            let picture = if ties.is_empty() && !covered.iter().any(is_hit) {
+                Piece::default()
+            } else {
+                let row = (to - from) * 3;
+                let all = &mut all[..row * high];
+                cloth.paint(all, from, to, &ropes, &ties);
+                cut(all, row)
+            };
             if i < self.pieces.row_count() {
                 self.pieces.set_row_data(i, picture);
             } else {
@@ -699,7 +732,7 @@ impl State {
     /// The number is seen between the longest strips, with a straight edge.
     fn uncover(&self, app: &App, cloth: &Cloth) {
         let ends = self.ribbons.iter().take(2);
-        let ends = ends.map(|r| cloth.tip(!r.right, self.page.end(r.now.reach)));
+        let ends = ends.map(|r| cloth.tip(!r.right, self.page.end(cloth, r.right, &r.now)));
         let ends: Vec<_> = ends.collect();
         let loom = app.global::<Loom>();
         let is_shut = self.opens
