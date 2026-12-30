@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! A made-up screen for tests: `MADE_UP=typing`, `scrolling`, `film`, `stops`, `mouse` or `still` chooses what moves on it. With
-//! `asks` its desktop asks first, and with `stuck` the second picture never comes. With `hanging` the view stops at the first
+//! `asks` its desktop asks first, with `late` it takes long to begin, and with `stuck` the second picture never comes. With `hanging` the view stops at the first
 //! picture. With `MADE_UP_VIEW=<file>` nothing is shown: each picture is compared with the one that was sent, and the file has a
 //! line for each: its number, how old it was in ms, and with a film how many places were not exact. Whoever is seen writes a line
 //! for each picture
@@ -40,6 +40,8 @@ const DARK: Duration = Duration::from_secs(2);
 const ENDED: u64 = 1024 * 1024;
 /// For so long the desktop of `asks` asks.
 const ASKS: Duration = Duration::from_millis(1500);
+/// For so long `late` does not begin.
+const LATE: Duration = Duration::from_secs(5);
 
 /// On macOS opened before the fence is up.
 static TO: LazyLock<Option<File>> = LazyLock::new(|| {
@@ -69,7 +71,13 @@ fn to() -> Option<File> {
 pub fn main() {
     #[cfg(target_os = "macos")]
     LazyLock::force(&TO);
-    run(|_, _| Ready::later(open), view);
+    let prepare = |_, _: Option<&str>| {
+        if std::env::var("MADE_UP").as_deref() == Ok("late") {
+            sleep(LATE);
+        }
+        Ready::later(open)
+    };
+    run(prepare, view);
 }
 
 fn open(begin: Begin) -> Result<Box<dyn Source>, End> {

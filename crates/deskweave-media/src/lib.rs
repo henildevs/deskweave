@@ -86,7 +86,7 @@ pub fn run(prepare: show::Prepare, view: fn(View)) {
     };
     let key = base64(mine.public());
     mouth.say(&FromMedia::Key { key });
-    let orders = ears.listen();
+    let orders = ears.listen(mouth);
     let (name, colour, scale, dark, words) = match first {
         ToMedia::View {
             name,

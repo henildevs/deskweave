@@ -476,14 +476,19 @@ async fn without_the_service_both_end() {
 #[tokio::test]
 async fn a_strange_word_ends_the_session() {
     let folder = tempfile::tempdir().expect("a folder");
-    let mut show = End::new(Role::Show, "typing", &folder).await;
-    show.hears
-        .write_all(b"{\"do\":\"dance\"}\n")
-        .await
-        .expect("it listens");
-    show.hears.flush().await.expect("it listens");
-    assert_eq!(show.ends().await, "broken");
-    show.is_gone_within(SECOND).await;
+    // Also while it still begins.
+    for moves in ["typing", "late"] {
+        let mut show = End::new(Role::Show, moves, &folder).await;
+        show.hears
+            .write_all(b"{\"do\":\"dance\"}\n")
+            .await
+            .expect("it listens");
+        show.hears.flush().await.expect("it listens");
+        assert_eq!(show.ends().await, "broken", "{moves}");
+        show.is_gone_within(SECOND).await;
+        let more = show.says.next_line().await;
+        assert!(!matches!(more, Ok(Some(_))), "{moves}: {more:?}");
+    }
     // The service hands on what the app gave it.
     for words in [json!("close"), json!({ "close": 5 })] {
         let seen = Some(folder.path().join("seen"));
