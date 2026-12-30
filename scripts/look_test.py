@@ -142,12 +142,29 @@ class Pair:
         x11.XSync(display, 0)
         return lambda: x11.XCloseDisplay(display)
 
+    def ask(self):
+        """With "Always" three looks can begin at once, and then one every 20 s. So this waits as long as the other computer says,
+        as a person would. Gives when it was asked."""
+        def ask():
+            since = time.monotonic()
+            self.b.screen(do="ask", id=self.at_view, scale=1.0, words=words())
+            wait("answer", lambda: self.b.stage() != "asked")
+            return since, self.b.screen()
+        since, status = ask()
+        last = status["last"] or {}
+        if status["now"] is None and last.get("why") == "closed" and last.get("again"):
+            log(f"      it can ask again in {last['again']} s")
+            check("nobody waits longer than that", last["again"] <= 20)
+            time.sleep(last["again"])
+            since, _ = ask()
+        return since
+
     def look(self, ours, desktop=None):
         """Looks. `ours`: the answer in Weave, `None` if nothing asks. `desktop`: how to answer that. Gives the seconds from the
         last answer to the picture."""
         wait("rest", lambda: self.a.screen()["now"] is None and self.b.screen()["now"] is None)
-        since, before = time.monotonic(), self.was_asked()
-        self.b.screen(do="ask", id=self.at_view, scale=1.0, words=words())
+        before = self.was_asked()
+        since = self.ask()
         if ours:
             wait("question", lambda: self.a.stage() == "question")
             number = self.a.screen()["now"]["number"]
@@ -285,6 +302,9 @@ def look(answer, rectangle, sign, stop, lock, hide=None):
     rectangle(30, 30, 80, 50)
     closes()
     tokens = {first, both.token()}
+    begins(None, False)
+    again()
+    tokens.add(both.token())
 
     def unseen():
         """What the desktop says is heard, too, while nobody can see the view."""
@@ -304,17 +324,16 @@ def look(answer, rectangle, sign, stop, lock, hide=None):
         # Nothing begins sooner after a lock.
         time.sleep(2)
         check("after a lock nobody has to answer again", bool(both.token()))
-    # Neither of the two stays without the other.
-    for one, sees in (both.shown.asks, None), (both.shown.media, None), (both.shown.asks, unseen):
+
+    def kills(one, sees=None):
+        """Neither of the two stays without the other."""
         begins(None, False)
         uncover = sees and sees()
         os.kill(int(one().rpartition("/")[2]), signal.SIGKILL)
         both.over("broken", sign)
         if uncover:
             uncover()
-    begins(None, False)
-    again()
-    tokens.add(both.token())
+    kills(both.shown.asks)
     begins(None, False)
     stop()
     both.over("stopped", sign)
@@ -334,11 +353,13 @@ def look(answer, rectangle, sign, stop, lock, hide=None):
         else:
             both.look("no")
         check("without a yes in Weave the desktop asks nobody", not comes(lambda: both.shown.media() or both.was_asked() > before, 2))
+    # After a no it asks nobody for a while, but that is gone then. The rest of the looks is here, as a new service counts them anew.
+    again()
+    begins("always", True)
+    closes()
+    kills(both.shown.media)
+    kills(both.shown.asks, unseen)
     if hide:
-        # After a no it asks nobody for a while, but that is gone then.
-        again()
-        begins("always", True)
-        closes()
         hidden(both, hide)
     for name in "Shown", "View":
         check("no token is in the log", not any(token and lines(name, token) for token in tokens))

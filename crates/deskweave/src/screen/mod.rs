@@ -66,6 +66,10 @@ const AFTER_END: Duration = Duration::from_secs(5);
 const LONGEST_AFTER_END: Duration = Duration::from_secs(300);
 /// Nothing is started so long after this screen was locked: with "Always" the other computer needs nobody to ask again.
 const AFTER_LOCK: Duration = Duration::from_secs(2);
+/// With "Always" each start costs the other computer so long, however it ends.
+const A_START: Duration = Duration::from_secs(20);
+/// So much of it may be open when the next one begins. So three can begin at once.
+const OPEN_STARTS: Duration = Duration::from_secs(40);
 /// Both a key of P-256 with its frame and one for the curves of tomorrow fit.
 const MAX_KEY: usize = 200;
 /// The program for `Role::Show` or `Role::View` does not start.
@@ -170,7 +174,9 @@ struct State {
     /// The newest attempt of each device on its link.
     heard: FewMap<String, u64>,
     rests: FewMap<String, Rest>,
-    /// When a look last ended because this screen is locked.
+    /// Until when the starts with "Always" of each device cost.
+    starts: FewMap<String, Instant>,
+    /// When the program last said that this screen is locked.
     locked: Option<Instant>,
     /// Of the newest program.
     program: Option<JoinHandle<()>>,
@@ -195,6 +201,11 @@ fn refuse(why: &'static str, text: &str) -> Refusal {
 
 fn after(time: Duration) -> Option<Instant> {
     Some(Instant::now() + time)
+}
+
+/// Whole seconds, unless nothing is left.
+fn seconds(left: Duration) -> Option<u64> {
+    (!left.is_zero()).then_some((left + Duration::from_millis(999)).as_secs())
 }
 
 /// What the other computer or the program says, if we know it.
@@ -297,8 +308,22 @@ impl State {
 
     /// The seconds until this device may ask again.
     fn rests(&self, device: &str) -> Option<u64> {
-        let left = self.rests.get(device)?.until - Instant::now();
-        (!left.is_zero()).then_some((left + Duration::from_millis(999)).as_secs())
+        seconds(self.rests.get(device)?.until - Instant::now())
+    }
+
+    /// The seconds until this device may begin again with "Always".
+    fn starts_again(&self, device: &str) -> Option<u64> {
+        let open = *self.starts.get(device)? - Instant::now();
+        seconds(open.saturating_sub(OPEN_STARTS))
+    }
+
+    /// It begins with "Always".
+    fn count_start(&mut self, device: String) {
+        let now = Instant::now();
+        self.starts.retain(|_, until| *until > now);
+        let until = self.starts.get_or_insert_with(device, || now);
+        // Also when an answer comes in between: nobody waits longer than one start costs.
+        *until = (*until + A_START).min(now + OPEN_STARTS + A_START);
     }
 
     fn rest(&mut self, device: &str, why: &str) {
@@ -582,9 +607,13 @@ impl Screen {
         if version == 0 {
             return no("broken", None);
         }
-        session.always =
+        let always =
             (self.registry.borrow().trust.get(device)).is_some_and(|d| d.always_sees.is_some());
-        if !session.always {
+        if let Some(again) = state.starts_again(device).filter(|_| always) {
+            return no("closed", Some(again));
+        }
+        session.always = always;
+        if !always {
             session.stage = Stage::Question { shown: None };
         }
         self.send(&session, json!({ "do": "asking", "version": VERSION }));
@@ -672,6 +701,10 @@ impl Screen {
     fn begin(self: &Rc<Self>, role: Role) {
         let is_started = {
             let mut state = self.state.borrow_mut();
+            let always = state.now.as_ref().filter(|s| s.shows && s.always);
+            if let Some(device) = always.map(|s| s.device.clone()) {
+                state.count_start(device);
+            }
             let Some(session) = &mut state.now else {
                 return;
             };
@@ -743,6 +776,12 @@ impl Screen {
     /// A word of the program of session `own`.
     fn on_media(self: &Rc<Self>, own: u64, message: FromMedia) {
         let mut state = self.state.borrow_mut();
+        // Also when the other computer has just ended it. Its own word holds nobody else up.
+        if matches!(&message, FromMedia::Ended { why } if why == "locked")
+            && (state.now.as_ref()).is_some_and(|s| s.own == own && s.shows)
+        {
+            state.locked = Some(Instant::now());
+        }
         let session = state.now.as_mut();
         let Some(session) = session.filter(|s| s.own == own && s.stage != Stage::Ends) else {
             return;
@@ -939,10 +978,6 @@ impl Screen {
             why: why.to_owned(),
             again: None,
         });
-        // Either end may say it first. It counts only if somebody has said yes: else every computer that asks could say it.
-        if session.shows && session.media.is_some() && why == "locked" {
-            state.locked = Some(Instant::now());
-        }
         if session.shows {
             self.let_go();
         }
@@ -980,7 +1015,9 @@ impl Screen {
             self.end(why, false);
         }
         if why == "unpaired" {
-            self.state.borrow_mut().rests.remove(device);
+            let state = &mut *self.state.borrow_mut();
+            state.rests.remove(device);
+            state.starts.remove(device);
         }
     }
 
