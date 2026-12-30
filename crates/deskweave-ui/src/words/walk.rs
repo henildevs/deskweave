@@ -84,6 +84,7 @@ pub const ASK_AGAIN: &str = "Ask again";
 pub const SIDES: &[&str] = &["Left", "Right", "Above", "Below"];
 pub const ALL_TAKEN: &str = "All four sides are taken";
 pub const MAKE_ROOM: &str = "Make room on “Your desk”, then the mouse can go there.";
+pub const NONE_FREE: &str = "No side is free on both";
 pub const NOT_OVER: &str = "Does it not go over?";
 pub const SIDE_AGAIN: &str = "Choose the side again";
 pub const CHOOSE_SIDE: &str = "Choose the side";
@@ -148,6 +149,17 @@ pub fn go_on_at(it: &str) -> String {
 }
 pub fn where_stands(it: &str) -> String {
     format!("Where does {} stand?", them(it))
+}
+/// Below that question, if a third computer stands beside the other one.
+pub fn taken_there(sides: usize, it: &str) -> String {
+    let what = match sides {
+        1 => "The grey side is",
+        _ => "Grey sides are",
+    };
+    format!("{what} taken on {}.", them(it))
+}
+pub fn make_room(it: &str) -> String {
+    format!("Make room on “Your desk”, here or on {}.", them(it))
 }
 pub fn which_side(it: &str) -> String {
     format!("Which side is {} on?", them(it))
