@@ -7,7 +7,7 @@ set -euo pipefail
 unset CDPATH
 umask 022
 
-MAX_BYTES=5500000 # each package. Raised only in a plan, like the limits of budget.sh
+MAX_BYTES=4500000 # each package. Raised only in a plan, like the limits of budget.sh
 
 if [ $# -lt 2 ] || [ $# -gt 3 ]; then
   echo "Usage: $0 <folder with the programs> <folder for the packages> [version, only for trying an update]" >&2

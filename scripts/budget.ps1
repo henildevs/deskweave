@@ -105,7 +105,7 @@ try {
     }
     Start-Sleep 30
     $rows = $Window ? @(
-        @('`deskweave-ui` file size', (Get-Item $program).Length, 6291456, 'bytes'),
+        @('`deskweave-ui` file size', (Get-Item $program).Length, 5427200, 'bytes'),
         @('Window: time until it shows', $start, 250, 'ms')
     ) : @(
         # 2650112 until plan 23a: the number is checked with a PAKE, which needs the arithmetic of a curve. 2662400 until plan
@@ -124,7 +124,7 @@ try {
         if ($name -eq 'clipboard') { $when, $cpu, $total, $own = 'clipboard for a device that is away', 20, 11392, 2176 }
         if ($name -eq 'driven') { $when, $cpu, $total, $own = 'be controlled by a device that is away', 20, 10624, 2048 }
         if ($name -eq 'drives') { $when, $cpu, $total, $own = 'control a device that is away', 20, 10624, 2048 }
-        if ($Window) { $when, $cpu, $total, $own = 'window', 35, 27648, 7680 }
+        if ($Window) { $when, $cpu, $total, $own = 'window', 35, 26624, 7424 }
         $names = $process.Modules.ModuleName
         $late = ($names -match '^(user32|shell32|imm32)\.dll$' | Sort-Object) -join ' '
         $expected = @{ idle = '^imm32.dll shell32.dll user32.dll$'; off = '^$'; clipboard = '^(imm32.dll )?user32.dll$'; driven = '^(imm32.dll )?user32.dll$'; drives = '^(imm32.dll )?user32.dll$' }[$name]
