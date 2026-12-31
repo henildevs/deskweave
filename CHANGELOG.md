@@ -46,6 +46,7 @@
   stood still in the middle of the screen until you came back.
 - When a Mac stands still for a moment while you control it from another computer, a click still lands where you moved the pointer. It could
   land where the pointer was before.
+- The icon in the menu bar needs less memory: on a Mac with Apple silicon and macOS 26 about 7 MB of its own instead of 10.
 
 **Weave has moved**
 
@@ -79,6 +80,7 @@
 **On sway, labwc and the like**
 
 - What you drag quickly from an edge that leads to another computer is taken where you pressed the button, also when Weave hears of it late because this computer is busy.
+- When this computer is busy, a quick double click at such an edge now hardly ever leaves a list open that it should have closed again.
 - On Hyprland, clicks and the wheel at an edge that leads to another computer reach the program there. It gets a click when you let go, and what you drag from there comes in one jump.
 
 **On GNOME**
