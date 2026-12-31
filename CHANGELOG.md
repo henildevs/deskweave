@@ -87,6 +87,11 @@
 - When the connection to a computer that you control is gone for about 2 seconds, you are back on your own computer. What you typed or clicked in
   that visit meanwhile is dropped now, not typed later.
 
+**Seeing the screen of another computer** (not in the finished programs yet, only in a build with `--features screen`)
+
+- In full screen the picture fills the screen, also when the other computer has fewer dots, as with a Mac with a fine screen that
+  looks at one with 1920 x 1080. Before, it stood in the middle and was half as wide. In a view that you make larger it grows with it.
+
 **Smaller**
 
 - The app is about a tenth smaller: on Linux 9.0 MB instead of 9.9, on Windows 5.3 instead of 6.2, on a Mac 5.4 instead of 6.2. A part that reads
