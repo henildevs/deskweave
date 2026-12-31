@@ -268,7 +268,11 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for Program {
         let surface = p.surface.clone().expect("a surface");
         p.show(&surface, p.size, qh);
         p.say(format!("shown {}x{}", p.size.0, p.size.1));
-        conn.display().sync(qh, ());
+        // This is only the first picture, before sway tells the size. If the pointer comes before the next one, it does not
+        // enter until it moves again.
+        if p.size != (1, 1) {
+            conn.display().sync(qh, ());
+        }
     }
 }
 
@@ -1867,10 +1871,12 @@ fn sway_an_edge_that_leads_somewhere_can_be_used() {
                     // The same in another order, which means nothing within one turn.
                     got.chunks_mut(3).for_each(|turn| turn.rotate_left(1));
                 }
-                if what == "twice" {
+                if what == "twice"
+                    && let Some(at) = got.windows(2).position(|two| two == [up, up])
+                {
                     // The second one may be let go in the program itself while Weave still gives the first one on. Nobody can
                     // know that in time, so the program hears one release more.
-                    got.dedup_by(|next, last| next == last && last == up);
+                    got.remove(at);
                 }
                 assert_eq!(got, want, "{edge}, {what}, round {round}");
                 assert_eq!(desk.status()["state"], "home", "{edge}, {what}");
