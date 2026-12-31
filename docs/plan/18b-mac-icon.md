@@ -66,7 +66,7 @@ on macOS 26 more than half of what macOS set aside for the icon stayed empty. Wi
 | macOS 26, Apple silicon | 10.2 | 7.2 | 12.7 | 8.8 |
 
 Processor time, in turns with the icon without the setting: the same within the noise at the start and for a changing icon. At rest on macOS 26 with Intel it
-is about 0.3 ms more in 30 s (29 of 36 rounds). Opening the menu again takes +1 ms (-2 to +4) with Apple silicon and +4 ms (-1 to +9) with Intel, of about 60.
+is usually about 0.2 ms more in 30 s (29 of 36 rounds); four rounds had 6 to 34 ms more. Opening the menu again takes +1 ms (-2 to +4) with Apple silicon and +4 ms (-1 to +9) with Intel, of about 60.
 
 Apple's manual does not name the setting, as with `MallocNanoZone`. If macOS drops it one day, only the saving is gone.
 
