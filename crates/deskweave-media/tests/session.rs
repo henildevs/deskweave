@@ -1303,7 +1303,9 @@ async fn a_small_picture_fills_the_screen_of_a_mac() {
         let left = all.0 + (all.2 - 640.0 * share) / 2.0;
         let top = all.1 + bar + (all.3 - bar - 400.0 * share) / 2.0;
         let tile = 64.0 * share;
-        let inside = |n: f64| colours(left + tile * n + 3.0, top + 3.0, tile - 6.0, tile - 6.0);
+        // Without the edges, and without the pointer at the fourth dot.
+        let (inner, side) = (10.0 * share, 50.0 * share);
+        let inside = |n: f64| colours(left + tile * n + inner, top + inner, side, side);
         let (first, second) = (inside(0.0), inside(1.0));
         println!("a small picture: {all:?} {share} {first:?} {second:?}");
         assert!(first.len() == 1 && second.len() == 1 && first != second);
