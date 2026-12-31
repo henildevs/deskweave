@@ -462,6 +462,19 @@ back. Measured in CI, and the limits are close above it, so that it stays so:
 
 The memory on Windows and on a Mac was measured once each, so a difference that small says nothing.
 
+**With Apple silicon** the app needs about 30 MiB instead of 15 on Intel, and has limits of its own (`18b-mac-icon.md`, "Limits").
+
+**Tried, not taken: `MallocSpaceEfficient=1` for the app** (30 December, macOS 26 with Apple silicon, eight rounds in turns with the app as it is). The
+icon has this setting. The app would have 12 MiB less, but it needs more processor time, and that counts first:
+
+| Middle of 8 rounds | As it is | With the setting | More or less (mean, 95 % range) |
+|---|---|---|---|
+| Own memory at rest | 28.8 MiB | 16.7 MiB | -12.1 MiB |
+| Processor while its size changes for 12 s | 5869 ms | 6755 ms | +878 ms (+494 to +1317), more in all rounds |
+| Processor for a picture with ribbons, on the pages of connecting | 25.1 ms | 27.2 ms | +1.5 ms (+0.6 to +2.3), more in 7 of 8 rounds |
+
+The likely reason: each picture of the app is a new piece of memory of several MB. With the setting macOS keeps no old ones, so it has to make each new one from nothing.
+
 **CI.** One new job, `app`, on Linux and on the Intel Mac: format, clippy, tests, size. It runs when
 `crates/deskweave-ui`, `vendor`, `crates/deskweave-core`, `crates/deskweave/src` or `Cargo.lock` changes, because it
 also tests the window with a real daemon. Its artifact is the folder to try: the window, the daemon and the CLI. `ci_plan.py` gets this row, and `crates/deskweave-ui/` runs no other job. The
