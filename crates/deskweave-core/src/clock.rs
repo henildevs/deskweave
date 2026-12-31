@@ -69,6 +69,15 @@ fn here(seconds: i64) -> Option<Clock> {
 
 #[cfg(windows)]
 fn here(seconds: i64) -> Option<Clock> {
+    here_in(seconds, std::ptr::null())
+}
+
+/// `zone`: null for the one that is set.
+#[cfg(windows)]
+fn here_in(
+    seconds: i64,
+    zone: *const windows_sys::Win32::System::Time::DYNAMIC_TIME_ZONE_INFORMATION,
+) -> Option<Clock> {
     use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
     use windows_sys::Win32::System::Time::{
         FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTimeEx,
@@ -81,14 +90,13 @@ fn here(seconds: i64) -> Option<Clock> {
         dwLowDateTime: ticks as u32,
         dwHighDateTime: (ticks >> 32) as u32,
     };
-    // SAFETY: Each reads one structure and fills another one, and all live here. Zeros are valid ones. Without a zone Windows
-    // takes the one that is set.
+    // SAFETY: Each reads one structure and fills another one, and all live here. Zeros are valid ones. A zone is
+    // null or a whole one of the caller.
     let (time, back) = unsafe {
         let (mut utc, mut time): (SYSTEMTIME, SYSTEMTIME) = std::mem::zeroed();
         let mut back = std::mem::zeroed::<FILETIME>();
         let is_done = FileTimeToSystemTime(&raw const from, &raw mut utc) != 0
-            && SystemTimeToTzSpecificLocalTimeEx(std::ptr::null(), &raw const utc, &raw mut time)
-                != 0
+            && SystemTimeToTzSpecificLocalTimeEx(zone, &raw const utc, &raw mut time) != 0
             && SystemTimeToFileTime(&raw const time, &raw mut back) != 0;
         is_done.then_some((time, back))?
     };
@@ -122,7 +130,15 @@ fn has_12_hours() -> bool {
 /// `format`: of `strftime`, such as "%r" or "%H:%M:%S".
 #[cfg(target_os = "linux")]
 fn is_of_12_hours(format: &[u8]) -> bool {
-    format.iter().any(|letter| b"rIlpP".contains(letter))
+    // Only the letter that a "%" begins counts, behind its flags.
+    let mut letters = format.iter();
+    while letters.any(|letter| *letter == b'%') {
+        let letter = letters.find(|letter| !b"-_0^#EO".contains(letter));
+        if letter.is_some_and(|letter| b"rIlpP".contains(letter)) {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(windows)]
@@ -256,7 +272,8 @@ mod tests {
         for seconds in (0..=last).step_by(86400 * 13 + 3601).chain([last]) {
             let Some(clock) = Clock::at(seconds) else {
                 // Some containers have none.
-                return assert!(!std::path::Path::new("/etc/localtime").exists());
+                let is_there = std::path::Path::new("/etc/localtime").exists();
+                return assert!(cfg!(target_os = "linux") && !is_there, "{seconds}");
             };
             let said = (clock.year.into(), clock.month.into(), clock.day.into());
             assert_eq!(date(clock.number), said, "{seconds}");
@@ -290,9 +307,6 @@ mod tests {
             // 31 December 2026 and 8 July, each at 20:00 in London without summer time.
             let both = [1_798_747_200, 1_783_540_800].map(said);
             assert_eq!(both.join(", "), expected);
-            // `LC_ALL` is "C" there.
-            #[cfg(target_os = "linux")]
-            assert!(!has_12_hours());
             return;
         }
         for (zone, expected) in [
@@ -314,15 +328,89 @@ mod tests {
         }
     }
 
+    /// Without a year in them, the days of a change are "the last Sunday of".
+    #[cfg(windows)]
+    #[test]
+    fn midnight_is_that_of_the_zone_of_windows() {
+        use windows_sys::Win32::Foundation::SYSTEMTIME;
+        use windows_sys::Win32::System::Time::DYNAMIC_TIME_ZONE_INFORMATION;
+        let last_sunday = |month, hour| SYSTEMTIME {
+            wMonth: month,
+            wDay: 5,
+            wHour: hour,
+            ..Default::default()
+        };
+        let india = DYNAMIC_TIME_ZONE_INFORMATION {
+            Bias: -330,
+            ..Default::default()
+        };
+        let berlin = DYNAMIC_TIME_ZONE_INFORMATION {
+            Bias: -60,
+            StandardDate: last_sunday(10, 3),
+            DaylightDate: last_sunday(3, 2),
+            DaylightBias: -60,
+            ..Default::default()
+        };
+        // As in the test above.
+        for (zone, winter, summer) in [
+            (&india, (1, "01:30", 20_819), (9, "01:30", 20_643)),
+            (&berlin, (31, "21:00", 20_818), (8, "22:00", 20_642)),
+        ] {
+            for (seconds, (day, time, number)) in [(1_798_747_200, winter), (1_783_540_800, summer)]
+            {
+                let it = here_in(seconds, zone).expect("a time");
+                let said = (it.day, &*it.written(false), it.number);
+                assert_eq!(said, (day, time, number), "{}", zone.Bias);
+            }
+        }
+    }
+
+    /// The environment counts, so each needs a program of its own.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_says_whether_it_counts_to_12() {
+        const NAME: &str = "clock::tests::linux_says_whether_it_counts_to_12";
+        if let Ok(expected) = std::env::var("CLOCK_TEST") {
+            assert_eq!(has_12_hours().to_string(), expected);
+            return;
+        }
+        // SAFETY: The name ends with a zero, and only what is there is freed.
+        let is_there = unsafe {
+            let name = c"en_US.UTF-8".as_ptr();
+            let english = libc::newlocale(libc::LC_TIME_MASK, name, std::ptr::null_mut());
+            let is_there = !english.is_null();
+            if is_there {
+                libc::freelocale(english);
+            }
+            is_there
+        };
+        // Containers have only "C".
+        for (name, has_12) in [("C", false), ("en_US.UTF-8", is_there)] {
+            let mut test = std::process::Command::new(std::env::current_exe().expect("a test"));
+            let test = test.args(["--exact", NAME]).env_remove("LC_ALL");
+            let test = test.env("LANG", "C").env("LC_TIME", name);
+            let test = test.env("CLOCK_TEST", has_12.to_string());
+            let ended = test.output().expect("it runs");
+            let said = String::from_utf8_lossy(&ended.stdout);
+            let is_right = ended.status.success() && said.contains("1 passed");
+            assert!(is_right, "{name}: {said}");
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_format_says_whether_it_counts_to_12() {
-        // Of en_US, en_IN, C and de_DE.
+        // Of en_US, en_IN, C, de_DE and nb_NO. No system has the others.
         let formats = [
             ("%r", true),
             ("%I:%M:%S  %p", true),
             ("%H:%M:%S", false),
             ("%T", false),
+            ("kl. %H.%M %z", false),
+            ("%-I.%M", true),
+            ("%OI:%M", true),
+            ("%_H Ip %%p", false),
+            ("%", false),
         ];
         for (format, has_12) in formats {
             assert_eq!(is_of_12_hours(format.as_bytes()), has_12, "{format}");

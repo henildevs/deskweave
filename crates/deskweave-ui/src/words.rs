@@ -955,9 +955,22 @@ pub const ALWAYS: &str = "Always";
 
 pub const NEVER_ASKED: &str = "Sees this screen without asking";
 pub const ASK_FIRST: &str = "Ask first";
-pub const LOOKS_NOW: &str = "Looks at it now";
+/// `alone`: no row above says that it is about this screen.
+pub fn looks_now(alone: bool) -> &'static str {
+    match alone {
+        true => "Looks at this screen now",
+        false => "Looks at it now",
+    }
+}
+/// `when`: of `day_of`, or how long ago without a time zone, as there is no calendar then.
+pub fn last_looked(when: &str, alone: bool) -> String {
+    match alone {
+        true => format!("Last looked at this screen {when}"),
+        false => format!("Last looked {when}"),
+    }
+}
 /// `then`: when it began. A clock that was wrong can have put it later than now.
-pub fn last_looked(then: &Clock, now: &Clock) -> String {
+pub fn day_of(then: &Clock, now: &Clock) -> String {
     const DAYS: [&str; 7] = [
         "Sunday",
         "Monday",
@@ -987,18 +1000,14 @@ pub fn last_looked(then: &Clock, now: &Clock) -> String {
         2..=6 => format!("on {}", DAYS[then.weekday()]),
         _ => {
             let month = MONTHS[(then.month - 1) as usize];
-            let date = format!("Last looked on {} {month}", then.day);
+            let date = format!("on {} {month}", then.day);
             return match then.year == now.year {
                 true => date,
                 false => format!("{date} {}", then.year),
             };
         }
     };
-    format!("Last looked {day} at {}", then.time())
-}
-/// Without a time zone there is no calendar.
-pub fn looked(seconds: u64) -> String {
-    format!("Last looked {}", ago(seconds))
+    format!("{day} at {}", then.time())
 }
 
 /// Why there is no picture, or none any more. `None`: whoever is here has ended it, or is not told. `shows`: it was this
@@ -1332,11 +1341,15 @@ mod tests {
             (then(-1, 2027, 1, 2), "on 2 January".into()),
             (then(-400, 2028, 2, 5), "on 5 February 2028".into()),
         ] {
-            assert_eq!(last_looked(&then, &now), format!("Last looked {said}"));
+            assert_eq!(day_of(&then, &now), said);
         }
         let summer = day(20_819 + 200, 2027, 7, 20);
-        assert_eq!(last_looked(&now, &summer), "Last looked on 1 January");
-        assert_eq!(looked(3 * 3600), "Last looked 3 hours ago");
+        assert_eq!(day_of(&now, &summer), "on 1 January");
+        assert_eq!(last_looked("today", false), "Last looked today");
+        assert_eq!(
+            last_looked("today", true),
+            "Last looked at this screen today"
+        );
     }
 
     /// No desktop gets words that do not stand in its dialog.

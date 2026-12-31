@@ -537,9 +537,9 @@ mod tests {
         // The administrator has locked it since then: the line is the last one.
         desk.first()["screenAlways"] = json!(false);
         desk.first()["offers"] = json!(["screen-show"]);
-        assert_eq!(last_look(&desk).expect("a line").1, said);
         let last = shown(&desk).right.lines.pop().expect("rows");
-        assert_eq!(last.text, said);
+        let said = "Last looked at this screen on 3 January 1970";
+        assert_eq!((&*last.name, &*last.text), ("", said));
         desk.open = Open::Edit("b".into());
         assert_eq!(last_look(&desk), None);
     }
@@ -566,7 +566,7 @@ mod tests {
             desk.first()["connected"] = json!(false);
             let page = shown(&desk);
             assert!(
-                page.right.said.text.ends_with("\nLooks at it now"),
+                page.right.said.text.ends_with("\nLooks at this screen now"),
                 "{stage}"
             );
             assert_eq!(page.sight.press.text, "Stop");
@@ -602,7 +602,7 @@ mod tests {
         let without = text(&desk);
         assert!(without.starts_with("Not here.") && !without.contains("looked"));
         desk.first()["lastLook"] = json!(212_400);
-        let line = "\nLast looked on 3 January 1970";
+        let line = "\nLast looked at this screen on 3 January 1970";
         assert_eq!(text(&desk), without + line);
     }
 }

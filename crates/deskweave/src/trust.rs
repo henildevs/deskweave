@@ -59,7 +59,7 @@ pub struct TrustedDevice {
     /// It sees this screen without a question. Only beside the right [`features::SCREEN_LOOK`], and only from the answer
     /// "Always" to a question. The text is what the desktop gave, so that it does not ask either, or empty.
     pub always_sees: Option<Token>,
-    /// When it last began to see this screen, in seconds. Only from a look of which a picture left. For the people here: it
+    /// When it last began to see this screen, in seconds. Only from a look that has begun to send. For the people here: it
     /// goes to no other computer.
     pub last_look: Option<i64>,
 }
@@ -376,13 +376,11 @@ impl TrustStore {
     /// Writes what nobody here has done. A file that somebody took away to end the trust must not come back for that.
     fn note(&self, device: &TrustedDevice) {
         let path = self.device_path(&device.device_id);
-        if saving::waits(&path) {
-            drop(self.write(device, Turn::Later));
-            return;
-        }
+        // This takes the place of what somebody here did and still waits for the disk, such as a new pair.
+        let is_theirs = saving::waits(&path) == Some(Turn::First);
         let bytes = self.encoded(device);
         drop(saving::save(&path.clone(), Turn::Later, move || {
-            if path.exists() {
+            if is_theirs || path.exists() {
                 fsutil::write_private(&path, &bytes?)?;
             }
             Ok(())
@@ -866,6 +864,20 @@ pub(crate) mod tests {
         fs::remove_file(&file).expect("remove");
         looked(&mut store, 6);
         assert!(!file.exists(), "somebody has ended the trust by hand");
+        let slow = || saving::slow(&tmp.path().join("slow"));
+        let disk = slow();
+        store.set_allowed(&id, &[], true).expect("a turn");
+        store.looked(&id, 7);
+        drop(disk);
+        saving::all_until(Turn::Later).wait().expect("all");
+        assert_eq!(saved(), Some(7), "together with what somebody here did");
+        let disk = slow();
+        store.looked(&id, 8);
+        store.looked(&id, 9);
+        fs::remove_file(&file).expect("remove");
+        drop(disk);
+        saving::all_until(Turn::Later).wait().expect("all");
+        assert!(!file.exists(), "the second one knows it, too");
         store.looked("somebody", 7);
         assert!(store.get("somebody").is_none());
     }

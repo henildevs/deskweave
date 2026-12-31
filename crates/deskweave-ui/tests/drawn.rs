@@ -242,6 +242,16 @@ fn on_a_low_screen_the_map_scrolls() {
 fn no_row_is_stretched() {
     let rows = std::cell::Cell::new(0);
     each(&[Theme::Light], |c| {
+        // When it last looked goes on with the row above, and is lower. Only these pages have that line, and once.
+        let has_line = [
+            "screen-last",
+            "screen-last-asks",
+            "screen-last-old",
+            "screen-leaves",
+            "screen-seen",
+            "screen-sign",
+        ];
+        let mut lower = usize::from(has_line.contains(&c.name));
         for row in c.any("LineView") {
             rows.set(rows.get() + 1);
             // A text of another device needs as many lines as it needs.
@@ -250,11 +260,11 @@ fn no_row_is_stretched() {
                 "picture" | "picture-tall" | "picture-tiny" => 240.0,
                 _ => 100.0,
             };
-            // When it last looked goes on with the row above.
-            let least = match c.name.starts_with("screen-") {
-                true => 20.0,
-                false => 52.0,
+            let least = match lower {
+                1 if row.size().height < 52.0 => 20.0,
+                _ => 52.0,
             };
+            lower -= usize::from(least < 52.0);
             assert!(
                 (least..most).contains(&row.size().height),
                 "{}: a row of {}",

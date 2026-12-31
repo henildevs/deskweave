@@ -752,8 +752,8 @@ fn last_look(at: &Value, now: u64) -> String {
         return String::new();
     };
     match (Clock::at(at), Clock::at(now as i64)) {
-        (Some(then), Some(now)) => w::last_looked(&then, &now),
-        _ => w::looked(now.saturating_sub(at.unsigned_abs())),
+        (Some(then), Some(now)) => w::day_of(&then, &now),
+        _ => w::ago(now.saturating_sub(at.unsigned_abs())),
     }
 }
 

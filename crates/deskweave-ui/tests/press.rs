@@ -964,10 +964,13 @@ fn who_sees_this_screen_stays_in_view() {
             let c = open(name, Theme::Light, size);
             let mut stops: Vec<_> = c.buttons().into_iter().filter(|b| b.0 == "Stop").collect();
             stops.sort_by(|a, b| a.1.y.total_cmp(&b.1.y));
-            // The page of the one that looks has another one, beside "Looks at it now". That one may scroll away.
-            let on_its_page = matches!(name, "screen-seen" | "screen-sign");
-            let most = 1 + usize::from(on_its_page);
-            assert!((1..=most).contains(&stops.len()), "{}", c.what);
+            // The page of the one that looks has another one, beside "Looks at it now". In a low app it has to be scrolled to.
+            let is_right = match name {
+                "screen-seen" | "screen-sign" if size.1 >= 860 => stops.len() == 2,
+                "screen-seen" | "screen-sign" => matches!(stops.len(), 1 | 2),
+                _ => stops.len() == 1,
+            };
+            assert!(is_right, "{}: {} times “Stop”", c.what, stops.len());
             let (_, stop) = &stops[0];
             let before = c.draw();
             wheel(&c, -60.0);
