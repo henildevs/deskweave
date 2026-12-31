@@ -171,6 +171,15 @@ struct Now {
     bell: Option<Bell>,
 }
 
+impl Now {
+    /// Ends the wait for the desktop, as a wish may have its turn now.
+    fn ring(&self) {
+        if let (Some(_), Some(bell)) = (self.wish, &self.bell) {
+            bell();
+        }
+    }
+}
+
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, Now> {
         self.now.lock().unwrap_or_else(PoisonError::into_inner)
@@ -213,16 +222,18 @@ impl Shared {
         now.pace.network = network;
         match said {
             FromView::Got(number) => now.pace.got(Instant::now(), number),
-            FromView::Drawn(picture) => now.pace.drawn(picture),
+            FromView::Drawn(picture) => {
+                let is_true = now.pace.drawn(picture);
+                now.ring();
+                is_true
+            }
             FromView::Seen(is) => {
                 now.seen = is;
                 Ok(())
             }
             FromView::Choose(number) => {
                 now.wish = Some(number);
-                if let Some(bell) = &now.bell {
-                    bell();
-                }
+                now.ring();
                 Ok(())
             }
         }
@@ -458,22 +469,28 @@ fn take_pictures(
     // The view hears which screen it is together with the next picture of it, or at once if none will come.
     let (mut with_next, mut at_once) = (has_many, false);
     let mut next_change = Instant::now();
+    // The picture that the last answer names.
+    let mut answered = 0;
     shared.lock().bell = source.bell();
     loop {
         if coder.is_free() {
             if std::mem::take(&mut at_once) {
                 with_next = false;
+                answered = out_last;
                 screens(&*source, out_last)?;
             }
             shared.room(true, &mut *source)?;
             let now = Instant::now();
-            // Not before the last change has its picture, or the reason why there is none.
+            // Not before the last change has its picture, or the reason why there is none. And not before the view has drawn it:
+            // the view keeps only one answer that waits for its picture.
             let mut changes_at = None;
             if has_many && !with_next {
                 let mut all = shared.lock();
                 if now < next_change {
                     changes_at = all.wish.map(|_| next_change);
-                } else if let Some(number) = all.wish.take() {
+                } else if !all.pace.waits_for(answered)
+                    && let Some(number) = all.wish.take()
+                {
                     drop(all);
                     next_change = now + CHANGE;
                     with_next = source.choose(number)?;
@@ -570,6 +587,7 @@ fn take_pictures(
         };
         out_last = part.picture;
         if std::mem::take(&mut with_next) {
+            answered = out_last;
             screens(&*source, out_last)?;
         }
         send_part(part)?;

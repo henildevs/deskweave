@@ -273,6 +273,62 @@ async fn who_looks_goes_from_one_screen_to_the_next() {
     assert_eq!(view.ends().await, "display_gone");
 }
 
+/// With the most screens there can be, tall and flat ones among them, and also where all is twice as large.
+#[tokio::test]
+async fn nine_screens_are_chosen_with_the_mouse() {
+    if !has("x11", "nine_screens_are_chosen_with_the_mouse") {
+        return;
+    }
+    for scale in [1, 2] {
+        let (shown, desk) = (Desk::new(), Desk::new());
+        for n in 0..9_u16 {
+            let (width, height) = [(900, 700), (170, 900), (1000, 120)][usize::from(n % 3)];
+            let place = (n as i16 * 60, width, height, 0x20_4010 + u32::from(n));
+            display(&shown, &format!("m{n}"), Some(place));
+        }
+        desk.manage();
+        desk.set_scale(100 * scale as u32);
+        let mut show = End::begin(Role::Show, "", None, Some(&shown.name), 1.0, json!({})).await;
+        let words = json!(blocks());
+        let mut view = End::begin(Role::View, "", None, Some(&desk.name), 1.0, words).await;
+        let port = view.port;
+        introduce(&mut show, &mut view, port).await;
+        // From the right: "Close", the one for full screen, and the one with the marks.
+        let full = 8 + super::wide("close") as i16 + 28 + 12 + 23;
+        let marks = full + 23 + 12 + 94;
+        let at = |look: &Look, from_right: i16| look.width as i16 - from_right * scale;
+        // Those that are full.
+        let mark = |look: &Look| -> Vec<i16> {
+            let left = at(look, marks + 94);
+            let ground = look.at(left + 8 * scale, 14 * scale);
+            let is = |n: &i16| look.at(left + (22 + 18 * n) * scale, 24 * scale - 2) != ground;
+            (0..9).filter(is).collect()
+        };
+        let limit = 10 * SECOND;
+        let first = desk.shows("the first one", limit, |look| {
+            look.has_no_card() && mark(look) == [0]
+        });
+        let first = first.await;
+        for n in 1..=10 {
+            desk.click_on_it(at(&first, marks), 24 * scale);
+            let next = desk
+                .shows("the next one", limit, |look| mark(look) == [n % 9])
+                .await;
+            assert_eq!((next.width, next.height), (first.width, first.height));
+        }
+        desk.click_on_it(at(&first, full), 24 * scale);
+        let large = desk
+            .shows("full screen", limit, |look| look.width == 1600)
+            .await;
+        // There the bar comes when the mouse is at the edge.
+        desk.point(700, 0);
+        desk.shows("the bar", limit, |look| mark(look) == [1]).await;
+        desk.click_on_it(at(&large, marks), 24 * scale);
+        desk.shows("the next one", limit, |look| mark(look) == [2])
+            .await;
+    }
+}
+
 struct Sway {
     process: Child,
     folder: tempfile::TempDir,

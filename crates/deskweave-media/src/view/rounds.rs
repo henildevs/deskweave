@@ -563,3 +563,31 @@ fn each_press_goes_one_screen_on() {
     app.press(Button::Screens);
     assert_eq!(wishes(), [1]);
 }
+
+/// No picture comes with it, so only the news can have the mark drawn.
+#[test]
+fn the_mark_of_a_screen_that_looks_the_same_is_drawn() {
+    let (mut app, _said) = app();
+    app.resize(PhysicalSize::new(800, 600));
+    let now = Instant::now();
+    let mut other = Other {
+        size: (333, 217),
+        bytes: vec![9; 333 * 217 * 4],
+        coder: Coder::new(),
+        place: None,
+    };
+    let is = |app: &mut App, shown| {
+        let (picture, of) = (1, 3);
+        app.hear(News::Screens(Screens { picture, shown, of }), now);
+    };
+    is(&mut app, 1);
+    other.sends(now, &mut app);
+    while app.answers.is_asked()
+        && let Some((_, all)) = app.step(&|| now)
+    {
+        app.has_shown(all, now);
+    }
+    assert!(!app.answers.is_asked());
+    is(&mut app, 2);
+    assert!(app.answers.is_asked(), "nobody draws the mark");
+}

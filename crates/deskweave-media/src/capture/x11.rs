@@ -160,7 +160,13 @@ impl X11 {
             .or(monitors.first())
             .ok_or("no display")?;
         let (name, area) = (main.name, place(main));
-        let names = in_order(&monitors, name);
+        let desk = Rectangle {
+            x: 0,
+            y: 0,
+            width: screen.width_in_pixels,
+            height: screen.height_in_pixels,
+        };
+        let names = in_order(&monitors, name, desk);
         // An older Xwayland has no such extension.
         let words = conn.get_atom_name(name).map_err(|e| text(e.into()))?;
         if words.reply().map_err(text)?.name.starts_with(b"XWAYLAND") {
@@ -489,15 +495,19 @@ fn has_room(area: Rectangle) -> bool {
     fits(area.width.into(), area.height.into())
 }
 
-/// The names of those that can be shown. Two that show the same are one.
-fn in_order(monitors: &[randr::MonitorInfo], main: Atom) -> Vec<Atom> {
+/// The names of those that can be shown. Two that show the same are one, and one that is not wholly on the desk has no picture.
+fn in_order(monitors: &[randr::MonitorInfo], main: Atom, desk: Rectangle) -> Vec<Atom> {
     let at = |m: &randr::MonitorInfo| numbers(place(m));
     let (mut names, mut last) = (Vec::new(), None);
     // The sort of the library would cost 8 KB.
     loop {
         let rest = monitors
             .iter()
-            .filter(|m| Some(at(m)) > last && has_room(place(m)));
+            .filter(|m| Some(at(m)) > last && has_room(place(m)))
+            .filter(|m| {
+                let part = inside(place(m), desk);
+                part.is_some_and(|part| (part.width, part.height) == (m.width, m.height))
+            });
         let Some(next) = rest.min_by_key(|m| (at(m), m.name != main)) else {
             break;
         };

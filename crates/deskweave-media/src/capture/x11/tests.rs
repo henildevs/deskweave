@@ -722,15 +722,16 @@ fn screens_have_an_order_and_the_same_one_counts_once() {
         ..randr::MonitorInfo::default()
     };
     let order = |main: Atom, all: &[(Atom, Rectangle)]| {
-        in_order(&all.iter().copied().map(monitor).collect::<Vec<_>>(), main)
+        let all: Vec<_> = all.iter().copied().map(monitor).collect();
+        in_order(&all, main, area(0, 0, 20_000, 1000))
     };
     let one = [
         (1, area(300, 50, 340, 400)),
         (2, area(0, 200, 300, 480)),
         (3, area(0, 0, 300, 200)),
-        (4, area(-100, 900, 50, 50)),
+        (4, area(0, 950, 50, 50)),
     ];
-    assert_eq!(order(1, &one), [4, 3, 2, 1]);
+    assert_eq!(order(1, &one), [3, 2, 4, 1]);
     // Two of them show the same, and the main one stays. Another size is another picture.
     let same = [
         (7, area(0, 0, 640, 480)),
@@ -740,6 +741,15 @@ fn screens_have_an_order_and_the_same_one_counts_once() {
     ];
     assert_eq!(order(5, &same), [6, 5], "what is too large is not offered");
     assert_eq!(order(7, &same), [6, 7]);
+    let beside = [
+        (1, area(-1, 0, 300, 200)),
+        (2, area(0, -1, 300, 200)),
+        (3, area(19_701, 0, 300, 200)),
+        (4, area(19_700, 800, 300, 200)),
+        (5, area(0, 801, 300, 200)),
+        (6, area(-300, 0, 300, 200)),
+    ];
+    assert_eq!(order(4, &beside), [4], "not wholly on the desk");
     let many: Vec<_> = (1..=12).map(|n| (n, area(n as i16, 0, 10, 10))).collect();
     assert_eq!(order(3, &many), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
     assert_eq!(order(12, &many), [1, 2, 3, 4, 5, 6, 7, 8, 12]);
@@ -997,4 +1007,30 @@ fn nothing_behind_a_lock_screen_is_seen() {
     let _ = program.wait();
     assert!(still, "it is still locked");
     assert_eq!(seen, 0, "what is behind it was seen");
+}
+
+/// Two show the same since the look began. The other one has a picture all the same, else nobody would hear which one it is.
+#[test]
+fn a_screen_that_became_a_mirror_can_be_chosen() {
+    if !is_on("a mirror") {
+        return;
+    }
+    let desk = Desk::new(&[]);
+    let outputs = desk
+        .conn
+        .randr_get_screen_resources(desk.root)
+        .expect("ask");
+    let output = outputs.reply().expect("displays").outputs[0];
+    desk.monitor("left", true, area(0, 0, 200, 480), vec![output]);
+    desk.monitor("right", false, area(200, 0, 200, 480), vec![]);
+    let (mut x11, mut both) = (desk.look(), Both::new());
+    both.step(&desk, &mut x11);
+    desk.monitor("right", false, area(0, 0, 200, 480), vec![]);
+    while x11.news().expect("news").picture {
+        both.step(&desk, &mut x11);
+    }
+    assert!(x11.choose(2).expect("the display is there"));
+    assert_eq!(x11.screens(), (2, 2));
+    assert!(x11.news().expect("news").picture, "nobody hears of it");
+    both.step(&desk, &mut x11);
 }

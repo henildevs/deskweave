@@ -1212,23 +1212,23 @@ fn only_the_last_wish_counts_and_the_first_one_may_come_early() {
     assert!(taking.next(800).is_none(), "one wish, one answer");
 }
 
-/// The next change waits until the view has the picture of the last one, and does not come before its number.
+/// The view keeps only one number that waits for its picture. With two of them under way its mark would name another screen
+/// than the one in the picture.
 #[test]
-fn no_screen_is_chosen_while_a_picture_is_on_its_way() {
+fn no_screen_is_chosen_before_the_last_one_is_drawn() {
     let mut taking = Taking::new(Several::new(5));
-    assert_eq!(taking.screens(5_000), (1, 1, 5));
-    let Some(Out::Part(first)) = taking.next(5_000) else {
-        panic!("no picture");
-    };
-    taking.hear(FromView::Choose(2));
-    assert_eq!(
-        (taking.screens(5_000), taking.next(5_000).is_some()),
-        ((2, 2, 5), true)
-    );
-    taking.hear(FromView::Choose(1));
-    assert!(taking.next(900).is_none(), "two are waiting for the view");
-    taking.drawn(&first);
-    assert_eq!(taking.screens(5_000), (3, 1, 5));
+    for (picture, shown, next) in [(1, 1, 2), (2, 2, 1)] {
+        assert_eq!(taking.screens(5_000), (picture, shown, 5));
+        let Some(Out::Part(part)) = taking.next(5_000) else {
+            panic!("no picture");
+        };
+        taking.hear(FromView::Got(part.number));
+        taking.hear(FromView::Choose(next));
+        assert!(taking.next(900).is_none(), "the view has not drawn it");
+        // Nothing moves on the screens: this alone wakes it.
+        taking.hear(FromView::Drawn(picture));
+    }
+    assert_eq!((taking.screens(400), taking.picture()), ((3, 1, 5), 3));
 }
 
 #[test]
