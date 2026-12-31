@@ -177,7 +177,7 @@ fi
 
 to=/Applications
 [ -w "$to" ] || to="$HOME/Applications"
-ours() { [ "$(plutil -extract CFBundleIdentifier raw "$1/Contents/Info.plist" 2> /dev/null)" = "$id" ]; }
+ours() { [ "$(plutil -extract CFBundleIdentifier raw "$1/Contents/Info.plist" 2> /dev/null)" = "${2:-$id}" ]; }
 no_other() {
   if [ -e "$to/$name.app" ] || [ -L "$to/$name.app" ]; then
     ours "$to/$name.app" && return
@@ -192,23 +192,24 @@ signature() { codesign -d -r- "$1" 2> /dev/null || true; }
 # Bash does not stop at a mistake in here, as it is called with `if`: so each step asks for the one before.
 forget() {
   local register=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
-  local app="$to/$name (before).app" what failed=0
+  local app="$to/$name (before).app" old=io.github.henildevs.deskweave what failed=0
   # tccutil takes only the ID of an app that macOS knows, and the one with the ID of before may be gone. So a small one takes its
   # place for a moment. It needs a program, and does not count in a folder for temporary files.
-  mkdir "$app" || return  # it is not ours if it is there already
+  if ours "$app" "$old"; then rm -rf "$app"; fi  # from a run that was killed
+  mkdir "$app" || return  # what is there now is not ours
   small="$app"
   mkdir -p "$app/Contents/MacOS" &&
     printf '#!/bin/sh\n# Weave under its ID of before, for a moment: scripts/mac-app.sh\n' > "$app/Contents/MacOS/before" &&
     chmod +x "$app/Contents/MacOS/before" &&
     cat > "$app/Contents/Info.plist" << END &&
 <?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>io.github.henildevs.deskweave</string>
+<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>$old</string>
 <key>CFBundleExecutable</key><string>before</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>
 END
     "$register" -f "$app" "$to/$name.app" || return
   for what in Accessibility ScreenCapture; do
     tccutil reset "$what" "$id" > /dev/null || failed=1
-    tccutil reset "$what" io.github.henildevs.deskweave > /dev/null || failed=1
+    tccutil reset "$what" "$old" > /dev/null || failed=1
   done
   "$register" -u "$app" || true
   rm -rf "$app"

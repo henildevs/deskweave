@@ -1398,6 +1398,20 @@ mod tests {
     }
 
     #[test]
+    fn a_mac_names_the_right_list_and_the_right_button() {
+        let mouse = why("no_permission").unwrap().1;
+        for says in ["Accessibility", "Add it with “+”", "Take it out with “−”"] {
+            assert!(mouse.contains(says), "{says}: {mouse}");
+        }
+        let there = ended("permission", "MacBook", false, true, None).unwrap().1;
+        assert!(there.starts_with("There, "), "{there}");
+        for screen in [there.as_str(), MACOS_HERE] {
+            assert!(screen.contains("under Screen Recording"), "{screen}");
+            assert!(screen.contains("add it with “+”"), "{screen}");
+        }
+    }
+
+    #[test]
     fn a_long_path_loses_only_its_middle() {
         let (start, end) = (
             "/home/ann/a folder w",
