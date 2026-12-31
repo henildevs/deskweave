@@ -256,9 +256,9 @@ if [[ "$OS" == "Linux" && "$KIND" != "minimal" ]]; then
 fi
 
 if [[ "$KIND" == "window" ]]; then
-  # Measured: 5.42 MB on a Mac, 9.01 MB on Linux. With what reads pictures for Slint it would be 0.9 MB more
+  # Measured: 5.48 MB on a Mac, 9.13 MB on Linux. With what reads pictures for Slint it would be 0.9 MB more
   # (vendor/i-slint-backend-winit/README.md).
-  check "Window: file size" "$(wc -c < "$WINDOW_BIN" | tr -d '[:space:]')" "<=" "${MAX_WINDOW_BYTES:-9113600}" bytes
+  check "Window: file size" "$(wc -c < "$WINDOW_BIN" | tr -d '[:space:]')" "<=" "${MAX_WINDOW_BYTES:-9138176}" bytes
   python3 "$(dirname "$0")/no-search.py" check
   start idle
   wait_for "daemon 'idle'" ready idle

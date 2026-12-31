@@ -462,6 +462,10 @@ back. Measured in CI, and the limits are close above it, so that it stays so:
 
 The memory on Windows and on a Mac was measured once each, so a difference that small says nothing.
 
+**Raised on 1 January 2027, only for the app on Linux:** from 9,113,600 to 9,138,176 bytes. Two features came at once: the line that Hyprland, sway
+and niri need to start Weave at login, and files on the map that wait or did not all arrive. The app has 9,130,416 bytes with both, and the limit is
+again close above it. The memory and the work at rest stay as they were, and so do their limits.
+
 **With Apple silicon** the app needs about 30 MiB instead of 15 on Intel, and has limits of its own (`18b-mac-icon.md`, "Limits").
 
 **Tried, not taken: `MallocSpaceEfficient=1` for the app** (30 December, macOS 26 with Apple silicon, eight rounds in turns with the app as it is). The
