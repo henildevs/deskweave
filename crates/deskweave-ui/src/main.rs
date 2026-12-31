@@ -13,6 +13,7 @@ mod connecting;
 mod daemon;
 mod drag;
 mod dropping;
+mod early;
 mod known;
 mod login_line;
 #[cfg(all(test, target_os = "macos"))]
@@ -36,18 +37,18 @@ use daemon::{Answers, Away, News, No, Steps};
 use deskweave_ui::{App, Do, Look, end_typing, show};
 use deskweave_ui::{state::*, window, words as w};
 use dropping::hear_drag;
+use early::{Sent, why_files};
 use known::bar;
-use sending::{named, sized};
+use sending::{file_name, named, sized};
 use serde_json::{Value, json};
 use slint::ComponentHandle;
 use slint::winit_030::winit::{event::WindowEvent, window::UserAttentionType};
 use slint::winit_030::{EventResult, WinitWindowAccessor};
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// A page may have turned by itself, just under the finger.
 const SEEN: Duration = Duration::from_millis(500);
@@ -124,8 +125,10 @@ struct Desk {
     opens: bool,
     /// When it was said. `None`: it stays until somebody has read it.
     said: Option<(Instant, Duration)>,
-    /// Whose files did not arrive, and when that was said last.
-    failed: HashMap<String, Instant>,
+    /// The transfers that this window saw fail.
+    broken: Vec<Value>,
+    /// The numbers of those whose rest may come, and since when the other one is here. `None`: it does not send it.
+    rests: Vec<(Value, Option<Instant>)>,
     /// What has just come, once for each device. Gone after a moment.
     came: Vec<answers::Came>,
     /// What was pressed while connecting, and is not sent yet.
@@ -190,28 +193,6 @@ struct Dropped {
 
 /// A file with its size. `None`: a folder. How much is in it, the daemon counts.
 type Chosen = (PathBuf, Option<u64>);
-
-struct Sent {
-    /// Of the transfer. `None`: it ended early, and `files` are those that did not arrive.
-    number: Option<Value>,
-    to: String,
-    files: Vec<Chosen>,
-    /// The user stopped it.
-    stopped: bool,
-    /// Nobody knows whether the first of `files` arrived, also from an earlier try.
-    unsure: bool,
-}
-
-impl Sent {
-    /// What did not arrive, when the transfer has ended early.
-    fn rest(mut self, transfer: &Value) -> Option<Self> {
-        let there = transfer["filesDone"].as_u64().unwrap_or(0) as usize;
-        self.files.drain(..there.min(self.files.len()));
-        self.number = None;
-        self.unsure = transfer["unsure"] == true || self.unsure && there == 0;
-        (!self.files.is_empty()).then_some(self)
-    }
-}
 
 thread_local!(static DESK: RefCell<Option<Desk>> = const { RefCell::new(None) });
 
@@ -490,7 +471,8 @@ impl Desk {
             bar: None,
             updated: false,
             said: None,
-            failed: HashMap::new(),
+            broken: Vec::new(),
+            rests: Vec::new(),
             came: Vec::new(),
             going: connecting::Going::default(),
             left: None,
@@ -562,6 +544,8 @@ impl Desk {
             self.unsay();
             // The numbers of the transfers may begin again.
             self.all["files"] = Value::Null;
+            self.broken.clear();
+            self.rests.clear();
         }
         let is_first = self.all["devices"].is_null();
         self.take(answers);
@@ -591,6 +575,7 @@ impl Desk {
             // Since that answer one more may have arrived.
             self.sent.extend(rest.map(|rest| Sent {
                 unsure: true,
+                why: ["broken_off".into(), String::new()],
                 ..rest
             }));
         }
@@ -638,7 +623,7 @@ impl Desk {
             .map(|d| answers::other(&self.all, &answers::text(&d["id"])))
             .map(|it| (it.id, it.name))
             .collect();
-        let not_got = answers::not_got(&self.all);
+        let failed = answers::failed(&self.all);
         let old_came = answers::came(&self.all);
         let screen = self.all["screen"].clone();
         for (command, answer) in answers {
@@ -684,11 +669,12 @@ impl Desk {
             Some(self.speed.filter(|old| old.0 == id).unwrap_or(new))
         });
         self.sending();
-        if let (Some(old), Some(new)) = (not_got, answers::not_got(&self.all)) {
-            let is_new = |t: &Value| old.iter().all(|old| old["id"] != t["id"]);
-            if let Some(failed) = new.into_iter().find(is_new) {
-                self.not_got(failed);
-            }
+        // What waits a moment longer is said.
+        if answers::list(&self.all["files"]["transfers"]).any(early::may_begin) {
+            later(early::AT_ONCE, |_| ());
+        }
+        if let Some(failed) = failed.filter(|_| self.all["files"].is_object()) {
+            self.sees_broken(&failed);
             // The newest last: its path counts.
             for mut came in answers::came(&self.all).into_iter().rev() {
                 if old_came.iter().any(|old| old.id == came.id) {
@@ -838,11 +824,10 @@ impl Desk {
     }
 
     fn explain(&mut self, why: &str, said: &str) {
-        let problem = answers::explain(why, said);
-        let text = format!("{}. {}", problem.title, problem.text);
+        let text = early::explained(why, said);
         // A right that was taken away may come back.
         let time = (why != "not_saved").then_some(WARNED);
-        self.say_for(text.trim_end().into(), time);
+        self.say_for(text, time);
     }
 
     fn say(&mut self, text: String) {
@@ -919,11 +904,9 @@ impl Desk {
                 self.switch(ours.unwrap_or_default(), of);
             }
             Act::Choice => self.switch(id, of),
-            Act::Send => self.choose(w::SEND, false, |desk, files| desk.send(id, files, None)),
+            Act::Send => self.choose(w::SEND, false, |desk, files| desk.send(id, files)),
             Act::SendFolder => {
-                self.choose(w::SEND_FOLDER, true, |desk, files| {
-                    desk.send(id, files, None)
-                });
+                self.choose(w::SEND_FOLDER, true, |desk, files| desk.send(id, files));
             }
             Act::Folder => self.choose(w::RECEIVED, true, |desk, folder| {
                 if let Some((path, _)) = folder.first() {
@@ -934,11 +917,16 @@ impl Desk {
                 }
             }),
             Act::Rest => {
-                let is_it = |sent: &Sent| sent.number.is_none() && sent.to == id;
                 // Taken away, so that a second press does not send it twice.
-                if let Some(at) = self.sent.iter().position(is_it) {
+                // "Stop" was there until just now, and a press on that must not send it all again.
+                let is_seen =
+                    |at: &usize| self.sent[*at].shown.is_some_and(|at| at.elapsed() >= SEEN);
+                if let Some(at) = self.ended(of).filter(is_seen) {
                     let rest = self.sent.remove(at);
-                    self.send(rest.to, rest.files, Some(rest.unsure));
+                    // The next one has its place now.
+                    let others = self.sent.iter_mut().filter(|sent| sent.to == rest.to);
+                    others.for_each(|sent| sent.shown = None);
+                    self.send_these(rest, true);
                 }
             }
             Act::Reveal | Act::Inside => {
@@ -988,27 +976,16 @@ impl Desk {
                 });
             }
             Act::Stop => {
-                // What only may come has its number. It is not the one that moves.
-                let waiting = of.parse::<u64>().ok().map(Value::from);
-                if waiting.is_some() {
-                    self.bar = None;
-                }
-                let moving = || answers::transfer(&self.all).map(|t| t["id"].clone());
-                if let Some(number) = waiting.or_else(moving) {
-                    for sent in self
-                        .sent
-                        .iter_mut()
-                        .filter(|s| s.number.as_ref() == Some(&number))
-                    {
-                        sent.stopped = true;
-                    }
-                    let steps = vec![("files", json!({ "cancel": number }))];
-                    self.press(steps, |desk, mut said| {
-                        // It ended by itself just before.
-                        said.retain(|said| !matches!(said, Err(no) if no.why == "not_found"));
-                        desk.complain(said);
-                    });
-                }
+                let step = |number: &str| {
+                    let number = number.parse::<u64>().ok()?;
+                    Some(("files", json!({ "cancel": number })))
+                };
+                let steps = of.split(' ').filter_map(step).collect();
+                self.press(steps, |desk, mut said| {
+                    // It ended by itself just before.
+                    said.retain(|said| !matches!(said, Err(no) if no.why == "not_found"));
+                    desk.complain(said);
+                });
             }
             Act::Message => {
                 let known = self.known();
@@ -1297,6 +1274,14 @@ mod tests {
         desk
     }
 
+    /// What ended early stands there for longer than a moment.
+    pub fn looked_at(desk: &mut Desk) {
+        desk.follow();
+        let times = desk.sent.iter_mut();
+        let times = times.flat_map(|sent| [&mut sent.ended, &mut sent.shown]);
+        times.flatten().for_each(|at| *at -= SEEN);
+    }
+
     /// The daemon answers the oldest press.
     pub fn answer(desk: &mut Desk, said: Result<Value, No>) {
         let then = desk.waits.remove(0);
@@ -1344,7 +1329,7 @@ mod tests {
             (&Open::Map, Act::Resume, "", "pause", on(false)),
             (&Open::Map, Act::Resume, "restart", "shutdown", json!({})),
             (&Open::Settings, Act::Quit, "", "shutdown", json!({})),
-            (&device, Act::Stop, "", "files", json!({ "cancel": 7 })),
+            (&device, Act::Stop, "7", "files", json!({ "cancel": 7 })),
             (
                 &edit,
                 Act::Name,

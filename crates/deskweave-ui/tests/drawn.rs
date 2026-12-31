@@ -84,6 +84,36 @@ impl Case {
                 assert!(low <= 0.0, "{}: a name is {low} px in the shelf", c.what);
             }
         }
+        // Two lines below a name need more room than one.
+        let mores = c.by_id("Standing::more").into_iter();
+        for more in mores.filter(|m| m.accessible_label().is_some_and(|text| !text.is_empty())) {
+            let r = Rect::of(&more);
+            let line = c.by_id("Map::line").first().map_or(c.h, |l| Rect::of(l).y);
+            assert!(
+                r.bottom <= line,
+                "{}: a second line is in the shelf",
+                c.what
+            );
+            let mut screens = c.any("Glass").into_iter().map(|g| Rect::of(&g));
+            assert!(
+                !screens.any(|g| meet(&r, &g)),
+                "{}: a second line lies behind a screen",
+                c.what
+            );
+        }
+        // A button on a screen needs all of itself there.
+        if c.name.starts_with("map-") {
+            let screens: Vec<_> = c.any("Glass").iter().map(Rect::of).collect();
+            for (text, b) in c.buttons() {
+                let screen = screens.iter().find(|g| meet(g, &b));
+                let has_room = screen.is_none_or(|g| {
+                    b.x >= g.x + 3.0
+                        && b.right <= g.right - 3.0
+                        && b.y >= g.y + (g.bottom - g.y) / 3.0
+                });
+                assert!(has_room, "{}: no room for “{text}”", c.what);
+            }
+        }
         // The side scrolls when it is too long, everything else has to fit.
         let floor = |r: &Rect| {
             if c.app.get_page() == Page::Side && r.x >= c.side() {
@@ -1487,6 +1517,8 @@ fn with_names_that_hurt(sizes: &[(u32, u32)]) {
                         "back-1",
                         "forget",
                         "screen-sign",
+                        "map-not-finished",
+                        "map-files-wait",
                     ]
                     .contains(situation)
                 {

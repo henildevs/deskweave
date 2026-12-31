@@ -664,33 +664,53 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ("working", &[ALL, SEND, FOLDER, OPEN, FORGET]),
     ("half", &[ALL, SEND, FOLDER, OPEN, FORGET]),
     ("over-there", &[ALL, SEND, FOLDER, OPEN, FORGET]),
-    ("sending", &[ALL, ("Stop", "Stop "), OPEN, FORGET]),
-    ("counting", &[ALL, ("Stop", "Stop "), OPEN, FORGET]),
-    ("saving", &[ALL, ("Stop", "Stop "), OPEN, FORGET]),
-    ("empty-files", &[ALL, ("Stop", "Stop "), OPEN, FORGET]),
+    ("sending", &[ALL, ("Stop", "Stop 7"), OPEN, FORGET]),
+    ("counting", &[ALL, ("Stop", "Stop 7"), OPEN, FORGET]),
+    ("saving", &[ALL, ("Stop", "Stop 7"), OPEN, FORGET]),
+    ("empty-files", &[ALL, ("Stop", "Stop 7"), OPEN, FORGET]),
     ("left-out", &[ALL, SEND, FOLDER, OPEN, FORGET]),
     (
         "folder-not-sent",
-        &[ALL, ("Send the rest", "Rest "), SEND, FOLDER, OPEN, FORGET],
+        &[ALL, ("Send again", "Rest mac"), SEND, FOLDER, OPEN, FORGET],
     ),
     ("drag", &[]),
     ("drag-to-nobody", &[]),
     ("drag-side", &[ALL, SEND, FOLDER, OPEN, FORGET]),
     ("no-folders", &[ALL, SEND, OPEN, FORGET_PHONE]),
-    ("coming", &[ALL, ("Stop", "Stop "), OPEN, FORGET]),
+    ("coming", &[ALL, ("Stop", "Stop 7"), OPEN, FORGET]),
     (
         "not-sent",
-        &[ALL, ("Send the rest", "Rest "), SEND, FOLDER, OPEN, FORGET],
+        &[
+            ALL,
+            ("Send the rest", "Rest mac"),
+            SEND,
+            FOLDER,
+            OPEN,
+            FORGET,
+        ],
     ),
     (
         "not-sure",
-        &[ALL, ("Send the rest", "Rest "), SEND, FOLDER, OPEN, FORGET],
+        &[ALL, ("Send again", "Rest mac"), SEND, FOLDER, OPEN, FORGET],
     ),
-    ("away", &[ALL, ("Stop", "Stop "), OPEN, FORGET]),
+    ("away", &[ALL, ("Stop", "Stop 7"), OPEN, FORGET]),
+    ("may-come", &[ALL, OPEN, FORGET]),
+    ("not-got", &[ALL, SEND, FOLDER, OPEN, FORGET]),
     (
-        "may-come",
-        &[ALL, SEND, FOLDER, OPEN, FORGET, ("Stop", "Stop ")],
+        "map-files-wait",
+        &[("Stop", "Stop 7"), ("Stop", "Stop 7"), ("Stop", "Stop 7")],
     ),
+    (
+        "map-not-finished",
+        &[
+            ("Send the rest", "Rest mac"),
+            ("Send again", "Rest imac"),
+            ("Send again", "Rest media"),
+        ],
+    ),
+    ("map-stopped", &[]),
+    ("map-rest-may-come", &[]),
+    ("phone-not-finished", &[]),
     (
         "arrived",
         &[
@@ -862,7 +882,9 @@ fn every_button_says_what_it_does() {
             found.sort_by(|a, b| a.0.cmp(&b.0));
             let mut expected: Vec<_> = expected.iter().collect();
             expected.sort_by_key(|b| b.0);
-            if c.scrolls() && !c.asks() {
+            // On a small screen of the map there is no button.
+            let is_small = name.starts_with("map-") && size.0 < 700;
+            if is_small || c.scrolls() && !c.asks() {
                 let mut left: Vec<_> = found.iter().map(|f| &*f.0).collect();
                 let mut is_there = |word| {
                     left.iter()
