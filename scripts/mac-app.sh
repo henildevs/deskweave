@@ -103,8 +103,14 @@ with_screen() {
 make_app() {
   local app="$1" inner="$1/Contents/Helpers/$name Icon.app" screen="$1/Contents/Helpers/$name Screen.app"
   local programs=(deskweave deskweaved deskweave-ui deskweave-icon) program folder those to
+  # macOS shows these words when it asks whether the app may use one of these folders.
+  local place files=""
+  for place in DownloadsFolder DesktopFolder DocumentsFolder RemovableVolumes NetworkVolumes; do
+    files+="<key>NS${place}UsageDescription</key><string>$name saves the files you receive, and reads those you send.</string>
+"
+  done
   shift
-  bundle "$app" "$name" "$id" deskweave-ui 512 "<key>NSHighResolutionCapable</key><true/>
+  bundle "$app" "$name" "$id" deskweave-ui 512 "$files<key>NSHighResolutionCapable</key><true/>
 <key>NSLocalNetworkUsageDescription</key><string>$name finds and connects your other computers in your network.</string>"
   # The icon in the menu bar. Beside the others macOS would take it for the whole app, and called like the app
   # `open -a` would find it first (docs/plan/18b-mac-icon.md).
@@ -179,6 +185,35 @@ no_other() {
   fi
 }
 no_other
+signature() { codesign -d -r- "$1" 2> /dev/null || true; }
+# forget: macOS keeps a permission together with the signature of the app that had it. Without that app its switch is on and does
+# nothing, or macOS shows the old one and not this one (issues 107 and 343). It needs no administrator.
+forget() {
+  local register=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+  local before="$to/.$name-before.app" what which done=1
+  # tccutil takes only the ID of an app that macOS knows, and the one with the ID of before may be gone. So a small one takes its
+  # place for a moment. It needs a program, and macOS does not look at apps in folders for temporary files.
+  rm -rf "$before"
+  mkdir -p "$before/Contents/MacOS"
+  cp /usr/bin/true "$before/Contents/MacOS/before"
+  plutil -create xml1 "$before/Contents/Info.plist"
+  plutil -insert CFBundleIdentifier -string io.github.henildevs.deskweave "$before/Contents/Info.plist"
+  plutil -insert CFBundleExecutable -string before "$before/Contents/Info.plist"
+  plutil -insert CFBundlePackageType -string APPL "$before/Contents/Info.plist"
+  "$register" -f "$before" "$to/$name.app" || true
+  for what in Accessibility ScreenCapture; do
+    for which in "$id" io.github.henildevs.deskweave; do
+      tccutil reset "$what" "$which" > /dev/null || done=
+    done
+  done
+  "$register" -u "$before" || true
+  rm -rf "$before"
+  if [ "$done" ]; then
+    echo "macOS forgets what it allowed an older $name under Accessibility and Screen Recording. It asks once more when you need it."
+  else
+    echo "If $name is on under Accessibility or Screen Recording and still does not work, take it out there with - and add it again with +."
+  fi
+}
 
 # In front, and rustup, not just any cargo: that of Homebrew does not read rust-toolchain.toml.
 export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
@@ -222,7 +257,9 @@ if pgrep -x -U "$UID" 'deskweave-ui|deskweaved'; then
   echo "An older version does not end (its number is above). Quit it, then run this again." >&2
   exit 1
 fi
+before=$(signature "$to/$name.app")
 rm -rf "$to/$name.app"
 mv "$new" "$to/$name.app"
+[ "$before" = "$(signature "$to/$name.app")" ] || forget
 echo "Done: $to/$name.app"
 [ -n "${CI:-}" ] || open "$to/$name.app"

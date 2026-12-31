@@ -323,6 +323,7 @@ pub const NAMES: &[&str] = &[
     "picture-unseen",
     "problem",
     "both-differ",
+    "mac-asks",
     "place-there",
     "nothing-on",
     "paused",
@@ -409,6 +410,16 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
         "old-version" => {
             known.bar = line_on_top(w::OTHER_VERSION.into(), w::START_AGAIN, Act::Resume);
             Open::Map
+        }
+        "mac-asks" => {
+            let (title, text) = w::why("no_permission")?;
+            let problem = Problem {
+                text: text.into(),
+                ..wrong(title, w::TRY_AGAIN)?
+            };
+            known.devices[0].problem = Some(problem.clone());
+            known.devices[0].stops = Some(problem);
+            mac()
         }
         "both-differ" => {
             let place = w::PLACES[0];

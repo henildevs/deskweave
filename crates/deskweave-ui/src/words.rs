@@ -558,7 +558,8 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             concat!(
                 "In the System Settings, under Privacy and Security, Accessibility, turn on ",
                 name!(),
-                ". If you started it in the Terminal, turn on the Terminal."
+                ". Is it missing there? Add it with “+”. Is it on already? Take it out with “−” first. \
+                If you started it in the Terminal, turn on the Terminal."
             ),
         ),
         "password_field" => (
@@ -1164,12 +1165,12 @@ const MACOS_FIRST: &str = "macOS has to allow it first";
 const MACOS_THERE: &str = concat!(
     "There, turn on ",
     name!(),
-    " under Screen Recording. macOS asks again about once a month."
+    " under Screen Recording. If it is missing, add it with “+”. macOS asks again about once a month."
 );
 const MACOS_HERE: &str = concat!(
     "Turn on ",
     name!(),
-    " under Screen Recording. macOS asks again about once a month."
+    " under Screen Recording. If it is missing, add it with “+”. macOS asks again about once a month."
 );
 fn ask_again(seconds: Option<u64>) -> String {
     match seconds.unwrap_or(60).div_ceil(60) {

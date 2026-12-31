@@ -734,6 +734,10 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "mac-asks",
+        &[ALL, ("Try again", "Choice "), SEND, FOLDER, OPEN, FORGET],
+    ),
+    (
         "nothing-on",
         &[ALL, ("Set it up", "Guide mac"), OPEN, FORGET],
     ),

@@ -13,7 +13,7 @@ share-3 | Choose what to share | Only Home PC controls MacBook and may ask to se
 share-4 | Choose what to share | Only MacBook controls Home PC and may ask to see it. | [Go on*] | Mouse and keyboard, Screen, Clipboard, Files
 share-locked | Choose what to share | An administrator has locked files. | [Go on*] | Mouse and keyboard, Screen, Clipboard, Files
 share-waits | Connected | Choose on MacBook what to share. | [Choose here] |
-allow | Turn on Weave under “Accessibility” | The mouse and keyboard need it. | [Open System Settings*] [Back] |
+allow | Turn on Weave under “Accessibility” | The mouse and keyboard need it. Is Weave missing there? Add it with “+”. Is it on already? Take it out with “−” first. | [Open System Settings*] [Back] |
 allow-waits | Connected | The mouse and keyboard still wait for MacBook. |  |
 stands-1 | Where does Home PC stand? |  |  | Above, Left, Right, Below
 stands-2 | Where does Home PC stand? |  | [Go on*] | Above, Home PC, Right, Below
