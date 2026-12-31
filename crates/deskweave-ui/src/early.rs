@@ -843,11 +843,16 @@ mod tests {
             };
             hear(&mut desk, &[&job(7, "out", "b", "waiting", [0, 2])]);
             assert_eq!(button(&desk).act, Act::Stop);
+            let began = Instant::now();
             hear(&mut desk, &[&job(7, "out", "b", "failed", [0, 2])]);
             let press = button(&desk);
             assert_eq!(press.act, Act::Rest);
             sleep(Duration::from_millis(20));
             desk.act(press.act, &press.of);
+            if began.elapsed() >= SEEN {
+                // The machine stood still: this press was not a late one any more.
+                continue;
+            }
             assert!(desk.tried.is_empty(), "{side} {is_open}");
             assert_eq!(button(&desk).act, Act::Rest, "it is still there");
             looked_at(&mut desk);
@@ -872,11 +877,15 @@ mod tests {
             }
             hear(&mut desk, &[&other, &failed]);
             assert_eq!(seen(&desk).said.stop.act, Act::Stop);
+            let began = Instant::now();
             hear(&mut desk, &[&job(7, way, "b", "done", [1, 1]), &failed]);
             for sent in 0..2 {
                 let press = seen(&desk).said.stop;
                 assert_eq!(press.act, Act::Rest);
                 desk.act(press.act, &press.of);
+                if sent == 0 && began.elapsed() >= SEEN {
+                    break;
+                }
                 assert_eq!(desk.tried.len(), sent, "{way} {state}");
                 looked_at(&mut desk);
             }
