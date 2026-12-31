@@ -32,7 +32,8 @@ version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml crates/deskweave/Cargo
 [ -n "$version" ] || no "no version found in Cargo.toml"
 id=io.github.withweave.weave
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+small=""  # see `forget`
+trap 'rm -rf "$tmp" ${small:+"$small"}' EXIT
 
 # With our certificate macOS knows the next version as the same app and keeps its permissions (docs/plan/18a-release.md).
 # Only the release has it: MAC_CERTIFICATE (base64) and MAC_CERTIFICATE_PASSWORD. All else is signed "ad hoc".
@@ -188,31 +189,30 @@ no_other
 signature() { codesign -d -r- "$1" 2> /dev/null || true; }
 # forget: macOS keeps a permission together with the signature of the app that had it. Without that app its switch is on and does
 # nothing, or macOS shows the old one and not this one (issues 107 and 343). It needs no administrator.
+# Bash does not stop at a mistake in here, as it is called with `if`: so each step asks for the one before.
 forget() {
   local register=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
-  local before="$to/.$name-before.app" what which done=1
+  local app="$to/$name (before).app" what failed=0
   # tccutil takes only the ID of an app that macOS knows, and the one with the ID of before may be gone. So a small one takes its
-  # place for a moment. It needs a program, and macOS does not look at apps in folders for temporary files.
-  rm -rf "$before"
-  mkdir -p "$before/Contents/MacOS"
-  cp /usr/bin/true "$before/Contents/MacOS/before"
-  plutil -create xml1 "$before/Contents/Info.plist"
-  plutil -insert CFBundleIdentifier -string io.github.henildevs.deskweave "$before/Contents/Info.plist"
-  plutil -insert CFBundleExecutable -string before "$before/Contents/Info.plist"
-  plutil -insert CFBundlePackageType -string APPL "$before/Contents/Info.plist"
-  "$register" -f "$before" "$to/$name.app" || true
+  # place for a moment. It needs a program, and does not count in a folder for temporary files.
+  mkdir "$app" || return  # it is not ours if it is there already
+  small="$app"
+  mkdir -p "$app/Contents/MacOS" &&
+    printf '#!/bin/sh\n# Weave under its ID of before, for a moment: scripts/mac-app.sh\n' > "$app/Contents/MacOS/before" &&
+    chmod +x "$app/Contents/MacOS/before" &&
+    cat > "$app/Contents/Info.plist" << END &&
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>io.github.henildevs.deskweave</string>
+<key>CFBundleExecutable</key><string>before</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>
+END
+    "$register" -f "$app" "$to/$name.app" || return
   for what in Accessibility ScreenCapture; do
-    for which in "$id" io.github.henildevs.deskweave; do
-      tccutil reset "$what" "$which" > /dev/null || done=
-    done
+    tccutil reset "$what" "$id" > /dev/null || failed=1
+    tccutil reset "$what" io.github.henildevs.deskweave > /dev/null || failed=1
   done
-  "$register" -u "$before" || true
-  rm -rf "$before"
-  if [ "$done" ]; then
-    echo "macOS forgets what it allowed an older $name under Accessibility and Screen Recording. It asks once more when you need it."
-  else
-    echo "If $name is on under Accessibility or Screen Recording and still does not work, take it out there with - and add it again with +."
-  fi
+  "$register" -u "$app" || true
+  rm -rf "$app"
+  return "$failed"
 }
 
 # In front, and rustup, not just any cargo: that of Homebrew does not read rust-toolchain.toml.
@@ -260,6 +260,12 @@ fi
 before=$(signature "$to/$name.app")
 rm -rf "$to/$name.app"
 mv "$new" "$to/$name.app"
-[ "$before" = "$(signature "$to/$name.app")" ] || forget
+if [ "$before" != "$(signature "$to/$name.app")" ]; then
+  if forget; then
+    echo "What macOS allowed an older $name under Accessibility and Screen Recording does not count any more. It asks when you need it."
+  else
+    echo "If $name is on under Accessibility or Screen Recording and still does not work, take it out there with - and add it again with +."
+  fi
+fi
 echo "Done: $to/$name.app"
 [ -n "${CI:-}" ] || open "$to/$name.app"
