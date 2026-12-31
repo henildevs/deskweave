@@ -29,7 +29,8 @@ component Bar inherits Rectangle {
                 text: root.problem.title + root.problem.text;
                 font-weight: root.problem.text == "" ? 650 : 400;
                 wrap: word-wrap;
-                height: Math.min(self.preferred-height, 60px); low: self.preferred-height > self.height + 0.5px;
+                // Others may have a very long name in them. The path of a file of ours has to be read to its end.
+                height: Math.min(self.preferred-height, root.problem.ours ? 180px : 60px); low: self.preferred-height > self.height + 0.5px;
             }
         }
         if root.problem.press.text != "": VerticalLayout { alignment: center; Button { once: true; press: root.problem.press; } }
@@ -197,7 +198,7 @@ export component App inherits Window {
             seen := Flickable {
                 y: 56px + root.bar-height;
                 height: parent.height - self.y;
-                interactive: root.height < 480px;
+                interactive: map.height > self.height;
                 mouse-drag-pan-enabled: false;
                 content-height: map.height;
                 // What was done can be undone only for a moment.
@@ -205,7 +206,8 @@ export component App inherits Window {
                 changed said => { if self.said != "" { self.content-y = self.height - self.content-height; } }
                 map := Map {
                     width: seen.width;
-                    height: root.height < 480px ? 424px : seen.height;
+                    // Below that its devices would lie on each other: then it scrolls.
+                    height: Math.max(seen.height, root.height < 480px ? 424px : 332px);
                     devices: root.devices;
                     shelf: root.shelf;
                     leans-x: root.leans-x;

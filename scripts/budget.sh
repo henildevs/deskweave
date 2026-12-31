@@ -64,6 +64,20 @@ elif [[ "$OS" == "Darwin" ]]; then
   MAX_ICON_OWN_KIB=5632
   MAX_ICON_RSS_KIB=24576
   MAX_ICON_CPU_MS=30
+  MAX_WINDOW_BYTES=5505024
+  MAX_WINDOW_OWN_KIB=17408
+  if [[ "$ARCH" == "arm64" ]]; then
+    # Limits of its own, about 10 % above what was measured: macOS gives memory in larger pieces here, needs more for
+    # itself, and keeps old pictures of the app. A program grows by 16 KiB at once, so each size has room for one such
+    # step. The limits of Intel are not raised for it (docs/plan/18b-mac-icon.md, "With Apple silicon").
+    MAX_DAEMON_BYTES=2310144
+    MAX_DAEMON_OWN_KIB=2560
+    MAX_ICON_BYTES=376832
+    MAX_ICON_OWN_KIB=7680
+    MAX_ICON_RSS_KIB=45056
+    MAX_WINDOW_BYTES=5029888
+    MAX_WINDOW_OWN_KIB=33792
+  fi
 else
   echo "error: unsupported OS: ${OS}" >&2
   exit 1
@@ -203,6 +217,8 @@ read_cpu_ms() {
     }'
   fi
 }
+# What macOS counts as the program's own memory, in bytes.
+footprint_of() { footprint -f bytes "$1" | sed -n 's/.*Footprint: \([0-9]*\) B.*/\1/p' | head -1; }
 proc_status() { awk -v k="$2:" '$1 == k {print $2}' "/proc/$1/status"; }
 
 failed=0
@@ -242,8 +258,7 @@ fi
 if [[ "$KIND" == "window" ]]; then
   # Measured: 5.42 MB on a Mac, 9.01 MB on Linux. With what reads pictures for Slint it would be 0.9 MB more
   # (vendor/i-slint-backend-winit/README.md).
-  case "$OS" in Darwin) max=5505024 ;; *) max=9113600 ;; esac
-  check "Window: file size" "$(wc -c < "$WINDOW_BIN" | tr -d '[:space:]')" "<=" "$max" bytes
+  check "Window: file size" "$(wc -c < "$WINDOW_BIN" | tr -d '[:space:]')" "<=" "${MAX_WINDOW_BYTES:-9113600}" bytes
   python3 "$(dirname "$0")/no-search.py" check
   start idle
   wait_for "daemon 'idle'" ready idle
@@ -255,19 +270,19 @@ if [[ "$KIND" == "window" ]]; then
       "$WINDOW_BIN" > "${TMP}/window/log" 2>&1 &
     echo $! > "${TMP}/window/pid"
     DAEMONS="${DAEMONS} window"
-    look() { bytes="$(footprint -f bytes "$(pid_of window)" | sed -n 's/.*Footprint: \([0-9]*\) B.*/\1/p')"; }
-    # Without any picture it would need about 6 MB, and look wonderfully light.
-    drawn() { look; (( ${bytes:-0} >= 10485760 )); }
+    look() { bytes="$(footprint_of "$(pid_of window)")"; }
+    # Without any picture it would need up to 7 MB, with Apple silicon 10.7, and look wonderfully light. With one at least 15.
+    drawn() { look; (( ${bytes:-0} >= 12582912 )); }
     wait_for "the first picture of the window" drawn
     # 20 s after it, the window says that it has found nothing: that late picture must be given back, too.
     sleep 23
     for _ in $(seq 10); do
       look || true
-      if (( ${bytes:-0} <= 17408 * 1024 )); then break; fi
+      if (( ${bytes:-0} <= MAX_WINDOW_OWN_KIB * 1024 )); then break; fi
       sleep 1
     done
-    check "Window: memory (footprint)" "$((${bytes:-0} / 1024))" "<=" 17408 KiB
-    if (( ${bytes:-0} < 10485760 )); then echo "error: the window is gone" >&2; exit 1; fi
+    check "Window: memory (footprint)" "$((${bytes:-0} / 1024))" "<=" "$MAX_WINDOW_OWN_KIB" KiB
+    if (( ${bytes:-0} < 12582912 )); then echo "error: the window is gone" >&2; exit 1; fi
     report
   fi
   # opens <name> <program> [argument...]
@@ -406,7 +421,12 @@ for name in $DAEMONS; do
   if [[ "$name" == "idle" ]]; then SEARCH_RSS_KIB=0 SEARCH_ANON_KIB=0; fi  # the last one
   pid="$(pid_of "$name")"
   check "CPU time over 30 s, ${when}" "$(($(read_cpu_ms "$pid") - $(cat "${TMP}/${name}/cpu")))" "<=" "$MAX_CPU_MS" ms
-  check "Total memory (RSS), ${when}" "$(cat "${TMP}/${name}/rss")" "<=" "$((MAX_RSS_KIB - SEARCH_RSS_KIB))" KiB
+  if [[ "$OS $ARCH" == "Darwin arm64" ]]; then
+    own="$(footprint_of "$pid")"
+    check "Own memory (footprint), ${when}" "$((${own:-99999999} / 1024))" "<=" "$MAX_DAEMON_OWN_KIB" KiB
+  else
+    check "Total memory (RSS), ${when}" "$(cat "${TMP}/${name}/rss")" "<=" "$((MAX_RSS_KIB - SEARCH_RSS_KIB))" KiB
+  fi
   if [[ "$OS" == "Linux" ]]; then
     check "Own memory (RssAnon), ${when}" "$(proc_status "$pid" RssAnon)" "<=" "$((MAX_ANON_KIB - SEARCH_ANON_KIB))" KiB
     check "Threads, ${when}" "$(proc_status "$pid" Threads)" "=" 1
@@ -415,7 +435,7 @@ done
 
 if [[ "$OS" == "Darwin" && -z "$KIND" ]]; then
   pid="$(icon_of icon)"
-  own="$(footprint -f bytes "$pid" | sed -n 's/.*Footprint: \([0-9]*\) B.*/\1/p')"
+  own="$(footprint_of "$pid")"
   check "\`deskweave-icon\` file size" "$(wc -c < "$ICON_BIN" | tr -d '[:space:]')" "<=" "$MAX_ICON_BYTES" bytes
   check "Icon: own memory (footprint)" "$((${own:-99999999} / 1024))" "<=" "$MAX_ICON_OWN_KIB" KiB
   check "Icon: total memory (RSS)" "$(ps -o rss= -p "$pid" | tr -d '[:space:]')" "<=" "$MAX_ICON_RSS_KIB" KiB
