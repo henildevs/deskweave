@@ -27,6 +27,8 @@ pub const CORAL: u32 = 0xea_7f5f;
 const CARDS: [u32; 2] = [0xfb_faf8, 0x1c_1e1f];
 /// The same of a dark view.
 const DARK_CORAL: u32 = 0x8a_3a25;
+/// Around the picture.
+pub const NOTHING: u32 = 0xe4_e3df;
 
 pub const TAB: u32 = 0xff09;
 pub const ENTER: u32 = 0xff0d;
@@ -683,6 +685,58 @@ async fn a_large_screen_is_all_there_or_dot_for_dot() {
     }
 }
 
+/// As on a fine screen that looks at an older one: 1.87 times as large.
+#[tokio::test]
+async fn a_small_screen_fills_a_large_one() {
+    if !is_on("a_small_screen_fills_a_large_one") {
+        return;
+    }
+    let desk = Desk::new();
+    let _both = seen_on(&desk, "typing@856x535", straight).await;
+    let is = |look: &Look, size, tile: usize| {
+        (look.width, look.height) == size && (tile - 2..=tile).contains(&look.tile())
+    };
+    let own = |look: &Look| is(look, (856, 535 + 48), 64);
+    desk.shows("its own size", 5 * SECOND, own).await;
+    desk.goes_on().await;
+    // There is nothing to choose, so this is the button for full screen.
+    desk.key(TAB);
+    desk.key(ENTER);
+    let fills = |look: &Look| is(look, DISPLAY, 120);
+    desk.shows("full screen", 5 * SECOND, fills).await;
+    let no_bar = |look: &Look| fills(look) && look.at(2, 2) == look.number();
+    let look = desk.shows("no bar", 5 * SECOND, no_bar).await;
+    let ground = |look: &Look, x, y| look.at(x, y) == NOTHING;
+    assert!(!ground(&look, 1599, 999), "to the last corner");
+    desk.goes_on().await;
+
+    desk.key(TAB);
+    desk.key(ENTER);
+    // In the middle, and as large as it is.
+    let is_one = |look: &Look| {
+        let number = look.at(372, 232);
+        let row = |x: &i16| look.at(*x, 232) == number;
+        ground(look, 371, 232)
+            && ground(look, 372, 231)
+            && (1..5000).contains(&number)
+            && (372..1228).take_while(row).count() == 64
+            && ground(look, 1228, 232)
+    };
+    desk.shows("each dot", 5 * SECOND, is_one).await;
+    desk.key(ENTER);
+    desk.shows("full again", 5 * SECOND, fills).await;
+    desk.key(ESCAPE);
+    desk.shows("its own size again", 5 * SECOND, own).await;
+
+    let view = desk.view().expect("a view").0;
+    let larger = ConfigureWindowAux::new().x(0).y(0).width(1500).height(1000);
+    desk.conn.configure_window(view, &larger).expect("ask");
+    desk.conn.sync().expect("sync");
+    let is_larger = |look: &Look| is(look, (1500, 1000), 112);
+    desk.shows("a larger view", 5 * SECOND, is_larger).await;
+    desk.goes_on().await;
+}
+
 /// The words were made for 100 %, and the view goes to a screen with another scale.
 #[tokio::test]
 async fn the_bar_has_the_scale_of_its_screen() {
@@ -714,20 +768,32 @@ async fn a_mouse_leaves_no_trace() {
     if !is_on("a_mouse_leaves_no_trace") {
         return;
     }
-    let desk = Desk::new();
-    let _both = seen_on(&desk, "mouse", straight).await;
-    // Its shape has 18 x 18 dots here, all in one colour that is nowhere else.
-    let marks = |look: &Look| {
-        let all = (0..look.height as i16).flat_map(|y| (0..look.width as i16).map(move |x| (x, y)));
-        all.filter(|(x, y)| look.at(*x, *y) == 0x31_4159).count()
-    };
-    let one = 200..=24 * 24;
-    desk.shows("the mouse", 5 * SECOND, |look| one.contains(&marks(look)))
-        .await;
-    for _ in 0..10 {
-        tokio::time::sleep(SECOND / 5).await;
-        let marks = marks(&desk.look().expect("a view"));
-        assert!(marks <= 24 * 24, "{marks}");
+    // Its shape has 18 x 18 dots here, all in one colour that is nowhere else. On the smaller screen, which fills this one, it
+    // has 30 x 30.
+    for (moves, is_full, least, most) in [
+        ("mouse", false, 200, 24 * 24),
+        ("mouse@1060x800", true, 24 * 24 + 1, 30 * 30),
+    ] {
+        let desk = Desk::new();
+        let _both = seen_on(&desk, moves, straight).await;
+        let marks = |look: &Look| {
+            let all =
+                (0..look.height as i16).flat_map(|y| (0..look.width as i16).map(move |x| (x, y)));
+            all.filter(|(x, y)| look.at(*x, *y) == 0x31_4159).count()
+        };
+        if is_full {
+            desk.shows("the mouse at first", 5 * SECOND, |look| marks(look) > 0)
+                .await;
+            desk.key(TAB);
+            desk.key(ENTER);
+        }
+        let one = |look: &Look| (least..=most).contains(&marks(look));
+        desk.shows("the mouse", 5 * SECOND, one).await;
+        for _ in 0..10 {
+            tokio::time::sleep(SECOND / 5).await;
+            let marks = marks(&desk.look().expect("a view"));
+            assert!(marks <= most, "{marks}");
+        }
     }
 }
 

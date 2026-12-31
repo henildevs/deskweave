@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Makes a picture smaller, so that all of it is seen, and only the part of it that is new. The way was chosen by looking at
-//! text at 80, 67 and 50 %: with these weights (the cubic ones of Catmull and Rom) all strokes stay equally strong. The mean
-//! of the dots below makes some of them weak, and straight lines between the dots make all of them soft.
+//! Makes a picture smaller or larger, so that all of it is seen and fills the view, and only the part of it that is new. The
+//! way was chosen by looking at text at 187, 80, 67 and 50 %: with these weights (the cubic ones of Catmull and Rom) all
+//! strokes stay equally strong. The mean of the dots below makes some of them weak, and straight lines between the dots make
+//! all of them soft. Where the system makes it larger with such lines, it gets a picture that is a little sharper.
 
 use std::ops::Range;
 use std::time::{Duration, Instant};
@@ -22,15 +23,20 @@ const RESTS: Duration = Duration::from_millis(150);
 /// Large is more dots than these: a video in a small part of a large screen, but not a line of text across it. So many take
 /// some milliseconds.
 const LARGE: i64 = 260_000;
+/// A picture that would only grow by so many dots stays as it is. A view that was made for it can be larger by a dot or two,
+/// and all of its letters would become soft.
+const NEAR: f64 = 4.0;
+/// By how much each neighbour of a dot counts against it, before straight lines make the picture larger.
+const SHARPER: f64 = 1.0 / 16.0;
 
-/// How large a picture is shown if it has no room as it is. It is never made larger.
+/// How large a picture is shown so that it fills the room and keeps its shape. `None`: as it is.
 pub fn size(picture: (i32, i32), room: (i32, i32)) -> Option<(i32, i32)> {
     let room = (room.0.max(1), room.1.max(1));
-    if picture.0 <= room.0 && picture.1 <= room.1 {
-        return None;
-    }
     let share = |room: i32, size: i32| f64::from(room) / f64::from(size);
     let share = share(room.0, picture.0).min(share(room.1, picture.1));
+    if (0.0..=NEAR).contains(&((share - 1.0) * f64::from(picture.0.max(picture.1)))) {
+        return None;
+    }
     let one = |size: i32, room: i32| {
         let size = (f64::from(size) * share).round() as i32;
         // The view was made for this picture, but whole dots are not exact. No line of the ground stays at its side.
@@ -39,17 +45,22 @@ pub fn size(picture: (i32, i32), room: (i32, i32)) -> Option<(i32, i32)> {
     Some((one(picture.0, room.0), one(picture.1, room.1)))
 }
 
+/// `to` comes from `size`.
+pub fn grows(picture: (i32, i32), to: (i32, i32)) -> bool {
+    to.0 > picture.0 || to.1 > picture.1
+}
+
 /// For each dot of one side: where the old dots begin that it comes from, and how much each of them counts.
 struct Side {
     count: usize,
     first: Vec<i32>,
     weights: Vec<i32>,
-    /// The old dot at its middle, and the next one.
+    /// The old dot at its middle, and the next one. Made larger it can also be the same one twice.
     near: Vec<[usize; 2]>,
 }
 
 impl Side {
-    fn new(from: i32, to: i32) -> Self {
+    fn new(from: i32, to: i32, weight: fn(f64) -> f64) -> Self {
         let step = f64::from(from) / f64::from(to);
         let wide = step.max(1.0);
         let count = ((4.0 * wide).ceil() as i32 + 1).min(from);
@@ -58,7 +69,7 @@ impl Side {
             let middle = (f64::from(n) + 0.5) * step - 0.5;
             let start = ((middle - 2.0 * wide).ceil() as i32).clamp(0, from - count);
             let all: Vec<f64> = (start..start + count)
-                .map(|at| cubic((f64::from(at) - middle) / wide))
+                .map(|at| weight((f64::from(at) - middle) / wide))
                 .collect();
             let sum: f64 = all.iter().sum();
             let begin = weights.len();
@@ -73,8 +84,15 @@ impl Side {
                 *most += rest;
             }
             first.push(start);
-            let at = (middle.max(0.0) as usize).min(from as usize - 1);
-            near.push([at, (at + 1).min(from as usize - 1)]);
+            let last = from as usize - 1;
+            near.push(if step > 1.0 {
+                let at = (middle as usize).min(last);
+                [at, (at + 1).min(last)]
+            } else {
+                // The nearest half: on one of the old dots, or between two.
+                let halves = ((middle * 2.0).round() as usize).min(2 * last);
+                [halves / 2, halves.div_ceil(2)]
+            });
         }
         Self {
             count: count as usize,
@@ -108,6 +126,15 @@ fn cubic(x: f64) -> f64 {
     }
 }
 
+/// Of a picture that keeps its size.
+fn sharper(x: f64) -> f64 {
+    match x.abs() {
+        x if x < 0.5 => 1.0 + 2.0 * SHARPER,
+        x if x < 1.5 => -SHARPER,
+        _ => 0.0,
+    }
+}
+
 /// A picture in another size. The four bytes of a dot are calculated one like the other.
 struct Resized {
     from: (i32, i32),
@@ -119,6 +146,10 @@ struct Resized {
 
 impl Resized {
     fn new(from: (i32, i32), to: (i32, i32), scale: u16) -> Self {
+        Self::with(from, to, scale, cubic)
+    }
+
+    fn with(from: (i32, i32), to: (i32, i32), scale: u16, weight: fn(f64) -> f64) -> Self {
         Self {
             from,
             picture: Picture {
@@ -127,8 +158,8 @@ impl Resized {
                 scale,
                 pixels: vec![0; to.0 as usize * to.1 as usize],
             },
-            across: Side::new(from.0, to.0),
-            down: Side::new(from.1, to.1),
+            across: Side::new(from.0, to.0, weight),
+            down: Side::new(from.1, to.1, weight),
             line: Vec::new(),
         }
     }
@@ -139,6 +170,13 @@ impl Resized {
         let rows = self.down.of(what.y, what.height);
         let (old_width, width) = (self.from.0 as usize, usize::from(self.picture.width));
         for y in rows.clone() {
+            // Made larger, about every second row is as the one before.
+            if y > rows.start && self.down.near[y] == self.down.near[y - 1] {
+                let before = (y - 1) * width + columns.start..(y - 1) * width + columns.end;
+                let at = y * width + columns.start;
+                self.picture.pixels.copy_within(before, at);
+                continue;
+            }
             let [above, below] = self.down.near[y].map(|y| &old[y * old_width..][..old_width]);
             let new = &mut self.picture.pixels[y * width..][columns.clone()];
             for ([left, right], new) in self.across.near[columns.clone()].iter().zip(new) {
@@ -250,12 +288,14 @@ pub fn resized(old: &[u32], from: (i32, i32), to: (i32, i32)) -> Vec<u32> {
     new.picture.pixels
 }
 
-/// What the view shows of the picture: all of it, smaller if it has to be, or a part of it dot for dot.
+/// What the view shows of the picture: all of it in the size of the view, or a part of it dot for dot.
 #[derive(Default)]
 pub struct Fit {
     /// Whoever looks wants it dot for dot.
     pub is_one: bool,
-    smaller: Option<Resized>,
+    /// The system makes it larger, so here it keeps its size and only becomes sharper.
+    pub is_stretched: bool,
+    fitted: Option<Resized>,
     /// What of the picture came since it was drawn.
     news: Vec<Area>,
     is_new: bool,
@@ -288,13 +328,19 @@ impl Fit {
     ) -> Option<Vec<Area>> {
         let now = clock();
         let from = (picture.width.into(), picture.height.into());
-        let wanted = size(from, room).filter(|_| !self.is_one);
-        let has = self.smaller.as_ref();
+        let mut wanted = size(from, room).filter(|_| !self.is_one);
+        if self.is_stretched && wanted.is_some_and(|to| grows(from, to)) {
+            wanted = Some(from);
+        }
+        let has = self.fitted.as_ref();
         let has = has.map(|s| (s.from, (s.picture.width.into(), s.picture.height.into())));
         if has != wanted.map(|to| (from, to)) {
             // The old one goes first, so that there are never two.
-            self.smaller = None;
-            self.smaller = wanted.map(|to| Resized::new(from, to, picture.scale));
+            self.fitted = None;
+            self.fitted = wanted.map(|to| {
+                let weight = if to == from { sharper } else { cubic };
+                Resized::with(from, to, picture.scale, weight)
+            });
             self.is_new = true;
             self.rough = None;
         }
@@ -308,7 +354,7 @@ impl Fit {
                 height: from.1,
             }];
         }
-        if let Some(smaller) = &mut self.smaller {
+        if let Some(fitted) = &mut self.fitted {
             let dots = |area: &Area| i64::from(area.width) * i64::from(area.height);
             let is_large = news.iter().map(dots).sum::<i64>() > LARGE;
             let is_soon = self.large.is_some_and(|then| now < then + RESTS);
@@ -318,9 +364,9 @@ impl Fit {
             for area in &mut news {
                 *area = if is_large && is_soon {
                     self.rough = Some(self.rough.map_or(*area, |rough| rough.around(*area)));
-                    smaller.redraw_quickly(&picture.pixels, *area)
+                    fitted.redraw_quickly(&picture.pixels, *area)
                 } else {
-                    smaller.redraw(&picture.pixels, *area)
+                    fitted.redraw(&picture.pixels, *area)
                 };
             }
             if is_large {
@@ -336,9 +382,16 @@ impl Fit {
         self.rough.and(self.large).map(|then| then + RESTS)
     }
 
+    /// What was prepared is for the system to make larger.
+    #[cfg(any(test, target_os = "macos"))]
+    pub fn needs_the_system(&self) -> bool {
+        let size = |p: &Picture| (i32::from(p.width), i32::from(p.height));
+        (self.fitted.as_ref()).is_some_and(|fitted| fitted.from == size(&fitted.picture))
+    }
+
     /// What was prepared.
     pub fn shown<'a>(&'a self, picture: &'a Picture) -> &'a Picture {
-        self.smaller.as_ref().map_or(picture, |s| &s.picture)
+        self.fitted.as_ref().map_or(picture, |s| &s.picture)
     }
 }
 
@@ -357,9 +410,18 @@ mod tests {
     }
 
     #[test]
-    fn it_is_whole_and_never_larger() {
+    fn it_is_whole_and_fills_the_room() {
         assert_eq!(size((800, 600), (800, 600)), None);
-        assert_eq!(size((10, 10), (800, 600)), None);
+        assert_eq!(size((800, 600), (900, 600)), None);
+        assert_eq!(size((10, 10), (800, 600)), Some((600, 600)));
+        assert_eq!(size((1920, 1080), (3584, 2240)), Some((3584, 2016)));
+        assert_eq!(size((1920, 1080), (2880, 1800)), Some((2880, 1620)));
+        assert_eq!(size((1, 8192), (1920, 1080)), Some((1, 1080)));
+        // A few dots are only how a desktop rounds, and no reason to make all letters soft.
+        assert_eq!(size((1920, 1080), (1922, 1082)), None);
+        assert_eq!(size((1920, 1080), (1923, 1090)), None);
+        assert_eq!(size((1920, 1080), (1925, 1090)), Some((1925, 1083)));
+        assert_eq!(size((1920, 1080), (1919, 1080)), Some((1919, 1080)));
         assert_eq!(size((3840, 2160), (1920, 1080)), Some((1920, 1080)));
         assert_eq!(size((3840, 2160), (1920, 1032)), Some((1835, 1032)));
         assert_eq!(size((8192, 1), (420, 192)), Some((420, 1)));
@@ -394,7 +456,7 @@ mod tests {
     #[test]
     fn no_stroke_gets_lost_or_weak() {
         let (width, room) = (400, 40);
-        for share in [80, 67, 50] {
+        for share in [187, 80, 67, 50] {
             let to = width * share / 100;
             for at in (20..380).step_by(7) {
                 let row: Vec<u32> = (0..width)
@@ -425,7 +487,7 @@ mod tests {
         };
         // Another picture, or more pieces than are kept.
         for (resized, count) in [(true, 0), (false, PIECES + 1)] {
-            for room in [(200, 100), (800, 400)] {
+            for room in [(200, 100), (800, 400), (1494, 747)] {
                 let (old, new) = (picture(800, 400, 1), picture(800, 400, 2));
                 let mut fit = Fit::default();
                 fit.prepare(&old, room, Instant::now);
@@ -449,10 +511,20 @@ mod tests {
     /// Only what is new is calculated, and it is as if all of it were.
     #[test]
     fn a_part_is_the_same_as_all_of_it() {
-        for room in [(161, 130), (799, 400)] {
+        for (room, is_stretched) in [
+            ((161, 130), false),
+            ((799, 400), false),
+            ((1494, 840), false),
+            ((1494, 840), true),
+        ] {
             let mut now = picture(800, 450, 1);
-            let mut fit = Fit::default();
+            let fresh = || Fit {
+                is_stretched,
+                ..Fit::default()
+            };
+            let mut fit = fresh();
             assert_eq!(fit.prepare(&now, room, Instant::now), None);
+            assert_eq!(fit.needs_the_system(), is_stretched);
             for (n, (x, y, width, height)) in [
                 (0, 0, 64, 64),
                 (768, 448, 32, 2),
@@ -480,7 +552,7 @@ mod tests {
                 });
                 let before = fit.shown(&now).pixels.clone();
                 let areas = fit.prepare(&now, room, Instant::now).expect("only a part");
-                let mut fresh = Fit::default();
+                let mut fresh = fresh();
                 fresh.prepare(&now, room, Instant::now);
                 let (is, should) = (fit.shown(&now), fresh.shown(&now));
                 assert!(is.pixels == should.pixels, "{room:?}, {n}");
@@ -496,6 +568,103 @@ mod tests {
 
     fn rect_width(picture: &Picture) -> usize {
         picture.width.into()
+    }
+
+    /// Between two dots there are only straight lines, as when a graphics card makes a picture larger.
+    fn with_lines(old: &Picture, to: (i32, i32)) -> Vec<u32> {
+        let from = (old.width.into(), old.height.into());
+        let line = |x: f64| (1.0 - x.abs()).max(0.0);
+        let mut new = Resized::with(from, to, 120, line);
+        let (width, height) = from;
+        let all = Area {
+            width,
+            height,
+            ..Area::default()
+        };
+        new.redraw(&old.pixels, all);
+        new.picture.pixels
+    }
+
+    /// Where the system makes it larger, a little sharper before that comes near to our own weights.
+    #[test]
+    fn what_the_system_makes_larger_looks_like_ours() {
+        let mut page = picture(300, 200, 1);
+        for (n, dot) in page.pixels.iter_mut().enumerate() {
+            // Strokes of a dot or two, as letters have.
+            let is_ink = (n % 300 / 2) % 3 == 0 && n / 300 % 7 > 1;
+            *dot = if is_ink { 0x20_2224 } else { 0xf4_f4f2 };
+        }
+        let (from, to) = ((300, 200), (560, 373));
+        let ours = resized(&page.pixels, from, to);
+        let far = |other: &[u32]| -> u64 {
+            let one = |(a, b): (&u32, &u32)| u64::from((a & 0xff).abs_diff(b & 0xff));
+            ours.iter().zip(other).map(one).sum()
+        };
+        let mut fit = Fit {
+            is_stretched: true,
+            ..Fit::default()
+        };
+        fit.prepare(&page, to, Instant::now);
+        let (plain, sharp) = (with_lines(&page, to), with_lines(fit.shown(&page), to));
+        assert!(
+            far(&sharp) * 2 < far(&plain),
+            "{} {}",
+            far(&sharp),
+            far(&plain)
+        );
+        // Smaller it does that itself.
+        fit.prepare(&page, (150, 100), Instant::now);
+        assert!(!fit.needs_the_system());
+        assert_eq!(fit.shown(&page).width, 150);
+    }
+
+    /// A film on a finer screen: each dot is one of the old ones or in the middle of some, and none is out of its place.
+    #[test]
+    fn what_moves_is_made_larger_quickly() {
+        let (room, start) = ((1494, 840), Instant::now());
+        let at = |ms| start + Duration::from_millis(ms);
+        for is_stretched in [false, true] {
+            let mut fit = Fit {
+                is_stretched,
+                ..Fit::default()
+            };
+            fit.prepare(&picture(800, 450, 1), room, || start);
+            let mut now = picture(800, 450, 2);
+            for (n, dot) in now.pixels.iter_mut().enumerate() {
+                *dot = n as u32 % 800 / 4;
+            }
+            for ms in [40, 80] {
+                fit.hear(&Drawn {
+                    picture: 1,
+                    resized: false,
+                    changed: vec![crate::tiles::Rect {
+                        x: 0,
+                        y: 0,
+                        width: 800,
+                        height: 450,
+                    }],
+                });
+                fit.prepare(&now, room, || at(ms)).expect("not all");
+            }
+            assert_eq!(fit.sharp_at(), Some(at(80) + RESTS));
+            let quick = fit.shown(&now);
+            if is_stretched {
+                assert!(quick.pixels == now.pixels);
+            } else {
+                for (x, dot) in quick.pixels[1494 * 400..][..1494].iter().enumerate() {
+                    let should = (x as f64 + 0.5) / 1494.0 * 200.0 - 0.5;
+                    assert!((f64::from(*dot) - should).abs() <= 1.0, "{x}: {dot}");
+                }
+            }
+            fit.prepare(&now, room, || at(230)).expect("not all");
+            assert_eq!(fit.sharp_at(), None);
+            let mut fresh = Fit {
+                is_stretched,
+                ..Fit::default()
+            };
+            fresh.prepare(&now, room, || start);
+            assert!(fit.shown(&now).pixels == fresh.shown(&now).pixels);
+        }
     }
 
     #[test]

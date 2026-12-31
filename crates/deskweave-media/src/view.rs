@@ -73,6 +73,8 @@ const SHOWN: f64 = 60.0;
 const ALL: Duration = Duration::from_secs(1);
 /// What was new in so many pictures before. Wayland takes turns with two buffers.
 const BEFORE: usize = 3;
+/// Its shape comes with up to 384 dots a side, and somebody could send it with a picture of a few dots.
+const MOST_POINTER: f64 = 4.0;
 /// Where the pointer is while it is not on the view: on nothing of it.
 const AWAY: (i32, i32) = (-1, i32::MAX);
 /// A step of the wheel or of an arrow key, at 100 %.
@@ -194,6 +196,10 @@ struct App {
     /// The desktop gives none, so our bar moves and closes the view, and its edges change the size.
     is_title_bar: bool,
     is_x11: bool,
+    /// The system makes a picture larger, for nearly nothing.
+    can_stretch: bool,
+    #[cfg(target_os = "macos")]
+    below: Option<mac::Below>,
     #[cfg(target_os = "macos")]
     green: objc2::rc::Retained<mac::Green>,
     /// Read before the fence, where the desktop does not draw them itself.
@@ -232,7 +238,7 @@ struct Seen {
     every: Duration,
     place: Option<(u16, u16)>,
     shape: Option<Rc<Shape>>,
-    /// By how much its shape was made smaller for the scene.
+    /// By how much its shape was made smaller or larger for the scene.
     share: f64,
 }
 
@@ -249,7 +255,8 @@ impl Seen {
         }
     }
 
-    /// Its place and its shape on a picture that was made smaller. It stays as large as a pointer is on this screen.
+    /// Its place and its shape on a picture in another size. On a smaller one it stays as large as a pointer is on this
+    /// screen, and it grows with a larger one.
     fn prepare(&mut self, scene: &mut Scene, all: &Picture, shown: &Picture, scale: f64) {
         let part = f64::from(shown.width) / f64::from(all.width);
         let one = |at: u16, all: u16, shown: u16| {
@@ -263,31 +270,48 @@ impl Seen {
             )
         };
         scene.pointer = self.place.map(place);
-        let share = part.max((scale * 120.0 / f64::from(all.scale)).min(1.0));
-        let share = if part < 1.0 { share } else { 1.0 };
+        let share = if part < 1.0 {
+            part.max((scale * 120.0 / f64::from(all.scale)).min(1.0))
+        } else {
+            part.min(MOST_POINTER)
+        };
         if (share - self.share).abs() > f64::EPSILON {
             self.share = share;
-            scene.shape = self.shape.as_ref().map(|shape| smaller(shape, share));
+            scene.shape = self.shape.as_ref().map(|shape| in_size(shape, share));
         }
     }
 }
 
-/// All of the picture and the bar above it, on a part of the screen.
-fn first_size(picture: &Picture, screen: PhysicalSize<u32>, bar: i32) -> PhysicalSize<u32> {
-    let most = |length: u32| (f64::from(length) * OF_SCREEN) as i32;
+/// All of the picture and the bar above it, as large as it is for a person over there, but only on a part of the screen.
+fn first_size(
+    picture: &Picture,
+    scale: f64,
+    screen: PhysicalSize<u32>,
+    bar: i32,
+) -> PhysicalSize<u32> {
+    let grows = scale * 120.0 / f64::from(picture.scale);
+    let one = |length: u16, screen: u32, bar: i32| {
+        let most = (f64::from(screen) * OF_SCREEN) as i32 - bar;
+        most.min((f64::from(length) * grows).round() as i32)
+    };
     let all = (picture.width.into(), picture.height.into());
-    let room = (most(screen.width), most(screen.height) - bar);
+    let room = (
+        one(picture.width, screen.width, 0),
+        one(picture.height, screen.height, bar),
+    );
     let (width, height) = fit::size(all, room).unwrap_or(all);
     PhysicalSize::new(width as u32, (height + bar) as u32)
 }
 
-fn smaller(shape: &Rc<Shape>, share: f64) -> Rc<Shape> {
-    if share >= 1.0 || shape.width == 0 || shape.height == 0 {
+fn in_size(shape: &Rc<Shape>, share: f64) -> Rc<Shape> {
+    if (share - 1.0).abs() < f64::EPSILON || shape.width == 0 || shape.height == 0 {
         return shape.clone();
     }
     let one = |side: u16| (f64::from(side) * share).round().max(1.0) as u16;
     let (width, height) = (one(shape.width), one(shape.height));
-    let hot = |at: u16, side: u16| ((f64::from(at) * share) as u16).min(side - 1);
+    // One dot becomes several: then it is the middle of them.
+    let middle = if share > 1.0 { share / 2.0 } else { 0.0 };
+    let hot = |at: u16, side: u16| ((f64::from(at) * share + middle) as u16).min(side - 1);
     let sides = |width: u16, height: u16| (i32::from(width), i32::from(height));
     Rc::new(Shape {
         width,
@@ -333,6 +357,9 @@ impl App {
             is_seen: true,
             is_title_bar: false,
             is_x11: false,
+            can_stretch: false,
+            #[cfg(target_os = "macos")]
+            below: None,
             #[cfg(target_os = "macos")]
             green: mac::Green::new(),
             #[cfg(target_os = "linux")]
@@ -402,6 +429,8 @@ impl App {
         {
             mac::takes_no_text(&window);
             self.green.takes(&window);
+            self.below = mac::Below::new(&window)?;
+            self.can_stretch = self.below.is_some();
         }
         let size = window.inner_size();
         self.face.set_scale(window.scale_factor());
@@ -511,6 +540,15 @@ impl App {
             // A little less, so that no picture of the screen is missed.
             self.pointer.every = Duration::from_secs_f64(0.9 / rate.clamp(30.0, 500.0));
         }
+        #[cfg(target_os = "macos")]
+        if let (Some(below), Some(picture)) = (&mut self.below, self.decoder.picture())
+            && self.fit.needs_the_system()
+        {
+            let picture = self.fit.shown(picture);
+            below.draw(&self.face, &self.scene, picture, surface, &shown)?;
+            self.has_shown(show_all, now);
+            return Ok(());
+        }
         surface.resize(width, height)?;
         let mut dots = surface.buffer_mut()?;
         let missing = missing(&self.changes, dots.age().into(), self.scene.all());
@@ -521,6 +559,10 @@ impl App {
         window.pre_present_notify();
         let shown: Vec<Rect> = shown.iter().filter_map(|area| rect(*area)).collect();
         dots.present_with_damage(&shown)?;
+        #[cfg(target_os = "macos")]
+        if let Some(below) = &mut self.below {
+            below.clear();
+        }
         self.has_shown(show_all, now);
         Ok(())
     }
@@ -608,16 +650,21 @@ impl App {
         if let Some(all) = picture {
             let room = self.face.room(&self.scene);
             let room = (room.width, room.height);
-            self.scene.is_large = fit::size((all.width.into(), all.height.into()), room).is_some();
+            let size = (all.width.into(), all.height.into());
+            let other = fit::size(size, room);
+            self.scene.has_sizes = other.is_some();
+            self.scene.grows = other.is_some_and(|other| fit::grows(size, other));
             self.scene.is_one = self.fit.is_one;
-            if !self.scene.is_large && self.scene.focus == Some(Button::Size) {
+            // The card and the older picture below it are drawn in one.
+            self.fit.is_stretched = self.can_stretch && self.scene.card.is_none();
+            if !self.scene.has_sizes && self.scene.focus == Some(Button::Size) {
                 self.scene.focus = None;
             }
             news = self.fit.prepare(all, room, clock);
-            let small = self.fit.shown(all);
+            let fitted = self.fit.shown(all);
             self.pointer
-                .prepare(&mut self.scene, all, small, self.face.scale());
-            shown = Some(small);
+                .prepare(&mut self.scene, all, fitted, self.face.scale());
+            shown = Some(fitted);
         }
         let size = shown.map(|p| (p.width, p.height));
         let drawn = self.drawn.replace((self.scene.clone(), size));
@@ -666,7 +713,7 @@ impl App {
         if self.scene.is_full || window.is_maximized() {
             return;
         }
-        let size = first_size(picture, screen, self.face.bar());
+        let size = first_size(picture, self.face.scale(), screen, self.face.bar());
         let at_once = window.request_inner_size(size);
         // It grew to the right and down. On Wayland only the desktop decides where it is.
         let middle =
@@ -787,7 +834,7 @@ impl App {
     }
 
     fn move_by(&mut self, x: i32, y: i32) {
-        // Smaller, all of it is there already.
+        // In the size of the view all of it is there already.
         if let Some(picture) = self.decoder.picture().filter(|_| self.fit.is_one) {
             self.face.move_by(&mut self.scene, picture, (x, y));
             self.redraw();
@@ -1196,21 +1243,23 @@ mod tests {
 
     #[test]
     fn at_first_the_whole_view_is_on_the_screen() {
-        let picture = |(width, height)| Picture {
-            width,
-            height,
-            scale: 120,
-            pixels: Vec::new(),
-        };
-        for (of, screen, bar, expected) in [
+        for (of, theirs, own, at, bar, expected) in [
             // Limited by the width of the screen, by its height, and not at all.
-            ((1920, 1080), (1600, 1000), 48, (1440, 858)),
-            ((1920, 1080), (2400, 1000), 48, (1515, 900)),
-            ((1920, 1080), (2400, 1000), 96, (1429, 900)),
-            ((640, 400), (1600, 1000), 60, (640, 460)),
+            ((1920, 1080), 120, 1.0, (1600, 1000), 48, (1440, 858)),
+            ((1920, 1080), 120, 1.0, (2400, 1000), 48, (1515, 900)),
+            ((1920, 1080), 240, 2.0, (2400, 1000), 96, (1429, 900)),
+            ((640, 400), 150, 1.25, (1600, 1000), 60, (640, 460)),
+            // As large for the eye as over there: on a finer screen, and on a coarser one.
+            ((1920, 1080), 120, 2.0, (3584, 2240), 96, (3225, 1910)),
+            ((1280, 720), 120, 2.0, (3584, 2240), 96, (2560, 1536)),
+            ((3840, 2160), 240, 1.0, (2560, 1440), 48, (1920, 1128)),
+            // The largest and the smallest scale that can come.
+            ((1920, 1080), 1, 8.0, (1600, 1000), 48, (1440, 858)),
+            ((1920, 1080), 1200, 0.5, (1600, 1000), 48, (96, 102)),
         ] {
-            let size = first_size(&picture(of), PhysicalSize::from(screen), bar);
-            assert_eq!((size.width, size.height), expected);
+            let picture = screen(of.0, of.1, theirs);
+            let size = first_size(&picture, own, PhysicalSize::from(at), bar);
+            assert_eq!((size.width, size.height), expected, "{of:?} on {at:?}");
         }
     }
 
@@ -1254,7 +1303,7 @@ mod tests {
     }
 
     #[test]
-    fn a_smaller_pointer_points_with_its_tip() {
+    fn a_pointer_of_another_size_points_with_its_tip() {
         let shape = |hot_x, hot_y| {
             Rc::new(Shape {
                 width: 48,
@@ -1269,8 +1318,11 @@ mod tests {
             ((40, 2), 0.25, (10, 0)),
             ((47, 29), 0.02, (0, 0)),
             ((24, 15), 1.0, (24, 15)),
+            // One dot became two or three, and it points at the middle of them.
+            ((24, 15), 2.0, (49, 31)),
+            ((0, 29), 3.0, (1, 88)),
         ] {
-            let small = smaller(&shape(tip.0, tip.1), share);
+            let small = in_size(&shape(tip.0, tip.1), share);
             assert_eq!((small.hot_x, small.hot_y), expected, "{tip:?} {share}");
         }
     }
@@ -1321,7 +1373,7 @@ mod tests {
 
     /// It points at the same thing, and is as large as a pointer is on this screen.
     #[test]
-    fn the_other_pointer_fits_to_the_smaller_picture() {
+    fn the_other_pointer_fits_to_a_picture_of_another_size() {
         let shape = Shape {
             width: 48,
             height: 48,
@@ -1356,6 +1408,22 @@ mod tests {
             assert_eq!(shape.pixels.len(), usize::from(side).pow(2));
             assert!(shape.hot_x < side && shape.hot_y < side);
         }
+        // On a larger one it points at the middle of what became of the dot, and is as large as all else.
+        let all = screen(1920, 1080, 120);
+        let shown = screen(3584, 2016, 120);
+        for (at, should) in [
+            ((0, 0), (0, 0)),
+            ((1919, 1079), (3583, 2015)),
+            ((1000, 500), (1867, 934)),
+        ] {
+            seen.place = Some(at);
+            seen.prepare(&mut scene, &all, &shown, 2.0);
+            assert_eq!(scene.pointer, Some(should));
+        }
+        assert_eq!(scene.shape.as_ref().map(|shape| shape.width), Some(90));
+        // Nobody can make it so large that there is no memory for it.
+        seen.prepare(&mut scene, &screen(1, 1, 120), &shown, 2.0);
+        assert_eq!(scene.shape.as_ref().map(|shape| shape.width), Some(4 * 48));
         // Dot for dot it is as it came.
         seen.prepare(&mut scene, &shown, &shown, 1.0);
         assert_eq!(scene.shape.as_ref().map(|shape| shape.width), Some(48));

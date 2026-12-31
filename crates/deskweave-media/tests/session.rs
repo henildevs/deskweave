@@ -121,7 +121,7 @@ impl End {
         Self::begin(role, moves, Some(seen), None, 1.0, json!({})).await
     }
 
-    /// With `seen` nothing is shown, but written there. `display`: another one than ours, on Linux. Without `moves` its real
+    /// `moves` may say how large the made-up screen is: `typing@856x535`. With `seen` nothing is shown, but written there. `display`: another one than ours, on Linux. Without `moves` its real
     /// screen is seen.
     async fn begin(
         role: Role,
@@ -131,16 +131,22 @@ impl End {
         scale: f64,
         words: Value,
     ) -> Self {
+        let (moves, size) = moves
+            .split_once('@')
+            .map_or((moves, None), |(moves, size)| (moves, Some(size)));
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a socket");
         let port = socket.local_addr().expect("a port").port();
         let started = {
             let _alone = ENVIRONMENT.lock().unwrap_or_else(|e| e.into_inner());
-            const OURS: [&str; 2] = ["DISPLAY", "WAYLAND_DISPLAY"];
+            const OURS: [&str; 3] = ["DISPLAY", "WAYLAND_DISPLAY", "MADE_UP_SIZE"];
             let ours = OURS.map(std::env::var_os);
             // SAFETY: Nobody else in this program changes or reads the environment meanwhile, but through `std`.
             unsafe {
                 std::env::set_var("DESKWEAVE_TEST_MODE", "1");
                 std::env::set_var("DESKWEAVE_MEDIA_PROGRAM", program(role));
+                if let Some(size) = size {
+                    std::env::set_var("MADE_UP_SIZE", size);
+                }
                 match moves {
                     "" => std::env::remove_var("MADE_UP"),
                     _ => std::env::set_var("MADE_UP", moves),
@@ -1266,6 +1272,71 @@ async fn a_person_can_use_the_view() {
     assert_eq!(view.ends().await, "closed");
     assert_eq!(show.ends().await, "closed");
     view.is_gone_within(SECOND).await;
+}
+
+/// macOS makes a small picture as large as the screen, below the bar, which stays as sharp as it is.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_small_picture_fills_the_screen_of_a_mac() {
+    if std::env::var("DESKWEAVE_TEST_SCREEN").as_deref() != Ok("macos") {
+        println!("a small picture: skipped (requires DESKWEAVE_TEST_SCREEN=macos)");
+        return;
+    }
+    let _alone = DESKTOP.lock().await;
+    let small = "still@640x400";
+    let mut show = End::begin(Role::Show, small, None, None, 1.0, json!({})).await;
+    let mut view = End::begin(Role::View, small, None, None, 1.0, json!(blocks())).await;
+    let port = view.port;
+    introduce(&mut show, &mut view, port).await;
+    are_connected(&mut show, &mut view).await;
+    tokio::time::sleep(3 * SECOND).await;
+    let its = view.process.id();
+    let was = desktop::in_front().filter(|(owner, _)| *owner == its);
+    let was = was.expect("it is in front").1;
+    let screen = desktop::screen();
+    let folder = tempfile::tempdir().expect("a folder");
+    let colours =
+        |x, y, width, height| desktop::colours(desktop::Area(x, y, width, height), folder.path());
+    // How large each dot is, where the picture begins, and below what.
+    let is_right = |all: desktop::Area, bar: f64| {
+        let share = (all.2 / 640.0).min((all.3 - bar) / 400.0);
+        let left = all.0 + (all.2 - 640.0 * share) / 2.0;
+        let top = all.1 + bar + (all.3 - bar - 400.0 * share) / 2.0;
+        let tile = 64.0 * share;
+        let inside = |n: f64| colours(left + tile * n + 3.0, top + 3.0, tile - 6.0, tile - 6.0);
+        let (first, second) = (inside(0.0), inside(1.0));
+        println!("a small picture: {all:?} {share} {first:?} {second:?}");
+        assert!(first.len() == 1 && second.len() == 1 && first != second);
+        // Letters up to the last corner, but none beside it.
+        let (right, bottom) = (left + 640.0 * share, top + 400.0 * share);
+        assert!(colours(right - tile, bottom - tile, tile, tile).len() > 2);
+        for (x, y, width, height) in [
+            (all.0, top, left - all.0 - 2.0, 64.0),
+            (left, all.1 + bar, 64.0, top - all.1 - bar - 2.0),
+        ] {
+            if width > 2.0 && height > 2.0 {
+                assert_eq!(colours(x, y, width, height).len(), 1, "beside it");
+            }
+        }
+    };
+    let coral = |bar: &[[u8; 3]]| matches!(bar, [[blue, green, red]] if red > green && green > blue && red - blue > 60);
+    desktop::click(was.0 + 58.0, was.1 + 15.0);
+    let begin = Instant::now();
+    while desktop::in_front() != Some((its, screen)) {
+        assert!(begin.elapsed() < 10 * SECOND, "it is not full");
+        tokio::time::sleep(SECOND / 10).await;
+    }
+    tokio::time::sleep(SECOND).await;
+    let bar = colours(screen.0 + screen.2 / 2.0, screen.1 + 1.0, 60.0, 46.0);
+    assert!(coral(&bar), "the bar: {bar:?}");
+    tokio::time::sleep(4 * SECOND).await;
+    is_right(screen, 0.0);
+    desktop::escape();
+    tokio::time::sleep(SECOND).await;
+    let bar = colours(was.0 + 3.0, was.1 + 40.0, 12.0, 16.0);
+    assert!(coral(&bar), "the bar again: {bar:?}");
+    show.tell(&ToMedia::Stop).await;
+    view.ends().await;
 }
 
 /// The Dock asks an app for "Quit", and offers only "Force Quit" for one that has never told it that it is there.
