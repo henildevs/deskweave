@@ -767,6 +767,57 @@ mod tests {
         assert_eq!(says(&desk, "b"), [""; 4]);
     }
 
+    /// Only what ended beside it stays: not what was stopped, nor what is for another one, nor for new files.
+    #[test]
+    fn only_its_neighbours_stay_beside_the_rest() {
+        let mut desk = two();
+        let job = |id, to, state| job(id, "out", to, state, [0, 1]);
+        for (id, to) in [(4, "c"), (5, "b"), (6, "b"), (7, "b")] {
+            ours(&mut desk, id, to, &["x"]);
+        }
+        let [other, before, last] =
+            [(4, "c"), (6, "b"), (7, "b")].map(|(id, to)| job(id, to, "failed"));
+        hear(&mut desk, &[&last, &before, &other]);
+        looked_at(&mut desk);
+        desk.act(Act::Rest, "b");
+        desk.hears("files", json!({ "transfers": [job(5, "b", "cancelled")] }));
+        let times = |desk: &Desk| -> Vec<_> {
+            let them = desk.sent.iter().filter(|it| it.is_stopped || it.to == "c");
+            them.map(|it| it.ended).collect()
+        };
+        let old = times(&desk);
+        assert_eq!(old.len(), 2);
+        sleep(Duration::from_millis(3));
+        answer(&mut desk, Ok(json!({ "transfer": 8 })));
+        assert_eq!(
+            times(&desk),
+            old,
+            "the clock looks for the stopped one by it"
+        );
+        sleep(Duration::from_millis(3));
+        let mut new = job(9, "b", "done");
+        new["at"] = json!(now());
+        desk.send("b".into(), vec![("/x/new".into(), Some(1))]);
+        sleep(Duration::from_millis(3));
+        answer(&mut desk, Ok(json!({ "transfer": 9 })));
+        hear(&mut desk, &[&new]);
+        assert_eq!(says(&desk, "b"), [""; 4]);
+    }
+
+    /// What did not finish on its way there does not hide it.
+    #[test]
+    fn what_comes_from_there_is_shown_while_it_waits() {
+        let mut desk = two();
+        ours(&mut desk, 6, "b", &["x"]);
+        let failed = with_why(job(6, "out", "b", "failed", [0, 1]), "disk_full");
+        hear(&mut desk, &[&failed]);
+        assert_eq!(says(&desk, "b")[3], "Send again");
+        hear(&mut desk, &[&job(7, "in", "b", "waiting", [0, 2]), &failed]);
+        assert_eq!(says(&desk, "b")[2..], ["moves", ""]);
+        desk.open = Open::Device("b".into());
+        assert_eq!(seen(&desk).said.stop.act, Act::Stop);
+    }
+
     /// "Stop" was at the same place until just now, and a press on that must send nothing.
     #[test]
     fn a_late_press_on_stop_sends_nothing() {
