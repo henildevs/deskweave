@@ -937,7 +937,8 @@ mod tests {
 
     #[test]
     fn the_last_look_is_seen_from_now() {
-        let mut all = json!({ "devices": [{ "id": "mac", "paired": true, "lastLook": NOW }] });
+        let device = json!({ "id": "mac", "paired": true, "lastLook": NOW });
+        let mut all = json!({ "devices": { "devices": [device] } });
         for (days, said) in [(0, "today at "), (1, "yesterday at "), (2, "on ")] {
             let known = known(&all, NOW + days * 86400);
             let last = &known.devices[0].last_look;
@@ -946,7 +947,7 @@ mod tests {
         for (at, said) in [(NOW - 3 * 3600, "3 hours ago"), (NOW - 86400, "1 day ago")] {
             assert_eq!(last_look(&json!(at), NOW, |_| None), said);
         }
-        all["devices"][0]["lastLook"] = Value::Null;
+        all["devices"]["devices"][0]["lastLook"] = Value::Null;
         assert_eq!(known(&all, NOW).devices[0].last_look, "");
     }
 
