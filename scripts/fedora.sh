@@ -17,7 +17,7 @@ in_fedora() {
 }
 
 dnf_install() {
-  timeout 100 dnf -qy "$@" --setopt=install_weak_deps=False --setopt=retries=10 > /tmp/dnf.log 2>&1
+  timeout 100 dnf -qy "$@" --setopt=install_weak_deps=False --setopt=retries=10 --setopt=max_parallel_downloads=20 > /tmp/dnf.log 2>&1
 }
 # The third try does without the list of mirrors. Without its desktop a test fails.
 install() {
