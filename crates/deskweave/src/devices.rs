@@ -1067,6 +1067,8 @@ impl Registry {
                             follows,
                             always_sees: None,
                             last_look: None,
+                            #[cfg(feature = "screen")]
+                            last_look_for: None,
                         };
                         let number = self.next_link_id; // each is used once
                         self.next_link_id += 1;
@@ -1587,8 +1589,12 @@ impl Registry {
             if device.always_sees.is_some() {
                 entry["screenAlways"] = json!(true);
             }
+            #[cfg(feature = "screen")]
             if let Some(at) = device.last_look {
                 entry["lastLook"] = json!(at);
+                if let Some(seconds) = device.last_look_for {
+                    entry["lastLookFor"] = json!(seconds);
+                }
             }
             entry["setup"] = self.setup_json(d.setup.as_deref());
             entry["pairedAt"] = json!(device.paired_at);
@@ -2243,6 +2249,8 @@ mod tests {
             follows: false,
             always_sees: None,
             last_look: None,
+            #[cfg(feature = "screen")]
+            last_look_for: None,
         };
         trust.keep(device).wait().expect("save");
         let mut registry = Registry::new(trust, &ours.expect("identity"), Rc::default());

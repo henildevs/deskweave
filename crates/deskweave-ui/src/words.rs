@@ -989,8 +989,20 @@ pub fn last_looked(when: &str, alone: bool) -> String {
         false => format!("Last looked {when}"),
     }
 }
-/// `then`: when it began. A clock that was wrong can have put it later than now.
-pub fn day_of(then: &Clock, now: &Clock) -> String {
+/// `then`: when it began. A clock that was wrong can have put it later than now. `until`: when it ended, if that is known.
+///
+/// No line ends inside a time, between a day and its month, or after "to".
+pub fn day_of(then: &Clock, until: Option<&Clock>, now: &Clock) -> String {
+    day_with(Clock::time, then, until, now)
+}
+
+/// `time`: how times are written here.
+fn day_with(
+    time: fn(&Clock) -> String,
+    then: &Clock,
+    until: Option<&Clock>,
+    now: &Clock,
+) -> String {
     const DAYS: [&str; 7] = [
         "Sunday",
         "Monday",
@@ -1014,20 +1026,43 @@ pub fn day_of(then: &Clock, now: &Clock) -> String {
         "November",
         "December",
     ];
-    let day = match now.number - then.number {
-        0 => "today".into(),
-        1 => "yesterday".into(),
-        2..=6 => format!("on {}", DAYS[then.weekday()]),
+    let day = |it: &Clock| match now.number - it.number {
+        0 => "today".to_owned(),
+        1 => "yesterday".to_owned(),
+        2..=6 => DAYS[it.weekday()].to_owned(),
         _ => {
-            let month = MONTHS[(then.month - 1) as usize];
-            let date = format!("on {} {month}", then.day);
-            return match then.year == now.year {
+            let date = format!("{}\u{a0}{}", it.day, MONTHS[(it.month - 1) as usize]);
+            match it.year == now.year {
                 true => date,
-                false => format!("{date} {}", then.year),
-            };
+                false => format!("{date} {}", it.year),
+            }
         }
     };
-    format!("{day} at {}", then.time())
+    let time = |it: &Clock| time(it).replace(' ', "\u{a0}");
+    let (day_then, start) = (day(then), time(then));
+    let until = until.map(|it| (it.number, day(it), time(it)));
+    if let Some((number, day, end)) = &until
+        && *number != then.number
+    {
+        return format!("from {day_then} at {start} to\u{a0}{day} at {end}");
+    }
+    let back = now.number - then.number;
+    let on = if matches!(back, 0 | 1) { "" } else { "on " };
+    match until {
+        Some((.., end)) if end != start => format!("{on}{day_then} {}", from_to(&start, &end)),
+        _ if (0..=6).contains(&back) => format!("{on}{day_then} at {start}"),
+        _ => format!("{on}{day_then}"),
+    }
+}
+
+/// Two times of one day. "AM" or "PM" is said once if it is the same.
+fn from_to(from: &str, to: &str) -> String {
+    let half = |time: &str| time.split_once('\u{a0}').map(|(_, half)| half.to_owned());
+    let from = match from.split_once('\u{a0}') {
+        Some((time, _)) if half(from) == half(to) => time,
+        _ => from,
+    };
+    format!("from {from} to\u{a0}{to}")
 }
 
 /// Why there is no picture, or none any more. `None`: whoever is here has ended it, or is not told. `shows`: it was this
@@ -1362,6 +1397,10 @@ mod tests {
         assert_eq!(in_the_bar("The disk is full"), None);
     }
 
+    fn plain(text: &str) -> String {
+        text.replace('\u{a0}', " ")
+    }
+
     #[test]
     fn the_last_look_goes_by_the_days_of_the_calendar() {
         // Friday, 1 January 2027.
@@ -1387,15 +1426,98 @@ mod tests {
             (then(-1, 2027, 1, 2), "on 2 January".into()),
             (then(-400, 2028, 2, 5), "on 5 February 2028".into()),
         ] {
-            assert_eq!(day_of(&then, &now), said);
+            let day = |until| plain(&day_of(&then, until, &now));
+            assert_eq!(day(None), plain(&said));
+            assert_eq!(day(Some(&then)), plain(&said), "less than a minute");
         }
         let summer = day(20_819 + 200, 2027, 7, 20);
-        assert_eq!(day_of(&now, &summer), "on 1 January");
+        assert_eq!(day_of(&now, None, &summer), "on 1\u{a0}January");
         assert_eq!(last_looked("today", false), "Last looked today");
         assert_eq!(
             last_looked("today", true),
             "Last looked at this screen today"
         );
+    }
+
+    #[test]
+    fn the_last_look_has_an_end() {
+        // Friday, 1 January 2027, and the days before.
+        let at = |back: i64, hour| {
+            let (year, month, day) = match back {
+                0 => (2027, 1, 1),
+                _ => (2026, 12, 32 - back as i32),
+            };
+            let number = 20_819 - back;
+            Clock {
+                year,
+                month,
+                day,
+                hour,
+                minute: 38,
+                number,
+            }
+        };
+        let now = at(0, 23);
+        let time = |hour| at(0, hour).time().replace(' ', "\u{a0}");
+        let same = from_to(&time(10), &time(11));
+        for (then, until, said) in [
+            (at(0, 10), at(0, 11), format!("today {same}")),
+            (at(1, 10), at(1, 11), format!("yesterday {same}")),
+            (at(2, 10), at(2, 11), format!("on Wednesday {same}")),
+            (
+                at(20, 10),
+                at(20, 11),
+                format!("on 12 December 2026 {same}"),
+            ),
+            (
+                at(1, 23),
+                at(0, 1),
+                format!("from yesterday at {} to today at {}", time(23), time(1)),
+            ),
+            (
+                at(4, 23),
+                at(2, 1),
+                format!("from Monday at {} to Wednesday at {}", time(23), time(1)),
+            ),
+            (
+                at(20, 23),
+                at(19, 1),
+                format!(
+                    "from 12 December 2026 at {} to 13 December 2026 at {}",
+                    time(23),
+                    time(1)
+                ),
+            ),
+        ] {
+            let is = day_of(&then, Some(&until), &now);
+            assert_eq!(plain(&is), plain(&said));
+            assert!(is.contains(&time(until.hour)), "{is}");
+            for part in [" AM", " PM", "to ", "12 D", "13 D"] {
+                assert!(!is.contains(part), "a line may end inside {part:?}: {is}");
+            }
+        }
+        // Also where the times here have 24 hours.
+        let twelve = |it: &Clock| format!("{}:38 PM", it.hour % 12);
+        for (then, until, said) in [
+            (at(0, 13), None, "today at 1:38_PM"),
+            (at(0, 13), Some(at(0, 14)), "today from 1:38 to_2:38_PM"),
+            (
+                at(1, 23),
+                Some(at(0, 13)),
+                "from yesterday at 11:38_PM to_today at 1:38_PM",
+            ),
+        ] {
+            let is = day_with(twelve, &then, until.as_ref(), &now);
+            assert_eq!(is, said.replace('_', "\u{a0}"));
+        }
+        for (from, to, said) in [
+            ("10:38", "10:52", "from 10:38 to_10:52"),
+            ("10:38_PM", "10:52_PM", "from 10:38 to_10:52_PM"),
+            ("10:38_AM", "12:52_PM", "from 10:38_AM to_12:52_PM"),
+        ] {
+            let [from, to, said] = [from, to, said].map(|it| it.replace('_', "\u{a0}"));
+            assert_eq!(from_to(&from, &to), said);
+        }
     }
 
     /// No desktop gets words that do not stand in its dialog.

@@ -530,7 +530,7 @@ mod tests {
         }
         // Of 1970, so it says the same on every day.
         desk.first()["lastLook"] = json!(212_400);
-        let said = "Last looked on 3 January 1970";
+        let said = "Last looked on 3\u{a0}January 1970";
         let (this_screen, _) = w::choice("screen-look", true, false, None).expect("a row");
         for (always, offers, above) in [
             (false, json!(["screen-show", "screen-look"]), this_screen),
@@ -547,7 +547,7 @@ mod tests {
         desk.first()["screenAlways"] = json!(false);
         desk.first()["offers"] = json!(["screen-show"]);
         let last = shown(&desk).right.lines.pop().expect("rows");
-        let said = "Last looked at this screen on 3 January 1970";
+        let said = "Last looked at this screen on 3\u{a0}January 1970";
         assert_eq!((&*last.name, &*last.text), ("", said));
         desk.open = Open::Edit("b".into());
         assert_eq!(last_look(&desk), None);
@@ -591,7 +591,7 @@ mod tests {
             assert_eq!(last_look(&desk), None);
             desk.first()["lastLook"] = json!(212_400);
             let line = last_look(&desk).expect("a line");
-            assert_eq!(line.1, "Last looked on 3 January 1970");
+            assert_eq!(line.1, "Last looked on 3\u{a0}January 1970");
         }
     }
 
@@ -611,7 +611,7 @@ mod tests {
         let without = text(&desk);
         assert!(without.starts_with("Not here.") && !without.contains("looked"));
         desk.first()["lastLook"] = json!(212_400);
-        let line = "\nLast looked at this screen on 3 January 1970";
+        let line = "\nLast looked at this screen on 3\u{a0}January 1970";
         assert_eq!(text(&desk), without + line);
     }
 }

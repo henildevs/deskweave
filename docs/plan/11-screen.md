@@ -15,9 +15,9 @@ It is in no version yet. How far each step is in `main` stands under [Steps](#st
 4. The computer that is seen says so the whole time, in the app, on the map and in the menu of the icon: "MacBook sees this screen", or "sees all 3 screens" if it can choose from so many, with Stop.
    The sign stays for at least five seconds.
 5. If there is no picture, a sentence says why. Never a bare black picture.
-6. The page of the other computer says when it last looked: "Last looked today at 10:38", small, below "Sees your screen without asking", or below "This screen" if
+6. The page of the other computer says when it last looked: "Last looked today from 10:38 to 10:52", small, below "Sees your screen without asking", or below "This screen" if
    that row is not there. While it looks: "Looks at it now", with Stop. It is there also when that computer is off, then as
-   "Last looked at this screen today at 10:38". It never looked: no line.
+   "Last looked at this screen today from 10:38 to 10:52". It never looked: no line.
 
 ## Decisions
 
@@ -353,9 +353,11 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
 - Two rights for each device, **off as all others**: `screen-look` (it may ask to see this screen) and `screen-show` (this computer may ask to see its screen). The administrator can lock both.
 - "Always" is a mark beside the right, never set by default. It is saved without a new link, because a changed right closes the link, and with it the session just allowed.
 - **The last look** is one time for each computer: when it began, in seconds, as `lastLook` in the file of its rights. It is written once for each look, when it
-  begins to send: the first picture, or that the screen is off. A question that nobody answered is none. The next one takes its place, whatever the clock says. It goes with the pair, stays when the right or "Always" goes, and is sent to nobody. A
-  build without `screen` keeps it.
-  Days are those of the calendar here: today, yesterday, the name of the day up to 6 days back, then the date. A time that lies ahead, from a clock that was wrong, is shown as a date and never
+  begins to send: the first picture, or that the screen is off. A question that nobody answered is none. Its length, `lastLookFor` in seconds, is written once, too: when the
+  program that sends is gone. It is measured on a clock that nobody can set. After a crash there is none, and the line says only when it began. The next one takes its place, whatever the clock says. It goes with the pair, stays when the right or "Always" goes, and is sent to nobody. A
+  build without `screen` keeps the start.
+  Days are those of the calendar here: today, yesterday, the name of the day up to 6 days back, then the date. Both times stand there, "from 10:38 to 10:52", or one if they are the same minute.
+  Over midnight each has its day: "from yesterday at 23:50 to today at 00:20". A time that lies ahead, from a clock that was wrong, is shown as a date and never
   hidden. Without a time zone: "3 hours ago". The words are made when the page is drawn, so they need no timer; a page that nobody touches can say "today" for a while after midnight.
   This time and the one in the sign are written as the person here writes times: `LC_TIME` on Linux, the settings of Windows and of macOS.
 

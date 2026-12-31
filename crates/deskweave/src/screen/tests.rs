@@ -285,8 +285,14 @@ impl Table {
 
     /// Up to the first picture, seen from here.
     async fn is_seen(&mut self, number: u64) -> Program {
+        self.is_seen_after(number, 0).await
+    }
+
+    /// Somebody thinks about the question for so many seconds.
+    async fn is_seen_after(&mut self, number: u64, seconds: u64) -> Program {
         self.is_asked(number).await;
         self.reads(number).await;
+        sleep(s(seconds)).await;
         self.screen
             .answer(LAPTOP, number, &Answer::Once)
             .expect("a question");
@@ -1050,6 +1056,91 @@ on_the_clock! {
         drop(t.registry.borrow_mut().trust.remove(LAPTOP));
         drop(t.registry.borrow_mut().trust.keep(device(LAPTOP, &BOTH)));
         assert_eq!(last(&t), None);
+    }
+}
+
+on_the_clock! {
+    async fn the_last_look_has_an_end(t) {
+        let drawing = r#"{"say":"drawing"}"#;
+        let ends = |number| json!({ "do": "end", "number": number, "why": "closed" });
+        let last = |t: &Table| {
+            let registry = t.registry.borrow();
+            let laptop = registry.trust.get(LAPTOP).expect("paired");
+            (laptop.last_look, laptop.last_look_for)
+        };
+        let list = |t: &Table| {
+            let list = t.registry.borrow().list_devices_json();
+            list.iter().find(|d| d["id"] == LAPTOP).expect("listed")["lastLookFor"].clone()
+        };
+        // How it ends, after how many seconds.
+        for (number, how, after) in [(1, "there", 90), (3, "here", 10), (5, "lost", 5), (7, "service", 20)] {
+            let mut program = t.is_seen_after(number, 15).await;
+            // The clock was wrong, and somebody sets it meanwhile.
+            let began = 1000 - number as i64;
+            t.screen.state.borrow_mut().now.as_mut().expect("a session").began = began;
+            program.says(drawing).await;
+            assert_eq!((last(&t), list(&t)), ((Some(began), None), Value::Null), "{how}");
+            sleep(s(after)).await;
+            let marks = t.screen.changes.subscribe();
+            let news = marks.borrow()[changes::DEVICES];
+            match how {
+                "there" => t.looks(ends(number)).await,
+                "here" => drop(t.screen.stop_device(LAPTOP)),
+                "lost" => t.goes(LAPTOP),
+                _ => t.screen.stop().await,
+            }
+            if how == "there" {
+                assert_eq!(last(&t).1, None, "the program is still there");
+            }
+            sleep(s(6)).await;
+            let (at, seconds) = last(&t);
+            let seconds = seconds.expect(how);
+            assert_eq!(at, Some(began));
+            assert!((after..after + 7).contains(&u64::from(seconds)), "{how}: {seconds}");
+            assert_eq!(list(&t), json!(seconds));
+            assert!(marks.borrow()[changes::DEVICES] > news, "{how}: the page hears of it");
+            if how == "service" {
+                break;
+            }
+            // One that shows nothing changes nothing.
+            if how != "lost" {
+                t.goes(LAPTOP);
+            }
+            t.comes(LAPTOP, &[TYPE_SCREEN_LOOK, TYPE_SCREEN_SHOW]);
+            t.screen.state.borrow_mut().rests.remove(LAPTOP);
+            sleep(ms(1)).await;
+            let _program = t.is_seen(number + 1).await;
+            t.looks(ends(number + 1)).await;
+            sleep(s(6)).await;
+            assert_eq!(last(&t), (Some(began), Some(seconds)));
+            t.sent();
+        }
+    }
+}
+
+on_the_clock! {
+    async fn of_two_looks_in_one_second_the_longest_counts(t) {
+        let last = |t: &Table| {
+            let registry = t.registry.borrow();
+            let laptop = registry.trust.get(LAPTOP).expect("paired");
+            (laptop.last_look, laptop.last_look_for)
+        };
+        let mut longest = 0;
+        for (number, shows, after) in [(1, true, 0), (2, false, 60), (3, true, 90), (4, true, 1)] {
+            let mut program = t.is_seen(number).await;
+            t.screen.state.borrow_mut().now.as_mut().expect("a session").began = 1000;
+            if shows {
+                program.says(r#"{"say":"drawing"}"#).await;
+                longest = after.max(longest);
+            }
+            sleep(s(after)).await;
+            t.looks(json!({ "do": "end", "number": number, "why": "closed" })).await;
+            sleep(s(6)).await;
+            let (at, seconds) = last(&t);
+            let seconds = u64::from(seconds.expect("an end"));
+            assert!((longest..longest + 7).contains(&seconds), "{number}: {seconds}");
+            assert_eq!(at, Some(1000));
+        }
     }
 }
 

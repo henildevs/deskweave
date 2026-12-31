@@ -2225,7 +2225,8 @@ fn every_part_is_found() {
                 &s.problem.text,
             ];
             for text in own.into_iter().chain(lines).filter(|t| !t.is_empty()) {
-                assert!(texts.contains(text), "{}: “{text}” is not there", c.what);
+                let text = text.replace('\u{a0}', " ");
+                assert!(texts.contains(&text), "{}: “{text}” is not there", c.what);
             }
         }
     });

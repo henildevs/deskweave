@@ -150,6 +150,10 @@ struct Session {
     was_asked: bool,
     /// Then it began, in seconds.
     began: i64,
+    /// The same on a clock that nobody sets.
+    runs_since: Instant,
+    /// The other one has got a picture, or that the screen is off.
+    has_shown: bool,
     /// The same on the clock here.
     since: Option<String>,
     /// Its name, from then on.
@@ -267,6 +271,8 @@ impl Session {
             seen: false,
             was_asked: false,
             began: 0,
+            runs_since: Instant::now(),
+            has_shown: false,
             since: None,
             name: None,
             screens: None,
@@ -751,6 +757,7 @@ impl Screen {
                 let registry = self.registry.borrow();
                 session.name = registry.shown_name(&session.device).map(str::to_owned);
                 (session.seen, session.began) = (true, packet::now_secs());
+                session.runs_since = Instant::now();
                 session.since = Clock::at(session.began).map(|clock| clock.time());
             }
             session.go(Stage::Starts, Some(STARTS));
@@ -840,7 +847,7 @@ impl Screen {
                 if s.own == own && s.shows && matches!(s.stage, Stage::On { .. } | Stage::Ends) =>
             {
                 // Also if somebody has just stopped it: the picture has left.
-                (self.registry.borrow_mut().trust).looked(&s.device, s.began);
+                (self.registry.borrow_mut().trust).looked(&s.device, s.began, None);
                 self.changes.mark(changes::DEVICES);
                 if !s.is_known {
                     let sign = ScreenNow {
@@ -855,6 +862,9 @@ impl Screen {
                         leave_open: false,
                     };
                     state.sign = Some((sign, Instant::now() + SIGN));
+                }
+                if let Some(s) = &mut state.now {
+                    s.has_shown = true;
                 }
             }
             _ => {}
@@ -932,7 +942,13 @@ impl Screen {
         let is_it = |s: &mut Session| s.own == own && s.stage == Stage::Ends;
         let gone = self.state.borrow_mut().now.take_if(is_it);
         // Here, whatever it did: whoever does not go is killed.
-        if gone.is_some_and(|s| s.shows) {
+        if let Some(s) = gone.filter(|s| s.shows) {
+            // The end is now and not when somebody pressed "Stop": until here a picture could leave.
+            let seconds = u32::try_from(s.runs_since.elapsed().as_secs()).ok();
+            if s.has_shown {
+                (self.registry.borrow_mut().trust).looked(&s.device, s.began, seconds);
+            }
+            self.changes.mark(changes::DEVICES);
             self.let_go();
         }
         self.changed();

@@ -278,12 +278,86 @@ fn no_row_is_stretched() {
     assert!(rows.get() > 300);
 }
 
+/// The longest words need two lines, and all of them can be read.
+#[test]
+fn the_longest_last_look_is_whole() {
+    for (situation, when) in [
+        ("screen-last", "today from 10:38 to 10:52"),
+        ("screen-last-away", "today from 10:38 to 10:52"),
+        ("screen-last-asks", "on Wednesday from 10:38 AM to 12:52 PM"),
+        (
+            "screen-last",
+            "from yesterday at 11:38 PM to today at 12:22 AM",
+        ),
+        ("screen-last-away", "on Wednesday from 10:38 AM to 12:52 PM"),
+        (
+            "screen-last-away",
+            "from 30 September 2026 at 11:38 PM to 1 October 2026 at 12:22 AM",
+        ),
+        (
+            "screen-last",
+            "from 30 September 2026 at 11:38 PM to 1 October 2026 at 12:22 AM",
+        ),
+    ] {
+        // As `day_of` gives it.
+        let glued = [" AM", " PM", "to ", "1 O", "30 S"];
+        let when = glued.iter().fold(when.to_owned(), |when, part| {
+            when.replace(part, &part.replace(' ', "\u{a0}"))
+        });
+        let (mut known, open) = made_up::situation(situation).unwrap();
+        for device in &mut known.devices {
+            if !device.last_look.is_empty() {
+                device.last_look = when.as_str().into();
+            }
+        }
+        for theme in [Theme::Light, Theme::Dark] {
+            for size in SIZES.into_iter().chain([(420, 1100), (1060, 1100)]) {
+                let mut c = open_this(situation, &known, &open, theme, size);
+                c.what += &format!(" with {when:?}");
+                c.nothing_leaves();
+                c.texts_are_whole(|_| false);
+                if let Some(folder) = std::env::var_os("PICTURES")
+                    && size.1 == 1100
+                {
+                    let file = format!(
+                        "{situation}-{}-{theme:?}-{}.png",
+                        when.chars().count(),
+                        size.0
+                    );
+                    let file = std::path::Path::new(&folder).join(file);
+                    made_up::picture(&c.app, file.to_str().unwrap()).unwrap();
+                }
+            }
+        }
+    }
+}
+
+/// Drawn as if the line ended there by hand, it is the same picture.
+#[test]
+fn a_time_is_never_torn_apart() {
+    let (mut known, open) = made_up::situation("screen-last-asks").unwrap();
+    let mut drawn = |end: &str| {
+        for device in &mut known.devices {
+            if !device.last_look.is_empty() {
+                let when = format!("on Wednesday from 10:38\u{a0}AM{end}to\u{a0}12:52\u{a0}PM");
+                device.last_look = when;
+            }
+        }
+        let c = open_this("asks", &known, &open, Theme::Light, (420, 1100));
+        c.app.window().take_snapshot().unwrap().as_bytes().to_vec()
+    };
+    assert!(drawn(" ") == drawn("\n"));
+}
+
 /// It is about the row above it: no line between them, below the words there, and no higher than it needs.
 #[test]
 fn when_it_last_looked_goes_on_with_the_row_above() {
     for (name, said) in [
-        ("screen-last", "Last looked today at 10:38"),
-        ("screen-last-asks", "Last looked yesterday at 10:38"),
+        ("screen-last", "Last looked today from 10:38 to\u{a0}10:52"),
+        (
+            "screen-last-asks",
+            "Last looked yesterday from 10:38 to\u{a0}10:52",
+        ),
         ("screen-seen", "Looks at it now"),
     ] {
         let c = open(name, Theme::Light, (1060, 1100));
