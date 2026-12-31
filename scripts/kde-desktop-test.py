@@ -8,8 +8,8 @@ import subprocess
 import sys
 import time
 
-from desktop_test import (FAR_HEIGHT, Daemon, FarMouse, check, comes, driving, far_screen, lines, pair, run, start, takes_back,
-                          used_at_the_edge, wait)
+from desktop_test import (FAR_HEIGHT, Daemon, FarMouse, check, comes, driving, far_screen, has_it_back, lines, pair, run, start,
+                          takes_back, used_at_the_edge, wait)
 
 HEIGHT = 720
 ENTER, ESCAPE, TAB, SPACE, SHIFT, META, A = 28, 1, 15, 57, 42, 125, 30
@@ -103,6 +103,9 @@ class Hand:
             return condition()
         return comes(pushed, limit)
 
+    def goes_home(self):
+        return self.push(-4, lambda: not driving(), 5) and comes(has_it_back, 2)
+
 
 def capture(daemon):
     return daemon.cli("kvm").partition("capture ")[2].splitlines()[0]
@@ -149,13 +152,13 @@ def heights(far, y, down):
         hand.by(1, down / 10)
     left += down / (FAR_HEIGHT - 1)
     wait("the whole motion there", lambda: is_at(far, left))
-    check("it comes home", hand.push(-4, lambda: not driving(), 5))
+    check("it comes home", hand.goes_home())
     # Over again at once: where it comes in now is where it came home.
     time.sleep(0.6)
     again = hand.push(4, driving, 3)
     check("at the height where it left the other computer", again and comes(lambda: is_at(far, left), 2), f"{left:.3f} {far.where():.3f}")
     time.sleep(0.6)
-    check("and home again", hand.push(-4, lambda: not driving(), 5))
+    check("and home again", hand.goes_home())
 
 
 def enter(far):
@@ -172,7 +175,7 @@ def visitor(far):
     enter(far)
     check("a hand here leads the pointer away", cross(far, 300) is not None and comes(lambda: not driving("B"), 5))
     time.sleep(0.6)
-    check("and it comes home", hand.push(-4, lambda: not driving(), 5))
+    check("and it comes home", hand.goes_home())
 
 
 class Window:
@@ -257,7 +260,7 @@ def locked_screen(far):
     lock(False)
     check("it is unlocked: the pointer crosses", cross(far, 300) is not None)
     time.sleep(0.6)
-    check("and comes home", hand.push(-4, lambda: not driving(), 5))
+    check("and comes home", hand.goes_home())
 
 
 def start_kwin(outputs=1):
@@ -293,7 +296,7 @@ def kwin_again(a, far, kwin, linked):
     lock(False)
     check("it is unlocked: the pointer crosses", cross(far, 300) is not None)
     time.sleep(0.6)
-    check("and comes home", hand.push(-4, lambda: not driving(), 5))
+    check("and comes home", hand.goes_home())
     before = saved(a)
     a.process.terminate()
     a.process.wait()
@@ -359,7 +362,7 @@ def strips(a, id_b, linked, far):
         check("it comes in where it left", came is not None and abs(came - y / (HEIGHT - 1)) < 0.01, f"{y} {came}")
         check("what is typed goes there", typed(far, True))
         time.sleep(0.6)
-        check("it comes home", hand.push(-4, lambda: not driving(), 5))
+        check("it comes home", hand.goes_home())
         check("with the keyboard", comes(has_keyboard, 3))
         check("what is typed stays here", typed(far, False))
     # KDE has no protocol for a mouse of ours. So the first click only opens the strip, and the next one gets through.
@@ -465,7 +468,7 @@ def main():
         end()
         check(f"{what}: it is home", comes(lambda: not driving(), 5))
         check("and crosses again", comes(lambda: cross(far, 300) is not None, 40))
-        check("and comes home", hand.push(-4, lambda: not driving(), 5) or not driving())
+        check("and comes home", hand.goes_home() or not driving())
     enter(far)
     far.push(20, lambda: not driving("B"))
     check("the other computer controls this one again, too", not driving("B"))
