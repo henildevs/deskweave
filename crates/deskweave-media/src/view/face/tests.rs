@@ -386,7 +386,7 @@ fn next(scene: &mut Scene, dice: &mut Dice) {
         2 => scene.has_bar = !scene.is_full || dice.below(2) == 0,
         3 => scene.says = dice.one(&["", "looking", "slow", "not_here"]),
         4 => scene.card = dice.one(&[None, None, None, Some("silent")]),
-        5 => scene.is_large = !scene.is_large,
+        5 => scene.has_sizes = !scene.has_sizes,
         6 => scene.is_one = !scene.is_one,
         7 if dice.below(4) == 0 => {
             scene.is_full = !scene.is_full;
@@ -477,7 +477,7 @@ fn nothing_outside_of_the_area_is_touched() {
     let mut dice = Dice(7);
     let mut scene = scene();
     scene.card = Some("silent");
-    scene.is_large = true;
+    scene.has_sizes = true;
     for _ in 0..200 {
         next(&mut scene, &mut dice);
         let (x, y) = (dice.below(WIDTH + 40) - 20, dice.below(HEIGHT + 40) - 20);
@@ -568,7 +568,7 @@ fn there_is_a_third_button_only_if_there_is_a_choice() {
         (area.x + 23, area.y + 16)
     };
     assert_eq!(face.hit(&scene, place), None);
-    scene.is_large = true;
+    scene.has_sizes = true;
     assert_eq!(face.hit(&scene, place), Some(Button::Size));
     // The plus gets a minus.
     let sign = |scene: &Scene| {
@@ -583,6 +583,11 @@ fn there_is_a_third_button_only_if_there_is_a_choice() {
     // At the left edge, in the middle, there is nothing of a sign.
     let ink = |dots: &[u32]| dots.iter().filter(|dot| **dot != dots[16 * 46 + 2]).count();
     assert!(ink(&plus) > ink(&minus) + 3 && ink(&minus) > 40);
+    // A picture that was made larger is smaller dot for dot.
+    scene.grows = true;
+    assert!(sign(&scene) == plus);
+    scene.is_one = false;
+    assert!(sign(&scene) == minus);
 }
 
 /// The view goes to a screen with another scale. The app has made the words only once.
@@ -636,11 +641,11 @@ fn each_screen_has_a_mark_and_the_shown_one_is_full() {
         let area = face().button(&scene, Button::Screens);
         (area.x + area.width / 2, area.y + 16)
     };
-    for is_large in [false, true] {
-        scene.is_large = is_large;
+    for has_sizes in [false, true] {
+        scene.has_sizes = has_sizes;
         assert_eq!(face().hit(&scene, middle), Some(Button::Screens));
         let all = Face::buttons(&scene);
-        assert_eq!(all.contains(&Button::Size), is_large);
+        assert_eq!(all.contains(&Button::Size), has_sizes);
         let ends = all.windows(2).map(|two| {
             let [one, next] = [two[0], two[1]].map(|button| face().button(&scene, button));
             next.x - one.x - one.width

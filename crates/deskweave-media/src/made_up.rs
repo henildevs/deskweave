@@ -24,12 +24,12 @@ use deskweave_media::show::{Begin, New, Ready, Source};
 use deskweave_media::tiles::{Decoder, Frame, Picture, Rect};
 use deskweave_media::{End, View, run};
 
-/// `MADE_UP_SIZE=3840x2160` for another one.
-static SIZE: LazyLock<(usize, usize)> = LazyLock::new(|| {
+/// `MADE_UP_SIZE=3840x2160` for another one, `640x400x60` for one with half the scale: 120 is once.
+static SIZE: LazyLock<(usize, usize, u16)> = LazyLock::new(|| {
     let size = std::env::var("MADE_UP_SIZE").unwrap_or_else(|_| "1920x1080".to_owned());
-    let (width, height) = size.split_once('x').expect("two numbers");
-    let one = |text: &str| text.parse().expect("a number");
-    (one(width), one(height))
+    let mut all = (size.split('x')).map(|text| text.parse::<u16>().expect("a number"));
+    let mut side = || all.next().expect("two numbers").into();
+    (side(), side(), all.next().unwrap_or(120))
 });
 /// So many rows it scrolls each time, and after so many times it begins anew.
 const STEP: usize = 24;
@@ -301,7 +301,13 @@ impl Source for MadeUp {
             }
         }
         self.stamp();
-        let frame = Frame::new(SIZE.0 as u16, SIZE.1 as u16, 120, SIZE.0 * 4, &self.pixels);
+        let frame = Frame::new(
+            SIZE.0 as u16,
+            SIZE.1 as u16,
+            SIZE.2,
+            SIZE.0 * 4,
+            &self.pixels,
+        );
         Ok((frame.expect("it fits"), &self.changed))
     }
 
