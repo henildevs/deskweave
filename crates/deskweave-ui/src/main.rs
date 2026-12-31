@@ -126,6 +126,8 @@ struct Desk {
     said: Option<(Instant, Duration)>,
     /// The transfers that this window saw fail.
     broken: Vec<Value>,
+    /// The highest number of a transfer that it has looked at. `None`: it has seen none of this service yet.
+    last: Option<u64>,
     /// The numbers of those whose rest may come, and since when the other one is here. `None`: it does not send it.
     rests: Vec<(Value, Option<Instant>)>,
     /// What has just come, once for each device. Gone after a moment.
@@ -468,6 +470,7 @@ impl Desk {
             updated: false,
             said: None,
             broken: Vec::new(),
+            last: None,
             rests: Vec::new(),
             came: Vec::new(),
             going: connecting::Going::default(),
@@ -540,6 +543,7 @@ impl Desk {
             // The numbers of the transfers may begin again.
             self.all["files"] = Value::Null;
             self.broken.clear();
+            self.last = None;
             self.rests.clear();
         }
         let is_first = self.all["devices"].is_null();
@@ -568,11 +572,12 @@ impl Desk {
             let transfer = answers::transfer_of(&self.all, number);
             let rest = sent.rest(transfer.unwrap_or(&Value::Null));
             // Since that answer one more may have arrived.
-            self.sent.extend(rest.map(|rest| Sent {
-                unsure: true,
-                why: ["broken_off".into(), String::new()],
-                ..rest
-            }));
+            self.sent
+                .extend(Some(rest).filter(|it| !it.is_done()).map(|rest| Sent {
+                    unsure: true,
+                    why: ["broken_off".into(), String::new()],
+                    ..rest
+                }));
         }
         if away != Away::Starting {
             self.opens = false;

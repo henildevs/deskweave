@@ -697,6 +697,8 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     ("map-stopped", &[]),
+    ("map-files-arrived", &[]),
+    ("map-files-sent", &[]),
     ("map-rest-may-come", &[]),
     ("phone-not-finished", &[]),
     (

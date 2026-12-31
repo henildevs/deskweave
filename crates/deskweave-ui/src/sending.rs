@@ -51,33 +51,27 @@ impl Desk {
             let number = sent.number.as_ref();
             let transfer = number.and_then(|number| answers::transfer_of(&self.all, number));
             let transfer = transfer.cloned().unwrap_or_default();
-            let it = answers::other(&self.all, &sent.to).name;
-            match transfer["state"].as_str() {
-                // Not over something that went wrong.
-                Some("done") if self.bar.is_none() && !sent.files.is_empty() => {
-                    let skipped = transfer["skipped"].as_u64().unwrap_or(0);
-                    let time = if skipped > 0 { WARNED } else { SAID };
-                    let arrived = transfer["confirmed"] == true;
-                    self.say_for(w::sent_to(&it, arrived, skipped), Some(time));
-                }
-                Some("done") => {}
-                // The map and its page say how these came out.
-                Some("cancelled" | "failed") => {
-                    let Some(rest) = sent.rest(&transfer) else {
-                        continue;
-                    };
-                    if let (true, at) = (rest.is_stopped, rest.ended) {
-                        later(ARRIVED, move |desk| {
-                            desk.sent.retain(|sent| sent.ended != at);
-                        });
-                    }
-                    self.sent.push(rest);
-                }
-                _ => {
-                    self.sent.push(sent);
-                    continue;
-                }
+            if !["done", "cancelled", "failed"]
+                .map(Some)
+                .contains(&transfer["state"].as_str())
+            {
+                self.sent.push(sent);
+                continue;
             }
+            // Not over something that went wrong. All else is said on the map and on its page.
+            let skipped = transfer["skipped"].as_u64().unwrap_or(0);
+            if skipped > 0 && self.bar.is_none() && !sent.files.is_empty() {
+                let it = answers::other(&self.all, &sent.to).name;
+                let arrived = transfer["confirmed"] == true;
+                self.say_for(w::sent_to(&it, arrived, skipped), Some(WARNED));
+            }
+            let rest = sent.rest(&transfer);
+            if let (true, at) = (rest.passes(), rest.ended) {
+                later(ARRIVED, move |desk| {
+                    desk.sent.retain(|sent| sent.ended != at);
+                });
+            }
+            self.sent.push(rest);
         }
     }
 
@@ -120,10 +114,12 @@ impl Desk {
                     if again {
                         // It is not new. What else ended early is offered after it.
                         let others = desk.sent.iter_mut();
-                        let others = others.filter(|it| it.to == sent.to && !it.is_stopped);
+                        let others = others.filter(|it| it.to == sent.to && !it.passes());
                         others.for_each(|it| it.ended = it.ended.map(|_| Instant::now()));
                     }
                     sent.number = Some(answer["transfer"].clone());
+                    // It is ours, also if it is over already.
+                    desk.last = desk.last.max(answer["transfer"].as_u64());
                     desk.sent.push(sent);
                 }
                 Some(Err(no)) => {
@@ -187,16 +183,15 @@ mod tests {
         assert_eq!(how, w::IS_MOVING, "nobody knows how much comes");
         desk.sent = vec![sent(7)];
         go(&mut desk, "done", 1 << 30);
-        let bar = desk.bar.take().expect("it says so").text;
-        assert_eq!(bar, w::sent_to("laptop", false, 0));
-        go(&mut desk, "done", 1 << 30);
-        assert!(desk.bar.is_none(), "only once");
-        // The end of one does not hide what went wrong with another.
+        assert_eq!(desk.known().early[0].lines[1], "1 file sent");
+        assert!(desk.bar.is_none());
+        // The end of one hides what went wrong with another only for its moment.
         desk.sent = vec![sent(6), sent(7)];
         let failed = json!({ "id": 6, "state": "failed", "why": "peer_refused" });
         let done = json!({ "id": 7, "state": "done" });
         let files = json!({ "transfers": [done, failed] });
         desk.hears("files", files);
+        desk.sent.retain(|sent| !sent.passes());
         let early = &desk.known().early[0];
         assert!(early.why.starts_with("It was refused there"));
         assert_eq!(early.lines[0], w::NOT_FINISHED);
@@ -309,7 +304,7 @@ mod tests {
         // One that failed is no success.
         after(11);
         assert_eq!(hear(&[&file(8, "failed", 2, false)]), says(w::CONNECTED));
-        assert_eq!(w::arrived(2, 2), "2 folders arrived");
+        assert_eq!(w::arrived(2, 2, true), "2 folders arrived");
     }
 
     /// From the button to its end, with what is in it.
@@ -498,12 +493,13 @@ mod tests {
             }];
             let line = match unsure {
                 true => w::in_doubt(1, 3, false).into(),
-                false => w::so_far(1, 3, false),
+                false => w::so_far(1, 3, true),
             };
             let is_gone = ending == "the daemon is gone";
             let state = if is_gone { "running" } else { ending };
             let files = json!({ "transfers": [
-                { "id": 7, "state": state, "why": "x", "filesDone": 1, "unsure": unsure && !is_gone }
+                { "id": 7, "state": state, "why": "x", "filesDone": 1, "unsure": unsure && !is_gone,
+                    "confirmed": true }
             ] });
             desk.hears("files", files);
             if is_gone {
@@ -529,12 +525,12 @@ mod tests {
     fn a_doubt_outlives_the_next_try() {
         let failed = |id: u64, done: u64, unsure: bool| {
             json!({ "id": id, "state": "failed", "why": "no_answer", "filesDone": done,
-                "unsure": unsure })
+                "unsure": unsure, "confirmed": true })
         };
         for (said, line) in [
             (Err("not_connected"), w::in_doubt(0, 2, false).into()),
             (Ok(failed(8, 0, false)), w::in_doubt(0, 2, false).into()),
-            (Ok(failed(8, 1, false)), w::so_far(1, 2, false)),
+            (Ok(failed(8, 1, false)), w::so_far(1, 2, true)),
             (Ok(failed(8, 1, true)), w::in_doubt(1, 2, false).into()),
         ] {
             let mut desk = beside_with_files();

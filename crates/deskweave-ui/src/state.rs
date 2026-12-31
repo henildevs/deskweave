@@ -238,6 +238,8 @@ pub struct Early {
     pub lines: [String; 2],
     /// It has ended: no more comes by itself.
     pub is_over: bool,
+    /// All of it went there. `true`: the other one has said that it is there.
+    pub done: Option<bool>,
     /// It is one folder.
     pub is_folder: bool,
     /// For the page: the reason, or what happens next.
@@ -865,7 +867,7 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
         pointer: known.pointer == device.id && !known.paused,
         moving: sending.is_some(),
         gets: !known.paused && device.gets(),
-        news,
+        news: news || early.is_some_and(|early| early.done.is_some()),
         more: if is_on_map && !first.is_empty() {
             second
         } else {
@@ -874,7 +876,7 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
         .into(),
         // Whoever is not connected has a sign for that.
         sign: match early {
-            Some(early) if here || early.is_over => {
+            Some(early) if here || early.is_over || early.done.is_some() => {
                 if early.is_folder {
                     "folder"
                 } else {
@@ -885,6 +887,7 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
         }
         .into(),
         ended: early.is_some_and(|early| early.is_over),
+        there: early.is_some_and(|early| early.done == Some(true)),
         press: early.map(|early| early.press.clone()).unwrap_or_default(),
         ..known.inside(&device.id)
     }
@@ -1537,7 +1540,7 @@ mod tests {
                 assert_eq!(mac.needs_you, needs, "{line}");
                 if !sends {
                     let mut known = known.clone();
-                    known.devices[0].came = w::arrived(1, 0);
+                    known.devices[0].came = w::arrived(1, 0, true);
                     let says = &screen(&known, &known.devices[0], false).line;
                     assert_eq!(says == "1 file arrived", !needs, "{line}: {says}");
                 }

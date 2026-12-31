@@ -37,10 +37,11 @@ export struct Device {
     used: bool, by: Tone,
     // Files can be sent to it now.
     gets: bool,
-    // `line` says what has just come from it.
+    // `line` says what has just come from it, or went there.
     news: bool,
-    // The second line, below `line`. `sign`: files that do not move, and whether that is over. `press`: what helps.
-    more: string, sign: string, ended: bool, press: Press,
+    // The second line, below `line`. `sign`: files that do not move, whether that is over, and whether all are there.
+    // `press`: what helps.
+    more: string, sign: string, ended: bool, there: bool, press: Press,
     // The screen of the computer with this colour is seen on it.
     has-inside: bool, inside: Tone,
 }
