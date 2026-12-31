@@ -104,7 +104,7 @@ use {
 /// than 200 news of the pointer in a second.
 const TURN: Duration = Duration::from_micros(16_667);
 
-struct Real {
+pub struct Real {
     screen: Screen,
     next: Instant,
     /// As the view knows it.
@@ -116,7 +116,7 @@ struct Real {
 }
 
 impl Real {
-    fn of(screen: Screen) -> Box<dyn Source> {
+    pub fn of(screen: Screen) -> Box<dyn Source> {
         Box::new(Self {
             // It lives as long as the program. Without it the wish waits for the next picture.
             #[cfg(target_os = "linux")]
@@ -204,7 +204,12 @@ impl Source for Real {
 
     #[cfg(target_os = "linux")]
     fn choose(&mut self, number: u8) -> Result<bool, End> {
-        self.screen.choose(number).map_err(over)
+        let is_new = self.screen.choose(number).map_err(over)?;
+        if is_new && self.screen.news().map_err(over)?.is_dark {
+            // `wait` says it again, also after one that was dark: it is the answer.
+            self.is_dark = false;
+        }
+        Ok(is_new)
     }
 
     #[cfg(target_os = "linux")]

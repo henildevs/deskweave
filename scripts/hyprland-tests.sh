@@ -17,14 +17,14 @@ if [[ $1 != inside ]]; then
   REPO="$(cd "$(dirname "$0")/.." && pwd)"
   IMAGE=archlinux@sha256:2ae190ae22928877ca9c8c3b6f4843db3462597fea2c376958402e05715f731c
   DEVICES=/run/udev  # there it finds them
-  LIMIT=480  # it takes about 345
+  LIMIT=540  # it takes about 395
   in_fedora "$1" "$REPO"
 fi
 
 # The image grows old, and then the new packages are signed with keys that it does not know.
 for _ in 1 2 3; do
   if timeout 60 pacman -Sy --noconfirm --needed archlinux-keyring > /tmp/pacman.log 2>&1 \
-    && timeout 150 pacman -Su --noconfirm --needed hyprland mesa swaylock wl-clipboard wlr-randr ttf-dejavu util-linux >> /tmp/pacman.log 2>&1; then break; fi
+    && timeout 150 pacman -Su --noconfirm --needed hyprland mesa swaylock wl-clipboard ttf-dejavu util-linux >> /tmp/pacman.log 2>&1; then break; fi
 done
 pacman -Q hyprland || { tail /tmp/pacman.log; exit 1; }
 useradd -m tester
@@ -39,7 +39,7 @@ cat > /usr/local/bin/sway <<'X'
 [[ $1 != --version ]] || exec Hyprland --version
 size=$(sed -n 's/^output \* resolution \([0-9x]*\).*/\1/p' "${!#}")
 cat > "$XDG_RUNTIME_DIR/hyprland.lua" <<L
-hl.monitor({ output = '', mode = '$size@60', position = '0x0', scale = 1 })
+hl.monitor({ output = '', mode = '$size@60', position = 'auto', scale = 1 })
 hl.config({
   general = { gaps_in = 0, gaps_out = 0, border_size = 0 },
   decoration = { rounding = 0, shadow = { enabled = false }, blur = { enabled = false } },
@@ -54,9 +54,43 @@ exec 9> /tmp/lock
 flock 9
 export LIBSEAT_BACKEND=noop AQ_DRM_DEVICES XDG_CACHE_HOME=$XDG_RUNTIME_DIR
 AQ_DRM_DEVICES=$(< /tmp/card)
+# `vkms` has one display. The others are made up by Hyprland itself, as soon as it answers.
+for ((n = 1; n < ${WLR_HEADLESS_OUTPUTS:-1}; n++)); do
+  for _ in {1..100}; do
+    if [[ $(hyprctl -i 0 output create headless "made-up-$n") == ok ]]; then break; fi
+    sleep 0.1
+  done
+done > /dev/null 2>&1 9>&- &
 exec Hyprland -c "$XDG_RUNTIME_DIR/hyprland.lua"
 X
 chmod 755 /usr/local/bin/sway
+
+# A made-up display is set with `hyprctl` here, so this stands in for `wlr-randr`.
+cat > /usr/local/bin/wlr-randr <<'X'
+#!/usr/bin/env bash
+# wlr-randr --output <name> <options>
+export XDG_RUNTIME_DIR; XDG_RUNTIME_DIR=$(dirname "$WAYLAND_DISPLAY")
+name=$2 mode=640x480 position=auto scale=1 transform=0 disabled=false
+shift 2
+known=$XDG_RUNTIME_DIR/$name.known
+# shellcheck disable=SC1090
+if [[ -e $known ]]; then . "$known"; fi
+while (($#)); do
+  case $1 in
+    --custom-mode) mode=$2 ;;
+    --pos) position=${2/,/x} ;;
+    --scale) scale=$2 ;;
+    --transform) if [[ $2 == normal ]]; then transform=0; else transform=$(($2 / 90)); fi ;;
+    --off) disabled=true; set -- "$@" "" ;;
+  esac
+  shift 2
+done
+declare -p mode position scale transform disabled > "$known"
+said=$(timeout 5 hyprctl -i 0 eval "hl.monitor({ output = '$name', mode = '$mode@60', position = '$position', scale = $scale, transform = $transform, disabled = $disabled })")
+[[ $said == ok ]] || { echo "$said" >&2; exit 1; }
+sleep 0.3
+X
+chmod 755 /usr/local/bin/wlr-randr
 
 cat > /tmp/run <<'X'
 #!/usr/bin/env bash
@@ -76,7 +110,7 @@ skip() { printf -- '--skip %s ' "$@"; }
 run 20 kvm sway_ $(skip two_screens the_right_screen the_layout_of_this of_several_layouts a_hand_drives a_program_gets \
   a_lock_without_a_picture with_a_menu_open when_weave_hangs every_edge)
 # shellcheck disable=SC2046
-run 9 deskweave_media capture::wayland $(skip on_another_display only_the_first another_size every_change that_sleeps dark_from_the_beginning)
+run 14 deskweave_media capture::wayland $(skip another_size every_change that_sleeps dark_from_the_beginning from_a_dark)
 export XDG_RUNTIME_DIR; XDG_RUNTIME_DIR=$(mktemp -d)
 echo 'output * resolution 640x480' > "$XDG_RUNTIME_DIR/sway.conf"
 sway -c "$XDG_RUNTIME_DIR/sway.conf" > /dev/null 2>&1 &

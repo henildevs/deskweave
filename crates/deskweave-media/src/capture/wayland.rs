@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The main display on sway, labwc and others like them: with `ext-image-copy-capture`, and where that is missing with
+//! A display on sway, labwc and others like them: with `ext-image-copy-capture`, and where that is missing with
 //! `wlr-screencopy`. Both answer only when something changed, so there is nothing to do while the screen stands still.
 //!
-//! Wayland knows no main display. We take the one at the upper left corner of the desk, and else the first one.
+//! Wayland knows no main display. We begin with the one at the upper left corner of the desk, and else with the first one.
 //!
 //! Only on sway, with the newer protocol, the pointer comes beside the picture. All others draw it into the picture.
 //!
 //! It is for a thread of its own: a desktop that stands still holds it up in [`Wayland::open`], and [`Wayland::grab`] waits
-//! for a picture that is asked for. After `open` it opens no file and no socket.
+//! for a picture that is asked for. [`Wayland::choose`] waits for a few answers. After `open` it opens no file and no socket.
 //!
 //! A display that is dark to save power is still there, but there is no picture of it. With the older protocol the desktop
 //! refuses a new request, and we ask again now and then. One that waits already just goes on waiting, so at rest we do not
@@ -56,8 +56,8 @@ use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_frame_v1::{
 use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1;
 
 use super::memory::Anonymous;
-use super::small;
 pub use super::{End, News, NotThere, Pointer, Shape};
+use super::{in_order, small};
 use crate::tiles::{Frame, LARGEST, Rect, fits};
 
 /// Then there is still the portal.
@@ -221,6 +221,13 @@ impl Stream {
         }
     }
 
+    fn end(&mut self) {
+        self.end_frame();
+        if let Some(session) = self.session.take() {
+            session.destroy();
+        }
+    }
+
     fn got(&mut self) {
         self.end_frame();
         (self.is_wanted, self.is_ready) = (false, true);
@@ -328,8 +335,6 @@ impl State {
 struct Watched {
     source: ExtImageCaptureSourceV1,
     copies: ExtImageCopyCaptureManagerV1,
-    /// It comes beside the picture, and is not in it.
-    is_beside: bool,
     /// While there is a mouse.
     pointer: Option<(WlPointer, ExtImageCopyCaptureCursorSessionV1)>,
 }
@@ -344,10 +349,15 @@ pub struct Wayland {
     queue: EventQueue<State>,
     conn: Connection,
     state: State,
-    way: Way,
+    /// Not yet, or not any more, while it begins with a display.
+    way: Option<Way>,
     shm: WlShm,
     /// The number of the display that is shown.
     output: u32,
+    /// The numbers of all that there were at the beginning, from left to right, and the upper one first.
+    screens: Vec<u32>,
+    /// The pointer comes beside the picture, and is not in it.
+    is_beside: bool,
     changes: Vec<Rect>,
     /// The picture with red and blue at their places, only if the desktop has them the other way round.
     swapped: Vec<u8>,
@@ -402,63 +412,112 @@ impl Wayland {
         if main.is_turned {
             return Err("a display that is turned".into());
         }
-        let output = main.number;
-        if let Some(powers) = &state.powers {
-            powers.get_output_power(&main.output, &qh, ());
-        }
-        let way = match (state.copies.take(), state.sources.take(), state.wlr.take()) {
-            (Some(copies), Some(sources), wlr) => {
-                let source = sources.create_source(&main.output, &qh, ());
-                let is_beside = desktop(&conn).is_some_and(|name| name == "sway");
-                let options = match is_beside {
-                    true => Options::empty(),
-                    false => Options::PaintCursors,
-                };
-                let session = copies.create_session(&source, options, &qh, What::Screen);
-                state.screen.session = Some(session.clone());
-                queue.roundtrip(&mut state).map_err(text)?;
-                match wlr {
-                    // A display that was always dark has no size here, on labwc 0.9.3 not even when it is back.
-                    Some(wlr) if state.screen.is_told && state.screen.size == (0, 0) => {
-                        session.destroy();
-                        source.destroy();
-                        state.screen = Stream {
-                            is_dark: true,
-                            ..Stream::default()
-                        };
-                        Way::Wlr(wlr)
-                    }
-                    _ => Way::Ext(Watched {
-                        source,
-                        copies,
-                        is_beside,
-                        pointer: None,
-                    }),
-                }
-            }
-            (_, _, Some(wlr)) => Way::Wlr(wlr),
-            _ => return Err(LETS_NOBODY.into()),
-        };
+        let main = main.number;
+        // One that is turned cannot be shown yet.
+        let there = state.outputs.iter().filter(|one| !one.is_turned);
+        let there = there.map(|one| {
+            let ((x, y), (width, height)) = (one.place.unwrap_or_default(), one.logical);
+            ((x, y, width, height), one.number)
+        });
+        let screens = in_order(&there.collect::<Vec<_>>(), main);
+        let is_beside = desktop(&conn).is_some_and(|name| name == "sway");
         let mut new = Self {
             queue,
             conn,
             state,
-            way,
+            way: None,
             shm,
-            output,
+            output: main,
+            screens,
+            is_beside,
             changes: Vec::new(),
             swapped: Vec::new(),
             image: None,
         };
-        // The first picture is asked for. What cannot be is said now, but nobody waits for the picture: it does not come while
-        // the display is dark.
-        new.want_picture();
-        for _ in 0..2 {
-            new.go_on().map_err(|e| format!("{e:?}"))?;
-            new.queue.roundtrip(&mut new.state).map_err(text)?;
-        }
-        new.go_on().map_err(|e| format!("{e:?}"))?;
+        new.begin(main).map_err(|e| format!("{e:?}"))?;
         Ok(new)
+    }
+
+    /// Leaves the display that is shown, and begins with this one. What cannot be is said now, but nobody waits for the
+    /// picture: it does not come while the display is dark.
+    fn begin(&mut self, number: u32) -> Result<(), End> {
+        self.output = number;
+        let (qh, state) = (self.queue.handle(), &mut self.state);
+        state.screen.end();
+        if let Some(Way::Ext(mut watched)) = self.way.take() {
+            watched.end_pointer(state);
+            watched.source.destroy();
+        }
+        (state.screen, state.pointer) = Default::default();
+        (state.is_inside, state.moved, state.is_upside_down) = (false, true, false);
+        let mut outputs = state.outputs.iter();
+        let output = outputs.find(|one| one.number == number && !one.is_gone);
+        let output = output.ok_or(End::Gone)?.output.clone();
+        if let Some(powers) = &state.powers {
+            powers.get_output_power(&output, &qh, ());
+        }
+        if let (Some(copies), Some(sources)) = (&state.copies, &state.sources) {
+            let source = sources.create_source(&output, &qh, ());
+            let options = match self.is_beside {
+                true => Options::empty(),
+                false => Options::PaintCursors,
+            };
+            let session = copies.create_session(&source, options, &qh, What::Screen);
+            let copies = copies.clone();
+            state.screen.session = Some(session);
+            self.queue.roundtrip(state).map_err(lost)?;
+            // A display that was always dark has no size here, on labwc 0.9.3 not even when it is back.
+            if state.wlr.is_some() && state.screen.is_told && state.screen.size == (0, 0) {
+                state.screen.end();
+                source.destroy();
+                state.screen = Stream {
+                    is_dark: true,
+                    ..Stream::default()
+                };
+            } else {
+                self.way = Some(Way::Ext(Watched {
+                    source,
+                    copies,
+                    pointer: None,
+                }));
+            }
+        }
+        if self.way.is_none() {
+            self.way = state.wlr.clone().map(Way::Wlr);
+        }
+        self.want_picture();
+        for _ in 0..2 {
+            self.go_on()?;
+            self.queue.roundtrip(&mut self.state).map_err(lost)?;
+        }
+        self.go_on()
+    }
+
+    /// Which one is shown, and how many there are to choose from, both from 1.
+    pub fn screens(&self) -> (u8, u8) {
+        let shown = self.screens.iter().position(|one| *one == self.output);
+        (shown.map_or(1, |at| at as u8 + 1), self.screens.len() as u8)
+    }
+
+    /// Shows this one from now on, or the next one that can be shown. If there is none, the old one begins anew. `false`: it
+    /// just stays.
+    pub fn choose(&mut self, number: u8) -> Result<bool, End> {
+        let (first, all) = (usize::from(number).wrapping_sub(1), self.screens.len());
+        if first >= all {
+            return Ok(false);
+        }
+        let mut why = End::Gone;
+        for at in 0..all {
+            let next = self.screens[(first + at) % all];
+            if next == self.output {
+                return Ok(false);
+            }
+            match self.begin(next) {
+                Ok(()) => return Ok(true),
+                Err(e) => why = e,
+            }
+        }
+        Err(why)
     }
 
     /// The next picture could go out now, so the desktop is asked for one. It answers when something is new, with
@@ -522,8 +581,10 @@ impl Wayland {
             return Err(broken(format!("a display of {width} x {height}")));
         }
         match &mut self.way {
-            Way::Ext(watched) => {
-                watched.look_for_pointer(state, &qh);
+            Some(Way::Ext(watched)) => {
+                if self.is_beside {
+                    watched.look_for_pointer(state, &qh);
+                }
                 let screen = &mut state.screen;
                 screen.ask(&self.shm, &qh, What::Screen).map_err(broken)?;
                 let pointer = &mut state.pointer;
@@ -537,7 +598,7 @@ impl Wayland {
                     pointer.is_told = false;
                 }
             }
-            Way::Wlr(wlr) => {
+            Some(Way::Wlr(wlr)) => {
                 let screen = &mut state.screen;
                 match screen.asked.take() {
                     None if screen.is_wanted && screen.may_ask() => {
@@ -558,6 +619,7 @@ impl Wayland {
                     other => screen.asked = other,
                 }
             }
+            None => {}
         }
         match self.conn.flush() {
             // The desktop is busy. The rest goes out the next time.
@@ -663,19 +725,11 @@ impl AsFd for Wayland {
 impl Watched {
     /// The desktop tells of the pointer only while there is a mouse.
     fn look_for_pointer(&mut self, state: &mut State, qh: &QueueHandle<State>) {
-        if !self.is_beside || state.has_pointer == self.pointer.is_some() {
+        if state.has_pointer == self.pointer.is_some() {
             return;
         }
-        if let Some((pointer, session)) = self.pointer.take() {
-            state.pointer.end_frame();
-            if let Some(shapes) = std::mem::take(&mut state.pointer).session {
-                shapes.destroy();
-            }
-            session.destroy();
-            if pointer.version() >= 3 {
-                pointer.release();
-            }
-            (state.is_inside, state.moved) = (false, true);
+        if self.pointer.is_some() {
+            self.end_pointer(state);
         } else if let Some(seat) = &state.seat {
             let pointer = seat.get_pointer(qh, ());
             let copies = &self.copies;
@@ -684,6 +738,18 @@ impl Watched {
             state.pointer.session = Some(shapes);
             self.pointer = Some((pointer, session));
         }
+    }
+
+    fn end_pointer(&mut self, state: &mut State) {
+        let Some((pointer, session)) = self.pointer.take() else {
+            return;
+        };
+        std::mem::take(&mut state.pointer).end();
+        session.destroy();
+        if pointer.version() >= 3 {
+            pointer.release();
+        }
+        (state.is_inside, state.moved) = (false, true);
     }
 }
 
@@ -931,7 +997,8 @@ impl Dispatch<ExtImageCopyCaptureCursorSessionV1, ()> for State {
     }
 }
 
-/// The first answer is how it is now. That is enough: while we listen, nobody else can switch the display.
+/// The first answer is how it is now. That is enough: while we listen, nobody else can switch the display. If another program
+/// listens already, we are told nothing, and take it for dark until there is a picture.
 impl Dispatch<ZwlrOutputPowerV1, ()> for State {
     fn event(
         state: &mut Self,
@@ -942,8 +1009,8 @@ impl Dispatch<ZwlrOutputPowerV1, ()> for State {
         _: &QueueHandle<Self>,
     ) {
         use zwlr_output_power_v1::Event;
-        let off = WEnum::Value(Mode::Off);
-        state.screen.is_dark |= matches!(event, Event::Mode { mode } if mode == off);
+        let on = WEnum::Value(Mode::On);
+        state.screen.is_dark |= !matches!(event, Event::Mode { mode } if mode == on);
         power.destroy();
     }
 }

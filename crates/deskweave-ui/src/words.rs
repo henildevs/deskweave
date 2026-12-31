@@ -544,6 +544,13 @@ pub const NO_CHOOSER: &str = "This desktop has no dialog for files.";
 pub fn forgot_us(it: &str) -> String {
     format!("{} does not know this computer any more.", start(&the(it)))
 }
+/// Above the note on the page of connecting.
+pub const WAS_REMOVED: &str = "This computer was removed";
+/// Only this one says who did it: without a note the pair may have ended here, outside the app. `when`: from [`day_of`].
+pub fn forgot_us_after(it: &str, when: &str) -> String {
+    let it = start(&the(it));
+    format!("{it} removed this computer. It last looked at this screen {when}.")
+}
 /// What the daemon says in one word (`why`): what, and what can be done.
 #[expect(
     clippy::too_many_lines,
@@ -574,7 +581,8 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             concat!(
                 "In the System Settings, under Privacy and Security, Accessibility, turn on ",
                 name!(),
-                ". If you started it in the Terminal, turn on the Terminal."
+                ". Is it missing there? Add it with “+”. Is it on already? Take it out with “−” first. \
+                If you started it in the Terminal, turn on the Terminal."
             ),
         ),
         "password_field" => (
@@ -1180,12 +1188,12 @@ const MACOS_FIRST: &str = "macOS has to allow it first";
 const MACOS_THERE: &str = concat!(
     "There, turn on ",
     name!(),
-    " under Screen Recording. macOS asks again about once a month."
+    " under Screen Recording. If it is missing, add it with “+”. macOS asks again about once a month."
 );
 const MACOS_HERE: &str = concat!(
     "Turn on ",
     name!(),
-    " under Screen Recording. macOS asks again about once a month."
+    " under Screen Recording. If it is missing, add it with “+”. macOS asks again about once a month."
 );
 fn ask_again(seconds: Option<u64>) -> String {
     match seconds.unwrap_or(60).div_ceil(60) {
@@ -1397,6 +1405,20 @@ mod tests {
             }
         }
         assert_eq!(short("The disk is full"), "The disk is full");
+    }
+
+    #[test]
+    fn a_mac_names_the_right_list_and_the_right_button() {
+        let mouse = why("no_permission").unwrap().1;
+        for says in ["Accessibility", "Add it with “+”", "Take it out with “−”"] {
+            assert!(mouse.contains(says), "{says}: {mouse}");
+        }
+        let there = ended("permission", "MacBook", false, true, None).unwrap().1;
+        assert!(there.starts_with("There, "), "{there}");
+        for screen in [there.as_str(), MACOS_HERE] {
+            assert!(screen.contains("under Screen Recording"), "{screen}");
+            assert!(screen.contains("add it with “+”"), "{screen}");
+        }
     }
 
     #[test]

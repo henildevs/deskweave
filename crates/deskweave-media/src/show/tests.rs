@@ -1231,6 +1231,25 @@ fn no_screen_is_chosen_before_the_last_one_is_drawn() {
     assert_eq!((taking.screens(400), taking.picture()), ((3, 1, 5), 3));
 }
 
+/// Such an answer names the last picture that has left, and the view may not have drawn that one yet.
+#[test]
+fn after_an_answer_without_a_picture_the_one_before_has_to_be_drawn_too() {
+    let mut several = Several::new(5);
+    several.grows = true;
+    let mut taking = Taking::new(several);
+    assert_eq!((taking.screens(5_000), taking.picture()), ((1, 1, 5), 1));
+    let Some(Out::Part(part)) = taking.next(5_000) else {
+        panic!("no second picture");
+    };
+    taking.hear(FromView::Got(part.number));
+    taking.hear(FromView::Choose(4));
+    assert_eq!(taking.screens(5_000), (2, 4, 5));
+    taking.hear(FromView::Choose(2));
+    assert!(taking.next(900).is_none(), "the view has not drawn it");
+    taking.hear(FromView::Drawn(2));
+    assert_eq!((taking.screens(400), taking.picture()), ((3, 2, 5), 3));
+}
+
 #[test]
 fn with_one_screen_nothing_is_said_of_it() {
     let mut taking = Taking::new(Several::new(1));

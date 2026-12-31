@@ -371,6 +371,7 @@ pub const NAMES: &[&str] = &[
     "picture-unseen",
     "problem",
     "both-differ",
+    "mac-asks",
     "place-there",
     "nothing-on",
     "paused",
@@ -385,6 +386,8 @@ pub const NAMES: &[&str] = &[
     "edit-computer",
     "forget",
     "forgotten",
+    "forgot-us",
+    "forgot-us-last",
     "screen",
     "screen-asks",
     "screen-question",
@@ -415,6 +418,23 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
     use deskweave_ui::words as w;
     if let Some(page) = walk::page(name, it).or_else(|| walk::desk(name, it)) {
         return Some(page);
+    }
+    let note = Problem {
+        text: w::forgot_us_after(it, "today from 10:38 to\u{a0}10:52").into(),
+        press: Press {
+            text: w::OK.into(),
+            act: Act::Sight,
+            of: "read 7 mac".into(),
+            ..Press::default()
+        },
+        ours: true,
+        ..Problem::default()
+    };
+    // Nobody is paired any more, so the app opens there.
+    if name == "forgot-us-last" {
+        let (mut known, open) = walk::page("open-1", it)?;
+        known.gone = Some(note);
+        return Some((known, open));
     }
     let mut known = known();
     let line_on_top = |text: String, button: &str, act| {
@@ -460,6 +480,16 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
         "old-version" => {
             known.bar = line_on_top(w::OTHER_VERSION.into(), w::START_AGAIN, Act::Resume);
             Open::Map
+        }
+        "mac-asks" => {
+            let (title, text) = w::why("no_permission")?;
+            let problem = Problem {
+                text: text.into(),
+                ..wrong(title, w::TRY_AGAIN)?
+            };
+            known.devices[0].problem = Some(problem.clone());
+            known.devices[0].stops = Some(problem);
+            mac()
         }
         "both-differ" => {
             let place = w::PLACES[0];
@@ -908,6 +938,11 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             Open::Edit("mac".into())
         }
         "forget" => Open::Forget("mac".into()),
+        "forgot-us" => {
+            known.devices.remove(0);
+            known.gone = Some(note);
+            Open::Map
+        }
         "forgotten" => {
             known.undo = Some(Undo::Forgot(Box::new(known.devices.remove(0))));
             Open::Map

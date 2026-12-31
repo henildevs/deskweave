@@ -25,8 +25,8 @@ use x11rb::protocol::xproto::{
 use x11rb::rust_connection::RustConnection;
 
 use super::memory::Anonymous;
-use super::small;
 pub use super::{End, News, NotThere, Pointer, Shape};
+use super::{Place, small};
 use crate::tiles::{Frame, Rect, fits};
 
 /// 100 %: X11 itself knows no other scale.
@@ -38,8 +38,6 @@ const SAME_BAND: usize = 32;
 const ROWS_AT_ONCE: usize = 128;
 /// So often a picture is fetched again because the displays changed meanwhile.
 const TRIES: usize = 10;
-/// More screens than this are not offered.
-const MOST: usize = crate::message::MOST_SCREENS as usize;
 /// While the desktop sets up its displays, one can be missing for a moment.
 const LOOK_AGAIN: [Duration; 3] = [
     Duration::ZERO,
@@ -160,12 +158,7 @@ impl X11 {
             .or(monitors.first())
             .ok_or("no display")?;
         let (name, area) = (main.name, place(main));
-        let desk = Rectangle {
-            x: 0,
-            y: 0,
-            width: screen.width_in_pixels,
-            height: screen.height_in_pixels,
-        };
+        let desk = desk(&conn, root).map_err(text)?;
         let names = in_order(&monitors, name, desk);
         // An older Xwayland has no such extension.
         let words = conn.get_atom_name(name).map_err(|e| text(e.into()))?;
@@ -320,12 +313,13 @@ impl X11 {
         if first >= self.names.len() {
             return Ok(false);
         }
+        let desk = desk(&self.conn, self.root)?;
         let monitors = monitors(&self.conn, self.root)?;
         let (before, from) = self.names.split_at(first);
         let names = from.iter().chain(before);
         let names = names.take_while(|name| **name != self.name);
         let mut there = names.filter_map(|name| monitors.iter().find(|m| m.name == *name));
-        let Some(new) = there.find(|m| has_room(place(m))) else {
+        let Some(new) = there.find(|m| can_be_shown(m, desk)) else {
             return Ok(false);
         };
         // Also if both have the same place by now: a picture has to say which one it is.
@@ -486,39 +480,37 @@ fn monitors(conn: &RustConnection, root: Window) -> Result<Vec<randr::MonitorInf
     Ok(conn.randr_get_monitors(root, true)?.reply()?.monitors)
 }
 
-/// From left to right, and the upper one first.
-fn numbers(area: Rectangle) -> (i16, i16, u16, u16) {
-    (area.x, area.y, area.width, area.height)
+fn numbers(area: Rectangle) -> Place {
+    let (width, height) = (area.width.into(), area.height.into());
+    (area.x.into(), area.y.into(), width, height)
 }
 
 fn has_room(area: Rectangle) -> bool {
     fits(area.width.into(), area.height.into())
 }
 
-/// The names of those that can be shown. Two that show the same are one, and one that is not wholly on the desk has no picture.
+/// All that has a picture. It can become larger or smaller while somebody looks.
+fn desk(conn: &RustConnection, root: Window) -> Result<Rectangle, ReplyError> {
+    let all = conn.get_geometry(root)?.reply()?;
+    Ok(Rectangle {
+        x: 0,
+        y: 0,
+        width: all.width,
+        height: all.height,
+    })
+}
+
+/// One that is not wholly on the desk has no picture.
+fn can_be_shown(monitor: &randr::MonitorInfo, desk: Rectangle) -> bool {
+    let at = place(monitor);
+    let part = inside(at, desk).map(|part| (part.width, part.height));
+    has_room(at) && part == Some((at.width, at.height))
+}
+
 fn in_order(monitors: &[randr::MonitorInfo], main: Atom, desk: Rectangle) -> Vec<Atom> {
-    let at = |m: &randr::MonitorInfo| numbers(place(m));
-    let (mut names, mut last) = (Vec::new(), None);
-    // The sort of the library would cost 8 KB.
-    loop {
-        let rest = monitors
-            .iter()
-            .filter(|m| Some(at(m)) > last && has_room(place(m)))
-            .filter(|m| {
-                let part = inside(place(m), desk);
-                part.is_some_and(|part| (part.width, part.height) == (m.width, m.height))
-            });
-        let Some(next) = rest.min_by_key(|m| (at(m), m.name != main)) else {
-            break;
-        };
-        last = Some(at(next));
-        names.push(next.name);
-    }
-    if let Some(shown @ MOST..) = names.iter().position(|name| *name == main) {
-        names.swap(shown, MOST - 1);
-    }
-    names.truncate(MOST);
-    names
+    let there = monitors.iter().filter(|m| can_be_shown(m, desk));
+    let all: Vec<_> = there.map(|m| (numbers(place(m)), m.name)).collect();
+    super::in_order(&all, main)
 }
 
 fn place(monitor: &randr::MonitorInfo) -> Rectangle {

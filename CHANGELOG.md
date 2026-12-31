@@ -53,6 +53,11 @@
   stood still in the middle of the screen until you came back.
 - When a Mac stands still for a moment while you control it from another computer, a click still lands where you moved the pointer. It could
   land where the pointer was before.
+- When macOS asks whether Weave may use your Downloads folder, it says why: Weave saves the files you receive, and reads those you
+  send. The same for the desktop, your documents and other drives.
+- Where Weave asks you to allow it in the System Settings, it also says what to do when it is missing in the list, or when its switch
+  is on and does nothing.
+- `scripts/mac-app.sh` takes the permissions of an older build away, so that no old switch stays in the System Settings that does nothing.
 - The icon in the menu bar needs less memory: on a Mac with Apple silicon and macOS 26 about 7 MB of its own instead of 10.
 
 **Weave has moved**
