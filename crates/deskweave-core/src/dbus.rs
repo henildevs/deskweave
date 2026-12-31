@@ -564,7 +564,9 @@ pub mod tests {
         let (after, ()) = tokio::join!(soon(&mut connection), bus);
         assert_eq!(said(after), Ok("after".to_owned()));
         drop((long, too_many, ours));
-        theirs.set_nonblocking(true).expect("set");
+        // A program that another test starts right now holds a copy until it runs.
+        let wait = Some(std::time::Duration::from_secs(5));
+        theirs.set_read_timeout(wait).expect("set");
         let end = std::io::Read::read(&mut &theirs, &mut [0]);
         assert_eq!(end.expect("nobody holds the other end"), 0);
     }

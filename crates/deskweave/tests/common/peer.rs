@@ -342,14 +342,14 @@ impl RawLinkPeer {
         (h, go_on)
     }
 
-    /// The same device on a new link. The daemon takes one call in 500 ms.
+    /// The same device on a new link. The daemon takes one call in 500 ms. It had the link, but may have ended it
+    /// again since then: it does that when what the device may do changes.
     pub fn connect_again(&mut self, daemon: &DaemonGuard) {
         self.hang_up();
         *self = super::until_some("a new link", || {
             let cert = (self.cert_der.clone(), self.key_der.clone_key());
             Self::try_connect(daemon, &self.id, &self.name, self.lists.clone(), cert)
         });
-        daemon.wait_for_link(&self.id);
     }
 
     /// Only the link. With the certificate of an earlier one it is the same device.
