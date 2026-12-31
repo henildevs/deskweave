@@ -1050,10 +1050,12 @@ mod tests {
         hear(&mut desk, &[]);
         for (id, state) in [(8, "failed"), (9, "cancelled"), (10, "done")] {
             let mut folder = job(id, "out", "b", state, [1, 2]);
-            folder["skipped"] = json!(1);
+            (folder["skipped"], folder["confirmed"]) = (json!(1), json!(false));
             hear(&mut desk, &[&folder]);
             assert_eq!(desk.bar.is_some(), state == "done", "{state}");
         }
+        let bar = desk.bar.expect("it says so").text;
+        assert_eq!(bar, w::sent_to("laptop", false, 1));
         // It ended before the app was opened.
         let mut desk = two();
         hear(&mut desk, &[&failed]);
@@ -1151,7 +1153,9 @@ mod tests {
             ("timeout", "Some may be missing", json!(["/x/b", "/x/c"])),
             ("no_answer", "Some may be missing", json!(["/x/b", "/x/c"])),
             ("cannot_read", "2 of 3 sent", json!(["/x/c"])),
+            ("changed", "2 of 3 sent", json!(["/x/c"])),
             ("not_taken", "2 of 3 sent", json!(["/x/c"])),
+            ("too_much_open", "2 of 3 sent", json!(["/x/c"])),
         ] {
             let mut desk = two();
             ours(&mut desk, 7, "b", &["a", "b", "c"]);
