@@ -385,15 +385,13 @@ fn one() {
         press(Act::Stop, "");
         let rest = move |d: &Desk| {
             let part = view(&d.known(), &d.open).right;
-            part.said.running == w::not_sent(1) && part.files.len() == 1
+            part.said.running == w::so_far(1, 2, true) && part.files.len() == 1
         };
-        until("the second one can be sent again", rest);
-        press(Act::Rest, "");
-        until("it moves again", move |d| {
-            !rest(d) && files(d).first().is_some_and(|file| file.part > 0.0)
+        // Whoever stops it gets no button, and after a moment nothing more is said.
+        until("it was stopped", move |d| {
+            rest(d) && view(&d.known(), &d.open).right.said.stop.text.is_empty()
         });
-        press(Act::Stop, "");
-        until("it was stopped again", rest);
+        until("that goes by itself", move |d| files(d).is_empty());
         choose(&["a b.txt"]);
         press(Act::Send, "");
         until("it arrived", move |d| {

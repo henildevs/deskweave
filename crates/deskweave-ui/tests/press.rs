@@ -658,7 +658,7 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ("left-out", &[ALL, SEND, FOLDER, OPEN, FORGET]),
     (
         "folder-not-sent",
-        &[ALL, ("Send the rest", "Rest "), SEND, FOLDER, OPEN, FORGET],
+        &[ALL, ("Send again", "Rest mac"), SEND, FOLDER, OPEN, FORGET],
     ),
     ("drag", &[]),
     ("drag-to-nobody", &[]),
@@ -667,17 +667,37 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ("coming", &[ALL, ("Stop", "Stop "), OPEN, FORGET]),
     (
         "not-sent",
-        &[ALL, ("Send the rest", "Rest "), SEND, FOLDER, OPEN, FORGET],
+        &[
+            ALL,
+            ("Send the rest", "Rest mac"),
+            SEND,
+            FOLDER,
+            OPEN,
+            FORGET,
+        ],
     ),
     (
         "not-sure",
-        &[ALL, ("Send the rest", "Rest "), SEND, FOLDER, OPEN, FORGET],
+        &[ALL, ("Send again", "Rest mac"), SEND, FOLDER, OPEN, FORGET],
     ),
-    ("away", &[ALL, ("Stop", "Stop "), OPEN, FORGET]),
+    ("away", &[ALL, ("Stop", "Stop 7"), OPEN, FORGET]),
+    ("may-come", &[ALL, OPEN, FORGET]),
+    ("not-got", &[ALL, SEND, FOLDER, OPEN, FORGET]),
     (
-        "may-come",
-        &[ALL, SEND, FOLDER, OPEN, FORGET, ("Stop", "Stop ")],
+        "map-files-wait",
+        &[("Stop", "Stop 7"), ("Stop", "Stop 7"), ("Stop", "Stop 7")],
     ),
+    (
+        "map-not-finished",
+        &[
+            ("Send the rest", "Rest mac"),
+            ("Send again", "Rest imac"),
+            ("Send again", "Rest media"),
+        ],
+    ),
+    ("map-stopped", &[]),
+    ("map-rest-may-come", &[]),
+    ("phone-not-finished", &[]),
     (
         "arrived",
         &[

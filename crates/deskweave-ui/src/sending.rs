@@ -39,7 +39,7 @@ pub(super) fn named(files: &[Chosen], folders: &Value) -> Vec<(String, Option<u6
     files.iter().map(file).collect()
 }
 
-fn file_name(path: &Path) -> String {
+pub(super) fn file_name(path: &Path) -> String {
     let name = path.file_name().unwrap_or_default();
     name.to_string_lossy().into_owned()
 }
@@ -54,30 +54,29 @@ impl Desk {
             let it = answers::other(&self.all, &sent.to).name;
             match transfer["state"].as_str() {
                 // Not over something that went wrong.
-                Some("done") if self.bar.is_none() => {
+                Some("done") if self.bar.is_none() && !sent.files.is_empty() => {
                     let skipped = transfer["skipped"].as_u64().unwrap_or(0);
                     let time = if skipped > 0 { WARNED } else { SAID };
                     let arrived = transfer["confirmed"] == true;
                     self.say_for(w::sent_to(&it, arrived, skipped), Some(time));
                 }
                 Some("done") => {}
-                // Also for who has stopped it here: it may have gone to the wrong computer.
-                Some("cancelled") if transfer["why"] == "unanswered" => {
-                    self.say_for(w::STOPPED_LATE.into(), Some(WARNED));
-                }
-                Some("cancelled") if sent.stopped => {}
-                Some("cancelled") => self.say(w::STOPPED.into()),
-                Some("failed") => {
-                    let [why, said] = ["why", "error"].map(|key| answers::text(&transfer[key]));
-                    self.explain_files(&why, &said);
+                // The map and its page say how these came out.
+                Some("cancelled" | "failed") => {
+                    let Some(rest) = sent.rest(&transfer) else {
+                        continue;
+                    };
+                    if let Some(at) = rest.stopped {
+                        later(ARRIVED, move |desk| {
+                            desk.sent.retain(|sent| sent.stopped != Some(at));
+                        });
+                    }
+                    self.sent.push(rest);
                 }
                 _ => {
                     self.sent.push(sent);
                     continue;
                 }
-            }
-            if transfer["state"] != "done" {
-                self.sent.extend(sent.rest(&transfer));
             }
         }
     }
@@ -97,85 +96,27 @@ impl Desk {
 
     /// Like `explain`, for files that were sent.
     fn explain_files(&mut self, why: &str, said: &str) {
-        // `'photos/secret': Permission denied`. In a folder it can be anything.
-        let name = said
-            .strip_prefix('\'')
-            .and_then(|said| said.rsplit_once("': ")); // Windows' own words can have a `'`, too
-        match (why, name) {
-            ("cannot_read", Some((name, _))) => {
-                let text = w::why(why).map_or("", |why| why.1);
-                self.say_for(format!("{}. {text}", w::cannot_read(name)), Some(WARNED));
-            }
-            ("no_answer", _) => self.explain("not_fetched", said),
-            _ => self.explain(why, said),
-        }
+        self.say_for(why_files(why, said), Some(WARNED));
     }
 
-    /// Another device can cause this at any time. So it takes no place away from something that went
-    /// wrong, and is not said again while it would still stand there.
-    // ponytail: then it is lost; a queue if somebody misses it.
-    pub(super) fn not_got(&mut self, failed: Value) {
-        let [from, why, said] = ["device", "why", "error"].map(|key| answers::text(&failed[key]));
-        let last = self.failed.get(&from);
-        let is_wrong = self.bar.is_some() && self.said.is_none_or(|said| said.1 != SAID);
-        // A device that was just forgotten has "Undo" there.
-        let is_forgotten = self.hidden.contains(&from);
-        if is_wrong || is_forgotten || last.is_some_and(|at| at.elapsed() < WARNED) {
-            return;
-        }
-        // After one that failed, the others go on in a transfer of their own.
-        let is_active = |t: &Value| {
-            ["waiting", "running"]
-                .iter()
-                .any(|state| t["state"] == *state)
-        };
-        let more = answers::list(&self.all["files"]["transfers"])
-            .any(|t| t["direction"] == "in" && t["device"] == failed["device"] && is_active(t));
-        let [done, files] = ["filesDone", "files"].map(|key| failed[key].as_u64());
-        let is_over = why == "incomplete"
-            || super::entry(&self.all, &from)["connected"] != true
-            || done
-                .zip(files)
-                .is_some_and(|(done, files)| done + 1 >= files);
-        let may_come = failed["restMayCome"] == true;
-        let known = done.zip(files).filter(|_| is_over && !more && !may_come);
-        let mut text = w::not_all_from(&answers::other(&self.all, &from).name, known);
-        if may_come {
-            text = format!("{text} {}", w::MAY_COME);
-        } else if !["broken_off", "incomplete"].contains(&&*why) {
-            let why = if why == "no_answer" { "not_got" } else { &why };
-            let problem = answers::explain(why, &said);
-            text = format!("{text} {}. {}", problem.title, problem.text);
-        }
-        self.failed.insert(from, Instant::now());
-        self.say_for(text.trim_end().into(), Some(WARNED));
-        if let Some(bar) = self.bar.as_mut().filter(|_| may_come) {
-            bar.press = answers::press(w::STOP, Act::Stop, &failed["id"].to_string());
-        }
+    pub(super) fn send(&mut self, to: String, files: Vec<Chosen>) {
+        // Something new for it: the old rest is no longer offered.
+        self.sent
+            .retain(|sent| sent.number.is_some() || files.is_empty() || sent.to != to);
+        self.send_these(Sent::new(to, files), false);
     }
 
-    /// `again`: the rest of an earlier transfer, and whether it is `unsure`. It stays if it cannot be sent this time
-    /// either, and the doubt with it.
-    pub(super) fn send(&mut self, id: String, files: Vec<Chosen>, again: Option<bool>) {
-        if files.is_empty() {
+    /// `again`: it is the rest of an earlier transfer. It stays if it cannot be sent this time either.
+    pub(super) fn send_these(&mut self, mut sent: Sent, again: bool) {
+        if sent.files.is_empty() {
             return;
         }
         // JSON has only text, so a name that is none cannot be sent.
-        let paths: Option<Vec<_>> = files.iter().map(|f| f.0.to_str()).collect();
+        let paths: Option<Vec<_>> = sent.files.iter().map(|f| f.0.to_str()).collect();
         let Some(paths) = paths else {
             return self.explain("cannot_read", "");
         };
-        let steps = vec![("send", json!({ "id": id, "paths": paths }))];
-        // Something new for it: the old rest is no longer offered.
-        self.sent
-            .retain(|sent| sent.number.is_some() || sent.to != id);
-        let mut sent = Sent {
-            number: None,
-            to: id,
-            files,
-            stopped: false,
-            unsure: again == Some(true),
-        };
+        let steps = vec![("send", json!({ "id": sent.to, "paths": paths }))];
         self.press(steps, move |desk, said| {
             match said.into_iter().next() {
                 Some(Ok(answer)) => {
@@ -184,7 +125,7 @@ impl Desk {
                 }
                 Some(Err(no)) => {
                     desk.explain_files(&no.why, &no.text);
-                    if again.is_some() {
+                    if again {
                         desk.sent.push(sent);
                     }
                 }
@@ -222,15 +163,12 @@ mod tests {
             desk.hears("files", files);
             desk.known().sending.map(|sending| sending.how)
         };
-        let sent = |number: u64, stopped| Sent {
+        let sent = |number: u64| Sent {
             number: Some(json!(number)),
-            to: "b".into(),
-            files: vec![("/x/a".into(), Some(1 << 30))],
-            stopped,
-            unsure: false,
+            ..Sent::new("b".into(), vec![("/x/a".into(), Some(1 << 30))])
         };
-        desk.sent = vec![sent(7, false)];
-        assert_eq!(go(&mut desk, "waiting", 0).as_deref(), Some(w::IS_WAITING));
+        desk.sent = vec![sent(7)];
+        assert_eq!(go(&mut desk, "waiting", 0), None, "nothing moves");
         assert!(desk.speed.is_none(), "it stood in the queue");
         assert_eq!(go(&mut desk, "running", 0).as_deref(), Some(w::IS_MOVING));
         desk.speed.as_mut().expect("seen").1 -= Duration::from_secs(2);
@@ -244,37 +182,21 @@ mod tests {
         desk.hears("files", unknown);
         let how = desk.known().sending.expect("it runs").how;
         assert_eq!(how, w::IS_MOVING, "nobody knows how much comes");
-        for (state, text) in [
-            ("done", w::sent_to("laptop", false, 0)),
-            ("cancelled", w::STOPPED.into()),
-        ] {
-            desk.sent = vec![sent(7, false)];
-            go(&mut desk, state, 1 << 30);
-            assert_eq!(desk.bar.take().expect("it says so").text, text);
-            go(&mut desk, state, 1 << 30);
-            assert!(desk.bar.is_none(), "only once");
-        }
-        desk.sent = vec![sent(7, true)];
-        go(&mut desk, "cancelled", 0);
-        assert!(desk.bar.is_none(), "whoever stops it knows that");
-        // But not that it was too late: it may have gone to the wrong computer.
-        for stopped_here in [true, false] {
-            desk.sent = vec![sent(7, stopped_here)];
-            let late = json!({ "id": 7, "state": "cancelled", "why": "unanswered", "filesDone": 0,
-                    "unsure": true });
-            desk.hears("files", json!({ "transfers": [late] }));
-            assert_eq!(desk.bar.take().expect("it says so").text, w::STOPPED_LATE);
-            assert_eq!(desk.known().rest[0].how, w::may_be_missing(1));
-        }
+        desk.sent = vec![sent(7)];
+        go(&mut desk, "done", 1 << 30);
+        let bar = desk.bar.take().expect("it says so").text;
+        assert_eq!(bar, w::sent_to("laptop", false, 0));
+        go(&mut desk, "done", 1 << 30);
+        assert!(desk.bar.is_none(), "only once");
         // The end of one does not hide what went wrong with another.
-        desk.sent = vec![sent(6, false), sent(7, false)];
+        desk.sent = vec![sent(6), sent(7)];
         let failed = json!({ "id": 6, "state": "failed", "why": "peer_refused" });
         let done = json!({ "id": 7, "state": "done" });
         let files = json!({ "transfers": [done, failed] });
         desk.hears("files", files);
-        let bar = desk.bar.expect("it says so").text;
-        assert!(bar.starts_with("It was refused there"));
-        assert_eq!(desk.sent.len(), 1, "it can be sent again");
+        let early = &desk.known().early[0];
+        assert!(early.why.starts_with("It was refused there"));
+        assert_eq!(early.press.text, w::SEND_AGAIN);
     }
 
     #[test]
@@ -448,13 +370,14 @@ mod tests {
         transfer["error"] = json!("'Photos/2026/secret': Permission denied");
         transfer["folders"] = json!([]);
         hear(&mut desk, &transfer);
-        let bar = desk.bar.take().expect("it says so").text;
-        assert!(bar.starts_with("Photos/2026/secret cannot"), "{bar}");
+        assert!(desk.bar.is_none(), "its page says it");
         let part = page(&desk);
+        let why = &part.arrived[0].text;
+        assert!(why.starts_with("Photos/2026/secret cannot"), "{why}");
         assert_eq!(part.said.stop.act, Act::Rest);
         assert_eq!((&*part.files[0].name, &*part.files[0].size), ("Photos", ""));
         desk.tried.clear();
-        desk.act(Act::Rest, "");
+        desk.act(Act::Rest, &part.said.stop.of);
         assert_eq!(desk.tried[0].1["paths"], json!(["/x/Photos"]));
         answer(&mut desk, Ok(json!({ "transfer": 8 })));
         let done = json!({ "id": 8, "state": "done", "skipped": 3, "confirmed": true });
@@ -491,143 +414,6 @@ mod tests {
         };
         assert_eq!(sizes(json!([4000])), [Some(5), Some(4000), Some(6), None]);
         assert_eq!(sizes(json!([1, 2])), [Some(5), Some(1), Some(6), Some(2)]);
-    }
-
-    #[test]
-    fn files_that_come_in_do_not_fail_without_a_word() {
-        for (first, words) in [
-            ("disk_full", "The disk is full"),
-            // Of the daemon it is the same word as for an address.
-            ("no_answer", "The files could not be fetched"),
-        ] {
-            let mut desk = beside();
-            let mut go = |state: &str, why: &str| {
-                let transfer = json!({ "id": 7, "direction": "in", "device": "b", "kind": "file",
-                "state": state, "why": why, "error": "" });
-                let files = json!({ "transfers": [transfer] });
-                desk.hears("files", files);
-                desk.bar.take().map(|bar| bar.text.to_string())
-            };
-            assert!(go("running", "").is_none() && go("cancelled", "").is_none());
-            assert!(go("running", "").is_none());
-            let says = go("failed", first).expect("it says so");
-            assert!(says.contains("laptop") && says.contains(words), "{says}");
-            // It may be a device that wants to be a nuisance.
-            for _ in 0..2 {
-                assert!(go("failed", "disk_full").is_none() && go("running", "").is_none());
-            }
-        }
-    }
-
-    #[test]
-    fn what_may_still_come_can_be_stopped() {
-        let mut desk = beside();
-        desk.hears("files", json!({ "transfers": [] }));
-        let transfer = json!({ "id": 7, "direction": "in", "device": "b", "kind": "file", "state": "failed",
-            "why": "broken_off", "error": "", "files": 5, "filesDone": 4, "restMayCome": true });
-        desk.hears("files", json!({ "transfers": [transfer] }));
-        let bar = desk.bar.clone().expect("it says so");
-        let says = bar.text.replace(['\u{2068}', '\u{2069}'], "");
-        let all = "Not everything from the laptop has arrived. The rest may still come.";
-        assert_eq!((&*says, &*bar.press.text), (all, w::STOP));
-        desk.act(bar.press.act, &bar.press.of);
-        assert_eq!(desk.tried, [("files", json!({ "cancel": 7 }))]);
-        assert!(desk.bar.is_none());
-    }
-
-    /// A number is said only when no more can come.
-    #[test]
-    fn it_says_how_many_are_here_when_the_sender_stopped() {
-        for (why, connected, done, more, begins) in [
-            (
-                "incomplete",
-                true,
-                2,
-                None,
-                "2 of 5 files from the laptop arrived, 3 did not.",
-            ),
-            (
-                "incomplete",
-                true,
-                0,
-                None,
-                "5 files from the laptop did not arrive.",
-            ),
-            (
-                "broken_off",
-                false,
-                2,
-                None,
-                "2 of 5 files from the laptop arrived, 3 did not.",
-            ),
-            (
-                "disk_full",
-                true,
-                4,
-                None,
-                "4 of 5 files from the laptop arrived, 1 did not.",
-            ),
-            (
-                "disk_full",
-                true,
-                2,
-                None,
-                "Not everything from the laptop has arrived.",
-            ),
-            (
-                "disk_full",
-                true,
-                4,
-                Some("running"),
-                "Not everything from the laptop has arrived.",
-            ),
-        ] {
-            let mut desk = beside();
-            desk.first()["connected"] = json!(connected);
-            desk.hears("files", json!({ "transfers": [] }));
-            let transfer = |id, state: &str| {
-                json!({ "id": id, "direction": "in", "device": "b", "kind": "file", "state": state,
-                    "why": why, "error": "", "files": 5, "filesDone": done })
-            };
-            let rest = more.map(|state| transfer(8, state));
-            let all: Vec<_> = rest.into_iter().chain([transfer(7, "failed")]).collect();
-            desk.hears("files", json!({ "transfers": all }));
-            let says = desk.bar.take().expect("it says so").text;
-            let says = says.replace(['\u{2068}', '\u{2069}'], "");
-            assert!(says.starts_with(begins), "{why} {connected}: {says}");
-        }
-    }
-
-    #[test]
-    fn files_that_fail_at_once_do_not_fail_without_a_word() {
-        let failed = |id: u64| {
-            json!({ "id": id, "direction": "in", "device": "b", "kind": "file",
-                "state": "failed", "why": "disk_full" })
-        };
-        let hear = |desk: &mut Desk, ids: &[u64]| {
-            let transfers: Vec<_> = ids.iter().map(|id| failed(*id)).collect();
-            let files = json!({ "transfers": transfers });
-            desk.hears("files", files);
-            desk.bar.take().is_some()
-        };
-        let mut desk = beside();
-        assert!(!hear(&mut desk, &[7]), "it was so before the window opened");
-        assert!(hear(&mut desk, &[8, 7]), "it never was seen on its way");
-        desk.failed.clear();
-        assert!(!hear(&mut desk, &[8, 7]), "only once");
-        // What went well gives way, what went wrong does not.
-        desk.say(w::DONE_BUT.into());
-        assert!(hear(&mut desk, &[9]));
-        for (wrong, number) in [("disk_full", 10), ("not_saved", 11)] {
-            desk.failed.clear();
-            desk.explain(wrong, "");
-            hear(&mut desk, &[number]);
-            assert!(desk.failed.is_empty(), "{wrong}");
-        }
-        desk.hidden.push("b".into());
-        assert!(!hear(&mut desk, &[12]), "\"Undo\" stands there");
-        let mut desk = beside();
-        assert!(!hear(&mut desk, &[]) && hear(&mut desk, &[1]), "the first");
     }
 
     #[test]
@@ -694,26 +480,20 @@ mod tests {
     #[test]
     fn the_rest_can_be_sent_once() {
         for (ending, unsure) in [
-            ("cancelled", false),
-            ("cancelled", true),
             ("failed", false),
             ("failed", true),
             ("the daemon is gone", true),
         ] {
             let mut desk = beside_with_files();
             desk.open = Open::Device("b".into());
+            let files = ["/x/a", "/x/b", "/x/c"].map(|path| (path.into(), Some(5)));
             desk.sent = vec![Sent {
                 number: Some(json!(7)),
-                to: "b".into(),
-                files: ["/x/a", "/x/b", "/x/c"]
-                    .map(|path| (path.into(), Some(5)))
-                    .into(),
-                stopped: false,
-                unsure: false,
+                ..Sent::new("b".into(), files.into())
             }];
             let line = match unsure {
-                true => w::may_be_missing(2),
-                false => w::not_sent(2),
+                true => w::in_doubt(1, 3, false).into(),
+                false => w::so_far(1, 3, false),
             };
             let is_gone = ending == "the daemon is gone";
             let state = if is_gone { "running" } else { ending };
@@ -746,25 +526,22 @@ mod tests {
                 "unsure": unsure })
         };
         for (said, line) in [
-            (Err("not_connected"), w::may_be_missing(2)),
-            (Ok(failed(8, 0, false)), w::may_be_missing(2)),
-            (Ok(failed(8, 1, false)), w::not_sent(1)),
-            (Ok(failed(8, 1, true)), w::may_be_missing(1)),
+            (Err("not_connected"), w::in_doubt(0, 2, false).into()),
+            (Ok(failed(8, 0, false)), w::in_doubt(0, 2, false).into()),
+            (Ok(failed(8, 1, false)), w::so_far(1, 2, false)),
+            (Ok(failed(8, 1, true)), w::in_doubt(1, 2, false).into()),
         ] {
             let mut desk = beside_with_files();
             desk.open = Open::Device("b".into());
             let files = ["/x/a", "/x/b"].map(|path| (path.into(), Some(5)));
             desk.sent = vec![Sent {
                 number: Some(json!(7)),
-                to: "b".into(),
-                files: files.into(),
-                stopped: false,
-                unsure: false,
+                ..Sent::new("b".into(), files.into())
             }];
             let first = failed(7, 0, true);
             desk.hears("files", json!({ "transfers": [first] }));
-            assert_eq!(seen(&desk).said.running, w::may_be_missing(2));
-            desk.act(Act::Rest, "");
+            assert_eq!(seen(&desk).said.running, w::in_doubt(0, 2, false));
+            desk.act(Act::Rest, "b");
             match said {
                 Err(why) => answer(&mut desk, no(why)),
                 Ok(second) => {
@@ -775,7 +552,9 @@ mod tests {
             assert_eq!(seen(&desk).said.running, line);
             // It has ended, so that the service goes says nothing new of it.
             desk.lose(Away::Stopped);
-            assert_eq!(desk.known().rest[0].how, line);
+            assert!(desk.known().early.is_empty(), "nobody knows who is there");
+            desk.away = None;
+            assert_eq!(seen(&desk).said.running, line);
         }
     }
 }

@@ -245,6 +245,7 @@ pub fn show(app: &App, mut view: state::View) {
     app.set_note(view.note.into());
     app.set_notes(filled(app.get_notes(), view.notes));
     app.set_is_under(view.is_under);
+    app.set_is_long(view.is_long);
     app.set_offer(view.offer.into());
     app.set_offers_first(view.is_first);
     app.global::<Do>().set_asks(!view.question.title.is_empty());

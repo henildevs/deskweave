@@ -39,6 +39,8 @@ export struct Device {
     gets: bool,
     // `line` says what has just come from it.
     news: bool,
+    // The second line, below `line`. `sign`: files that do not move, and whether that is over. `press`: what helps.
+    more: string, sign: string, ended: bool, press: Press,
     // The screen of the computer with this colour is seen on it.
     has-inside: bool, inside: Tone,
 }

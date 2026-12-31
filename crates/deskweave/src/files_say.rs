@@ -149,14 +149,12 @@ pub fn sent(to: &str, dropped: &Dropped) -> (String, String) {
         Some("not_connected") => "It is not connected.",
         _ => WRONG,
     };
+    let is_doubt = dropped.unsure > 0 && dropped.files == dropped.done + dropped.unsure;
     let title = match dropped.files {
         // Nothing else is missing.
-        files if dropped.unsure > 0 && files == dropped.done + dropped.unsure => {
+        files if is_doubt => {
             let of = if files == 1 { "" } else { "all " };
-            return (
-                format!("Not sure if {of}{all} arrived"),
-                format!("To {to}. {why}"),
-            );
+            format!("Not sure if {of}{all} arrived")
         }
         files if files == 1 || dropped.done == 0 && dropped.unsure == 0 => none(files, &all, false),
         _ if dropped.is_confirmed && dropped.done > 0 => {
@@ -165,6 +163,7 @@ pub fn sent(to: &str, dropped: &Dropped) -> (String, String) {
         _ => format!("Not all of the {all} were sent"),
     };
     let more = match (dropped.unsure, dropped.done) {
+        _ if is_doubt => "",
         (0, _) => "",
         (1, 0) => " One may be there.",
         (1, _) => " One more may be there.",

@@ -183,6 +183,7 @@ impl Desk {
         if self.pending > 0 || self.away.is_some() {
             return;
         }
+        self.sees_all();
         let is_over = |id: &String| entry(&self.all, id)["setup"].is_null();
         if self.left.as_ref().is_some_and(is_over) {
             self.left = None;

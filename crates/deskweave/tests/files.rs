@@ -5570,8 +5570,8 @@ fn a_folder_that_is_stopped_while_it_is_saved_may_be_there() {
     computer.cancel(id);
     let stopped = computer.transfer(id);
     assert_eq!(
-        (&stopped["state"], &stopped["unsure"]),
-        (&json!("cancelled"), &json!(true))
+        [&stopped["state"], &stopped["unsure"], &stopped["why"]],
+        [&json!("cancelled"), &json!(true), &json!("unanswered")]
     );
 }
 

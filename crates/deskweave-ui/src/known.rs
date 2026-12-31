@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! What the daemon said, and over it what only the app knows.
 use super::*;
-use std::time::UNIX_EPOCH;
 
 pub(super) fn bar(text: String, button: &str, of: &str) -> Problem {
     Problem {
@@ -105,26 +104,21 @@ impl Desk {
             }
             // Of a transfer that this window did not start, only the sums are known.
             let mut sent = self.sent.iter();
-            if let Some(Sent { files, .. }) =
-                sent.find(|sent| sent.number.as_ref() == Some(&transfer["id"]))
-            {
+            if let Some(Sent { files, .. }) = sent.find(|sent| {
+                sent.number.as_ref() == Some(&transfer["id"]) && !sent.files.is_empty()
+            }) {
                 sending.files = named(files, &transfer["folders"]);
             }
         }
         if self.away.is_some() {
             known.devices.iter_mut().for_each(|d| d.copied.clear());
         }
-        let rest = self.sent.iter().filter(|sent| sent.number.is_none());
-        let rest = rest.map(|sent| Sending {
-            to: sent.to.clone(),
-            files: named(&sent.files, &Value::Null),
-            how: match sent.unsure {
-                true => w::may_be_missing(sent.files.len()),
-                false => w::not_sent(sent.files.len()),
-            },
-            ..Sending::default()
-        });
-        known.rest = rest.collect();
+        known.early = self.early(&known.devices);
+        // Not both.
+        let waits = |s: &mut Sending| {
+            s.how == w::IS_WAITING && !s.incoming && known.early.iter().any(|it| it.of == s.to)
+        };
+        known.sending.take_if(waits);
         if let Some((text, _)) = &self.copied {
             for line in known.devices.iter_mut().flat_map(|d| &mut d.copied) {
                 (line.text, line.press.text) = (text.into(), w::HIDE.into());

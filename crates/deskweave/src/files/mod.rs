@@ -1766,7 +1766,9 @@ impl Files {
                 if state.transfers.iter().any(|t| t.id == id && has_begun(t)) {
                     self.say_over(&device);
                 }
-                let is_unsure = state.batch(id).is_some_and(|batch| batch.is_unanswered);
+                let is_unsure = state
+                    .batch(id)
+                    .is_some_and(|batch| batch.is_unanswered || batch.is_saving);
                 let text = "it was stopped, but one file may have arrived";
                 let unsure = is_unsure.then(|| Reason::new("unanswered", text));
                 state.end(id, Progress::Cancelled, unsure);
